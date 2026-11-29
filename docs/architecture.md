@@ -2771,7 +2771,7 @@ Discord changes/history re-use live sender admission rather than harvesting
 unbound or observation-only chats. No stream is created by a manager without
 explicit host injection.
 
-Lazy trusted-Web `channel_directory`, `channel_read`, and `channel_send`
+Lazy trusted-Web `channel_directory`, `channel_read`, `channel_ack`, `channel_retry`, and `channel_send`
 (`src/tools/channel-stream.ts`) use stable logical consumers, fixed batch payload
 positions and existing `Watermarks` claim/ack/retry/fencing. No read implies ack.
 Discord's bounded catch-up adapter (`src/channels/discord-stream.ts`) persists
@@ -2779,9 +2779,9 @@ collection progress independently and dedupes retained message IDs. It cannot
 recover offline edits/deletes, and initial history is an explicit latest-100
 baseline, not complete history. Disconnects and expired cursors expose gaps.
 Sending uses a separate write-ahead idempotency result journal: ambiguity blocks
-automatic resend; a watermark is never send authority. Production
-`discord_patrol` delegates consumption/sending to this same path; old API cursors
-are not silently migrated. The event log is capped at 10,000 events/approximately
+automatic resend; a watermark is never send authority. Independent trusted-Web Discord connection/directory/thread/context tools live in
+`src/tools/discord-web.ts`; the old dispatcher and duplicate journals are retired.
+Old API cursors are not silently migrated and existing disk records are untouched. The event log is capped at 10,000 events/approximately
 16 MiB; full limitations and metadata lifecycle are in the
 [channel stream guide](channel-stream.md). This is not a universal platform
 archive, new webhook subscription or live-API deployment certification.

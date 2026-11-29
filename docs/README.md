@@ -10,7 +10,7 @@ Start with the [project README](../README.md) for installation and commands,
 - [Messaging channels](channels.md), [WeChat delivery](wechat-delivery.md),
 - [Tools, skills and automations](tools-and-automations.md)
 - [Client presence and unattended Ask](presence-and-unattended-ask.md)
-- [Project channel message stream](channel-stream.md), [Discord patrol compatibility](discord-patrol.md)
+- [Project channel message stream](channel-stream.md)
 - [Project conventions and shared Work](project-conventions.md)
 - [GitHub collaboration](github.md)
 - [Provider instances and multiple accounts](provider-instances.md)

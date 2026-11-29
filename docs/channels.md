@@ -41,7 +41,7 @@ boundary, not a new universal history/edit feed. Unbound inboxes remain receipt-
 consumers and local positions, not platform timestamps; sending has an independent
 idempotency journal and authorization gate. See [channel message stream](channel-stream.md)
 for exact platform capabilities, bounded Discord catch-up, retention gaps and
-migration from `discord_patrol`.
+the retired action-based Discord API (no automatic cursor migration).
 
 ## WeChat connection (iLink)
 

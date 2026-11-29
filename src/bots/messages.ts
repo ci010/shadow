@@ -44,7 +44,7 @@ export class BotMessages {
         if (count) args.limit = count
       }
     }
-    const tool = new ChannelStreamTool('channel_read', this.workspace, this.projectId, {
+    const tool = new ChannelStreamTool(`channel_${args.action}`, this.workspace, this.projectId, {
       authorized: id => id === scope.sessionId,
       assertConnection: (connection, conversation) => {
         context.signal.throwIfAborted(); this.authorize(scope)
@@ -52,7 +52,8 @@ export class BotMessages {
       },
       send: async () => { throw new Error('BOT message reads cannot send.') },
     })
-    return JSON.parse(await tool.execute({ ...args, consumer, connection: scope.address.botInstanceId,
-      conversations: [scope.address.conversationId], includeChildren: false }, context))
+    const {action, ...operation} = args
+    return JSON.parse(await tool.execute({ ...operation, consumer, connection: scope.address.botInstanceId,
+      ...(action === 'read' ? {conversations: [scope.address.conversationId], includeChildren: false} : {}) }, context))
   }
 }

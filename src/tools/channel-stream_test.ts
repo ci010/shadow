@@ -10,7 +10,7 @@ function fixture(t:{after(fn:()=>void):void}){
  const stream=new ChannelMessageStream(home,'p');let sends=0,fail=false
  const deps={authorized:(id:string)=>id.startsWith('web:'),assertConnection:(id:string,c?:string)=>{if(id!=='bot'||c==='forbidden')throw Error('Access denied')},send:async()=>{sends++;if(fail)throw Error('network');return {id:'9'}}}
  const ctx={projectId:'p',sessionId:'web:1',signal:new AbortController().signal} as ExecutionContext
- const run=async(args:Record<string,unknown>,context=ctx)=>JSON.parse(await new ChannelStreamTool('channel_read',home,'p',deps).execute({consumer:'worker',connection:'bot',conversations:['10'],...args},context))
+ const run=async(args:Record<string,unknown>,context=ctx)=>{const {action='read',...rest}=args;return JSON.parse(await new ChannelStreamTool(`channel_${action}` as 'channel_read',home,'p',deps).execute({consumer:'worker',connection:'bot',...(action==='read'?{conversations:['10']}:{}),...rest},context))}
  const append=(message:string,kind:'created'|'updated'|'deleted'='created',conversation='10',parent?:string)=>stream.append({connection:'bot',conversation,platform:'discord',kind,message,sender:'8',content:kind==='deleted'?undefined:message,...(parent?{parent}:{})})
  return {home,stream,ctx,run,append,deps,get sends(){return sends},fail(){fail=true}}
 }
@@ -63,4 +63,22 @@ test('late platform IDs append after acknowledged local progress rather than fal
  await f.append('1')
  const late=await f.run({});assert.deepEqual(late.events.map((e:any)=>e.message),['1'])
  assert.ok(late.events[0].position>first.events[0].position)
+})
+
+test('each stream tool exposes only its strict operation schema and rejects action dispatch',async t=>{
+ const f=fixture(t)
+ for(const name of ['channel_directory','channel_read','channel_ack','channel_retry','channel_send'] as const){
+  const tool=new ChannelStreamTool(name,f.home,'p',f.deps)
+  assert.equal(tool.parameters.additionalProperties,false)
+  assert.equal('action' in tool.parameters.properties!,false)
+  await assert.rejects(tool.execute({action:'ack'},f.ctx))
+ }
+ const read=new ChannelStreamTool('channel_read',f.home,'p',f.deps)
+ await assert.rejects(read.execute({consumer:'w',connection:'bot'},f.ctx))
+ await assert.rejects(f.run({conversations:['forbidden']}),/Access/)
+ const send=new ChannelStreamTool('channel_send',f.home,'p',f.deps)
+ await assert.rejects(send.execute({connection:'bot',conversation:'forbidden',content:'x',idempotencyKey:'k'},f.ctx),/Access/)
+ await f.stream.append({connection:'bot',conversation:'forbidden',platform:'discord',kind:'discovered'})
+ const directory=JSON.parse(await new ChannelStreamTool('channel_directory',f.home,'p',f.deps).execute({},f.ctx))
+ assert.deepEqual(directory.conversations,[])
 })

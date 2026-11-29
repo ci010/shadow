@@ -1,6 +1,6 @@
 # Project channel message stream
 
-`channel_directory`, `channel_read`, and `channel_send` are loadable built-ins for
+`channel_directory`, `channel_read`, `channel_ack`, `channel_retry`, and `channel_send` are loadable built-ins for
 an ordinary persistent, local, user-owned Web session in the current Project.
 Managed/platform sessions, internal children, automation-owned sessions and remote
 workdirs do not gain this capability by discovering the tools. The existing
@@ -65,7 +65,13 @@ ID), `conversation`, optional thread `parent`, `platform` and `capabilities`, pl
 retention `floor`/`next`. This is a directory of **collected/admitted** conversations,
 not an exhaustive platform inventory. Capabilities describe implemented adapters,
 not permission promises; calls still enforce scope and live platform permissions.
-Discord's old explicit directory/archive listing can help discover IDs, but private
+`discord_connections`, `discord_directory`, `discord_threads`, and
+`channel_message_get` provide separate trusted-Web platform discovery/context.
+Use `connection`, `conversation`, and `messageId` consistently. `discord_directory`
+accepts optional `guild` and guild pagination `after`; `discord_threads` requires
+`conversation` and a `guild` for active threads, or `archived:true` with optional
+`before` and `limit` for public archives. Follow `nextBefore` while `has_more`.
+Assigned discovered threads are registered for subsequent stream reads. Private
 threads, full archived-thread inventory and forum-parent posting are not supported.
 
 Use an explicit stable logical consumer, independent of the current Web session:
@@ -75,8 +81,8 @@ Use an explicit stable logical consumer, independent of the current Web session:
    locally assigned, monotonically increasing `position`; platform timestamps and
    message IDs are **not** consumption cursors. Edits/deletes and late events have
    new positions. `batch` contains the durable range and current attempt.
-3. `channel_read {"action":"ack","consumer":"support-triage-v1","connection":"BOT_ID","batch":"UUID","attempt":"run-unique-a"}`
-4. On failure, use `action:"retry"` with the same batch/attempt and `error`, then
+3. `channel_ack {"consumer":"support-triage-v1","connection":"BOT_ID","batch":"UUID","attempt":"run-unique-a"}`
+4. On failure, use `channel_retry` with the same batch/attempt and `error`, then
    read using a fresh unique attempt. A restarted running attempt must explicitly
    retry with its previous attempt before it can be reclaimed.
 
@@ -112,7 +118,7 @@ received inputs**. No full-history or exactly-once platform-delivery claim is ma
 
 ## Sending and retries
 
-`channel_send {"connection":"BOT_ID","conversation":"CHANNEL_ID","content":"answer","replyTo":"MESSAGE_ID","idempotencyKey":"answer-MESSAGE_ID-v1"}`
+`channel_send {"connection":"BOT_ID","conversation":"CHANNEL_ID","content":"answer","messageId":"MESSAGE_ID","idempotencyKey":"answer-MESSAGE_ID-v1"}`
 
 Only Discord sending is implemented. Sending rechecks the existing Project Bot and
 assignment independently of consumer progress. Mentions are suppressed; optional
@@ -212,3 +218,16 @@ Canonical resources are `v:connections/<id>/overview.json`, `sink.json` and
 skill configuration and linking an existing BOT without duplicating its
 bindings in a Workflow. `v:bots/connections` is compatibility inspection only.
 References convey context, never tool, configuration or execution authority.
+
+## Retired API and managed integration boundary
+
+The former patrol action dispatcher and its duplicate snowflake consumption/reply
+journals are no longer registered or read. Existing disk records are left intact;
+there is no cursor migration, deletion, or automatic resend. Choose a stable
+consumer and explicit history baseline using the tools above.
+
+Ordinary channel Bot `discord_history`, `discord_message_get`, and
+`discord_attachment_download` retain their independently bound authorization.
+The managed Discord integration uses a separate closed registry: it exposes scoped
+history/message reads, **not attachment download**. The trusted-Web tools do not
+extend that registry or grant attachments to managed sessions.

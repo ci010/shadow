@@ -59,7 +59,7 @@ import { discordReadMessage } from '../../channels/discord-operations.ts'
 import { collectDiscordHistory } from '../../channels/discord-stream.ts'
 import { ChannelMessageStream } from '../../channels/message-stream.ts'
 import { ChannelStreamTool } from '../../tools/channel-stream.ts'
-import { DiscordPatrolTool } from '../../tools/discord-patrol.ts'
+import { DiscordWebTool } from '../../tools/discord-web.ts'
 import { WatermarkTool } from '../../tools/watermark.ts'
 import { FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from '../../folders/picker.ts'
 import { bundledChromeAdapter } from '../../browser/chrome-adapter.ts'
@@ -2071,16 +2071,15 @@ export async function createProjectRuntime(
   }
   const channelStreamRead = new ChannelStreamTool('channel_read', workspace, project.id, channelStreamDeps)
   const channelStreamSend = new ChannelStreamTool('channel_send', workspace, project.id, channelStreamDeps)
-  for (const tool of [new ChannelStreamTool('channel_directory', workspace, project.id, channelStreamDeps),channelStreamRead,channelStreamSend]) importTool.registerBuiltin(tool.name,tool)
-  importTool.registerBuiltin('discord_patrol', new DiscordPatrolTool(workspace, project.id, {
+  for (const tool of [new ChannelStreamTool('channel_directory', workspace, project.id, channelStreamDeps),channelStreamRead,channelStreamSend,new ChannelStreamTool('channel_ack', workspace, project.id, channelStreamDeps),new ChannelStreamTool('channel_retry', workspace, project.id, channelStreamDeps)]) importTool.registerBuiltin(tool.name,tool)
+  for (const name of ['discord_connections','discord_directory','discord_threads','channel_message_get'] as const) importTool.registerBuiltin(name, new DiscordWebTool(name, project.id, {
     authorized: id => canAuthor(id) && !sessions.getSessionState(id)?.parentSessionId,
-    bots: () => botStore.list().filter(bot => bot.platform === 'discord').map(bot => ({ id: bot.id, platform: bot.platform })),
+    connections: () => botStore.list().filter(bot => bot.platform === 'discord').map(bot => ({ id: bot.id, platform: bot.platform })),
     api: bot => (path, init) => { const conversation=/^\/channels\/(\d+)/.exec(path)?.[1]; channels.assertStreamAccess(bot,conversation); return channels.trustedDiscordRequest(bot, path, init ?? {}) },
     discover: async (bot,parent,threads) => {
       const stream=new ChannelMessageStream(workspace,project.id)
       for(const conversation of threads)if(discordIntegration.streamAssigned(bot,conversation,parent))await stream.append({connection:bot,platform:'discord',conversation,parent,kind:'discovered'})
     },
-    stream: (action,args,context) => (action==='send'?channelStreamSend:channelStreamRead).execute(args,context),
   }))
   discordIntegration.attach(sessions, channels.discordTransport(), (request, context) => channels.executeOperation(request, context))
   directoryBots.setChannelOperations((request,context)=>channels.executeOperation(request,context))

@@ -79,7 +79,7 @@ test('saved enabled Discord Bots retry even after failed adapter was removed', a
 // Trusted Web patrol has a distinct host-owned path, not the ingress sender route.
 test('trusted Discord transport selects only current Project Bot and guards connected adapter', async t => {
   const { DiscordChannel } = await import('./discord.ts')
-  const root = join(process.cwd(), '.test-data', `discord-patrol-${randomUUID()}`)
+  const root = join(process.cwd(), '.test-data', `discord-network-${randomUUID()}`)
   mkdirSync(root, { recursive: true })
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const store = new BotInstanceStore({ projectId: 'patrol', path: join(root, 'bots.json') })
