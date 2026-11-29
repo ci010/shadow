@@ -18,7 +18,7 @@ import { AbstractChannel, ChannelConnectionError } from './base.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
 import { parseYieldRequest, type YieldRequest } from '../sessions/yield-contract.ts'
 import { discordPermissions, discordRecord, DiscordPermission as Permission, isDiscordId } from './discord-permissions.ts'
-import { DISCORD_READ_OPERATIONS, discordHistoryArguments, discordMessageArguments, type ChannelOperationRequest, type ChannelOperationTarget } from './operations.ts'
+import { DISCORD_READ_OPERATIONS, discordAttachmentArguments, discordHistoryArguments, discordMessageArguments, type ChannelOperationRequest, type ChannelOperationTarget } from './operations.ts'
 import { DISCORD_CONTENT_NOTICE, discordReadHistory, discordReadMessage } from './discord-operations.ts'
 import { discordBotIdentity, discordDirectory, discordMembers, inspectDiscordConversation, inspectDiscordReceipt } from './discord-directory.ts'
 import type { DiscordAdapterIntegration, DiscordBinding } from './integration-contract.ts'
@@ -629,6 +629,24 @@ export class DiscordChannel extends AbstractChannel {
   }
 
   async executeOperation(request: ChannelOperationRequest, target: ChannelOperationTarget): Promise<unknown> {
+    if (request.name === 'discord_attachment_download') {
+      const input = discordAttachmentArguments.parse(request.args)
+      // Deliberately ignore integration history scopes: downloads never widen beyond this conversation.
+      await this.assertReadAccess(target)
+      const data = await this.api(`/channels/${target.chatId}/messages/${input.messageId}`, { signal: target.signal })
+      discordReadMessage(data, target.chatId, input.messageId)
+      const attachments = discordRecord(data).attachments
+      const attachment = Array.isArray(attachments) ? attachments.map(discordRecord).find(item => item.id === input.attachmentId) : undefined
+      if (!attachment) throw new Error('Attachment not found in the current conversation message.')
+      const bytes = await this.fetchAttachmentBytes(attachment, target.signal)
+      await this.assertReadAccess(target)
+      this.assertConnection()
+      target.signal.throwIfAborted()
+      const filename = typeof attachment.filename === 'string' ? attachment.filename : 'attachment'
+      const extension = /^\.[a-zA-Z0-9]{1,16}$/.test(extname(filename)) ? extname(filename) : ''
+      const path = await saveToUploads(this.workspace, this.logicalSessionId(target.chatId), `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`, bytes)
+      return { path, filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
+    }
     if (request.name !== 'discord_history' && request.name !== 'discord_message_get') {
       throw new Error('Operation is not implemented for Discord.')
     }
@@ -1396,6 +1414,43 @@ export class DiscordChannel extends AbstractChannel {
    * Download a Discord attachment, cache it under the session's uploads dir,
    * and return the local relative path (e.g. "uploads/discord_123.png").
    */
+  private async fetchAttachmentBytes(attachment: Record<string, unknown>, signal?: AbortSignal): Promise<Uint8Array> {
+    const maxBytes = 25 * 1024 * 1024
+    if (typeof attachment.url !== 'string') throw new Error('Missing Discord attachment URL')
+    const source = new URL(attachment.url)
+    if (source.protocol !== 'https:' || source.username || source.password || source.port && source.port !== '443' ||
+      !['cdn.discordapp.com', 'media.discordapp.net'].includes(source.hostname) || !source.pathname.startsWith('/attachments/')) {
+      throw new Error('Unsupported Discord attachment source')
+    }
+    if (typeof attachment.size === 'number' && attachment.size > maxBytes) throw new Error('Discord attachment exceeds 25 MiB limit')
+    // Never use the authenticated API helper, and never follow a CDN redirect.
+    const response = await this.request(source, { signal, redirect: 'error' })
+    if (!response.ok) { await response.body?.cancel(); throw new Error(`Discord attachment download failed (${response.status})`) }
+    if (Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel(); throw new Error('Discord attachment exceeds 25 MiB limit')
+    }
+    if (!response.body) throw new Error('Discord attachment response has no body')
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      while (true) {
+        signal?.throwIfAborted()
+        const item = await reader.read()
+        if (item.done) break
+        size += item.value.byteLength
+        if (size > maxBytes) throw new Error('Discord attachment exceeds 25 MiB limit')
+        chunks.push(item.value)
+      }
+      signal?.throwIfAborted()
+    } catch (error) { await reader.cancel().catch(() => {}); throw error }
+    finally { reader.releaseLock() }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+    return bytes
+  }
+
   private async downloadAttachment(
     attachment: Record<string, unknown>,
     sessionId: string,
@@ -1406,18 +1461,7 @@ export class DiscordChannel extends AbstractChannel {
     if (!url || !filename) return null
 
     try {
-      const source = new URL(url)
-      if (source.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net'].includes(source.hostname) ||
-        !source.pathname.startsWith('/attachments/')) throw new Error('Unsupported Discord attachment source')
-      const res = await this.request(url, { signal })
-      if (!res.ok) {
-        console.warn(
-          `[discord] Failed to download attachment ${filename}: ${res.status}`,
-        )
-        return null
-      }
-
-      const buf = new Uint8Array(await res.arrayBuffer())
+      const buf = await this.fetchAttachmentBytes(attachment, signal)
 
       const ext = extname(filename) || ''
       const saveName = `discord_${attachment.id ?? Date.now()}${ext}`

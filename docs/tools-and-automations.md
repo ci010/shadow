@@ -591,7 +591,7 @@ remote-workdir limitations.
 
 Legacy channel API operations are dynamic tools, not additions to the base tool list.
 Read `v:tools/channel_operations`, `v:tools/discord_history` or
-`v:tools/discord_message_get`, `v:tools/feishu_history` or
+`v:tools/discord_message_get`, `v:tools/discord_attachment_download`, `v:tools/feishu_history` or
 `v:tools/feishu_message_get` for contracts, then use `invoke_tool`.
 
 ```js
@@ -599,10 +599,18 @@ invoke_tool({ name: "channel_operations", args: {} })
 invoke_tool({ name: "discord_history", args: { limit: 20 } })
 invoke_tool({ name: "discord_history", args: { limit: 20, before: "<nextBefore>" } })
 invoke_tool({ name: "discord_message_get", args: { messageId: "<native Discord message ID>" } })
+invoke_tool({ name: "discord_attachment_download", args: { messageId: "<native Discord message ID>", attachmentId: "<attachment ID from the message>" } })
 invoke_tool({ name: "feishu_history", args: { limit: 20 } })
 invoke_tool({ name: "feishu_history", args: { pageToken: "<nextPageToken>" } })
 invoke_tool({ name: "feishu_message_get", args: { messageId: "<native Feishu message ID>" } })
 ```
+
+Discord attachment downloads refresh the message before selecting the attachment ID and
+return `path` (session-relative `uploads/...`), original `filename`, `mime`, and actual
+byte `size`. The 25 MiB limit applies both to declared and streamed sizes. Only HTTPS
+Discord attachment CDN hosts are allowed; redirects are rejected and Bot credentials
+are never sent to the CDN. Files remain untrusted external content. This operation
+is not added to the separate closed integration-history registry.
 
 The runtime binds every operation to the current Project, bot instance and
 conversation. Arguments cannot override the bot, target, sender or credentials.

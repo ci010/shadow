@@ -17,6 +17,8 @@ export const discordHistoryArguments = z.object({
 
 export const discordMessageArguments = z.object({ messageId: discordId, channelId: discordId.optional() }).strict()
 
+export const discordAttachmentArguments = z.object({ messageId: discordId, attachmentId: discordId }).strict()
+
 export const feishuHistoryArguments = z.object({
   limit: z.number().int().min(1).max(50).optional(),
   pageToken: z.string().min(1).max(4096).optional(),
@@ -26,12 +28,13 @@ export const feishuMessageArguments = z.object({ messageId: z.string().regex(/^o
 
 export type ChannelOperationRequest =
   | { name: 'discord_history'; args: z.infer<typeof discordHistoryArguments> }
+  | { name: 'discord_attachment_download'; args: z.infer<typeof discordAttachmentArguments> }
   | { name: 'discord_message_get'; args: z.infer<typeof discordMessageArguments> }
   | { name: 'feishu_history'; args: z.infer<typeof feishuHistoryArguments> }
   | { name: 'feishu_message_get'; args: z.infer<typeof feishuMessageArguments> }
 
 export type ChannelOperation = ChannelOperationRequest['name']
-export const DISCORD_READ_OPERATIONS = ['discord_history', 'discord_message_get'] as const
+export const DISCORD_READ_OPERATIONS = ['discord_history', 'discord_message_get', 'discord_attachment_download'] as const
 export const FEISHU_READ_OPERATIONS = ['feishu_history', 'feishu_message_get'] as const
 
 export interface ChannelOperationContext extends MessageContext {

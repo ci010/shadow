@@ -15,9 +15,10 @@ import type { ChannelOperationContext } from '../channels/operations.ts'
 import type { ChannelId } from '../channels/setup-contract.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { SessionState } from '../sessions/session-store.ts'
+import { readMediaFile } from '../utils/paths.ts'
 import { channelMessageInput, inputContext } from '../sessions/input.ts'
 import type { ExecutionContext } from './context.ts'
-import { channelTools, ChannelOperationsTool, DiscordHistoryTool, DiscordMessageGetTool } from './channel.ts'
+import { channelTools, ChannelOperationsTool, DiscordHistoryTool, DiscordMessageGetTool, DiscordAttachmentDownloadTool } from './channel.ts'
 import { ImportTool } from './load-tool.ts'
 import { InvokeTool } from './invoke-tool.ts'
 import { SessionTools, Tools } from './registry.ts'
@@ -73,7 +74,7 @@ async function fixture(t: TestContext, platform: ChannelId = 'discord', count = 
     if (name !== 'discord') return new OtherChannel(name, bus, bot)
     assert.ok(config.channels.discord)
     assert.ok(config.channels.discord.token)
-    const channel = new ReadyDiscord(bus, bot, { ...config.channels.discord, allowFrom: ['400'], token: config.channels.discord.token })
+    const channel = new ReadyDiscord(bus, bot, { ...config.channels.discord, workspace, allowFrom: ['400'], token: config.channels.discord.token })
     created.push(channel)
     return channel
   } })
@@ -110,6 +111,7 @@ async function fixture(t: TestContext, platform: ChannelId = 'discord', count = 
   const botMember = { user: { id: '300', bot: true }, roles: [] }
   let history: unknown = [message('800'), message('799')]
   let single: unknown = message()
+  let cdn: (() => Response) | undefined
   const calls: Array<{ url: URL; token: string; signal: AbortSignal }> = []
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     assert.ok(init?.signal)
@@ -118,6 +120,11 @@ async function fixture(t: TestContext, platform: ChannelId = 'discord', count = 
     const path = url.pathname.replace('/api/v10', '')
     const token = new Headers(init.headers).get('Authorization')!
     calls.push({ url, token, signal: init.signal })
+    if (url.hostname === 'cdn.discordapp.com') {
+      assert.equal(token, null, 'CDN must never receive Bot credentials')
+      assert.equal(init.redirect, 'error')
+      return cdn ? cdn() : new Response(new Uint8Array([0, 255, 13, 10]))
+    }
     if (path === '/channels/100/messages') return Response.json(history)
     if (path === '/channels/100/messages/800') return Response.json(single)
     const data = ({
@@ -130,6 +137,7 @@ async function fixture(t: TestContext, platform: ChannelId = 'discord', count = 
   })
   return { manager, store, bots, created, importer, invoke, baseTools, tools, workspace, context,
     destination, parent, roles, actor, botMember, calls,
+    cdn(value: () => Response) { cdn = value },
     history(value: unknown) { history = value }, single(value: unknown) { single = value },
     discovery: new ChannelOperationsTool(manager), historyTool: new DiscordHistoryTool(manager),
     messageTool: new DiscordMessageGetTool(manager) }
@@ -146,7 +154,7 @@ test('channel tools are discovered lazily, not added to base tools or granted by
   assert.equal(f.tools.hasDynamic('discord_history'), true)
   assert.equal(f.calls.length, 0)
   const operations = JSON.parse(await f.discovery.execute({}, f.context()))
-  assert.deepEqual(operations.operations, ['discord_history', 'discord_message_get'])
+  assert.deepEqual(operations.operations, ['discord_history', 'discord_message_get', 'discord_attachment_download'])
   assert.match(operations.authorization, /not permission/)
   assert.equal(f.calls.length, 0)
   f.roles[0].permissions = String(P.view)
@@ -467,3 +475,42 @@ for (const action of ['reconnect', 'replace', 'stop'] as const) {
     assert.ok(f.calls.every(call => call.token === 'Bot synthetic-A-0'))
   })
 }
+
+
+test('attachment download refreshes message, writes exact session bytes, and rejects unsafe or unauthorized requests', async t => {
+  const f = await fixture(t)
+  const tool = new DiscordAttachmentDownloadTool(f.manager)
+  const args = { messageId: '800', attachmentId: '600' }
+  const attachment = { id: '600', filename: 'sample.bin', size: 4, content_type: 'application/octet-stream', url: 'https://cdn.discordapp.com/attachments/100/600/sample.bin?ex=fresh' }
+  f.single({ ...message(), attachments: [attachment] })
+  const result = JSON.parse(await tool.execute(args, f.context()))
+  assert.equal(result.filename, 'sample.bin')
+  assert.equal(result.size, 4)
+  assert.equal(result.mime, 'application/octet-stream')
+  assert.deepEqual(Array.from((await readMediaFile(f.workspace, f.context().sessionId, result.path)).data), [0, 255, 13, 10])
+  assert.ok(f.calls.some(call => call.url.pathname.endsWith('/messages/800')))
+  await assert.rejects(tool.execute({ ...args, url: attachment.url }, f.context()))
+  await assert.rejects(tool.execute({ ...args, attachmentId: '601' }, f.context()), /not found/)
+  for (const url of ['http://cdn.discordapp.com/attachments/a', 'https://127.0.0.1/attachments/a', 'https://cdn.discordapp.com.evil.test/attachments/a', 'https://user:pass@cdn.discordapp.com/attachments/a', 'https://cdn.discordapp.com:444/attachments/a', 'https://cdn.discordapp.com/not-attachments/a']) {
+    f.single({ ...message(), attachments: [{ ...attachment, url }] })
+    await assert.rejects(tool.execute(args, f.context()), /Unsupported/)
+  }
+  f.single({ ...message(), attachments: [{ ...attachment, size: 26 * 1024 * 1024 }] })
+  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
+  f.single({ ...message(), channel_id: '999', attachments: [attachment] })
+  await assert.rejects(tool.execute(args, f.context()))
+  f.single({ ...message(), attachments: [attachment] })
+  for (const status of [302, 403, 404, 500]) {
+    f.cdn(() => new Response(null, { status, headers: { location: 'http://127.0.0.1/' } }))
+    await assert.rejects(tool.execute(args, f.context()), /download failed/)
+  }
+  f.cdn(() => new Response('x', { headers: { 'content-length': String(26 * 1024 * 1024) } }))
+  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
+  f.cdn(() => new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(26 * 1024 * 1024)); controller.close() } })))
+  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
+  f.roles[0].permissions = String(P.view)
+  await assert.rejects(tool.execute(args, f.context()), /Read Message History/)
+  await assert.rejects(tool.execute(args, { ...f.context(), senderId: '999' }), /authorized/)
+  await assert.rejects(tool.execute(args, { ...f.context(), remoteWorkdir: {} }), /remote workdirs/)
+  await assert.rejects(tool.execute(args, { ...f.context(), signal: AbortSignal.abort() }), /abort/i)
+})
