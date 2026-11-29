@@ -5,7 +5,7 @@ import { transaction } from '../utils/sqlite.ts'
 import type { SessionTraceResponse, SessionTraceSpan } from './session-trace.ts'
 
 const EXECUTION_SPAN_NAMES_SQL =
-  "'session.processMessage', 'agent.loop', 'agent.chat', 'agent.tool'"
+  "'session.processMessage', 'agent.loop', 'agent.chat', 'agent.tool', 'session.follow_up.decision'"
 
 // ─── SQLite Storage ──────────────────────────────────────────────────────────
 

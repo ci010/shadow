@@ -1,3 +1,4 @@
+import packageInfo from '../../package.json' with { type: 'json' }
 import { imagePartSizeMetadata } from '../utils/image-size-metadata.ts'
 import type { OtelStore } from '../otel/store.ts'
 import type { SessionTraceResponse } from '../otel/session-trace.ts'
@@ -10,6 +11,7 @@ export interface DiagnosisSource {
   getState(sessionId: string): SessionState | null | Promise<SessionState | null>
   readRecords(physicalId: string): AsyncIterable<Record<string, unknown>>
   querySpans?: OtelStore['querySessionSpans']
+  followUpSnapshot?: (sessionId: string) => { schedulerStarted: boolean; eligible: boolean; pendingInput: boolean; pendingYield: boolean; pendingQuestion: boolean } | undefined
   captures?: (sessionId: string) => PromptCapture[] | undefined
 }
 
@@ -219,6 +221,19 @@ export async function createSessionDiagnosis(
   const collectionLimit = exporting ? Infinity : 100
   const projection = exporting ? diagnosisProjection(Infinity, Infinity, Infinity)
     : diagnosisProjection(query.textLimit, query.view === 'summary' ? 80_000 : 500_000)
+  const followUpState = {
+    observedAt: new Date().toISOString(), scope: 'logical-session-at-collection' as const,
+    completed: state.completed ?? 'unknown', completedAt: state.completedAt ?? 'unknown',
+    planStatus: state.followUp === undefined ? 'absent' : state.followUp === null ? 'disabled' : 'set',
+    // Plan text is user content; deliberately export only structural timing evidence.
+    after: state.followUp?.after ?? null,
+    receipt: state.sessionFollowUp ? {
+      phase: state.sessionFollowUp.phase, inputId: state.sessionFollowUp.inputId,
+      dueAt: state.sessionFollowUp.dueAt, startedAt: state.sessionFollowUp.startedAt, wakes: state.sessionFollowUp.wakes,
+    } : null,
+    runtime: source.followUpSnapshot?.(sessionId) ?? 'unknown',
+    historicalState: 'unknown',
+  }
   const records: Array<{
     id: string; index: number; turn: number; role: string; timestamp?: string; name?: string
     callId?: string; content: Json; toolCalls: Array<{ id?: string; name?: string; arguments: Json }>; usage?: Json
@@ -316,6 +331,19 @@ export async function createSessionDiagnosis(
       parentSessionId: state.parentSessionId ?? state.parent?.id ?? null,
       parentPhysicalId: state.parent?.physicalId,
       previousPhysicalId: segmentIndex > 0 ? physicalSessionId(state, segmentIndex - 1) : null,
+    },
+    runtime: { observedAt: startedAt, applicationVersion: packageInfo.version, nodeVersion: process.versions.node,
+      historicalVersion: 'unknown', buildRevision: 'unknown' },
+    followUp: {
+      ...followUpState,
+      decisions: trace?.entries.filter(span => span.name === 'session.follow_up.decision').map(span => ({
+        traceId: span.traceId, spanId: span.spanId, startTime: span.startTime,
+        attributes: Object.fromEntries(Object.entries(span.attributes).filter(([key]) => [
+          'follow_up.evidence_version', 'follow_up.decision', 'follow_up.completed', 'follow_up.plan',
+          'follow_up.phase', 'follow_up.input_id', 'follow_up.due_at', 'follow_up.wakes', 'follow_up.pending_question',
+        ].includes(key)).map(([key, value]) => [key, diagnosisProjection(160).project(value)])),
+      })) ?? [],
+      note: 'Decisions are newly instrumented retained trace evidence in the loaded trace page, not a complete audit log. Missing historical decisions and ask state are unknown; current state does not reconstruct them.',
     },
     overview: {
       scope: 'returned-records' as const,

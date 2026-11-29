@@ -307,3 +307,46 @@ test('export rejects ambiguous pagination and non-advancing trace cursors', asyn
     querySpans: () => ({ sessionId: 'broken', entries: [], hasMore: true }),
   }, 'broken', query('mode=export')), /did not advance/)
 })
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: follow-up diagnosis separates current state from retained historical decisions`, async () => {
+    await withTempWorkspace(async root => {
+      const store = new Store(root)
+      const otel = new OtelStore(join(root, 'otel.db'))
+      try {
+        await store.saveState('web:case', { sessionId: 'web:case', segmentIndex: 1,
+          completed: true, followUp: { next: 'private-plan-text', after: 5 },
+          sessionFollowUp: { phase: 'self_check', inputId: 'wake-id', wakes: 1, startedAt: 10, dueAt: 0 } })
+        otel.ingestTraces({ resourceSpans: [{ scopeSpans: [{ spans: [{
+          traceId: 'trace', spanId: 'gate', name: 'session.follow_up.decision',
+          startTimeUnixNano: '1000000000', endTimeUnixNano: '2000000000',
+          attributes: Object.entries({ sessionId: 'web:case', physicalSessionId: 'web_case-0',
+            'follow_up.decision': 'final_blocked', 'follow_up.pending_question': 'false',
+            'follow_up.completed': 'false', 'follow_up.plan': 'absent' }).map(([key, stringValue]) => ({ key, value: { stringValue } })),
+        }] }] }] })
+        const source: DiagnosisSource = { getState: id => store.getState(id), readRecords: id => store.readSessionLog(id),
+          querySpans: q => otel.querySessionSpans(q), followUpSnapshot: () => ({ schedulerStarted: true,
+            eligible: true, pendingQuestion: false, pendingInput: false, pendingYield: false }) }
+        const old = await createSessionDiagnosis(source, 'web:case', query('physicalId=web_case-0'))
+        assert.equal(old.followUp.completed, true)
+        assert.equal(old.followUp.scope, 'logical-session-at-collection')
+        assert.equal(old.followUp.historicalState, 'unknown')
+        assert.equal(old.followUp.decisions.length, 1)
+        assert.equal(old.followUp.decisions[0].attributes['follow_up.completed'], 'false')
+        assert.equal(old.followUp.decisions[0].attributes['follow_up.decision'], 'final_blocked')
+        assert.ok(!JSON.stringify(old).includes('private-plan-text'))
+        assert.match(old.runtime.applicationVersion, /^\d/)
+        assert.equal(old.runtime.historicalVersion, 'unknown')
+        const current = await createSessionDiagnosis(source, 'web:case', query('mode=export'))
+        assert.equal(current.followUp.decisions.length, 0)
+        const legacy = await createSessionDiagnosis({ ...source, followUpSnapshot: undefined,
+          getState: () => ({ sessionId: 'legacy', segmentIndex: 0 }) }, 'legacy', query())
+        assert.equal(legacy.followUp.completed, 'unknown')
+        assert.equal(legacy.followUp.runtime, 'unknown')
+      } finally {
+        otel.close()
+        if (store instanceof SqliteSessionStore) store.close()
+      }
+    })
+  })
+}

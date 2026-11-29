@@ -2264,6 +2264,7 @@ export async function createProjectRuntime(
       readRecords: id => sessionStore.readSessionLog(id),
       querySpans: query => otelStore.querySessionSpans(query),
       captures: id => sessions.getPromptCaptures(id),
+      followUpSnapshot: id => sessions.followUpDiagnosis(id),
     }, {
       authorize: dependencies.authorize,
       assertAccess: id => sessions.assertFolderAccess(id),

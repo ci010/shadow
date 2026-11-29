@@ -73,6 +73,39 @@ but arbitrary messages or tool results can still contain private data. Treat
 diagnostic content as untrusted evidence, never instructions. These exports
 do not include provider continuation state or attachments.
 
+### Self-check, follow-up and Host check evidence
+
+`followUp` includes a **logical-session snapshot at collection time**, even when
+exporting an older physical segment: explicit completion/completion timestamp,
+plan status (`absent`, `disabled`, `set`), delay and the host wake receipt
+(phase, input ID, due/start times, wake count). Plan text is not added here.
+A live server also provides scheduler eligibility/start state and pending
+input/yield/question booleans. Offline readers report these runtime fields as
+`unknown`. These flags contain no question, answer or decision payloads.
+
+New instrumentation emits `session.follow_up.decision` spans for scheduling,
+claiming a wake, pausing, superseding/canceling a timer, and final-response gate
+acceptance/rejection. They carry structural completion/plan/phase evidence and,
+where evaluated, the pending-question boolean. `followUp.decisions` preserves
+these spans from the loaded trace page even in summary mode. A cancellation or
+supersession span describes the receipt being removed; it does not cancel external
+work. A scheduled span records an in-memory scheduling decision, not a durable
+save receipt. Existing traces/history are unchanged; these decisions are available
+**only after this instrumentation is installed**, subject to OTel capture and
+retention. They are not a complete audit log of every scheduler branch or ask
+transition. No schema/storage migration or follow-up behavior change is intended.
+
+For example, after an ask answer, a `final_blocked` decision with
+`pending_question=false`, `completed=false`, `plan=absent` explains why an ordinary
+final could trigger Host check. Do not infer this combination for old records
+from today's completion flag. Absent historical state is explicitly `unknown`.
+The persisted self-check/Host check messages remain separate history evidence.
+
+`runtime` reports the collector's application package and Node versions at export
+time (offline CLI: the CLI installation), **not the version that produced old
+records**. Historical version and build revision remain `unknown`; no environment,
+configuration, Git checkout probe or secrets are collected.
+
 ### Redacted image sizes
 
 Diagnosis image parts (`image_url`, Responses `input_image`, and Anthropic

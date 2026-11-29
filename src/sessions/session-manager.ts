@@ -19,6 +19,7 @@ import { validateFreshAutomationState } from './fresh-automation-state.ts'
 import { createHash } from 'node:crypto'
 import { retirementReceiptSchema, type RetirementReceipt } from './retirement-contract.ts'
 import { trace } from '@opentelemetry/api'
+import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
 import { StartupTimings } from '../runtime/startup-timings.ts'
 import { parseSessionName, SESSION_NAME_MAX_LENGTH } from './session-name.ts'
 import { parseResponseContext, reconcileResponseContinuity } from './response-context.ts'
@@ -2073,7 +2074,12 @@ ${JSON.stringify(request)}`,
         sess.prepareSessionFollowUp = input => this.claimSessionFollowUp(sessionId, input)
         sess.supersedeFollowUpForWorkNotice = input => this.supersedeScheduledSessionFollowUp(sessionId, input)
         sess.settleFollowUpTurn = fact => this.settleSessionFollowUp(ctx.state, fact)
-        sess.isFollowUpSettled = () => ctx.state.completed === true || !!ctx.state.followUp || this.hasFollowUpQuestion(sessionId)
+        sess.isFollowUpSettled = () => {
+          const pendingQuestion = this.hasFollowUpQuestion(sessionId)
+          const allowed = ctx.state.completed === true || !!ctx.state.followUp || pendingQuestion
+          recordFollowUpDecision(ctx.state, allowed ? 'final_allowed' : 'final_blocked', pendingQuestion)
+          return allowed
+        }
       }
       this.sessions[sessionId] = sess
       return sess
@@ -2100,6 +2106,17 @@ ${JSON.stringify(request)}`,
   private canFollowUp(state: SessionState): boolean {
     return !!this.deps.projectId && isOwnerSession(state, this.deps.projectId)
       && !state.channelBoundary && !state.automaticWork && !this.isManagedConversation(state.sessionId)
+  }
+
+  /** Read-only export-time snapshot; no question text or request payloads. */
+  followUpDiagnosis(id: string) {
+    const state = this.getSessionState(id)
+    if (!state) return undefined
+    return {
+      schedulerStarted: this.sessionFollowUpsStarted, eligible: this.canFollowUp(state),
+      pendingInput: !!this.inputs.get(id, true), pendingYield: !!this.yields.get(id),
+      pendingQuestion: this.hasFollowUpQuestion(id),
+    }
   }
 
   private hasFollowUpQuestion(id: string): boolean {
@@ -2144,6 +2161,7 @@ ${JSON.stringify(request)}`,
       return
     }
     state.sessionFollowUp = nextFollowUp(state, phase || state.followUp ? prior : undefined, Date.now(), crypto.randomUUID())
+    if (state.sessionFollowUp) recordFollowUpDecision(state, 'scheduled', false)
   }
 
   /** Only an explicit plan may inspect a still-running process. Do not use the
@@ -2214,6 +2232,7 @@ ${JSON.stringify(request)}`,
       const entry = { ...state.sessionFollowUp, dueAt: 0 }
       await this.store.saveState(id, { ...state, sessionFollowUp: entry })
       state.sessionFollowUp = entry
+      recordFollowUpDecision(state, 'paused', this.hasFollowUpQuestion(id))
       this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
       return true
     })
@@ -2236,6 +2255,7 @@ ${JSON.stringify(request)}`,
         const entry = { ...state.sessionFollowUp, dueAt: 0, wakes: state.sessionFollowUp.wakes + 1 }
         await this.store.saveState(id, { ...state, sessionFollowUp: entry })
         state.sessionFollowUp = entry
+        recordFollowUpDecision(state, 'claimed', false)
         this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
         return true
       })
@@ -2255,6 +2275,7 @@ ${JSON.stringify(request)}`,
       if (!state?.sessionFollowUp?.dueAt || !this.canFollowUp(state)) return undefined
       const prior = state.followUp
       await this.store.saveState(id, { ...state, followUp: undefined, sessionFollowUp: undefined })
+      recordFollowUpDecision(state, 'superseded', this.hasFollowUpQuestion(id))
       delete state.followUp
       delete state.sessionFollowUp
       this.armSessionFollowUps()
@@ -2278,6 +2299,7 @@ ${JSON.stringify(request)}`,
       const state = this.sessionStates[id]
       if (!state || !this.canFollowUp(state) || !state.sessionFollowUp && !state.followUp) return
       await this.store.saveState(id, { ...state, followUp: null, sessionFollowUp: undefined })
+      recordFollowUpDecision(state, 'cancelled', this.hasFollowUpQuestion(id))
       state.followUp = null
       delete state.sessionFollowUp
       this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
