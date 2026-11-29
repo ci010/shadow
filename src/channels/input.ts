@@ -21,7 +21,7 @@ export function channelInputSource(message: InboundMessage): InputRoute & { pare
     if (!location || location.id !== message.chatId) throw new ChannelAdmissionError('Verified Discord location required', 403)
     return { source: { type: 'discord', id: address.botInstanceId }, kind: 'message',
       topic: location.type === 1 ? `dm:${location.recipientId}` : `guild:${location.guildId}:channel:${location.id}`,
-      ...(location.parentId ? { parents: [`guild:${location.guildId}:channel:${location.parentId}`] } : {}) }
+      ...([10, 11].includes(location.type) && location.parentId ? { parents: [`guild:${location.guildId}:channel:${location.parentId}`] } : {}) }
   }
   return { source: { type: message.channel, id: address.botInstanceId }, kind: 'message', topic: message.chatId }
 }

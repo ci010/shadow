@@ -248,8 +248,10 @@ export class DiscordIntegration implements ConversationPolicies {
   streamAssigned(connectionId:string, conversation:string, parent?:string): boolean {
     const bot=this.options.bots.get(connectionId)
     if(this.closed || !bot.enabled || bot.platform !== 'discord') return false
-    const bindings=this.options.store.bindings().filter(b=>b.botInstanceId===connectionId&&b.enabled)
-    return bindings.some(b=>b.target.kind==='channel' && (b.target.channelId===conversation || !!parent && b.target.channelId===parent && b.inheritThreads))
+    const bindings=this.options.store.bindings().filter(b=>b.botInstanceId===connectionId)
+    const exact=bindings.find(b=>b.target.kind==='channel' && b.target.channelId===conversation)
+    if(exact) return exact.enabled && !exact.observation
+    return bindings.some(b=>b.enabled && !b.observation && b.target.kind==='channel' && !!parent && b.target.channelId===parent && b.inheritThreads)
   }
 
   resolve(sessionId: string): ResolvedConversationPolicy | undefined {

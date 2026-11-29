@@ -269,7 +269,7 @@ test('Discord source address projections reuse ids and supply strict subscriptio
   const thread = channelSourceAddresses({ ...source, kind: 'thread', conversationId: '200000000000000004', parentId: source.conversationId }, [binding])
   assert.equal(thread.conversation, undefined)
   assert.deepEqual(thread.parent!.subscription, first.subscription)
-  assert.match(thread.parent!.requires, /Explicit inheritThreads:true/)
+  assert.match(thread.parent!.requires, /Write inheritThreads:true/)
 })
 
 // Stored bytes can be authentic yet no longer satisfy today's configuration schema.

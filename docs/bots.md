@@ -631,6 +631,16 @@ native SDKs or host access.
 
 ## Discord-specific declarations
 
+New root-channel assignments include existing and future native public threads
+(`inheritThreads:true`). Referencing a thread for assignment targets its parent
+channel. The same BOT.md handles the root and its threads, while each thread keeps
+its own session, reply destination, trigger and authorization checks. This does not
+include category siblings or private threads, and does not replay passive history.
+Already-published explicit `inheritThreads:false` remains unchanged: an owner must
+reassign, or explicitly edit to `true` and reload/publish, to enable inheritance.
+Existing exact thread bindings are preserved; conflicting BOT subscribers fail
+closed rather than silently deleting bindings or preferring one BOT.
+
 In addition to the shared Bot-wide read grant, optional Discord scopes are
 `readDomains` and `discordHistory`. BOTs can also declare prompt-only `skills`. Discord bindings use `platform: "discord"` plus the
 validated Discord binding contract (`src/channels/integration-contract.ts`): stable

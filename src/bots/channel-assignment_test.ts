@@ -23,7 +23,7 @@ test('referenced parent channel resolves an exact stable rule; direct thread and
   assert.equal(again.binding.platform === 'discord' && again.binding.id, assigned.binding.platform === 'discord' && assigned.binding.id)
   assert.equal(JSON.parse(again.content).bindings.length, 1)
   assert.equal(JSON.parse(again.content).subscriptions.length, 1)
-  assert.throws(() => assignChannelSource(files, source, policy), /top-level/)
+  assert.equal(assignChannelSource(files, source, policy).binding.platform, 'discord')
   assert.throws(() => assignChannelSource(files, { version: 1, projectId: 'p', platform: 'discord', connectionId: 'connection', conversationId: '300', kind: 'direct', recipientId: '500', botUserId: '900' }, policy), /top-level/)
   assert.deepEqual(JSON.parse(assignChannelSource(again.files, parentSource, { ...policy, enabled: false }).content).subscriptions, [])
 })
@@ -76,12 +76,12 @@ test('parent scope resolves one explicit inherited rule from trusted child ances
   assert.equal(first.binding.platform === 'discord' && first.binding.id, second.binding.platform === 'discord' && second.binding.id)
   assert.equal(JSON.parse(second.content).bindings.length, 1)
   assert.equal(JSON.parse(second.content).subscriptions.length, 1)
-  assert.throws(() => assignChannelSource(files, source, policy, 'parent'), /explicit inheritThreads/)
+  assert.equal((assignChannelSource(files, source, policy, 'parent').binding as { inheritThreads: boolean }).inheritThreads, true)
   assert.throws(() => assignChannelSource(files, { ...source, kind: 'channel', parentId: undefined }, parentPolicy, 'parent'), /verified public Discord thread/)
   assert.throws(() => assignChannelSource(files, { version: 1, projectId: 'p', platform: 'feishu', connectionId: 'connection', conversationId: 'om_thread', kind: 'thread', parentId: 'oc_group' }, { enabled: true, trigger: 'mention', tools: [], allowFrom: [], inheritThreads: true }, 'parent'), /verified public Discord thread/)
-  // An inherited policy on a referenced child cannot silently promote it to a parent rule.
-  assert.throws(() => assignChannelSource(files, source, parentPolicy), /top-level/)
-  assert.throws(() => assignChannelSource(files, source, policy), /top-level/)
+  // A trusted thread reference resolves its native parent without an internal switch.
+  assert.deepEqual((assignChannelSource(files, source, parentPolicy).binding as { target: unknown }).target, (first.binding as { target: unknown }).target)
+  assert.equal(assignChannelSource(files, source, policy).binding.platform, 'discord')
 })
 
 
@@ -137,4 +137,38 @@ test('shared production assignment validation rejects another Project, mismatche
     const invalid = parseBot(assignChannelSource(files, { ...origin, platform: 'feishu' }, { enabled: true, trigger: 'mention', tools: [] }).files)
     await assert.rejects(() => validateServiceAssignments('p', bots, invalid, [], folder), /matching connection platform/)
   })
+})
+
+
+test('new root authoring includes public descendants but never category siblings or private threads; old false stays false', async () => {
+  const assigned = assignChannelSource(files, parentSource, policy)
+  const bot = parseBot(assigned.files)
+  assert.equal(bot.bindings[0]?.platform === 'discord' && bot.bindings[0].inheritThreads, true)
+  const router = new InputRouter<unknown, boolean>('p', { listeners: () => botInputListeners(bot), deliver: async target => { assert.deepEqual(target, { kind: 'bot', id: 'support' }); return true } })
+  const message = (id: string, type: number, parentId: string | null): InboundMessage => ({ channel: 'discord', chatId: id, channelAddress: { projectId: 'p', botInstanceId: 'connection', platform: 'discord', conversationId: id }, messageId: id, senderId: '500', timestamp: new Date().toISOString(), content: 'hello', channelLocation: { id, type, parentId, guildId: '100', name: null, guildName: null, parentName: null, recipientId: null } })
+  for (const [id, type, parent, expected] of [['200', 0, 'category', true], ['existing', 11, '200', true], ['new', 11, '200', true], ['private', 12, '200', undefined], ['sibling', 0, '200', undefined], ['category', 4, '200', undefined], ['foreign', 11, 'other', undefined]] as const) {
+    assert.equal(await router.route({ projectId: 'p', id, ...channelInputSource(message(id, type, parent)), payload: {} }), expected)
+  }
+  const old = JSON.parse(assigned.content)
+  old.bindings[0].inheritThreads = false
+  const legacy = parseBot({ ...assigned.files, [assigned.configPath]: JSON.stringify(old) })
+  assert.equal(legacy.bindings[0]?.platform === 'discord' && legacy.bindings[0].inheritThreads, false)
+  assert.equal(botInputListeners(legacy)[0]?.descendants, false)
+})
+
+
+test('parent assignment preserves independent legacy thread binding and competing owners fail closed', async () => {
+  const first = assignChannelSource(files, parentSource, policy)
+  const config = JSON.parse(first.content)
+  const thread = { ...config.bindings[0], id: '11111111-1111-4111-8111-111111111111', inheritThreads: false, target: { kind: 'channel', guildId: '100', channelId: '201' } }
+  config.bindings.push(thread)
+  config.subscriptions.push({ platform: 'discord', bindingId: thread.id })
+  const next = assignChannelSource({ ...first.files, [first.configPath]: JSON.stringify(config) }, source, policy)
+  assert.deepEqual(JSON.parse(next.content).bindings.find((b: { id: string }) => b.id === thread.id), thread)
+  const parentListeners = botInputListeners(parseBot(first.files))
+  const exactListeners = botInputListeners(parseBot({ ...files, 'BOT.md': files['BOT.md'].replace('id: support', 'id: separate'), 'nested/bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [thread], subscriptions: [{ platform: 'discord', bindingId: thread.id }] }) }))
+  let deliveries = 0
+  const router = new InputRouter('p', { listeners: () => [...parentListeners, ...exactListeners], deliver: async () => { deliveries++; return true } })
+  await assert.rejects(router.route({ projectId: 'p', id: 'conflict', source: { type: 'discord', id: 'connection' }, kind: 'message', topic: 'guild:100:channel:201', parents: ['guild:100:channel:200'], payload: null }), /conflicting/)
+  assert.equal(deliveries, 0)
 })
