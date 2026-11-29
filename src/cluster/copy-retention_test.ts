@@ -47,7 +47,7 @@ test('many chunks and repeated cross-Child transfers release Main/Child executor
         callback?.onEvent(event)
       },
     })
-    const local = new LocalExecutor({ spawn: () => { throw new Error('No shell transfer') } }, nodeId, managed.operationHandlers, (r, s) => managed.assertCanExecute(r, s))
+    const local = new LocalExecutor({ spawn: () => { throw new Error('No shell transfer') } }, nodeId, [...managed.operationHandlers, { handles: op => op === 'browser.state', execute: async () => JSON.stringify({ data: 'synthetic-cookie-state-never-retain' }) }], (r, s) => managed.assertCanExecute(r, s))
     const child = new ChildNodeConnectionSession(pair.client, hello, auth, local, { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 })
     const mainRun = main.run(), childRun = child.run()
     t.after(async () => {
@@ -70,7 +70,7 @@ test('many chunks and repeated cross-Child transfers release Main/Child executor
     const endpoint = { root: directory, local, remote, main, callbacks, jobs: 0,
       executor: new ProjectExecutor('copy-project', remote, request => {
         assert.equal(request.nodeId, nodeId); assert.equal(request.workdirId, 'registered')
-        assert.equal(request.operation, nodeId === 'a' ? COPY_READ : COPY_WRITE)
+        assert.ok(request.operation === 'browser.state' || request.operation === (nodeId === 'a' ? COPY_READ : COPY_WRITE))
       }) }
     const original = remote.dispatcher.dispatchJob
     remote.dispatcher.dispatchJob = (request, callback) => { endpoint.jobs++; original(request, callback) }
@@ -99,7 +99,17 @@ test('many chunks and repeated cross-Child transfers release Main/Child executor
       assert.equal(target.executor.hasPendingJobs, false)
     }
   }
-  for (const target of endpoints.values()) {
+  for (const [nodeId, target] of endpoints) {
+    // New private browser state payloads must get exactly the same transport-wide
+    // single-consumer retention treatment as binary copy chunks.
+    const request = { ...copyRequest(), nodeId, operation: 'browser.state', args: { action: 'read', data: 'synthetic-cookie-request' } }
+    const events = await Array.fromAsync(target.executor.execute(request, context.signal))
+    assert(events.some(event => event.type === 'stdout' && event.chunk.includes('synthetic-cookie-state-never-retain')))
+    for (const holder of [target.local, target.remote, target.main]) {
+      assert.equal(holder.copyJobRetention.payloadJobs, 0)
+      assert.equal(holder.copyJobRetention.activeJobs, 0)
+    }
+    assert.equal(await target.executor.getStatus(request.jobId), null)
     assert(target.jobs > 128)
     assert.equal(target.remote.copyJobRetention.recentJobIds, 128)
     assert.equal(target.local.copyJobRetention.recentJobIds, 128)

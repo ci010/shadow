@@ -14,6 +14,7 @@ import { InvokeTool } from './invoke-tool.ts'
 import { SessionTools, Tools } from './registry.ts'
 import { SearchTool } from './search.ts'
 import { BrowserSetupTool } from './browser-setup.ts'
+import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { attachmentTarget } from '../browser/session-browsers.ts'
 import { SharedChrome } from '../browser/shared-chrome.ts'
@@ -21,6 +22,8 @@ import { join } from 'node:path'
 import { ChromeToolSchema } from '../config/schema.ts'
 
 function fixture(t: TestContext, home: string) {
+  // These adapter/binding tests isolate consent; durable real-record consent is exercised in browser/migration_test.ts.
+  t.mock.method(BrowserMigrationGateway.prototype, 'authorizeManaged', async () => undefined)
   t.mock.method(BrowserSetupTool.prototype, 'discover', async () => []) // never inspect real profiles in tests
   const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', {
     config: { name: 'chrome-devtools', transport: 'stdio', ...bundledChromeAdapter() },

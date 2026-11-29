@@ -83,6 +83,17 @@ export async function validateManagedBrowser(executable: string, browser: Manage
   throw new Error('Managed launch requires a recognized installation and its matching browser/channel source root. Chrome, Edge, Brave and Chromium standard layouts are supported; custom executables, custom profile roots and other CDP apps require explicitly approved attach. No profile was copied or browser launched.')
 }
 
+/** Execution-side validation does not require a personal profile root to exist.
+ * Source/profile validation remains separate in copyUserProfile/validateManagedBrowser. */
+export async function validateManagedExecutable(executable: string, browser: ManagedBrowserName,
+  installations = managedBrowserInstallations(), resolve: (path: string) => Promise<string> = realpath): Promise<void> {
+  const selected = await resolve(executable)
+  for (const candidate of installations.filter(item => item.browser === browser)) {
+    try { if (await resolve(candidate.executable) === selected) return } catch { /* absent installation */ }
+  }
+  throw new Error('Execution requires a recognized browser installation')
+}
+
 export interface DiscoveredBrowser extends BrowserInstallation {
   id: string
   profiles: { directory: string; displayName: string }[]

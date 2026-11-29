@@ -11,8 +11,8 @@ export interface ProviderBrowserAccess {
 type Command = (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<any>
 
 /** Private host connection. Never closes a target/browser, never accepts provider code. */
-async function connect(endpoint: string): Promise<{ command: Command; close(): void }> {
-  const socket = new WebSocket(endpoint, { maxPayload: 2 * 1024 * 1024, handshakeTimeout: 5000 })
+export async function connectBrowserCdp(endpoint: string, maxPayload = 2 * 1024 * 1024): Promise<{ command: Command; close(): void }> {
+  const socket = new WebSocket(endpoint, { maxPayload, handshakeTimeout: 5000 })
   const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>()
   let id = 0
   const failure = () => {
@@ -49,7 +49,7 @@ async function connect(endpoint: string): Promise<{ command: Command; close(): v
 
 /** Enumerate metadata only in an already-authorized managed browser. No navigation. */
 export async function providerBrowserTargets(endpoint: string): Promise<Array<{ targetId: string; origin: string }>> {
-  const client = await connect(endpoint)
+  const client = await connectBrowserCdp(endpoint)
   try {
     const { targetInfos } = await client.command('Target.getTargets')
     return targetInfos.filter((target: any) => target.type === 'page' && /^https:\/\//.test(target.url)).slice(0, 128)
@@ -66,7 +66,7 @@ export async function browserProviderFetch(endpoint: string, targetId: string, i
   // Chromium owns DNS/socket; preflight retains public-address checks but is not native DNS pinning.
   await resolveCapabilityAddresses(url.hostname.replace(/^\[|\]$/g, ''))
   assertCurrent(); init.signal?.throwIfAborted()
-  const client = await connect(endpoint).catch(() => {
+  const client = await connectBrowserCdp(endpoint).catch(() => {
     throw new CapabilityError('browser_fetch_failed', 'Managed browser connection unavailable; no native fallback.')
   })
   let sessionId: string | undefined, contextId: number | undefined

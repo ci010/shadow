@@ -729,7 +729,10 @@ export async function createProjectRuntime(
   const knowledgeMaintenance = new KnowledgeMaintenanceService(workspace, skills)
   await knowledgeMaintenance.init()
   cleanup.push(() => knowledgeMaintenance.stop())
-  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined })
+  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined }, undefined, async (question, reference, context) => {
+    const { matchesBootstrapApproval } = await import('../../execution/layerfs/bootstrap.ts')
+    return matchesBootstrapApproval(question, reference, await sessions.getYieldRecords(reference.sessionId, reference.physicalId), context.sessionId)
+  })
   cleanup.push(() => importTool.shutdownBrowser())
   tools.register(new SearchTool(workspace, webSearchTool, vfs, dependencies.localExecutor !== false))
   importTool.registerBuiltin('copy', new CopyTool())

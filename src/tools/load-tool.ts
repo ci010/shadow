@@ -30,6 +30,8 @@ import { attachmentTarget, SessionBrowsers, type BrowserInstance } from '../brow
 import { chromeToolAllowed } from '../browser/chrome-contract.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { BrowserSetupTool } from './browser-setup.ts'
+import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
+import type { BrowserApprovalVerifier } from '../browser/migration-consent.ts'
 import type { VirtualEntry, VirtualListOptions } from '../vfs/virtual-fs.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
 import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js'
@@ -240,10 +242,12 @@ export class ImportTool implements Tool {
     private canLoad?: (entry: LoadableEntry) => boolean,
     private resolveFolder?: (id: string) => { id: string; path: string } | undefined,
     sharedChrome?: SharedChrome,
+    verifyBrowserApproval?: BrowserApprovalVerifier,
   ) {
     this.sharedChrome = sharedChrome ?? new SharedChrome(resolve(workspace, 'browser-profiles'))
     this.builtins = new Map(loadable)
     this.projectId = this.scope?.projectId ?? browserProjectId
+    this.browserMigration = new BrowserMigrationGateway(resolve(workspace, 'browser-migration'), this.sharedChrome, verifyBrowserApproval, undefined, this.projectId)
     if (this.scope && browserProjectId && browserProjectId !== this.projectId) {
       throw new Error('Import tool Chrome project binding mismatch')
     }
@@ -305,7 +309,7 @@ export class ImportTool implements Tool {
           if (typeof result === 'string') return result
           return JSON.stringify(this.browserReceipt(instance))
         })
-      }, () => this.sharedChrome.selectedChoice()))
+      }, () => this.sharedChrome.selectedChoice(), undefined, this.browserMigration))
     }
   }
 
@@ -340,8 +344,16 @@ export class ImportTool implements Tool {
     }
   }
 
+  private readonly browserMigration: BrowserMigrationGateway
+
+  async setupBrowserMigration(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
+    // Remote route is explicit and independently resolves both endpoints; never a Main browser fallback.
+    if (!this.sessionBrowsersEnabled()) return 'Error: browser migration unavailable'
+    return this.browserMigration.execute(args, context)
+  }
+
   /** Project runtime cleanup; session teardown must never call this. */
-  async shutdownBrowser(): Promise<void> { await this.sharedChrome.shutdown() }
+  async shutdownBrowser(): Promise<void> { await this.browserMigration.shutdown(); await this.sharedChrome.shutdown() }
 
   private sessionBrowsersEnabled(): boolean {
     const entry = this.loadable.get('chrome-devtools')
@@ -352,6 +364,7 @@ export class ImportTool implements Tool {
     return {
       instance: instance.id, source: 'v:tools/chrome-devtools', mode: instance.target.mode,
       copyReport: instance.target.mode === 'managed' ? this.sharedChrome.copyReport() : undefined,
+      profileSource: instance.target.mode === 'managed' && this.sharedChrome.importedSource() ? { mode: 'imported', scope: this.sharedChrome.importedSource(), note: 'Binding executable/root are execution-node choices, not the imported source paths.' } : undefined,
       adapterReady: instance.adapterReady ?? false, owned: instance.target.mode === 'managed', ready: instance.ready, binding: instance.target,
       lifetime: instance.target.mode === 'managed'
         ? 'Project runtime shared browser; session close/sleep/reset only disconnects this binding. Project shutdown stops its managed child; copy is retained.'

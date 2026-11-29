@@ -1,3 +1,4 @@
+import { BrowserMigrationService, BROWSER_STATE_OPERATION } from '../browser/migration-service.ts'
 import { SharedChrome } from '../browser/shared-chrome.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { attachmentTarget } from '../browser/session-browsers.ts'
@@ -88,8 +89,42 @@ export async function startProductionChildRuntime(
   )
   await workdirs.init()
   const browsers = new Map<string, SharedChrome>()
+  const migrations = new Map<string, BrowserMigrationService>()
+  const browserRoot = (projectScope: string) => {
+    if (!/^[a-f0-9]{32}$/.test(projectScope)) throw new Error('Invalid browser Project scope')
+    return join(paths.dataDir, 'managed-mcp-v1', pairingScope, projectScope)
+  }
+  const projectBrowser = (root: string) => {
+    let browser = browsers.get(root)
+    if (!browser) { browser = new SharedChrome(join(root, 'profiles')); browsers.set(root, browser) }
+    return browser
+  }
+  const migration = {
+    handles: (operation: string) => operation === BROWSER_STATE_OPERATION,
+    failureOutcome: 'unknown' as const,
+    execute: async (request: import('../execution/contracts.ts').ExecutionRequestV2, signal: AbortSignal) => {
+      await workdirs.assertCanExecute(request, signal)
+      const root = browserRoot(request.projectScope!)
+      let service = migrations.get(root)
+      if (!service) { service = new BrowserMigrationService(join(root, 'migration'), projectBrowser(root)); migrations.set(root, service) }
+      return JSON.stringify(await service.call({ nodeId: request.nodeId, projectScope: request.projectScope!, workdirId: request.workdirId!, sessionId: request.sessionId }, request.args, signal))
+    },
+  }
   const mcp = new ChildMcpService(async (request, source, _action, signal) => {
     await workdirs.assertCanExecute(request, signal)
+    if (source === 'chrome-devtools') {
+      const root = browserRoot(request.projectScope!)
+      const browser = browsers.get(root)
+      const choice = browser?.selectedChoice()
+      if (browser?.importedSource() && choice) {
+        return { config: { name: source, transport: 'stdio' as const }, managed: async () => {
+          const adapter = bundledChromeAdapter()
+          const endpoint = attachmentTarget(await browser.ensure(choice, signal))
+          const config = { name: source, transport: 'stdio' as const, command: adapter.command, env: adapter.env, args: [...adapter.args, '--page-id-routing', ...endpoint.arguments] }
+          return { config, connection: new McpConnection(config, adapter.cwd), receipt: browser.copyReport() }
+        } }
+      }
+    }
     if (source === 'chrome-devtools' || source === 'agent-desktop') {
       const { grant, cwd } = resolveChildManagedMcpGrant(mcpConfig, reference.credentialId, request, source, registeredWorkdirs)
       const root = join(paths.dataDir, 'managed-mcp-v1', pairingScope, request.projectScope!)
@@ -128,7 +163,7 @@ export async function startProductionChildRuntime(
   const executor = new JournaledShellExecutor(new LocalExecutor(
     processManager,
     config.localNodeId,
-    [...workdirs.operationHandlers, layerfsService, mcp],
+    [...workdirs.operationHandlers, layerfsService, mcp, migration],
     async (request, signal) => {
       if (request.operation === LAYERFS_REMOTE_OPERATION) {
         assertExecutionSupported(request, workdirs.workdirs, support())
@@ -236,7 +271,7 @@ export async function startProductionChildRuntime(
     : undefined
   runtime = startChildRuntime(config, {
     nodeIdentity: new CredentialIdentityService(validateCredential),
-    localExecutors: new LocalExecutorService(processManager, workdirs, async () => { await Promise.all([layerfsRuntimes.close(), mcp.reset(), ...[...browsers.values()].map(browser => browser.shutdown())]) }),
+    localExecutors: new LocalExecutorService(processManager, workdirs, async () => { await Promise.all([layerfsRuntimes.close(), mcp.reset(), ...[...migrations.values()].map(service => service.reset()), ...[...browsers.values()].map(browser => browser.shutdown())]) }),
     mainConnector: connector,
     localControl: desktop,
   }, { connectionChanged: (state, error) => {

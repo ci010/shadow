@@ -31,9 +31,10 @@ const within = (root: string, path: string) => { const rel = relative(root, path
  * destination failures, cancellation and invalid source boundaries remain fatal.
  * No snapshot/credential portability guarantee, even when every file copies.
  */
-export async function copyUserProfile(source: ProfileSource, destination: string, signal?: AbortSignal, operations: { open: typeof open } = { open }): Promise<ProfileCopyReport> {
+export async function copyUserProfile(source: ProfileSource, destination: string, signal?: AbortSignal, operations: { open: typeof open; maxBytes?: number; maxEntries?: number } = { open }): Promise<ProfileCopyReport> {
   if (!isAbsolute(source.userDataDir) || !/^(Default|Profile [0-9]+)$/.test(source.profileDirectory)) throw new Error('Select an absolute user data root and a Default or Profile N directory explicitly.')
   let created = false
+  let readBytes = 0, visitedEntries = 0
   const report: ProfileCopyReport = { status: 'ready', copiedFiles: 0, absent: [], warnings: [], loginData: 'not_migrated', message: '' }
   const fatal = (stage: string, item: string, error: unknown, code = 'IO_ERROR') => new ProfileCopyError(stage, code, safeItem(item), osCode(error))
   const warn = (stage: string, item: string, error: unknown, code = 'SOURCE_READ_FAILED') => {
@@ -60,6 +61,7 @@ export async function copyUserProfile(source: ProfileSource, destination: string
     await required('create-directory', source.profileDirectory, () => mkdir(join(destination, source.profileDirectory), { mode: 0o700 }))
     const copy = async (item: string, expected?: 'file' | 'directory'): Promise<void> => {
       signal?.throwIfAborted()
+      if (++visitedEntries > (operations.maxEntries ?? Infinity)) throw fatal('validate-source', '.', null, 'ARTIFACT_ENTRY_LIMIT')
       const src = join(root, item), dst = join(destination, item)
       let info
       try { info = await lstat(src) } catch (error) {
@@ -95,6 +97,8 @@ export async function copyUserProfile(source: ProfileSource, destination: string
             let bytesRead
             try { ({ bytesRead } = await input.read(buffer, 0, buffer.length, null)) } catch (error) { warn('read-source', item, error); return }
             if (!bytesRead) break
+            readBytes += bytesRead
+            if (readBytes > (operations.maxBytes ?? Infinity)) throw fatal('validate-source', '.', null, 'ARTIFACT_BYTE_LIMIT')
             await required('write-destination', item, async () => {
               let offset = 0
               while (offset < bytesRead) {

@@ -8,7 +8,7 @@ import { LAYERFS_REMOTE_OPERATION, remoteLayerFSCallSchema, remoteLayerFSReadAct
 
 /** Fixed host-owned directory operation profile; advertisements cannot widen it. */
 export const DIRECTORY_OPERATIONS = Object.freeze([
-  'workdir.mcp', 'filesystem.read', 'filesystem.write', 'filesystem.copy.read', 'filesystem.copy.write', 'workdir.git.status', 'workdir.git.diff', 'workdir.identity',
+  'browser.state', 'workdir.mcp', 'filesystem.read', 'filesystem.write', 'filesystem.copy.read', 'filesystem.copy.write', 'workdir.git.status', 'workdir.git.diff', 'workdir.identity',
   'workdir.process.execute', 'workdir.process.execute-once', 'workdir.process.reconcile', DERIVED_WORKSPACE_OPERATION,
 ])
 
@@ -69,7 +69,7 @@ export class ProjectExecutor implements Executor {
     // These operations have no durable process journal/reconciliation identity.
     // Lost copy receipts remain unknown at the tool boundary, but must not strand
     // a permanent process reservation after the private staging lifetime ends.
-    const ephemeralOperation = request.operation === 'workdir.mcp' || request.operation === 'filesystem.copy.read' || request.operation === 'filesystem.copy.write'
+    const ephemeralOperation = request.operation === 'browser.state' || request.operation === 'workdir.mcp' || request.operation === 'filesystem.copy.read' || request.operation === 'filesystem.copy.write'
     const durableJob = !readOnlyQuery && !ephemeralOperation
     if (durableJob) this.recordJob?.(request.jobId, true)
     const jobId = this.#key('job', request.jobId)

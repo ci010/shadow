@@ -2389,8 +2389,18 @@ restoring the same managed copy after a crash. With no binding or approved choic
 connect returns `needs-selection` candidates without copying or launching. Explicit
 `{action: "discover"}` remains inventory-only. Before initial `{action: "managed"}`,
 obtain approval for copying the selected profile and browser-wide Project access,
-even if there is only one candidate. The Project owns the managed process and copy;
-sessions retain independent adapter bindings and tool permissions.
+even if there is only one candidate. `managed` returns an exact
+`needs-copy-approval` decision question; a server-verified human answer receipt
+creates a persistent, revocable source/profile/execution-scoped grant. Repeated
+setup/connect within that scope does not ask again. Cross-node `migration-discover`
+and `migrate` independently resolve source and execution installations through
+registered Workspace identities, relay browser-owned private artifacts over the
+existing transport, and import separately approved source-CDP cookies before
+managed endpoint readiness. No Child path becomes a Main executable/profile path.
+See [browser profile migration](browser-profile-migration.md) for the action fields,
+approval/revocation lifecycle, partial reports and live-verification limits.
+The Project owns the managed process and copy; sessions retain independent adapter
+bindings and tool permissions.
 Compatibility only with explicit approval: Chrome 144+ offers user-enabled remote debugging at
 `chrome://inspect/#remote-debugging`: after the user enables it and approves access,
 bind `{action: "autoConnect", channel: "stable"}` (or beta/dev/canary).

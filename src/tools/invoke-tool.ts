@@ -1,9 +1,11 @@
+import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
 import { ChildMcpTool, setupChildBrowser } from '../mcp/remote-client.ts'
 import type { ExecutionContext } from './context.ts'
 import type { SessionTools } from './registry.ts'
 import type { Tool, ToolParameters, ToolResult } from './tool.ts'
 
 export interface DynamicToolImporter {
+  setupBrowserMigration?(args: Record<string, unknown>, context: ExecutionContext): Promise<string>
   initializeSource?(name: string, args: Record<string, unknown>, context: ExecutionContext, explicit?: boolean): Promise<string | undefined>
   canInvokeFromRemote?(toolName: string): boolean
   canInvokeFromLayerFS?(toolName: string): boolean
@@ -66,6 +68,7 @@ export class InvokeTool implements Tool<ToolResult> {
     const name = typeof args.name === 'string' ? args.name : ''
     if (!name) return 'Error: name is required (or use source with args: {} for initialization)'
     if (context.remoteWorkdir && name === 'browser_setup' && args.instance === undefined && args.args && typeof args.args === 'object' && !Array.isArray(args.args)) {
+      if (BrowserMigrationGateway.handles(args.args as Record<string, unknown>)) return this.importer?.setupBrowserMigration?.(args.args as Record<string, unknown>, context) ?? 'Error: browser migration unavailable'
       return setupChildBrowser(args.args as Record<string, unknown>, context)
     }
     const childTool = context.remoteWorkdir && context.tools.activeDynamicTools().find(tool => tool.name === name && tool instanceof ChildMcpTool)

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { copyUserProfile, type ProfileCopyReport, type ProfileSource } from './profile-copy.ts'
-import { validateManagedBrowser, type ManagedBrowserName } from './managed-browsers.ts'
+import { validateManagedBrowser, validateManagedExecutable, type ManagedBrowserName } from './managed-browsers.ts'
 import { attachmentTarget } from './session-browsers.ts'
 
 export interface ManagedChromeChoice extends ProfileSource { browser: ManagedBrowserName; executablePath: string }
@@ -14,6 +14,7 @@ export interface ManagedChromeProcess {
 export interface SharedChromeRuntime {
   copyOperations?: Parameters<typeof copyUserProfile>[3]
   validateExecutable(path: string, browser: ManagedBrowserName, userDataDir: string): Promise<void>
+  validateImportedExecutable?(path: string, browser: ManagedBrowserName): Promise<void>
   launch(executable: string, args: string[]): ManagedChromeProcess
   endpoint(directory: string, process: ManagedChromeProcess, signal: AbortSignal): Promise<string>
 }
@@ -53,6 +54,7 @@ export function superviseChromeChild(child: ChildProcess): ManagedChromeProcess 
 
 export const nativeChromeRuntime: SharedChromeRuntime = {
   validateExecutable: validateManagedBrowser,
+  validateImportedExecutable: validateManagedExecutable,
   launch(executable, args) {
     return superviseChromeChild(spawn(executable, args, { stdio: 'ignore', windowsHide: false, shell: false }))
   },  async endpoint(directory, process, signal) {
@@ -84,6 +86,34 @@ export class SharedChrome {
   private endpoint?: string
   private pending?: Promise<string>
   private readonly lifetime = new AbortController()
+  private importedIdentity?: string
+  private initializeImported?: (endpoint: string, signal: AbortSignal) => Promise<void>
+  private importFailure = false
+
+  /** Browser-owned verified artifact only; source paths never become launch paths. */
+  async adoptImported(choice: ManagedChromeChoice, identity: string, directory: string, report: ProfileCopyReport,
+    initialize: (endpoint: string, signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    if (this.choice || this.pending || this.directory || this.lifetime.signal.aborted) throw new Error('Project browser already selected')
+    if (this.runtime.validateImportedExecutable) await this.runtime.validateImportedExecutable(choice.executablePath, choice.browser)
+    else await this.runtime.validateExecutable(choice.executablePath, choice.browser, choice.userDataDir)
+    if (!(await stat(choice.executablePath)).isFile()) throw new Error('Chosen executable unavailable')
+    signal.throwIfAborted()
+    if (this.choice || this.pending || this.directory || this.lifetime.signal.aborted) throw new Error('Project browser already selected')
+    this.choice = { ...choice }
+    this.directory = directory
+    this.report = structuredClone(report)
+    this.importedIdentity = identity
+    this.initializeImported = initialize
+  }
+
+  importedSource(): string | undefined { return this.importedIdentity }
+
+  initializationState(): 'initializing' | 'failed' | 'ready' | 'selected' {
+    if (this.importFailure) return 'failed'
+    if (this.pending) return 'initializing'
+    return this.endpoint && this.process && !this.process.exited ? 'ready' : 'selected'
+  }
 
   constructor(private readonly storage: string, private readonly runtime: SharedChromeRuntime = nativeChromeRuntime) {}
 
@@ -116,6 +146,7 @@ export class SharedChrome {
       throw new Error('Managed browser is still running without a usable endpoint; no replacement was launched.')
     }
     this.endpoint = undefined
+    if (this.importFailure) throw new Error('Storage import outcome is uncertain; refusing automatic replay or connection.')
     if (!this.directory) {
       // Validate the executable before copying; never inspect a default/personal profile.
       await this.runtime.validateExecutable(choice.executablePath, choice.browser, choice.userDataDir)
@@ -135,6 +166,14 @@ export class SharedChrome {
       const endpoint = await this.runtime.endpoint(this.directory, this.process, signal)
       signal.throwIfAborted()
       attachmentTarget(endpoint) // enforce loopback even at the injectable process boundary
+      if (this.initializeImported) {
+        const initialize = this.initializeImported
+        this.initializeImported = undefined
+        this.importFailure = true // includes cancellation and partial/unknown API outcomes
+        await initialize(endpoint, signal)
+        signal.throwIfAborted()
+        this.importFailure = false
+      }
       this.endpoint = endpoint
       return endpoint
     } catch (error) {
