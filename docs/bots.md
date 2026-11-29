@@ -921,3 +921,24 @@ built-in guide; existing BOT source packages do not need reload/republication.
 Existing binding changes (such as enabling `read`) still require the normal owner
 workflow and are not performed by this feature. Mocked managed-loop tests are not
 proof of live Discord delivery or a running deployment upgrade.
+
+### Built-in QQ API guide
+
+Managed QQ Service sessions with the `read` tool discover
+`read({"path":"v:channel/qq-api"})` in their boundary prompt and read description.
+This exact host-owned instruction document needs no repository/Skill/folder grant;
+it does not enable `read` or any extra tool. Other platforms do not receive it.
+Pagination uses 1-based `offset` and `limit` (1–500); adjacent paths and guide
+search are not supported. The standalone [QQ API guide](qq-api.md) mirrors
+`src/channels/qq-api-guide.ts`.
+
+The guide distinguishes model tools from approved module callbacks, and documents
+received-journal messages/ack/retry, original-conversation text send, wake, services,
+storage and bounded Work/watermark examples. There are no QQ platform history,
+message-get or attachment-download callbacks. Native quotes/attachment references
+and host passive reply limits do not imply arbitrary history or byte-read access.
+
+After updating the running backend, start a new turn to obtain the updated prompt
+and tool description. No BOT package republish or credential/deployment change is
+needed for this host-owned guide. A running backend must be restarted/reloaded to
+load changed host code; existing in-flight turns are not rewritten.

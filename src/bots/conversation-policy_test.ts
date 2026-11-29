@@ -66,6 +66,26 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     assert.deepEqual(policy.agent.allowedModules, ['@shadow/private_lookup'])
     const read = async (path: string) => JSON.parse(String(await tools.get('read')!.execute({ path }, context)))
     const search = async (path: string, query: string) => JSON.parse(String(await tools.get('search')!.execute({ handler: 'grep', path, query }, context)))
+    if (platform === 'qq') {
+      assert.match(prompt, /v:channel\/qq-api/)
+      assert.match(tools.get('read')!.description, /v:channel\/qq-api/)
+      const guide = await read('v:channel/qq-api')
+      assert.equal(guide.lines[0], '# QQ API for managed Service BOTs')
+      const page = JSON.parse(String(await tools.get('read')!.execute({ path: 'v:channel/qq-api', offset: 2, limit: 3 }, context)))
+      assert.deepEqual(page.lines, guide.lines.slice(1, 4))
+      assert.equal(page.totalLines, guide.totalLines)
+      await assert.rejects(tools.get('read')!.execute({ path: 'v:channel/qq-api' }, { ...context, projectId: 'other' }), /scope/)
+      await assert.rejects(tools.get('read')!.execute({ path: 'v:channel/qq-api' }, { ...context, sessionId: 'other' }), /scope/)
+      const noRead = service.tools({ ...policy, agent: { ...policy.agent, allowedTools: [] } }, id)
+      assert.equal(noRead.has('read'), false, 'Guide must not grant the read tool')
+    } else {
+      assert.doesNotMatch(prompt, /v:channel\/qq-api/)
+      await assert.rejects(read('v:channel/qq-api'))
+    }
+    for (const denied of ['v:channel', 'v:channel/qq-api/', 'v:channel/qq-api/private', 'v:channel/qq-api/../secret', 'v:channel/discord-api', 'v:skills/qq', 'src/channels/qq.ts']) {
+      await assert.rejects(read(denied))
+    }
+    await assert.rejects(search('v:channel/qq-api', 'QQ'))
     const path = 'Public Docs/guide.txt'
     assert.deepEqual(await read('.'), { path: '.', entries: ['Public Docs'] })
     const glob = async (path: string, query: string) => JSON.parse(String(await tools.get('search')!.execute({ handler: 'glob', path, query }, context)))
@@ -123,6 +143,7 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     assert.equal(noGrant.binding.readResources, undefined)
     const noGrantTools = service.tools(noGrant, id)
     const noGrantContext = { ...context, tools: noGrantTools }
+    if (platform === 'qq') assert.match(String(await noGrantTools.get('read')!.execute({ path: 'v:channel/qq-api' }, noGrantContext)), /QQ API for managed Service BOTs/)
     assert.deepEqual(JSON.parse(String(await noGrantTools.get('read')!.execute({ path: '.' }, noGrantContext))), { path: '.', entries: [] })
     for (const denied of [path, 'v:memory/', 'v:knowledge/catalog']) {
       await assert.rejects(noGrantTools.get('read')!.execute({ path: denied }, noGrantContext))

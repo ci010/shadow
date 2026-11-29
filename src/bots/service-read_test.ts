@@ -96,7 +96,7 @@ test('host API documents are exact, paged, Project-bound and instruction-only', 
   assert.match(read.description, /v:channel\/discord-api/)
   assert.deepEqual(JSON.parse(String(await read.execute({ path: discordApiGuidePath, offset: 1, limit: 1 }, context))).lines,
     ['# Discord API for managed Service BOTs'])
-  for (const path of ['v:channel', 'v:channel/discord-api/', 'v:channel/discord-api/../secret', 'v:skills/discord']) {
+  for (const path of ['v:channel', 'v:channel/qq-api', 'v:channel/discord-api/', 'v:channel/discord-api/../secret', 'v:skills/discord']) {
     await assert.rejects(read.execute({ path }, context), /scope/)
   }
   await assert.rejects(read.execute({ path: discordApiGuidePath }, { ...context, projectId: 'other' }), /scope/)
