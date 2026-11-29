@@ -749,7 +749,7 @@ export class ChannelManager {
     }
     const verify = channel.connectionGuard?.()
     const run = () => channel.executeOperation!(request, {
-      discordReadScope: context.discordReadScope, chatId: context.chatId, senderId: context.senderId, platformMessageId: context.platformMessageId, signal: context.signal,
+      sessionId: context.sessionId, discordReadNotBefore: context.discordReadNotBefore, discordReadScope: context.discordReadScope, chatId: context.chatId, senderId: context.senderId, platformMessageId: context.platformMessageId, signal: context.signal,
     })
     const result = await (channel.withConnection ? channel.withConnection(run) : run())
     verify?.()

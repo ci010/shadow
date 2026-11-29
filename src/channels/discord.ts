@@ -631,20 +631,32 @@ export class DiscordChannel extends AbstractChannel {
   async executeOperation(request: ChannelOperationRequest, target: ChannelOperationTarget): Promise<unknown> {
     if (request.name === 'discord_attachment_download') {
       const input = discordAttachmentArguments.parse(request.args)
-      // Deliberately ignore integration history scopes: downloads never widen beyond this conversation.
-      await this.assertReadAccess(target)
-      const data = await this.api(`/channels/${target.chatId}/messages/${input.messageId}`, { signal: target.signal })
-      discordReadMessage(data, target.chatId, input.messageId)
+      const chatId = input.channelId ?? target.chatId
+      const authorize = async () => {
+        if (target.discordReadScope) await this.assertScopedHistory(chatId, target.senderId, target.chatId, target.discordReadScope, target.signal)
+        else {
+          if (chatId !== target.chatId) throw new Error('Explicit history scope required.')
+          await this.assertReadAccess(target)
+        }
+      }
+      await authorize()
+      const data = await this.api(`/channels/${chatId}/messages/${input.messageId}`, { signal: target.signal })
+      discordReadMessage(data, chatId, input.messageId)
+      if (target.discordReadNotBefore !== undefined) {
+        const timestamp = Date.parse(String(discordRecord(data).timestamp))
+        const start = Date.parse(target.discordReadNotBefore)
+        if (!Number.isFinite(timestamp) || !Number.isFinite(start) || timestamp < start) throw new Error('Message is outside this authorized context.')
+      }
       const attachments = discordRecord(data).attachments
       const attachment = Array.isArray(attachments) ? attachments.map(discordRecord).find(item => item.id === input.attachmentId) : undefined
       if (!attachment) throw new Error('Attachment not found in the current conversation message.')
       const bytes = await this.fetchAttachmentBytes(attachment, target.signal)
-      await this.assertReadAccess(target)
+      await authorize()
       this.assertConnection()
       target.signal.throwIfAborted()
       const filename = typeof attachment.filename === 'string' ? attachment.filename : 'attachment'
       const extension = /^\.[a-zA-Z0-9]{1,16}$/.test(extname(filename)) ? extname(filename) : ''
-      const path = await saveToUploads(this.workspace, this.logicalSessionId(target.chatId), `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`, bytes)
+      const path = await saveToUploads(this.workspace, target.sessionId ?? this.logicalSessionId(target.chatId), `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`, bytes)
       return { path, filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
     }
     if (request.name !== 'discord_history' && request.name !== 'discord_message_get') {

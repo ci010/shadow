@@ -514,3 +514,40 @@ test('attachment download refreshes message, writes exact session bytes, and rej
   await assert.rejects(tool.execute(args, { ...f.context(), remoteWorkdir: {} }), /remote workdirs/)
   await assert.rejects(tool.execute(args, { ...f.context(), signal: AbortSignal.abort() }), /abort/i)
 })
+
+
+test('BOT script RPC downloads scoped Discord attachment bytes into the calling session', async t => {
+  const { BotDeployments } = await import('../bots/deployments.ts')
+  const { DirectoryBots } = await import('../bots/runtime.ts')
+  const f = await fixture(t)
+  const deployments = new BotDeployments({directory:join(f.workspace,'deployments'),projectId:'A',runGit:async()=>{throw new Error('Git unavailable')}})
+  const runtime = new DirectoryBots(deployments)
+  const bindingId = crypto.randomUUID()
+  const files = {
+    'BOT.md': '---\nid: download-probe\nconfig: bot.json\nmode: service\n---\nDownload probe',
+    'bot.json': JSON.stringify({allowedModules:[],tools:[{name:'probe',description:'Download attachment',parameters:{type:'object'},module:'tools/probe.ts',imports:[]}],bindings:[{id:bindingId,platform:'discord',botInstanceId:f.bots[0]!.id,botUserId:'300',trigger:'mention',participants:{everyone:true,userIds:[],roleIds:[]},manage:false,target:{kind:'channel',guildId:'200',channelId:'100'},enabled:true,tools:['probe','discord_attachment_download'],readDomains:[],inheritThreads:false}]}),
+    'tools/probe.ts': `export default {async execute(args,ctx){return await ctx.channel.call('discord_attachment_download',{messageId:'800',attachmentId:'600'})}}`,
+  }
+  const frozen = deployments.freeze(files)
+  await deployments.deploy({id:'download-probe',source:{folderId:'fixture',directory:''},...frozen})
+  f.baseTools.register(new DiscordAttachmentDownloadTool(f.manager))
+  f.single({...message(),attachments:[{id:'600',filename:'probe.bin',size:4,url:'https://cdn.discordapp.com/attachments/100/600/probe.bin'}]})
+  const context = {...f.context(),discordReadNotBefore:'2026-10-04T00:00:00Z'}
+  const execute = () => runtime.execute('download-probe',frozen.revision,['probe','discord_attachment_download'],'probe',{},context,bindingId)
+  const result = JSON.parse(await execute() as string)
+  assert.deepEqual(Array.from((await readMediaFile(f.workspace,context.sessionId,result.path)).data),[0,255,13,10])
+  const cdnCount = () => f.calls.filter(call=>call.url.hostname === 'cdn.discordapp.com').length
+  const before = cdnCount()
+  context.discordReadNotBefore = '2026-10-05T00:00:00Z'
+  await assert.rejects(execute)
+  assert.equal(cdnCount(),before,'pre-epoch denial must happen before downloading bytes')
+  const scoped = {...context,discordReadNotBefore:undefined,discordReadScope:{guildId:'200',channelIds:['100'],threads:'none' as const,preEpoch:true}}
+  const old = await f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600'}},scoped) as {path:string}
+  assert.deepEqual(Array.from((await readMediaFile(f.workspace,context.sessionId,old.path)).data),[0,255,13,10])
+  await assert.rejects(f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600',channelId:'101'}},scoped),/allowlist/)
+  const afterScoped = cdnCount()
+  await assert.rejects(f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600'}},{...scoped,senderId:'999'}))
+  assert.equal(cdnCount(),afterScoped)
+  await assert.rejects(f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600',channelId:'101'}},context),/scope/)
+  await assert.rejects(runtime.execute('download-probe',frozen.revision,['probe'],'probe',{},context,bindingId))
+})

@@ -1532,3 +1532,27 @@ test('Discord verified service turn uses common read/search, keeps legacy record
   for (const id of ['ungranted-wiki', 'ungranted-knowledge', 'ungranted-folder']) assert(denied.some(message => message.tool_call_id === id))
   assert.doesNotMatch(JSON.stringify(denied), /APPROVED_|Shared catalog title/)
 })
+
+
+test('closed managed registry exposes attachment downloads with host epoch bound and no unreviewed cross-channel access', async t => {
+  const f = await fixture(t)
+  const tools = [...f.profile.tools, 'discord_attachment_download']
+  await f.approve({kind:'agent.save',agent:{...f.profile,tools}})
+  await f.approve({kind:'bindings.save',bindings:[{...f.a,tools}]})
+  const seen: import('./operations.ts').ChannelOperationContext[] = []
+  f.integration.attach(f.sessions,f.transport,async (request,context)=>{
+    assert.equal(request.name,'discord_attachment_download')
+    seen.push(context)
+    return {path:'uploads/managed.bin',filename:'managed.bin',mime:'application/octet-stream',size:4}
+  })
+  f.responses.push({content:'',toolCalls:[{id:'attachment',name:'discord_attachment_download',arguments:{messageId:'800',attachmentId:'600'}}]})
+  await f.send()
+  assert.equal(seen.length,1)
+  assert.equal(seen[0]!.sessionId,f.id())
+  assert.ok(Number.isFinite(Date.parse(seen[0]!.discordReadNotBefore!)))
+  assert.equal(seen[0]!.senderId,'500')
+  assert(JSON.stringify(f.requests).includes('uploads/managed.bin'))
+  f.responses.push({content:'',toolCalls:[{id:'cross-attachment',name:'discord_attachment_download',arguments:{messageId:'800',attachmentId:'600',channelId:'202'}}]})
+  await f.send()
+  assert.equal(seen.length,1,'unreviewed cross-channel input must never reach adapter')
+})

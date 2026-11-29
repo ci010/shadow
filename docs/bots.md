@@ -592,8 +592,26 @@ The common guest context is deliberately capability-backed:
   JSON storage. Keys are bounded alphanumeric/underscore/hyphen names; values max
   256 KB, 256 keys and 8 MiB per namespace. Storage persists independently of releases.
 - `ctx.channel.call(operation, input)`: only binding-exposed controlled platform
-  operations. Discord supports `discord_history`/`discord_message_get` through its
-  existing live authorization wrappers; Feishu supports `feishu_history` and
+  operations. This is the public BOT script context tool bridge; the host's
+  `ExecutionContext.tools` registry is not exposed as a raw script API.
+  Discord supports `discord_history`, `discord_message_get`, and
+  `discord_attachment_download` through the same live authorization wrappers.
+  Include each called operation in the current binding's `tools` list.
+  For example, `await ctx.channel.call('discord_attachment_download',
+  {messageId: '123', attachmentId: '456'})` refreshes the attachment URL and saves
+  bytes in the calling session's uploads (25 MiB maximum; no caller URL accepted).
+  Optional `channelId` requires the existing reviewed `discordHistory` scope;
+  downloads enforce its caller/Bot visibility, equivalent output audience and
+  `preEpoch` restriction before fetching bytes. Public thread discovery remains
+  `discord_history` with `threads: 'active'` or `'archived'` within that scope.
+  The returned `{path, filename, mime, size}` is a host upload reference, **not** a
+  script filesystem grant: BOT scripts have no native file API and the scoped
+  service `read` tool does not read arbitrary session upload paths. Do not pass
+  this path to `ctx.storage` expecting file bytes. Trusted-Web-only
+  `discord_connections`, `discord_directory`, `discord_threads`, and
+  `channel_message_get` are not BOT operations; they would grant a
+  different cross-channel management/discovery authority.
+  Feishu supports `feishu_history` and
   `feishu_message_get`. QQ has no corresponding history operation. Unsupported
   operations (including arbitrary sends/destinations) fail closed; normal replies
   use SessionManager's existing output pipeline and audience checks.

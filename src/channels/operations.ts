@@ -17,7 +17,7 @@ export const discordHistoryArguments = z.object({
 
 export const discordMessageArguments = z.object({ messageId: discordId, channelId: discordId.optional() }).strict()
 
-export const discordAttachmentArguments = z.object({ messageId: discordId, attachmentId: discordId }).strict()
+export const discordAttachmentArguments = z.object({ messageId: discordId, attachmentId: discordId, channelId: discordId.optional() }).strict()
 
 export const feishuHistoryArguments = z.object({
   limit: z.number().int().min(1).max(50).optional(),
@@ -38,6 +38,8 @@ export const DISCORD_READ_OPERATIONS = ['discord_history', 'discord_message_get'
 export const FEISHU_READ_OPERATIONS = ['feishu_history', 'feishu_message_get'] as const
 
 export interface ChannelOperationContext extends MessageContext {
+  /** Host-only lower bound for managed attachment reads. */
+  discordReadNotBefore?: string
   discordReadScope?: DiscordHistoryScope
   projectId?: string
   sessionId: string
@@ -47,6 +49,9 @@ export interface ChannelOperationContext extends MessageContext {
 }
 
 export interface ChannelOperationTarget {
+  sessionId?: string
+  /** Host-only lower bound for managed attachment reads. */
+  discordReadNotBefore?: string
   discordReadScope?: DiscordHistoryScope
   chatId: string
   senderId: string

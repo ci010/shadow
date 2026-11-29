@@ -1,6 +1,6 @@
 import { ZodError } from 'zod'
 import { BotHostScopeSchema, type BotHostScope, type BotHostCapability } from './host-contract.ts'
-import { feishuHistoryArguments, feishuMessageArguments, type ChannelOperationRequest, type ChannelOperationContext } from '../channels/operations.ts'
+import { DISCORD_READ_OPERATIONS, feishuHistoryArguments, feishuMessageArguments, type ChannelOperationRequest, type ChannelOperationContext } from '../channels/operations.ts'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, readdirSync, lstatSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -219,7 +219,7 @@ export class DirectoryBots {
         check(); this.assertHostScope(scope, operation)
         return result
       },
-      channel:async (operation,input) => {
+      channel:async (operation,input,signal) => {
         check()
         if (!allowedTools.includes(operation) || bot.tools.some(tool => tool.name === operation)) throw new Error('Channel operation is not exposed on this binding.')
         if (context.channelAddress?.platform === 'feishu' && this.channelOperation) {
@@ -227,8 +227,8 @@ export class DirectoryBots {
           if(operation === 'feishu_message_get')return this.channelOperation({name:operation,args:feishuMessageArguments.parse(input)},context)
         }
         const tool = context.tools.get(operation)
-        if (!tool || !['discord_history','discord_message_get'].includes(operation)) throw new Error('Unsupported controlled channel operation.')
-        return tool.execute(input,context)
+        if (!tool || !(DISCORD_READ_OPERATIONS as readonly string[]).includes(operation)) throw new Error('Unsupported controlled channel operation.')
+        return tool.execute(input,{...context,signal})
       },
       log:async (level,message) => { check(); console[level](`[bot:${botId}] ${message.slice(0,4096)}`) },
     })

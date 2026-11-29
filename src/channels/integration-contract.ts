@@ -1,13 +1,14 @@
 import { ReadResourcesSchema, RegisteredReadFoldersSchema } from '../bots/read-scope-contract.ts'
 import { InputProcessorSchema } from '../events/input-processor-contract.ts'
 import { z } from 'zod'
+import { DISCORD_READ_OPERATIONS } from './operations.ts'
 import { CapabilityGrantSchema } from '../execution/grant-contract.ts'
 import { MemorySourceSchema, MemoryDomainSchema, MemoryResourceSchema } from '../memory/contracts.ts'
 
 const snowflake = z.string().regex(/^[0-9]{1,20}$/)
 const id = z.string().min(1).max(512)
 export const integrationToolNames = [
-  'read', 'search', 'memory_save', 'discord_history', 'discord_message_get',
+  'read', 'search', 'memory_save', ...DISCORD_READ_OPERATIONS,
   'channel_config', 'subagent', 'learned_skill', 'exec',
 ] as const
 /** Owner-reviewed registered local source folders; no path, write or execution grants. */
