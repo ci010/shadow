@@ -842,6 +842,8 @@ export async function createProjectRuntime(
   cleanup.push(channelIntegrations.onChange(() => realtime.invalidateIntegrations?.()))
   cleanup.push(() => discordIntegration.stop())
   const agentCredentials = new CredentialStore(capabilityStateDirectory)
+  directoryBots.setSecretResolver(async ref => agentCredentials.resolve(ref), async ref => agentCredentials.version(ref))
+  cleanup.push(() => directoryBots.disposeSensitiveCache())
   const credentialRequests = new CredentialRequests({ projectId: project.id, credentials: agentCredentials, changed: () => realtime.invalidateResource?.('interactions') })
   cleanup.push(() => credentialRequests.stop())
   const canDeliverAuthoredMessage = (id: string): boolean => {

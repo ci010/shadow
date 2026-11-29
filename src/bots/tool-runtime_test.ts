@@ -44,7 +44,7 @@ test('capability backed context works and rechecks authorization for each host c
     log: async (level, message) => { seen.push([level, message]) },
   }))
   assert.deepEqual(result, {stored: 'found', aborted: false})
-  assert.equal(checks, 8)
+  assert.equal(checks, 10)
   assert.equal(seen.length, 6)
 })
 

@@ -578,9 +578,11 @@ The common guest context is deliberately capability-backed:
 
 - `ctx.services.call(name, input)`: a named HTTP/inbox grant, declared in the tool's
   `imports`, inside BOT `allowedModules`, and granted on that binding. Grants fix
-  HTTPS origin/method/path and optionally body schema; private secret references
-  inject credentials in the broker, never into script source or context. The same
-  grants are available to service bindings and Discord directory bindings.
+  HTTPS origin/method/path and optionally body schema. Authentication is implemented
+  in approved SDK source using explicitly granted raw secret access, generic crypto,
+  sensitive memory cache and allowlisted HTTP headers (see below). Old BOT
+  `grant.credential` injection is rejected, not a second authentication path.
+  The same SDK rules apply to service bindings and Discord directory bindings.
 - Call grants only through `ctx.services.call(grantId, input)`. Static
   `@shadow/<grant-id>` imports are no longer supported: replace them in the tool
   source and republish the BOT package. Keep the existing `@shadow/<grant-id>`
@@ -668,6 +670,123 @@ a pending request on Main using its device UI grant; general credential CRUD
 remains unavailable to that grant. Secret submission requires HTTPS or loopback,
 even if insecure LAN transport was enabled for pairing. Browser identity,
 origin/CSRF validation, request IDs, cancellation and Project isolation are unchanged.
+
+### Authenticated SDK code and migration
+
+These are **script APIs, not secret-reading model tools**. Owner approval of raw
+secret access trusts the entire frozen tool package and its relative helpers:
+malicious approved code can encode/return/exfiltrate values through an otherwise
+approved destination. Exact-value/URL/base64 output filtering prevents some
+accidental disclosures; it is **not** a confidentiality sandbox. Review code and
+remote destinations before granting access. No additional dependency or built-in
+GitHub authentication provider is installed.
+
+Declare capability names in BOT `allowedModules` **and** the tool's `imports`
+(permission declarations, not JavaScript imports). Bind access to the exact tool
+entry module on each binding:
+
+```json
+{
+  "sdkCapabilities": {
+    "secrets": [{ "secretRef": "api-key", "modules": ["tools/main.ts"] }],
+    "sensitiveCache": ["tools/main.ts"]
+  }
+}
+```
+
+- `@shadow/secrets` enables `await ctx.secrets.get('api-key')` only for an explicitly
+  granted reference/module and the current live binding. It returns raw text to
+  script code, never directly to the model. Personal BOTs cannot declare these
+  authored capabilities. Every callback and final output rechecks authorization.
+- `@shadow/crypto` enables `ctx.crypto.base64url(text)` (UTF-8) and
+  `ctx.crypto.sign({algorithm:'RS256',privateKey,data})` (base64url RSA-SHA256
+  signature, RSA >=2048 bits). This is a general primitive, not GitHub logic;
+  it adds no Node, filesystem, process, unrestricted fetch or dynamic imports.
+- `@shadow/sensitive-cache` additionally requires the entry module in binding
+  `sdkCapabilities.sensitiveCache`. Methods: `get(key)` (JSON or `null`),
+  `set(key,value,{ttlMs,refreshBeforeMs?})`, `invalidate(key)` and
+  `getOrCreate(key,{ttlMs,refreshBeforeMs?},async()=>value)`. TTL is 1–3,600,000 ms;
+  refresh lead is nonnegative and below TTL; JSON values are <=64 KiB. Memory is
+  bounded to 512 entries and 512 concurrent acquisitions per Project runtime;
+  expired entries are pruned on access and capacity pressure evicts old entries.
+  Project teardown closes the cache, releases waiters and forbids refill; restart
+  discards all values. Nothing enters disk, telemetry or business receipts.
+  Concurrent factories singleflight. Owner failure/cancellation/timeout releases
+  reservations so peers may try acquisition; no failed value is cached. A cancelled
+  waiter does not cancel the owner. Never wrap a business mutation in this cache.
+- Cache namespaces include Project, BOT, binding, tool entry module and frozen
+  deployment revision. Every cache operation checks epochs for **all** that
+  module's approved credential refs before and after access. Credential replacement
+  (including identical bytes) or deletion through the host store retires old
+  namespaces independently of whether a script reads the secret first. Old
+  namespaces remain bounded/expire; they are not reused after a rotation epoch.
+  Out-of-process edits to credential files are not watched: use private entry/the
+  host store. Include service origin, App/installation, repositories and permissions
+  in the caller's key. Choose TTL below remote expiry, validate remote expiry,
+  invalidate after 401, and never automatically replay writes or uncertain results.
+
+HTTP authentication uses `ctx.services.call` with explicit lowercase `headers`.
+Grant `allowedHeaders` restricts which names may be supplied. Header values reject
+CR/LF/control bytes; Host, Cookie, connection/proxy/sec fields and host-owned
+Accept/User-Agent/Content-Type headers cannot be overridden. DNS-pinned public
+HTTPS, redirect rejection, byte/timeout limits, endpoint/route/body authorization,
+Project/binding checks and mutation idempotency remain enforced.
+
+Token acquisition has its own HTTP grant with `sensitiveResponse:true`, only GET
+or POST `effect:'read'` routes, and **no idempotencyKey**. The response is delivered
+to the authorized SDK unchanged, registered for accidental-disclosure filtering,
+and never persisted as a business receipt. Acquisition data deliberately bypasses
+business-output filtering even when a repeated exchange returns an already-known
+token; ordinary outputs, logs and persisted business responses remain filtered.
+Failed acquisition bodies/diagnostics do not escape to SDK
+errors. Normal known-sensitive outputs/logs/storage/channel/host callback payloads
+are filtered; HTTP responses are also filtered before durable business receipts.
+SDK service errors expose only a generic message and allowlisted HTTP `status`,
+not upstream diagnostics or credentials. A 401 invalidates only when the script
+explicitly calls `invalidate`; no request is silently retried by the host.
+
+**Migration is manual and fail-closed; no credentials/configurations/deployments
+are rewritten or deleted.** The old BOT binding grant:
+
+```json
+{"id":"api","kind":"http","origin":"https://api.example.com","routes":[{"method":"GET","path":"/items"}],"credential":{"secretRef":"api-key","header":"Authorization","prefix":"Bearer "}}
+```
+
+must remove `credential`, add `allowedHeaders:["authorization"]`, grant
+`@shadow/secrets` plus `@shadow/api` in both module lists, and add the binding
+`sdkCapabilities.secrets` entry shown above. The approved tool becomes:
+
+```ts
+const token = await ctx.secrets.get('api-key')
+return ctx.services.call('api', {
+  method: 'GET', path: '/items', headers: { authorization: `Bearer ${token}` },
+})
+```
+
+For an API key use `allowedHeaders:["x-api-key"]` and
+`headers:{'x-api-key':token}`; a static header uses its reviewed lowercase name
+and desired prefix. Never copy a value into source, tool arguments or ordinary
+storage. Existing mutation calls still need stable `idempotencyKey` and no blind
+retry after an uncertain result. Receipt request hashes include supplied headers;
+rotating authentication under an existing key can produce `idempotency_conflict`.
+Reconcile the original operation rather than bypassing that protection with a new
+key or retaining an expired token. An obsolete deployed BOT is quarantined until
+its source is migrated and explicitly reloaded. **Signal providers retain their
+separate internal static credential contract**; this change does not migrate or
+remove Signal state and does not permit BOTs to declare that legacy field.
+
+The disabled, unsubscribed [GitHub App SDK example](../examples/bot-auth/BOT.md)
+with [configuration](../examples/bot-auth/bot.json) and
+[source](../examples/bot-auth/github-app.ts) builds RS256 JWTs in SDK code and
+exchanges them through a fixed-origin/path/body-schema grant. Change all example
+identifiers, repository/permission constraints and the cache key consistently;
+request the PEM with private credential entry (select **Private PEM key**, visible
+while editing), then obtain separate owner authorization for the binding and
+publication. PEM is validated cryptographically by Main and is still forbidden
+as a static header. The example is verified with synthetic keys/mock transport;
+no live GitHub installation, scope acceptance, or production deployment is claimed.
+BOT-readable instructions are at `v:bot-sdk` when the binding provides `read`;
+Discord/QQ guides link there. Reading a guide activates no capabilities.
 
 ## Retired resource workflow and data compatibility
 

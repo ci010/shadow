@@ -10,6 +10,7 @@ import { BotDeployments, type BotDeployment } from './deployments.ts'
 import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import { executeBotTool } from './tool-runtime.ts'
+import { BotSensitiveCache } from './sensitive.ts'
 import { parseAgentFile } from '../agent/types/parse.ts'
 import { conversationBindingKey, type ResolvedConversationPolicy } from './contracts.ts'
 import type { ChannelAddress } from '../bus/events.ts'
@@ -27,6 +28,14 @@ export const publishedBotIntegrationId = (id: string) => { const h = digest(['bo
 export class DirectoryBots {
   constructor(readonly deployments: BotDeployments, private broker?: CapabilityBroker) {}
   setBroker(broker: CapabilityBroker): void { this.broker = broker }
+  private readonly sensitiveCache = new BotSensitiveCache()
+  private disposed = false
+  disposeSensitiveCache(): void { this.disposed = true; this.sensitiveCache.close() }
+  private resolveSecret?: (ref: string) => Promise<string | undefined>
+  private credentialVersion?: (ref: string) => Promise<string | undefined>
+  setSecretResolver(resolve: (ref: string) => Promise<string | undefined>, version: (ref: string) => Promise<string | undefined>): void {
+    this.resolveSecret = resolve; this.credentialVersion = version
+  }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }
   executionState(id: string) { return this.execution(id) }
@@ -125,7 +134,7 @@ export class DirectoryBots {
     const matches = this.definitions().filter(({ bot }) => bot.mode === 'service').flatMap(({ bot, deployment }) => bot.bindings.flatMap(binding => {
       if (binding.platform === 'discord' || conversationBindingKey(binding) !== conversationBindingKey(address)) return []
       // Receive configuration belongs to the BOT handler, not Session tool grants.
-      const { tools, trigger: _trigger, ...rawData } = binding
+      const { tools, trigger: _trigger, sdkCapabilities: _sdkCapabilities, ...rawData } = binding
       const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
       const data = { ...rawData, ...(upper ? { allowFrom: binding.allowFrom ? binding.allowFrom.filter(id => upper.includes(id)) : upper } : {}) }
       const agent = parseAgentFile(`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id), defaultMode:'session', allowedTools:tools, allowedModules:bot.allowedModules})}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
@@ -148,7 +157,7 @@ export class DirectoryBots {
         execution:'restricted',tools,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot),discordHistory:bot.discordHistory,skills:bot.skills ?? [],
         version:deployment.revision,publishedAt:new Date(0).toISOString() })
       for (const binding of selected) {
-        const {platform: _platform,...data} = binding
+        const {platform: _platform,sdkCapabilities: _sdkCapabilities,...data} = binding
         const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
         bindings.push({...data,readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
       }
@@ -164,6 +173,7 @@ export class DirectoryBots {
     if (!current || current.deployment.revision !== revision) throw new Error('BOT deployment changed.')
     const bot = parseBot(current.files)
     const check = () => {
+      if (this.disposed) throw new Error('BOT runtime stopped.')
       context.signal.throwIfAborted()
       if (this.deployments.read(botId)?.deployment.revision !== revision) throw new Error('BOT deployment changed.')
     }
@@ -192,7 +202,7 @@ export class DirectoryBots {
       writeFileSync(temporary,text,{mode:0o600}); renameSync(temporary,file)
       return {ok:true}
     }
-    const services = async (grantId:string,input:Record<string,unknown>, signal:AbortSignal) => {
+    const services = async (grantId:string,input:Record<string,unknown>, signal:AbortSignal, sanitize: (value: unknown) => unknown) => {
       check()
       const address = context.channelAddress
       const binding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
@@ -202,10 +212,22 @@ export class DirectoryBots {
       const grant = (binding.grants ?? []).find(grant => `@shadow/${grant.id}` === module)
       if (!grant) throw new Error('Service is not granted to this BOT binding.')
       if (!this.broker) throw new Error('BOT service broker unavailable.')
-      return this.broker.execute(grant,input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey:binding.platform === 'discord' ? binding.id : conversationBindingKey(binding),revision,signal,assertCurrent:check})
+      return this.broker.execute(grant,input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey:binding.platform === 'discord' ? binding.id : conversationBindingKey(binding),revision,signal,assertCurrent:check,sanitizeResponse:sanitize})
     }
+    const address = context.channelAddress
+    const sdkBinding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
+    const sdkAllowed = !!sdkBinding && sdkBinding.enabled && bindingSubscribed(bot, sdkBinding) && sdkBinding.tools.includes(name)
+      && context.projectId === this.deployments.projectId && address?.projectId === this.deployments.projectId
+      && sdkBinding.platform === address.platform && sdkBinding.botInstanceId === address.botInstanceId
+      && (sdkBinding.platform !== 'discord' || !!authorize)
     const result = await executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools,
-      authorize:async(_request,signal) => {check();await authorize?.(signal);check()},services,storage,
+      ...(sdkAllowed && sdkBinding.sdkCapabilities && this.resolveSecret && this.credentialVersion ? { sensitive: {
+        projectId: this.deployments.projectId, botId, revision,
+        bindingKey: sdkBinding.platform === 'discord' ? sdkBinding.id : conversationBindingKey(sdkBinding),
+        capabilities: sdkBinding.sdkCapabilities, cache: this.sensitiveCache, resolveSecret: this.resolveSecret, credentialVersion: this.credentialVersion,
+      } } : {}),
+      sensitiveService: id => !!sdkBinding?.grants.find(grant => grant.id === id.replace(/^@shadow\//, '') && grant.kind === 'http' && grant.sensitiveResponse),
+      authorize:async(_request,signal) => {check();this.assertExecution(botId);await authorize?.(signal);check()},services,storage,
       host: async (operation, input, signal) => {
         check()
         const address = context.channelAddress

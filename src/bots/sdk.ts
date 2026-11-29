@@ -7,7 +7,8 @@ import { inferenceSettings, validateInferenceCapabilities, type LlmRuntimeConfig
 import type { ModelInfo } from '../providers/provider.ts'
 import { parseDocument } from 'yaml'
 import { ConversationBindingSchema } from './contracts.ts'
-import { ResourceName } from '../execution/grant-contract.ts'
+import { ResourceName, CapabilityGrantSchema } from '../execution/grant-contract.ts'
+import { SdkCapabilities } from './sensitive.ts'
 import { assertSupportedJsonSchema } from '../execution/grants.ts'
 import { DiscordBindingSchema, DiscordHistoryScopeSchema } from '../channels/integration-contract.ts'
 
@@ -20,11 +21,16 @@ export const BotSourcePathSchema = z.string().min(1).max(256).refine(s =>
   !s.startsWith('/') && !s.includes('\\') && s.split('/').every(p => p !== '' && p !== '.' && p !== '..') && !/[\x00-\x1f\x7f:]/.test(s), 'Use a relative package path without traversal')
 // Service receive policy is package-owned. Missing legacy fields narrow to the
 // platform's mention/reply/topic default; connection-level `all` is never imported.
+// BOT SDK has one authentication path. Shared legacy credential injection is Signal-internal only.
+export const BotCapabilityGrantSchema = z.discriminatedUnion('kind', [
+  CapabilityGrantSchema.options[0].omit({ credential: true }), CapabilityGrantSchema.options[1],
+])
+const sdkBinding = { grants: z.array(BotCapabilityGrantSchema).max(32).default([]), sdkCapabilities: SdkCapabilities.optional() }
 const binding = ConversationBindingSchema.omit({ agent: true, skills: true, readResources: true }).extend({
-  platform: z.enum(['qq', 'feishu', 'wechat']), tools: names,
+  ...sdkBinding, platform: z.enum(['qq', 'feishu', 'wechat']), tools: names,
   trigger: z.enum(['mention', 'all']).default('mention'),
 }).strict()
-const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true }).extend({ platform: z.literal('discord'), tools: names }).strict()
+const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true }).extend({ ...sdkBinding, platform: z.literal('discord'), tools: names }).strict()
 export const BotBindingSchema = z.discriminatedUnion('platform', [binding, discord])
 /** Subscription references select existing authority; they never supply grants or filters. */
 export const BotSubscriptionSchema = z.discriminatedUnion('platform', [
@@ -76,6 +82,15 @@ const definition = z.discriminatedUnion('mode', [
     if (bot.bindings.some(binding => binding.platform === 'discord' || binding.tools.length || binding.grants.length || binding.allowFrom !== undefined || Object.keys(binding.parameters).length) || bot.connectionPolicies || bot.tools.length || bot.allowedModules.length || bot.hostCapabilities?.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
       ctx.addIssue({ code: 'custom', message: 'Personal BOT supports exact QQ/Feishu inboxes or WeChat direct inboxes with ordinary role tools/context only' })
   }
+  for (const binding of bot.bindings) {
+    if (bot.mode === 'personal' && binding.sdkCapabilities) ctx.addIssue({ code: 'custom', message: 'Personal BOT has no authored SDK capabilities' })
+    const modules = new Set(bot.tools.map(tool => tool.module))
+    for (const path of [...(binding.sdkCapabilities?.secrets.flatMap(grant => grant.modules) ?? []), ...(binding.sdkCapabilities?.sensitiveCache ?? [])]) {
+      if (!BotSourcePathSchema.safeParse(path).success || !modules.has(path)) ctx.addIssue({ code: 'custom', message: 'SDK capability must name a declared tool module' })
+    }
+    for (const grant of binding.grants) if (grant.kind === 'http' && grant.sensitiveResponse && grant.routes.some(route => route.method !== 'GET' && route.effect !== 'read'))
+      ctx.addIssue({ code: 'custom', message: 'Sensitive HTTP responses require acquisition-only routes' })
+  }
   const bindingKeys = bot.bindings.map(value => botSubscriptionKey(bindingSubscription(value)))
   if (new Set(bindingKeys).size !== bindingKeys.length) ctx.addIssue({ code: 'custom', message: 'Duplicate binding subscription identity' })
   const subscriptionKeys = (bot.subscriptions ?? []).map(botSubscriptionKey)
@@ -88,6 +103,7 @@ const definition = z.discriminatedUnion('mode', [
     for (const name of tool.imports) if (!bot.allowedModules.includes(name)) ctx.addIssue({ code: 'custom', message: `Module not allowed: ${name}` })
   }
 })
+export class BotCredentialMigrationError extends Error {}
 export const BotDefinitionSchema = definition
 export type BotDefinition = z.infer<typeof BotDefinitionSchema>
 
@@ -123,6 +139,18 @@ export interface BotToolContext {
   work: { call(input: Record<string, unknown>): Promise<unknown> }
   /** Explicit send to this invocation's original conversation only; unsupported platforms fail. */
   send: { call(input: { content: string; idempotencyKey: string }): Promise<unknown> }
+  /** Explicit binding secretRef + tool module + @shadow/secrets import required. Raw values are visible to code. */
+  secrets: { get(secretRef: string): Promise<string> }
+  crypto: {
+    base64url(text: string): Promise<string>
+    sign(input: { algorithm: 'RS256'; privateKey: string; data: string }): Promise<string>
+  }
+  sensitiveCache: {
+    get(key: string): Promise<unknown>
+    set(key: string, value: unknown, options: { ttlMs: number; refreshBeforeMs?: number }): Promise<unknown>
+    invalidate(key: string): Promise<unknown>
+    getOrCreate<T>(key: string, options: { ttlMs: number; refreshBeforeMs?: number }, create: () => Promise<T>): Promise<T>
+  }
   services: { call(name: string, input: Record<string, unknown>): Promise<unknown> }
   channel: { call(operation: string, input: Record<string, unknown>): Promise<unknown> }
   storage: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<unknown>; delete(key: string): Promise<unknown> }
@@ -181,6 +209,9 @@ export function parseBotPackage(files: Record<string, string>): { bot: BotDefini
     for (const key of behaviorFields) if (Object.hasOwn(config, key))
       throw new Error(`Bot field ${key} belongs only in BOT.md; duplicate or mixed formats are not supported`)
   }
+  const bindings = (config as { bindings?: unknown }).bindings
+  if (Array.isArray(bindings) && bindings.some(binding => binding && typeof binding === 'object' && Array.isArray(binding.grants) && binding.grants.some((grant: unknown) => grant && typeof grant === 'object' && Object.hasOwn(grant, 'credential'))))
+    throw new BotCredentialMigrationError('BOT credential injection was removed. Migrate to binding sdkCapabilities.secrets, @shadow/secrets and ctx.secrets.get, plus an HTTP allowedHeaders grant and ctx.services.call headers. Do not copy secret values into BOT source.')
   const { config: _configPath, ...metadata } = header
   const bot = BotDefinitionSchema.parse({ ...config, ...metadata, prompt: match[2] })
   for (const tool of bot.tools) if (!Object.hasOwn(files, tool.module)) throw new Error(`Tool source missing: ${tool.module}`)

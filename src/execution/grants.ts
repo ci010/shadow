@@ -20,6 +20,8 @@ export interface CapabilityInvocationContext {
   assertCurrent: () => void
   /** Host-only browser route, never supplied by guest input. Must drain cancellation. */
   browserRequest?: typeof fetch
+  /** Host-only best-effort accidental disclosure filter, applied before durable receipts. */
+  sanitizeResponse?: (value: unknown) => unknown
   onHttpProgress?: (event: { stage: 'request' } | { stage: 'response'; status: number }) => void
 }
 
@@ -50,6 +52,7 @@ const httpInput = z.object({
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
   path: z.string().min(1).max(1024),
   query: z.record(z.string().max(4096)).optional(),
+  headers: z.record(z.string().min(1).max(16_384).regex(/^[^\x00-\x1f\x7f]+$/)).optional(),
   body: z.unknown().optional(),
   idempotencyKey: keySchema.optional(),
 }).strict()
@@ -287,13 +290,15 @@ function validateBody(schema: Record<string, unknown>, value: unknown, depth = 0
   }
 }
 
-function redactText(value: string, secret?: string): string {
+type Sensitive = string | readonly string[]
+function redactText(value: string, secret?: Sensitive): string {
   if (!secret) return value
-  const encoded = [secret, encodeURIComponent(secret), Buffer.from(secret).toString('base64')]
+  const secrets = typeof secret === 'string' ? [secret] : secret
+  const encoded = secrets.filter(Boolean).flatMap(secret => [secret, encodeURIComponent(secret), Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url')])
   return encoded.reduce((result, token) => result.split(token).join('[REDACTED]'), value)
 }
 
-export function redact(value: unknown, secret?: string): unknown {
+export function redact(value: unknown, secret?: Sensitive): unknown {
   if (!secret) return value
   if (typeof value === 'string') return redactText(value, secret)
   if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
@@ -307,7 +312,7 @@ export function redact(value: unknown, secret?: string): unknown {
 }
 
 function httpFailureDiagnostics(
-  body: unknown, header: (name: string) => string | null | undefined, secret?: string,
+  body: unknown, header: (name: string) => string | null | undefined, secret?: Sensitive,
 ): HttpFailureDiagnostics {
   const diagnostics: HttpFailureDiagnostics = { source: 'untrusted-http-response', headers: {}, truncated: false }
   const bounded = (value: string, limit: number, sso = false) => {
@@ -329,7 +334,7 @@ function httpFailureDiagnostics(
 }
 
 function decodeResponse(
-  status: number, text: string, secret: string | undefined, header: (name: string) => string | null | undefined,
+  status: number, text: string, secret: Sensitive | undefined, header: (name: string) => string | null | undefined,
 ): HttpResult {
   let body: unknown = text
   try { body = JSON.parse(text) } catch { /* Non-JSON responses remain bounded text. */ }
@@ -543,6 +548,8 @@ export class CapabilityBroker {
     // Only the trusted host binding may assert read-only acquisition. Guest input
     // cannot opt out of mutation receipts; schemas still constrain read POSTs.
     const readAcquisition = match.route.effect === 'read'
+    if (grant.sensitiveResponse && (input.idempotencyKey || (input.method !== 'GET' && !readAcquisition) ||
+      grant.routes.some(route => route.method !== 'GET' && route.effect !== 'read'))) fail('invalid_grant', 'Sensitive responses require acquisition-only grants without receipt keys.')
     if (input.method !== 'GET' && !readAcquisition && !input.idempotencyKey) fail('invalid_input', 'HTTP mutations require a stable idempotencyKey.')
     if (match.route.bodySchema) {
       validateJsonSchema(match.route.bodySchema, input.body)
@@ -553,26 +560,45 @@ export class CapabilityBroker {
     const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'Shadow' }
     const body = Object.hasOwn(raw, 'body') ? canonical(input.body) : undefined
     if (body !== undefined) headers['content-type'] = 'application/json'
-    if (context.browserRequest && grant.credential) fail('browser_policy', 'Browser cookie auth cannot be combined with credential injection.')
+    if (context.browserRequest && (grant.credential || Object.keys(input.headers ?? {}).length || grant.sensitiveResponse)) fail('browser_policy', 'Browser cookie auth cannot be combined with credential injection or SDK authentication acquisition.')
+    const suppliedSecrets: string[] = []
+    for (const [name, value] of Object.entries(input.headers ?? {})) {
+      if (!grant.allowedHeaders?.includes(name) || name !== name.toLowerCase() || Object.hasOwn(headers, name)) fail('header_denied', 'HTTP header is not granted.')
+      headers[name] = value
+      suppliedSecrets.push(value, value.replace(/^(Bearer|Basic|token) /i, ''))
+    }
     let secret: string | undefined
     if (grant.credential) {
       if (/^(host|connection|content-length|transfer-encoding|cookie|set-cookie|proxy-.*|sec-.*|origin|referer|upgrade|trailer|te)$/i.test(grant.credential.header) ||
-        /[\r\n\x00]/.test(grant.credential.prefix)) fail('invalid_grant', 'Unsafe credential header configuration.')
+        /[\x00-\x1f\x7f]/.test(grant.credential.prefix)) fail('invalid_grant', 'Unsafe credential header configuration.')
       checkpoint(context)
       try { secret = await this.options.resolveSecret(grant.credential.secretRef) } catch {
         fail('secret_unavailable', 'Cannot resolve configured credential reference.')
       }
       checkpoint(context)
       if (!secret) fail('unknown_secret', 'Configured credential reference is unavailable.')
-      if (secret.length > 16_384 || /[\r\n\x00]/.test(secret)) fail('invalid_secret', 'Configured credential cannot be used as a header.')
+      if (secret.length > 16_384 || /[\x00-\x1f\x7f]/.test(secret)) fail('invalid_secret', 'Configured credential cannot be used as a header.')
       headers[grant.credential.header.toLowerCase()] = grant.credential.prefix + secret
     }
     const perform = async () => {
       checkpoint(context)
       try {
-        return await this.send(url, input.method, headers, body, secret, context)
+        // Acquisition responses are raw SDK capability data, not business output.
+        // Reacquiring an already-known token (including a header echo) must not corrupt it.
+        // The acquisition-only policy above forbids receipts; the SDK registers sensitive
+        // values and filters them at ordinary output/persistence boundaries instead.
+        const result = await this.send(url, input.method, headers, body,
+          grant.sensitiveResponse ? undefined : [...suppliedSecrets, ...(secret ? [secret] : [])], context)
+        const filtered = grant.sensitiveResponse ? result : {
+          ...result, body: context.sanitizeResponse ? context.sanitizeResponse(result.body) : result.body,
+        }
+        if (Buffer.byteLength(JSON.stringify(filtered)) > MAX_BYTES * 8) fail('response_too_large', 'Filtered HTTP result exceeds storage bound.')
+        return filtered
       } catch (error) {
-        if (error instanceof CapabilityError) throw error
+        if (error instanceof CapabilityError) {
+          if (grant.sensitiveResponse) throw new CapabilityError(error.code, 'Sensitive HTTP acquisition failed.', error.status)
+          throw error
+        }
         fail('network_error', 'HTTP capability transport failed.')
       }
     }
@@ -612,7 +638,7 @@ export class CapabilityBroker {
 
   private async send(
     url: URL, method: string, headers: Record<string, string>, body: string | undefined,
-    secret: string | undefined, context: CapabilityInvocationContext,
+    secret: Sensitive | undefined, context: CapabilityInvocationContext,
   ): Promise<HttpResult> {
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(15_000)])
     const check: Check = () => {

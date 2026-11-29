@@ -1,4 +1,5 @@
 import { createResourceStores } from './stores/app.ts'
+import { generateKeyPairSync } from 'node:crypto'
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { readFile } from 'node:fs/promises'
@@ -228,4 +229,20 @@ test('cached empty credentials refresh on an interactions event without a stage 
   requests[1].finish(Response.json({ request: question() }))
   await settle()
   assert.equal(state.request.value?.id, requestId)
+})
+
+test('synthetic multiline PEM is accepted intact by the private submission path, never a chat request', async t => {
+  const { state, requests } = await harness(t)
+  requests[0].finish(Response.json({ request: question() })); await settle()
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  state.secret.value = pem
+  assert.equal(state.valid.value, true)
+  const submitted = state.submit()
+  assert.deepEqual(JSON.parse(String(requests[1].init.body)), { value: pem })
+  requests[1].finish(Response.json({ result: { requestId, secretRef: 'github-issues', status: 'saved' } }))
+  assert.equal(await submitted, true); assert.equal(state.secret.value, '')
+  const component = await readFile(new URL('./components/CredentialRequest.vue', import.meta.url), 'utf8')
+  assert.match(component, /textarea v-if="pem"/)
+  assert.match(component, /Private PEM key \(visible while editing\)/)
 })

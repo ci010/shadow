@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CredentialStore } from './store.ts'
+import { isCredentialValue, type CredentialStore } from './store.ts'
 import { CredentialRequestError, parseCredentialRequest,
   type CredentialRequest, type CredentialRequestResult } from './request-contract.ts'
 
@@ -81,8 +81,8 @@ export class CredentialRequests {
 
   submit(requestId: string, value: unknown): CredentialRequestResult {
     const pending = this.requirePending(requestId)
-    if (typeof value !== 'string' || value.length === 0 || value.length > 16_384 || /[\u0000-\u001f\u007f]/.test(value)) {
-      throw new CredentialRequestError('invalid_value', 400, 'Enter a nonempty header-safe credential of at most 16384 characters.')
+    if (!isCredentialValue(value)) {
+      throw new CredentialRequestError('invalid_value', 400, 'Enter single-line text or a valid private PEM key of at most 16384 characters.')
     }
     try { this.credentials.put(pending.metadata.secretRef, value) } catch {
       throw new CredentialRequestError('storage_error', 500, 'Could not save the credential. Please retry.')

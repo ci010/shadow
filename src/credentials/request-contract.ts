@@ -65,3 +65,11 @@ export function parseCredentialRequestResult(value: unknown): CredentialRequestR
     throw new CredentialRequestError('invalid_request_result', 400, 'Invalid credential request result.')
   }
 }
+
+/** Renderer preflight only. Main additionally parses private PEM keys cryptographically. */
+export function isCredentialInput(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 16_384 && (
+    !/[\x00-\x1f\x7f]/.test(value) ||
+    /^-----BEGIN (RSA |EC |)PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END \1PRIVATE KEY-----\r?\n?$/.test(value)
+  )
+}

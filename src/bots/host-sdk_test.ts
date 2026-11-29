@@ -42,7 +42,7 @@ test('approved SDK host operations pass data, reauthorize each callback and gran
     host: async (name, input, signal) => { signal.throwIfAborted(); calls.push([name, input]); return { name } } }))
   assert.deepEqual(result, ['wake', 'watermark', 'messages', 'work', 'send'].map(name => ({ name })))
   assert.deepEqual(calls, ['wake', 'watermark', 'messages', 'work', 'send'].map(name => [name, { text: 'data' }]))
-  assert.equal(checks, 7, 'two setup checks plus one check for every host RPC')
+  assert.equal(checks, 8, 'two setup checks, one check per host RPC and final output authorization')
 })
 
 test('host revocation and cancellation stop subsequent SDK callbacks', async () => {

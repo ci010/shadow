@@ -57,7 +57,8 @@ test('HTTP grants fix origin, path segment, method and strict input/body schemas
     await assert.rejects(service.execute(grant, { ...get, path }, context()), code('route_denied'))
   }
   await assert.rejects(service.execute(grant, { ...get, method: 'DELETE' }, context()), code('route_denied'))
-  for (const input of [{ ...get, method: 'HEAD' }, { ...get, headers: { authorization: 'attacker' } },
+  await assert.rejects(service.execute(grant, { ...get, headers: { authorization: 'attacker' } }, context()), code('header_denied'))
+  for (const input of [{ ...get, method: 'HEAD' },
     { ...get, origin: 'https://attacker.example' }, { ...get, body: null }, { ...post, idempotencyKey: undefined },
     { ...get, query: { bad: 1 } }]) {
     await assert.rejects(service.execute(grant, input, context()), code('invalid_input'))
@@ -487,4 +488,57 @@ test('retired proposal grants fail closed before network, delivery or persisted 
   assert.equal(calls, 0)
   assert.deepEqual(await readdir(directory), ['historical-proposal.json'])
   assert.equal(await readFile(historical, 'utf8'), bytes)
+})
+
+test('SDK header grants deny unsafe names, extra/case-variant/control headers and browser mixing before network', async t => {
+  const directory = await fixture(t)
+  let requests = 0
+  const service = broker(directory, { request: async (_url, init) => { requests++; return Response.json({ echo: (init!.headers as Record<string, string>)['x-api-key'] }) } })
+  const sdkGrant: CapabilityGrant = { id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'GET', path: '/items/a' }], allowedHeaders: ['x-api-key'] }
+  for (const header of ['host', 'cookie', 'set-cookie', 'connection', 'content-length', 'transfer-encoding', 'proxy-authorization', 'sec-fetch-site', 'accept', 'user-agent', 'content-type', 'origin', 'referer']) {
+    await assert.rejects(service.execute({ ...sdkGrant, allowedHeaders: [header] }, { ...get, headers: { [header]: 'bad' } }, context()), code('invalid_grant'))
+  }
+  for (const headers of [{ authorization: 'bad' }, { 'X-Api-Key': 'bad' }, { 'x-api-key': 'bad\r\nheader' }, { 'x-api-key': 'bad\tvalue' }]) await assert.rejects(service.execute(sdkGrant, { ...get, headers }, context()))
+  await assert.rejects(service.execute(sdkGrant, { ...get, headers: { 'x-api-key': 'private' } }, context({ browserRequest: async () => assert.fail('denied') })), code('browser_policy'))
+  assert.equal(requests, 0)
+  assert.deepEqual(await service.execute(sdkGrant, { ...get, headers: { 'x-api-key': 'private' } }, context()), { status: 200, body: { echo: '[REDACTED]' } })
+})
+
+test('sensitive HTTP responses are acquisition-only, unpersisted, bounded, and suppress upstream diagnostics', async t => {
+  const directory = await fixture(t)
+  let calls = 0
+  const service = broker(directory, { request: async () => { calls++; return Response.json({ token: 'SENSITIVE_EXCHANGE_RESPONSE' }, { status: 401 }) } })
+  const acquisition: CapabilityGrant = { id: 'acquire', kind: 'http', origin: 'https://api.example.com', sensitiveResponse: true, routes: [{ method: 'POST', path: '/items', effect: 'read' }] }
+  await assert.rejects(service.execute(acquisition, { method: 'POST', path: '/items', body: {} }, context()), error => {
+    assert(error instanceof CapabilityError); assert.equal(error.status, 401); assert.equal(error.diagnostics, undefined)
+    assert.doesNotMatch(String(error), /SENSITIVE_EXCHANGE_RESPONSE/); return true
+  })
+  for (const input of [{ method: 'POST', path: '/items', idempotencyKey: 'not-allowed' }]) await assert.rejects(service.execute(acquisition, input, context()), code('invalid_grant'))
+  await assert.rejects(service.execute({ ...acquisition, routes: [{ method: 'POST', path: '/items' }] }, { method: 'POST', path: '/items', idempotencyKey: 'not-allowed' }, context()), code('invalid_grant'))
+  assert.equal(calls, 1)
+  assert.deepEqual(await readdir(directory), [])
+  const oversized = broker(directory, { request: async () => new Response('x'.repeat(256 * 1024 + 1)) })
+  await assert.rejects(oversized.execute(acquisition, { method: 'POST', path: '/items' }, context()), code('response_too_large'))
+})
+
+test('host sensitive-response filter runs before durable HTTP mutation receipts', async t => {
+  const directory = await fixture(t)
+  const sdkGrant: CapabilityGrant = { id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'POST', path: '/items' }], allowedHeaders: ['authorization'] }
+  const service = broker(directory, { request: async () => Response.json({ accidental: 'raw-private-pem', ok: true }) })
+  const result = await service.execute(sdkGrant, { method: 'POST', path: '/items', body: {}, idempotencyKey: 'one', headers: { authorization: 'Bearer token' } }, context({ sanitizeResponse: value => JSON.parse(JSON.stringify(value).replaceAll('raw-private-pem', '[REDACTED]')) }))
+  assert.deepEqual(result, { status: 200, body: { accidental: '[REDACTED]', ok: true } })
+  const receipts = (await readdir(directory)).filter(name => name.endsWith('.json'))
+  assert.equal(receipts.length, 1)
+  assert.doesNotMatch(await readFile(join(directory, receipts[0]), 'utf8'), /raw-private-pem|Bearer token/)
+})
+
+test('SDK header rotation cannot bypass existing write receipts or uncertain-outcome protection', async t => {
+  const directory = await fixture(t)
+  let requests = 0
+  const service = broker(directory, { request: async () => { requests++; return Response.json({ ok: true }) } })
+  const sdkGrant: CapabilityGrant = { id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'POST', path: '/items' }], allowedHeaders: ['authorization'] }
+  const original = { method: 'POST', path: '/items', body: {}, idempotencyKey: 'stable', headers: { authorization: 'Bearer old-token' } }
+  await service.execute(sdkGrant, original, context()); await service.execute(sdkGrant, original, context())
+  await assert.rejects(service.execute(sdkGrant, { ...original, headers: { authorization: 'Bearer rotated-token' } }, context()), code('idempotency_conflict'))
+  assert.equal(requests, 1)
 })

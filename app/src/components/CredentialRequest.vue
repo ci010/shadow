@@ -8,7 +8,10 @@
         <p :id="`${id}-privacy`" class="credential-note">{{ t('Only the reference and save/cancel status go to the assistant. The value is stored in this Project\'s credential file on Main; Shadow does not encrypt that file.') }}</p>
         <p class="credential-note">{{ request.replacesExisting ? t('This reference already has a value. ') : '' }}{{ t('Saving replaces any value stored under this reference.') }}</p>
         <label :for="id">{{ t('Credential value') }}</label>
-        <input :id="id" v-model="secret" type="password" autocomplete="off" autocapitalize="off" :spellcheck="false"
+        <label class="pem-mode"><input v-model="pem" type="checkbox" @change="secret = ''"> {{ t('Private PEM key (visible while editing)') }}</label>
+        <textarea v-if="pem" :id="id" v-model="secret" rows="4" autocomplete="off" autocapitalize="off" :spellcheck="false"
+          maxlength="16384" required :aria-describedby="`${id}-privacy`"></textarea>
+        <input v-else :id="id" v-model="secret" type="password" autocomplete="off" autocapitalize="off" :spellcheck="false"
           maxlength="16384" required :aria-describedby="`${id}-privacy`">
       </fieldset>
       <p v-if="!secure" class="credential-error" role="alert">{{ t('Use HTTPS or a local loopback connection to Main to enter credentials privately.') }}</p>
@@ -29,6 +32,7 @@ import { useCredentialRequest } from '../credential-requests.ts'
 
 const props = defineProps<{ apiBase: string; projectId: string; sessionId: string; active: boolean; stage?: string | null; canSubmit: boolean }>()
 const id = `credential-${useId()}`
+const pem = ref(false)
 const documentVisible = ref(typeof document === 'undefined' || document.visibilityState !== 'hidden')
 const active = computed(() => props.active && documentVisible.value)
 const { request, secret, error, loading, busy, operation, enabled, secure, valid, refresh, submit, cancel } = useCredentialRequest(
@@ -47,7 +51,7 @@ p { margin: 6px 0; }
 .credential-purpose { white-space: pre-wrap; }
 .credential-note, .credential-reference { color: var(--c-text-secondary); font-size: 12px; }
 label { display: block; margin-top: 12px; margin-bottom: 5px; }
-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 7px 9px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg); color: var(--c-text); font: inherit; }
+input:not([type="checkbox"]), textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 7px 9px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg); color: var(--c-text); font: inherit; }
 .credential-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 button { min-height: 34px; padding: 6px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-card); color: var(--c-text); font: inherit; font-weight: 500; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--c-bg-muted); }
@@ -55,6 +59,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .credential-save { margin-left: auto; background: var(--c-primary-bg); color: var(--c-text-on-primary); }
 .credential-save:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
 .credential-error { color: var(--c-error); }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+textarea { resize: vertical; }
+.pem-mode { display: flex; align-items: center; gap: 6px; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 @media (max-width: 600px) { .credential-request { width: calc(100% - 24px); padding: 12px; } }
 </style>

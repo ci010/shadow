@@ -78,8 +78,9 @@ QQ attachment download callback is provided. Outbound host media support does no
 make ctx.send accept attachments.
 
 ## Wake, services and storage
-All host callbacks require owner-approved hostCapabilities in addition to the
-published wrapper tool and live binding. Arguments cannot choose another Project,
+Wake and other host helpers require owner-approved hostCapabilities in addition
+to the published wrapper tool and live binding. Services/authentication use their
+own explicit module/binding capabilities, not hostCapabilities. Arguments cannot choose another Project,
 BOT, revision, session or audience. Revocation/republish can invalidate execution.
 ctx.wake.call accepts {action:'inspect'}, {action:'stop'}, or
 {action:'set',intervalMinutes:integer 1–10080}. Returns {enabled:boolean,
@@ -90,6 +91,11 @@ ctx.services.call('approved_grant_id', input) invokes only a service declared by
 this tool's @shadow/<grant_id> imports AND granted on this binding. Input/result
 are service-specific; use the approved wrapper schema, not guessed HTTP routes.
 This is not arbitrary fetch or a way to acquire additional tools.
+Authentication SDK rules are readable at v:bot-sdk with the provided read tool:
+explicitly authorized frozen scripts can read raw secrets and use a host-memory
+sensitive cache plus generic RS256 signing. Those methods are NOT model tools.
+Never ask for secret values in chat or return/log/persist them; approved malicious
+code can still exfiltrate raw values. Reading the guide grants no capability.
 ctx.storage.get('cursor') returns a stored JSON value or null; set('cursor',value)
 and delete('cursor') return {ok:true}. Keys match [a-zA-Z0-9_-]{1,128}; JSON values
 are at most 256000 bytes; quota 256 keys/8 MiB per scoped store. Storage is BOT/

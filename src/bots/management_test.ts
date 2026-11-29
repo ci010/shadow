@@ -340,3 +340,19 @@ test('BOT entry accepts Web continuations and host-owned delegated execution, no
     await assert.rejects(() => f.tool.execute({action:'status'}, {...f.context,sessionId:state.sessionId}))
   }
 })
+
+test('owner can replace an authentic legacy credential deployment with a strict SDK candidate without inheriting old authority', async t => {
+  const f = fixture(t)
+  const old = files()
+  const config = JSON.parse(old['bot.json'])
+  config.bindings[0].grants = [{ id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'GET', path: '/items' }], credential: { secretRef: 'legacy-ref', header: 'Authorization', prefix: 'Bearer ' } }]
+  old['bot.json'] = JSON.stringify(config)
+  const frozen = f.deployments.freeze(old)
+  await f.deployments.deploy({ id: 'support', source: { folderId: 'folder', directory: '' }, ...frozen })
+  assert.equal(f.runtime.inspect('support')?.state, 'quarantined')
+  assert.deepEqual(f.runtime.definitions(), [])
+  const result = JSON.parse(await f.reload() as string)
+  assert.equal(result.status, 'deployed'); assert.equal(result.changes.permissionBaseline, 'unknown')
+  assert.deepEqual(f.runtime.definition('support')!.bindings[0].grants, [])
+  assert.match(result.changes.execution, /explicitly granted SDK modules can read raw credentials/)
+})

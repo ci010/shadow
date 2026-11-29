@@ -10,7 +10,7 @@ import type { Hono } from 'hono'
 import type { Tool, ToolResult } from '../tools/tool.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
 import { BotDeployments } from './deployments.ts'
-import { parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
+import { BotCredentialMigrationError, parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
 import { DirectoryBots } from './runtime.ts'
 import { snapshotBotDirectory, sourceUsesGit } from './directory.ts'
 import { botProposalBaseline } from './format.ts'
@@ -61,7 +61,12 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
     facts.push(`${target}: trigger ${binding.trigger}`)
     facts.push(...resourceFacts(`${target}: inherits BOT-wide read grant:`, botReadResources(bot)))
     for(const name of binding.tools)facts.push(`${target}: tool ${name}`)
+    if (binding.sdkCapabilities) {
+      for (const grant of binding.sdkCapabilities.secrets) facts.push(`${target}: raw secret reference ${grant.secretRef} access for modules ${grant.modules.join(', ')} (can exfiltrate; review code)`)
+      for (const module of binding.sdkCapabilities.sensitiveCache) facts.push(`${target}: sensitive memory cache for module ${module}`)
+    }
     for(const grant of binding.grants ?? [])facts.push(`${target}: ${grant.kind === 'http' ? grant.routes.map(route=>`${route.method} ${grant.origin}${route.path}`).join(', ') : 'inbox '+grant.sessionId+' (raw content)'}`)
+    for (const grant of binding.grants) if (grant.kind === 'http') facts.push(`${target}: ${grant.id} headers ${(grant.allowedHeaders ?? []).join(',')} sensitiveResponse=${!!grant.sensitiveResponse}`)
     if(binding.platform==='discord'){
       facts.push(`${target}: participants ${binding.participants.everyone ? 'everyone' : [...binding.participants.userIds.map(id=>'user '+id),...binding.participants.roleIds.map(id=>'role '+id)].join(', ')}`)
       for(const domain of binding.readDomains)facts.push(`${target}: domain ${domain}`)
@@ -79,12 +84,10 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
 
 function disclosedBindings(bot: BotDefinition): unknown[] {
   return bot.bindings.map(binding => {
-    return { ...binding, inheritedReadResources: botReadResources(bot) ?? null, grants: binding.grants?.map(grant => {
-      if (grant.kind !== 'http') return grant
-      const { credential, ...scope } = grant
-      // Review destination/route authority, not secret refs or header values.
-      return { ...scope, ...(credential ? { credential: { configured: true } } : {}) }
-    }) }
+    const { sdkCapabilities, ...scope } = binding
+    return { ...scope, inheritedReadResources: botReadResources(bot) ?? null,
+      ...(sdkCapabilities ? { sdkCapabilities: { secrets: sdkCapabilities.secrets.map(grant => ({ configured: true, modules: grant.modules })), sensitiveCache: sdkCapabilities.sensitiveCache } } : {}),
+    }
   })
 }
 
@@ -165,7 +168,7 @@ export function botPackageTool(options: Options): Tool {
       if (active) {
         try { baseline = botProposalBaseline(active.files) }
         catch (error) {
-          if (!(error instanceof ZodError)) throw error
+          if (!(error instanceof ZodError) && !(error instanceof BotCredentialMigrationError)) throw error
           unknownBaseline = true
         }
       }
@@ -191,11 +194,11 @@ export function botPackageTool(options: Options): Tool {
         previousContent:current?.revision ?? null,exactContent:frozen.revision,fileCount:Object.keys(frozen.files).length,
         affected,permissionBaseline:unknownBaseline ? 'unknown' : 'known',
         addedPermissions:unknownBaseline ? null : added,removedPermissions:unknownBaseline ? null : removed,candidatePermissions:[...newAuthority],
-        credentialDisclosure:'Credential configuration is represented only by its presence; private references and header values are withheld. Origins, routes and body restrictions remain visible.',
+        credentialDisclosure:'Raw credential values are never disclosed. Reference names may appear in authority facts; binding summaries show only configured module scopes. Header allowlists, origins, routes and body restrictions remain visible.',
         mode:bot.mode,agent:bot.agent,bindings:disclosedBindings(bot),subscriptions:subscribedBindings(bot).map(bindingSubscription),subscriptionMigration:bot.subscriptions === undefined ? 'legacy bindings (same authority)' : 'explicit',toolDeclarations:bot.tools.map(({name,description,parameters,imports})=>({name,description,parameters,imports})),
         hostCapabilities:bot.hostCapabilities ?? [],modules:bot.allowedModules,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot) ?? null,discordHistory:bot.discordHistory ?? null,
         storage:'BOT- and binding-scoped mutable data, separate from immutable deployment files',
-        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime, no raw credentials/platform clients; no source executes during deployment'}
+        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime; explicitly granted SDK modules can read raw credentials (malicious code can exfiltrate them); no raw platform clients and no source executes during deployment'}
       // Direct authenticated authoring is the authorization. Snapshot integrity,
       // live scope validation and the publication fence remain technical checks;
       // no second native ask/approval or pending activation state is introduced.

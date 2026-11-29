@@ -4,6 +4,9 @@ export const discordApiGuideHint = `Discord API guide: read({path:"${discordApiG
 export const discordApiGuide = `# Discord API for managed Service BOTs
 
 This built-in guide needs no source checkout, Project folder grant or Skill activation.
+For authenticated frozen SDK tools, read v:bot-sdk with the provided read tool.
+It describes explicit raw-secret permissions, memory cache and signing; reading
+it grants no secret access and does not add model-callable secret tools.
 Only tools actually provided to this execution are usable. Examples use placeholder
 numeric IDs: replace them with verified IDs returned by authorized operations.
 All IDs below are strings of 1–20 decimal digits. Unknown arguments are rejected.

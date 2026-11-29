@@ -4,7 +4,7 @@ import { t } from './i18n.ts'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { apiUrl } from './api-url.ts'
 import { isRecord } from './folders-sidebar.ts'
-import { parseCredentialRequest, parseCredentialRequestResult, type CredentialRequest } from '../../src/credentials/request-contract.ts'
+import { isCredentialInput, parseCredentialRequest, parseCredentialRequestResult, type CredentialRequest } from '../../src/credentials/request-contract.ts'
 
 export interface CredentialRequestSource {
   apiBase: string
@@ -32,7 +32,7 @@ export function parseCredentialResponse(value: unknown, projectId: string): Cred
 function submissionError(status: number, cancelling: boolean): string {
   if (status === 401 || status === 403) return t('Only an authorized Project owner can update this credential request.')
   if (status === 409) return t('This credential request changed or has closed. Reload it before continuing.')
-  if (status === 400 || status === 413) return t('The credential was not accepted. Enter a nonempty value of at most 16,384 characters without line breaks.')
+  if (status === 400 || status === 413) return t('The credential was not accepted. Enter single-line text or a valid private PEM key of at most 16,384 characters.')
   return cancelling
     ? t('Could not confirm cancellation. Check the connection and reload this request.')
     : t('Could not confirm the credential save. Check Main and reload this request before trying again.')
@@ -50,8 +50,7 @@ export function useCredentialRequest(source: () => CredentialRequestSource) {
   // Credential requests have their own interactions invalidation stream. Tool
   // stages are unrelated: watching them starts and aborts a GET on every call.
   const secure = computed(() => privateCredentialTransport(source().apiBase))
-  const valid = computed(() => secret.value.length > 0 && secret.value.length <= 16_384
-    && !/[\u0000-\u001f\u007f]/.test(secret.value))
+  const valid = computed(() => isCredentialInput(secret.value))
   let read: AbortController | undefined
   let write: AbortController | undefined
   const pool = useLiveClientPool()
