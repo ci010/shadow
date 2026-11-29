@@ -23,6 +23,8 @@ type FileSearch = ReturnType<typeof searchResourceText>
 export interface ServiceReadBackend {
   projectId: string
   views?: ReadResources
+  /** Host-owned instruction-only documents; exact paths, no skill activation. */
+  documents?: ReadonlyMap<string, string>
   knowledge?: Pick<KnowledgeService, 'sharedCatalog' | 'sharedWiki'>
   folders: () => Map<string, string>
   folderRead(id: string, input: ServiceRead, context: ExecutionContext): Promise<FolderReadResult>
@@ -79,13 +81,14 @@ export function serviceReadTools(backend: ServiceReadBackend): Tool<ToolResult>[
   const projectPath = (path: string, root: string) => path === root || path.startsWith(`${root}/`)
   const legacyMemory = /^v:memory\/[a-f0-9-]{36}\/[a-f0-9-]{36}$/
   return [{
-    name: 'read', readonly: true, description: serviceReadGuide,
+    name: 'read', readonly: true, description: serviceReadGuide + (backend.documents?.size ? ` Built-in API guides (instruction-only): ${[...backend.documents.keys()].join(', ')}. Read an exact path; no tools are activated.` : ''),
     parameters: { type: 'object', properties: { path: string, offset: integer, limit: integer }, required: ['path'], additionalProperties: false },
     execute: async (raw, context) => {
       scope(context)
       const input = readArgs.parse(raw), { path } = input
       let result: unknown
-      if (path === '.') result = { path, entries: [...backend.folders().keys()] }
+      if (backend.documents?.has(path)) result = readResourceLines(path, backend.documents.get(path)!, input)
+      else if (path === '.') result = { path, entries: [...backend.folders().keys()] }
       else if (projectPath(path, 'v:knowledge')) {
         const navigation = String(await knowledge().read(path.slice('v:knowledge/'.length), context))
         result = readResourceLines(path, navigation, input)

@@ -1,5 +1,6 @@
 import { serviceReadGuide, serviceReadTools, type ServiceReadBackend } from '../bots/service-read.ts'
 import { resourceFolders } from '../bots/read-scope.ts'
+import { discordApiGuide, discordApiGuideHint, discordApiGuidePath } from './discord-api-guide.ts'
 import { memoryLogView } from '../memory/log-view.ts'
 import type { SourceResources } from './source-resources.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -516,6 +517,7 @@ export class DiscordIntegration implements ConversationPolicies {
           'Ask clarification questions in your normal chat response and end the turn; continue when the user replies. The ask tool is unavailable. Chat replies never replace the dedicated owner approval flow.',
           'Memory is isolated to this conversation context plus explicitly shared domains. Reusing an Agent does not share customer conversations.',
           serviceReadGuide,
+          ...(!this.serviceBinding(sessionId) ? [discordApiGuideHint] : []),
           'Discord legacy records are separate: use pathless search with an empty query to list them and read their exact v:memory/<domainId>/<resourceId> paths. Without a Wiki grant, v:memory also lists those records. Write notes only with memory_save.',
           'Read v:sessions/current for this context history. No other histories, raw paths or configuration files are available.',
           'When available, learned_skill stores reusable instruction notes in this context only, with all source restrictions. It does not modify global skills or SOUL.',
@@ -623,6 +625,7 @@ export class DiscordIntegration implements ConversationPolicies {
     const signal = (context: ExecutionContext) => AbortSignal.any([context.signal, controller.signal])
     for (const tool of serviceReadTools({
       projectId: this.options.projectId, views: binding.readResources, knowledge: this.options.knowledge,
+      documents: new Map([[discordApiGuidePath, discordApiGuide]]),
       folders: () => source?.routes(ids, this.options.projectId) ?? new Map(),
       folderRead: async (id, { path, offset, limit }, context) => {
         if (!source) throw new IntegrationError('source_scope', 'Source resource unavailable.', 403)

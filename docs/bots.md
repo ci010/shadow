@@ -886,3 +886,38 @@ channel records to keep those channels at the Bot root; this never rewrites the
 persisted origin or routing. A single child without a known parent name/record
 opens directly instead of adding a numeric-only parent index. Named forums and
 multi-post parents retain their index.
+
+
+### Discord Service BOT API guide (runtime-readable)
+
+Discord managed conversation runtimes expose the host-owned, instruction-only
+`read({"path":"v:channel/discord-api"})` resource. No repository checkout, source
+folder grant, Project Skill or publication of a new BOT bundle is needed. The
+managed prompt contains this exact entry point (not the whole document); the
+managed `read` tool description also lists it. This is specifically the closed
+Discord managed tool registry, not the owner Web virtual filesystem. Other
+Service platforms do not automatically receive this resource. Zero-tool isolated
+observation services do not receive the prompt hint or read capability.
+
+The guide documents all three Discord read/download operations, their normalized
+results, directory BOT `ctx.channel.call` examples, history/epoch and thread
+restrictions, upload-reference versus file-byte access, and unsupported owner
+operations. The document is maintained in `src/channels/discord-api-guide.ts`
+against `operations.ts`, `discord-operations.ts`, `discord.ts` and the managed
+wrappers in `integration.ts` (all under `src/channels/`). These are maintainer
+references, not paths the BOT must read.
+
+The existing effective binding/Agent tool ceiling is unchanged: when `read` is
+not allowed, the prompt tells the BOT the exact path and to report that limitation,
+not bypass it. This resource only accepts its exact path, supports the Service
+read tool's `offset`/`limit` line paging, and is checked through the same live
+binding and Project boundary as other managed reads. It neither activates Skills
+nor enables extra tools, arbitrary `v:` resources, host paths or upload byte reads.
+No new search or directory namespace is exposed; discovery uses the precise hint
+and read description. Selected Service Skill bundles remain frozen at publication.
+
+Deploy the updated backend code and restart the running backend to load this
+built-in guide; existing BOT source packages do not need reload/republication.
+Existing binding changes (such as enabling `read`) still require the normal owner
+workflow and are not performed by this feature. Mocked managed-loop tests are not
+proof of live Discord delivery or a running deployment upgrade.

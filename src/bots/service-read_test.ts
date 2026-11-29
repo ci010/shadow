@@ -80,3 +80,26 @@ test('shared canonical Knowledge and Wiki filter before projection, reject encod
     await assert.rejects(find('v:memory/', '../sessions/**', 'glob'), /relative glob/)
   })
 })
+
+
+test('host API documents are exact, paged, Project-bound and instruction-only', async () => {
+  const { discordApiGuide, discordApiGuidePath } = await import('../channels/discord-api-guide.ts')
+  const backend = {
+    projectId: context.projectId!, documents: new Map([[discordApiGuidePath, discordApiGuide]]),
+    folders: () => new Map<string, string>(),
+    folderRead: async () => assert.fail('Unexpected folder read'),
+    folderSearch: async () => assert.fail('Unexpected folder search'),
+  }
+  const tools = serviceReadTools(backend)
+  assert.deepEqual(tools.map(tool => tool.name), ['read', 'search'])
+  const read = tools[0]!
+  assert.match(read.description, /v:channel\/discord-api/)
+  assert.deepEqual(JSON.parse(String(await read.execute({ path: discordApiGuidePath, offset: 1, limit: 1 }, context))).lines,
+    ['# Discord API for managed Service BOTs'])
+  for (const path of ['v:channel', 'v:channel/discord-api/', 'v:channel/discord-api/../secret', 'v:skills/discord']) {
+    await assert.rejects(read.execute({ path }, context), /scope/)
+  }
+  await assert.rejects(read.execute({ path: discordApiGuidePath }, { ...context, projectId: 'other' }), /scope/)
+  const withoutDocs = serviceReadTools({ ...backend, documents: undefined })[0]!
+  await assert.rejects(withoutDocs.execute({ path: discordApiGuidePath }, context), /scope/)
+})
