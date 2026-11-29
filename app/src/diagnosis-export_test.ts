@@ -16,6 +16,8 @@ test('agent export requests the selected project/segment and reports partial evi
     assert.equal(url.pathname, '/projects/one/api/sessions/web%3Acase/diagnosis')
     assert.equal(url.searchParams.get('physicalId'), 'web_case-0')
     assert.equal(url.searchParams.get('view'), 'full')
+    assert.equal(url.searchParams.get('mode'), 'export')
+    assert.equal(url.searchParams.has('recordLimit'), false)
     assert.equal(init?.signal, controller.signal)
     return Response.json({ ...snapshot, trace: { hasMore: true } })
   })

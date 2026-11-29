@@ -11,7 +11,7 @@ export async function fetchDiagnosisExport(
 ) {
   const url = apiUrl(apiBase, `/api/sessions/${encodeURIComponent(sessionId)}/diagnosis`)
   url.searchParams.set('view', 'full')
-  url.searchParams.set('recordLimit', '500')
+  url.searchParams.set('mode', 'export')
   if (physicalId) url.searchParams.set('physicalId', physicalId)
   signal.throwIfAborted()
   const response = await request(url, { signal })

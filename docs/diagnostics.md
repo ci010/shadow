@@ -2,11 +2,12 @@
 
 The conversation's **Diagnosis** action opens a dialog with its trace, current
 system prompt, tools, and statistics. On phones, find it in the conversation
-actions menu; it is not a separate workbench tab. **Export for agent** downloads a bounded, read-only JSON snapshot
-for the selected physical segment. It includes persisted records and available
-execution spans, not a complete reconstruction of every historical model
-request. A partial export is labelled as such; missing tool results in a page
-are not evidence of successful or failed execution.
+actions menu; it is not a separate workbench tab. **Export for agent** downloads a read-only JSON snapshot
+of the entire selected physical segment. It reads all persisted records and pages
+through all available execution spans, not just the first 500. It is not a
+reconstruction of every historical model request. Redaction remains enabled;
+excessive nesting can still be truncated and is reported in privacy metadata.
+Missing tool results are not evidence of successful or failed execution.
 
 In the event list, a narrow colored marker links assistant text/reasoning and
 tool calls from the same persisted model response. A five-color, theme-aware
@@ -26,6 +27,7 @@ segments:
 
 | Parameter | Meaning |
 | --- | --- |
+| `mode` | `page` (default) for bounded previews; `export` for the whole selected segment, full span detail and no text/collection count budgets |
 | `physicalId` | Exact segment; defaults to the current segment |
 | `recordOffset`, `recordLimit` | Record pagination; defaults to 0/200, maximum limit 500 |
 | `spanBeforeId` | Independent completed-span cursor from `trace.nextBeforeId` |
@@ -43,7 +45,13 @@ No message text, headers or exception messages enter this channel. Unknown keys,
 invalid values and absent telemetry are omitted, not inferred as zero. Older
 traces may lack HTTP/token/context fields; this export does not add instrumentation.
 
-Follow `history.nextOffset` and `trace.nextBeforeId` independently. Live
+`mode=export` rejects pagination and text-limit parameters rather than silently
+exporting a subset; its `history.limit` is null. The download uses this mode.
+Offline CLI users can select it with `--mode export` (default remains `page`).
+Exports are assembled in memory and large segments may take longer or exhaust
+available resources; a failed collection does not produce a successful partial download.
+
+For preview pages, follow `history.nextOffset` and `trace.nextBeforeId` independently. Live
 collection is not atomic; active work can append records while the snapshot
 is read. For a stopped backend, `scripts/diagnose-session.ts` can read explicit
 Project storage without starting Shadow:

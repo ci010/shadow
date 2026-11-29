@@ -256,3 +256,54 @@ for (const view of ['summary', 'full'] as const) {
     assert.deepEqual(unavailable.trace.spanMetrics, [])
   })
 }
+
+for (const storage of ['jsonl', 'sqlite'] as const) {
+  test(`complete ${storage} export exhausts history and trace pages without collection/text budgets`, async () => {
+    await withTempWorkspace(async root => {
+      const store = storage === 'jsonl' ? new JsonlSessionStore(root) : new SqliteSessionStore(root)
+      try {
+        await store.saveState('export', { sessionId: 'export', segmentIndex: 1 })
+        const content = Array.from({ length: 130 }, (_, i) => ({ type: 'text', text: `${i}:` + 'x'.repeat(5000) }))
+        const records = Array.from({ length: 620 }, (_, i) => ({ role: 'user' as const, content: i === 619 ? content : `record ${i}` }))
+        await store.createSessionLog('export-0', records)
+        const cursors: Array<number | undefined> = []
+        const source: DiagnosisSource = {
+          getState: id => store.getState(id), readRecords: id => store.readSessionLog(id),
+          querySpans: opts => {
+            assert.equal(opts.physicalSessionId, 'export-0')
+            cursors.push(opts.beforeId)
+            const top = opts.beforeId === undefined ? 620 : opts.beforeId - 1
+            const entries = Array.from({ length: Math.min(top, 500) }, (_, i) => ({
+              id: top - i, traceId: 'trace', spanId: String(top - i), name: 'test', startTime: 0,
+              live: false, attributes: { token: 'secret' }, events: [],
+            }))
+            return { sessionId: 'export', entries, hasMore: top > 500, nextBeforeId: entries.at(-1)?.id ?? undefined }
+          },
+        }
+        const result = await createSessionDiagnosis(source, 'export', query('mode=export&physicalId=export-0'))
+        assert.equal(result.history.records.length, 620)
+        assert.equal(result.history.hasMore, false)
+        assert.equal(result.trace.entries.length, 620)
+        assert.equal(result.trace.hasMore, false)
+        assert.deepEqual(cursors, [undefined, 121])
+        assert.equal((result.history.records.at(-1)!.content as unknown[]).length, 130)
+        assert.equal(result.privacy.truncatedPaths.length, 0)
+        assert.equal((result.trace.entries[0].attributes as Record<string, unknown>).token, '[REDACTED]')
+        const preview = await createSessionDiagnosis({ ...source, querySpans: undefined }, 'export', query('physicalId=export-0&recordLimit=500'))
+        assert.equal(preview.history.records.length, 500)
+        assert.equal(preview.history.hasMore, true)
+      } finally { if (store instanceof SqliteSessionStore) store.close() }
+    })
+  })
+}
+
+test('export rejects ambiguous pagination and non-advancing trace cursors', async () => {
+  for (const text of ['mode=invalid', 'mode=export&recordOffset=0', 'mode=export&spanBeforeId=1', 'mode=export&textLimit=1']) {
+    assert.throws(() => query(text))
+  }
+  await assert.rejects(createSessionDiagnosis({
+    getState: () => ({ sessionId: 'broken', segmentIndex: 0 }),
+    async *readRecords() {},
+    querySpans: () => ({ sessionId: 'broken', entries: [], hasMore: true }),
+  }, 'broken', query('mode=export')), /did not advance/)
+})

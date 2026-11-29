@@ -14,6 +14,7 @@ const { values } = parseArgs({
     project: { type: 'string' },
     session: { type: 'string' },
     physical: { type: 'string' },
+    mode: { type: 'string', default: 'page' },
     view: { type: 'string', default: 'summary' },
     offset: { type: 'string', default: '0' },
     limit: { type: 'string', default: '200' },
@@ -26,7 +27,11 @@ if (!values['sessions-dir'] || !values.session) {
   throw new Error('Usage: node --import tsx scripts/diagnose-session.ts --sessions-dir <Project Home/state/sessions> --session <logical ID> [--storage jsonl|sqlite] [--otel-db <path>] [--project <id>] [--view summary|full] [--out <new file>]')
 }
 if (values.storage !== 'jsonl' && values.storage !== 'sqlite') throw new Error('storage must be jsonl or sqlite')
-const params = new URLSearchParams({ view: values.view, recordOffset: values.offset, recordLimit: values.limit })
+const params = new URLSearchParams({ mode: values.mode, view: values.view })
+if (values.mode !== 'export') {
+  params.set('recordOffset', values.offset)
+  params.set('recordLimit', values.limit)
+}
 if (values.physical) params.set('physicalId', values.physical)
 if (values['span-before']) params.set('spanBeforeId', values['span-before'])
 if (values['text-limit']) params.set('textLimit', values['text-limit'])
