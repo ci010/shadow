@@ -1,5 +1,4 @@
 import { DEVICE_HOME_OPERATIONS, DEVICE_HOME_WORKDIR, deviceHomeNode } from '../execution/device-home.ts'
-import { isDirectOwnerTurn, isOwnerSession } from './owner-policy.ts'
 import { followUpPhase, FOLLOW_UP_FINAL_REQUIRED, selfCheckToolAllowed } from './session-follow-up.ts'
 import { isRecordedChannelInput } from '../channels/recorded-input.ts'
 import { LEARNING_RECEIPT_RECORDED } from '../agent/learning/receipt.ts'
@@ -1109,9 +1108,12 @@ export abstract class BaseSession {
         ),
         resolveToolTarget: async (folder, operation) => {
           if (folder.startsWith('device:')) {
-            if (!isDirectOwnerTurn(executionContext) || !this.state.projectId || !isOwnerSession(this.state, this.state.projectId)
-              || executionContext.scriptInvocation || this.tools.boundary || !DEVICE_HOME_OPERATIONS.includes(operation) || !this.remoteExecutor) {
-              throw new Error('Device home targeting requires an owner Web turn and an authorized remote read, search or OS shell. No Main fallback is allowed.')
+            // Ownership is revalidated by ProjectExecutor from live host records
+            // on every dispatch, including background turns and call/task children.
+            // Do not impersonate the owner or bypass the child's runtime boundary.
+            this.tools.boundary?.assertCurrent()
+            if (!this.state.projectId || executionContext.scriptInvocation || !DEVICE_HOME_OPERATIONS.includes(operation) || !this.remoteExecutor) {
+              throw new Error('Device home targeting requires authorized owner Web execution and a remote read, search or OS shell. No Main fallback is allowed.')
             }
             const nodeId = deviceHomeNode(folder)
             return { remoteWorkdir: { nodeId, workdirId: DEVICE_HOME_WORKDIR, executor: this.remoteExecutor },

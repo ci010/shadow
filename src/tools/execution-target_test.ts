@@ -238,8 +238,8 @@ test('device home selectors cannot resolve to a local, different remote, or scri
   }
   const remote = { remoteWorkdir: { nodeId: 'child', workdirId: 'device-home-v1' } }
   assert.equal((await executionTargetContext(args, context(remote), 'filesystem.read')).remoteWorkdir, remote.remoteWorkdir)
-  await assert.rejects(executionTargetContext(args, { ...context(remote), scriptInvocation: true }, 'filesystem.read'), /direct owner/)
-  await assert.rejects(executionTargetContext(args, context(remote), 'filesystem.write'), /direct owner/)
+  await assert.rejects(executionTargetContext(args, { ...context(remote), scriptInvocation: true }, 'filesystem.read'), /authorized owner/)
+  await assert.rejects(executionTargetContext(args, context(remote), 'filesystem.write'), /authorized owner/)
 })
 
 test('dynamic validation accepts only builtin hidden alias and rejects mixed selectors', async () => {

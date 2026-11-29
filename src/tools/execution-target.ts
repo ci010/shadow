@@ -7,7 +7,7 @@ const registeredWorkspace = { type: 'string' as const, description: 'Registered 
 
 export const registeredWorkspaceParameters = { workspace: registeredWorkspace }
 export const executionTargetParameters = {
-  workspace: { ...registeredWorkspace, description: `${registeredWorkspace.description} In a direct owner Web turn, device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in.` },
+  workspace: { ...registeredWorkspace, description: `${registeredWorkspace.description} In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in.` },
 }
 
 /** Hidden compatibility for saved calls; never normalize third-party tool arguments. */
@@ -56,7 +56,7 @@ export async function executionTargetContext(
       throw new ToolNoEffectError('workspace must be a nonempty registered Project Workspace identifier, not a path.')
     }
     if (args.workspace.startsWith('device:') && (context.scriptInvocation || !['filesystem.read', 'workdir.process.execute-once'].includes(operation))) {
-      throw new ToolNoEffectError('Device home supports direct owner reads, searches and OS-shell execution only. No Main fallback is allowed.')
+      throw new ToolNoEffectError('Device home supports authorized owner reads, searches and OS-shell execution only. No Main fallback is allowed.')
     }
     if (args.workspace.startsWith('layerfs:')) return { ...context, cwd: undefined, remoteWorkdir: undefined, layerfsWorkdir: { workspace: args.workspace }, fileChangeTarget: undefined }
     if (!context.resolveToolTarget) throw new ToolNoEffectError('Workspace targeting is unavailable in this execution context; no fallback is allowed.')

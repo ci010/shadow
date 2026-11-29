@@ -59,15 +59,20 @@ test('owner device exec starts in the exact Child home without a Workspace or di
     let raw = ''
     for await (const chunk of request) raw += chunk
     const body = JSON.parse(raw) as { messages: { role: string; content: string }[] }
-    const user = body.messages.findLastIndex(message => message.role === 'user')
-    const turn = JSON.stringify(body.messages[user]?.content).match(/device-case:(first|reuse|home|offline|wrong)/)?.[1] ?? ''
-    const result = body.messages.slice(user + 1).find(message => message.role === 'tool')
-    if (result) results.set(turn, typeof result.content === 'string' ? result.content : JSON.stringify(result.content))
+    const user = body.messages.findLastIndex(message => message.role === 'user' && /device-case:/.test(JSON.stringify(message.content)))
+    const turn = JSON.stringify(body.messages[user]?.content).match(/device-case:(first|reuse|home|offline|wrong|delegate|child|background|continued)/)?.[1] ?? ''
+    const tools = body.messages.slice(user + 1).filter(message => message.role === 'tool')
+    const result = tools[0]
+    if (result && tools.length >= 2) results.set(turn, typeof result.content === 'string' ? result.content : JSON.stringify(result.content))
     const workspace = turn === 'wrong' ? 'device:wrong' : 'device:child'
     const args = turn === 'home' ? { workspace, path: '~/first.txt' } : {
       workspace, script: `echo ${turn} > ${turn}.txt`, ...(turn === 'reuse' ? { cwd: '~' } : {}),
     }
-    const message = result ? { content: 'Fixture done' } : { content: null, tool_calls: [{
+    const message = !result && turn === 'delegate' ? { content: null, tool_calls: [{
+      id: 'delegate', type: 'function', function: { name: 'call', arguments: JSON.stringify({ task: 'device-case:child' }) },
+    }] } : tools.length === 1 ? { content: null, tool_calls: [{
+      id: `complete-${turn}`, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'v:sessions/self.json', content: turn === 'background' ? JSON.stringify({ completed: false, followUp: { next: 'device-case:continued', after: 5 } }) : '{"completed":true}' }) },
+    }] } : result ? { content: 'Fixture done' } : { content: null, tool_calls: [{
       id: `exec-${turn}`, type: 'function', function: { name: turn === 'home' ? 'read' : 'exec', arguments: JSON.stringify(args) },
     }] }
     response.end(JSON.stringify({ model: 'fixture', choices: [{ message, finish_reason: 'stop' }] }))
@@ -105,15 +110,28 @@ test('owner device exec starts in the exact Child home without a Workspace or di
     }
     assert.match(await send('first'), /exit code 0/)
     assert.match(await send('reuse'), /exit code 0/)
+    await send('delegate')
+    assert.match(results.get('child') ?? '', /exit code 0/)
+    const childRequest = dispatched.at(-1)!
+    assert.notEqual(childRequest.sessionId, `web:${chatId}`)
+    assert.match(await send('background'), /exit code 0/)
+    const continuationDeadline = Date.now() + 15_000
+    while (!results.has('continued')) {
+      assert(Date.now() < continuationDeadline, 'Background continuation did not execute without a user message')
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.match(results.get('continued')!, /exit code 0/)
     assert.match(await send('home'), /Direct home reads or searches are unavailable/)
     assert.match(await send('wrong'), /No Main fallback/)
     online = false
     assert.match(await send('offline'), /No Main fallback/)
     assert.deepEqual(dispatched.map(request => [request.operation, request.workdirId]), [
       [DURABLE_SHELL_OPERATION, DEVICE_HOME_WORKDIR], [DURABLE_SHELL_OPERATION, DEVICE_HOME_WORKDIR],
+      [DURABLE_SHELL_OPERATION, DEVICE_HOME_WORKDIR],
+      [DURABLE_SHELL_OPERATION, DEVICE_HOME_WORKDIR], [DURABLE_SHELL_OPERATION, DEVICE_HOME_WORKDIR],
     ])
     assert.deepEqual(workdirs.workdirs.map(dir => dir.workdirId), [DEVICE_HOME_WORKDIR])
-    for (const turn of ['first', 'reuse']) assert.equal((await readFile(join(childHome, `${turn}.txt`), 'utf8')).trim(), turn)
+    for (const turn of ['first', 'reuse', 'child', 'background', 'continued']) assert.equal((await readFile(join(childHome, `${turn}.txt`), 'utf8')).trim(), turn)
     assert.equal(catalog.folders().length, 0)
   } finally {
     await scope.run(() => runtime.shutdown())

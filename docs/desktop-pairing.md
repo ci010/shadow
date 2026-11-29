@@ -141,7 +141,7 @@ not change the security requirements for the LAN listener.
 
 ## Inspect device state from an agent session
 
-In a direct owner Web turn, `read("v:devices")` shows the current Main device
+In authorized owner Web execution, `read("v:devices")` shows the current Main device
 inventory, including paired devices with no registered Project workspace.
 Read the exact `v:devices/<encoded-node-id>` path in the result for details.
 Online status and directory-picker support are snapshots, not permission to
@@ -153,7 +153,11 @@ latency.
 ## Run an OS command on Child without registering a workspace
 
 When `v:devices` reports `deviceExecWorkspace`, pass that `device:<nodeId>`
-selector to `exec` and omit `cwd`. This is available in direct owner Web turns.
+selector to `exec` and omit `cwd`. This is available in private owner Web sessions,
+including background/event continuations and controlled call/task children.
+Host-recorded same-Project execution lineage is required; automation,
+channel/service sessions and fork-only ancestry do not convey access. No new user
+message is required for a continuation.
 The command starts in the home directory of the account running Shadow on
 Child. `cwd: "~"` is equivalent; a relative `cwd` is resolved from that home.
 This neither registers a Workspace nor changes the conversation's execution
@@ -170,7 +174,7 @@ this setting, retain its existing configuration, and restart it. Omission or
 `false` disables direct home reads and searches; it does not change the default
 working directory for paired OS-shell execution.
 
-When `v:devices` reports `deviceHomeWorkspace`, a direct owner Web turn can
+When `v:devices` reports `deviceHomeWorkspace`, authorized owner Web execution can
 pass the reported `deviceHomeWorkspace` value (`device:<nodeId>`) explicitly
 as `workspace` in `read` or `search`, with `path: "~"` for the home directory.
 A registered Workspace selector does not grant Child home access.

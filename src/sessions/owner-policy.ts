@@ -41,3 +41,26 @@ export function botWebExecutionOwner(
     id = state.parentSessionId
   }
 }
+
+/** Device execution only: background continuations and controlled call/task
+ * children retain the private Web owner's authority. Resolve every hop from
+ * host records; fork ancestry and model-supplied context are not credentials.
+ * Actual Child admission, operation support and home opt-in remain separate.
+ */
+export function deviceWebExecutionOwner(
+  sessionId: string, projectId: string,
+  lookup: (id: string) => SessionState | null | undefined,
+): string | undefined {
+  const seen = new Set<string>()
+  let id = sessionId
+  while (!seen.has(id)) {
+    seen.add(id)
+    const state = lookup(id)
+    if (!state || state.sessionId !== id || state.projectId !== projectId || state.automation ||
+      state.statePersistence || state.serviceGeneration || state.channelBoundary || state.channelSource) return
+    if (!state.parentSessionId) return isOwnerSession(state, projectId) ? id : undefined
+    if (!['call', 'task'].includes(state.mode ?? '') ||
+      !['virtual:', 'task:', 'call:'].some(prefix => id.startsWith(prefix))) return
+    id = state.parentSessionId
+  }
+}

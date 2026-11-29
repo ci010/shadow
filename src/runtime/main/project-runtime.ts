@@ -51,7 +51,7 @@ import { BotSend } from '../../bots/send.ts'
 import { BotMessages } from '../../bots/messages.ts'
 import { validateBotInference, parseBot, type BotDefinition } from '../../bots/sdk.ts'
 import { DirectoryBots, DirectoryBotService, publishedBotIntegrationId } from '../../bots/runtime.ts'
-import { botWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
+import { botWebExecutionOwner, deviceWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
 import { GltfCaptureBridge } from '../../gateway/gltf-capture.ts'
 import { CaptureViewTool } from '../../tools/capture-view.ts'
 import { SourceResources } from '../../channels/source-resources.ts'
@@ -474,13 +474,15 @@ export async function createProjectRuntime(
     const target = mainCluster.workdirLookup({ version: 2, nodeId, workdirId: DEVICE_HOME_WORKDIR }, operation)
     return target.node === 'online' && !target.incompatible && target.workdir?.online === true && deviceHomeSupports(nodeId, operation)
   }
+  const deviceExecutionOwner = (id: string) => deviceWebExecutionOwner(id, project.id,
+    id => sessions.isManagedConversation(id) ? undefined : sessions.getSessionState(id))
   const recordRemoteJob = (jobId: string, pending: boolean) => dependencies.catalog.recordRemoteJob(project.id, jobId, pending)
   const remoteExecutor = new ProjectExecutor(project.id, mainCluster.remoteExecutor, async (request, signal) => {
     if (request.workdirId === undefined || !DIRECTORY_OPERATIONS.includes(request.operation)) return denyAccess()
     if (request.workdirId === DEVICE_HOME_WORKDIR) {
       signal.throwIfAborted()
-      if (coordinator || !isOwnerSession(sessions.getSessionState(request.sessionId), project.id)
-        || sessions.isManagedConversation(request.sessionId) || !DEVICE_HOME_OPERATIONS.includes(request.operation)) return denyAccess()
+      if (coordinator || !deviceExecutionOwner(request.sessionId)
+        || !DEVICE_HOME_OPERATIONS.includes(request.operation)) return denyAccess()
       sessions.assertFolderAccess(request.sessionId)
       const target = mainCluster.workdirLookup({ version: 2, nodeId: request.nodeId, workdirId: DEVICE_HOME_WORKDIR }, request.operation)
       if (target.node !== 'online' || target.incompatible) {
@@ -1305,9 +1307,8 @@ export async function createProjectRuntime(
   const devicesVfs = createDevicesHandler({
     projectId: project.id,
     assertSession: context => {
-      if (!isDirectOwnerTurn(context) || !isOwnerSession(sessions.getSessionState(context.sessionId), project.id)
-        || sessions.isManagedConversation(context.sessionId)) {
-        throw new Error('Device inventory requires a direct turn in the owner’s private Web conversation.')
+      if (context.projectId !== project.id || !deviceExecutionOwner(context.sessionId)) {
+        throw new Error('Device inventory requires authorized private Web owner execution lineage.')
       }
       sessions.assertFolderAccess(context.sessionId)
     },
@@ -1315,7 +1316,7 @@ export async function createProjectRuntime(
     homeAvailable: nodeId => deviceHomeAvailable(nodeId, 'filesystem.read'),
     execAvailable: nodeId => deviceHomeAvailable(nodeId, 'workdir.process.execute-once'),
   })
-  vfs.mount('v:devices', 'read-only live device inventory for owner Web turns; connection, protocol and directory-picker support, no filesystem browsing or latency probes', devicesVfs.read, devicesVfs.list)
+  vfs.mount('v:devices', 'read-only live device inventory for owner Web execution and controlled call/task children; connection, protocol and directory-picker support, no filesystem browsing or latency probes', devicesVfs.read, devicesVfs.list)
 
   mountCppInstallations(vfs, workspace, project.id,
     mainCluster.getNodeInventory().nodes.find(node => node.role === 'main')?.nodeId ?? 'local')

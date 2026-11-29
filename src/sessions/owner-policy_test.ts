@@ -30,3 +30,35 @@ test('BOT ownership follows only live same-Project Web execution lineage', async
     assert.equal(owner(state.sessionId), undefined)
   }
 })
+
+test('device ownership admits continuations and call/task lineage only, without relaxing direct-owner capabilities', async () => {
+  const { deviceWebExecutionOwner, isDirectOwnerTurn } = await import('./owner-policy.ts')
+  const root: SessionState = { sessionId: 'web:root', projectId: 'p', segmentIndex: 0 }
+  const states = new Map<string, SessionState>([[root.sessionId, root]])
+  const owner = (id: string) => deviceWebExecutionOwner(id, 'p', id => states.get(id))
+  assert.equal(owner(root.sessionId), root.sessionId)
+  for (const mode of ['call', 'task'] as const) {
+    states.set(`virtual:${mode}`, { ...root, sessionId: `virtual:${mode}`, mode, parentSessionId: root.sessionId })
+    assert.equal(owner(`virtual:${mode}`), root.sessionId)
+  }
+  states.set('call:nested', { ...root, sessionId: 'call:nested', mode: 'call', parentSessionId: 'virtual:task' })
+  assert.equal(owner('call:nested'), root.sessionId)
+  for (const patch of [
+    { projectId: 'foreign' }, { automation: {} }, { statePersistence: {} }, { serviceGeneration: 'service' },
+    { channelSource: {} }, { channelBoundary: {} }, { sessionId: 'discord:child' }, { mode: 'session' },
+    { parentSessionId: 'missing' }, { parentSessionId: 'virtual:bad' },
+    { parentSessionId: undefined, parent: { id: root.sessionId } },
+    { parentSessionId: undefined, workspaceRoot: root.sessionId },
+  ]) {
+    const state = { ...root, sessionId: 'virtual:bad', mode: 'task', parentSessionId: root.sessionId, ...patch } as SessionState
+    states.set(state.sessionId, state)
+    assert.equal(owner(state.sessionId), undefined, JSON.stringify(patch))
+  }
+  for (const patch of [{ automation: {} }, { projectId: 'other' }, { channelSource: {} }, { serviceGeneration: 'service' }]) {
+    states.set(root.sessionId, { ...root, ...patch } as SessionState)
+    assert.equal(owner('call:nested'), undefined)
+  }
+  for (const inputSource of ['background', 'session', 'system'] as const) {
+    assert.equal(isDirectOwnerTurn({ sessionId: root.sessionId, channel: 'web', admin: true, inputSource } as Parameters<typeof isDirectOwnerTurn>[0]), false)
+  }
+})
