@@ -2210,9 +2210,12 @@ cron do not enter the external input/BOT subscription router.
 
 `src/credentials` owns private entry and host-only secret storage. The
 `credential_request` tool requires a direct administrator turn in a local durable
-Web session in the exact Project. `/api/credential-requests` and `/api/credentials`
-retain owner authentication, browser origin/CSRF checks and no-store responses.
-Only names/status metadata reach tools and public session events.
+Web session in the exact Project. Approved Child desktop clients can view, submit
+or cancel pending `/api/credential-requests` through their Main device UI grant;
+this does not grant general `/api/credentials` CRUD or host-settings access.
+Both APIs retain authentication, browser origin/CSRF checks and no-store responses.
+Private entry still requires HTTPS or loopback transport. Only names/status
+metadata reach tools and public session events.
 
 The old resource/Change/check/scenario/run/profile stores, virtual editing,
 publication/probe APIs, commands and review cards are retired. Startup does not

@@ -11,8 +11,28 @@ import { DeviceChallengeAuthority, devicePublicKeyFingerprint, encodeBase64Url }
 import { requestDeviceChallengeProtocol } from './device-challenge-client.ts'
 import { DeviceCredentialProof } from './device-credentials.ts'
 import { DirectDeviceUi, DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE, DIRECT_DEVICE_UI_ROUTES, directDeviceUiPath, directDeviceCapturePath } from './direct-device-ui.ts'
+import { join } from 'node:path'
+import { withTempWorkspace } from '../testing/workspace.ts'
+import { CredentialStore } from '../credentials/store.ts'
+import { CredentialRequests } from '../credentials/requests.ts'
+import { credentialsPlugin } from '../credentials/routes.ts'
 import type { MainCluster } from './main-cluster.ts'
 import { InMemoryPairingNodeRegistry } from './registry.ts'
+
+test('device UI grants allow only pending credential workflow methods and reject ambiguous paths', () => {
+  for (const prefix of ['', '/projects/capture']) {
+    for (const [suffix, method] of [['', 'GET'], ['/request-id', 'POST'], ['/request-id', 'DELETE']]) {
+      assert.equal(directDeviceUiPath(`${prefix}/api/credential-requests${suffix}`, method!), true)
+    }
+    for (const [suffix, method] of [['', 'POST'], ['', 'DELETE'], ['/request-id', 'GET'], ['/request-id', 'PUT'], ['/request-id/extra', 'POST'], ['/%2e%2e', 'POST'], ['/a%2fb', 'DELETE']]) {
+      assert.equal(directDeviceUiPath(`${prefix}/api/credential-requests${suffix}`, method!), false)
+    }
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+      assert.equal(directDeviceUiPath(`${prefix}/api/credentials`, method), false)
+      assert.equal(directDeviceUiPath(`${prefix}/api/credentials/name`, method), false)
+    }
+  }
+})
 
 const scope = { projectId: 'capture', sessionId: 'web:main', assetId: 'asset', version: 'v1' }
 const image = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=',
@@ -82,9 +102,43 @@ test('direct paired workspace grants bind only a single device to its Viewer acr
       await authority.registerCredential(identity)
       token = await issue()
     }
-    return { identity, post, reapprove }
+    return { identity, post, reapprove, token: () => token }
   }
   const a = await child(1), b = await child(2)
+  await withTempWorkspace(async workspace => {
+    const store = new CredentialStore(join(workspace, 'credentials'))
+    const requests = new CredentialRequests({ projectId: scope.projectId, credentials: store })
+    credentialsPlugin(store, ui.authorize, requests)(project)
+    try {
+      const pending = requests.request({ name: 'child-key', purpose: 'Approved private entry' }, new AbortController().signal, scope.sessionId)
+      const id = requests.pending()!.id
+      // a.post traverses the actual gateway and the stripped Project dispatch.
+      assert.equal((await a.post(`/api/credential-requests/${id}`, { value: 'synthetic-child-secret' })).status, 200)
+      assert.equal((await pending).status, 'saved')
+      assert.equal(store.resolve('child-key'), 'synthetic-child-secret')
+      const stale = await b.post(`/api/credential-requests/${id}`, { value: 'replacement' })
+      assert.equal(stale.status, 409)
+      assert.doesNotMatch(await stale.text(), /synthetic-child-secret|replacement/)
+      const cancelled = requests.request({ name: 'cancel-key', purpose: 'Cancel entry' }, new AbortController().signal, scope.sessionId)
+      const cancelId = requests.pending()!.id
+      // Expose only the fixture's device credential, not an owner principal.
+      const call = (path: string, method = 'GET') => main.request(endpoint + path, { method, headers: { authorization: `ShadowDevice ${a.token()}` } })
+      const metadata = await call('/projects/capture/api/credential-requests')
+      assert.equal(metadata.status, 200)
+      assert.equal(metadata.headers.get('cache-control'), 'no-store')
+      const text = await metadata.text()
+      assert.match(text, new RegExp(cancelId))
+      assert.doesNotMatch(text, /synthetic-child-secret/)
+      assert.equal((await call(`/projects/capture/api/credential-requests/${cancelId}`, 'DELETE')).status, 200)
+      assert.equal((await cancelled).status, 'cancelled')
+      for (const [path, method] of [
+        ['/projects/capture/api/credentials', 'GET'], ['/projects/capture/api/credentials/child-key', 'PUT'],
+        ['/projects/capture/api/credentials/child-key', 'DELETE'], ['/api/app/model-defaults', 'PATCH'],
+        ['/projects/capture/api/credential-requests', 'POST'],
+      ]) assert.equal((await call(path!, method)).status, 401, path)
+      assert.equal((await main.request(endpoint + '/projects/capture/api/credential-requests')).status, 401)
+    } finally { requests.stop() }
+  })
   const forged = await main.request('/projects/capture' + GLTF_CAPTURE_PATH + '/register', {
     method: 'POST', headers: { authorization: 'Bearer main-token', 'Content-Type': 'application/json' }, body: JSON.stringify(scope),
   })

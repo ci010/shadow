@@ -633,10 +633,13 @@ Use the on-demand `credential_request` tool in a direct authenticated owner Web
 session with `{secretRef, purpose}` only. The private entry card belongs to that
 Project and requesting session. Never put credential values in chat or package
 files. Saving returns only a reference/status; binding grants and deployment
-still require their separate owner approval. Owner-only, no-store
+still require their separate owner approval. Authenticated, no-store
 `/api/credential-requests` and `/api/credentials` replace the former resource-prefixed
-credential endpoints. Browser identity, origin/CSRF validation, request IDs,
-cancellation and Project isolation are unchanged.
+credential endpoints. An approved Child desktop client may view, submit or cancel
+a pending request on Main using its device UI grant; general credential CRUD
+remains unavailable to that grant. Secret submission requires HTTPS or loopback,
+even if insecure LAN transport was enabled for pairing. Browser identity,
+origin/CSRF validation, request IDs, cancellation and Project isolation are unchanged.
 
 ## Retired resource workflow and data compatibility
 

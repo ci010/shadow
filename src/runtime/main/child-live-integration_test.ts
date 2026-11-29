@@ -77,8 +77,21 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
       assert.equal((await fetch(childBase + livePath, { ...ticketRequest, headers: { ...ticketRequest.headers, ...ownerHeaders } })).status, 200)
       for (const [path, method] of [
         ['/local/v1/readiness', 'GET'], ['/nodes/v1/network', 'GET'], ['/api/provider/setup', 'POST'],
-        ['/projects/default/api/config', 'PATCH'], ['/projects/default/api/credential-requests', 'GET'],
+        ['/projects/default/api/config', 'PATCH'], ['/projects/default/api/credentials', 'GET'],
+        ['/projects/default/api/credentials/arbitrary', 'PUT'], ['/projects/default/api/credentials/arbitrary', 'DELETE'],
       ]) assert.equal((await childRequest(path, { method })).status, 401, path)
+      for (const prefix of ['/projects/default', '']) {
+        const path = `${prefix}/api/credential-requests`
+        const pending = await childRequest(path)
+        assert.equal(pending.status, 200, await pending.clone().text())
+        assert.equal(pending.headers.get('cache-control'), 'no-store')
+        assert.deepEqual(await pending.json(), { request: null })
+        for (const method of ['POST', 'DELETE']) {
+          const stale = await childRequest(`${path}/stale-request`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? JSON.stringify({ value: 'synthetic-private-value' }) : undefined })
+          assert.equal(stale.status, 409)
+          assert.doesNotMatch(await stale.text(), /synthetic-private-value/)
+        }
+      }
       assert.equal((await fetch(childBase + '/cluster/v1/node')).status, 426)
       const ticket = await childRequest(livePath, ticketRequest)
       assert.equal(ticket.status, 200, await ticket.clone().text())

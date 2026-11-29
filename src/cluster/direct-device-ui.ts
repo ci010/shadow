@@ -36,7 +36,14 @@ export function directDeviceUiPath(path: string, method: string): boolean {
     return ['GET', 'HEAD'].includes(method) && /^\/api\/agent-types(?:\/[^/]+\/context)?\/?$/.test(bare)
   }
   if (!/^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(bare)) return false
-  if (/^\/api\/(?:auth|deepseek-account|credentials|credential-requests|web-auth|mobile)(?:\/|$)/.test(bare)) return false
+  // Only the pending-request workflow, never arbitrary credential CRUD. Project
+  // dispatch strips /projects/:id before the route rechecks this same grant;
+  // the unprefixed form is also the gateway's default-Project alias.
+  if (/^\/api\/credential-requests(?:\/|$)/.test(bare)) {
+    return (bare === '/api/credential-requests' && method === 'GET')
+      || (/^\/api\/credential-requests\/[^/]+$/.test(bare) && ['POST', 'DELETE'].includes(method))
+  }
+  if (/^\/api\/(?:auth|deepseek-account|credentials|web-auth|mobile)(?:\/|$)/.test(bare)) return false
   // The strictly validated project model-defaults patch does not change host or credential settings.
   if (bare === '/api/config/model-defaults' && path.startsWith('/projects/') && method === 'PATCH') return true
   if (/^\/api\/(?:config|app|providers?|provider-setup|settings)(?:\/|$)/.test(bare)) {

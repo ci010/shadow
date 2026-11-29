@@ -9,6 +9,12 @@ test('chat retains BOT/native approval and private credentials without retired r
   assert.match(chat, /<YieldQuestion\b/)
   assert.match(chat, /<BotChatSetup\b/)
   assert.match(chat, /<CredentialRequest\b/)
+  const card = chat.match(/<CredentialRequest\b[^>]*\/>/)?.[0]
+  assert.ok(card)
+  assert.match(card, /v-if="isDirectChat && !isExecution"/)
+  assert.match(card, /:can-submit="true"/)
+  assert.doesNotMatch(card, /installation|child/)
+  assert.match(card, /!viewingPhysicalId && chatRouteActive/)
   assert.doesNotMatch(chat, /PublicationRequest|AuthoringProbeRequest|publication-requests|authoring-probes/)
   for (const path of [
     './components/PublicationRequest.vue', './components/AuthoringProbeRequest.vue',
