@@ -1436,8 +1436,14 @@ If a direct user turn ends naturally without completion, a follow-up, or a
 pending question, the host delivers one self-check at the next idle boundary.
 If the Session already owns pending asynchronous work (a subagent, a managed
 background process/task, or an enabled or running linked cron job), the host
-skips the initial self-check. A previously saved follow-up waits until that
-work is no longer active; unrelated Sessions' jobs do not block it.
+skips the initial self-check. An explicitly saved follow-up can check a managed
+background process while it is still running or cancelling: `after` still starts
+at successful turn completion, not process completion. It still waits for an
+active/queued turn, preparation, an open question, a blocking call, a pending
+external execution, child task creation/completion delivery, other managed
+background tasks, or a linked cron job. Those retain their existing continuation
+paths; unrelated Sessions' jobs do not block it. This exception does not invent
+an initial self-check for a conversation that only owns asynchronous work.
 The self-check can only read or write its own `self.json` or use `ask`. It must save
 `followUp`, set `completed: true`, or actually open a user question. A final
 message claiming a next action is not a substitute. An unsettled self-check is

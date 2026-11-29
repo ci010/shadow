@@ -2106,8 +2106,12 @@ ${JSON.stringify(request)}`,
     return !!this.inputs.get(id, true) || !!this.yields.get(id)
   }
 
-  private hasFollowUpAsyncWork(id: string): boolean {
-    if (this.sessionHasCronJob?.(id) || this.isWaitingForExternalExecution(id) || this.isWaitingForCall(id) || this.ownedCreations.get(id)?.size) return true
+  private hasFollowUpAsyncWork(id: string, allowRunningProcesses = false): boolean {
+    const external = allowRunningProcesses
+      ? !!this.deps.hasPendingExternalExecution?.(id) || this.deps.backgroundTasks.listTasks(id)
+        .some(task => task.kind !== 'process' && (task.status === 'running' || task.status === 'cancelling'))
+      : this.isWaitingForExternalExecution(id)
+    if (this.sessionHasCronJob?.(id) || external || this.isWaitingForCall(id) || this.ownedCreations.get(id)?.size) return true
     return Object.values(this.sessionStates).some(child => {
       if (delegationOwner(child) !== id || child.mode !== 'task') return false
       if (child.task?.workflow) return !child.task.workflow.terminal || !child.task.workflow.delivered
@@ -2142,6 +2146,17 @@ ${JSON.stringify(request)}`,
     state.sessionFollowUp = nextFollowUp(state, phase || state.followUp ? prior : undefined, Date.now(), crypto.randomUUID())
   }
 
+  /** Only an explicit plan may inspect a still-running process. Do not use the
+   * general busy predicate here: it deliberately treats background processes as
+   * busy for recovery and automatic work admission. Calls, remote executions,
+   * child delivery, cron and questions retain their own continuation authority. */
+  private blockedSessionFollowUp(state: SessionState): boolean {
+    const id = state.sessionId
+    const session = this.sessions[id]
+    return this.preparations.has(id) || !!session && (!('quiescent' in session) || !session.quiescent)
+      || this.hasFollowUpQuestion(id) || this.hasFollowUpAsyncWork(id, state.sessionFollowUp?.phase === 'follow_up')
+  }
+
   private runnableSessionFollowUp(state: SessionState): boolean {
     const entry = state.sessionFollowUp
     return !!entry?.dueAt && this.canFollowUp(state) && !this.sessionHasCronJob?.(state.sessionId) && !state.completed && !state.recovery && !state.retirement
@@ -2157,7 +2172,7 @@ ${JSON.stringify(request)}`,
     for (const state of Object.values(this.sessionStates)) {
       if (!this.runnableSessionFollowUp(state) || this.queuedSessionFollowUps.has(state.sessionFollowUp!.inputId)) continue
       const dueAt = state.sessionFollowUp!.dueAt
-      next = Math.min(next, Math.max(dueAt, this.isSessionBusy(state.sessionId) || this.hasFollowUpAsyncWork(state.sessionId) ? now + 5_000 : now))
+      next = Math.min(next, Math.max(dueAt, this.blockedSessionFollowUp(state) ? now + 5_000 : now))
     }
     if (!Number.isFinite(next)) return
     this.sessionFollowUpTimer = setTimeout(() => {
@@ -2172,7 +2187,7 @@ ${JSON.stringify(request)}`,
   private async drainSessionFollowUps(): Promise<void> {
     for (const state of Object.values(this.sessionStates)) {
       if (this.stopped) return
-      if (!this.runnableSessionFollowUp(state) || this.isSessionBusy(state.sessionId) || this.hasFollowUpAsyncWork(state.sessionId)) continue
+      if (!this.runnableSessionFollowUp(state) || this.blockedSessionFollowUp(state)) continue
       const entry = state.sessionFollowUp!
       if (this.queuedSessionFollowUps.has(entry.inputId) || entry.dueAt > Date.now()) continue
       const expired = entry.wakes >= FOLLOW_UP_MAX_WAKES || Date.now() >= entry.startedAt + FOLLOW_UP_MAX_AGE
@@ -2214,7 +2229,7 @@ ${JSON.stringify(request)}`,
       return await this.withStateCreation(id, async () => {
         const state = this.sessionStates[id]
         if (this.stopped || !state || !this.runnableSessionFollowUp(state) || this.hasFollowUpQuestion(id)
-          || this.hasFollowUpAsyncWork(id) || state.sessionFollowUp?.inputId !== input.id) return false
+          || this.hasFollowUpAsyncWork(id, state.sessionFollowUp?.phase === 'follow_up') || state.sessionFollowUp?.inputId !== input.id) return false
         this.assertFolderAccess(id)
         this.assertHistoryWritable(id)
         // Claim before any inference. A crash after this boundary never blindly replays the check.

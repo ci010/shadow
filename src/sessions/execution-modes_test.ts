@@ -2543,6 +2543,65 @@ test('self-check exhausts invalid finals without recursively waking or marking r
   })
 })
 
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: an explicit follow-up checks a still-running process after successful turn completion`, async () => {
+    await withTempWorkspace(async workspace => {
+      const store = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const f = fixture(workspace, store, { projectId: 'follow-up-fixture', listBackgroundTasks: id =>
+        id === 'web:root' ? [{ kind: 'process', status: 'running' }] : [] })
+      registerFollowUpWriter(workspace, f)
+      try {
+        await f.sessions.start()
+        f.sessions.startSessionFollowUps()
+        await f.sessions.deliver('web:root', followUpUserTurn('Download and check progress'))
+        ;(await f.next('web:root')).resolve(writeSelf({ followUp: { next: 'Inspect the existing running download', after: 5 } }))
+        const finish = await f.next('web:root')
+        assert.equal((await store.getState('web:root'))!.sessionFollowUp, undefined)
+        const endedAt = Date.now()
+        finish.resolve(done('Download is running'))
+        await waitFor(() => f.facts.length === 1)
+        const scheduled = (await store.getState('web:root'))!.sessionFollowUp!
+        assert.ok(scheduled.dueAt >= endedAt + 5000)
+        assert.equal(f.sessions.isSessionBusy('web:root'), true, 'general busy/recovery semantics are unchanged')
+        const check = await f.next('web:root', 8500)
+        assert.match(JSON.stringify(check.messages.at(-1)), /Scheduled Session follow-up.*Inspect the existing running download/s)
+        assert.equal((await store.getState('web:root'))!.sessionFollowUp!.wakes, 1, 'claim succeeded despite the running process')
+        check.resolve(writeSelf({ completed: true }))
+        ;(await f.next('web:root')).resolve(done('Progress inspected'))
+        await waitFor(() => f.facts.length === 2)
+        assert.equal((await store.getState('web:root'))!.sessionFollowUp, undefined)
+      } finally { await f.sessions.stop(); await store.close?.() }
+    })
+  })
+
+  for (const phase of ['self_check', 'follow_up'] as const) {
+    for (const blocker of ['process', 'child', 'cron'] as const) {
+      if (phase === 'follow_up' && blocker === 'process') continue
+      test(`${Store.name}: recovered ${phase} stays dormant with pending ${blocker}`, async () => {
+        await withTempWorkspace(async workspace => {
+          const store = new Store(join(workspace, 'sessions'))
+          await store.init()
+          const f = fixture(workspace, store, { projectId: 'follow-up-fixture', listBackgroundTasks: id =>
+            blocker === 'process' && id === 'web:root' ? [{ kind: 'process', status: 'running' }] : [] })
+          try {
+            const now = Date.now()
+            await store.saveState('web:root', { sessionId: 'web:root', segmentIndex: 0, mode: 'session', projectId: 'follow-up-fixture',
+              ...(phase === 'follow_up' ? { followUp: { next: 'Inspect pending work', after: 5 } } : {}),
+              sessionFollowUp: { inputId: 'guarded-wake', phase, wakes: 0, startedAt: now, dueAt: now - 1 } })
+            await f.sessions.start()
+            if (blocker === 'child') await f.sessions.buildSession('virtual:pending-child', { id: 'web:root' }, { mode: 'task' })
+            f.sessions.startSessionFollowUps(id => blocker === 'cron' && id === 'web:root')
+            await delay(80)
+            assert.equal(f.requests.length, 0)
+            assert.equal((await store.getState('web:root'))!.sessionFollowUp!.wakes, 0)
+          } finally { await f.sessions.stop(); await store.close?.() }
+        })
+      })
+    }
+  }
+}
+
 for (const work of ['subagent', 'background process', 'cron'] as const) {
   test(`self-check is not created while an owned ${work} is pending`, async () => {
     await withTempWorkspace(async workspace => {
