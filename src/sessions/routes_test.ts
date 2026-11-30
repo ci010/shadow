@@ -96,7 +96,7 @@ test('file and Git routes distinguish offline nodes from unavailable capabilitie
   ] as const) {
     node = state
     resource = folder
-    for (const suffix of ['files', 'files/search?query=notes', 'files?path=child', 'preview?path=notes.txt', 'raw?path=notes.txt', 'git/status', 'git/diff?path=notes.txt']) {
+    for (const suffix of ['files', 'files/search?query=notes', 'files?path=child', 'files/source?path=notes.txt', 'preview?path=notes.txt', 'raw?path=notes.txt', 'git/status', 'git/diff?path=notes.txt']) {
       const response = await app.request(`/api/sessions/remote/${suffix}`)
       assert.equal(response.status, 503)
       assert.deepEqual(await response.json(), workdirUnavailableApiResult('remote', {
@@ -111,6 +111,10 @@ test('file and Git routes distinguish offline nodes from unavailable capabilitie
   assert.equal((await app.request('/api/sessions/remote/git/status')).status, 200)
   assert.equal(executor.requests.length, 2)
   assert.equal((await app.request('/api/sessions/remote/files?path=notes.txt', { method: 'DELETE' })).status, 501)
+  const source = '/api/sessions/remote/files/source?path=notes.txt'
+  assert.equal((await app.request(source)).status, 501)
+  assert.equal((await app.request(source, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'never write on Main', version: 'a'.repeat(64) }) })).status, 501)
   assert.equal(executor.requests.length, 2)
 })
 

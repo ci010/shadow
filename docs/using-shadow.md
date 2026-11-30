@@ -700,6 +700,23 @@ drawings and GIS), Email, and Assets/Data. Image/media and text/code SDK
 plugins and the XMind plugin are not registered; standalone files keep Shadow's
 existing image, media, text, Markdown and HTML views.
 
+For eligible text files in the browser or desktop app, choose **Open source
+editor** from the text preview. In a rendered view such as Markdown or HTML,
+switch to **Source** first. **Find in file** (Ctrl/Cmd+F while editing) searches
+only the open buffer. **Save** (Ctrl/Cmd+S while editing) writes explicitly;
+opening, finding, and typing do not save. If the file changed on disk, the
+editor keeps your edits and refuses to overwrite the newer copy. Copy any
+changes you want to keep before going back and reopening the file.
+
+Editing requires a complete UTF-8 regular file of at most 256 KiB in an
+authorized Main-local folder or session workspace on macOS or Linux. On
+Windows, source editing is unavailable; the read-only preview still works.
+The editor preserves a UTF-8 BOM and consistent LF or CRLF line endings; mixed line endings, linked
+files, attachments, archive entries, remote workdirs, LayerFS, and the Home
+browsing view are not editable here. Saving replaces the file atomically and
+preserves ordinary permission bits, but not filesystem-specific metadata such
+as extended attributes. Other previews continue to use their existing read paths.
+
 Right-click a file, folder, or search result (or press Shift+F10 on a focused
 row) to copy its full path or its path relative to the displayed workspace.
 Electron also offers **Show in file explorer** for local files and folders;

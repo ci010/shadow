@@ -33,7 +33,7 @@
         <slot name="actions" />
         <button v-if="explorerAvailable || knowledgeSelected" @click="showMobileFiles"><span class="i-lucide-folder-open" aria-hidden="true" />{{ knowledgeSelected ? t('Knowledge explorer') : t('Browse files') }}</button>
         <button v-if="!isPermanentDocumentTab(tabs.selected)" @click="closeFile(tabs.selected); actionsOpen = false"><span class="i-lucide-x" aria-hidden="true" />{{ t('Close current document') }}</button>
-        <button v-if="tabs.files.length > 1 || tabs.knowledge || tabs.projectTabs?.length" @click="tabs = closeAllFileTabs(tabs); actionsOpen = false">{{ t('Close all documents') }}</button>
+        <button v-if="tabs.files.length > 1 || tabs.knowledge || tabs.projectTabs?.length" @click="closeAllTabs(); actionsOpen = false">{{ t('Close all documents') }}</button>
         <slot name="mobile-actions" :close="closeMobileActions" :trigger="mobileActionsButton" />
       </div>
     </MobileSheet>
@@ -160,7 +160,7 @@
           <FileDiffPreview v-if="(sessionId || folderId) && file.view === 'diff'" :api-base="apiBase" :session-id="file.source?.sessionId ?? sessionId" :folder-id="file.source ? file.source.folderId : folderId" :session-workspace="file.source?.sessionWorkspace"
             :path="file.path" :active="shown(fileTabKey(file))" :selection-active="focused(fileTabKey(file))"
             :can-quote="canQuote" :revision="diffGitRevision" @quote="emit('quote', $event)" @open-source="openFile({ path: file.path, entry: file.entry, source: file.source })" />
-          <FilePreviewModal v-else-if="sessionId || folderId" inline :api-base="apiBase" :session-id="file.source?.sessionId ?? sessionId" :folder-id="file.source ? file.source.folderId : folderId" :session-workspace="file.source?.sessionWorkspace"
+          <FilePreviewModal v-else-if="sessionId || folderId" :ref="value => setFilePreview(fileTabKey(file), value)" inline :api-base="apiBase" :session-id="file.source?.sessionId ?? sessionId" :folder-id="file.source ? file.source.folderId : folderId" :session-workspace="file.source?.sessionWorkspace"
             :remote="file.source?.sessionWorkspace ? false : (file.source?.remote ?? remote)"
             :context-key="contextKey" @image-context="emit('image-context', $event)" @image-busy="emit('image-busy', $event)"
             :active="shown(fileTabKey(file))" :selection-active="focused(fileTabKey(file))" :can-quote="canQuote"
@@ -177,7 +177,7 @@ import SessionActivity from '../SessionActivity.vue'
 import { t } from '../../i18n.ts'
 import EditorViewHost from '../EditorViewHost.vue'
 import { APP_EDITOR_SCOPE, EditorGroupsKey, EditorOwnerKey, type EditorDescriptor } from '../../editor-groups.ts'
-import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch, inject } from 'vue'
+import { shallowReactive, computed, nextTick, onMounted, onUnmounted, ref, useId, watch, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FileTree from './FileTree.vue'
 import FilePreviewModal from './FilePreviewModal.vue'
@@ -268,6 +268,20 @@ const otherEditors = computed(() => {
     return entry && entry.owner !== (owner || id) ? [entry] : []
   })
 })
+const filePreviews = shallowReactive(new Map<string, InstanceType<typeof FilePreviewModal>>())
+function setFilePreview(key: string, value: unknown) {
+  if (value) filePreviews.set(key, value as InstanceType<typeof FilePreviewModal>)
+  else filePreviews.delete(key)
+}
+function confirmFileClose(key: string) { return filePreviews.get(key)?.confirmSourceClose() ?? true }
+function confirmFileCloses(except?: string) {
+  return tabs.value.files.every(file => fileTabKey(file) === except || confirmFileClose(fileTabKey(file)))
+}
+function closeAllTabs() {
+  if (!confirmFileCloses()) return false
+  tabs.value = closeAllFileTabs(tabs.value)
+  return true
+}
 const descriptorCache = new Map<string, EditorDescriptor>()
 function descriptor(key: string, label: string, icon: string): EditorDescriptor {
   const previous = descriptorCache.get(key)
@@ -275,7 +289,7 @@ function descriptor(key: string, label: string, icon: string): EditorDescriptor 
   const value: EditorDescriptor = { id: editorId(key), projectId: props.projectId ?? '', owner: owner || id, label, icon,
     ...(key === '' && props.primaryActivity ? { activity: props.primaryActivity } : {}),
     ...(key === KNOWLEDGE_TAB_KEY || knowledgeEntryId(key) ? { explorer: { kind: 'knowledge' as const, entryId: knowledgeEntryId(key), select: selectKnowledgeEntry } } : {}),
-    closable: key === '' || !isPermanentDocumentTab(key),
+    get closable() { return !filePreviews.get(key)?.sourceCloseBlocked && (key === '' || !isPermanentDocumentTab(key)) },
     select: () => { if (tabs.value.selected !== key) tabs.value = { ...tabs.value, selected: key } },
     close: () => {
       if (!groups) { closeFile(key, false); return }
@@ -377,6 +391,7 @@ function openFile(file: OpenFile) {
   })
 }
 function closeFile(path: string, focusSelected = true) {
+  if (!confirmFileClose(path)) return
   tabs.value = closeFileTab(tabs.value, path)
   if (focusSelected) void nextTick(() => (mobileLayout.value ? mobileTitleButton.value : document.getElementById(tabId(tabs.value.selected)))?.focus({ preventScroll: true }))
 }
@@ -408,7 +423,8 @@ function runTabAction(action: 'close' | 'others' | 'all') {
   if (key === undefined) return
   dismissTabMenu()
   if (action === 'close') return closeFile(key)
-  tabs.value = action === 'all' ? closeAllFileTabs(tabs.value) : closeOtherFileTabs(tabs.value, key)
+  if (action === 'all' ? !closeAllTabs() : !confirmFileCloses(key)) return
+  if (action === 'others') tabs.value = closeOtherFileTabs(tabs.value, key)
   void nextTick(() => document.getElementById(tabId(tabs.value.selected))?.focus({ preventScroll: true }))
 }
 function menuKey(event: KeyboardEvent) {
@@ -482,7 +498,7 @@ function closeCurrentFile(): boolean {
 }
 function closeAllDocuments(): boolean {
   if (!canCloseAllDocuments(tabs.value, shortcutContext())) return false
-  tabs.value = closeAllFileTabs(tabs.value)
+  if (!closeAllTabs()) return true
   void nextTick(() => document.getElementById(tabId(tabs.value.selected))?.focus({ preventScroll: true }))
   return true
 }

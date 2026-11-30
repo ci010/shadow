@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 import { Hono } from 'hono'
 import type { CloneOperation, FolderRecord } from './contracts.ts'
 import { CloneTerminationError, type GitCloneRunner } from './git.ts'
-import { FolderRegistry } from './registry.ts'
+import { FolderError, FolderRegistry } from './registry.ts'
 import { FolderService } from './routes.ts'
 import { folderFixture } from './test-fixtures.ts'
 import { resolveSessionLocations } from '../sessions/locality.ts'
@@ -63,6 +63,49 @@ function cloneBody(parentPath: string, overrides: Record<string, unknown> = {}) 
 }
 
 describe('folder file browsing', () => {
+  test('source endpoints respect registered folders, session access, and explicit managed storage', { skip: process.platform === 'win32' }, async t => {
+    const { app, folders, registry } = await setup(t)
+    const folder = await registry.register(folders)
+    const state = { sessionId: 'historical', workdir: { version: 2, nodeId: 'local', workdirId: 'folder' } }
+    let denied = false
+    sessionsApiPlugin({
+      workspace: folders,
+      projectId: 'fixture',
+      readSessionState: async (key: string) => key === 'historical' ? state : undefined,
+      getSessionState: () => undefined,
+      assertHistoricalFolderAccess: async () => { if (denied) throw new FolderError('folder_not_found', 'Folder access revoked.', 404) },
+      workdirLookup: () => ({ node: 'online', workdir: { online: true, path: folders } }),
+    } as unknown as SessionManager)(app)
+    const managed = resolveSessionLocations(folders, state as Parameters<typeof resolveSessionLocations>[1]).sessionDataDir
+    await mkdir(managed, { recursive: true })
+    const file = 'source.txt'
+    await writeFile(join(folders, file), 'folder')
+    await writeFile(join(managed, file), 'managed')
+    const folderUrl = `/api/folders/${folder.id}/files/source?path=${file}`
+    const sessionUrl = `/api/sessions/historical/files/source?path=${file}`
+    const managedUrl = `/api/sessions/historical/workspace/files/source?path=${file}`
+    const get = async (url: string) => {
+      const response = await app.request(url)
+      assert.equal(response.status, 200)
+      return await response.json() as { content: string; version: string }
+    }
+    const put = (url: string, version: string, content: string) => app.request(url, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version, content }),
+    })
+    const original = await get(folderUrl)
+    assert.equal(original.content, 'folder')
+    assert.deepEqual(await get(sessionUrl), original)
+    const storage = await get(managedUrl)
+    assert.equal(storage.content, 'managed')
+    assert.equal((await put(managedUrl, original.version, 'wrong scope')).status, 409)
+    assert.equal((await put(managedUrl, storage.version, 'updated storage')).status, 200)
+    denied = true
+    assert.equal((await app.request(sessionUrl)).status, 404)
+    assert.equal((await put(sessionUrl, original.version, 'denied')).status, 404)
+    assert.equal((await put(sessionUrl.replace('historical', 'unknown'), original.version, 'missing')).status, 404)
+    assert.equal(await readFile(join(folders, file), 'utf8'), 'folder')
+    assert.equal(await readFile(join(managed, file), 'utf8'), 'updated storage')
+  })
   test('DELETE files is file-only, contained, and uses folder/session owning roots', async t => {
     const { app, folders, registry, root } = await setup(t)
     const folder = await registry.register(folders)

@@ -1,16 +1,17 @@
 <template>
-  <div class="file-modal-backdrop" :class="{ fullscreen, inline }" @click.self="$emit('close')" @keydown.esc.stop="$emit('close')">
-    <div class="file-modal" :class="{ fullscreen, inline }" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : true" :aria-label="t('Preview {name}', { name: entry.name })">
+  <div class="file-modal-backdrop" :class="{ fullscreen, inline }" @click.self="closePreview" @keydown.esc.stop="closePreview">
+    <div class="file-modal" :class="{ fullscreen, inline, 'source-editor-open': editorOpen }" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : true" :aria-label="t('Preview {name}', { name: entry.name })">
       <div class="file-modal-header">
         <HoverInfo :text="path" v-slot="{ triggerProps }"><span v-bind="triggerProps" class="file-modal-title" tabindex="0">{{ inline ? path : entry.name }}</span></HoverInfo>
         <div class="file-modal-actions">
-          <label v-if="textMode" class="file-encoding-control">{{ t('Encoding') }}
+          <label v-if="textMode && !editorOpen" class="file-encoding-control">{{ t('Encoding') }}
             <UiSelect v-model="encoding" :aria-label="t('Text encoding')" @change="loadText">
               <option v-for="option in textEncodings" :key="option.value" :value="option.value">{{ option.label }}</option>
             </UiSelect>
           </label>
-          <button v-if="isOtio || modelHasSource || isMarkdown || isMemoryLogs || (kind === 'html' && !resources.native && !entry.archive)" class="file-modal-btn" :aria-pressed="sourceView" @click="sourceView = !sourceView">{{ sourceView ? t('Preview') : t('Source') }}</button>
-          <HoverInfo v-if="canReloadPreview" :text="t('Reload preview')" v-slot="{ triggerProps }">
+          <button v-if="!editorOpen && (isOtio || modelHasSource || isMarkdown || isMemoryLogs || (kind === 'html' && !resources.native && !entry.archive))" class="file-modal-btn" :aria-pressed="sourceView" @click="sourceView = !sourceView">{{ sourceView ? t('Preview') : t('Source') }}</button>
+          <button v-if="editorOpen || canOpenEditor" type="button" class="file-modal-btn" :aria-pressed="editorOpen" @click="toggleEditor">{{ editorOpen ? t('Back to source preview') : t('Open source editor') }}</button>
+          <HoverInfo v-if="canReloadPreview && !editorOpen" :text="t('Reload preview')" v-slot="{ triggerProps }">
             <button type="button" v-bind="triggerProps" class="file-modal-btn file-reload-btn" :aria-label="t('Reload preview')"
               :aria-disabled="!active || loading" @click="reloadPreview">
               <span class="i-lucide-refresh-cw w-4 h-4" aria-hidden="true" />
@@ -30,13 +31,14 @@
             <span class="w-4 h-4" :class="downloads.pending.has(raw) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-download'" aria-hidden="true" />
             {{ downloads.pending.has(raw) ? t('Downloading...') : t('Download') }}
           </a>
-          <HoverInfo v-if="!inline" text="Close file preview" v-slot="{ triggerProps }"><button v-bind="triggerProps" class="file-modal-btn" :aria-label="t('Close file preview')" @click="$emit('close')"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button></HoverInfo>
+          <HoverInfo v-if="!inline" text="Close file preview" v-slot="{ triggerProps }"><button v-bind="triggerProps" class="file-modal-btn" :aria-label="t('Close file preview')" @click="closePreview"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button></HoverInfo>
         </div>
       </div>
       <p v-if="fullscreenError" class="file-download-error" role="alert">{{ fullscreenError }}</p>
       <p v-if="raw && downloads.errors.has(raw)" class="file-download-error" role="alert">{{ downloads.errors.get(raw) }}</p>
-      <div ref="previewBody" class="file-modal-body" :class="{ 'video-preview': kind === 'video', 'viewer-preview': !!viewerFormat || ((isOtio || isModel) && !sourceView), 'html-preview': kind === 'html' && !textMode && !offline && (!remote || loaded) }">
-        <NodeOfflineState v-if="offline" :checking="loading" :description="t('This preview will be available when the owning node reconnects.')" @retry="loadText" />
+      <div ref="previewBody" class="file-modal-body" :class="{ 'editor-preview': editorOpen, 'video-preview': kind === 'video', 'viewer-preview': !!viewerFormat || ((isOtio || isModel) && !sourceView), 'html-preview': kind === 'html' && !textMode && !offline && (!remote || loaded) }">
+        <FileSourceEditor v-if="editorOpen" ref="sourceEditor" :path="path" :read="readSource" :write="saveSource" />
+        <NodeOfflineState v-else-if="offline" :checking="loading" :description="t('This preview will be available when the owning node reconnects.')" @retry="loadText" />
         <div v-else-if="entry.archive && (!loaded || error)" class="file-modal-note" :role="error ? 'alert' : 'status'">
           {{ error || t('Reading archive entry...') }} <button v-if="error" class="file-modal-btn" @click="loadText">{{ t('Retry') }}</button>
         </div>
@@ -114,6 +116,7 @@ import UiSelect from '../UiSelect.vue'
 import { t } from '../../i18n.ts'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { isGltfFile, isPlaygroundFile } from '../../gltf-file-source.ts'
+import FileSourceEditor from './FileSourceEditor.vue'
 const GltfFilePreview = defineAsyncComponent(() => import('./GltfFilePreview.vue'))
 import { isOtioFile } from '../../otio-review.ts'
 const OtioFilePreview = defineAsyncComponent(() => import('./OtioFilePreview.vue'))
@@ -312,7 +315,28 @@ const loaded = ref(false)
 const highlight = ref<InstanceType<typeof FileHighlightText>>()
 const highlightError = ref('')
 const selectionRoot = ref<HTMLElement>()
-const selectionEnabled = computed(() => props.active && props.selectionActive && !props.entry.archive && textMode.value
+const editorOpen = ref(false)
+const sourceEditor = ref<InstanceType<typeof FileSourceEditor>>()
+const canOpenEditor = computed(() => props.active && loaded.value && textMode.value && !binary.value && !offline.value
+  && !props.remote && !sourcePath.value && !props.attachmentUrl && !props.entry.archive && !resources.native
+  && (!isMarkdown.value && !isMemoryLogs.value || sourceView.value)
+  && (encoding.value === 'auto' || encoding.value === 'utf-8'))
+function readSource(signal: AbortSignal) { return files.value.readSource(props.sessionId, path.value, signal) }
+function saveSource(content: string, version: string, signal: AbortSignal) {
+  return files.value.saveSource(props.sessionId, path.value, content, version, signal)
+}
+function confirmSourceClose() { return sourceEditor.value?.confirmClose() ?? true }
+function closePreview() { if (props.inline || confirmSourceClose()) emit('close') }
+function toggleEditor() {
+  if (editorOpen.value) {
+    if (!confirmSourceClose()) return
+    editorOpen.value = false
+    void loadText()
+  } else if (canOpenEditor.value) editorOpen.value = true
+}
+const sourceCloseBlocked = computed(() => sourceEditor.value?.closeBlocked ?? false)
+defineExpose({ confirmSourceClose, sourceCloseBlocked })
+const selectionEnabled = computed(() => !editorOpen.value && props.active && props.selectionActive && !props.entry.archive && textMode.value
   && loaded.value && !loading.value && !error.value && !binary.value && !!textContent.value.trim())
 const selectionKey = computed(() => JSON.stringify([props.apiBase, props.sessionId, props.folderId, props.sessionWorkspace, path.value, sourceView.value, frameNonce.value, encoding.value]))
 function quoteSelection(text: string, range: Range): void {
@@ -446,6 +470,7 @@ async function loadText(): Promise<void> {
 }
 
 watch(() => [props.apiBase, props.sessionId, props.folderId, props.sessionWorkspace, path.value, kind.value, props.remote, props.entry.archive, props.attachmentUrl], () => {
+  editorOpen.value = false
   releaseArchive()
   downloads.reset()
   encoding.value = 'auto'
@@ -632,6 +657,8 @@ onUnmounted(() => { request?.abort(); releaseArchive() })
 }
 .inline .file-modal-body.video-preview { align-items: center; padding: 20px 24px; scroll-padding-bottom: 0; }
 .file-modal-body.video-preview { justify-content: center; }
+.file-modal.source-editor-open:not(.inline):not(.fullscreen) { height: 80vh; }
+.file-modal-body.editor-preview, .inline .file-modal-body.editor-preview { padding: 0; overflow: hidden; align-items: stretch; }
 .file-modal-body.video-preview > .media-player { flex-shrink: 0; }
 .file-modal-body.viewer-preview { padding: 0; overflow: hidden; height: calc(88vh - 4rem); }
 .fullscreen .file-modal-body.viewer-preview { height: calc(100vh - 4rem); }

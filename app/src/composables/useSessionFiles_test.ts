@@ -218,3 +218,29 @@ test('viewer byte deadlines and cancellation cover a response body still downloa
   controller.abort()
   await assert.rejects(cancelled, { name: 'AbortError' })
 })
+
+test('source edits hold the owning Project resource and reject incomplete snapshots', async t => {
+  const version = 'a'.repeat(64)
+  const requests: { url: URL; init: RequestInit }[] = []
+  let response = { content: '\ufefffirst\r\n', version, truncated: true }
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    requests.push({ url: new URL(input), init })
+    return Response.json(init.method === 'PUT' ? { version: 'b'.repeat(64) } : response)
+  })
+  const scoped = useSessionFiles('http://localhost/projects/demo', undefined, true)
+  const controller = new AbortController()
+  const path = 'folder/日本語.txt'
+  await assert.rejects(scoped.readSource('web:one', path, controller.signal), /Invalid source editor response/)
+  response = { ...response, truncated: false }
+  assert.deepEqual(await scoped.readSource('web:one', path, controller.signal), { content: response.content, version })
+  const edit = '\ufeffupdated\r\n'
+  assert.equal(await scoped.saveSource('web:one', path, edit, version, controller.signal), 'b'.repeat(64))
+  assert.equal(requests.length, 3)
+  for (const { url, init } of requests) {
+    assert.equal(url.pathname, '/projects/demo/api/sessions/web%3Aone/workspace/files/source')
+    assert.equal(url.searchParams.get('path'), path)
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.cache, 'no-store')
+  }
+  assert.deepEqual(JSON.parse(requests[2]!.init.body as string), { content: edit, version })
+})

@@ -1,4 +1,5 @@
 import { serveDeleteFile } from '../gateway/delete-file.ts'
+import { serveEditableText } from '../gateway/edit-text.ts'
 import { serveThreeSnapshot } from '../gateway/three-snapshot.ts'
 import { createHtmlPreview } from '../gateway/html-preview.ts'
 import { FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from './picker.ts'
@@ -141,6 +142,18 @@ export class FolderService {
       } catch (error) { return errorResponse(c, error) }
     })
     app.get('/api/folders', (c) => c.json({ folders: this.#options.registry.list() }))
+    app.on(['GET', 'PUT'], '/api/folders/:id/files/source', async c => {
+      try {
+        return await serveEditableText(c, async () => {
+          this.#assertOpen()
+          const folder = await this.#options.registry.requireAvailable(c.req.param('id'), c.req.raw.signal)
+          if (folder.kind === 'remote' || folder.kind === 'layerfs') return c.json({
+            error: 'source_edit_unsupported', message: 'This resource does not support source editing. No local fallback was used.',
+          }, 501)
+          return folder.path
+        })
+      } catch (error) { return errorResponse(c, error) }
+    })
     app.delete('/api/folders/:id/files', async c => {
       try {
         this.#assertOpen()

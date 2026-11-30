@@ -1,4 +1,5 @@
 import { serveDeleteFile } from '../gateway/delete-file.ts'
+import { serveEditableText } from '../gateway/edit-text.ts'
 import { Session } from './session.ts'
 import { serveThreeSnapshot } from '../gateway/three-snapshot.ts'
 import { createHtmlPreview } from '../gateway/html-preview.ts'
@@ -437,6 +438,8 @@ export function sessionsApiPlugin(
       }
       if (!c.req.path.slice('/api/sessions/'.length).includes('/')) return next()
       const key = c.req.param('key') ?? ''
+      // Source editing checks historical access itself after the bounded PUT body.
+      if (/^\/api\/sessions\/[^/]+\/(?:workspace\/)?files\/source$/.test(c.req.path)) return next()
       const historicalRead = c.req.method === 'GET' || c.req.method === 'HEAD'
       if ((sessions?.projectId || /^\/api\/sessions\/[^/]+\/workspace\//.test(c.req.path)) && sessions && !(historicalRead ? await sessions.readSessionState(key) : sessions.getSessionState(key))) {
         return c.json({ error: 'session_not_found' }, 404)
@@ -944,6 +947,26 @@ export function sessionsApiPlugin(
     })
 
     // ── Session workspace file browsing ────────────────────────────────
+    for (const route of ['/api/sessions/:key/files/source', '/api/sessions/:key/workspace/files/source']) {
+      app.on(['GET', 'PUT'], route, async c => {
+        if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
+        const key = c.req.param('key')!
+        return serveEditableText(c, async () => {
+          if (!await sessions.readSessionState(key)) return c.json({ error: 'session_not_found' }, 404)
+          try { await sessions.assertHistoricalFolderAccess(key) }
+          catch (error) {
+            if (error instanceof FolderError || error instanceof RemoteWorkdirIdentityError) return c.json({ error: error.code, message: error.message }, error.status)
+            throw error
+          }
+          const base = await sessionFileBase(sessions, key, route.includes('/workspace/'))
+          if (!base.available) return c.json(workdirUnavailableApiResult(key, base), 503)
+          if (base.locality !== 'local' || base.scope === 'home') return c.json({
+            error: 'source_edit_unsupported', message: 'This resource does not support source editing. No local fallback was used.',
+          }, 501)
+          return base.path
+        })
+      })
+    }
     for (const fileRoute of ['/api/sessions/:key/files', '/api/sessions/:key/workspace/files']) app.delete(fileRoute, async c => {
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')!

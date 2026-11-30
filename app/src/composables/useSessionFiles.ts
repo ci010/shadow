@@ -1,6 +1,7 @@
 import { t } from '../i18n.ts'
 // Shared helpers for browsing session workdirs or registered Main-local folders.
 import { isTextEncoding, type DecodedTextEncoding, type TextEncoding } from '../../../src/execution/filesystem/text-encoding.ts'
+import { EDIT_TEXT_LIMIT } from '../../../src/execution/filesystem/edit-text-contract.ts'
 import { apiUrl, hostBase } from '../api-url.ts'
 import { nodeOfflineError, workdirUnavailableMessage } from '../workdir-request-error.ts'
 import type { ArchiveReference } from '../archive-format.ts'
@@ -276,5 +277,31 @@ export function useSessionFiles(apiBase: string, folderId?: string, sessionWorks
     return new Error(t('Could not load files ({status}). Retry when Main is available.', { status: response.status }))
   }
 
-  return { listDir, searchPaths, deleteFile, rawUrl, staticUrl, htmlPreview, preview, readBlob }
+  async function sourceRequest(sessionId: string, path: string, signal: AbortSignal,
+    edit?: { content: string; version: string }): Promise<unknown> {
+    const response = await fetch(buildUrl(apiBase, `${root(sessionId)}/files/source`, { path }), {
+      ...(edit ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit) } : {}),
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    })
+    if (!response.ok) throw await fileRequestError(response)
+    return await response.json()
+  }
+  function isSourceVersion(data: unknown): data is { version: string } {
+    return isRecord(data) && typeof data.version === 'string' && /^[a-f0-9]{64}$/.test(data.version)
+  }
+  async function readSource(sessionId: string, path: string, signal: AbortSignal) {
+    const data = await sourceRequest(sessionId, path, signal)
+    if (!isSourceVersion(data) || !('content' in data) || typeof data.content !== 'string'
+      || ('truncated' in data && data.truncated !== false) || new TextEncoder().encode(data.content).length > EDIT_TEXT_LIMIT) {
+      throw new Error(t('Invalid source editor response.'))
+    }
+    return { content: data.content, version: data.version }
+  }
+  async function saveSource(sessionId: string, path: string, content: string, version: string, signal: AbortSignal) {
+    if (new TextEncoder().encode(content).length > EDIT_TEXT_LIMIT) throw new Error(t('File exceeds the 256 KiB source editor limit.'))
+    const data = await sourceRequest(sessionId, path, signal, { content, version })
+    if (!isSourceVersion(data)) throw new Error(t('Invalid source editor response.'))
+    return data.version
+  }
+  return { listDir, searchPaths, deleteFile, rawUrl, staticUrl, htmlPreview, preview, readBlob, readSource, saveSource }
 }
