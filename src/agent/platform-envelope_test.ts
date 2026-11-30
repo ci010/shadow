@@ -20,23 +20,20 @@ for (const channel of ['discord', 'qq', 'feishu', 'wechat']) {
     source.replyTo!.platformMessageId = 'wrong-reply'
     const built = buildTextInputMessage(source)
     assert.equal(built.content[0].type, 'text')
-    assert.equal(built.content[0].text, `<sender id="human" name="human" chat="direct" platform-name="${channel}" platform-message-id="native-message" platform-conversation-id="conversation" platform-bot-instance-id="connection" />`)
+    assert.equal(built.content[0].text, '<sender id="human" name="human" chat="direct" platform-message-id="native-message" />')
     assert.deepEqual(built.content[1], { type: 'text', text: source.content })
     assert.equal(continuedUserInvolvement([built]), true)
     assert.doesNotMatch(built.content[0].text, /shadow-input-uuid|wrong-reply|project/)
     const missing = buildTextInputMessage(input(channel, { platformMessageId: undefined, channelAddress: undefined }))
-    assert.doesNotMatch(JSON.stringify(missing.content[0]), /platform-message-id|platform-bot-instance-id|shadow-input-uuid/)
+    assert.deepEqual(missing.content[0], { type: 'text', text: '<sender id="human" name="human" chat="direct" />' })
   })
 }
 
-test('Discord verified root/thread locations and mismatches', () => {
+test('Discord root/thread locations never add platform identity beyond message ID', () => {
   for (const type of [0, 11]) {
     const built = buildTextInputMessage(input('discord', { channelLocation: { id: 'conversation', type, name: null,
       parentId: type === 11 ? 'parent' : null, parentName: null, guildId: 'guild', guildName: null, recipientId: null } }))
-    const tag = JSON.stringify(built.content[0])
-    assert.match(tag, /platform-channel-id/)
-    assert.match(tag, /platform-guild-id/)
-    assert.equal(tag.includes('platform-parent-id'), type === 11)
+    assert.deepEqual(built.content[0], { type: 'text', text: '<sender id="human" name="human" chat="direct" platform-message-id="native-message" />' })
   }
   const wrong = buildTextInputMessage(input('discord', { channelLocation: { id: 'old', type: 11, name: null,
     parentId: 'wrong', parentName: null, guildId: 'wrong', guildName: null, recipientId: null } }))

@@ -192,6 +192,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       channelAddress: { projectId: 'p', botInstanceId: 'connection', platform: 'discord', conversationId: inbound.chatId },
       displayMetadata: { author: { role: 'owner' }, mentions: [{ id: 'bot', name: 'Helper', isSelf: true }] },
     }), directory, directory)
+    assert(Array.isArray(group.content))
+    assert.deepEqual(group.content[0], { type: 'text', text: '<sender id="one" name="A &amp; B &lt;team&gt;" chat="group" platform-message-id="native-message" platform-role="owner" platform-mentions="@Helper id=bot self" />' })
     const direct = await buildUserChatMessage(userInput({ ...inbound, isGroup: false }), directory, directory)
     const peer = await buildUserChatMessage({
       kind: 'message', id: 'peer-work', timestamp: inbound.timestamp, policy: 'queue', content: 'Please confirm the work boundary.',

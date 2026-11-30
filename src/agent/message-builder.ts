@@ -26,20 +26,9 @@ function escapeAttr(s: string): string {
  * session IDs, payload text, or the execution context of a later turn. */
 function platformIdentity(sender: MessageContext): string {
   if (!['discord', 'qq', 'feishu', 'wechat'].includes(sender.channel)) return ''
-  const address = sender.channelAddress?.platform === sender.channel ? sender.channelAddress : undefined
-  const location = sender.channel === 'discord' && sender.channelLocation?.id === sender.chatId
-    ? sender.channelLocation : undefined
-  const attributes: Array<[string, string | undefined | null]> = [
-    ['name', sender.channel],
-    ['message-id', sender.platformMessageId],
-    ['conversation-id', sender.chatId],
-    ['bot-instance-id', address?.botInstanceId],
-    ['channel-id', location?.id],
-    ['parent-id', location?.parentId],
-    ['guild-id', location?.guildId],
-  ]
-  return attributes.filter(([, value]) => typeof value === 'string' && value.length > 0)
-    .map(([key, value]) => ` platform-${key}="${escapeAttr(value!)}"`).join('')
+  const id = sender.platformMessageId
+  return typeof id === 'string' && id.length > 0
+    ? ` platform-message-id="${escapeAttr(id)}"` : ''
 }
 
 function platformAttributes(metadata: ChannelMessageMetadata | undefined): string {

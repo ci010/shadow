@@ -2106,6 +2106,8 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
           const user = history.find(message => Array.isArray(message.content) && message.content[0]?.type === 'text'
             && message.content[0].text.includes(`platform-message-id="native-${previous}"`))
           assert(user, 'each admitted message retains its own native ID at provider dispatch')
+          assert(Array.isArray(user.content))
+          assert.deepEqual(user.content[0], { type: 'text', text: `<sender id="human" name="human" chat="direct" platform-message-id="native-${previous}" />` })
           const rows = await Array.fromAsync(f.store.readSessionLog(physicalSessionId(f.state)))
           assert(rows.some(row => JSON.stringify(row.content) === JSON.stringify(user.content)))
         }
