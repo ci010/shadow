@@ -2091,3 +2091,27 @@ test('owner Web background continuation shares prompt and tool authority without
     assert.equal(f.facts[0].source.kind, 'event')
   } finally { await f.close() }
 })
+
+for (const storage of ['jsonl', 'sqlite'] as const) {
+  test(`${storage}: native platform envelope persists and reaches actual provider unchanged across turns`, async () => {
+    const f = await fixture({ storage })
+    try {
+      for (const [index, platform] of ['discord', 'qq', 'feishu', 'wechat'].entries()) {
+        f.session.dispatch(channelMessageInput({ channel: platform, chatId: 'native-chat', senderId: 'human',
+          messageId: `shadow-${index}`, platformMessageId: `native-${index}`, content: 'hello', timestamp: new Date().toISOString(),
+          channelAddress: { projectId: 'project', botInstanceId: 'connection', platform, conversationId: 'native-chat' } }), llm)
+        await waitFor(() => f.calls.length === index + 1)
+        const history = f.calls[index].messages
+        for (let previous = 0; previous <= index; previous++) {
+          const user = history.find(message => Array.isArray(message.content) && message.content[0]?.type === 'text'
+            && message.content[0].text.includes(`platform-message-id="native-${previous}"`))
+          assert(user, 'each admitted message retains its own native ID at provider dispatch')
+          const rows = await Array.fromAsync(f.store.readSessionLog(physicalSessionId(f.state)))
+          assert(rows.some(row => JSON.stringify(row.content) === JSON.stringify(user.content)))
+        }
+        f.calls[index].resolve(done())
+        await waitFor(() => f.facts.length === index + 1)
+      }
+    } finally { await f.close() }
+  })
+}

@@ -188,7 +188,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     t.after(async () => { store.close?.(); await rm(directory, { recursive: true, force: true }) })
     await store.init()
     const group = await buildUserChatMessage(userInput({
-      ...inbound, isGroup: true,
+      ...inbound, channel: 'discord', platformMessageId: 'native-message', isGroup: true,
+      channelAddress: { projectId: 'p', botInstanceId: 'connection', platform: 'discord', conversationId: inbound.chatId },
       displayMetadata: { author: { role: 'owner' }, mentions: [{ id: 'bot', name: 'Helper', isSelf: true }] },
     }), directory, directory)
     const direct = await buildUserChatMessage(userInput({ ...inbound, isGroup: false }), directory, directory)

@@ -7,6 +7,22 @@ workdirs do not gain this capability by discovering the tools. The existing
 platform-user `discord_history` / `channel_operations` tools retain their narrower
 external-input authorization paths.
 
+## Model-visible inbound identity
+
+New native Discord, QQ, Feishu and WeChat user inputs include transport identity
+in their first host-injected `<sender />` content block: `platform-name`,
+`platform-message-id` (only the native message ID, never the Shadow input ID),
+`platform-conversation-id`, and, when available, `platform-bot-instance-id`
+(the connection/BOT identity). Discord's matching verified location also supplies
+`platform-channel-id`, `platform-parent-id` and `platform-guild-id` when known.
+The existing `chat="direct|group"` describes audience type, not a platform ID.
+All values are XML-escaped; unavailable IDs are omitted. These labels do not
+grant tool access. They are built from that input's sender metadata, not current
+reply routing or a later tool context. Web envelopes and request IDs are unchanged;
+forwarded session/event inputs do not become native platform senders. Existing
+stored messages are not rewritten; the new first block is persisted as ordinary
+message content in both JSONL and SQLite and passed through with model history.
+
 ## What is collected
 
 Production Project composition explicitly injects one Project-owned stream into
