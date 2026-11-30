@@ -356,3 +356,54 @@ test('owner can replace an authentic legacy credential deployment with a strict 
   assert.deepEqual(f.runtime.definition('support')!.bindings[0].grants, [])
   assert.match(result.changes.execution, /explicitly granted SDK modules can read raw credentials/)
 })
+
+
+test('owner BOT test freezes source and uses production defineTool SDK with mock-only callbacks', async t => {
+  const f = fixture(t)
+  const config = JSON.parse(files()['bot.json']!)
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.bindings[0].tools = ['probe']
+  writeFileSync(join(f.source,'bot.json'),JSON.stringify(config))
+  writeFileSync(join(f.source,'probe.ts'),`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(args,ctx){return await ctx.storage.get('sample')}})`)
+  const source = JSON.parse(await f.tool.execute({action:'source',folderId:'folder'},f.context) as string)
+  const request = {action:'test',folderId:'folder',revision:source.revision,binding:'qq:bot:group:one',tool:'probe',cases:[{name:'mock SDK',args:{},responses:{'storage:get':{answer:42}},expected:{answer:42}}]}
+  // Use the canonical key, not a model-created conversation address.
+  const {conversationBindingKey} = await import('./contracts.ts')
+  request.binding = conversationBindingKey(config.bindings[0])
+  const result = JSON.parse(await f.tool.execute(request,f.context) as string)
+  assert.equal(result.passed,true)
+  assert.equal(result.mode,'mock')
+  assert.equal(result.module,'probe.ts')
+  assert.equal(f.deployments.list().length,0,'test never publishes or allocates a public channel')
+  assert.equal(f.asks,0)
+  await assert.rejects(f.tool.execute({...request,revision:'wrong'},f.context),/revision changed/)
+  await assert.rejects(f.tool.execute({...request,binding:'foreign'},f.context),/frozen binding/)
+  for (const patch of [{projectId:'foreign'},{sessionId:'not-owner'},{channel:'discord'}])
+    await assert.rejects(f.tool.execute(request,{...f.context,...patch}),/Web execution/)
+  f.options.canAuthor = () => false
+  await assert.rejects(f.tool.execute(request,f.context),/Web execution/)
+})
+
+
+test('real SDK diagnostic requires direct human answer and exact deployed tuple, never publishes', async t => {
+  const f = fixture(t)
+  const config = JSON.parse(files()['bot.json']!)
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.bindings[0].tools = ['probe']
+  const deployed = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(){return 42}})`})
+  await f.deployments.deploy({id:'support',source:{folderId:'folder',directory:''},...deployed})
+  const {conversationBindingKey} = await import('./contracts.ts')
+  const request = {action:'run-read',id:'support',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
+  const approve = 'Run this exact real read-only SDK diagnostic'
+  for (const answer of [{answeredBy:'parent',option:approve},{answeredBy:'timeout',option:approve},{approved:false},{answeredBy:'user',option:'Cancel real diagnostic'},{answeredBy:'user',option:approve,custom:true}]) {
+    f.options.ask.execute = async()=>JSON.stringify(answer)
+    await assert.rejects(f.tool.execute(request,f.context),/direct owner confirmation/)
+  }
+  f.options.ask.execute = async()=>JSON.stringify({answeredBy:'user',option:approve})
+  const result = JSON.parse(await f.tool.execute(request,f.context) as string)
+  assert.equal(result.result,42); assert.equal(result.synthetic,false)
+  assert.equal(f.deployments.read('support')!.deployment.revision,deployed.revision)
+  await assert.rejects(f.tool.execute({...request,revision:'wrong'},f.context),/deployment changed/)
+  f.options.ask.execute = async()=>{f.options.canAuthor=()=>false;return JSON.stringify({answeredBy:'user',option:approve})}
+  await assert.rejects(f.tool.execute(request,f.context),/owner authority changed/)
+})

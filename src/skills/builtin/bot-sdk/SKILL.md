@@ -2,6 +2,55 @@
 name: bot-sdk
 description: Read when authoring or reviewing frozen BOT SDK tools, authentication, secret references, signing, sensitive token caching or HTTP service grants.
 ---
+## Correct validation runner (no duplicate deployment)
+For defineTool source, use `bot_package`, NOT `agent_tool_test` (that runner expects
+ESM `run(args)` and synthetic HTTP modules, not the BOT SDK). `@shadow/bot-sdk`
+is a compiler/runtime builtin; it needs NO HTTP grant or allowedModules entry.
+
+Owner Web mock workflow (no real authentication, credentials, network or delivery):
+1. `bot_package({action:'source',folderId:'SOURCE_FOLDER',directory:'bot'})`
+   returns `revision` and `testBindings:[{key,tools}]` from the exact source snapshot.
+2. `bot_package({action:'test',folderId:'SOURCE_FOLDER',directory:'bot',
+   revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',cases:[
+   {name:'fixture',args:{},responses:{'storage:get':{ok:true}},expected:{ok:true}}
+   ]})` runs the production restricted SDK subprocess/bundler, not a mock SDK.
+`test` accepts only action/folderId/directory?/revision/binding/tool/cases. Each of
+1–12 cases requires name/args/expected and optional responses (default {}). Every
+callback needs an explicit `kind:name` JSON fixture: services:grantId,
+channel:operation, host:wake|watermark|messages|work|send, storage:get|set|delete,
+log:info|warn|error; synthetic secret text is keyed secrets:secretRef. Never put
+real credentials in fixtures. Signing and isolated memory-cache use the real SDK
+implementation; raw secret/module grants still apply. Missing fixtures fail closed.
+Services must be declared in tool imports and selected binding grants. Channel
+operations must be in binding tools; host operations need hostCapabilities.
+Result: `{synthetic:true,mode:'mock',revision,binding,tool,module,passed,results,
+limitation}`; each result has name/passed/actual/expected/error?/calls. Source hash
+mismatch rejects. Mock success proves neither live platform permission nor auth.
+No deployment, channel assignment or public message occurs; disabled candidates
+can be tested without allocating/reusing a public conversation. Do not copy a BOT
+or weaken assignment-conflict checks just to test it.
+
+Real authentication/service checks are OPTIONAL and never automatic. Only after
+the owner requests them, use an EXISTING deployed exact revision:
+`bot_package({action:'run-read',id:'BOT_ID',revision:'DEPLOYED_HASH',
+binding:'EXACT_BINDING_KEY',tool:'probe',args:{}})`.
+Only these six keys are accepted. Each call prompts the actual owner for the exact
+revision/binding/module/args and declared HTTP/secret scopes; defaults, parent
+answers, deferral and custom answers do not authorize execution. Result:
+`{synthetic:false,mode:'real-read',revision,binding,tool,module,result}`.
+The restricted SDK gets the existing frozen tool/binding/module permissions only.
+Allowed effects: explicit raw-secret reads, crypto, revision/credential-scoped
+host-memory token cache, granted HTTP GET and POST routes marked effect:'read'
+(token acquisition). Broker routes are filtered; inbox grants, other POST/PUT/
+PATCH/DELETE, idempotency receipts, channel callbacks, host callbacks and ALL
+storage are unavailable. GET may still have remote audit/quota effects; read
+acquisition may issue a short-lived token. This is not a no-side-effect mock.
+No channel sender is fabricated, no conversation is assigned or activated and no
+public output is sent. A disabled deployed binding may be diagnosed without
+turning it on. Deployment/generation and owner/Project are rechecked every RPC.
+Source edits alone do not change this runner: deploy a reviewed revision first,
+never auto-reload or expand permissions for testing. Do not return credentials.
+
 ## Authenticated SDK tools
 Only frozen owner-approved BOT source can use the authentication SDK. These are
 script methods, not model-callable secret tools. Never request credential values

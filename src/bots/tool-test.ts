@@ -1,0 +1,74 @@
+import { BotSensitiveCache } from './sensitive.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
+import { executeBotTool } from './tool-runtime.ts'
+import { parseBot } from './sdk.ts'
+import { conversationBindingKey } from './contracts.ts'
+
+export const botToolTestSchema = z.object({
+  action: z.literal('test'), folderId: z.string().min(1).max(128), directory: z.string().max(1024).default(''),
+  revision: z.string().min(1).max(128), binding: z.string().min(1).max(1024), tool: z.string().min(1).max(128),
+  cases: z.array(z.object({ name: z.string().min(1).max(160), args: z.record(z.unknown()),
+    responses: z.record(z.unknown()).default({}), expected: z.unknown(),
+  }).strict()).min(1).max(12),
+}).strict()
+
+/** No real host callbacks are reachable from this runner. Mocks are data, not
+ * executable modules or grants. Bundle and SDK RPC are the production engine. */
+export async function testBotTool(files: Record<string, string>, input: z.infer<typeof botToolTestSchema>,
+  signal: AbortSignal, authorize: () => void | Promise<void>) {
+  const bot = parseBot(files)
+  const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === input.binding)
+  const tool = bot.tools.find(value => value.name === input.tool)
+  if (!binding || !tool || !binding.tools.includes(tool.name)) throw new Error('Test tool is not allowed by the selected frozen binding')
+  if (Buffer.byteLength(JSON.stringify(input)) > 1024 * 1024) throw new Error('BOT test input exceeds 1 MiB')
+  const results = []
+  let bytes = 0
+  for (const scenario of input.cases) {
+    if (!Object.hasOwn(scenario, 'expected')) throw new Error('Each test needs an explicit expected value')
+    const calls: Array<{ name: string; input: Record<string, unknown> }> = []
+    const mock = async (kind: string, name: string, args: Record<string, unknown>) => {
+      signal.throwIfAborted(); await authorize()
+      const key = `${kind}:${name}`
+      const call = { name: key, input: structuredClone(args) }
+      bytes += Buffer.byteLength(JSON.stringify(call))
+      if (bytes > 256 * 1024) throw new Error('BOT test call recording exceeds 256 KiB')
+      calls.push(call)
+      if (!Object.hasOwn(scenario.responses, key)) throw new Error('No explicit mock response')
+      return structuredClone(scenario.responses[key])
+    }
+    const cache = new BotSensitiveCache()
+    let actual: unknown, error: string | undefined
+    try {
+      actual = await executeBotTool({ files, tool: input.tool, args: scenario.args, signal,
+        allowedTools: binding.tools, authorize: async () => { await authorize() },
+        ...(binding.sdkCapabilities ? {sensitive:{projectId:'synthetic',botId:bot.id,revision:input.revision,bindingKey:input.binding,capabilities:binding.sdkCapabilities,cache,
+          resolveSecret:async(secretRef:string) => {const value = await mock('secrets',secretRef,{}); if (typeof value !== 'string') throw new Error('Mock secret must be a string'); return value},
+          credentialVersion:async()=>'synthetic-version',
+        }} : {}),
+        sensitiveService: name => !!binding.grants.find(grant => grant.id === name.replace(/^@shadow\//,'') && grant.kind === 'http' && grant.sensitiveResponse),
+        services: async (name, args) => {
+          const module = `@shadow/${name.replace(/^@shadow\//, '')}`
+          if (!tool.imports.includes(module) || !binding.grants.some(grant => `@shadow/${grant.id}` === module)) throw new Error('Mock service is not declared and granted')
+          return mock('services', name, args)
+        },
+        channel: async (name, args) => {
+          const operation = name === 'discord_attachment_bytes' ? 'discord_attachment_download' : name
+          if (!binding.tools.includes(operation) || bot.tools.some(tool => tool.name === operation)) throw new Error('Mock channel operation is not allowed')
+          return mock('channel', name, args)
+        },
+        host: (name, args) => mock('host', name, args),
+        storage: (name, args) => mock('storage', name, args),
+        log: async (name, message) => { await mock('log', name, { message }) },
+      })
+    } catch { error = 'BOT mock execution failed' }
+    finally { cache.close() }
+    const result = { name: scenario.name, passed: !error && isDeepStrictEqual(actual, scenario.expected), actual, expected: scenario.expected, error, calls }
+    results.push(result)
+    if (Buffer.byteLength(JSON.stringify(results)) > 512 * 1024) throw new Error('BOT test report exceeds 512 KiB')
+  }
+  await authorize(); signal.throwIfAborted()
+  return { synthetic: true, mode: 'mock', revision: input.revision, binding: input.binding, tool: input.tool,
+    module: tool.module, passed: results.every(result => result.passed), results,
+    limitation: 'Production restricted BOT SDK engine, mock callbacks only. No credentials, real authentication, HTTP, attachment download, storage writes, messages or deployment. Mock success does not prove live permissions.' }
+}

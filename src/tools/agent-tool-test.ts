@@ -44,6 +44,9 @@ export const agentToolTest: Tool = {
   },
   async execute(args, context) {
     const input = inputSchema.parse(args)
+    if (input.imports.includes('@shadow/bot-sdk') || /(?:from\s*|import\s*\()['"]@shadow\/bot-sdk['"]/.test(input.code)) {
+      throw new Error('BOT defineTool sources require bot_package action test with a frozen package, binding and tool; agent_tool_test runs ESM run(args), not the BOT SDK.')
+    }
     assertImportPolicy(input.imports, input.allowedModules)
     for (const name of importedModules(input.imports)) {
       if (!input.grants.some(grant => grant.id === name)) throw new Error(`Imported module requires synthetic grant metadata: ${name}`)

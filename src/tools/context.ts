@@ -13,6 +13,8 @@ export interface ResolvedToolTarget {
 }
 
 export interface ExecutionContext extends MessageContext {
+  /** Internal SDK-only transport mode, never accepted as a tool argument. */
+  discordAttachmentBytes?: true
   memoryAccess?: import('../memory/contracts.ts').MemoryAccess
   projectId?: string
   evalBridge?: ToolBridgeFactory

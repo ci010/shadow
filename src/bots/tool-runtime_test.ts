@@ -44,7 +44,7 @@ test('capability backed context works and rechecks authorization for each host c
     log: async (level, message) => { seen.push([level, message]) },
   }))
   assert.deepEqual(result, {stored: 'found', aborted: false})
-  assert.equal(checks, 10)
+  assert.equal(checks, 11) // Channel results are reauthorized before crossing back to the guest.
   assert.equal(seen.length, 6)
 })
 
@@ -178,5 +178,22 @@ test('defineTool supports description/schema metadata and rejects declarations d
   input.files['tools/main.ts']=`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({description:${JSON.stringify(declaration.description)},parameters:${JSON.stringify(declaration.parameters)},execute:args=>args.text});`
   assert.equal(await executeBotTool(input),'hello')
   input.files['tools/main.ts']=`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({description:'unapproved',execute:()=>true});`
+  await assert.rejects(executeBotTool(input),/guest_failed/)
+})
+
+
+test('attachment bytes require the new module ceiling and decode exact bounded RPC bytes', async () => {
+  const input = options(tool(`const file=await ctx.channel.attachmentBytes({messageId:'800',attachmentId:'600'});return Array.from(file.bytes)`),{channel:async()=>({base64:'AP8NCg==',size:4,filename:'fixture',mime:'application/octet-stream'})})
+  await assert.rejects(executeBotTool(input))
+  const config = JSON.parse(input.files['bot.json']!)
+  config.tools[0].imports = ['@shadow/discord-attachments']
+  input.files['bot.json'] = JSON.stringify(config)
+  await assert.rejects(executeBotTool(input),/Module not allowed/)
+  config.allowedModules = ['@shadow/discord-attachments']
+  input.files['bot.json'] = JSON.stringify(config)
+  assert.deepEqual(await executeBotTool(input),[0,255,13,10])
+  input.channel = async()=>({base64:'AP8NCg==',size:3})
+  await assert.rejects(executeBotTool(input),/guest_failed/)
+  input.channel = async()=>({base64:'',size:131073})
   await assert.rejects(executeBotTool(input),/guest_failed/)
 })

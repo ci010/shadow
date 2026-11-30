@@ -60,7 +60,25 @@ const ctx = Object.freeze({
     },
   }),
   services: Object.freeze({call: (name, input) => rpc('services', name, input)}),
-  channel: Object.freeze({call: (name, input) => rpc('channel', name, input)}),
+  channel: Object.freeze({
+    call: (name, input) => rpc('channel', name, input),
+    async attachmentBytes(input) {
+      const value = await rpc('channel', 'discord_attachment_bytes', input);
+      const data = typeof value === 'string' ? JSON.parse(value) : value;
+      if (!data || !Number.isInteger(data.size) || data.size < 0 || data.size > 131072 || typeof data.base64 !== 'string' || data.base64.length > 174764) throw new Error('Invalid attachment byte receipt');
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data.base64)) throw new Error('Invalid attachment encoding');
+      const bytes = new Uint8Array(data.size);
+      let bits = 0, count = 0, offset = 0;
+      for (const char of data.base64) {
+        if (char === '=') break;
+        bits = (bits << 6) | alphabet.indexOf(char); count += 6;
+        if (count >= 8) { count -= 8; if (offset >= bytes.length) throw new Error('Attachment size mismatch'); bytes[offset++] = (bits >> count) & 255; }
+      }
+      if (offset !== bytes.length) throw new Error('Attachment size mismatch');
+      return Object.freeze({bytes, filename:data.filename, mime:data.mime, size:data.size});
+    },
+  }),
   storage: Object.freeze({get: key => rpc('storage', 'get', {key}), set: (key, value) => rpc('storage', 'set', {key, value}), delete: key => rpc('storage', 'delete', {key})}),
   log: Object.freeze(Object.fromEntries(['info','warn','error'].map(level => [level, message => rpc('log', level, {message}).then(() => undefined)]))),
   signal: Object.freeze({aborted: false, throwIfAborted() {}}),
@@ -212,7 +230,12 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
             throw new Error('BOT service capability failed')
           }
         }
-        if (request.kind === 'channel' && options.channel) return await options.channel(request.name, safe(request.input), signal)
+        if (request.kind === 'channel' && options.channel) {
+          if (request.name === 'discord_attachment_bytes' && !tool.imports.includes('@shadow/discord-attachments')) throw new Error('SDK attachment bytes capability denied')
+          const value = await options.channel(request.name, safe(request.input), signal)
+          await authorize(signal)
+          return value
+        }
         if (request.kind === 'storage' && options.storage) {
           const operation = z.enum(['get', 'set', 'delete']).parse(request.name)
           const value = operation === 'set'

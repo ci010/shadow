@@ -38,6 +38,8 @@ export const DISCORD_READ_OPERATIONS = ['discord_history', 'discord_message_get'
 export const FEISHU_READ_OPERATIONS = ['feishu_history', 'feishu_message_get'] as const
 
 export interface ChannelOperationContext extends MessageContext {
+  /** Internal SDK-only transport mode, not a platform/model argument. */
+  discordAttachmentBytes?: true
   /** Host-only lower bound for managed attachment reads. */
   discordReadNotBefore?: string
   discordReadScope?: DiscordHistoryScope
@@ -50,6 +52,8 @@ export interface ChannelOperationContext extends MessageContext {
 
 export interface ChannelOperationTarget {
   sessionId?: string
+  /** Internal SDK-only transport mode, not a platform/model argument. */
+  discordAttachmentBytes?: true
   /** Host-only lower bound for managed attachment reads. */
   discordReadNotBefore?: string
   discordReadScope?: DiscordHistoryScope

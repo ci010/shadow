@@ -1,4 +1,5 @@
 import { ZodError } from 'zod'
+import { assertBotManagementAccess } from './access.ts'
 import { BotHostScopeSchema, type BotHostScope, type BotHostCapability } from './host-contract.ts'
 import { DISCORD_READ_OPERATIONS, feishuHistoryArguments, feishuMessageArguments, type ChannelOperationRequest, type ChannelOperationContext } from '../channels/operations.ts'
 import { createHash } from 'node:crypto'
@@ -165,6 +166,48 @@ export class DirectoryBots {
     if (new Set(bindings.map(binding => binding.id)).size !== bindings.length || new Set(bindings.map(binding => JSON.stringify([binding.botInstanceId,binding.target]))).size !== bindings.length) throw new Error('Discord conversation is owned by multiple BOT deployments.')
     return {agents,bindings}
   }
+  /** Owner diagnostic execution has no channel actor and cannot call channel,
+   * storage or host operations. Never route it through a fabricated sender. */
+  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, authorize: () => void) {
+    const current = this.deployments.read(id)
+    if (!current || current.deployment.revision !== revision) throw new Error('BOT deployment changed.')
+    const bot = parseBot(current.files)
+    const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === bindingKey)
+    const tool = bot.tools.find(value => value.name === name)
+    if (!binding || !tool || !binding.tools.includes(name)) throw new Error('Tool is not granted by the frozen binding')
+    const generation = current.deployment.generation
+    const executionGeneration = this.execution(id).generation
+    const check = () => {
+      context.signal.throwIfAborted()
+      assertBotManagementAccess(this.deployments.projectId, context, () => authorize())
+      if (this.disposed) throw new Error('BOT runtime stopped.')
+      this.assertExecution(id)
+      if (this.execution(id).generation !== executionGeneration) throw new Error('BOT execution epoch changed.')
+      const live = this.deployments.read(id)?.deployment
+      if (!live || live.revision !== revision || live.generation !== generation) throw new Error('BOT deployment changed.')
+      if (context.projectId !== this.deployments.projectId || context.channelAddress) throw new Error('Owner runner Project/context mismatch')
+    }
+    check()
+    return executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools:binding.tools,
+      authorize:check,
+      ...(binding.sdkCapabilities && this.resolveSecret && this.credentialVersion ? {sensitive:{
+        projectId:this.deployments.projectId,botId:id,revision,bindingKey,
+        capabilities:binding.sdkCapabilities,cache:this.sensitiveCache,resolveSecret:this.resolveSecret,credentialVersion:this.credentialVersion,
+      }} : {}),
+      sensitiveService: name => !!binding.grants.find(grant => grant.id === name.replace(/^@shadow\//,'') && grant.kind === 'http' && grant.sensitiveResponse),
+      services:async(name,input,signal,sanitize) => {
+        check()
+        const module = `@shadow/${name.replace(/^@shadow\//,'')}`
+        const grant = binding.grants.find(grant => `@shadow/${grant.id}` === module)
+        if (!grant || grant.kind !== 'http' || !tool.imports.includes(module) || !this.broker) throw new Error('Owner read service denied')
+        // Filter the actual broker grant, not merely a model-supplied method.
+        const routes = grant.routes.filter(route => route.method === 'GET' || route.method === 'POST' && route.effect === 'read')
+        if (!routes.length || Object.hasOwn(input,'idempotencyKey')) throw new Error('Owner read runner forbids writes and receipt keys')
+        const result = await this.broker.execute({...grant,routes},input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey,revision,signal,assertCurrent:check,sanitizeResponse:sanitize})
+        check(); return result
+      },
+    })
+  }
   customTools(name: string) { return this.definitions().find(({bot}) => agentName(bot.id) === name)?.bot.tools ?? [] }
   async execute(botId: string, revision: string, allowedTools: readonly string[], name: string, args: Record<string,unknown>, context: ExecutionContext, bindingId?:string, authorize?: (signal:AbortSignal)=>Promise<void>) {
     const identity=this.definitions().find(({bot})=>bot.id===botId || agentName(bot.id)===botId)
@@ -243,6 +286,11 @@ export class DirectoryBots {
       },
       channel:async (operation,input,signal) => {
         check()
+        const bytes = operation === 'discord_attachment_bytes'
+        if (bytes) {
+          if (!sdkAllowed || sdkBinding?.platform !== 'discord') throw new Error('SDK attachment binding scope denied')
+          operation = 'discord_attachment_download'
+        }
         if (!allowedTools.includes(operation) || bot.tools.some(tool => tool.name === operation)) throw new Error('Channel operation is not exposed on this binding.')
         if (context.channelAddress?.platform === 'feishu' && this.channelOperation) {
           if(operation === 'feishu_history')return this.channelOperation({name:operation,args:feishuHistoryArguments.parse(input)},context)
@@ -250,7 +298,7 @@ export class DirectoryBots {
         }
         const tool = context.tools.get(operation)
         if (!tool || !(DISCORD_READ_OPERATIONS as readonly string[]).includes(operation)) throw new Error('Unsupported controlled channel operation.')
-        return tool.execute(input,{...context,signal})
+        return tool.execute(input,{...context,signal,...(bytes ? {discordAttachmentBytes:true as const} : {})})
       },
       log:async (level,message) => { check(); console[level](`[bot:${botId}] ${message.slice(0,4096)}`) },
     })

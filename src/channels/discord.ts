@@ -650,11 +650,12 @@ export class DiscordChannel extends AbstractChannel {
       const attachments = discordRecord(data).attachments
       const attachment = Array.isArray(attachments) ? attachments.map(discordRecord).find(item => item.id === input.attachmentId) : undefined
       if (!attachment) throw new Error('Attachment not found in the current conversation message.')
-      const bytes = await this.fetchAttachmentBytes(attachment, target.signal)
+      const bytes = await this.fetchAttachmentBytes(attachment, target.signal, target.discordAttachmentBytes ? 128 * 1024 : undefined)
       await authorize()
       this.assertConnection()
       target.signal.throwIfAborted()
       const filename = typeof attachment.filename === 'string' ? attachment.filename : 'attachment'
+      if (target.discordAttachmentBytes) return { base64: Buffer.from(bytes).toString('base64'), filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
       const extension = /^\.[a-zA-Z0-9]{1,16}$/.test(extname(filename)) ? extname(filename) : ''
       const path = await saveToUploads(this.workspace, target.sessionId ?? this.logicalSessionId(target.chatId), `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`, bytes)
       return { path, filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
@@ -1426,20 +1427,19 @@ export class DiscordChannel extends AbstractChannel {
    * Download a Discord attachment, cache it under the session's uploads dir,
    * and return the local relative path (e.g. "uploads/discord_123.png").
    */
-  private async fetchAttachmentBytes(attachment: Record<string, unknown>, signal?: AbortSignal): Promise<Uint8Array> {
-    const maxBytes = 25 * 1024 * 1024
+  private async fetchAttachmentBytes(attachment: Record<string, unknown>, signal?: AbortSignal, maxBytes = 25 * 1024 * 1024): Promise<Uint8Array> {
     if (typeof attachment.url !== 'string') throw new Error('Missing Discord attachment URL')
     const source = new URL(attachment.url)
     if (source.protocol !== 'https:' || source.username || source.password || source.port && source.port !== '443' ||
       !['cdn.discordapp.com', 'media.discordapp.net'].includes(source.hostname) || !source.pathname.startsWith('/attachments/')) {
       throw new Error('Unsupported Discord attachment source')
     }
-    if (typeof attachment.size === 'number' && attachment.size > maxBytes) throw new Error('Discord attachment exceeds 25 MiB limit')
+    if (typeof attachment.size === 'number' && attachment.size > maxBytes) throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
     // Never use the authenticated API helper, and never follow a CDN redirect.
     const response = await this.request(source, { signal, redirect: 'error' })
     if (!response.ok) { await response.body?.cancel(); throw new Error(`Discord attachment download failed (${response.status})`) }
     if (Number(response.headers.get('content-length')) > maxBytes) {
-      await response.body?.cancel(); throw new Error('Discord attachment exceeds 25 MiB limit')
+      await response.body?.cancel(); throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
     }
     if (!response.body) throw new Error('Discord attachment response has no body')
     const reader = response.body.getReader()
@@ -1451,7 +1451,7 @@ export class DiscordChannel extends AbstractChannel {
         const item = await reader.read()
         if (item.done) break
         size += item.value.byteLength
-        if (size > maxBytes) throw new Error('Discord attachment exceeds 25 MiB limit')
+        if (size > maxBytes) throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
         chunks.push(item.value)
       }
       signal?.throwIfAborted()

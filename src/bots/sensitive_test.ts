@@ -276,3 +276,38 @@ test('same-token reacquisition stays raw inside the authorized SDK while all ord
     })
   })
 })
+
+
+test('owner read runner has no channel actor and filters actual broker authority before callbacks', async () => {
+  await withTempWorkspace(async dir => {
+    let requests = 0
+    const broker = new CapabilityBroker({projectId:'p',directory:join(dir,'receipts'),resolveSecret:async()=>undefined,canDeliver:()=>false,deliver:async()=>null,request:async()=>{requests++;return Response.json({ok:true})}})
+    const deployments = new BotDeployments({directory:join(dir,'deployments'),projectId:'p',runGit:async()=>{throw new Error('No git')}})
+    const runtime = new DirectoryBots(deployments,broker)
+    const files = botFiles(source(`return await ctx.services.call('api',args)`),{allowedModules:['@shadow/api'],tools:[{name:'custom_tool',description:'Read',parameters:{type:'object'},module:'tools/main.ts',imports:['@shadow/api']}],bindings:[{platform:'qq',botInstanceId:'bot',conversationId:'group:one',enabled:false,tools:['custom_tool'],grants:[{id:'api',kind:'http',origin:'https://example.com',routes:[{method:'GET',path:'/read'},{method:'POST',path:'/token',effect:'read'},{method:'POST',path:'/write'}]}]}]})
+    const frozen = deployments.freeze(files)
+    await deployments.deploy({id:'demo',source:{folderId:'fixture',directory:''},...frozen})
+    const {conversationBindingKey} = await import('./contracts.ts')
+    const selected = parseBot(files).bindings[0]!
+    assert.notEqual(selected.platform,'discord')
+    if (selected.platform === 'discord') throw new Error('Expected QQ fixture')
+    const key = conversationBindingKey(selected)
+    const context = {projectId:'p',sessionId:'web:owner',channel:'web',signal:new AbortController().signal} as ExecutionContext
+    const run = (args:Record<string,unknown>,authorize = ()=>{}) => runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',args,context,authorize)
+    assert.deepEqual(await run({method:'GET',path:'/read'}),{status:200,body:{ok:true}})
+    assert.deepEqual(await run({method:'POST',path:'/token'}),{status:200,body:{ok:true}})
+    await assert.rejects(run({method:'POST',path:'/write'}))
+    await assert.rejects(run({method:'GET',path:'/read',idempotencyKey:'forbidden'}))
+    assert.equal(requests,2)
+    await assert.rejects(run({method:'GET',path:'/read'},()=>{throw Error('owner revoked')}),/owner revoked/)
+    await assert.rejects(runtime.runOwnerReadTool('demo','stale',key,'custom_tool',{},context,()=>{}),/deployment changed/)
+    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,'foreign','custom_tool',{},context,()=>{}),/frozen binding/)
+    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{}, {...context,projectId:'foreign'},()=>{}),/Project/)
+    const writeFiles = {...files,'tools/main.ts':source(`return await ctx.send.call({text:'no'})`)}
+    const next = deployments.freeze(writeFiles)
+    await deployments.deploy({id:'demo',source:{folderId:'fixture',directory:''},expectedRevision:frozen.revision,...next})
+    await assert.rejects(runtime.runOwnerReadTool('demo',next.revision,key,'custom_tool',{},context,()=>{}))
+    assert.equal(requests,2)
+    runtime.disposeSensitiveCache()
+  })
+})
