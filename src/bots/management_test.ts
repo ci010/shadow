@@ -385,7 +385,7 @@ test('owner BOT test freezes source and uses production defineTool SDK with mock
 })
 
 
-test('real SDK diagnostic requires direct human answer and exact source tuple, never publishes', async t => {
+test('real SDK diagnostic checks entry and exact source tuple without asking, never publishes', async t => {
   const f = fixture(t)
   const config = JSON.parse(files()['bot.json']!)
   config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
@@ -394,12 +394,6 @@ test('real SDK diagnostic requires direct human answer and exact source tuple, n
   for (const [name,text] of Object.entries(deployed.files)) writeFileSync(join(f.source,name),text)
   const {conversationBindingKey} = await import('./contracts.ts')
   const request = {action:'run-read',folderId:'folder',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
-  const approve = 'Run this exact real read-only SDK diagnostic'
-  for (const answer of [{answeredBy:'parent',option:approve},{answeredBy:'timeout',option:approve},{approved:false},{answeredBy:'user',option:'Cancel real diagnostic'},{answeredBy:'user',option:approve,custom:true}]) {
-    f.options.ask.execute = async()=>JSON.stringify(answer)
-    await assert.rejects(f.tool.execute(request,f.context),/direct owner confirmation/)
-  }
-  f.options.ask.execute = async()=>JSON.stringify({answeredBy:'user',option:approve})
   const result = JSON.parse(await f.tool.execute(request,f.context) as string)
   assert.equal(result.result,42); assert.equal(result.synthetic,false)
   assert.equal(f.deployments.list().length,0)
@@ -407,9 +401,32 @@ test('real SDK diagnostic requires direct human answer and exact source tuple, n
   await assert.rejects(f.tool.execute({...request,binding:'foreign'},f.context),/permission scope/)
   for (const patch of [{projectId:'foreign'},{sessionId:'not-owner'},{channel:'discord'}])
     await assert.rejects(f.tool.execute(request,{...f.context,...patch}),/Web execution/)
-  f.options.ask.execute = async()=>{writeFileSync(join(f.source,'probe.ts'),'changed');return JSON.stringify({answeredBy:'user',option:approve})}
-  await assert.rejects(f.tool.execute(request,f.context),/source revision changed/)
-  writeFileSync(join(f.source,'probe.ts'),deployed.files['probe.ts']!)
-  f.options.ask.execute = async()=>{f.options.canAuthor=()=>false;return JSON.stringify({answeredBy:'user',option:approve})}
-  await assert.rejects(f.tool.execute(request,f.context),/owner authority changed/)
+  assert.equal(f.asks,0)
+  f.options.canAuthor = () => false
+  await assert.rejects(f.tool.execute(request,f.context),/Web execution/)
+})
+
+// Change the draft and owner state after entry but before SDK RPCs. The running
+// snapshot must still finish; neither folder/source nor ownership is re-read.
+test('run-read keeps its initial snapshot through draft and owner changes', async t => {
+  const f = fixture(t)
+  const config = JSON.parse(files()['bot.json']!)
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.bindings[0].tools = ['probe']
+  const frozen = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(){return 42}})`})
+  for (const [name,text] of Object.entries(frozen.files)) writeFileSync(join(f.source,name),text)
+  const original = f.runtime.runOwnerReadTool.bind(f.runtime)
+  let reads = 0, authorChecks = 0
+  f.options.canAuthor = () => { authorChecks++; return true }
+  const available = f.options.folders.requireAvailable
+  f.options.folders.requireAvailable = async () => { reads++; return available() }
+  t.mock.method(f.runtime,'runOwnerReadTool',async (...args: Parameters<typeof original>) => {
+    writeFileSync(join(f.source,'probe.ts'),'invalid later draft')
+    f.options.canAuthor = () => { throw Error('Must not recheck owner during execution') }
+    return original(...args)
+  })
+  const {conversationBindingKey} = await import('./contracts.ts')
+  const result = JSON.parse(await f.tool.execute({action:'run-read',folderId:'folder',revision:frozen.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}},f.context) as string)
+  assert.equal(result.result,42)
+  assert.equal(reads,1); assert.equal(authorChecks,1); assert.equal(f.asks,0)
 })

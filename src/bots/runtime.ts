@@ -168,21 +168,20 @@ export class DirectoryBots {
   }
   /** Owner diagnostic execution has no channel actor and cannot call channel,
    * storage or host operations. Never route it through a fabricated sender. */
-  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, authorize: () => void, source: {files: Record<string,string>; check: () => void}) {
-    const current = freeze(source.files)
+  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, files: Record<string,string>) {
+    assertBotManagementAccess(this.deployments.projectId, context, () => {})
+    const current = freeze(files)
     if (current.revision !== revision) throw new Error('BOT source revision changed.')
     const bot = parseBot(current.files)
     if (bot.id !== id) throw new Error('BOT source identity mismatch')
     const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === bindingKey)
     const tool = bot.tools.find(value => value.name === name)
     if (!binding || !tool || !binding.tools.includes(name)) throw new Error('Tool is not granted by the frozen binding')
+    // Read-runner lifecycle checks only: authorization and revision are entry checks.
+    // Normal channel execution below retains its live authorization callbacks.
     const check = () => {
       context.signal.throwIfAborted()
-      assertBotManagementAccess(this.deployments.projectId, context, () => authorize())
       if (this.disposed) throw new Error('BOT runtime stopped.')
-      source.check()
-      if (freeze(current.files).revision !== revision) throw new Error('BOT source revision changed.')
-      if (context.projectId !== this.deployments.projectId || context.channelAddress) throw new Error('Owner runner Project/context mismatch')
     }
     check()
     return executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools:binding.tools,

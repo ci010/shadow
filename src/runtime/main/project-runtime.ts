@@ -2110,7 +2110,7 @@ export async function createProjectRuntime(
   })
   const botPackageOptions = {
     projectId:project.id,deployments:botDeployments,runtime:directoryBots,folders:folderRegistry,
-    ask:tools.get('ask')!,canAuthor:canAuthorBot,inventory:botInventory,pending:new Map<string,unknown>(),
+    canAuthor:canAuthorBot,inventory:botInventory,pending:new Map<string,unknown>(),
     channelSource: (sessionId: string) => {
       const state = sessions.getSessionState(sessionId)
       if (!state || state.projectId !== project.id) throw new Error('Channel session must belong to this Project')

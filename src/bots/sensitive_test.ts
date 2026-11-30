@@ -292,57 +292,64 @@ test('owner read runner has no channel actor and filters actual broker authority
     if (selected.platform === 'discord') throw new Error('Expected QQ fixture')
     const key = conversationBindingKey(selected)
     const context = {projectId:'p',sessionId:'web:owner',channel:'web',signal:new AbortController().signal} as ExecutionContext
-    const sourceScope = {files:frozen.files,check:()=>{}}
-    const run = (args:Record<string,unknown>,authorize = ()=>{}) => runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',args,context,authorize,sourceScope)
+    const sourceScope = frozen.files
+    const run = (args:Record<string,unknown>) => runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',args,context,sourceScope)
     assert.deepEqual(await run({method:'GET',path:'/read'}),{status:200,body:{ok:true}})
     assert.deepEqual(await run({method:'POST',path:'/token'}),{status:200,body:{ok:true}})
     await assert.rejects(run({method:'POST',path:'/write'}))
     await assert.rejects(run({method:'GET',path:'/read',idempotencyKey:'forbidden'}))
     assert.equal(requests,2)
-    await assert.rejects(run({method:'GET',path:'/read'},()=>{throw Error('owner revoked')}),/owner revoked/)
-    await assert.rejects(runtime.runOwnerReadTool('demo','stale',key,'custom_tool',{},context,()=>{},sourceScope),/source revision changed/)
-    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,'foreign','custom_tool',{},context,()=>{},sourceScope),/frozen binding/)
-    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{}, {...context,projectId:'foreign'},()=>{},sourceScope),/Project/)
-    const writeFiles = {...files,'tools/main.ts':source(`return await ctx.send.call({text:'no'})`)}
-    const next = deployments.freeze(writeFiles)
-    await assert.rejects(runtime.runOwnerReadTool('demo',next.revision,key,'custom_tool',{},context,()=>{},{files:next.files,check:()=>{}}))
+    await assert.rejects(runtime.runOwnerReadTool('demo','stale',key,'custom_tool',{},context,sourceScope),/source revision changed/)
+    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,'foreign','custom_tool',{},context,sourceScope),/frozen binding/)
+    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{}, {...context,projectId:'foreign'},sourceScope),/Project/)
+    for (const body of [
+      `return await ctx.send.call({text:'no'})`,
+      `return await ctx.work.call({})`,
+      `return await ctx.storage.get('no')`,
+      `return await ctx.storage.set('no',{})`,
+    ]) {
+      const next = deployments.freeze({...files,'tools/main.ts':source(body)})
+      await assert.rejects(runtime.runOwnerReadTool('demo',next.revision,key,'custom_tool',{},context,next.files))
+    }
+    await assert.rejects(runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{}, {...context,signal:AbortSignal.abort()},sourceScope), /abort/i)
     assert.equal(requests,2)
     assert.equal(deployments.list().length,0)
     runtime.disposeSensitiveCache()
   })
 })
 
-test('unpublished owner source signs JWT with SDK secret and calls mock read HTTP; source mutation fails closed', async () => {
+test('unpublished owner source signs JWT and keeps its snapshot across mock HTTP RPCs despite draft mutation', async () => {
   await withTempWorkspace(async dir => {
     const {privateKey,publicKey} = generateKeyPairSync('rsa',{modulusLength:2048})
     const pem = privateKey.export({type:'pkcs8',format:'pem'}).toString()
-    let changed = false, mutateDuringRequest = false, calls = 0
+    let calls = 0
+    let mutateDraft = () => {}
     const broker = new CapabilityBroker({projectId:'p',directory:join(dir,'receipts'),resolveSecret:async()=>undefined,canDeliver:()=>false,deliver:async()=>null,request:async(_url,init)=>{
       calls++
       const jwt = (init!.headers as Record<string,string>).authorization.slice(7)
       const parts = jwt.split('.')
       assert.equal(verify('RSA-SHA256',Buffer.from(parts.slice(0,2).join('.')),publicKey,Buffer.from(parts[2],'base64url')),true)
-      if (mutateDuringRequest) changed = true
+      mutateDraft()
       return Response.json({ok:true})
     }})
     const deployments = new BotDeployments({directory:join(dir,'deployments'),projectId:'p'})
     const runtime = new DirectoryBots(deployments,broker)
     runtime.setSecretResolver(async()=>pem,async()=> 'v1')
-    const files = botFiles(source(`const key = await ctx.secrets.get('key'); const unsigned = 'eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJmaXh0dXJlIn0'; const jwt = unsigned + '.' + await ctx.crypto.sign({algorithm:'RS256',privateKey:key,data:unsigned}); return await ctx.services.call('api',{method:'GET',path:'/read',headers:{authorization:'Bearer '+jwt}})`),{
+    const files = botFiles(source(`const key = await ctx.secrets.get('key'); const unsigned = 'eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJmaXh0dXJlIn0'; const jwt = unsigned + '.' + await ctx.crypto.sign({algorithm:'RS256',privateKey:key,data:unsigned}); await ctx.services.call('api',{method:'GET',path:'/read',headers:{authorization:'Bearer '+jwt}}); return await ctx.services.call('api',{method:'GET',path:'/read',headers:{authorization:'Bearer '+jwt}})`),{
       allowedModules:['@shadow/secrets','@shadow/crypto','@shadow/api'],tools:[{name:'custom_tool',description:'Read',parameters:{type:'object'},module:'tools/main.ts',imports:['@shadow/secrets','@shadow/crypto','@shadow/api']}],bindings:[{platform:'qq',botInstanceId:'fixture',conversationId:'group:fixture',enabled:false,tools:['custom_tool'],sdkCapabilities:{secrets:[{secretRef:'key',modules:['tools/main.ts']}],sensitiveCache:[]},grants:[{id:'api',kind:'http',origin:'https://example.com',allowedHeaders:['authorization'],routes:[{method:'GET',path:'/read'}]}]}]})
     const frozen = deployments.freeze(files)
     const {conversationBindingKey} = await import('./contracts.ts')
     const binding = parseBot(files).bindings[0]!
     const key = binding.platform === 'discord' ? binding.id : conversationBindingKey(binding)
     const context = {projectId:'p',sessionId:'web:owner',channel:'web',signal:new AbortController().signal} as ExecutionContext
-    const run = () => runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{},context,()=>{},{files:frozen.files,check:()=>{if(changed)throw Error('source changed')}})
+    // Mutate the caller's source record during the first mocked RPC. The
+    // runner copied it at entry and must use that snapshot for the second RPC.
+    const draft = {...frozen.files}
+    mutateDraft = () => { draft['tools/main.ts'] = 'invalid changed draft' }
+    const run = () => runtime.runOwnerReadTool('demo',frozen.revision,key,'custom_tool',{},context,draft)
     assert.deepEqual(await run(),{status:200,body:{ok:true}})
-    changed = true
-    await assert.rejects(run(),/source changed/)
-    assert.equal(calls,1)
-    changed = false; mutateDuringRequest = true
-    await assert.rejects(run()) // Guest deliberately sanitizes callback failures.
     assert.equal(calls,2)
+    await assert.rejects(run(),/source revision changed/)
     assert.equal(deployments.list().length,0)
     runtime.disposeSensitiveCache()
   })

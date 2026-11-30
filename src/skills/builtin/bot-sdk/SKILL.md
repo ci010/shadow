@@ -39,13 +39,15 @@ channel. An unpublished/disabled source is valid. The selected binding is only a
 permission scope record: its tools must include the tool, imports/allowedModules,
 sdkCapabilities and HTTP grants declare the candidate scope, NOT authorization.
 No live Connection validation, subscription, assignment or publication is needed.
-Review the entire frozen source including helpers before confirming: code with raw
+Review the entire frozen source including helpers before execution: code with raw
 secret access can exfiltrate credentials via an approved HTTP route.
 
-Every invocation asks the direct human owner to approve the exact source hash,
-folder/directory, binding scope, module/imports/ceiling, args, secret references and
-module scopes, HTTP origins/routes/headers/body restrictions and sensitive cache.
-Defaults, parent answers, deferral and custom answers do not authorize execution.
+Entry requires authenticated owner Web authoring access in the current Project.
+There is no additional ask/confirmation step. The requested revision must match
+source at startup; execution then uses that fixed in-memory snapshot, not later
+source edits. No owner/Project or source rechecks occur during execution. Normal
+cancellation still applies. These diagnostic rules do not change live channel BOT
+authorization.
 Result: `{synthetic:false,mode:'real-read',revision,binding,tool,module,result}`.
 Allowed effects: explicit raw-secret reads, crypto, revision/credential-scoped
 host-memory token cache, granted HTTP GET and POST routes marked effect:'read'
@@ -54,10 +56,9 @@ POST/PUT/PATCH/DELETE, idempotency receipts, channel callbacks, host callbacks a
 ALL storage are unavailable. GET may have remote audit/quota effects; read
 acquisition may issue a short-lived token. This is not a no-side-effect mock.
 No sender is fabricated, conversation assigned/activated, deployment changed, or
-public output sent. Owner/Project and source integrity are rechecked every RPC;
-source edits during confirmation or execution reject. Inspect source again for a
-new revision, then obtain fresh human confirmation. Never auto-reload or expand
-permissions for a diagnostic. Do not return credentials. Use the mock workflow
+public output sent. Draft changes during execution do not switch or reject the
+running snapshot; a later invocation must use the new source revision. Never
+auto-reload or expand permissions for a diagnostic. Do not return credentials. Use the mock workflow
 first: secret fixtures + real SDK signing + mocked HTTP prove code paths only,
 not real credentials, remote scopes or live platform authorization.
 

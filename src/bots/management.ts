@@ -9,7 +9,7 @@ import { lstatSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { z, ZodError } from 'zod'
 import type { Hono } from 'hono'
-import type { Tool, ToolResult } from '../tools/tool.ts'
+import type { Tool } from '../tools/tool.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
 import { BotDeployments } from './deployments.ts'
 import { BotCredentialMigrationError, parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
@@ -25,7 +25,7 @@ type Options = {
   inventory?:()=>unknown
   projectId: string; deployments: BotDeployments; runtime: DirectoryBots
   folders: Pick<FolderRegistry,'acquireAccess'|'requireAvailable'|'list'>
-  ask: Tool<ToolResult>; canAuthor: (sessionId:string) => boolean
+  canAuthor: (sessionId:string) => boolean
   validate: (files:Record<string,string>,signal:AbortSignal) => Promise<void>
   pending: Map<string, unknown>
   publish: <T>(id:string,change:()=>Promise<T>, candidate?:BotDefinition) => Promise<T>; changed: (ids:string[]) => void
@@ -96,7 +96,7 @@ function disclosedBindings(bot: BotDefinition): unknown[] {
 
 export function botPackageTool(options: Options): Tool {
   return {name:'bot_package',optIn:true,
-    description:'Manage directory BOT source and deployment from authenticated owner Web Chat. test is mock-only, using the production restricted BOT SDK engine: requires source folderId, exact revision from source, binding key, tool and cases; no publication or real IO. run-read is a private source diagnostic requiring folderId, optional directory, exact source revision, binding scope key, tool and args; no deployment or channel assignment is required. Every invocation requires direct human confirmation; only secrets/crypto/memory-cache and granted GET/POST effect:read HTTP are available, never channel/host/storage/writes. Do not execute real authentication without the owner choosing that action. create creates and publishes a new Service BOT with zero subscriptions. Edit BOT.md and its companion JSON using ordinary write, preserving other bindings/subscriptions, then reload to validate and publish one frozen snapshot. reload centrally checks current Project/Connection identity, permissions and conflicts again inside publication; source inspection is not a prerequisite and no revision argument is required. source resolves a trusted host-recorded channelSessionId without folderId when only origin addresses are needed; optionally supply folderId/directory to inspect existing BOT source too. Returns binding/subscription authoring addresses, not authorization. For Discord root assignment (including a referenced public thread), write the native parent channel binding with inheritThreads:true so root and public threads use the same BOT.md with independent sessions. Never substitute a category or inherit private threads. Preserve independent thread bindings; publication conflicts must be resolved explicitly, not by deleting bindings. Existing published inheritThreads:false remains unchanged until owner reassigns/edits and reloads. Choose other permissions explicitly in source, subject to BOT ceilings; readResources belongs at BOT level. status is compatibility inventory. Source edits alone never activate; reload does not restart the host or replay old inbox messages.',
+    description:'Manage directory BOT source and deployment from authenticated owner Web Chat. test is mock-only, using the production restricted BOT SDK engine: requires source folderId, exact revision from source, binding key, tool and cases; no publication or real IO. run-read is a private source diagnostic requiring folderId, optional directory, exact source revision, binding scope key, tool and args; no deployment or channel assignment is required. Entry requires authenticated owner Web access in the current Project, without an extra confirmation. The exact initial source revision is executed as a fixed in-memory snapshot; later draft edits do not affect it. Only secrets/crypto/memory-cache and granted GET/POST effect:read HTTP are available, never channel/host/storage/writes. Do not execute real authentication without the owner choosing that action. create creates and publishes a new Service BOT with zero subscriptions. Edit BOT.md and its companion JSON using ordinary write, preserving other bindings/subscriptions, then reload to validate and publish one frozen snapshot. reload centrally checks current Project/Connection identity, permissions and conflicts again inside publication; source inspection is not a prerequisite and no revision argument is required. source resolves a trusted host-recorded channelSessionId without folderId when only origin addresses are needed; optionally supply folderId/directory to inspect existing BOT source too. Returns binding/subscription authoring addresses, not authorization. For Discord root assignment (including a referenced public thread), write the native parent channel binding with inheritThreads:true so root and public threads use the same BOT.md with independent sessions. Never substitute a category or inherit private threads. Preserve independent thread bindings; publication conflicts must be resolved explicitly, not by deleting bindings. Existing published inheritThreads:false remains unchanged until owner reassigns/edits and reloads. Choose other permissions explicitly in source, subject to BOT ceilings; readResources belongs at BOT level. status is compatibility inventory. Source edits alone never activate; reload does not restart the host or replay old inbox messages.',
     parameters:{type:'object',properties:{action:{type:'string',enum:['status','source','create','reload','test','run-read']},id:{type:'string'},prompt:{type:'string'},folderId:{type:'string'},directory:{type:'string'},summary:{type:'string'},channelSessionId:{type:'string'},revision:{type:'string'},binding:{type:'string'},tool:{type:'string'},args:{type:'object'},cases:{type:'array',items:{type:'object'},description:'Mock BOT test cases: {name,args,responses:{"kind:name":JSON},expected}. 1-12 cases. No real callbacks.'}},required:['action'],additionalProperties:false},
     execute:async(raw,context) => {
       context.signal.throwIfAborted()
@@ -155,30 +155,16 @@ export function botPackageTool(options: Options): Tool {
         frozen = options.deployments.freeze(snapshotBotDirectory(path))
         if (input.action === 'source') {
           const parsed = parseBotPackage(frozen.files)
-          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test and run-read require this exact source revision and binding scope key. reload alone needs no revision preflight. Source declarations are not diagnostic authorization; run-read requires fresh direct human confirmation, not deployment.' })
+          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test and run-read require this exact source revision and binding scope key. reload alone needs no revision preflight. Source declarations are not diagnostic authorization; run-read requires authenticated owner Web access in this Project, not deployment or an extra confirmation.' })
         }
         if (input.action === 'run-read') {
-          // Keep the Project folder access lease through confirmation and execution.
-          // RPCs execute only frozen bytes and reject any changed source snapshot.
-          const sourcePath = path
-          const checkSource = () => {
-            if (options.deployments.freeze(snapshotBotDirectory(sourcePath)).revision !== input.revision) throw new Error('BOT source revision changed; inspect source again')
-          }
-          checkSource()
+          // Execute the initially validated snapshot, never a later draft.
+          if (frozen.revision !== input.revision) throw new Error('BOT source revision changed; inspect source again')
           const bot = parseBot(frozen.files)
           const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === input.binding)
           const tool = bot.tools.find(value => value.name === input.tool)
           if (!binding || !tool || !binding.tools.includes(tool.name)) throw new Error('Source permission scope must declare the selected tool; inspect source testBindings (no deployment required)')
-          const approve = 'Run this exact real read-only SDK diagnostic'
-          const confirmation = await options.ask.execute({kind:'decision',question:`Execute real authentication/read calls for BOT ${bot.id}, revision ${input.revision}, binding ${input.binding}, tool ${input.tool}, module ${tool.module}, imports ${JSON.stringify(tool.imports)}, module ceiling ${JSON.stringify(bot.allowedModules)}? Source ${input.folderId}/${input.directory}. This binding is only a permission scope record, not channel authorization. Args: ${JSON.stringify(input.args)}. HTTP grants (only GET and POST effect:read routes can run): ${JSON.stringify(binding.grants.filter(grant => grant.kind === 'http'))}. Secret/module scopes: ${JSON.stringify(binding.sdkCapabilities)}. No channel actor, public messages, storage writes or deployment changes.`,options:[approve,'Cancel real diagnostic'],default_option:'Cancel real diagnostic',independent:true},context)
-          const answer = typeof confirmation === 'string' ? JSON.parse(confirmation) : undefined
-          if (answer?.answeredBy !== 'user' || answer.option !== approve || answer.custom || answer.revisedQuestion || answer.approved === false) throw new Error('Real SDK diagnostic requires explicit direct owner confirmation')
-          const authorize = () => assertBotManagementAccess(options.projectId, context, id => {
-            if (!options.canAuthor(id)) throw new Error('BOT runner owner authority changed')
-          })
-          authorize()
-          const result = await options.runtime.runOwnerReadTool(bot.id,input.revision,input.binding,input.tool,input.args,context,authorize,{files:frozen.files,check:checkSource})
-          authorize(); checkSource()
+          const result = await options.runtime.runOwnerReadTool(bot.id,input.revision,input.binding,input.tool,input.args,context,frozen.files)
           return JSON.stringify({synthetic:false,mode:'real-read',revision:input.revision,binding:input.binding,tool:input.tool,module:tool.module,result})
         }
         gitSource = sourceUsesGit(path)
