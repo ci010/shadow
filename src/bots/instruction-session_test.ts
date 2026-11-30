@@ -27,7 +27,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`QQ real Servi
     const bot = bots.create('qq', 'support', { appId: 'synthetic', secret: 'synthetic', enabled: true })
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
     const directory = new DirectoryBots(deployments)
-    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: fixture\n---\nRead instructions as needed.', 'bot.json': JSON.stringify({ tools: [], allowedModules: [], bindings: [{ platform: 'qq', botInstanceId: bot.id, conversationId: 'group:one', tools: ['read'], allowFrom: ['member'] }] }) })
+    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: fixture\n---\nRead instructions as needed.', 'bot.json': JSON.stringify({ tools: [],  bindings: [{ platform: 'qq', botInstanceId: bot.id, conversationId: 'group:one', tools: ['read'], allowFrom: ['member'] }] }) })
     await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen })
     const policy = new DirectoryBotService({ projectId, workspace, folders: { get: () => undefined, requireAvailable: async () => { throw new Error('No folders') }, acquireAccess: () => () => {} } }, directory)
     const bus = new Bus(), agents = new AgentTypesManager(workspace); await agents.load()

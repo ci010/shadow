@@ -674,7 +674,63 @@ export class DiscordIntegration implements ConversationPolicies {
         content: z.string().min(1).max(256_000), expectedVersion: z.union([z.literal(''), z.string().regex(/^[a-f0-9]{64}$/)]),
       }).strict().parse(raw))),
     })
-    for (const name of DISCORD_READ_OPERATIONS) register({
+    // The SDK reaches the same guarded operations as model tools, without
+    // making those operations visible to the model. Context is host-derived.
+    const executeDiscordRead = async (name: typeof DISCORD_READ_OPERATIONS[number], raw: Record<string, unknown>, context: ExecutionContext, bytes = false) => {
+      check(context)
+      await inspect(context.signal)
+      if (!this.operations) throw new IntegrationError('unavailable', 'Discord operations are unavailable.', 503)
+      const request: ChannelOperationRequest = name === 'discord_history'
+        ? { name, args: discordHistoryArguments.parse(raw) } : name === 'discord_attachment_download' ? {name, args: discordAttachmentArguments.parse(raw)} : { name, args: discordMessageArguments.parse(raw) }
+      const address = this.address(sessionId)!
+      const destination = request.args.channelId ?? address.conversationId
+      if (!binding.discordHistory && (destination !== address.conversationId || request.name === 'discord_history' && (request.args.threads || request.args.query || request.args.archiveBefore || request.args.threadAfter))) throw new IntegrationError('history_scope','Explicit reviewed history scope required.',403)
+      if (binding.discordHistory) {
+        if (!this.transport?.assertHistory) throw new IntegrationError('history_scope','Scoped history verification unavailable.',403)
+        await this.transport.assertHistory(binding.botInstanceId,destination,senderId,address.conversationId,binding.discordHistory,context.signal)
+        if (!state?.channelBoundary) throw new IntegrationError('history_scope','Current epoch required.',403)
+        const locations = state.channelBoundary.historyLocations ??= []
+        if (!locations.includes(destination)) {
+          if (locations.length >= 200) throw new IntegrationError('history_scope','History source limit reached; start a new context.',403)
+          locations.push(destination)
+        }
+      }
+      if (!state?.channelBoundary) throw new IntegrationError('history_scope','Current epoch required.',403)
+      const result = await this.operations(request, {
+        ...context, discordAttachmentBytes: bytes ? true : undefined,
+        discordReadNotBefore: binding.discordHistory?.preEpoch ? undefined : state.channelBoundary.startedAt,
+        discordReadScope: binding.discordHistory,
+        sessionId: child?.owner ?? sessionId, channel: 'discord', chatId: address.conversationId,
+        channelAddress: address, senderId: child?.senderId ?? senderId, ...(child ? {inputSource:'user' as const} : {}),
+      })
+      await inspect(context.signal)
+      check(context)
+      if (request.name === 'discord_attachment_download') return JSON.stringify(result)
+      if (request.name === 'discord_history' && request.args.threads) {
+        const discovery = z.object({threads:z.array(z.object({id:z.string().regex(/^[0-9]{1,20}$/),parentId:z.literal(destination)}).passthrough()).max(100)}).passthrough().parse(result)
+        const locations = state!.channelBoundary!.historyLocations ??= []
+        for (const thread of discovery.threads) if (!locations.includes(thread.id)) {
+          if (locations.length >= 200) throw new IntegrationError('history_scope','History source limit reached; start a new context.',403)
+          locations.push(thread.id)
+        }
+        await inspect(context.signal)
+        return JSON.stringify(discovery)
+      }
+      if (!state?.channelBoundary) throw new IntegrationError('history_unavailable', 'A current conversation epoch is required.', 403)
+      const message = z.object({ timestamp: z.string().datetime({ offset: true }), conversationId: z.literal(destination) }).passthrough()
+      const start = binding.discordHistory?.preEpoch ? -Infinity : Date.parse(state.channelBoundary.startedAt)
+      if (name === 'discord_message_get') {
+        const envelope = z.object({ message }).passthrough().parse(result)
+        if (Date.parse(envelope.message.timestamp) < start) throw new IntegrationError('history_unavailable', 'Message is outside this authorized context.', 403)
+        return JSON.stringify(envelope)
+      }
+      const history = z.object({ messages: z.array(message), nextBefore: z.string().nullable() }).passthrough().parse(result)
+      const visible = history.messages.filter(item => Date.parse(item.timestamp) >= start)
+      return JSON.stringify({ ...history, messages: visible,
+        nextBefore: visible.length === history.messages.length ? history.nextBefore : null,
+        scope: binding.discordHistory?.preEpoch ? 'Explicit platform pre-epoch history; no earlier internal memory is imported.' : 'Current authorization epoch only; earlier platform history is not imported.' })
+    }
+    for (const name of DISCORD_READ_OPERATIONS) base.register({
       name, readonly: name !== 'discord_attachment_download', description: name === 'discord_attachment_download'
         ? 'Download an attachment by messageId and attachmentId (no URL) into the calling session uploads, maximum 25 MiB. Returns path, filename, mime, size; path is not a script filesystem grant. Optional channelId requires reviewed history scope; caller/Bot visibility, output audience and preEpoch restrictions apply before downloading.'
         : 'Read one bounded Discord history page/message or discover public threads in the exact reviewed channel scope. query is literal within one page. Archived discovery uses archiveBefore timestamps, active discovery is a single bounded response. Caller, Bot and output audience are checked live. Private threads are excluded.',
@@ -683,55 +739,7 @@ export class DiscordIntegration implements ConversationPolicies {
         : name === 'discord_attachment_download'
         ? { type: 'object', properties: { messageId: {type:'string'}, attachmentId:{type:'string'}, channelId:{type:'string'} }, required:['messageId','attachmentId'], additionalProperties:false }
         : { type: 'object', properties: { messageId: { type: 'string' }, channelId:{type:'string'} }, required: ['messageId'], additionalProperties: false },
-      execute: async (raw, context) => {
-        if (!this.operations) throw new IntegrationError('unavailable', 'Discord operations are unavailable.', 503)
-        const request: ChannelOperationRequest = name === 'discord_history'
-          ? { name, args: discordHistoryArguments.parse(raw) } : name === 'discord_attachment_download' ? {name, args: discordAttachmentArguments.parse(raw)} : { name, args: discordMessageArguments.parse(raw) }
-        const address = this.address(sessionId)!
-        const destination = request.args.channelId ?? address.conversationId
-        if (!binding.discordHistory && (destination !== address.conversationId || request.name === 'discord_history' && (request.args.threads || request.args.query || request.args.archiveBefore || request.args.threadAfter))) throw new IntegrationError('history_scope','Explicit reviewed history scope required.',403)
-        if (binding.discordHistory) {
-          if (!this.transport?.assertHistory) throw new IntegrationError('history_scope','Scoped history verification unavailable.',403)
-          await this.transport.assertHistory(binding.botInstanceId,destination,senderId,address.conversationId,binding.discordHistory,context.signal)
-          if (!state?.channelBoundary) throw new IntegrationError('history_scope','Current epoch required.',403)
-          const locations = state.channelBoundary.historyLocations ??= []
-          if (!locations.includes(destination)) {
-            if (locations.length >= 200) throw new IntegrationError('history_scope','History source limit reached; start a new context.',403)
-            locations.push(destination)
-          }
-        }
-        if (!state?.channelBoundary) throw new IntegrationError('history_scope','Current epoch required.',403)
-        const scopedContext = {...context, discordReadNotBefore: binding.discordHistory?.preEpoch ? undefined : state.channelBoundary.startedAt}
-        const result = await this.operations(request, child ? {
-          ...scopedContext, discordReadScope:binding.discordHistory, sessionId: child.owner, channel: 'discord', chatId: address.conversationId,
-          channelAddress: address, senderId: child.senderId, inputSource: 'user',
-        } : {...scopedContext, discordReadScope:binding.discordHistory})
-        await inspect(context.signal)
-        if (request.name === 'discord_attachment_download') return JSON.stringify(result)
-        if (request.name === 'discord_history' && request.args.threads) {
-          const discovery = z.object({threads:z.array(z.object({id:z.string().regex(/^[0-9]{1,20}$/),parentId:z.literal(destination)}).passthrough()).max(100)}).passthrough().parse(result)
-          const locations = state!.channelBoundary!.historyLocations ??= []
-          for (const thread of discovery.threads) if (!locations.includes(thread.id)) {
-            if (locations.length >= 200) throw new IntegrationError('history_scope','History source limit reached; start a new context.',403)
-            locations.push(thread.id)
-          }
-          await inspect(context.signal)
-          return JSON.stringify(discovery)
-        }
-        if (!state?.channelBoundary) throw new IntegrationError('history_unavailable', 'A current conversation epoch is required.', 403)
-        const message = z.object({ timestamp: z.string().datetime({ offset: true }), conversationId: z.literal(destination) }).passthrough()
-        const start = binding.discordHistory?.preEpoch ? -Infinity : Date.parse(state.channelBoundary.startedAt)
-        if (name === 'discord_message_get') {
-          const envelope = z.object({ message }).passthrough().parse(result)
-          if (Date.parse(envelope.message.timestamp) < start) throw new IntegrationError('history_unavailable', 'Message is outside this authorized context.', 403)
-          return JSON.stringify(envelope)
-        }
-        const history = z.object({ messages: z.array(message), nextBefore: z.string().nullable() }).passthrough().parse(result)
-        const visible = history.messages.filter(item => Date.parse(item.timestamp) >= start)
-        return JSON.stringify({ ...history, messages: visible,
-          nextBefore: visible.length === history.messages.length ? history.nextBefore : null,
-          scope: binding.discordHistory?.preEpoch ? 'Explicit platform pre-epoch history; no earlier internal memory is imported.' : 'Current authorization epoch only; earlier platform history is not imported.' })
-      },
+      execute: (raw, context) => executeDiscordRead(name, raw, context),
     })
     register({
       name: 'learned_skill', description: 'Discover, read, or save instruction-only learning in this conversation memory domain. No executable modules, global skill changes or automatic sharing. All observed source restrictions follow the result.',
@@ -826,7 +834,7 @@ export class DiscordIntegration implements ConversationPolicies {
       if (!binding.tools.includes(tool.name) || !profile.tools.includes(tool.name)) continue
       if (base.get(tool.name)) throw new IntegrationError('tool_collision','BOT custom tool collides with a controlled platform tool.')
       register({name:tool.name,description:tool.description,parameters:tool.parameters as import('../tools/tool.ts').ToolParameters,
-        execute:async (args,context) => JSON.stringify(await this.options.directoryBots!.execute(profile.name,profile.version,binding.tools,tool.name,args,context,binding.id,async signal=>{check(context);await inspect(signal)}))})
+        execute:async (args,context) => JSON.stringify(await this.options.directoryBots!.execute(profile.name,profile.version,binding.tools,tool.name,args,context,binding.id,async signal=>{check(context);await inspect(signal)}, (operation, input, signal, bytes) => executeDiscordRead(operation,input,{...context,signal},bytes)))})
     }
     const tools = new SessionTools(base, this.options.workspace,
       child ? binding.tools.filter(name => !['subagent', 'channel_config'].includes(name)) : binding.tools, undefined, [])

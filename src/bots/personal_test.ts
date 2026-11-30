@@ -29,7 +29,7 @@ import { channelMessageInput, inputAdmin } from '../sessions/input.ts'
 
 const files = (extra = {}) => ({
   'BOT.md': '---\nid: shadow\nconfig: bot.json\n---\nScoped personal instructions.',
-  'bot.json': JSON.stringify({mode:'personal',agent:'general',allowedModules:[],tools:[],bindings:[],...extra}),
+  'bot.json': JSON.stringify({mode:'personal',agent:'general',tools:[],bindings:[],...extra}),
 })
 test('personal discriminator denies package-defined authority and service escalation', () => {
   assert.equal(parseBot(files()).mode,'personal')

@@ -842,7 +842,7 @@ export async function createProjectRuntime(
   cleanup.push(channelIntegrations.onChange(() => realtime.invalidateIntegrations?.()))
   cleanup.push(() => discordIntegration.stop())
   const agentCredentials = new CredentialStore(capabilityStateDirectory)
-  directoryBots.setSecretResolver(async ref => agentCredentials.resolve(ref), async ref => agentCredentials.version(ref))
+  directoryBots.setSecretResolver(async ref => agentCredentials.resolve(ref), async () => JSON.stringify(agentCredentials.names().map(ref => [ref, agentCredentials.version(ref)])))
   cleanup.push(() => directoryBots.disposeSensitiveCache())
   const credentialRequests = new CredentialRequests({ projectId: project.id, credentials: agentCredentials, changed: () => realtime.invalidateResource?.('interactions') })
   cleanup.push(() => credentialRequests.stop())
@@ -2084,7 +2084,7 @@ export async function createProjectRuntime(
     },
   }))
   discordIntegration.attach(sessions, channels.discordTransport(), (request, context) => channels.executeOperation(request, context))
-  directoryBots.setChannelOperations((request,context)=>channels.executeOperation(request,context))
+  directoryBots.setFeishuOperations((request,context)=>channels.executeOperation(request,context))
   const botWork = new BotWork(initiatives, project.id, {}, (author, input) => alignment.createWorkNote(author, input))
   const botMessages = new BotMessages(workspace, project.id, scope => {
     directoryBots.assertHostScope(scope, 'messages')

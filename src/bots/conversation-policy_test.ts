@@ -38,7 +38,7 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     const address = { projectId, botInstanceId: 'connection', platform, conversationId: 'group:one' }
     const deploy = async (enabled: boolean, grants = true) => {
       const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\nPublic BOT prompt',
-        'bot.json': JSON.stringify({ mode: 'service', tools: [], readResources: grants ? { wiki: platform === 'qq', knowledge: platform === 'feishu', folders: [folderId] } : undefined, allowedModules: ['@shadow/private_lookup'], bindings: [{ ...address, projectId: undefined, enabled, tools: ['read', 'search'], allowFrom: ['member'], grants: [{ id: 'private_lookup', kind: 'http', origin: 'https://private-api.example.com', routes: [{ method: 'GET', path: '/internal-route' }] }] }] }) })
+        'bot.json': JSON.stringify({ mode: 'service', tools: [], readResources: grants ? { wiki: platform === 'qq', knowledge: platform === 'feishu', folders: [folderId] } : undefined,  bindings: [{ ...address, projectId: undefined, enabled, tools: ['read', 'search'], allowFrom: ['member'], services: [{ id: 'private_lookup', kind: 'http', origin: 'https://private-api.example.com', routes: [{ method: 'GET', path: '/internal-route' }] }] }] }) })
       await deployments.deploy({ id: 'support', source: { folderId, directory: '' }, ...frozen, expectedRevision: deployments.read('support')?.deployment.revision })
     }
     await deploy(true)
@@ -62,8 +62,8 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     for (const internal of ['https://private-api.example.com', '/internal-route', 'private_lookup', 'allowedModules', 'toolModules', '"imports"', '"grants"', '"routes"']) {
       assert.ok(!prompt.includes(internal), `Prompt must not expose ${internal}`)
     }
-    assert.equal(policy.binding.grants[0]?.kind, 'http', 'Host grants are retained')
-    assert.deepEqual(policy.agent.allowedModules, ['@shadow/private_lookup'])
+    assert.deepEqual(policy.binding.grants, [], 'BOT services are not general script grants')
+    assert.deepEqual(policy.agent.allowedModules, [])
     const read = async (path: string) => JSON.parse(String(await tools.get('read')!.execute({ path }, context)))
     const search = async (path: string, query: string) => JSON.parse(String(await tools.get('search')!.execute({ handler: 'grep', path, query }, context)))
     if (platform === 'qq') {
@@ -170,7 +170,7 @@ test('remote Service folder only requests existing file-only reads, never remote
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'bots'), runGit: async () => { throw new Error('No git') } })
     const address = { projectId, botInstanceId: 'connection', platform: 'qq', conversationId: 'group:child' }
     const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\nPublic BOT prompt',
-      'bot.json': JSON.stringify({ mode: 'service', readResources: { folders: [folderId] }, allowedModules: [], tools: [], bindings: [{ ...address, projectId: undefined, tools: ['read', 'search'] }] }) })
+      'bot.json': JSON.stringify({ mode: 'service', readResources: { folders: [folderId] },  tools: [], bindings: [{ ...address, projectId: undefined, tools: ['read', 'search'] }] }) })
     await deployments.deploy({ id: 'support', source: { folderId, directory: '' }, ...frozen })
     const filesystem = new CapabilityFilesystem([{ workdirId: folder.workdir.workdirId, rootPath: remoteRoot }])
     const requests: unknown[] = []

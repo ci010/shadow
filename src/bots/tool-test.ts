@@ -1,3 +1,5 @@
+import { prepareCapabilityHttpInput } from '../execution/grants.ts'
+import { discordHistoryArguments, discordMessageArguments, discordAttachmentArguments, feishuHistoryArguments, feishuMessageArguments } from '../channels/operations.ts'
 import { BotSensitiveCache } from './sensitive.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -42,19 +44,24 @@ export async function testBotTool(files: Record<string, string>, input: z.infer<
     try {
       actual = await executeBotTool({ files, tool: input.tool, args: scenario.args, signal,
         allowedTools: binding.tools, authorize: async () => { await authorize() },
-        ...(binding.sdkCapabilities ? {sensitive:{projectId:'synthetic',botId:bot.id,revision:input.revision,bindingKey:input.binding,capabilities:binding.sdkCapabilities,cache,
+        sensitive:{projectId:'synthetic',botId:bot.id,revision:input.revision,bindingKey:input.binding,cache,
           resolveSecret:async(secretRef:string) => {const value = await mock('secrets',secretRef,{}); if (typeof value !== 'string') throw new Error('Mock secret must be a string'); return value},
-          credentialVersion:async()=>'synthetic-version',
-        }} : {}),
-        sensitiveService: name => !!binding.grants.find(grant => grant.id === name.replace(/^@shadow\//,'') && grant.kind === 'http' && grant.sensitiveResponse),
+          credentialEpoch:async()=>'synthetic-version',
+        },
+        sensitiveService: name => !!binding.services.find(grant => grant.id === name && grant.kind === 'http' && grant.sensitiveResponse),
         services: async (name, args) => {
-          const module = `@shadow/${name.replace(/^@shadow\//, '')}`
-          if (!tool.imports.includes(module) || !binding.grants.some(grant => `@shadow/${grant.id}` === module)) throw new Error('Mock service is not declared and granted')
+          const service = binding.services.find(service => service.id === name)
+          if (!service) throw new Error('Mock service is not configured')
+          if (service.kind === 'http') prepareCapabilityHttpInput(service, args)
+          else z.object({content:z.string().min(1).max(32768),idempotencyKey:z.string().min(1).max(256),reference:z.string().max(1024).optional()}).strict().parse(args)
           return mock('services', name, args)
         },
         channel: async (name, args) => {
           const operation = name === 'discord_attachment_bytes' ? 'discord_attachment_download' : name
-          if (!binding.tools.includes(operation) || bot.tools.some(tool => tool.name === operation)) throw new Error('Mock channel operation is not allowed')
+          const schemas = binding.platform === 'discord' ? {discord_history:discordHistoryArguments,discord_message_get:discordMessageArguments,discord_attachment_download:discordAttachmentArguments} : binding.platform === 'feishu' ? {feishu_history:feishuHistoryArguments,feishu_message_get:feishuMessageArguments} : {}
+          const schema = schemas[operation as keyof typeof schemas]
+          if (!schema) throw new Error('Mock channel platform operation mismatch')
+          schema.parse(args)
           return mock('channel', name, args)
         },
         host: (name, args) => mock('host', name, args),

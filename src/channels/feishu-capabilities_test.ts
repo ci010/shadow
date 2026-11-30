@@ -428,7 +428,7 @@ test('directory Feishu ingress routes after native mention policy; unsubscribed 
     const projectId = 'feishu-routing', bots = new BotInstanceStore({ projectId, path: join(workspace, 'bots.json') })
     const bot = bots.create('feishu', 'support', { appId: 'fixture', appSecret: 'fixture', enabled: true })
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
-    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\nSupport', 'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [], bindings: [{ platform: 'feishu', botInstanceId: bot.id, conversationId: 'oc_group', tools: [], allowFrom: ['ou_user'] }] }) })
+    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\nSupport', 'bot.json': JSON.stringify({ mode: 'service', tools: [], bindings: [{ platform: 'feishu', botInstanceId: bot.id, conversationId: 'oc_group', tools: [], allowFrom: ['ou_user'] }] }) })
     await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen })
     const directory = new DirectoryBots(deployments), received: InboundMessage[] = [], order: string[] = []
     const select = directory.inputListeners.bind(directory)
@@ -474,7 +474,7 @@ test('two directory Feishu BOTs on one connection own independent mention/all re
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
     for (const trigger of ['mention', 'all'] as const) {
       const id = `reply-${trigger}`
-      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [],
+      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', tools: [],
         bindings: [{ platform: 'feishu', botInstanceId: connection.id, conversationId: `oc_${trigger}`, trigger, tools: [] }] }) })
       await deployments.deploy({ id, source: { folderId: 'fixture', directory: '' }, ...frozen })
     }

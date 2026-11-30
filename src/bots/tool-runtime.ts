@@ -102,8 +102,8 @@ async function bundle(files: Record<string, string>, tool: BotDefinition['tools'
       builder.onResolve({ filter: /.*/ }, args => {
         if (args.kind === 'entry-point') return { path: 'entry', namespace: 'bot-entry' }
         if (args.path === '@shadow/bot-runtime' && args.namespace === 'bot-entry') return { path: args.path, external: true }
-        if (args.path === '@shadow/bot-sdk') return { path: 'sdk', namespace: 'bot-sdk' }
-        if (tool.imports.includes(args.path)) throw new Error(`Bot service imports are no longer supported: ${args.path}. Use ctx.services.call instead.`)
+        if (args.path === 'shadow/sdk') return { path: 'sdk', namespace: 'bot-sdk' }
+        if (args.path.startsWith('@shadow/')) throw new Error(`Legacy BOT package removed: ${args.path}. Import shadow/sdk; services use ctx.services.call with configured service ids.`)
         if (!args.path.startsWith('./') && !args.path.startsWith('../')) throw new Error(`Bot import denied: ${args.path}`)
         const path = posix.normalize(posix.join(args.namespace === 'bot-files' ? posix.dirname(args.importer) : '', args.path))
         BotSourcePathSchema.parse(path)
@@ -181,9 +181,8 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
         if (name !== 'bot-runtime') throw new Error('Bot module capability denied')
         const request = requestSchema.parse(input)
         if (request.kind === 'secrets') {
-          if (!tool.imports.includes('@shadow/secrets') || !options.sensitive || request.name !== 'get') throw new Error('SDK secret capability denied')
+          if (!options.sensitive || request.name !== 'get') throw new Error('SDK secret capability denied')
           const { secretRef } = z.object({ secretRef: keySchema }).strict().parse(request.input)
-          if (!options.sensitive.capabilities.secrets.some(grant => grant.secretRef === secretRef && grant.modules.includes(tool.module))) throw new Error('SDK secret reference denied')
           const value = await options.sensitive.resolveSecret(secretRef)
           await authorize(signal)
           if (!value) throw new Error('SDK credential unavailable')
@@ -191,7 +190,6 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
           return value
         }
         if (request.kind === 'crypto') {
-          if (!tool.imports.includes('@shadow/crypto')) throw new Error('SDK crypto capability denied')
           if (request.name === 'base64url') {
             const { text } = z.object({ text: z.string().max(65_536) }).strict().parse(request.input)
             return Buffer.from(text).toString('base64url')
@@ -201,7 +199,7 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
         }
         if (request.kind === 'cache') {
           const sdk = options.sensitive
-          if (!sdk || !tool.imports.includes('@shadow/sensitive-cache') || !sdk.capabilities.sensitiveCache.includes(tool.module)) throw new Error('SDK sensitive cache capability denied')
+          if (!sdk) throw new Error('SDK sensitive cache capability denied')
           const scope = await credentialScope(sdk, tool.module)
           await authorize(signal)
           const value = await sdk.cache.call(scope, request.name, request.input, signal)
@@ -215,7 +213,6 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
         }
         if (request.kind === 'host' && options.host) {
           const operation = z.enum(['wake', 'watermark', 'messages', 'work', 'send']).parse(request.name)
-          if (!bot.hostCapabilities?.includes(operation)) throw new Error('BOT host operation is not approved.')
           return await options.host(operation, safe(request.input), signal)
         }
         if (request.kind === 'services' && options.services) {
@@ -231,7 +228,6 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
           }
         }
         if (request.kind === 'channel' && options.channel) {
-          if (request.name === 'discord_attachment_bytes' && !tool.imports.includes('@shadow/discord-attachments')) throw new Error('SDK attachment bytes capability denied')
           const value = await options.channel(request.name, safe(request.input), signal)
           await authorize(signal)
           return value

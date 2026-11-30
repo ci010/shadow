@@ -13,20 +13,19 @@ import type { ExecutionContext } from '../tools/context.ts'
 import type { BotHostScope } from './host-contract.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 
-const source = (body: string) => `import { defineTool } from '@shadow/bot-sdk'; export default defineTool({ async execute(args, ctx) { ${body} } });`
+const source = (body: string) => `import { defineTool } from 'shadow/sdk'; export default defineTool({ async execute(args, ctx) { ${body} } });`
 const options = (body: string, extra: Partial<ExecuteBotToolOptions> = {}): ExecuteBotToolOptions => ({
   files: botFiles(source(body)), tool: 'custom_tool', args: { text: 'data' },
   signal: new AbortController().signal, allowedTools: ['custom_tool'], authorize: () => {}, ...extra,
 })
 
-test('SDK host capabilities are absent by default; each unapproved operation fails before host callback', async () => {
+test('all SDK host methods are available without capability declarations', async () => {
   for (const operation of ['wake', 'watermark', 'messages', 'work', 'send']) {
     let calls = 0
-    const host = async () => { calls++; return { ok: true } }
-    await assert.rejects(executeBotTool(options(`return ctx.${operation}.call({})`, { host })))
-    const files = botFiles(source(`return ctx.${operation}.call({})`), { hostCapabilities: ['work'] })
-    if (operation !== 'work') await assert.rejects(executeBotTool(options('', { files, host })))
-    assert.equal(calls, 0, operation)
+    assert.deepEqual(await executeBotTool(options(`return ctx.${operation}.call({})`, {
+      host: async () => { calls++; return {ok:true} },
+    })), {ok:true})
+    assert.equal(calls, 1)
   }
 })
 
@@ -37,7 +36,7 @@ test('approved SDK host operations pass data, reauthorize each callback and gran
     const result = [];
     for (const name of ['wake', 'watermark', 'messages', 'work', 'send']) result.push(await ctx[name].call({text: args.text}));
     return result;
-  `), { hostCapabilities: ['wake', 'watermark', 'messages', 'work', 'send'] })
+  `), { })
   const result = await executeBotTool(options('', { files, authorize: () => { checks++ },
     host: async (name, input, signal) => { signal.throwIfAborted(); calls.push([name, input]); return { name } } }))
   assert.deepEqual(result, ['wake', 'watermark', 'messages', 'work', 'send'].map(name => ({ name })))
@@ -47,7 +46,7 @@ test('approved SDK host operations pass data, reauthorize each callback and gran
 
 test('host revocation and cancellation stop subsequent SDK callbacks', async () => {
   let allowed = true, calls = 0
-  const files = botFiles(source(`await ctx.work.call({}); return ctx.send.call({});`), { hostCapabilities: ['work', 'send'] })
+  const files = botFiles(source(`await ctx.work.call({}); return ctx.send.call({});`), { })
   await assert.rejects(executeBotTool(options('', { files,
     authorize: () => { if (!allowed) throw new Error('revoked') },
     host: async () => { calls++; allowed = false; return null } })))
@@ -70,8 +69,8 @@ test('DirectoryBots derives host scope from real bounded deployment; guest scope
     const binding = (value: typeof address, enabled = true) => ({ platform: value.platform, botInstanceId: value.botInstanceId, conversationId: value.conversationId, enabled, tools: ['custom_tool'] })
     const deploy = async (enabled = true, subscribed = true) => {
       const files = botFiles(source('return ctx.work.call(args)'), {
-        hostCapabilities: ['work'],
-        tools: [{ name: 'custom_tool', description: 'Work intake', parameters: { type: 'object' }, module: 'tools/main.ts', imports: [] }],
+
+        tools: [{ name: 'custom_tool', description: 'Work intake', parameters: { type: 'object' }, module: 'tools/main.ts' }],
         bindings: [binding(address, enabled), binding(second)],
         ...(subscribed ? {} : { subscriptions: [{ platform: second.platform, botInstanceId: second.botInstanceId, conversationId: second.conversationId }] }),
       })
@@ -104,7 +103,7 @@ test('DirectoryBots derives host scope from real bounded deployment; guest scope
       { ...scope, revision: 'stale' }, { ...scope, bindingKey: 'not-this-binding' },
       { ...scope, address: { ...scope.address, conversationId: second.conversationId } },
     ]) assert.throws(() => bots.assertHostScope(invalid, 'work'))
-    assert.throws(() => bots.assertHostScope(scope, 'send'), /capability/)
+    assert.doesNotThrow(() => bots.assertHostScope(scope, 'send'))
     await deploy(false)
     assert.throws(() => bots.assertHostScope(scope, 'work'), /changed|unavailable/)
     await assert.rejects(bots.execute('demo', revision, ['custom_tool'], 'custom_tool', { action: 'query' }, context), /changed/)

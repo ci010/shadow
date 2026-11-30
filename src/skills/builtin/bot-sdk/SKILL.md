@@ -1,124 +1,163 @@
 ---
 name: bot-sdk
-description: Read when authoring or reviewing frozen BOT SDK tools, authentication, secret references, signing, sensitive token caching or HTTP service grants.
+description: Author or review frozen BOT tools using shadow/sdk, Project secret references, signing, sensitive token caching and named HTTP services.
 ---
-## Correct validation runner (no duplicate deployment)
-For defineTool source, use `bot_package`, NOT `agent_tool_test` (that runner expects
-ESM `run(args)` and synthetic HTTP modules, not the BOT SDK). `@shadow/bot-sdk`
-is a compiler/runtime builtin; it needs NO HTTP grant or allowedModules entry.
+# One SDK entry
 
-Owner Web mock workflow (no real authentication, credentials, network or delivery):
+BOT code imports only `shadow/sdk`, a virtual compiler/runtime builtin:
+
+```ts
+import {defineTool, type BotToolContext} from 'shadow/sdk'
+export default defineTool({async execute(args, ctx) {
+  return await ctx.storage.get('cursor')
+}})
+```
+
+No dependency installation or package split is needed. The virtual bundler loads
+only frozen package sources and this SDK; it does not grant Node, fs, process,
+arbitrary fetch or host module resolution. Relative nested helpers use the same
+SDK and invoking entry context. All exposed SDK methods are callable without
+additional method/module/ref grants. `bindings[].tools` selects **model-visible
+tools**, not SDK methods. Real Project, BOT, binding, connection, actor, platform
+history/audience, input-schema, deployment/revision and resource checks remain.
+
+## Minimal source configuration
+
+`BOT.md`:
+```md
+---
+id: example
+config: bot.json
+mode: service
+---
+Use the selected tools for this conversation.
+```
+
+`bot.json` (inert until an owner assigns a real binding and publishes):
+```json
+{
+  "tools": [{"name":"probe","description":"Read cursor","parameters":{"type":"object"},"module":"probe.ts"}],
+  "bindings": [],
+  "subscriptions": []
+}
+```
+
+Binding `services` configures named destinations/transports; it is not an SDK
+method allowlist. Example on a selected binding:
+```json
+{"services":[{"id":"api","kind":"http","origin":"https://api.example.com","routes":[{"method":"GET","path":"/items"}]}]}
+```
+`ctx.services.call('api',{method:'GET',path:'/items'})` uses this binding's
+configuration. Missing service, missing required input or unknown/unsafe route
+fails; no arbitrary URL or automatically inferred service exists. HTTP services
+retain exact HTTPS origin/routes, body/query schemas, lowercase `allowedHeaders`,
+no redirects, public-address/SSRF checks, bounded responses, abort handling and
+write idempotency rules. Inbox services retain an explicit target session and
+Project delivery checks. There is no entry-module service ceiling.
+
+## Secrets, signing and cache
+
+`ctx.secrets.get(ref)` returns raw text for any **known current-Project** credential
+ref. No ref/module declarations are needed, and no other Project is selected by
+an argument. Request values privately with `credential_request` in authenticated
+owner Web; never put real values in source, chat or test fixtures. These methods
+are script APIs, not secret-retrieval model tools. Review the entire source and
+helpers: malicious BOT code can encode/exfiltrate credentials. Final/log/storage
+redaction mitigates accidental leaks; it is NOT a confidentiality sandbox.
+
+`ctx.crypto.base64url(text)` encodes UTF-8;
+`ctx.crypto.sign({algorithm:'RS256',privateKey,data})` signs using RSA >=2048 bits.
+No native crypto import is required. Private PEM entry is supported; PEM is not
+valid HTTP header text.
+
+`ctx.sensitiveCache.get(key)` returns JSON or null. Use
+`set(key,value,{ttlMs,refreshBeforeMs?})`, `invalidate(key)` or
+`getOrCreate(key,{ttlMs,refreshBeforeMs?},async()=>value)`. Host memory only:
+TTL 1..3600000ms, values <=64KiB, bounded to 512 entries. Concurrent factories
+singleflight; cancellation/failure releases reservations. Isolation remains
+Project/BOT/binding/entry-module/revision. Any current-Project credential store
+ref/version change retires cache namespaces, including replacement with identical
+bytes and deletion. Restart discards memory. Include remote installation,
+repository and scope in your cache key, validate expiry, and refresh early.
+
+Token acquisition services set `sensitiveResponse:true` and permit only GET or
+POST `effect:'read'` routes, without idempotencyKey or durable response receipts.
+Use exact acquisition body schemas. Raw response data stays available to SDK
+code, while ordinary outputs are filtered. Keep business calls separate. On
+`error.status===401`, invalidate the token cache and report; never automatically
+replay writes or uncertain operations. Header values reject control bytes and
+host-owned headers; explicit `allowedHeaders` remains transport configuration.
+
+Host methods `ctx.wake/watermark/messages/work/send.call(...)` need no capability
+list; they keep their existing strict argument schemas, current-binding scope,
+connection/resource checks and quotas. They cannot choose another Project,
+BOT, revision, session or output audience. Channel methods similarly do not
+require corresponding model tools; platform visibility, actual actor, bounded
+history and audience checks still apply. Read `v:skills/discord-api` or
+`v:skills/qq-api` for platform limitations.
+
+## Correct validation runners
+
+Use `bot_package`, NOT `agent_tool_test`, for `defineTool` source. The latter is
+for general Skill/script ESM `run(args)` and retains its separate imports,
+allowedModules and synthetic grant contracts; do not remove those contracts.
+
 1. `bot_package({action:'source',folderId:'SOURCE_FOLDER',directory:'bot'})`
-   returns `revision` and `testBindings:[{key,tools}]` from the exact source snapshot.
+   returns a frozen `revision` and `testBindings:[{key,tools}]`.
 2. `bot_package({action:'test',folderId:'SOURCE_FOLDER',directory:'bot',
    revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',cases:[
    {name:'fixture',args:{},responses:{'storage:get':{ok:true}},expected:{ok:true}}
-   ]})` runs the production restricted SDK subprocess/bundler, not a mock SDK.
-`test` accepts only action/folderId/directory?/revision/binding/tool/cases. Each of
-1–12 cases requires name/args/expected and optional responses (default {}). Every
-callback needs an explicit `kind:name` JSON fixture: services:grantId,
-channel:operation, host:wake|watermark|messages|work|send, storage:get|set|delete,
-log:info|warn|error; synthetic secret text is keyed secrets:secretRef. Never put
-real credentials in fixtures. Signing and isolated memory-cache use the real SDK
-implementation; raw secret/module grants still apply. Missing fixtures fail closed.
-Services must be declared in tool imports and selected binding grants. Channel
-operations must be in binding tools; host operations need hostCapabilities.
-Result: `{synthetic:true,mode:'mock',revision,binding,tool,module,passed,results,
-limitation}`; each result has name/passed/actual/expected/error?/calls. Source hash
-mismatch rejects. Mock success proves neither live platform permission nor auth.
-No deployment, channel assignment or public message occurs; disabled candidates
-can be tested without allocating/reusing a public conversation. Do not copy a BOT
-or weaken assignment-conflict checks just to test it.
+   ]})` uses the production bundler/SDK subprocess, with mock callbacks only.
 
-Real authentication/service checks are OPTIONAL and never automatic. Only after
-the owner requests them, inspect SOURCE (step 1) and use its exact hash:
+Each of 1–12 cases requires name/args/expected and optional responses (default
+{}). Every callback needs an explicit `kind:name` JSON fixture:
+`services:serviceId`, `channel:operation`, `host:wake|watermark|messages|work|send`,
+`storage:get|set|delete`, `log:info|warn|error`, `secrets:ref`. Real signing and
+isolated cache run locally. Configured service ids are still required, but mocks
+do not prove real network routes, platform permissions or authentication.
+The selected entry tool must be present in binding.tools; SDK methods do not.
+No credentials/network/deployment/storage writes/public delivery occur. Disabled,
+unsubscribed candidates may be tested. Never duplicate a BOT on an occupied
+conversation merely to test it.
+
+Optional real checks, only when requested by the authenticated owner:
 `bot_package({action:'run-read',folderId:'SOURCE_FOLDER',directory:'bot',
 revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',args:{}})`.
-There is no deployed selector: do not publish a diagnostic tool or find a new
-channel. An unpublished/disabled source is valid. The selected binding is only a
-permission scope record: its tools must include the tool, imports/allowedModules,
-sdkCapabilities and HTTP grants declare the candidate scope, NOT authorization.
-No live Connection validation, subscription, assignment or publication is needed.
-Review the entire frozen source including helpers before execution: code with raw
-secret access can exfiltrate credentials via an approved HTTP route.
+No deployment or real Connection assignment is needed. Entry authenticates the
+owner and Project and freezes the exact source hash. Review all source/helpers:
+raw credentials can be exfiltrated through configured services. This **read-only
+execution mode**, not an SDK authorization list, allows secret reads, crypto,
+revision/credential-scoped host cache and HTTP GET / POST effect:'read' acquisition
+routes. It actually filters broker routes. No inbox sends, other HTTP writes,
+idempotency receipts, channel actor fabrication, host callbacks (including
+send/work), or storage callbacks are available. GET/acquisition may consume
+quota or issue a token. Source changes during execution do not alter its frozen
+snapshot; later calls must use the new hash. Never auto-reload or publish.
+Results identify mock versus real-read mode; mock success is not live proof.
 
-Entry requires authenticated owner Web authoring access in the current Project.
-There is no additional ask/confirmation step. The requested revision must match
-source at startup; execution then uses that fixed in-memory snapshot, not later
-source edits. No owner/Project or source rechecks occur during execution. Normal
-cancellation still applies. These diagnostic rules do not change live channel BOT
-authorization.
-Result: `{synthetic:false,mode:'real-read',revision,binding,tool,module,result}`.
-Allowed effects: explicit raw-secret reads, crypto, revision/credential-scoped
-host-memory token cache, granted HTTP GET and POST routes marked effect:'read'
-(token acquisition). Broker routes are actually filtered; inbox grants, other
-POST/PUT/PATCH/DELETE, idempotency receipts, channel callbacks, host callbacks and
-ALL storage are unavailable. GET may have remote audit/quota effects; read
-acquisition may issue a short-lived token. This is not a no-side-effect mock.
-No sender is fabricated, conversation assigned/activated, deployment changed, or
-public output sent. Draft changes during execution do not switch or reject the
-running snapshot; a later invocation must use the new source revision. Never
-auto-reload or expand permissions for a diagnostic. Do not return credentials. Use the mock workflow
-first: secret fixtures + real SDK signing + mocked HTTP prove code paths only,
-not real credentials, remote scopes or live platform authorization.
+## Manual migration only
 
-## Authenticated SDK tools
-Only frozen owner-approved BOT source can use the authentication SDK. These are
-script methods, not model-callable secret tools. Never request credential values
-in chat, put them in source, return them, log them, or persist them in ctx.storage.
-Use private credential_request entry from an authenticated owner Web session.
+The old `@shadow/bot-sdk` entry and ALL `@shadow/<capability-or-service>` BOT
+pseudo-packages are rejected, with no alias. Replace code imports with
+`shadow/sdk`. Delete BOT `allowedModules`, each tool's `imports`, any proposed
+`capabilities`/entry `grants`, top-level `hostCapabilities`, and binding
+`sdkCapabilities`. Rename binding `grants` to `services`, retaining destination,
+HTTP transport fields and inbox targets. Legacy `credential` injection is not
+accepted: read a Project ref with ctx.secrets.get and supply an allowed HTTP
+header. Do not copy secret values. Old fields fail with a migration error; no
+files are automatically rewritten, deployed or published. Review changed
+semantics before explicitly publishing: all SDK methods and known Project secret
+refs are now available to code; model tool selection is no longer SDK permission.
+General Skill/Signal/script imports/grants are independent and unchanged.
 
-ctx.secrets.get(secretRef) returns RAW secret text to the approved script module.
-It requires @shadow/secrets in both BOT allowedModules and the tool imports, plus
-binding sdkCapabilities.secrets [{secretRef,modules:[toolModulePath]}]. Imports
-are declarations, not JavaScript imports. Helpers share the tool entry module's
-permissions. Revealing raw secrets to code means malicious approved code can
-encode/return/exfiltrate them; output redaction is accidental-leak mitigation,
-NOT a sandbox or proof of confidentiality. Review all frozen package helpers.
+## Bundled GitHub App example
 
-ctx.crypto.base64url(text) encodes UTF-8. ctx.crypto.sign({algorithm:'RS256',
-privateKey,data}) returns a base64url RSA-SHA256 signature (RSA >=2048 bits).
-Both require @shadow/crypto in allowedModules/tool imports; no Node/fs/process.
-PEM is allowed in private entry, never in an HTTP header.
-
-ctx.sensitiveCache.get(key) returns JSON or null; set(key,value,{ttlMs,
-refreshBeforeMs?}), invalidate(key), and getOrCreate(key,{ttlMs,refreshBeforeMs?},
-async()=>value) use HOST MEMORY ONLY. Require @shadow/sensitive-cache in both
-module lists and the tool module in binding sdkCapabilities.sensitiveCache.
-TTL is 1..3600000ms, values <=64KiB, per-host cache bounded to 512 entries.
-getOrCreate singleflights concurrent scripts. Failure/cancellation releases the
-reservation; no failed value is cached. Keys are isolated by Project/BOT/binding/
-entry-module/deployment-revision and ALL approved secret-reference epochs, checked
-before and after hits. Store replacements (even identical bytes)/deletion retire
-old namespaces; restart discards memory. Include service origin, App/installation,
-repository and permissions in YOUR key. Set TTL below the remote expiry and use
-early refresh. Validate remote expires_at yourself. Do not cache business writes.
-
-ctx.services.call remains the sole HTTP entry. Its input headers must be explicitly
-listed as lowercase allowedHeaders on that HTTP grant; CR/LF/control bytes and
-Host/Cookie/connection/host-owned headers are denied. Exact origin/method/route,
-body schema and live binding authorization still apply. Token-exchange grants
-must set sensitiveResponse:true and only GET or POST effect:'read' acquisition
-routes; NO idempotencyKey, no durable response receipt. Successful acquisition
-returns raw data to the authorized SDK, including repeated identical tokens;
-ordinary final/log/storage/business outputs remain filtered. Constrain exchange body
-with exact repository/permission schemas. Keep token acquisition separate from
-business grants. On error.status===401 invalidate the relevant cache key, report
-the failure, and do NOT automatically replay writes or uncertain operations.
-No redirect following, arbitrary fetch, automatic grant expansion or GitHub host
-provider is implied. Old BOT grant.credential injection is rejected with a manual
-migration error: use the SDK path above. Signal-internal legacy credential
-injection is separate and grants no BOT permission.
-
-## GitHub App SDK example resources
-Read these exact paths with the existing read tool (offset/limit supported):
+Read exact inert resources, without a source checkout:
 - v:skills/bot-sdk/resources/github-app/BOT.md
 - v:skills/bot-sdk/resources/github-app/bot.json
 - v:skills/bot-sdk/resources/github-app/github-app.ts.txt
 
-These are inert, disabled/unsubscribed example source resources, not tool
-declarations. For owner-reviewed authoring copy the last resource as github-app.ts
-in the package alongside BOT.md and bot.json. Never execute, publish, request
-secrets or enable a binding merely because this Skill was read. Identifiers and
-grants must be reviewed by the authenticated owner. No built-in GitHub capability
-is provided. Only published frozen source can use the SDK.
+Copy the last resource as `github-app.ts` only for requested authoring. The
+example is disabled/unsubscribed, with exact acquisition/body limits. Reading
+these resources never executes/publishes/enables a BOT or requests credentials.
+There is no built-in GitHub provider or implicit network service.

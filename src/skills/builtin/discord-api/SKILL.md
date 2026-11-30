@@ -99,11 +99,11 @@ connection/conversation/actor identities from the admitted binding context.
 Non-current messages require the existing bounded message/history authority;
 preEpoch and cross-channel audience restrictions are unchanged.
 
-New explicit module capability: add `@shadow/discord-attachments` to BOTH BOT
-allowedModules and this tool's imports; keep `discord_attachment_download` in
-the binding tools as well as the wrapper tool name. These are permission
-declarations, not JS imports. Existing deployments gain NO byte access until an
-owner reviews and publishes these exact changes. No fs/fetch module is added.
+Import the single `shadow/sdk` entry. No extra module/capability declaration or
+`discord_attachment_download` model-tool selection is required for SDK bytes.
+The wrapper entry remains a selected model tool; actual SDK reads still require
+a genuinely admitted current binding, connection and actor with platform/history
+access. No fs/fetch module or cross-channel authority is added.
 Maximum **128 KiB per attachment** for SDK RPC (download-to-uploads stays 25 MiB).
 Oversized metadata, Content-Length and streamed bodies are rejected; CDN
 allowlist, no redirects, abort, live permissions/epoch rechecks are reused.
@@ -112,7 +112,7 @@ This method does not save uploads. Do not return bytes/base64 in a tool result;
 submit them inside your explicitly granted business-service request and return
 only a small receipt. No arbitrary GitHub capability or write permission is added.
 
-    import {defineTool} from '@shadow/bot-sdk';
+    import {defineTool} from 'shadow/sdk';
     export default defineTool({async execute(args,ctx) {
       const file = await ctx.channel.attachmentBytes({
         messageId:args.messageId, attachmentId:args.attachmentId});

@@ -118,8 +118,8 @@ falls back to Main's filesystem.
 - `BOT.md`: strict YAML header with `id`, `config`, and `mode`; Service inference
   (`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) or Personal
   `agent`; followed by the Agent prompt.
-- `bot.json` (or the JSON path in `config`): data-only `connection`,
-  `subscriptions`, `bindings`, `tools`, `allowedModules`, `skills`, and read scopes
+- `bot.json` (or the JSON path in `config`): data-only
+  `subscriptions`, `bindings`, `tools`, `skills`, and read scopes
   (`readResources`, and Discord’s `readDomains` and `discordHistory`). Scope restrictions by mode
   still apply. Credentials never belong in either file.
 - JS/TS tool modules and their relative JS/TS helpers.
@@ -142,7 +142,6 @@ Minimal service QQ `bot.json` (use a real Connection ID and conversation ID from
 
 ```json
 {
-  "allowedModules": [],
   "tools": [{
     "name": "remember_note",
     "description": "Save a note in this BOT conversation",
@@ -152,8 +151,7 @@ Minimal service QQ `bot.json` (use a real Connection ID and conversation ID from
       "required": ["text"],
       "additionalProperties": false
     },
-    "module": "tools/note.ts",
-    "imports": []
+    "module": "tools/note.ts"
   }],
   "bindings": [{
     "platform": "qq",
@@ -164,7 +162,7 @@ Minimal service QQ `bot.json` (use a real Connection ID and conversation ID from
     "tools": ["remember_note"],
     "allowFrom": ["<allowed sender ID>"],
     "parameters": {},
-    "grants": []
+    "services": []
   }]
 }
 ```
@@ -530,13 +528,13 @@ references. It does not execute a deployed `config.ts`. The `BOT.md` header hold
 `id`, `config`, `mode` and Service inference settings or the Personal `agent`;
 its body is the prompt. The selected JSON file holds the connection,
 subscriptions, permissions, tools and scope/skill fields.
-The guest tool module resolves `@shadow/bot-sdk` to the small built-in `defineTool`
+The guest tool module resolves `shadow/sdk` to the small built-in `defineTool`
 helper, not an installed package or a platform SDK.
 
 `tools/note.ts`:
 
 ```ts
-import { defineTool } from '@shadow/bot-sdk'
+import { defineTool } from 'shadow/sdk'
 export default defineTool({
   description: 'Save a note in this BOT conversation',
   parameters: {
@@ -576,29 +574,25 @@ Agent name, BOT instance and conversation identity.
 
 The common guest context is deliberately capability-backed:
 
-- `ctx.services.call(name, input)`: a named HTTP/inbox grant, declared in the tool's
-  `imports`, inside BOT `allowedModules`, and granted on that binding. Grants fix
-  HTTPS origin/method/path and optionally body schema. Authentication is implemented
-  in approved SDK source using explicitly granted raw secret access, generic crypto,
-  sensitive memory cache and allowlisted HTTP headers (see below). Old BOT
-  `grant.credential` injection is rejected, not a second authentication path.
-  The same SDK rules apply to service bindings and Discord directory bindings.
-- Call grants only through `ctx.services.call(grantId, input)`. Static
-  `@shadow/<grant-id>` imports are no longer supported: replace them in the tool
-  source and republish the BOT package. Keep the existing `@shadow/<grant-id>`
-  entries in `imports` and `allowedModules`; these are permission declarations,
-  not source imports. The built-in `@shadow/bot-sdk` and relative JS/TS helpers in
-  the frozen file map remain importable. Dynamic import/require, Node/native
-  modules, host file loaders and other external imports are denied.
+- `ctx.services.call(name, input)`: uses the current binding's named `services`
+  transport configuration (HTTP or inbox). It requires no entry-module capability
+  grant. HTTP services fix HTTPS origin/routes and optional body/query schemas and
+  header names; inbox services fix a current-Project target. Unknown ids or missing
+  required inputs fail. SDK code reads known Project refs for authentication; old
+  static BOT credential injection is rejected.
+- `shadow/sdk` and relative JS/TS helpers are the only public imports. BOT
+  `allowedModules`, tool `imports`, `hostCapabilities` and binding `sdkCapabilities`
+  are removed, not aliases. General Skill/Signal/script imports remain independent.
+  Dynamic loading, Node/native modules and host file resolution remain denied.
 - `ctx.storage.get(key)`, `.set(key, value)`, `.delete(key)`: BOT/conversation-scoped
   JSON storage. Keys are bounded alphanumeric/underscore/hyphen names; values max
   256 KB, 256 keys and 8 MiB per namespace. Storage persists independently of releases.
-- `ctx.channel.call(operation, input)`: only binding-exposed controlled platform
-  operations. This is the public BOT script context tool bridge; the host's
+- `ctx.channel.call(operation, input)`: controlled platform
+  operations scoped to the real binding/connection/actor. This is the public BOT script context tool bridge; the host's
   `ExecutionContext.tools` registry is not exposed as a raw script API.
   Discord supports `discord_history`, `discord_message_get`, and
   `discord_attachment_download` through the same live authorization wrappers.
-  Include each called operation in the current binding's `tools` list.
+  SDK methods do not depend on the binding's model-visible `tools` list.
   For example, `await ctx.channel.call('discord_attachment_download',
   {messageId: '123', attachmentId: '456'})` refreshes the attachment URL and saves
   bytes in the calling session's uploads (25 MiB maximum; no caller URL accepted).
@@ -648,7 +642,7 @@ In addition to the shared Bot-wide read grant, optional Discord scopes are
 validated Discord binding contract (`src/channels/integration-contract.ts`): stable
 UUID `id`, connection `botInstanceId`, verified `botUserId`, `target` channel/guild
 or DM user, `enabled`, `trigger`, `participants`, `tools`, `readDomains`,
-`inheritThreads`, `manage`, and optional processor/observation/history/grants.
+`inheritThreads`, `manage`, and optional processor/observation/history/services.
 Do not supply `agentId` or `epochRevision`: the host derives identity and deployment
 epoch. Discord bindings may only narrow the Bot’s Discord domain and history ceilings. Role IDs,
 Bot identity and selected history channels are revalidated before and after the
@@ -662,7 +656,7 @@ live audiences. Directory lifecycle unification does not relax these controls.
 Use the on-demand `credential_request` tool in a direct authenticated owner Web
 session with `{secretRef, purpose}` only. The private entry card belongs to that
 Project and requesting session. Never put credential values in chat or package
-files. Saving returns only a reference/status; binding grants and deployment
+files. Saving returns only a reference/status; service configuration and deployment
 still require their separate owner approval. Authenticated, no-store
 `/api/credential-requests` and `/api/credentials` replace the former resource-prefixed
 credential endpoints. An approved Child desktop client may view, submit or cancel
@@ -698,52 +692,27 @@ accidental disclosures; it is **not** a confidentiality sandbox. Review code and
 remote destinations before granting access. No additional dependency or built-in
 GitHub authentication provider is installed.
 
-Declare capability names in BOT `allowedModules` **and** the tool's `imports`
-(permission declarations, not JavaScript imports). Bind access to the exact tool
-entry module on each binding:
+All exposed SDK methods are directly callable; there are no separate module,
+method or secret-ref grants. `ctx.secrets.get(ref)` reads any known ref in the
+current Project, never another Project selected by an argument. Model-visible
+`tools` select entry tools, not SDK methods. Relative helpers share entry context.
+Personal BOTs still have no authored custom tool modules.
 
-```json
-{
-  "sdkCapabilities": {
-    "secrets": [{ "secretRef": "api-key", "modules": ["tools/main.ts"] }],
-    "sensitiveCache": ["tools/main.ts"]
-  }
-}
-```
+`ctx.crypto.base64url(text)` and
+`ctx.crypto.sign({algorithm:'RS256',privateKey,data})` provide UTF-8 encoding and
+RSA-SHA256 signing (RSA >=2048 bits), without Node/fs/process or arbitrary fetch.
 
-- `@shadow/secrets` enables `await ctx.secrets.get('api-key')` only for an explicitly
-  granted reference/module and the current live binding. It returns raw text to
-  script code, never directly to the model. Personal BOTs cannot declare these
-  authored capabilities. Every callback and final output rechecks authorization.
-- `@shadow/crypto` enables `ctx.crypto.base64url(text)` (UTF-8) and
-  `ctx.crypto.sign({algorithm:'RS256',privateKey,data})` (base64url RSA-SHA256
-  signature, RSA >=2048 bits). This is a general primitive, not GitHub logic;
-  it adds no Node, filesystem, process, unrestricted fetch or dynamic imports.
-- `@shadow/sensitive-cache` additionally requires the entry module in binding
-  `sdkCapabilities.sensitiveCache`. Methods: `get(key)` (JSON or `null`),
-  `set(key,value,{ttlMs,refreshBeforeMs?})`, `invalidate(key)` and
-  `getOrCreate(key,{ttlMs,refreshBeforeMs?},async()=>value)`. TTL is 1–3,600,000 ms;
-  refresh lead is nonnegative and below TTL; JSON values are <=64 KiB. Memory is
-  bounded to 512 entries and 512 concurrent acquisitions per Project runtime;
-  expired entries are pruned on access and capacity pressure evicts old entries.
-  Project teardown closes the cache, releases waiters and forbids refill; restart
-  discards all values. Nothing enters disk, telemetry or business receipts.
-  Concurrent factories singleflight. Owner failure/cancellation/timeout releases
-  reservations so peers may try acquisition; no failed value is cached. A cancelled
-  waiter does not cancel the owner. Never wrap a business mutation in this cache.
-- Cache namespaces include Project, BOT, binding, tool entry module and frozen
-  deployment revision. Every cache operation checks epochs for **all** that
-  module's approved credential refs before and after access. Credential replacement
-  (including identical bytes) or deletion through the host store retires old
-  namespaces independently of whether a script reads the secret first. Old
-  namespaces remain bounded/expire; they are not reused after a rotation epoch.
-  Out-of-process edits to credential files are not watched: use private entry/the
-  host store. Include service origin, App/installation, repositories and permissions
-  in the caller's key. Choose TTL below remote expiry, validate remote expiry,
-  invalidate after 401, and never automatically replay writes or uncertain results.
+`ctx.sensitiveCache` provides `get` (JSON or null), `set`, `invalidate` and
+`getOrCreate` with singleflight, failure/cancellation cleanup, 1..3600000ms TTL,
+<=64KiB values and 512 bounded entries/acquisitions. Nothing is persisted. Keys
+remain partitioned by Project/BOT/binding/entry-module/revision, with current-Project
+credential epochs checked before/after access. Replacement (even identical bytes)
+and deletion retire old namespaces. Restart discards memory; out-of-process edits
+are not watched. Include remote installation/repository/scope in keys; choose TTL
+below expiry and never cache business mutations.
 
 HTTP authentication uses `ctx.services.call` with explicit lowercase `headers`.
-Grant `allowedHeaders` restricts which names may be supplied. Header values reject
+Service `allowedHeaders` restricts which names may be supplied. Header values reject
 CR/LF/control bytes; Host, Cookie, connection/proxy/sec fields and host-owned
 Accept/User-Agent/Content-Type headers cannot be overridden. DNS-pinned public
 HTTPS, redirect rejection, byte/timeout limits, endpoint/route/body authorization,
@@ -769,9 +738,13 @@ are rewritten or deleted.** The old BOT binding grant:
 {"id":"api","kind":"http","origin":"https://api.example.com","routes":[{"method":"GET","path":"/items"}],"credential":{"secretRef":"api-key","header":"Authorization","prefix":"Bearer "}}
 ```
 
-must remove `credential`, add `allowedHeaders:["authorization"]`, grant
-`@shadow/secrets` plus `@shadow/api` in both module lists, and add the binding
-`sdkCapabilities.secrets` entry shown above. The approved tool becomes:
+must remove `credential`, add `allowedHeaders:["authorization"]`, and move from
+binding `grants` to `services`. Delete BOT `allowedModules`, tool `imports`,
+`hostCapabilities` and binding `sdkCapabilities`; import only `shadow/sdk`. Legacy
+fields and pseudo-package imports produce explicit migration errors. No dual
+alias or automatic publication exists. This expands code access to all known
+current-Project secret refs and all SDK methods, not arbitrary network/Node/fs.
+The tool becomes:
 
 ```ts
 const token = await ctx.secrets.get('api-key')
@@ -850,18 +823,18 @@ logical inbox resolver, coordinator creation and `/api/proposal-inboxes/:name`
 endpoints are removed. Old grants fail validation; they are **not** translated into
 Work authority. Historical `authoring/proposal-inboxes/` and broker receipts remain
 untouched and inert. An owner must explicitly review/publish a changed package to
-approve the new SDK capabilities. The owner proposal preview can subtract a strictly
+adopt the new SDK contract. The owner proposal preview can subtract a strictly
 recognized legacy proposal grant for comparison only: it discloses the removed
-inactive grant and each newly requested host capability. This audit baseline never
+inactive service and the candidate SDK execution scope. This audit baseline never
 rewrites or executes the active package. Malformed legacy grants/other invalid
 fields still fail closed. No automatic migration or deployment occurs.
 Generic fixed-session `inbox` grants are unchanged and are not Work intake.
 
-Service packages can declare `hostCapabilities: ["work", "wake", "messages", "watermark", "send"]`
-in `bot.json`; omit any unneeded capability. Omission grants none; Personal BOTs
-cannot use these capabilities. Each approved custom tool can call the following
-host-backed SDK methods. These do not import modules, expose credentials, allow
-arbitrary destinations or authorize local session management:
+Service BOT custom tools can call all the following host-backed SDK methods
+without a capability declaration. Input schemas, current Project/BOT/binding,
+connection/resource/actor checks, revisions and quotas still apply; arguments
+cannot choose arbitrary destinations or manage local sessions. Personal BOTs
+have no authored SDK modules.
 
 - `ctx.work.call({ action: "create", idempotencyKey, title, definition: "Describe the reported issue and how to assess it" })` creates a **normal Project Work record** with
   `pending`, `assignee=null`, and the host-derived stable source channel session as
@@ -999,7 +972,7 @@ on platform rather than trying another key. An SDK callback receipt means the
 platform call returned successfully, not that anyone accepted the Work.
 
 These host operations are reached through explicit approved custom tools; adding
-`hostCapabilities` alone does not silently add model tools. Package source changes
+SDK availability does not silently add model tools. Package source changes
 still require the existing exact-version owner review/publication flow. Source
 implementation and unit tests are not live platform end-to-end acceptance.
 

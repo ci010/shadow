@@ -12,7 +12,7 @@ import type { ExecutionContext } from '../tools/context.ts'
 import type { Tool, ToolResult } from '../tools/tool.ts'
 
 function files(prompt='Frozen instructions') {
-  return {'BOT.md':`---\nid: support\nconfig: bot.json\n---\n${prompt}`,'bot.json':JSON.stringify({mode:'service',allowedModules:[],tools:[],bindings:[{platform:'qq',botInstanceId:'bot',conversationId:'group:one',tools:[]}]})}
+  return {'BOT.md':`---\nid: support\nconfig: bot.json\n---\n${prompt}`,'bot.json':JSON.stringify({mode:'service',tools:[],bindings:[{platform:'qq',botInstanceId:'bot',conversationId:'group:one',tools:[]}]})}
 }
 function fixture(t:TestContext) {
   const root=join(process.cwd(),'.tmp',`bot-integration-${randomUUID()}`),source=join(root,'source')
@@ -345,7 +345,7 @@ test('owner can replace an authentic legacy credential deployment with a strict 
   const f = fixture(t)
   const old = files()
   const config = JSON.parse(old['bot.json'])
-  config.bindings[0].grants = [{ id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'GET', path: '/items' }], credential: { secretRef: 'legacy-ref', header: 'Authorization', prefix: 'Bearer ' } }]
+  config.bindings[0].services = [{ id: 'api', kind: 'http', origin: 'https://api.example.com', routes: [{ method: 'GET', path: '/items' }], credential: { secretRef: 'legacy-ref', header: 'Authorization', prefix: 'Bearer ' } }]
   old['bot.json'] = JSON.stringify(config)
   const frozen = f.deployments.freeze(old)
   await f.deployments.deploy({ id: 'support', source: { folderId: 'folder', directory: '' }, ...frozen })
@@ -353,18 +353,18 @@ test('owner can replace an authentic legacy credential deployment with a strict 
   assert.deepEqual(f.runtime.definitions(), [])
   const result = JSON.parse(await f.reload() as string)
   assert.equal(result.status, 'deployed'); assert.equal(result.changes.permissionBaseline, 'unknown')
-  assert.deepEqual(f.runtime.definition('support')!.bindings[0].grants, [])
-  assert.match(result.changes.execution, /explicitly granted SDK modules can read raw credentials/)
+  assert.deepEqual(f.runtime.definition('support')!.bindings[0].services, [])
+  assert.match(result.changes.execution, /SDK code can read current-Project raw credentials/)
 })
 
 
 test('owner BOT test freezes source and uses production defineTool SDK with mock-only callbacks', async t => {
   const f = fixture(t)
   const config = JSON.parse(files()['bot.json']!)
-  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts'}]
   config.bindings[0].tools = ['probe']
   writeFileSync(join(f.source,'bot.json'),JSON.stringify(config))
-  writeFileSync(join(f.source,'probe.ts'),`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(args,ctx){return await ctx.storage.get('sample')}})`)
+  writeFileSync(join(f.source,'probe.ts'),`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(args,ctx){return await ctx.storage.get('sample')}})`)
   const source = JSON.parse(await f.tool.execute({action:'source',folderId:'folder'},f.context) as string)
   const request = {action:'test',folderId:'folder',revision:source.revision,binding:'qq:bot:group:one',tool:'probe',cases:[{name:'mock SDK',args:{},responses:{'storage:get':{answer:42}},expected:{answer:42}}]}
   // Use the canonical key, not a model-created conversation address.
@@ -388,9 +388,9 @@ test('owner BOT test freezes source and uses production defineTool SDK with mock
 test('real SDK diagnostic checks entry and exact source tuple without asking, never publishes', async t => {
   const f = fixture(t)
   const config = JSON.parse(files()['bot.json']!)
-  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts'}]
   config.bindings[0].tools = ['probe']
-  const deployed = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(){return 42}})`})
+  const deployed = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(){return 42}})`})
   for (const [name,text] of Object.entries(deployed.files)) writeFileSync(join(f.source,name),text)
   const {conversationBindingKey} = await import('./contracts.ts')
   const request = {action:'run-read',folderId:'folder',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
@@ -411,9 +411,9 @@ test('real SDK diagnostic checks entry and exact source tuple without asking, ne
 test('run-read keeps its initial snapshot through draft and owner changes', async t => {
   const f = fixture(t)
   const config = JSON.parse(files()['bot.json']!)
-  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
+  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts'}]
   config.bindings[0].tools = ['probe']
-  const frozen = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(){return 42}})`})
+  const frozen = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(){return 42}})`})
   for (const [name,text] of Object.entries(frozen.files)) writeFileSync(join(f.source,name),text)
   const original = f.runtime.runOwnerReadTool.bind(f.runtime)
   let reads = 0, authorChecks = 0

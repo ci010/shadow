@@ -78,18 +78,19 @@ QQ attachment download callback is provided. Outbound host media support does no
 make ctx.send accept attachments.
 
 ## Wake, services and storage
-Wake and other host helpers require owner-approved hostCapabilities in addition
-to the published wrapper tool and live binding. Services/authentication use their
-own explicit module/binding capabilities, not hostCapabilities. Arguments cannot choose another Project,
-BOT, revision, session or audience. Revocation/republish can invalidate execution.
+Import `shadow/sdk` for all BOT methods; no extra host/module/ref capability
+lists are required. The published wrapper is a model-selected tool; SDK methods
+do not depend on the binding's model tool list. Arguments cannot choose another
+Project, BOT, revision, session or audience. Real binding/connection/platform
+checks remain; revocation/republish can invalidate execution.
 ctx.wake.call accepts {action:'inspect'}, {action:'stop'}, or
 {action:'set',intervalMinutes:integer 1–10080}. Returns {enabled:boolean,
 intervalMinutes?:number}. Only this binding's schedule is affected. Tick admission
 does not advance source progress; ack explicitly after processing.
 
-ctx.services.call('approved_grant_id', input) invokes only a service declared by
-this tool's @shadow/<grant_id> imports AND granted on this binding. Input/result
-are service-specific; use the approved wrapper schema, not guessed HTTP routes.
+ctx.services.call('configured_service_id', input) uses this binding's `services`
+transport configuration, without entry-module grants or pseudo-package imports.
+Input/result are service-specific; use the wrapper schema, not guessed routes.
 This is not arbitrary fetch or a way to acquire additional tools.
 Authentication SDK rules are readable at v:skills/bot-sdk with the provided read tool:
 explicitly authorized frozen scripts can read raw secrets and use a host-memory

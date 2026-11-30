@@ -33,9 +33,9 @@ export class DirectoryBots {
   private disposed = false
   disposeSensitiveCache(): void { this.disposed = true; this.sensitiveCache.close() }
   private resolveSecret?: (ref: string) => Promise<string | undefined>
-  private credentialVersion?: (ref: string) => Promise<string | undefined>
-  setSecretResolver(resolve: (ref: string) => Promise<string | undefined>, version: (ref: string) => Promise<string | undefined>): void {
-    this.resolveSecret = resolve; this.credentialVersion = version
+  private credentialEpoch?: () => Promise<string>
+  setSecretResolver(resolve: (ref: string) => Promise<string | undefined>, epoch: () => Promise<string>): void {
+    this.resolveSecret = resolve; this.credentialEpoch = epoch
   }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }
@@ -50,13 +50,13 @@ export class DirectoryBots {
     if (scope.projectId !== this.deployments.projectId || scope.address.projectId !== scope.projectId) throw new Error('BOT Project mismatch.')
     this.assertExecution(scope.botId)
     const current = this.definitions().find(({ bot }) => bot.id === scope.botId)
-    if (!current || current.deployment.revision !== scope.revision || !current.bot.hostCapabilities?.includes(operation)) throw new Error('BOT host capability is unavailable or deployment changed.')
+    if (!current || current.deployment.revision !== scope.revision) throw new Error('BOT host capability is unavailable or deployment changed.')
     const binding = current.bot.bindings.find(binding => (binding.platform === 'discord' ? binding.id : conversationBindingKey(binding)) === scope.bindingKey)
     if (!binding || !binding.enabled || !bindingSubscribed(current.bot, binding) || binding.platform !== scope.address.platform || binding.botInstanceId !== scope.address.botInstanceId) throw new Error('BOT binding is unavailable.')
     if (binding.platform !== 'discord' && binding.conversationId !== scope.address.conversationId) throw new Error('BOT conversation mismatch.')
   }
-  private channelOperation?: (request:ChannelOperationRequest,context:ChannelOperationContext)=>Promise<unknown>
-  setChannelOperations(call:(request:ChannelOperationRequest,context:ChannelOperationContext)=>Promise<unknown>):void {this.channelOperation=call}
+  private channelOperation?: (request:Extract<ChannelOperationRequest,{name:`feishu_${string}`}>,context:ChannelOperationContext)=>Promise<unknown>
+  setFeishuOperations(call:(request:Extract<ChannelOperationRequest,{name:`feishu_${string}`}>,context:ChannelOperationContext)=>Promise<unknown>):void {this.channelOperation=call}
   private readonly invalidDeployments = new Map<string, { revision: string; reason: string }>()
   /** Quarantined deployments are visible for diagnosis, but never provide policy or tools. */
   diagnostics() {
@@ -135,11 +135,11 @@ export class DirectoryBots {
     const matches = this.definitions().filter(({ bot }) => bot.mode === 'service').flatMap(({ bot, deployment }) => bot.bindings.flatMap(binding => {
       if (binding.platform === 'discord' || conversationBindingKey(binding) !== conversationBindingKey(address)) return []
       // Receive configuration belongs to the BOT handler, not Session tool grants.
-      const { tools, trigger: _trigger, sdkCapabilities: _sdkCapabilities, ...rawData } = binding
+      const { tools, trigger: _trigger, services: _services, ...rawData } = binding
       const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
       const data = { ...rawData, ...(upper ? { allowFrom: binding.allowFrom ? binding.allowFrom.filter(id => upper.includes(id)) : upper } : {}) }
-      const agent = parseAgentFile(`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id), defaultMode:'session', allowedTools:tools, allowedModules:bot.allowedModules})}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
-      return [{ runtimeOrigin: { kind: 'bot' as const, id: bot.id, revision: deployment.revision }, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}`, revision: deployment.revision, binding: { ...data, readResources: botReadResources(bot), enabled: data.enabled && bindingSubscribed(bot, binding) && this.execution(bot.id).enabled, skills: [], agent: agentName(bot.id) }, agent,
+      const agent = parseAgentFile(`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id), defaultMode:'session', allowedTools:tools, allowedModules:[]})}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
+      return [{ runtimeOrigin: { kind: 'bot' as const, id: bot.id, revision: deployment.revision }, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}`, revision: deployment.revision, binding: { ...data, grants: [], readResources: botReadResources(bot), enabled: data.enabled && bindingSubscribed(bot, binding) && this.execution(bot.id).enabled, skills: [], agent: agentName(bot.id) }, agent,
         skillPrompts: bot.skills ?? [], tools: bot.tools.filter(tool => tools.includes(tool.name)) }]
     }))
     if (matches.length > 1) throw new Error('Conversation is owned by multiple BOT deployments.')
@@ -158,9 +158,9 @@ export class DirectoryBots {
         execution:'restricted',tools,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot),discordHistory:bot.discordHistory,skills:bot.skills ?? [],
         version:deployment.revision,publishedAt:new Date(0).toISOString() })
       for (const binding of selected) {
-        const {platform: _platform,sdkCapabilities: _sdkCapabilities,...data} = binding
+        const {platform: _platform,services: _services,...data} = binding
         const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
-        bindings.push({...data,readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
+        bindings.push({...data,grants:[],readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
       }
     }
     if (new Set(bindings.map(binding => binding.id)).size !== bindings.length || new Set(bindings.map(binding => JSON.stringify([binding.botInstanceId,binding.target]))).size !== bindings.length) throw new Error('Discord conversation is owned by multiple BOT deployments.')
@@ -186,16 +186,15 @@ export class DirectoryBots {
     check()
     return executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools:binding.tools,
       authorize:check,
-      ...(binding.sdkCapabilities && this.resolveSecret && this.credentialVersion ? {sensitive:{
+      ...(this.resolveSecret && this.credentialEpoch ? {sensitive:{
         projectId:this.deployments.projectId,botId:id,revision,bindingKey,
-        capabilities:binding.sdkCapabilities,cache:this.sensitiveCache,resolveSecret:this.resolveSecret,credentialVersion:this.credentialVersion,
+        cache:this.sensitiveCache,resolveSecret:this.resolveSecret,credentialEpoch:this.credentialEpoch,
       }} : {}),
-      sensitiveService: name => !!binding.grants.find(grant => grant.id === name.replace(/^@shadow\//,'') && grant.kind === 'http' && grant.sensitiveResponse),
+      sensitiveService: name => !!binding.services.find(grant => grant.id === name && grant.kind === 'http' && grant.sensitiveResponse),
       services:async(name,input,signal,sanitize) => {
         check()
-        const module = `@shadow/${name.replace(/^@shadow\//,'')}`
-        const grant = binding.grants.find(grant => `@shadow/${grant.id}` === module)
-        if (!grant || grant.kind !== 'http' || !tool.imports.includes(module) || !this.broker) throw new Error('Owner read service denied')
+        const grant = binding.services.find(grant => grant.id === name)
+        if (!grant || grant.kind !== 'http' || !this.broker) throw new Error('Owner read service denied')
         // Filter the actual broker grant, not merely a model-supplied method.
         const routes = grant.routes.filter(route => route.method === 'GET' || route.method === 'POST' && route.effect === 'read')
         if (!routes.length || Object.hasOwn(input,'idempotencyKey')) throw new Error('Owner read runner forbids writes and receipt keys')
@@ -205,7 +204,7 @@ export class DirectoryBots {
     })
   }
   customTools(name: string) { return this.definitions().find(({bot}) => agentName(bot.id) === name)?.bot.tools ?? [] }
-  async execute(botId: string, revision: string, allowedTools: readonly string[], name: string, args: Record<string,unknown>, context: ExecutionContext, bindingId?:string, authorize?: (signal:AbortSignal)=>Promise<void>) {
+  async execute(botId: string, revision: string, allowedTools: readonly string[], name: string, args: Record<string,unknown>, context: ExecutionContext, bindingId?:string, authorize?: (signal:AbortSignal)=>Promise<void>, discordRead?: (operation: typeof DISCORD_READ_OPERATIONS[number], input: Record<string,unknown>, signal: AbortSignal, bytes: boolean) => Promise<unknown>) {
     const identity=this.definitions().find(({bot})=>bot.id===botId || agentName(bot.id)===botId)
     if(identity)botId=identity.bot.id
     const current = this.deployments.read(botId)
@@ -246,27 +245,25 @@ export class DirectoryBots {
       const address = context.channelAddress
       const binding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
       if (!binding) throw new Error('No service grant on this BOT binding.')
-      const module = `@shadow/${grantId.replace(/^@shadow\//,'')}`
-      if (!bot.tools.find(tool => tool.name === name)?.imports.includes(module)) throw new Error('Service is not declared by this tool.')
-      const grant = (binding.grants ?? []).find(grant => `@shadow/${grant.id}` === module)
+      const grant = binding.services.find(grant => grant.id === grantId)
       if (!grant) throw new Error('Service is not granted to this BOT binding.')
       if (!this.broker) throw new Error('BOT service broker unavailable.')
       return this.broker.execute(grant,input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey:binding.platform === 'discord' ? binding.id : conversationBindingKey(binding),revision,signal,assertCurrent:check,sanitizeResponse:sanitize})
     }
     const address = context.channelAddress
     const sdkBinding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
-    const sdkAllowed = !!sdkBinding && sdkBinding.enabled && bindingSubscribed(bot, sdkBinding) && sdkBinding.tools.includes(name)
+    const sdkAllowed = !!sdkBinding && sdkBinding.enabled && bindingSubscribed(bot, sdkBinding)
       && context.projectId === this.deployments.projectId && address?.projectId === this.deployments.projectId
       && sdkBinding.platform === address.platform && sdkBinding.botInstanceId === address.botInstanceId
       && (sdkBinding.platform !== 'discord' || !!authorize)
     const result = await executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools,
-      ...(sdkAllowed && sdkBinding.sdkCapabilities && this.resolveSecret && this.credentialVersion ? { sensitive: {
+      ...(sdkAllowed && this.resolveSecret && this.credentialEpoch ? { sensitive: {
         projectId: this.deployments.projectId, botId, revision,
         bindingKey: sdkBinding.platform === 'discord' ? sdkBinding.id : conversationBindingKey(sdkBinding),
-        capabilities: sdkBinding.sdkCapabilities, cache: this.sensitiveCache, resolveSecret: this.resolveSecret, credentialVersion: this.credentialVersion,
+        cache: this.sensitiveCache, resolveSecret: this.resolveSecret, credentialEpoch: this.credentialEpoch,
       } } : {}),
-      sensitiveService: id => !!sdkBinding?.grants.find(grant => grant.id === id.replace(/^@shadow\//, '') && grant.kind === 'http' && grant.sensitiveResponse),
-      authorize:async(_request,signal) => {check();this.assertExecution(botId);await authorize?.(signal);check()},services,storage,
+      sensitiveService: id => !!sdkBinding?.services.find(grant => grant.id === id && grant.kind === 'http' && grant.sensitiveResponse),
+      authorize:async(_request,signal) => {check();if (!sdkAllowed) throw new Error('SDK binding/Project scope denied');this.assertExecution(botId);await authorize?.(signal);check()},services,storage,
       host: async (operation, input, signal) => {
         check()
         const address = context.channelAddress
@@ -287,14 +284,14 @@ export class DirectoryBots {
           if (!sdkAllowed || sdkBinding?.platform !== 'discord') throw new Error('SDK attachment binding scope denied')
           operation = 'discord_attachment_download'
         }
-        if (!allowedTools.includes(operation) || bot.tools.some(tool => tool.name === operation)) throw new Error('Channel operation is not exposed on this binding.')
+        if (!sdkAllowed) throw new Error('SDK channel binding scope denied')
         if (context.channelAddress?.platform === 'feishu' && this.channelOperation) {
           if(operation === 'feishu_history')return this.channelOperation({name:operation,args:feishuHistoryArguments.parse(input)},context)
           if(operation === 'feishu_message_get')return this.channelOperation({name:operation,args:feishuMessageArguments.parse(input)},context)
         }
-        const tool = context.tools.get(operation)
-        if (!tool || !(DISCORD_READ_OPERATIONS as readonly string[]).includes(operation)) throw new Error('Unsupported controlled channel operation.')
-        return tool.execute(input,{...context,signal,...(bytes ? {discordAttachmentBytes:true as const} : {})})
+        const discordOperation = DISCORD_READ_OPERATIONS.find(name => name === operation)
+        if (sdkBinding?.platform !== 'discord' || !discordRead || !discordOperation) throw new Error('Unsupported controlled channel operation.')
+        return discordRead(discordOperation,input,signal,bytes)
       },
       log:async (level,message) => { check(); console[level](`[bot:${botId}] ${message.slice(0,4096)}`) },
     })

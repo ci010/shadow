@@ -40,7 +40,7 @@ test('Personal output fences pause/re-enable ABA, redeploy and final asynchronou
     const deployments = new BotDeployments({ projectId: 'p', directory: join(home, 'deployments'), runGit: async () => { throw Error('synthetic unavailable') } })
     const source = { folderId: 'synthetic', directory: '' }
     const files = { 'BOT.md': '---\nid: personal\nmode: personal\nconfig: bot.json\nagent: general\n---\nOriginal instructions',
-      'bot.json': JSON.stringify({ tools: [], allowedModules: [], bindings: [{ botInstanceId: connection.id, platform: address.platform, conversationId: address.conversationId, enabled: true, tools: [] }] }) }
+      'bot.json': JSON.stringify({ tools: [], bindings: [{ botInstanceId: connection.id, platform: address.platform, conversationId: address.conversationId, enabled: true, tools: [] }] }) }
     await deployments.deploy({ id: 'personal', source, ...deployments.freeze(files) })
     const bots = new DirectoryBots(deployments)
     let execution = { enabled: true, generation: '0' }

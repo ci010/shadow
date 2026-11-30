@@ -6,10 +6,10 @@ import { botFiles } from './sdk-test-fixture.ts'
 function options(source: string, extra: Partial<ExecuteBotToolOptions> = {}): ExecuteBotToolOptions {
   return { files: botFiles(source), tool: 'custom_tool', args: { text: 'hello' }, signal: new AbortController().signal, allowedTools: ['custom_tool'], authorize: () => {}, ...extra }
 }
-const tool = (body: string) => `import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(args: {text:string}, ctx) { ${body} }});`
+const tool = (body: string) => `import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(args: {text:string}, ctx) { ${body} }});`
 
 test('executes typed SDK tool and packaged helper; named export supported', async () => {
-  const input = options(`import {defineTool} from '@shadow/bot-sdk'; import {upper} from './helper.ts'; export const custom = defineTool({ execute(args) { return upper(args.text) } });`)
+  const input = options(`import {defineTool} from 'shadow/sdk'; import {upper} from './helper.ts'; export const custom = defineTool({ execute(args) { return upper(args.text) } });`)
   input.files['tools/helper.ts'] = 'export const upper = (text: string) => text.toUpperCase();'
   const config = JSON.parse(input.files['bot.json']!)
   config.tools[0].export = 'custom'
@@ -59,10 +59,10 @@ test('missing callbacks, invalid context inputs and revoked capability fail clos
 })
 
 test('declared service grants are callable through context but not importable', async () => {
-  const files = botFiles(`import lookup from '@shadow/lookup'; export default {execute: args => lookup(args)}`, { allowedModules: ['@shadow/lookup'], tools: [{ name: 'custom_tool', description: 'lookup', parameters: {type: 'object'}, module: 'tools/main.ts', imports: ['@shadow/lookup'] }] })
+  const files = botFiles(`import lookup from '@shadow/lookup'; export default {execute: args => lookup(args)}`, {  tools: [{ name: 'custom_tool', description: 'lookup', parameters: {type: 'object'}, module: 'tools/main.ts' }] })
   const calls: unknown[] = []
   const input = options('', { files, services: async (name, args) => { calls.push(name); return args } })
-  await assert.rejects(executeBotTool(input), /Bot service imports are no longer supported: @shadow\/lookup.*ctx\.services\.call/)
+  await assert.rejects(executeBotTool(input), /Legacy BOT package removed: @shadow\/lookup.*shadow\/sdk/)
   assert.deepEqual(calls, [])
   files['tools/main.ts'] = tool(`return ctx.services.call('lookup', args)`)
   assert.deepEqual(await executeBotTool(input), {text: 'hello'})
@@ -175,25 +175,23 @@ test('poisoned guest Promise.then cannot capture host completion callbacks', asy
 test('defineTool supports description/schema metadata and rejects declarations different from approved config',async()=>{
   const input=options('')
   const declaration=JSON.parse(input.files['bot.json']!).tools[0]
-  input.files['tools/main.ts']=`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({description:${JSON.stringify(declaration.description)},parameters:${JSON.stringify(declaration.parameters)},execute:args=>args.text});`
+  input.files['tools/main.ts']=`import {defineTool} from 'shadow/sdk'; export default defineTool({description:${JSON.stringify(declaration.description)},parameters:${JSON.stringify(declaration.parameters)},execute:args=>args.text});`
   assert.equal(await executeBotTool(input),'hello')
-  input.files['tools/main.ts']=`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({description:'unapproved',execute:()=>true});`
+  input.files['tools/main.ts']=`import {defineTool} from 'shadow/sdk'; export default defineTool({description:'unapproved',execute:()=>true});`
   await assert.rejects(executeBotTool(input),/guest_failed/)
 })
 
 
-test('attachment bytes require the new module ceiling and decode exact bounded RPC bytes', async () => {
+test('attachment bytes need no module ceiling and decode exact bounded RPC bytes', async () => {
   const input = options(tool(`const file=await ctx.channel.attachmentBytes({messageId:'800',attachmentId:'600'});return Array.from(file.bytes)`),{channel:async()=>({base64:'AP8NCg==',size:4,filename:'fixture',mime:'application/octet-stream'})})
-  await assert.rejects(executeBotTool(input))
-  const config = JSON.parse(input.files['bot.json']!)
-  config.tools[0].imports = ['@shadow/discord-attachments']
-  input.files['bot.json'] = JSON.stringify(config)
-  await assert.rejects(executeBotTool(input),/Module not allowed/)
-  config.allowedModules = ['@shadow/discord-attachments']
-  input.files['bot.json'] = JSON.stringify(config)
   assert.deepEqual(await executeBotTool(input),[0,255,13,10])
   input.channel = async()=>({base64:'AP8NCg==',size:3})
   await assert.rejects(executeBotTool(input),/guest_failed/)
   input.channel = async()=>({base64:'',size:131073})
   await assert.rejects(executeBotTool(input),/guest_failed/)
+})
+
+test('old SDK entry and capability pseudo packages are migration errors, never aliases', async () => {
+  for (const name of ['@shadow/bot-sdk','@shadow/secrets','@shadow/crypto','@shadow/sensitive-cache','@shadow/discord-attachments','@shadow/theme-auth-exchange'])
+    await assert.rejects(executeBotTool(options(`import {defineTool} from '${name}'; export default defineTool({execute:()=>true});`)), /Legacy BOT package removed:.*Import shadow\/sdk/)
 })

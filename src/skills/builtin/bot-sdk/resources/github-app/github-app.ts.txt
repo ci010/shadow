@@ -1,4 +1,4 @@
-import { defineTool, type BotToolContext } from '@shadow/bot-sdk'
+import { defineTool, type BotToolContext } from 'shadow/sdk'
 
 // Example SDK code, NOT a host provider. Replace identifiers/scopes, never paste private keys here.
 const policy = {

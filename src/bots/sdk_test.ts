@@ -18,8 +18,8 @@ test('defineTool preserves the implementation', () => {
 test('reject invalid schema, policy escalation, duplicate names and package bounds', () => {
   const bot = parseBot(botFiles())
   assert.equal(BotDefinitionSchema.safeParse({ ...bot, tools: [...bot.tools, ...bot.tools] }).success, false)
-  assert.equal(BotDefinitionSchema.safeParse({ ...bot, tools: [{ ...bot.tools[0], imports: ['@shadow/fetch'] }] }).success, false)
-  assert.equal(BotDefinitionSchema.safeParse({ ...bot, allowedModules: ['node:fs'] }).success, false)
+  assert.equal(BotDefinitionSchema.safeParse({ ...bot, tools: [{ ...bot.tools[0], imports:["@shadow/fetch"] }] }).success, false)
+  assert.equal(BotDefinitionSchema.safeParse({ ...bot, allowedModules:[] }).success, false)
   assert.equal(BotDefinitionSchema.safeParse({ ...bot, tools: [{ ...bot.tools[0], parameters: { $ref: 'file:///etc/passwd' } }] }).success, false)
   assert.throws(() => parseBot({ ...botFiles(), '../escape.ts': '' }))
   assert.throws(() => parseBot({ ...botFiles(), 'large.ts': 'a'.repeat(512_001) }))
@@ -84,4 +84,18 @@ test('QQ and Feishu Service bindings own a strict trigger and missing legacy fie
     for (const trigger of [null, '', 'connection', 'inherit', 'always'])
       assert.throws(() => parseBot(botFiles('', { bindings: [{ ...binding, trigger }] })))
   }
+})
+
+test('legacy BOT permission fields fail explicitly instead of retaining a second contract', () => {
+  const binding = {platform:'qq',botInstanceId:'connection',conversationId:'group:one',tools:[]}
+  for (const extra of [
+    {allowedModules:[]}, {hostCapabilities:[]},
+    {tools:[{name:'probe',description:'Probe',parameters:{type:'object'},module:'tools/main.ts',imports:[]}]},
+    {tools:[{name:'probe',description:'Probe',parameters:{type:'object'},module:'tools/main.ts',capabilities:{}}]},
+    {bindings:[{...binding,grants:[]}]}, {bindings:[{...binding,sdkCapabilities:{}}]},
+  ]) assert.throws(() => parseBot(botFiles('',extra)), /Legacy BOT SDK authorization was removed.*shadow\/sdk/)
+  assert.throws(() => parseBot(botFiles('', {bindings:[{...binding,services:[
+    {id:'api',kind:'http',origin:'https://example.com',routes:[{method:'GET',path:'/read'}]},
+    {id:'api',kind:'http',origin:'https://another.example.com',routes:[{method:'GET',path:'/read'}]},
+  ]}]})), /Duplicate binding service id/)
 })

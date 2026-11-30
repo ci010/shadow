@@ -56,9 +56,9 @@ export function botProposalBaseline(files: Record<string, string>): {
         const config = header.config && files[header.config] && JSON.parse(files[header.config]!)
         const removed: Array<{ bindingIndex: number; id: string; inbox: string; repository: string }> = []
         if (Array.isArray(config?.bindings)) for (const [bindingIndex, binding] of config.bindings.entries()) {
-          if (!Array.isArray(binding?.grants)) continue
-          z.array(z.unknown()).max(32).parse(binding.grants)
-          binding.grants = binding.grants.filter((grant: unknown) => {
+          if (!Array.isArray(binding?.services)) continue
+          z.array(z.unknown()).max(32).parse(binding.services)
+          binding.services = binding.services.filter((grant: unknown) => {
             if (!grant || typeof grant !== 'object' || !('kind' in grant) || grant.kind !== 'proposal-inbox') return true
             const legacy = z.object({ id: ResourceName, kind: z.literal('proposal-inbox'), inbox: ResourceName,
               disclosurePolicy: z.object({ kind: z.literal('public-github-issue-proposal'), repository: z.string().regex(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/) }).strict() }).strict().parse(grant)

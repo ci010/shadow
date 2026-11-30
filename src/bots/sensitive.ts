@@ -2,11 +2,6 @@ import { createHash, randomUUID, createPrivateKey, sign } from 'node:crypto'
 import { z } from 'zod'
 import { encodeJson } from '../script-runtime/json-boundary.ts'
 
-export const SdkCapabilities = z.object({
-  secrets: z.array(z.object({ secretRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), modules: z.array(z.string().min(1).max(256)).min(1).max(64) }).strict()).max(32).default([]),
-  sensitiveCache: z.array(z.string().min(1).max(256)).max(64).default([]),
-}).strict()
-export type SdkCapabilities = z.infer<typeof SdkCapabilities>
 const key = z.string().min(1).max(256)
 const ttl = z.number().int().min(1).max(3_600_000)
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -95,20 +90,16 @@ export class BotSensitiveCache {
 
 export interface SensitiveSdkOptions {
   projectId: string; botId: string; bindingKey: string; revision: string
-  capabilities: SdkCapabilities
   resolveSecret(ref: string): Promise<string | undefined>
-  credentialVersion(ref: string): Promise<string | undefined>
+  credentialEpoch(): Promise<string>
   cache: BotSensitiveCache
 }
 
 export async function credentialScope(options: SensitiveSdkOptions, module: string): Promise<string> {
-  const refs = options.capabilities.secrets.filter(grant => grant.modules.includes(module)).map(grant => grant.secretRef).sort()
-  const versions = await Promise.all(refs.map(async ref => {
-    const version = await options.credentialVersion(ref)
-    if (!version) throw new Error('Credential unavailable')
-    return [ref, version]
-  }))
-  return digest([options.projectId, options.botId, options.bindingKey, options.revision, module, versions])
+  // Project/BOT/binding/revision/entry remain isolated. Resolver epoch changes
+  // invalidate all entries, including dynamically selected credential refs.
+  const epoch = await options.credentialEpoch()
+  return digest([options.projectId, options.botId, options.bindingKey, options.revision, module, epoch])
 }
 
 /** Generic RSA signature primitive. Key/data stay inside the restricted invocation's capability boundary. */

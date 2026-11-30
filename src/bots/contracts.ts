@@ -23,7 +23,7 @@ export interface PolicyTool {
   name: string
   description: string
   parameters: Record<string, unknown>
-  imports: readonly string[]
+  imports?: readonly string[]
 }
 export type PublishedAgent = AgentTypeDefinition
 export interface ResolvedConversationPolicy {

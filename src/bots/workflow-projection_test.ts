@@ -80,7 +80,7 @@ test('real immutable BOT packages project shared connection, distinct groups/Age
     assert.equal(disabled.bindings.find(b => b.topic === 'group:one')?.enabled, true, 'Connection disablement does not rewrite package binding enablement')
     assert.equal(disabled.bindings.find(b => b.topic === 'group:one')?.listener, true, 'Listener projection is not transport admission')
     const personalInbox = 'dm:assistant'
-    await deploy('personal', { mode: 'personal', agent: 'general', tools: [], allowedModules: [], bindings: [{ platform: 'qq', botInstanceId: connection.id, conversationId: personalInbox, tools: [] }] })
+    await deploy('personal', { mode: 'personal', agent: 'general', tools: [],  bindings: [{ platform: 'qq', botInstanceId: connection.id, conversationId: personalInbox, tools: [] }] })
     const personalSession = channelSessionId({ projectId: 'p', botInstanceId: connection.id, platform: 'qq', conversationId: personalInbox })
     const personalSource = { version: 1 as const, projectId: 'p', connectionId: connection.id, platform: 'qq' as const, conversationId: personalInbox, kind: 'direct' as const }
     const otherDM = { ...personalSource, conversationId: 'dm:someone-else' }

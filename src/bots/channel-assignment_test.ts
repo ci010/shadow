@@ -10,7 +10,7 @@ import { parseChannelSource, passiveChannelId, type ChannelSource } from '../cha
 import { assertServiceOutput, stampServiceOutput } from './service-output.ts'
 import type { OutboundMessage } from '../bus/events.ts'
 
-const files = { 'BOT.md': '---\nid: support\nconfig: nested/bot.json\nmode: service\n---\nSupport', 'nested/bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }) }
+const files = { 'BOT.md': '---\nid: support\nconfig: nested/bot.json\nmode: service\n---\nSupport', 'nested/bot.json': JSON.stringify({  tools: [], bindings: [], subscriptions: [] }) }
 const source: ChannelSource = { version: 1, projectId: 'p', platform: 'discord', connectionId: 'connection', conversationId: '201', kind: 'thread', parentId: '200', guildId: '100', botUserId: '900' }
 const parentSource: ChannelSource = { ...source, conversationId: '200', kind: 'channel', parentId: undefined }
 const policy = { enabled: true, trigger: 'mention', participants: { everyone: false, userIds: ['500'], roleIds: [] }, tools: [], readDomains: [], inheritThreads: false, manage: false }
@@ -36,7 +36,7 @@ test('policy JSON cannot forge target identity; Assign defaults to admitting the
   const qq = { version: 1, projectId: 'p', platform: 'qq', connectionId: 'qq', conversationId: 'group:one', kind: 'group' } as const
   const binding = assignChannelSource(files, qq, { enabled: true, trigger: 'all', tools: [] }).binding
   assert.equal(binding.platform === 'qq' && binding.allowFrom, undefined)
-  const personal = { ...files, 'BOT.md': files['BOT.md'].replace('mode: service', 'mode: personal\nagent: general'), 'nested/bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [] }) }
+  const personal = { ...files, 'BOT.md': files['BOT.md'].replace('mode: service', 'mode: personal\nagent: general'), 'nested/bot.json': JSON.stringify({  tools: [], bindings: [] }) }
   assert.throws(() => assignChannelSource(personal, qq, { enabled: true, trigger: 'mention', tools: [], allowFrom: [] }), /Personal BOT/)
 })
 
@@ -166,7 +166,7 @@ test('parent assignment preserves independent legacy thread binding and competin
   const next = assignChannelSource({ ...first.files, [first.configPath]: JSON.stringify(config) }, source, policy)
   assert.deepEqual(JSON.parse(next.content).bindings.find((b: { id: string }) => b.id === thread.id), thread)
   const parentListeners = botInputListeners(parseBot(first.files))
-  const exactListeners = botInputListeners(parseBot({ ...files, 'BOT.md': files['BOT.md'].replace('id: support', 'id: separate'), 'nested/bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [thread], subscriptions: [{ platform: 'discord', bindingId: thread.id }] }) }))
+  const exactListeners = botInputListeners(parseBot({ ...files, 'BOT.md': files['BOT.md'].replace('id: support', 'id: separate'), 'nested/bot.json': JSON.stringify({  tools: [], bindings: [thread], subscriptions: [{ platform: 'discord', bindingId: thread.id }] }) }))
   let deliveries = 0
   const router = new InputRouter('p', { listeners: () => [...parentListeners, ...exactListeners], deliver: async () => { deliveries++; return true } })
   await assert.rejects(router.route({ projectId: 'p', id: 'conflict', source: { type: 'discord', id: 'connection' }, kind: 'message', topic: 'guild:100:channel:201', parents: ['guild:100:channel:200'], payload: null }), /conflicting/)

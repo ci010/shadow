@@ -521,7 +521,7 @@ test('disabled, revoked and never-bound service groups are discoverable without 
   const publish = async (bindings: unknown[]) => {
     const frozen = deployments.freeze({
       'BOT.md': '---\nid: helper\nconfig: bot.json\n---\nHelp the group.',
-      'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [], bindings }),
+      'bot.json': JSON.stringify({ mode: 'service', tools: [], bindings }),
     })
     await deployments.deploy({ id: 'helper', source: { folderId: 'fixture', directory: '' }, ...frozen, expectedRevision: deployments.read('helper')?.deployment.revision })
   }
@@ -588,7 +588,7 @@ test('directory-deployed QQ service assignment gates real ingress independently 
     runGit: async () => { throw new Error('No git in synthetic deployment') } })
   const frozen = deployments.freeze({
     'BOT.md': '---\nid: qq-service\nconfig: bot.json\n---\nSynthetic service prompt.',
-    'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [], bindings: [
+    'bot.json': JSON.stringify({ mode: 'service', tools: [], bindings: [
       { botInstanceId: bot.id, platform: 'qq', conversationId: 'group:bound', enabled: true, tools: [] },
       { botInstanceId: bot.id, platform: 'qq', conversationId: 'group:disabled', enabled: false, tools: [] },
     ] }),

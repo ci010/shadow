@@ -1324,7 +1324,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
   const runtime=new DirectoryBots(deployments)
   const {agentId: _agent,epochRevision:_epoch,...data}=f.a
   const inference = { model: 'chosen', temperature: 0.4, maxTokens: 321, thinking: { type: 'enabled' }, reasoningEffort: 'high' }
-  const files={'BOT.md':'---\nid: sdk-helper\nconfig: bot.json\nmode: service\nmodel: chosen\ntemperature: 0.4\nmaxTokens: 321\nthinking: {type: enabled}\nreasoningEffort: high\n---\nSDK_DIRECTORY_PROMPT','bot.json':JSON.stringify({allowedModules:[],tools:[{name:'sdk_probe',description:'Read and save conversation value',parameters:{type:'object',properties:{},additionalProperties:false},module:'tools/probe.ts',imports:[]}],bindings:[{...data,id:randomUUID(),platform:'discord',target:{kind:'channel',guildId:'100',channelId:'205'},tools:['sdk_probe'],readDomains:[],inheritThreads:false}]}),'tools/probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(args,ctx){await ctx.storage.set('value','SDK_SCOPED_RECEIPT');return await ctx.storage.get('value')}});`}
+  const files={'BOT.md':'---\nid: sdk-helper\nconfig: bot.json\nmode: service\nmodel: chosen\ntemperature: 0.4\nmaxTokens: 321\nthinking: {type: enabled}\nreasoningEffort: high\n---\nSDK_DIRECTORY_PROMPT','bot.json':JSON.stringify({tools:[{name:'sdk_probe',description:'Read and save conversation value',parameters:{type:'object',properties:{},additionalProperties:false},module:'tools/probe.ts'}],bindings:[{...data,id:randomUUID(),platform:'discord',target:{kind:'channel',guildId:'100',channelId:'205'},tools:['sdk_probe'],readDomains:[],inheritThreads:false}]}),'tools/probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(args,ctx){await ctx.storage.set('value','SDK_SCOPED_RECEIPT');return await ctx.storage.get('value')}});`}
   const frozen=deployments.freeze(files)
   await deployments.deploy({id:'sdk-helper',source:{folderId:'fixture',directory:''},...frozen})
   f.config.setBotDeployments(()=>runtime.discord())
@@ -1396,7 +1396,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
   const runtime = new DirectoryBots(deployments)
   await mkdir(join(f.home, 'memory', 'topics'), { recursive: true })
   await writeFile(join(f.home, 'memory', 'topics', 'Shared.md'), 'DEPLOYED_WIKI_CANARY')
-  const base = { 'BOT.md': '---\nid: parent-support\nconfig: bot.json\nmode: service\n---\nParent rule support', 'bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [], readResources: { wiki: true } }) }
+  const base = { 'BOT.md': '---\nid: parent-support\nconfig: bot.json\nmode: service\n---\nParent rule support', 'bot.json': JSON.stringify({ tools: [], bindings: [], subscriptions: [], readResources: { wiki: true } }) }
   const source = { version: 1, projectId: f.projectId, connectionId: f.bot.id, platform: 'discord', conversationId: '406', kind: 'thread', parentId: '405', guildId: '100', botUserId: '900' } as const
   const permission = { enabled: true, trigger: 'mention', participants: { everyone: false, userIds: ['500'], roleIds: [] }, tools: ['read'], readDomains: [], inheritThreads: true, manage: false }
   let files = assignChannelSource(base, source, permission, 'parent').files
@@ -1591,4 +1591,56 @@ test('managed Discord discovers and reads the built-in API guide without source 
   assert(f.requests.length > 0)
   assert(f.requests.every(request => !request.tools.includes('read')))
   assert.match(JSON.stringify(f.requests[0].messages), /v:skills\/discord-api/)
+})
+
+test('directory Discord SDK uses the production integration epoch without exposing model history tools', async t => {
+  const f = await fixture(t)
+  const {BotDeployments} = await import('../bots/deployments.ts')
+  const {DirectoryBots} = await import('../bots/runtime.ts')
+  const {DiscordChannel} = await import('./discord.ts')
+  const {DiscordPermission:P} = await import('./discord-permissions.ts')
+  const adapter = new DiscordChannel(new Bus(), {token:'synthetic',allowFrom:['500']})
+  let attachmentFetches = 0
+  t.mock.method(adapter as unknown as {fetchAttachmentBytes:()=>Promise<Uint8Array>},'fetchAttachmentBytes',async()=>{attachmentFetches++;return Uint8Array.of(42)})
+  t.mock.method(adapter as unknown as {api:(path:string)=>Promise<unknown>},'api',async (path:string)=>{
+    if(path==='/users/@me') return {id:'900',bot:true}
+    if(path==='/channels/205') return {id:'205',type:0,guild_id:'100',permission_overwrites:[]}
+    if(path==='/guilds/100') return {id:'100',owner_id:'999'}
+    if(path==='/guilds/100/roles') return [{id:'100',permissions:String(P.view|P.readHistory)}]
+    if(path==='/guilds/100/members/900') return {user:{id:'900',bot:true},roles:[]}
+    if(path==='/guilds/100/members/500') return {user:{id:'500',bot:false},roles:[]}
+    const id = /^\/channels\/205\/messages\/(800|801)$/.exec(path)?.[1]
+    if(id) return {id,channel_id:'205',type:0,author:{id:'500',username:'author'},content:id==='800'?'OLD_SDK_CANARY':'CURRENT_SDK_CANARY',timestamp:id==='800'?'2000-01-01T00:00:00.000Z':new Date().toISOString(),attachments:[{id:'600',filename:'probe.bin',size:1,url:'https://cdn.discordapp.com/attachments/205/600/probe.bin'}]}
+    throw new Error('Unexpected Discord request')
+  })
+  f.integration.attach(f.sessions,f.transport,(request,context)=>adapter.executeOperation(request,context))
+  const deployments = new BotDeployments({directory:join(f.root,'discord-epoch-bots'),projectId:f.projectId,runGit:async()=>{throw new Error('Git unavailable')}})
+  const runtime = new DirectoryBots(deployments)
+  const {agentId: _agent,epochRevision: _epoch,...data} = f.a
+  const files = {
+    'BOT.md':'---\nid: epoch-sdk\nconfig: bot.json\nmode: service\n---\nSDK epoch probe',
+    'bot.json':JSON.stringify({tools:[{name:'epoch_probe',description:'Read the scoped Discord message and attachment',parameters:{type:'object'},module:'probe.ts'}],bindings:[{...data,id:randomUUID(),platform:'discord',target:{kind:'channel',guildId:'100',channelId:'205'},tools:['epoch_probe'],readDomains:[],inheritThreads:false}]}),
+    'probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(_,ctx){
+      const attempt=async fn=>{try{return await fn()}catch{return 'DENIED'}};
+      const message=id=>ctx.channel.call('discord_message_get',{messageId:id});
+      const attachment=id=>ctx.channel.attachmentBytes({messageId:id,attachmentId:'600'}).then(file=>Array.from(file.bytes));
+      return {current:await attempt(()=>message('801')),old:await attempt(()=>message('800')),currentBytes:await attempt(()=>attachment('801')),oldBytes:await attempt(()=>attachment('800')),cross:await attempt(()=>ctx.channel.call('discord_message_get',{messageId:'801',channelId:'202'}))};
+    }});`,
+  }
+  await deployments.deploy({id:'epoch-sdk',source:{folderId:'fixture',directory:''},...deployments.freeze(files)})
+  f.config.setBotDeployments(()=>runtime.discord())
+  f.integration.options.directoryBots=runtime
+  f.responses.push({content:'',toolCalls:[{id:'epoch-call',name:'epoch_probe',arguments:{}}]},{content:'Done',toolCalls:[]})
+  await f.send('205')
+  const requests = f.requests.filter(request=>request.tools.includes('epoch_probe'))
+  assert(requests.length>0)
+  for(const request of requests) assert(!request.tools.some(name=>name.startsWith('discord_')))
+  const receipt = requests.flatMap(request=>request.messages).find(message=>message.role==='tool' && String(message.content).includes('CURRENT_SDK_CANARY'))
+  assert.ok(receipt,JSON.stringify(requests.flatMap(request=>request.messages).filter(message=>message.role==='tool')))
+  const result = JSON.parse(String(receipt.content))
+  assert.deepEqual(result.currentBytes,[42])
+  assert.equal(result.old,'DENIED')
+  assert.equal(result.oldBytes,'DENIED')
+  assert.equal(result.cross,'DENIED')
+  assert.equal(attachmentFetches,1,'pre-epoch attachment is rejected before fetching bytes')
 })

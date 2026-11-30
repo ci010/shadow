@@ -45,7 +45,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } }), directory = new DirectoryBots(deployments)
     const sourcePath = join(workspace, 'source'); mkdirSync(sourcePath)
     writeFileSync(join(sourcePath, 'BOT.md'), '---\nid: support\nconfig: bot.json\nmode: service\n---\nSupport only')
-    writeFileSync(join(sourcePath, 'bot.json'), JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }))
+    writeFileSync(join(sourcePath, 'bot.json'), JSON.stringify({ tools: [], bindings: [], subscriptions: [] }))
     const service = new DirectoryBotService({ projectId, workspace, folders: { get: () => undefined, requireAvailable: async () => { throw new Error('unused') }, acquireAccess: () => () => {} } }, directory)
     const agents = new AgentTypesManager(workspace); await agents.load()
     const tools = new Tools(workspace), context = new ContextBuilder(workspace), prompts: string[] = []
@@ -177,7 +177,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       await transferStarted.promise
       // Transfer ownership: remove A's binding with reload, then link B from the same trusted inbox.
       const writer = new WriteTool(sourcePath, true), configPath = join(sourcePath, 'bot.json')
-      await writer.execute({ path: 'bot.json', match: readFileSync(configPath, 'utf8'), content: JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }) }, owner)
+      await writer.execute({ path: 'bot.json', match: readFileSync(configPath, 'utf8'), content: JSON.stringify({ tools: [], bindings: [], subscriptions: [] }) }, owner)
       await packageTool.execute({ action: 'reload', folderId: 'folder', summary: 'Remove A binding before transferring ownership' }, owner)
       await writer.execute({ path: 'BOT.md', match: 'id: support', content: 'id: beta' }, owner)
       await assign(true)

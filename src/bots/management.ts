@@ -12,7 +12,7 @@ import type { Hono } from 'hono'
 import type { Tool } from '../tools/tool.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
 import { BotDeployments } from './deployments.ts'
-import { BotCredentialMigrationError, parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
+import { BotSdkMigrationError, parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
 import { DirectoryBots } from './runtime.ts'
 import { snapshotBotDirectory, sourceUsesGit } from './directory.ts'
 import { botProposalBaseline } from './format.ts'
@@ -52,9 +52,7 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
   if(!bot)return new Set()
   const facts:string[]=[`mode ${bot.mode}`, ...(bot.mode === 'personal' ? [`explicit Personal inbox assignment; role ${bot.agent}; ordinary role tools/context`] : [])]
   facts.push(...subscribedBindings(bot).map(binding => `input subscription ${botSubscriptionKey(bindingSubscription(binding))}`))
-  facts.push(...bot.tools.flatMap(tool=>tool.imports.map(name=>`tool ${tool.name}: service module ${name}`)))
-  for(const operation of bot.hostCapabilities ?? [])facts.push(`BOT host capability ${operation} (invoking binding only)`)
-  for(const name of bot.allowedModules)facts.push(`BOT module ceiling ${name}`)
+  if (bot.mode === 'service') facts.push('SDK can read known current-Project credential refs; all SDK methods available within binding scope (code can exfiltrate secrets)')
   if (bot.mode === 'service') facts.push(...resourceFacts('BOT-wide read grant:', botReadResources(bot)))
   for(const id of bot.readDomains ?? [])facts.push(`BOT memory-domain ceiling ${id}`)
   if(bot.discordHistory)facts.push(`BOT history ceiling ${bot.discordHistory.guildId}/${bot.discordHistory.channelIds.join(',')} threads=${bot.discordHistory.threads} preEpoch=${bot.discordHistory.preEpoch}`)
@@ -64,12 +62,8 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
     facts.push(`${target}: trigger ${binding.trigger}`)
     facts.push(...resourceFacts(`${target}: inherits BOT-wide read grant:`, botReadResources(bot)))
     for(const name of binding.tools)facts.push(`${target}: tool ${name}`)
-    if (binding.sdkCapabilities) {
-      for (const grant of binding.sdkCapabilities.secrets) facts.push(`${target}: raw secret reference ${grant.secretRef} access for modules ${grant.modules.join(', ')} (can exfiltrate; review code)`)
-      for (const module of binding.sdkCapabilities.sensitiveCache) facts.push(`${target}: sensitive memory cache for module ${module}`)
-    }
-    for(const grant of binding.grants ?? [])facts.push(`${target}: ${grant.kind === 'http' ? grant.routes.map(route=>`${route.method} ${grant.origin}${route.path}`).join(', ') : 'inbox '+grant.sessionId+' (raw content)'}`)
-    for (const grant of binding.grants) if (grant.kind === 'http') facts.push(`${target}: ${grant.id} headers ${(grant.allowedHeaders ?? []).join(',')} sensitiveResponse=${!!grant.sensitiveResponse}`)
+    for(const grant of binding.services ?? [])facts.push(`${target}: ${grant.kind === 'http' ? grant.routes.map(route=>`${route.method} ${grant.origin}${route.path}`).join(', ') : 'inbox '+grant.sessionId+' (raw content)'}`)
+    for (const grant of binding.services) if (grant.kind === 'http') facts.push(`${target}: ${grant.id} headers ${(grant.allowedHeaders ?? []).join(',')} sensitiveResponse=${!!grant.sensitiveResponse}`)
     if(binding.platform==='discord'){
       facts.push(`${target}: participants ${binding.participants.everyone ? 'everyone' : [...binding.participants.userIds.map(id=>'user '+id),...binding.participants.roleIds.map(id=>'role '+id)].join(', ')}`)
       for(const domain of binding.readDomains)facts.push(`${target}: domain ${domain}`)
@@ -87,10 +81,7 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
 
 function disclosedBindings(bot: BotDefinition): unknown[] {
   return bot.bindings.map(binding => {
-    const { sdkCapabilities, ...scope } = binding
-    return { ...scope, inheritedReadResources: botReadResources(bot) ?? null,
-      ...(sdkCapabilities ? { sdkCapabilities: { secrets: sdkCapabilities.secrets.map(grant => ({ configured: true, modules: grant.modules })), sensitiveCache: sdkCapabilities.sensitiveCache } } : {}),
-    }
+    return { ...binding, inheritedReadResources: botReadResources(bot) ?? null }
   })
 }
 
@@ -105,14 +96,14 @@ export function botPackageTool(options: Options): Tool {
       })
       if (raw.action === 'status') {
         z.object({action:z.literal('status')}).strict().parse(raw)
-        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, config: bot.json, mode, Service model/temperature/maxTokens/thinking/reasoningEffort OR Personal agent} + JSON subscriptions/bindings/tools/allowedModules/skills/read scopes + tool modules; whole legacy JSON behavior supported temporarily, mixed/duplicate fields rejected',receivePolicy:'Service QQ/Feishu bindings own trigger: mention (default) or all. Connection triggerMode is not inherited. Existing Service packages without trigger narrow to mention; explicitly configure all if that behavior is intended.'})
+        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, config: bot.json, mode, Service model/temperature/maxTokens/thinking/reasoningEffort OR Personal agent} + JSON subscriptions/bindings/tools/services/skills/read scopes + tool modules; whole legacy JSON behavior supported temporarily, mixed/duplicate fields rejected',receivePolicy:'Service QQ/Feishu bindings own trigger: mention (default) or all. Connection triggerMode is not inherited. Existing Service packages without trigger narrow to mention; explicitly configure all if that behavior is intended.'})
       }
       if (raw.action === 'create') {
         const input = createRequest.parse(raw), parts = input.directory.split('/')
         if (parts.some(part => !/^[a-zA-Z0-9_.-]+$/.test(part) || part === '.' || part === '..')) throw new Error('Choose a relative BOT directory without traversal.')
         if (options.deployments.read(input.id)) throw new Error('BOT already exists; edit source and reload')
         const files = { 'BOT.md': `---\n${stringify({ id: input.id, config: 'bot.json', mode: 'service' })}---\n${input.prompt}\n`,
-          'bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }, null, 2) + '\n' }
+          'bot.json': JSON.stringify({ tools: [], bindings: [], subscriptions: [] }, null, 2) + '\n' }
         parseBot(files); await options.validate(files, context.signal)
         const release = options.folders.acquireAccess()
         try {
@@ -191,14 +182,14 @@ export function botPackageTool(options: Options): Tool {
       if (active) {
         try { baseline = botProposalBaseline(active.files) }
         catch (error) {
-          if (!(error instanceof ZodError) && !(error instanceof BotCredentialMigrationError)) throw error
+          if (!(error instanceof ZodError) && !(error instanceof BotSdkMigrationError)) throw error
           unknownBaseline = true
         }
       }
       const before = baseline?.bot
       if (before && before.id !== bot.id) throw new Error('BOT active identity mismatch.')
       const oldAuthority=authorities(before),newAuthority=authorities(bot)
-      if (baseline?.removedProposalGrants?.length) for (const operation of before?.hostCapabilities ?? []) oldAuthority.delete(`BOT host capability ${operation} (invoking binding only)`)
+
       for (const grant of baseline?.removedProposalGrants ?? []) oldAuthority.add(`Retired proposal-inbox grant ${grant.id}: ${grant.repository}/${grant.inbox} (inactive; no Work authority)`)
       const repair = unknownBaseline ? {
         activeInvalid: true, baseline: 'unknown',
@@ -217,11 +208,11 @@ export function botPackageTool(options: Options): Tool {
         previousContent:current?.revision ?? null,exactContent:frozen.revision,fileCount:Object.keys(frozen.files).length,
         affected,permissionBaseline:unknownBaseline ? 'unknown' : 'known',
         addedPermissions:unknownBaseline ? null : added,removedPermissions:unknownBaseline ? null : removed,candidatePermissions:[...newAuthority],
-        credentialDisclosure:'Raw credential values are never disclosed. Reference names may appear in authority facts; binding summaries show only configured module scopes. Header allowlists, origins, routes and body restrictions remain visible.',
-        mode:bot.mode,agent:bot.agent,bindings:disclosedBindings(bot),subscriptions:subscribedBindings(bot).map(bindingSubscription),subscriptionMigration:bot.subscriptions === undefined ? 'legacy bindings (same authority)' : 'explicit',toolDeclarations:bot.tools.map(({name,description,parameters,imports})=>({name,description,parameters,imports})),
-        hostCapabilities:bot.hostCapabilities ?? [],modules:bot.allowedModules,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot) ?? null,discordHistory:bot.discordHistory ?? null,
+        credentialDisclosure:'Management summaries never disclose credential values. BOT SDK code can read any known current-Project credential ref and exfiltrate it; redaction only mitigates accidental output leaks. Service header allowlists, origins, routes and body restrictions remain visible.',
+        mode:bot.mode,agent:bot.agent,bindings:disclosedBindings(bot),subscriptions:subscribedBindings(bot).map(bindingSubscription),subscriptionMigration:bot.subscriptions === undefined ? 'legacy bindings (same authority)' : 'explicit',toolDeclarations:bot.tools.map(({name,description,parameters})=>({name,description,parameters})),
+        readDomains:bot.readDomains ?? [],readResources:botReadResources(bot) ?? null,discordHistory:bot.discordHistory ?? null,
         storage:'BOT- and binding-scoped mutable data, separate from immutable deployment files',
-        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime; explicitly granted SDK modules can read raw credentials (malicious code can exfiltrate them); no raw platform clients and no source executes during deployment'}
+        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime; SDK code can read current-Project raw credentials (malicious code can exfiltrate them); no raw platform clients and no source executes during deployment'}
       // Direct authenticated authoring is the authorization. Snapshot integrity,
       // live scope validation and the publication fence remain technical checks;
       // no second native ask/approval or pending activation state is introduced.

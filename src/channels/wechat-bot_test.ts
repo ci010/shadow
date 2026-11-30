@@ -98,7 +98,7 @@ test('WeChat QR plus exact Personal direct assignment routes fresh verified arri
     await captureStarted.promise
     const source = [...sources.values()][0]!, id = passiveChannelId(source)
     const files = { 'BOT.md': '---\nid: personal\nmode: personal\nagent: general\nconfig: bot.json\n---\nPersonal instructions.',
-      'bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }) }
+      'bot.json': JSON.stringify({ tools: [], bindings: [], subscriptions: [] }) }
     const policy = { enabled: true, trigger: 'mention', tools: [] }
     assert.throws(() => assignChannelSource(files, { ...source, kind: 'group' }, policy), /direct/)
     assert.throws(() => assignChannelSource({ ...files, 'BOT.md': files['BOT.md'].replace('mode: personal\nagent: general', 'mode: service') }, source, policy), /Personal BOT/)

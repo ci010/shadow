@@ -1,3 +1,4 @@
+import { discordAttachmentArguments } from '../channels/operations.ts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -525,7 +526,7 @@ test('BOT script RPC downloads scoped Discord attachment bytes into the calling 
   const bindingId = crypto.randomUUID()
   const files = {
     'BOT.md': '---\nid: download-probe\nconfig: bot.json\nmode: service\n---\nDownload probe',
-    'bot.json': JSON.stringify({allowedModules:[],tools:[{name:'probe',description:'Download attachment',parameters:{type:'object'},module:'tools/probe.ts',imports:[]}],bindings:[{id:bindingId,platform:'discord',botInstanceId:f.bots[0]!.id,botUserId:'300',trigger:'mention',participants:{everyone:true,userIds:[],roleIds:[]},manage:false,target:{kind:'channel',guildId:'200',channelId:'100'},enabled:true,tools:['probe','discord_attachment_download'],readDomains:[],inheritThreads:false}]}),
+    'bot.json': JSON.stringify({tools:[{name:'probe',description:'Download attachment',parameters:{type:'object'},module:'tools/probe.ts'}],bindings:[{id:bindingId,platform:'discord',botInstanceId:f.bots[0]!.id,botUserId:'300',trigger:'mention',participants:{everyone:true,userIds:[],roleIds:[]},manage:false,target:{kind:'channel',guildId:'200',channelId:'100'},enabled:true,tools:['probe'],readDomains:[],inheritThreads:false}]}),
     'tools/probe.ts': `export default {async execute(args,ctx){return await ctx.channel.call('discord_attachment_download',{messageId:'800',attachmentId:'600'})}}`,
   }
   const frozen = deployments.freeze(files)
@@ -533,7 +534,7 @@ test('BOT script RPC downloads scoped Discord attachment bytes into the calling 
   f.baseTools.register(new DiscordAttachmentDownloadTool(f.manager))
   f.single({...message(),attachments:[{id:'600',filename:'probe.bin',size:4,url:'https://cdn.discordapp.com/attachments/100/600/probe.bin'}]})
   const context = {...f.context(),discordReadNotBefore:'2026-10-04T00:00:00Z'}
-  const execute = () => runtime.execute('download-probe',frozen.revision,['probe','discord_attachment_download'],'probe',{},context,bindingId)
+  const execute = () => runtime.execute('download-probe',frozen.revision,['probe','discord_attachment_download'],'probe',{},context,bindingId,async()=>{},async (_operation,args,signal)=>JSON.stringify(await f.manager.executeOperation({name:'discord_attachment_download',args:discordAttachmentArguments.parse(args)},{...context,signal})))
   const result = JSON.parse(await execute() as string)
   assert.deepEqual(Array.from((await readMediaFile(f.workspace,context.sessionId,result.path)).data),[0,255,13,10])
   const cdnCount = () => f.calls.filter(call=>call.url.hostname === 'cdn.discordapp.com').length
@@ -549,7 +550,7 @@ test('BOT script RPC downloads scoped Discord attachment bytes into the calling 
   await assert.rejects(f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600'}},{...scoped,senderId:'999'}))
   assert.equal(cdnCount(),afterScoped)
   await assert.rejects(f.manager.executeOperation({name:'discord_attachment_download',args:{messageId:'800',attachmentId:'600',channelId:'101'}},context),/scope/)
-  await assert.rejects(runtime.execute('download-probe',frozen.revision,['probe'],'probe',{},context,bindingId))
+  await assert.rejects(runtime.execute('download-probe',frozen.revision,['probe'],'probe',{},context,bindingId,async()=>{}))
 })
 
 
@@ -562,15 +563,18 @@ test('restricted SDK attachmentBytes crosses real subprocess, host and adapter w
   const bindingId = crypto.randomUUID()
   const files = {
     'BOT.md': '---\nid: bytes-probe\nconfig: bot.json\nmode: service\n---\nBytes probe',
-    'bot.json': JSON.stringify({allowedModules:['@shadow/discord-attachments'],tools:[{name:'probe',description:'Read bytes',parameters:{type:'object'},module:'probe.ts',imports:['@shadow/discord-attachments']}],bindings:[{id:bindingId,platform:'discord',botInstanceId:f.bots[0]!.id,botUserId:'300',trigger:'mention',participants:{everyone:true,userIds:[],roleIds:[]},manage:false,target:{kind:'channel',guildId:'200',channelId:'100'},enabled:true,tools:['probe','discord_attachment_download'],readDomains:[],inheritThreads:false}]}),
-    'probe.ts': `import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(args,ctx){const file=await ctx.channel.attachmentBytes({messageId:'800',attachmentId:'600',...args}); return {bytes:Array.from(file.bytes),size:file.size};}});`,
+    'bot.json': JSON.stringify({tools:[{name:'probe',description:'Read bytes',parameters:{type:'object'},module:'probe.ts'}],bindings:[{id:bindingId,platform:'discord',botInstanceId:f.bots[0]!.id,botUserId:'300',trigger:'mention',participants:{everyone:true,userIds:[],roleIds:[]},manage:false,target:{kind:'channel',guildId:'200',channelId:'100'},enabled:true,tools:['probe'],readDomains:[],inheritThreads:false}]}),
+    'probe.ts': `import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(args,ctx){const file=await ctx.channel.attachmentBytes({messageId:'800',attachmentId:'600',...args}); return {bytes:Array.from(file.bytes),size:file.size};}});`,
   }
   const frozen = deployments.freeze(files)
   await deployments.deploy({id:'bytes-probe',source:{folderId:'fixture',directory:''},...frozen})
   f.baseTools.register(new DiscordAttachmentDownloadTool(f.manager))
   f.single({...message(),attachments:[{id:'600',filename:'probe.bin',size:4,url:'https://cdn.discordapp.com/attachments/100/600/probe.bin'}]})
   const context = {...f.context(),discordReadNotBefore:'2026-10-04T00:00:00Z'}
-  const execute = (args = {}, patch = {}) => runtime.execute('bytes-probe',frozen.revision,['probe','discord_attachment_download'],'probe',args,{...context,...patch},bindingId,async()=>{})
+  const execute = (args = {}, patch = {}) => {
+    const scoped = {...context,...patch}
+    return runtime.execute('bytes-probe',frozen.revision,['probe'],'probe',args,scoped,bindingId,async()=>{},async (_operation,input,signal,bytes)=>f.manager.executeOperation({name:'discord_attachment_download',args:discordAttachmentArguments.parse(input)},{...scoped,signal,discordAttachmentBytes:bytes ? true : undefined}))
+  }
   assert.deepEqual(await execute(),{bytes:[0,255,13,10],size:4})
   await assert.rejects(execute({path:'arbitrary'}))
   await assert.rejects(execute({url:'https://example.com/'}))

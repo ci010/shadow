@@ -18,7 +18,7 @@ const bindings = [
 ]
 const packages = (extra: object) => ({
   'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\n---\nShared support',
-  'bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings, ...extra }),
+  'bot.json': JSON.stringify({  tools: [], bindings, ...extra }),
 })
 const linked: ChannelSource = { version: 1, projectId: 'p', platform: 'qq', connectionId: 'qq', conversationId: 'group:two', kind: 'group' }
 

@@ -21,7 +21,7 @@ test('observed groups use deployed directory bindings and expose no resource pub
   assert.equal((await app.request('/api/service-groups')).status,401)
   const get=async(query='')=>(await(await app.request('/api/service-groups'+query,{headers:{'x-owner':'yes'}})).json())
   assert.equal((await get()).groups[0].enabled,false)
-  const files={'BOT.md':'---\nid: support\nconfig: bot.json\n---\nSupport','bot.json':JSON.stringify({mode:'service',allowedModules:[],tools:[],bindings:[{platform:'qq',botInstanceId:bot.id,conversationId:'group:1',tools:[]}]})}
+  const files={'BOT.md':'---\nid: support\nconfig: bot.json\n---\nSupport','bot.json':JSON.stringify({mode:'service',tools:[],bindings:[{platform:'qq',botInstanceId:bot.id,conversationId:'group:1',tools:[]}]})}
   await deployments.deploy({id:'support',source:{folderId:'folder',directory:''},...deployments.freeze(files)})
   const groups=(await get()).groups
   assert.equal(groups[0].enabled,true);assert.equal(groups[0].agent,'support');assert.deepEqual(groups[0].messages,[])

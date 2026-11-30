@@ -200,7 +200,11 @@ compatible). Read/search never connect, publish or execute source. All use
 `BOT.md` `{id, config, mode}` plus prompt body, with Service inference
 (`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) or Personal
 `agent` in frontmatter. JSON retains subscriptions, bindings, tools,
-allowedModules, skills and read scopes. Whole legacy JSON-behavior packages remain
+skills and read scopes. BOT SDK code imports only `shadow/sdk`; SDK methods do
+not require allowedModules/imports/hostCapabilities/sdkCapabilities. Binding
+`services` supplies named HTTP/inbox transport configuration. Read
+`v:skills/bot-sdk` for explicit migration instructions; old BOT authorization
+fields fail rather than inheriting or automatically migrating authority. Whole legacy JSON-behavior packages remain
 readable during transition; mixed/duplicate fields are rejected, never overridden.
 Source format upgrades are not live deployments and require the same owner review.
 Use host-recorded group references for exact addresses; optional `bot_package` source

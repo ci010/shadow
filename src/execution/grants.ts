@@ -360,6 +360,43 @@ interface BrokerOptions {
 const stores = new Map<string, Promise<unknown>>()
 const inflight = new Map<string, Promise<unknown>>()
 
+/** Pure transport/input checks shared by live HTTP and BOT mock execution. No I/O. */
+export function prepareCapabilityHttpInput(grant: HttpGrant, raw: Record<string, unknown>) {
+  const parsed = httpInput.safeParse(raw)
+  if (!parsed.success) fail('invalid_input', 'Invalid HTTP input.')
+  const input = parsed.data
+  const segments = pathSegments(input.path)
+  const url = target(grant)
+  const routes = grant.routes.map(route => ({ route, segments: pathSegments(route.path, true) }))
+  const match = routes.find(value => value.route.method === input.method && value.segments.length === segments.length &&
+    value.segments.every((segment, index) => segment === '*' ? !!segments[index] : segment === segments[index]))
+  if (!match) fail('route_denied', 'HTTP method and path are not granted.')
+  if (match.route.querySchema) validateJsonSchema(match.route.querySchema, input.query ?? {})
+  if (input.method === 'GET' && Object.hasOwn(raw, 'body')) fail('invalid_input', 'GET requests must not contain a body.')
+  // Only the trusted host binding may assert read-only acquisition. Guest input
+  // cannot opt out of mutation receipts; schemas still constrain read POSTs.
+  const readAcquisition = match.route.effect === 'read'
+  if (grant.sensitiveResponse && (input.idempotencyKey || (input.method !== 'GET' && !readAcquisition) ||
+    grant.routes.some(route => route.method !== 'GET' && route.effect !== 'read'))) fail('invalid_grant', 'Sensitive responses require acquisition-only grants without receipt keys.')
+  if (input.method !== 'GET' && !readAcquisition && !input.idempotencyKey) fail('invalid_input', 'HTTP mutations require a stable idempotencyKey.')
+  if (match.route.bodySchema) {
+    validateJsonSchema(match.route.bodySchema, input.body)
+  }
+  url.pathname = input.path
+  for (const [key, value] of Object.entries(input.query ?? {})) url.searchParams.set(key, value)
+  if (url.href.length > 16_384) fail('invalid_input', 'HTTP URL is too large.')
+  const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'Shadow' }
+  const body = Object.hasOwn(raw, 'body') ? canonical(input.body) : undefined
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  const suppliedSecrets: string[] = []
+  for (const [name, value] of Object.entries(input.headers ?? {})) {
+    if (!grant.allowedHeaders?.includes(name) || name !== name.toLowerCase() || Object.hasOwn(headers, name)) fail('header_denied', 'HTTP header is not granted.')
+    headers[name] = value
+    suppliedSecrets.push(value, value.replace(/^(Bearer|Basic|token) /i, ''))
+  }
+  return {input, url, headers, body, suppliedSecrets, readAcquisition}
+}
+
 /**
  * Receipts are bounded, never automatically evicted (eviction would allow replay).
  * HTTP pending/uncertain mutations are never retried: exactly-once remote writes
@@ -534,39 +571,8 @@ export class CapabilityBroker {
   }
 
   private async http(grant: HttpGrant, raw: Record<string, unknown>, context: CapabilityInvocationContext): Promise<unknown> {
-    const parsed = httpInput.safeParse(raw)
-    if (!parsed.success) fail('invalid_input', 'Invalid HTTP input.')
-    const input = parsed.data
-    const segments = pathSegments(input.path)
-    const url = target(grant)
-    const routes = grant.routes.map(route => ({ route, segments: pathSegments(route.path, true) }))
-    const match = routes.find(value => value.route.method === input.method && value.segments.length === segments.length &&
-      value.segments.every((segment, index) => segment === '*' ? !!segments[index] : segment === segments[index]))
-    if (!match) fail('route_denied', 'HTTP method and path are not granted.')
-    if (match.route.querySchema) validateJsonSchema(match.route.querySchema, input.query ?? {})
-    if (input.method === 'GET' && Object.hasOwn(raw, 'body')) fail('invalid_input', 'GET requests must not contain a body.')
-    // Only the trusted host binding may assert read-only acquisition. Guest input
-    // cannot opt out of mutation receipts; schemas still constrain read POSTs.
-    const readAcquisition = match.route.effect === 'read'
-    if (grant.sensitiveResponse && (input.idempotencyKey || (input.method !== 'GET' && !readAcquisition) ||
-      grant.routes.some(route => route.method !== 'GET' && route.effect !== 'read'))) fail('invalid_grant', 'Sensitive responses require acquisition-only grants without receipt keys.')
-    if (input.method !== 'GET' && !readAcquisition && !input.idempotencyKey) fail('invalid_input', 'HTTP mutations require a stable idempotencyKey.')
-    if (match.route.bodySchema) {
-      validateJsonSchema(match.route.bodySchema, input.body)
-    }
-    url.pathname = input.path
-    for (const [key, value] of Object.entries(input.query ?? {})) url.searchParams.set(key, value)
-    if (url.href.length > 16_384) fail('invalid_input', 'HTTP URL is too large.')
-    const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'Shadow' }
-    const body = Object.hasOwn(raw, 'body') ? canonical(input.body) : undefined
-    if (body !== undefined) headers['content-type'] = 'application/json'
+    const {input, url, headers, body, suppliedSecrets, readAcquisition} = prepareCapabilityHttpInput(grant, raw)
     if (context.browserRequest && (grant.credential || Object.keys(input.headers ?? {}).length || grant.sensitiveResponse)) fail('browser_policy', 'Browser cookie auth cannot be combined with credential injection or SDK authentication acquisition.')
-    const suppliedSecrets: string[] = []
-    for (const [name, value] of Object.entries(input.headers ?? {})) {
-      if (!grant.allowedHeaders?.includes(name) || name !== name.toLowerCase() || Object.hasOwn(headers, name)) fail('header_denied', 'HTTP header is not granted.')
-      headers[name] = value
-      suppliedSecrets.push(value, value.replace(/^(Bearer|Basic|token) /i, ''))
-    }
     let secret: string | undefined
     if (grant.credential) {
       if (/^(host|connection|content-length|transfer-encoding|cookie|set-cookie|proxy-.*|sec-.*|origin|referer|upgrade|trailer|te)$/i.test(grant.credential.header) ||

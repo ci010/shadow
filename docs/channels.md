@@ -634,7 +634,6 @@ A directory-backed Service BOT may set `model`, `temperature` (0–2),
   "maxTokens": 4096,
   "thinking": { "type": "enabled" },
   "reasoningEffort": "high",
-  "allowedModules": [],
   "tools": [],
   "bindings": []
 }

@@ -28,7 +28,7 @@ for (const platform of ['qq', 'feishu', 'discord'] as const) test(`${platform}: 
       senderId: '500', isGroup: true, admin: false, messageId: 'input', platformMessageId: 'native-reply', content: 'hello', media: ['fixture-image'], timestamp: new Date().toISOString(),
       ...(platform === 'discord' ? { channelAdmissionId: 'entry-proof', channelLocation: { id: chatId, name: 'thread', type: 11, parentId: '201', parentName: 'parent', guildId: '100', guildName: 'guild', recipientId: null } } : {}) }
     const deploy = async (subscriptions?: unknown[], id = 'support') => {
-      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', model: 'chosen', allowedModules: [], tools: [], bindings: [binding], ...(subscriptions ? { subscriptions } : {}) }) })
+      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', model: 'chosen', tools: [], bindings: [binding], ...(subscriptions ? { subscriptions } : {}) }) })
       await deployments.deploy({ id, source: { folderId: 'fixture', directory: '' }, ...frozen, expectedRevision: deployments.read(id)?.deployment.revision })
     }
     await assert.rejects(inputs.receive(message), /subscription/)
@@ -63,7 +63,7 @@ test('Discord observation wakes use the same subscription router and never run a
     const bot = bots.create('discord', 'observer', { enabled: true, token: 'test' })
     const bindingId = randomUUID()
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
-    const config = { mode: 'service', allowedModules: [], tools: [], bindings: [{ platform: 'discord', id: bindingId, botInstanceId: bot.id, botUserId: '900', target: { kind: 'channel', guildId: '100', channelId: '201' }, enabled: true,
+    const config = { mode: 'service', tools: [], bindings: [{ platform: 'discord', id: bindingId, botInstanceId: bot.id, botUserId: '900', target: { kind: 'channel', guildId: '100', channelId: '201' }, enabled: true,
       trigger: 'mention', participants: { everyone: false, userIds: [], roleIds: [] }, tools: [], readDomains: [], inheritThreads: false, manage: false,
       observation: { enabled: true, guildId: '100', channelIds: ['201', '202'], audienceChannelId: '201', processor: { code: 'export default function(){return {action:"drop"}}', delayMs: 10 } } }] }
     const deploy = async (subscriptions?: unknown[]) => {

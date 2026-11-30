@@ -148,7 +148,7 @@ test('one QQ connector routes exact Personal and Service inboxes without pairing
       const source = parseChannelSource(archived[0], undefined, projectId)!
       assert.equal(source.kind, 'direct')
       const files = { 'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\n---\nSupport.',
-        'bot.json': JSON.stringify({ allowedModules: [], tools: [], bindings: [], subscriptions: [] }) }
+        'bot.json': JSON.stringify({ tools: [], bindings: [], subscriptions: [] }) }
       const updated = assignChannelSource(files, source, { enabled: true, trigger: 'mention', tools: [] })
       await directory.deployments.deploy({ id: 'support', ...directory.deployments.freeze(updated.files), source: { folderId: 'test', directory: 'support' } })
       finishFirstReceipt.resolve()

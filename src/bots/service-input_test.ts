@@ -31,7 +31,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
     const directory = new DirectoryBots(deployments)
     const deploy = async (subscriptions?: unknown[]) => {
-      const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: chosen-model\ntemperature: 0.4\nmaxTokens: 321\nthinking: {type: enabled}\nreasoningEffort: high\n---\nService-only prompt', 'bot.json': JSON.stringify({ allowedModules: [], tools: [],
+      const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: chosen-model\ntemperature: 0.4\nmaxTokens: 321\nthinking: {type: enabled}\nreasoningEffort: high\n---\nService-only prompt', 'bot.json': JSON.stringify({  tools: [],
         bindings: [{ platform, botInstanceId: bot.id, conversationId: 'group:one', tools: [], allowFrom: ['owner'] }], ...(subscriptions ? { subscriptions } : {}) }) })
       await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen, expectedRevision: deployments.read('support')?.deployment.revision })
     }

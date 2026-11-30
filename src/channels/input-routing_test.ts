@@ -36,7 +36,7 @@ async function fixture(t: TestContext, workspace: string, observation: boolean, 
     trigger: 'mention', participants: { everyone: false, userIds: observation ? [] : ['500'], roleIds: [] }, tools: [], readDomains: [], inheritThreads: false, manage: false,
     ...(observation ? { observation: { enabled: true, guildId: '100', channelIds: ['201', '202'], audienceChannelId: '299', processor: observationPolicy } } : processor ? { processor: policy } : {}) }
   const deploy = async (subscriptions?: unknown[], prompt = 'Support') => {
-    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\n' + prompt, 'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [], bindings: [binding], ...(subscriptions ? { subscriptions } : {}) }) })
+    const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\n' + prompt, 'bot.json': JSON.stringify({ mode: 'service', tools: [], bindings: [binding], ...(subscriptions ? { subscriptions } : {}) }) })
     await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen, expectedRevision: deployments.read('support')?.deployment.revision })
   }
   await deploy()
@@ -149,7 +149,7 @@ test('two directory BOTs share one QQ connection but own independent triggers', 
     const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
     for (const trigger of ['mention', 'all'] as const) {
       const id = `reply-${trigger}`
-      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', allowedModules: [], tools: [],
+      const frozen = deployments.freeze({ 'BOT.md': `---\nid: ${id}\nconfig: bot.json\n---\nSupport`, 'bot.json': JSON.stringify({ mode: 'service', tools: [],
         bindings: [{ platform: 'qq', botInstanceId: connection.id, conversationId: `group:${trigger}`,
           // The default BOT trigger is mention; the Connection owns no trigger.
           ...(trigger === 'mention' ? {} : { trigger }), tools: [] }] }) })

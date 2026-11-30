@@ -185,7 +185,6 @@ with **synthetic IDs only**:
 
 ```json
 {
-  "allowedModules": [],
   "tools": [],
   "bindings": [{
     "platform": "discord",
