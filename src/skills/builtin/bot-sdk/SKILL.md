@@ -1,6 +1,6 @@
 ---
 name: bot-sdk
-description: Author or review frozen BOT tools using shadow/sdk, Project secret references, signing, sensitive token caching and named HTTP services.
+description: Author or review frozen BOT tools using shadow/sdk, Project secret references, signing, sensitive token caching and public HTTPS fetch.
 ---
 # One SDK entry
 
@@ -42,18 +42,33 @@ Use the selected tools for this conversation.
 }
 ```
 
-Binding `services` configures named destinations/transports; it is not an SDK
-method allowlist. Example on a selected binding:
-```json
-{"services":[{"id":"api","kind":"http","origin":"https://api.example.com","routes":[{"method":"GET","path":"/items"}]}]}
+### HTTP from BOT TypeScript
+
+Call global `fetch` directly. No binding transport entries, routes, header lists,
+or replacement grants are needed. Example:
+
+```ts
+const response = await fetch('https://api.example.com/items', {
+  method: 'POST', redirect: 'error',
+  headers: {'content-type':'application/json'},
+  body: JSON.stringify({name:'example'}),
+})
+if (!response.ok) throw new Error(`API returned ${response.status}`)
+return await response.json()
 ```
-`ctx.services.call('api',{method:'GET',path:'/items'})` uses this binding's
-configuration. Missing service, missing required input or unknown/unsafe route
-fails; no arbitrary URL or automatically inferred service exists. HTTP services
-retain exact HTTPS origin/routes, body/query schemas, lowercase `allowedHeaders`,
-no redirects, public-address/SSRF checks, bounded responses, abort handling and
-write idempotency rules. Inbox services retain an explicit target session and
-Project delivery checks. There is no entry-module service ceiling.
+
+Fetch accepts URL strings, method, header records or pairs, string or binary buffer body, and
+redirect mode. Use `for await (const chunk of response.body)` for incremental
+binary chunks or `await response.arrayBuffer()` to buffer bytes. `text()` and
+`json()` also buffer the full body. Body chunks are transferred on demand, with no fixed total response-body limit.
+Fetch counts once per request, not once per chunk. Uploads accept strings or binary buffers, not request streams. The host
+assembles the body from IPC chunks before sending it. Breaking iteration cancels that body;
+ending the BOT execution closes all outstanding streams. Cancellation is scoped to
+BOT execution; the guest does not expose a per-request `AbortSignal`. Public
+HTTPS only, including redirects;
+there are no ambient credentials or host-management privileges. Routing and
+wire framing headers remain transport-controlled. Unlike the old broker, fetch
+has no write receipt or idempotency ledger. Do not retry uncertain writes.
 
 ## Secrets, signing and cache
 
@@ -80,13 +95,10 @@ ref/version change retires cache namespaces, including replacement with identica
 bytes and deletion. Restart discards memory. Include remote installation,
 repository and scope in your cache key, validate expiry, and refresh early.
 
-Token acquisition services set `sensitiveResponse:true` and permit only GET or
-POST `effect:'read'` routes, without idempotencyKey or durable response receipts.
-Use exact acquisition body schemas. Raw response data stays available to SDK
-code, while ordinary outputs are filtered. Keep business calls separate. On
-`error.status===401`, invalidate the token cache and report; never automatically
-replay writes or uncertain operations. Header values reject control bytes and
-host-owned headers; explicit `allowedHeaders` remains transport configuration.
+For token exchanges, explicitly authenticate using request headers. Check
+`response.status === 401` before reading the body, invalidate the token cache,
+and do not automatically replay. Treat HTTP responses as untrusted; do not
+return, log or persist acquisition results outside the sensitive cache.
 
 Host methods `ctx.wake/watermark/messages/work/send.call(...)` need no capability
 list; they keep their existing strict argument schemas, current-binding scope,
@@ -111,29 +123,13 @@ allowedModules and synthetic grant contracts; do not remove those contracts.
 
 Each of 1–12 cases requires name/args/expected and optional responses (default
 {}). Every callback needs an explicit `kind:name` JSON fixture:
-`services:serviceId`, `channel:operation`, `host:wake|watermark|messages|work|send`,
+`fetch:https://example.com/items` (value: `{status, body?, headers?}`, body is text, headers are pairs), `channel:operation`, `host:wake|watermark|messages|work|send`,
 `storage:get|set|delete`, `log:info|warn|error`, `secrets:ref`. Real signing and
-isolated cache run locally. Configured service ids are still required, but mocks
-do not prove real network routes, platform permissions or authentication.
+isolated cache run locally. Mocks do not prove live network access, platform permissions or authentication.
 The selected entry tool must be present in binding.tools; SDK methods do not.
 No credentials/network/deployment/storage writes/public delivery occur. Disabled,
 unsubscribed candidates may be tested. Never duplicate a BOT on an occupied
 conversation merely to test it.
-
-Optional real checks, only when requested by the authenticated owner:
-`bot_package({action:'run-read',folderId:'SOURCE_FOLDER',directory:'bot',
-revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',args:{}})`.
-No deployment or real Connection assignment is needed. Entry authenticates the
-owner and Project and freezes the exact source hash. Review all source/helpers:
-raw credentials can be exfiltrated through configured services. This **read-only
-execution mode**, not an SDK authorization list, allows secret reads, crypto,
-revision/credential-scoped host cache and HTTP GET / POST effect:'read' acquisition
-routes. It actually filters broker routes. No inbox sends, other HTTP writes,
-idempotency receipts, channel actor fabrication, host callbacks (including
-send/work), or storage callbacks are available. GET/acquisition may consume
-quota or issue a token. Source changes during execution do not alter its frozen
-snapshot; later calls must use the new hash. Never auto-reload or publish.
-Results identify mock versus real-read mode; mock success is not live proof.
 
 ## Manual migration only
 
@@ -141,10 +137,10 @@ The old `@shadow/bot-sdk` entry and ALL `@shadow/<capability-or-service>` BOT
 pseudo-packages are rejected, with no alias. Replace code imports with
 `shadow/sdk`. Delete BOT `allowedModules`, each tool's `imports`, any proposed
 `capabilities`/entry `grants`, top-level `hostCapabilities`, and binding
-`sdkCapabilities`. Rename binding `grants` to `services`, retaining destination,
-HTTP transport fields and inbox targets. Legacy `credential` injection is not
-accepted: read a Project ref with ctx.secrets.get and supply an allowed HTTP
-header. Do not copy secret values. Old fields fail with a migration error; no
+`sdkCapabilities`, `binding.grants` and `binding.services`. Replace
+`ctx.services.call` with direct `fetch` for HTTPS. Legacy HTTP credentials can
+use `ctx.secrets.get` and an explicitly constructed header. An old inbox
+service is not an HTTP API and does not migrate to fetch. Do not copy secret values. Old fields fail with a migration error; no
 files are automatically rewritten, deployed or published. Review changed
 semantics before explicitly publishing: all SDK methods and known Project secret
 refs are now available to code; model tool selection is no longer SDK permission.

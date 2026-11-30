@@ -161,8 +161,7 @@ Minimal service QQ `bot.json` (use a real Connection ID and conversation ID from
     "trigger": "mention",
     "tools": ["remember_note"],
     "allowFrom": ["<allowed sender ID>"],
-    "parameters": {},
-    "services": []
+    "parameters": {}
   }]
 }
 ```
@@ -566,7 +565,7 @@ path, return to the last confirmed parent listing rather than guessing. Search i
 case-insensitive literal matching within one specified file or directory listing,
 not recursive repository search. Host filesystem paths are not included.
 
-The tail does not serialize binding parameters, grant URLs/routes, module allowlists
+The tail does not serialize binding parameters, HTTP implementation details, module allowlists
 or tool imports. Models learn capabilities from the exposed tool contracts; those
 implementation details remain in host configuration and execution authorization,
 not model instructions. Binding provenance contains only Project/session/revision,
@@ -574,12 +573,9 @@ Agent name, BOT instance and conversation identity.
 
 The common guest context is deliberately capability-backed:
 
-- `ctx.services.call(name, input)`: uses the current binding's named `services`
-  transport configuration (HTTP or inbox). It requires no entry-module capability
-  grant. HTTP services fix HTTPS origin/routes and optional body/query schemas and
-  header names; inbox services fix a current-Project target. Unknown ids or missing
-  required inputs fail. SDK code reads known Project refs for authentication; old
-  static BOT credential injection is rejected.
+- Global `fetch(url, init)`: deployed tools can make public HTTPS
+  requests, including POST, from the restricted child. There are no binding
+  HTTP or inbox service grants. Mock runner tests use `fetch:<URL>` fixtures instead.
 - `shadow/sdk` and relative JS/TS helpers are the only public imports. BOT
   `allowedModules`, tool `imports`, `hostCapabilities` and binding `sdkCapabilities`
   are removed, not aliases. General Skill/Signal/script imports remain independent.
@@ -612,7 +608,7 @@ The common guest context is deliberately capability-backed:
   operations (including arbitrary sends/destinations) fail closed; normal replies
   use SessionManager's existing output pipeline and audience checks.
 - `ctx.log.info/warn/error(message)`: bounded BOT-prefixed host logging. Do not log
-  sensitive service results. Raw tokens and platform clients are never provided.
+  sensitive fetch responses. Raw platform clients are never provided.
 - `ctx.signal`: a lifetime marker (`aborted`, `throwIfAborted`), not a full DOM
   AbortSignal/event API. Parent cancellation terminates the child and passes a real
   abort signal to host callbacks. Current revision/authorization is checked before
@@ -642,7 +638,7 @@ In addition to the shared Bot-wide read grant, optional Discord scopes are
 validated Discord binding contract (`src/channels/integration-contract.ts`): stable
 UUID `id`, connection `botInstanceId`, verified `botUserId`, `target` channel/guild
 or DM user, `enabled`, `trigger`, `participants`, `tools`, `readDomains`,
-`inheritThreads`, `manage`, and optional processor/observation/history/services.
+`inheritThreads`, `manage`, and optional processor/observation/history.
 Do not supply `agentId` or `epochRevision`: the host derives identity and deployment
 epoch. Discord bindings may only narrow the Bot’s Discord domain and history ceilings. Role IDs,
 Bot identity and selected history channels are revalidated before and after the
@@ -656,8 +652,7 @@ live audiences. Directory lifecycle unification does not relax these controls.
 Use the on-demand `credential_request` tool in a direct authenticated owner Web
 session with `{secretRef, purpose}` only. The private entry card belongs to that
 Project and requesting session. Never put credential values in chat or package
-files. Saving returns only a reference/status; service configuration and deployment
-still require their separate owner approval. Authenticated, no-store
+files. Saving returns only a reference/status; source editing and deployment remain separate actions. Authenticated, no-store
 `/api/credential-requests` and `/api/credentials` replace the former resource-prefixed
 credential endpoints. An approved Child desktop client may view, submit or cancel
 a pending request on Main using its device UI grant; general credential CRUD
@@ -700,7 +695,7 @@ Personal BOTs still have no authored custom tool modules.
 
 `ctx.crypto.base64url(text)` and
 `ctx.crypto.sign({algorithm:'RS256',privateKey,data})` provide UTF-8 encoding and
-RSA-SHA256 signing (RSA >=2048 bits), without Node/fs/process or arbitrary fetch.
+RSA-SHA256 signing (RSA >=2048 bits), without Node/fs/process.
 
 `ctx.sensitiveCache` provides `get` (JSON or null), `set`, `invalidate` and
 `getOrCreate` with singleflight, failure/cancellation cleanup, 1..3600000ms TTL,
@@ -711,64 +706,46 @@ and deletion retire old namespaces. Restart discards memory; out-of-process edit
 are not watched. Include remote installation/repository/scope in keys; choose TTL
 below expiry and never cache business mutations.
 
-HTTP authentication uses `ctx.services.call` with explicit lowercase `headers`.
-Service `allowedHeaders` restricts which names may be supplied. Header values reject
-CR/LF/control bytes; Host, Cookie, connection/proxy/sec fields and host-owned
-Accept/User-Agent/Content-Type headers cannot be overridden. DNS-pinned public
-HTTPS, redirect rejection, byte/timeout limits, endpoint/route/body authorization,
-Project/binding checks and mutation idempotency remain enforced.
+HTTP authentication uses explicit headers. There are no host credentials,
+cookie jar, proxy integration, or per-BOT origin/route/header lists. The
+transport checks public DNS addresses at connect time, including on redirects,
+and owns routing/framing headers. Use URL strings, header records or pairs,
+optional string or binary buffer bodies, and redirect mode. Response metadata is available before
+reading the body. Use `for await (const chunk of response.body)` for incremental
+`Uint8Array` chunks, or `arrayBuffer()`, `text()` or `json()` to buffer the whole
+body in the guest. Body chunks are transferred on demand, with no fixed total response-body limit.
+Fetch counts once per request, not once per chunk. Uploads accept strings or binary buffers, not request streams. The host
+assembles the body from IPC chunks before sending it. Breaking iteration cancels upstream. Cancelling the BOT,
+or finishing without reading the body, closes outstanding streams.
 
-Token acquisition has its own HTTP grant with `sensitiveResponse:true`, only GET
-or POST `effect:'read'` routes, and **no idempotencyKey**. The response is delivered
-to the authorized SDK unchanged, registered for accidental-disclosure filtering,
-and never persisted as a business receipt. Acquisition data deliberately bypasses
-business-output filtering even when a repeated exchange returns an already-known
-token; ordinary outputs, logs and persisted business responses remain filtered.
-Failed acquisition bodies/diagnostics do not escape to SDK
-errors. Normal known-sensitive outputs/logs/storage/channel/host callback payloads
-are filtered; HTTP responses are also filtered before durable business receipts.
-SDK service errors expose only a generic message and allowlisted HTTP `status`,
-not upstream diagnostics or credentials. A 401 invalidates only when the script
-explicitly calls `invalidate`; no request is silently retried by the host.
-
-**Migration is manual and fail-closed; no credentials/configurations/deployments
-are rewritten or deleted.** The old BOT binding grant:
-
-```json
-{"id":"api","kind":"http","origin":"https://api.example.com","routes":[{"method":"GET","path":"/items"}],"credential":{"secretRef":"api-key","header":"Authorization","prefix":"Bearer "}}
-```
-
-must remove `credential`, add `allowedHeaders:["authorization"]`, and move from
-binding `grants` to `services`. Delete BOT `allowedModules`, tool `imports`,
-`hostCapabilities` and binding `sdkCapabilities`; import only `shadow/sdk`. Legacy
-fields and pseudo-package imports produce explicit migration errors. No dual
-alias or automatic publication exists. This expands code access to all known
-current-Project secret refs and all SDK methods, not arbitrary network/Node/fs.
-The tool becomes:
+**Migration is manual and fail-closed.** Remove `binding.services` and replace
+`ctx.services.call` with `fetch` for HTTPS. An old inbox service is not an HTTP
+endpoint and does not migrate to fetch. Legacy BOT `allowedModules`, tool
+`imports`/`capabilities`/`grants`, `hostCapabilities`, and binding
+`grants`/`sdkCapabilities` remain rejected. No credential, config or deployment
+is automatically rewritten or published. The tool can use an existing Project
+credential ref without embedding its value in source:
 
 ```ts
 const token = await ctx.secrets.get('api-key')
-return ctx.services.call('api', {
-  method: 'GET', path: '/items', headers: { authorization: `Bearer ${token}` },
+const response = await fetch('https://api.example.com/items', {
+  headers: { authorization: `Bearer ${token}` }, redirect: 'error',
 })
+if (!response.ok) throw new Error(`API returned ${response.status}`)
+return await response.json()
 ```
 
-For an API key use `allowedHeaders:["x-api-key"]` and
-`headers:{'x-api-key':token}`; a static header uses its reviewed lowercase name
-and desired prefix. Never copy a value into source, tool arguments or ordinary
-storage. Existing mutation calls still need stable `idempotencyKey` and no blind
-retry after an uncertain result. Receipt request hashes include supplied headers;
-rotating authentication under an existing key can produce `idempotency_conflict`.
-Reconcile the original operation rather than bypassing that protection with a new
-key or retaining an expired token. An obsolete deployed BOT is quarantined until
-its source is migrated and explicitly reloaded. **Signal providers retain their
-separate internal static credential contract**; this change does not migrate or
-remove Signal state and does not permit BOTs to declare that legacy field.
+A status such as 401 is a response, not an RPC error. Invalidate sensitive cache
+entries explicitly; do not automatically replay uncertain writes. Fetch has no
+host idempotency ledger. Do not output or persist raw acquisition responses;
+put validated tokens in the sensitive cache. An obsolete deployed BOT remains
+quarantined until its source is migrated and explicitly reloaded. Signal and
+non-BOT script broker contracts remain unchanged.
 
 The disabled, unsubscribed [GitHub App SDK example](../src/skills/builtin/bot-sdk/resources/github-app/BOT.md)
 with [configuration](../src/skills/builtin/bot-sdk/resources/github-app/bot.json) and
 [source](../src/skills/builtin/bot-sdk/resources/github-app/github-app.ts.txt) builds RS256 JWTs in SDK code and
-exchanges them through a fixed-origin/path/body-schema grant. Change all example
+exchanges them using a direct HTTPS POST. Change all example
 identifiers, repository/permission constraints and the cache key consistently;
 request the PEM with private credential entry (select **Private PEM key**, visible
 while editing), then obtain separate owner authorization for the binding and
@@ -1054,7 +1031,7 @@ search are not supported. The maintenance [QQ API reference](qq-api.md) links to
 `src/skills/builtin/qq-api/SKILL.md`.
 
 The guide distinguishes model tools from approved module callbacks, and documents
-received-journal messages/ack/retry, original-conversation text send, wake, services,
+received-journal messages/ack/retry, original-conversation text send, wake, public HTTPS fetch,
 storage and bounded Work/watermark examples. There are no QQ platform history,
 message-get or attachment-download callbacks. Native quotes/attachment references
 and host passive reply limits do not imply arbitrary history or byte-read access.

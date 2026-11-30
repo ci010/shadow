@@ -97,5 +97,5 @@ test('legacy BOT permission fields fail explicitly instead of retaining a second
   assert.throws(() => parseBot(botFiles('', {bindings:[{...binding,services:[
     {id:'api',kind:'http',origin:'https://example.com',routes:[{method:'GET',path:'/read'}]},
     {id:'api',kind:'http',origin:'https://another.example.com',routes:[{method:'GET',path:'/read'}]},
-  ]}]})), /Duplicate binding service id/)
+  ]}]})), /BOT binding.services was removed/)
 })

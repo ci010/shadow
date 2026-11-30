@@ -16,6 +16,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { types } from 'node:util'
 import { registerTypeScriptLoader } from '../utils/typescript.ts'
+import { isBotFetchBroker, isBotFetchContinuation } from './bot-fetch-frames.ts'
 import { checkTextSize, decodeJson, encodeJson } from './json-boundary.ts'
 import {
   callFailureMessage, ParentPacketSchema, validateImports,
@@ -30,6 +31,7 @@ let javascript = false
 let testDiagnostics = false
 let idleScript = false
 let calls = 0
+let sequence = 0
 const pending = new Map<number, { resolve: (json: string) => void; reject: (error: Error) => void }>()
 const callFailures = new WeakMap<object, CallFailure>()
 
@@ -121,7 +123,8 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
   const loads = new Map<vm.Module, Promise<void>>()
   const call = async (name: string, input: unknown = {}, inference = false, raw = false): Promise<unknown> => {
     if (failed || completed) throw new Error('Execution ended.')
-    if (++calls > packet.maxCalls) {
+    const bot = packet.botFetchFrames === true && !inference && isBotFetchBroker(packet.policy, name)
+    if (!bot && ++calls > packet.maxCalls) {
       fail('capability_limit')
       throw new Error('Module call limit exceeded.')
     }
@@ -132,7 +135,11 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
       fail('invalid_json')
       throw new Error('Invalid module input.')
     }
-    const id = calls
+    if (bot && !isBotFetchContinuation(JSON.parse(json)) && ++calls > packet.maxCalls) {
+      fail('capability_limit')
+      throw new Error('Module call limit exceeded.')
+    }
+    const id = ++sequence
     process.channel?.ref()
     const result = new Promise<string>((resolve, reject) => pending.set(id, { resolve, reject }))
     send(inference ? { type: 'infer', id, json } : { type: 'call', id, name, json })

@@ -1,5 +1,4 @@
 import { ZodError } from 'zod'
-import { assertBotManagementAccess } from './access.ts'
 import { BotHostScopeSchema, type BotHostScope, type BotHostCapability } from './host-contract.ts'
 import { DISCORD_READ_OPERATIONS, feishuHistoryArguments, feishuMessageArguments, type ChannelOperationRequest, type ChannelOperationContext } from '../channels/operations.ts'
 import { createHash } from 'node:crypto'
@@ -7,7 +6,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, readdir
 import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { assertPrivateFileBoundary } from '../utils/private-document.ts'
-import { freeze, BotDeployments, type BotDeployment } from './deployments.ts'
+import { BotDeployments, type BotDeployment } from './deployments.ts'
 import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import { executeBotTool } from './tool-runtime.ts'
@@ -16,7 +15,7 @@ import { parseAgentFile } from '../agent/types/parse.ts'
 import { conversationBindingKey, type ResolvedConversationPolicy } from './contracts.ts'
 import type { ChannelAddress } from '../bus/events.ts'
 import type { ExecutionContext } from '../tools/context.ts'
-import type { CapabilityBroker } from '../execution/grants.ts'
+import { botFetch, type BotFetchTransport } from './fetch.ts'
 import type { IntegrationAgent, DiscordBinding } from '../channels/integration-contract.ts'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -27,8 +26,7 @@ export const publishedBotIntegrationId = (id: string) => { const h = digest(['bo
 
 /** Directory-backed BOT policy adapter. No source or release snapshots are persisted in policy JSON. */
 export class DirectoryBots {
-  constructor(readonly deployments: BotDeployments, private broker?: CapabilityBroker) {}
-  setBroker(broker: CapabilityBroker): void { this.broker = broker }
+  constructor(readonly deployments: BotDeployments, private readonly fetchTransport: BotFetchTransport = botFetch) {}
   readonly sensitiveCache = new BotSensitiveCache()
   private disposed = false
   disposeSensitiveCache(): void { this.disposed = true; this.sensitiveCache.close() }
@@ -135,7 +133,7 @@ export class DirectoryBots {
     const matches = this.definitions().filter(({ bot }) => bot.mode === 'service').flatMap(({ bot, deployment }) => bot.bindings.flatMap(binding => {
       if (binding.platform === 'discord' || conversationBindingKey(binding) !== conversationBindingKey(address)) return []
       // Receive configuration belongs to the BOT handler, not Session tool grants.
-      const { tools, trigger: _trigger, services: _services, ...rawData } = binding
+      const { tools, trigger: _trigger, ...rawData } = binding
       const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
       const data = { ...rawData, ...(upper ? { allowFrom: binding.allowFrom ? binding.allowFrom.filter(id => upper.includes(id)) : upper } : {}) }
       const agent = parseAgentFile(`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id), defaultMode:'session', allowedTools:tools, allowedModules:[]})}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
@@ -158,50 +156,13 @@ export class DirectoryBots {
         execution:'restricted',tools,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot),discordHistory:bot.discordHistory,skills:bot.skills ?? [],
         version:deployment.revision,publishedAt:new Date(0).toISOString() })
       for (const binding of selected) {
-        const {platform: _platform,services: _services,...data} = binding
+        const {platform: _platform,...data} = binding
         const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
         bindings.push({...data,grants:[],readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
       }
     }
     if (new Set(bindings.map(binding => binding.id)).size !== bindings.length || new Set(bindings.map(binding => JSON.stringify([binding.botInstanceId,binding.target]))).size !== bindings.length) throw new Error('Discord conversation is owned by multiple BOT deployments.')
     return {agents,bindings}
-  }
-  /** Owner diagnostic execution has no channel actor and cannot call channel,
-   * storage or host operations. Never route it through a fabricated sender. */
-  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, files: Record<string,string>) {
-    assertBotManagementAccess(this.deployments.projectId, context, () => {})
-    const current = freeze(files)
-    if (current.revision !== revision) throw new Error('BOT source revision changed.')
-    const bot = parseBot(current.files)
-    if (bot.id !== id) throw new Error('BOT source identity mismatch')
-    const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === bindingKey)
-    const tool = bot.tools.find(value => value.name === name)
-    if (!binding || !tool || !binding.tools.includes(name)) throw new Error('Tool is not granted by the frozen binding')
-    // Read-runner lifecycle checks only: authorization and revision are entry checks.
-    // Normal channel execution below retains its live authorization callbacks.
-    const check = () => {
-      context.signal.throwIfAborted()
-      if (this.disposed) throw new Error('BOT runtime stopped.')
-    }
-    check()
-    return executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools:binding.tools,
-      authorize:check,
-      ...(this.resolveSecret && this.credentialEpoch ? {sensitive:{
-        projectId:this.deployments.projectId,botId:id,revision,bindingKey,
-        cache:this.sensitiveCache,resolveSecret:this.resolveSecret,credentialEpoch:this.credentialEpoch,
-      }} : {}),
-      sensitiveService: name => !!binding.services.find(grant => grant.id === name && grant.kind === 'http' && grant.sensitiveResponse),
-      services:async(name,input,signal,sanitize) => {
-        check()
-        const grant = binding.services.find(grant => grant.id === name)
-        if (!grant || grant.kind !== 'http' || !this.broker) throw new Error('Owner read service denied')
-        // Filter the actual broker grant, not merely a model-supplied method.
-        const routes = grant.routes.filter(route => route.method === 'GET' || route.method === 'POST' && route.effect === 'read')
-        if (!routes.length || Object.hasOwn(input,'idempotencyKey')) throw new Error('Owner read runner forbids writes and receipt keys')
-        const result = await this.broker.execute({...grant,routes},input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey,revision,signal,assertCurrent:check,sanitizeResponse:sanitize})
-        check(); return result
-      },
-    })
   }
   customTools(name: string) { return this.definitions().find(({bot}) => agentName(bot.id) === name)?.bot.tools ?? [] }
   async execute(botId: string, revision: string, allowedTools: readonly string[], name: string, args: Record<string,unknown>, context: ExecutionContext, bindingId?:string, authorize?: (signal:AbortSignal)=>Promise<void>, discordRead?: (operation: typeof DISCORD_READ_OPERATIONS[number], input: Record<string,unknown>, signal: AbortSignal, bytes: boolean) => Promise<unknown>) {
@@ -240,16 +201,6 @@ export class DirectoryBots {
       writeFileSync(temporary,text,{mode:0o600}); renameSync(temporary,file)
       return {ok:true}
     }
-    const services = async (grantId:string,input:Record<string,unknown>, signal:AbortSignal, sanitize: (value: unknown) => unknown) => {
-      check()
-      const address = context.channelAddress
-      const binding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
-      if (!binding) throw new Error('No service grant on this BOT binding.')
-      const grant = binding.services.find(grant => grant.id === grantId)
-      if (!grant) throw new Error('Service is not granted to this BOT binding.')
-      if (!this.broker) throw new Error('BOT service broker unavailable.')
-      return this.broker.execute(grant,input,{sessionId:context.sessionId,inputId:context.messageId,toolCallId:context.toolCallId ?? context.messageId,bindingKey:binding.platform === 'discord' ? binding.id : conversationBindingKey(binding),revision,signal,assertCurrent:check,sanitizeResponse:sanitize})
-    }
     const address = context.channelAddress
     const sdkBinding = bot.bindings.find(binding => binding.platform === 'discord' ? binding.id === bindingId : address && conversationBindingKey(binding) === conversationBindingKey(address))
     const sdkAllowed = !!sdkBinding && sdkBinding.enabled && bindingSubscribed(bot, sdkBinding)
@@ -262,8 +213,8 @@ export class DirectoryBots {
         bindingKey: sdkBinding.platform === 'discord' ? sdkBinding.id : conversationBindingKey(sdkBinding),
         cache: this.sensitiveCache, resolveSecret: this.resolveSecret, credentialEpoch: this.credentialEpoch,
       } } : {}),
-      sensitiveService: id => !!sdkBinding?.services.find(grant => grant.id === id && grant.kind === 'http' && grant.sensitiveResponse),
-      authorize:async(_request,signal) => {check();if (!sdkAllowed) throw new Error('SDK binding/Project scope denied');this.assertExecution(botId);await authorize?.(signal);check()},services,storage,
+      fetch:this.fetchTransport,
+      authorize:async(_request,signal) => {check();if (!sdkAllowed) throw new Error('SDK binding/Project scope denied');this.assertExecution(botId);await authorize?.(signal);check()},storage,
       host: async (operation, input, signal) => {
         check()
         const address = context.channelAddress

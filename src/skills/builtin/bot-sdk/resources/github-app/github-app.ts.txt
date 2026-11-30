@@ -17,13 +17,13 @@ export async function installationToken(ctx: BotToolContext): Promise<string> {
       await ctx.crypto.base64url(JSON.stringify({ iss: policy.appId, iat: now - 60, exp: now + 540 })),
     ].join('.')
     const jwt = unsigned + '.' + await ctx.crypto.sign({ algorithm: 'RS256', privateKey, data: unsigned })
-    const response = await ctx.services.call('exchange', {
-      method: 'POST', path: `/app/installations/${policy.installationId}/access_tokens`,
-      headers: { authorization: `Bearer ${jwt}` },
-      body: { repositories: policy.repositories, permissions: policy.permissions },
-      // No idempotencyKey: explicitly approved read-acquisition grant, no durable token receipt.
-    }) as { body: { token: string; expires_at: string } }
-    const { token, expires_at } = response.body
+    const response = await fetch(`${policy.origin}/app/installations/${policy.installationId}/access_tokens`, {
+      method: 'POST', redirect: 'error',
+      headers: { authorization: `Bearer ${jwt}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ repositories: policy.repositories, permissions: policy.permissions }),
+    })
+    if (!response.ok) throw new Error(`Token exchange failed: ${response.status}`)
+    const { token, expires_at } = await response.json() as { token: string; expires_at: string }
     const expiresAt = Date.parse(expires_at)
     if (typeof token !== 'string' || !token || !Number.isFinite(expiresAt) || expiresAt <= Date.now() + ttlMs || expiresAt > Date.now() + 65 * 60_000)
       throw new Error('Invalid installation credential lifetime')
@@ -39,12 +39,11 @@ export async function installationToken(ctx: BotToolContext): Promise<string> {
 export default defineTool({
   async execute(_args, ctx) {
     const token = await installationToken(ctx)
-    try {
-      return await ctx.services.call('issues', { method: 'GET', path: '/repos/example-owner/example-repo/issues', headers: { authorization: `Bearer ${token}` } })
-    } catch (error) {
-      // Invalidate only. Never automatically replay writes or uncertain operations.
-      if ((error as { status?: number }).status === 401) await ctx.sensitiveCache.invalidate(cacheKey)
-      throw error
-    }
+    const response = await fetch(`${policy.origin}/repos/example-owner/example-repo/issues`, {
+      redirect: 'error', headers: { authorization: `Bearer ${token}` },
+    })
+    if (response.status === 401) await ctx.sensitiveCache.invalidate(cacheKey)
+    if (!response.ok) throw new Error(`Issue listing failed: ${response.status}`)
+    return await response.json()
   },
 })

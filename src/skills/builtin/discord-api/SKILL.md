@@ -117,7 +117,7 @@ only a small receipt. No arbitrary GitHub capability or write permission is adde
       const file = await ctx.channel.attachmentBytes({
         messageId:args.messageId, attachmentId:args.attachmentId});
       // file.bytes is Uint8Array. Encode it here only as your reviewed service's
-      // exact body schema requires; ctx.services.call is the sole HTTP route.
+      // downstream API requires; public HTTPS uses global fetch.
       return {filename:file.filename,size:file.size};
     }});
 
@@ -126,8 +126,7 @@ v:skills/bot-sdk; mock response key `channel:discord_attachment_bytes` is
 `{base64:'AP8NCg==',filename:'fixture.bin',mime:'application/octet-stream',size:4}`.
 Use only synthetic fixture bytes. `agent_tool_test` does not run defineTool.
 Do not deploy a second BOT onto an already-owned public channel to test it.
-`run-read` deliberately has no admitted channel actor and cannot download real
-attachments; real byte access is only available in a genuinely admitted BOT turn.
+Real attachment byte access requires an admitted BOT turn.
 
 ## Authorization and continuity
 The current binding, identity/revision and connection must remain valid. Live

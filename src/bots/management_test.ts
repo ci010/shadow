@@ -26,7 +26,7 @@ function fixture(t:TestContext) {
   const context={projectId:'p',sessionId:'web:owner',physicalSessionId:'physical',channel:'web',senderId:'owner',inputSource:'user',admin:true,tools,signal:new AbortController().signal} as ExecutionContext
   let fail = false, asks = 0
   const ask: Tool<ToolResult> = { name: 'ask', description: 'Forbidden extra approval', parameters: { type: 'object', properties: {} }, execute: async () => { asks++; throw new Error('No extra approval permitted') } }
-  const options={pending:new Map<string,unknown>(),projectId:'p',deployments,runtime,folders:{acquireAccess:()=>()=>{},requireAvailable:async()=>({id:'folder',name:'source',path:source,createdAt:new Date().toISOString()}),list:()=>[]},ask,canAuthor:(id:string):boolean=>id==='web:owner',validate:async(_files:Record<string,string>,_signal:AbortSignal)=>{if(fail)throw new Error('live authority changed')},publish:async<T>(_id:string,change:()=>Promise<T>)=>change(),changed:(_ids:string[])=>{}}
+  const options={pending:new Map<string,unknown>(),projectId:'p',deployments,folders:{acquireAccess:()=>()=>{},requireAvailable:async()=>({id:'folder',name:'source',path:source,createdAt:new Date().toISOString()}),list:()=>[]},ask,canAuthor:(id:string):boolean=>id==='web:owner',validate:async(_files:Record<string,string>,_signal:AbortSignal)=>{if(fail)throw new Error('live authority changed')},publish:async<T>(_id:string,change:()=>Promise<T>)=>change(),changed:(_ids:string[])=>{}}
   const tool=botPackageTool(options)
   return {root,source,save,deployments,runtime,context,options,tool,get asks(){return asks},fail:()=>{fail=true},reload:()=>tool.execute({action:'reload',folderId:'folder',summary:'Update support instructions'},context)}
 }
@@ -353,7 +353,7 @@ test('owner can replace an authentic legacy credential deployment with a strict 
   assert.deepEqual(f.runtime.definitions(), [])
   const result = JSON.parse(await f.reload() as string)
   assert.equal(result.status, 'deployed'); assert.equal(result.changes.permissionBaseline, 'unknown')
-  assert.deepEqual(f.runtime.definition('support')!.bindings[0].services, [])
+  assert.equal(Object.hasOwn(f.runtime.definition('support')!.bindings[0],'services'),false)
   assert.match(result.changes.execution, /SDK code can read current-Project raw credentials/)
 })
 
@@ -382,51 +382,4 @@ test('owner BOT test freezes source and uses production defineTool SDK with mock
     await assert.rejects(f.tool.execute(request,{...f.context,...patch}),/Web execution/)
   f.options.canAuthor = () => false
   await assert.rejects(f.tool.execute(request,f.context),/Web execution/)
-})
-
-
-test('real SDK diagnostic checks entry and exact source tuple without asking, never publishes', async t => {
-  const f = fixture(t)
-  const config = JSON.parse(files()['bot.json']!)
-  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts'}]
-  config.bindings[0].tools = ['probe']
-  const deployed = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(){return 42}})`})
-  for (const [name,text] of Object.entries(deployed.files)) writeFileSync(join(f.source,name),text)
-  const {conversationBindingKey} = await import('./contracts.ts')
-  const request = {action:'run-read',folderId:'folder',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
-  const result = JSON.parse(await f.tool.execute(request,f.context) as string)
-  assert.equal(result.result,42); assert.equal(result.synthetic,false)
-  assert.equal(f.deployments.list().length,0)
-  await assert.rejects(f.tool.execute({...request,revision:'wrong'},f.context),/source revision changed/)
-  await assert.rejects(f.tool.execute({...request,binding:'foreign'},f.context),/permission scope/)
-  for (const patch of [{projectId:'foreign'},{sessionId:'not-owner'},{channel:'discord'}])
-    await assert.rejects(f.tool.execute(request,{...f.context,...patch}),/Web execution/)
-  assert.equal(f.asks,0)
-  f.options.canAuthor = () => false
-  await assert.rejects(f.tool.execute(request,f.context),/Web execution/)
-})
-
-// Change the draft and owner state after entry but before SDK RPCs. The running
-// snapshot must still finish; neither folder/source nor ownership is re-read.
-test('run-read keeps its initial snapshot through draft and owner changes', async t => {
-  const f = fixture(t)
-  const config = JSON.parse(files()['bot.json']!)
-  config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts'}]
-  config.bindings[0].tools = ['probe']
-  const frozen = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from 'shadow/sdk'; export default defineTool({async execute(){return 42}})`})
-  for (const [name,text] of Object.entries(frozen.files)) writeFileSync(join(f.source,name),text)
-  const original = f.runtime.runOwnerReadTool.bind(f.runtime)
-  let reads = 0, authorChecks = 0
-  f.options.canAuthor = () => { authorChecks++; return true }
-  const available = f.options.folders.requireAvailable
-  f.options.folders.requireAvailable = async () => { reads++; return available() }
-  t.mock.method(f.runtime,'runOwnerReadTool',async (...args: Parameters<typeof original>) => {
-    writeFileSync(join(f.source,'probe.ts'),'invalid later draft')
-    f.options.canAuthor = () => { throw Error('Must not recheck owner during execution') }
-    return original(...args)
-  })
-  const {conversationBindingKey} = await import('./contracts.ts')
-  const result = JSON.parse(await f.tool.execute({action:'run-read',folderId:'folder',revision:frozen.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}},f.context) as string)
-  assert.equal(result.result,42)
-  assert.equal(reads,1); assert.equal(authorChecks,1); assert.equal(f.asks,0)
 })

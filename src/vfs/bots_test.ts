@@ -120,7 +120,7 @@ test('deployment status separates bindings/subscriptions/enablement and projects
     assert.deepEqual(await router.route(envelope), { kind: 'bot', id: 'support' })
     assert.equal(await router.route({ ...envelope, topic: 'group:two' }), undefined)
     assert.equal(calls, 1)
-    const oldTool = botPackageTool({ projectId: 'p', deployments: f.deployments, runtime: f.directory, folders: { list: () => [] }, canAuthor: () => true } as unknown as Parameters<typeof botPackageTool>[0])
+    const oldTool = botPackageTool({ projectId: 'p', deployments: f.deployments, folders: { list: () => [] }, canAuthor: () => true } as unknown as Parameters<typeof botPackageTool>[0])
     const old = JSON.parse(String(await oldTool.execute({ action: 'status' }, f.context)))
     assert.equal(old.deployments[0].revision, status.revision)
     assert.equal(old.deployments[0].previous, status.previous)

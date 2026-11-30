@@ -1,4 +1,3 @@
-import { prepareCapabilityHttpInput } from '../execution/grants.ts'
 import { discordHistoryArguments, discordMessageArguments, discordAttachmentArguments, feishuHistoryArguments, feishuMessageArguments } from '../channels/operations.ts'
 import { BotSensitiveCache } from './sensitive.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -48,14 +47,7 @@ export async function testBotTool(files: Record<string, string>, input: z.infer<
           resolveSecret:async(secretRef:string) => {const value = await mock('secrets',secretRef,{}); if (typeof value !== 'string') throw new Error('Mock secret must be a string'); return value},
           credentialEpoch:async()=>'synthetic-version',
         },
-        sensitiveService: name => !!binding.services.find(grant => grant.id === name && grant.kind === 'http' && grant.sensitiveResponse),
-        services: async (name, args) => {
-          const service = binding.services.find(service => service.id === name)
-          if (!service) throw new Error('Mock service is not configured')
-          if (service.kind === 'http') prepareCapabilityHttpInput(service, args)
-          else z.object({content:z.string().min(1).max(32768),idempotencyKey:z.string().min(1).max(256),reference:z.string().max(1024).optional()}).strict().parse(args)
-          return mock('services', name, args)
-        },
+        fetch: input => mock('fetch', input.url, input),
         channel: async (name, args) => {
           const operation = name === 'discord_attachment_bytes' ? 'discord_attachment_download' : name
           const schemas = binding.platform === 'discord' ? {discord_history:discordHistoryArguments,discord_message_get:discordMessageArguments,discord_attachment_download:discordAttachmentArguments} : binding.platform === 'feishu' ? {feishu_history:feishuHistoryArguments,feishu_message_get:feishuMessageArguments} : {}

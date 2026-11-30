@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, stringify } from 'yaml'
 import { z, ZodError } from 'zod'
 import { ResourceName } from '../execution/grant-contract.ts'
-import { parseBot, type BotDefinition } from './sdk.ts'
+import { BotSdkMigrationError, parseBot, type BotDefinition } from './sdk.ts'
 
 /** Pure development-source conversion, never publication or storage migration.
  * Callers must compare source with the active revision, back up outside the
@@ -47,7 +47,7 @@ export function botProposalBaseline(files: Record<string, string>): {
     // Audit-only legacy authority subtraction. Never rewrite deployment bytes or
     // convert a retired proposal grant into Work permission. The candidate must
     // still pass the ordinary strict parser and exact-content owner confirmation.
-    if (error instanceof ZodError) {
+    if (error instanceof BotSdkMigrationError) {
       const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(files['BOT.md']!)
       if (match) {
         const document = parseDocument(match[1]!, { uniqueKeys: true })
@@ -65,6 +65,7 @@ export function botProposalBaseline(files: Record<string, string>): {
             removed.push({ bindingIndex, id: legacy.id, inbox: legacy.inbox, repository: legacy.disclosurePolicy.repository })
             return false
           })
+          if (!binding.services.length) delete binding.services
         }
         if (removed.length) return { ...botProposalBaseline({ ...files, [header.config!]: JSON.stringify(config) }), removedProposalGrants: removed }
       }

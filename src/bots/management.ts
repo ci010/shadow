@@ -13,7 +13,6 @@ import type { Tool } from '../tools/tool.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
 import { BotDeployments } from './deployments.ts'
 import { BotSdkMigrationError, parseBotPackage, botReadResources, bindingSubscription, botSubscriptionKey, subscribedBindings, parseBot, type BotDefinition } from './sdk.ts'
-import { DirectoryBots } from './runtime.ts'
 import { snapshotBotDirectory, sourceUsesGit } from './directory.ts'
 import { botProposalBaseline } from './format.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
@@ -23,14 +22,13 @@ type InspectContext = (bot: BotDefinition, revision: string, binding?: BotDefini
 type Options = {
   channelSource?: (sessionId: string) => ChannelSource
   inventory?:()=>unknown
-  projectId: string; deployments: BotDeployments; runtime: DirectoryBots
+  projectId: string; deployments: BotDeployments
   folders: Pick<FolderRegistry,'acquireAccess'|'requireAvailable'|'list'>
   canAuthor: (sessionId:string) => boolean
   validate: (files:Record<string,string>,signal:AbortSignal) => Promise<void>
   pending: Map<string, unknown>
   publish: <T>(id:string,change:()=>Promise<T>, candidate?:BotDefinition) => Promise<T>; changed: (ids:string[]) => void
 }
-const runRequest = z.object({action:z.literal('run-read'),folderId:z.string().min(1).max(128),directory:z.string().max(1024).default(''),revision:z.string().min(1).max(128),binding:z.string().min(1).max(1024),tool:z.string().min(1).max(128),args:z.record(z.unknown())}).strict()
 const reloadRequest = z.object({action:z.literal('reload'),folderId:z.string().min(1).max(128),directory:z.string().max(1024).default(''),summary:z.string().trim().min(1).max(800)}).strict()
 const sourceRequest = z.object({action:z.literal('source'),folderId:z.string().min(1).max(128),directory:z.string().max(1024).default(''),channelSessionId:z.string().max(8192).optional()}).strict()
 const channelSourceRequest = z.object({action:z.literal('source'),channelSessionId:z.string().min(1).max(8192)}).strict()
@@ -62,8 +60,6 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
     facts.push(`${target}: trigger ${binding.trigger}`)
     facts.push(...resourceFacts(`${target}: inherits BOT-wide read grant:`, botReadResources(bot)))
     for(const name of binding.tools)facts.push(`${target}: tool ${name}`)
-    for(const grant of binding.services ?? [])facts.push(`${target}: ${grant.kind === 'http' ? grant.routes.map(route=>`${route.method} ${grant.origin}${route.path}`).join(', ') : 'inbox '+grant.sessionId+' (raw content)'}`)
-    for (const grant of binding.services) if (grant.kind === 'http') facts.push(`${target}: ${grant.id} headers ${(grant.allowedHeaders ?? []).join(',')} sensitiveResponse=${!!grant.sensitiveResponse}`)
     if(binding.platform==='discord'){
       facts.push(`${target}: participants ${binding.participants.everyone ? 'everyone' : [...binding.participants.userIds.map(id=>'user '+id),...binding.participants.roleIds.map(id=>'role '+id)].join(', ')}`)
       for(const domain of binding.readDomains)facts.push(`${target}: domain ${domain}`)
@@ -87,8 +83,8 @@ function disclosedBindings(bot: BotDefinition): unknown[] {
 
 export function botPackageTool(options: Options): Tool {
   return {name:'bot_package',optIn:true,
-    description:'Manage directory BOT source and deployment from authenticated owner Web Chat. test is mock-only, using the production restricted BOT SDK engine: requires source folderId, exact revision from source, binding key, tool and cases; no publication or real IO. run-read is a private source diagnostic requiring folderId, optional directory, exact source revision, binding scope key, tool and args; no deployment or channel assignment is required. Entry requires authenticated owner Web access in the current Project, without an extra confirmation. The exact initial source revision is executed as a fixed in-memory snapshot; later draft edits do not affect it. Only secrets/crypto/memory-cache and granted GET/POST effect:read HTTP are available, never channel/host/storage/writes. Do not execute real authentication without the owner choosing that action. create creates and publishes a new Service BOT with zero subscriptions. Edit BOT.md and its companion JSON using ordinary write, preserving other bindings/subscriptions, then reload to validate and publish one frozen snapshot. reload centrally checks current Project/Connection identity, permissions and conflicts again inside publication; source inspection is not a prerequisite and no revision argument is required. source resolves a trusted host-recorded channelSessionId without folderId when only origin addresses are needed; optionally supply folderId/directory to inspect existing BOT source too. Returns binding/subscription authoring addresses, not authorization. For Discord root assignment (including a referenced public thread), write the native parent channel binding with inheritThreads:true so root and public threads use the same BOT.md with independent sessions. Never substitute a category or inherit private threads. Preserve independent thread bindings; publication conflicts must be resolved explicitly, not by deleting bindings. Existing published inheritThreads:false remains unchanged until owner reassigns/edits and reloads. Choose other permissions explicitly in source, subject to BOT ceilings; readResources belongs at BOT level. status is compatibility inventory. Source edits alone never activate; reload does not restart the host or replay old inbox messages.',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['status','source','create','reload','test','run-read']},id:{type:'string'},prompt:{type:'string'},folderId:{type:'string'},directory:{type:'string'},summary:{type:'string'},channelSessionId:{type:'string'},revision:{type:'string'},binding:{type:'string'},tool:{type:'string'},args:{type:'object'},cases:{type:'array',items:{type:'object'},description:'Mock BOT test cases: {name,args,responses:{"kind:name":JSON},expected}. 1-12 cases. No real callbacks.'}},required:['action'],additionalProperties:false},
+    description:'Manage directory BOT source and deployment from authenticated owner Web Chat. test is mock-only, using the production restricted BOT SDK engine: requires source folderId, exact revision from source, binding key, tool and cases; no publication or real IO. create creates and publishes a new Service BOT with zero subscriptions. Edit BOT.md and its companion JSON using ordinary write, preserving other bindings/subscriptions, then reload to validate and publish one frozen snapshot. reload centrally checks current Project/Connection identity, permissions and conflicts again inside publication; source inspection is not a prerequisite and no revision argument is required. source resolves a trusted host-recorded channelSessionId without folderId when only origin addresses are needed; optionally supply folderId/directory to inspect existing BOT source too. Returns binding/subscription authoring addresses, not authorization. For Discord root assignment (including a referenced public thread), write the native parent channel binding with inheritThreads:true so root and public threads use the same BOT.md with independent sessions. Never substitute a category or inherit private threads. Preserve independent thread bindings; publication conflicts must be resolved explicitly, not by deleting bindings. Existing published inheritThreads:false remains unchanged until owner reassigns/edits and reloads. Choose other permissions explicitly in source, subject to BOT ceilings; readResources belongs at BOT level. status is compatibility inventory. Source edits alone never activate; reload does not restart the host or replay old inbox messages.',
+    parameters:{type:'object',properties:{action:{type:'string',enum:['status','source','create','reload','test']},id:{type:'string'},prompt:{type:'string'},folderId:{type:'string'},directory:{type:'string'},summary:{type:'string'},channelSessionId:{type:'string'},revision:{type:'string'},binding:{type:'string'},tool:{type:'string'},cases:{type:'array',items:{type:'object'},description:'Mock BOT test cases: {name,args,responses:{"kind:name":JSON},expected}. 1-12 cases. Fetch fixture keys use fetch:<URL> and values {status,body?,headers?}. No real callbacks.'}},required:['action'],additionalProperties:false},
     execute:async(raw,context) => {
       context.signal.throwIfAborted()
       assertBotManagementAccess(options.projectId, context, id => {
@@ -96,7 +92,7 @@ export function botPackageTool(options: Options): Tool {
       })
       if (raw.action === 'status') {
         z.object({action:z.literal('status')}).strict().parse(raw)
-        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, config: bot.json, mode, Service model/temperature/maxTokens/thinking/reasoningEffort OR Personal agent} + JSON subscriptions/bindings/tools/services/skills/read scopes + tool modules; whole legacy JSON behavior supported temporarily, mixed/duplicate fields rejected',receivePolicy:'Service QQ/Feishu bindings own trigger: mention (default) or all. Connection triggerMode is not inherited. Existing Service packages without trigger narrow to mention; explicitly configure all if that behavior is intended.'})
+        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, config: bot.json, mode, Service model/temperature/maxTokens/thinking/reasoningEffort OR Personal agent} + JSON subscriptions/bindings/tools/skills/read scopes + tool modules; whole legacy JSON behavior supported temporarily, mixed/duplicate fields rejected',receivePolicy:'Service QQ/Feishu bindings own trigger: mention (default) or all. Connection triggerMode is not inherited. Existing Service packages without trigger narrow to mention; explicitly configure all if that behavior is intended.'})
       }
       if (raw.action === 'create') {
         const input = createRequest.parse(raw), parts = input.directory.split('/')
@@ -129,7 +125,7 @@ export function botPackageTool(options: Options): Tool {
         parseChannelSource(target, input.channelSessionId, options.projectId)
         return JSON.stringify({channelSource:target,addresses:channelSourceAddresses(target, []),note:'Read-only host origin evidence, not permissions. Edit BOT source with write, then reload.'})
       }
-      const input = raw.action === 'run-read' ? runRequest.parse(raw) : raw.action === 'test' ? botToolTestSchema.parse(raw) : raw.action === 'source' ? sourceRequest.parse(raw) : reloadRequest.parse(raw)
+      const input = raw.action === 'test' ? botToolTestSchema.parse(raw) : raw.action === 'source' ? sourceRequest.parse(raw) : reloadRequest.parse(raw)
       const target = 'channelSessionId' in input && input.channelSessionId ? options.channelSource?.(input.channelSessionId) : undefined
       if ('channelSessionId' in input && input.channelSessionId && !target) throw new Error('Referenced passive channel session is unavailable in this Project')
       if (target) parseChannelSource(target, 'channelSessionId' in input ? input.channelSessionId : undefined, options.projectId)
@@ -146,17 +142,7 @@ export function botPackageTool(options: Options): Tool {
         frozen = options.deployments.freeze(snapshotBotDirectory(path))
         if (input.action === 'source') {
           const parsed = parseBotPackage(frozen.files)
-          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test and run-read require this exact source revision and binding scope key. reload alone needs no revision preflight. Source declarations are not diagnostic authorization; run-read requires authenticated owner Web access in this Project, not deployment or an extra confirmation.' })
-        }
-        if (input.action === 'run-read') {
-          // Execute the initially validated snapshot, never a later draft.
-          if (frozen.revision !== input.revision) throw new Error('BOT source revision changed; inspect source again')
-          const bot = parseBot(frozen.files)
-          const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === input.binding)
-          const tool = bot.tools.find(value => value.name === input.tool)
-          if (!binding || !tool || !binding.tools.includes(tool.name)) throw new Error('Source permission scope must declare the selected tool; inspect source testBindings (no deployment required)')
-          const result = await options.runtime.runOwnerReadTool(bot.id,input.revision,input.binding,input.tool,input.args,context,frozen.files)
-          return JSON.stringify({synthetic:false,mode:'real-read',revision:input.revision,binding:input.binding,tool:input.tool,module:tool.module,result})
+          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test requires this exact source revision and binding scope key. reload alone needs no revision preflight.' })
         }
         gitSource = sourceUsesGit(path)
       } finally {release()}
@@ -208,11 +194,11 @@ export function botPackageTool(options: Options): Tool {
         previousContent:current?.revision ?? null,exactContent:frozen.revision,fileCount:Object.keys(frozen.files).length,
         affected,permissionBaseline:unknownBaseline ? 'unknown' : 'known',
         addedPermissions:unknownBaseline ? null : added,removedPermissions:unknownBaseline ? null : removed,candidatePermissions:[...newAuthority],
-        credentialDisclosure:'Management summaries never disclose credential values. BOT SDK code can read any known current-Project credential ref and exfiltrate it; redaction only mitigates accidental output leaks. Service header allowlists, origins, routes and body restrictions remain visible.',
+        credentialDisclosure:'Management summaries never disclose credential values. BOT SDK code can read any known current-Project credential ref and exfiltrate it; redaction only mitigates accidental output leaks. Deployed custom tools can make public HTTPS requests without per-binding transport configuration.',
         mode:bot.mode,agent:bot.agent,bindings:disclosedBindings(bot),subscriptions:subscribedBindings(bot).map(bindingSubscription),subscriptionMigration:bot.subscriptions === undefined ? 'legacy bindings (same authority)' : 'explicit',toolDeclarations:bot.tools.map(({name,description,parameters})=>({name,description,parameters})),
         readDomains:bot.readDomains ?? [],readResources:botReadResources(bot) ?? null,discordHistory:bot.discordHistory ?? null,
         storage:'BOT- and binding-scoped mutable data, separate from immutable deployment files',
-        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime; SDK code can read current-Project raw credentials (malicious code can exfiltrate them); no raw platform clients and no source executes during deployment'}
+        execution:bot.mode === 'personal' ? 'Ordinary role tools/context and BOT prompt; no custom modules. Explicit inbox assignment does not establish owner identity.' : 'Restricted child runtime; SDK code can read current-Project raw credentials (malicious code can exfiltrate them); public HTTPS fetch without ambient credentials; no raw platform clients and no source executes during deployment'}
       // Direct authenticated authoring is the authorization. Snapshot integrity,
       // live scope validation and the publication fence remain technical checks;
       // no second native ask/approval or pending activation state is introduced.

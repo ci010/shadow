@@ -28,7 +28,7 @@ test('capability backed context works and rechecks authorization for each host c
   let checks = 0
   const seen: unknown[] = []
   const result = await executeBotTool(options(tool(`
-    const result = await ctx.services.call('lookup', {text: args.text});
+    const result = await (await fetch('https://example.com/lookup', {method:'POST', headers:{'X-Probe':'yes'}, body:JSON.stringify(args)})).text();
     await ctx.channel.call('reply', {text: result});
     await ctx.storage.set('key', result);
     const stored = await ctx.storage.get('key');
@@ -38,35 +38,40 @@ test('capability backed context works and rechecks authorization for each host c
     return {stored, aborted:ctx.signal.aborted};
   `), {
     authorize: () => { checks++ },
-    services: async (name, input) => { seen.push([name, input]); return 'found' },
+    fetch: async input => { assert.equal(input.method,'POST'); assert.equal(input.body, JSON.stringify({text:'hello'})); assert.deepEqual(input.headers[0],['x-probe','yes']); seen.push(input); return {status:200,body:'found'} },
     channel: async (name, input) => { seen.push([name, input]); return null },
     storage: async (name, input) => { seen.push([name, input]); return name === 'get' ? 'found' : null },
     log: async (level, message) => { seen.push([level, message]) },
   }))
   assert.deepEqual(result, {stored: 'found', aborted: false})
-  assert.equal(checks, 11) // Channel results are reauthorized before crossing back to the guest.
+  assert.equal(checks, 18) // Upload frames and returned body chunks are reauthorized.
   assert.equal(seen.length, 6)
 })
 
+test('global fetch works during module evaluation; responses keep status, headers and body consumption semantics', async () => {
+  const result = await executeBotTool(options(`
+    const pending = fetch('https://public.example/resource', {headers:[['X-Debug','fixture']],redirect:'manual'});
+    export default {async execute(_args,ctx) {
+      const res = await pending;
+      const cloned = res.clone();
+      const initialBodyUsed = res.bodyUsed;
+      const data = await res.json();
+      let consumed = false;
+      try { await res.text() } catch(error) { consumed = error instanceof TypeError }
+      return {ok:res.ok,status:res.status,url:res.url,header:res.headers.get('X-Example'),initialBodyUsed,bodyUsed:res.bodyUsed,consumed,data,clone:await cloned.text(),legacy:'services' in ctx};
+    }}`,
+  {fetch:async req=>{assert.equal(req.redirect,'manual');assert.deepEqual(req.headers,[['x-debug','fixture']]);return {status:404,url:req.url,headers:[['x-example','fixture']],body:'{"found":false}'}}}))
+  assert.deepEqual(result, {ok:false,status:404,url:'https://public.example/resource',header:'fixture',initialBodyUsed:false,bodyUsed:true,consumed:true,data:{found:false},clone:'{"found":false}',legacy:false})
+})
+
 test('missing callbacks, invalid context inputs and revoked capability fail closed', async () => {
-  await assert.rejects(executeBotTool(options(tool("return ctx.services.call('lookup', {})"))))
+  await assert.rejects(executeBotTool(options(tool("return fetch('https://example.com/lookup')"))))
   let touched = false
   await assert.rejects(executeBotTool(options(tool("return ctx.storage.get('')"), { storage: async () => { touched = true; return null } })))
   assert.equal(touched, false)
   let checks = 0
-  await assert.rejects(executeBotTool(options(tool("return ctx.services.call('lookup', {})"), { authorize: () => { if (++checks > 2) throw new Error('revoked') }, services: async () => { touched = true; return null } })))
+  await assert.rejects(executeBotTool(options(tool("return fetch('https://example.com/lookup')"), { authorize: () => { if (++checks > 2) throw new Error('revoked') }, fetch: async () => { touched = true; return null } })))
   assert.equal(touched, false)
-})
-
-test('declared service grants are callable through context but not importable', async () => {
-  const files = botFiles(`import lookup from '@shadow/lookup'; export default {execute: args => lookup(args)}`, {  tools: [{ name: 'custom_tool', description: 'lookup', parameters: {type: 'object'}, module: 'tools/main.ts' }] })
-  const calls: unknown[] = []
-  const input = options('', { files, services: async (name, args) => { calls.push(name); return args } })
-  await assert.rejects(executeBotTool(input), /Legacy BOT package removed: @shadow\/lookup.*shadow\/sdk/)
-  assert.deepEqual(calls, [])
-  files['tools/main.ts'] = tool(`return ctx.services.call('lookup', args)`)
-  assert.deepEqual(await executeBotTool(input), {text: 'hello'})
-  assert.deepEqual(calls, ['lookup'])
 })
 
 test('undeclared imports and native APIs are denied', async () => {
@@ -90,9 +95,9 @@ test('cancellation kills CPU loops and aborts in-flight host callbacks', async (
   await assert.rejects(execution, /abort/i)
   const next = new AbortController()
   let callbackSignal: AbortSignal | undefined
-  const running = executeBotTool(options(tool("return ctx.services.call('wait', {})"), {
+  const running = executeBotTool(options(tool("return fetch('https://example.com/wait')"), {
     signal: next.signal,
-    services: async (_name, _input, signal) => {
+    fetch: async (_input, signal) => {
       callbackSignal = signal
       next.abort()
       return await new Promise(() => {})
@@ -104,26 +109,26 @@ test('cancellation kills CPU loops and aborts in-flight host callbacks', async (
 
 test('timeout and callback budgets are enforced', async () => {
   await assert.rejects(executeBotTool(options(tool('while(true) {}'), { timeoutMs: 200 })), /timed out/)
-  await assert.rejects(executeBotTool(options(tool("await ctx.services.call('x',{}); return ctx.services.call('x',{})"), { maxCalls: 1, services: async () => null })))
+  await assert.rejects(executeBotTool(options(tool("await fetch('https://example.com/x'); return fetch('https://example.com/x')"), { maxCalls: 1, fetch: async () => ({status:200}) })))
 })
 
 
 test('adversarial constructor chains cannot recover host process from any exposed capability', async () => {
   const attempts = [
-    'ctx.services.call',
-    '(await ctx.services.call("lookup", {}))',
-    '(await ctx.services.call("lookup", {})).nested',
-    'ctx.services.call("lookup", {})',
-    'ctx.services.call("lookup", {}).then',
+    'fetch',
+    '(await fetch("https://example.com/lookup"))',
+    '(await fetch("https://example.com/lookup")).nested',
+    'fetch("https://example.com/lookup")',
+    'fetch("https://example.com/lookup").then',
     'ctx.log.info', 'ctx.log.info("test").then',
     'ctx.signal', 'ctx.signal.throwIfAborted',
   ]
   for (const expression of attempts) {
     const source = tool(`try { const exposed = ${expression}; const ctor = typeof exposed === 'function' ? exposed.constructor : exposed.constructor.constructor; const value = await ctor('return process.version')(); return {escaped:value}; } catch { return {blocked:true}; }`)
-    assert.deepEqual(await executeBotTool(options(source, { services: async () => ({nested:{value:1}}), log: async () => {} })), {blocked:true}, expression)
+    assert.deepEqual(await executeBotTool(options(source, { fetch: async () => ({status:200,body:"{}"}), log: async () => {} })), {blocked:true}, expression)
   }
   // Rejected host errors are replaced with a fresh guest Error, never passed through.
-  assert.deepEqual(await executeBotTool(options(tool(`try { await ctx.services.call('fail', {}); } catch (error) { try { return {escaped:error.constructor.constructor('return process.version')()}; } catch { return {blocked:true}; } }`), { services: async () => { throw new Error('host private diagnostic') } })), {blocked:true})
+  assert.deepEqual(await executeBotTool(options(tool(`try { await fetch('https://example.com/fail'); } catch (error) { try { return {escaped:error.constructor.constructor('return process.version')()}; } catch { return {blocked:true}; } }`), { fetch: async () => { throw new Error('host private diagnostic') } })), {blocked:true})
 })
 
 
@@ -194,4 +199,139 @@ test('attachment bytes need no module ceiling and decode exact bounded RPC bytes
 test('old SDK entry and capability pseudo packages are migration errors, never aliases', async () => {
   for (const name of ['@shadow/bot-sdk','@shadow/secrets','@shadow/crypto','@shadow/sensitive-cache','@shadow/discord-attachments','@shadow/theme-auth-exchange'])
     await assert.rejects(executeBotTool(options(`import {defineTool} from '${name}'; export default defineTool({execute:()=>true});`)), /Legacy BOT package removed:.*Import shadow\/sdk/)
+})
+
+
+test('BOT fetch exceeds default and maximum frame counts while charging one logical request', async () => {
+  const {Readable} = await import('node:stream')
+  const sample = Buffer.alloc(8192*129+13)
+  for (let i=0;i<sample.length;i++) sample[i]=i%251
+  for (const maxCalls of [undefined,128,1]) {
+    let calls = 0
+    const result = await executeBotTool(options(tool(`
+      const size=${sample.length};
+      const body=new Uint8Array(size);
+      for(let i=0;i<size;i++) body[i]=i%251;
+      const response=await fetch('https://example.com/fixture',{method:'POST',body});
+      let total=0,chunks=0,valid=true;
+      for await (const bytes of response.body) {
+        chunks++;
+        for (const byte of bytes) { valid &&= byte === total%251; total++; }
+      }
+      return {total,chunks,valid,type:response.headers.get('content-type')};
+    `), {maxCalls,fetch:async input=>{
+      calls++
+      assert.deepEqual(input.body,{base64:sample.toString('base64')})
+      return {status:200,headers:[['content-type','image/png']],stream:Readable.from([sample])}
+    }}))
+    assert.deepEqual(result,{total:sample.length,chunks:130,valid:true,type:'image/png'})
+    assert.equal(calls,1)
+  }
+})
+
+test('BOT fetch metadata crosses IPC frames without URL or header size/count limits', async () => {
+  const url = 'https://example.com/' + 'a'.repeat(270_000)
+  const headers: [string,string][] = Array.from({length:80}, (_,i)=>['x-'+'n'.repeat(300)+i,'b'.repeat(9200)])
+  const result = await executeBotTool(options(tool(`
+    const url='https://example.com/'+'a'.repeat(270000);
+    const headers=Array.from({length:80},(_,i)=>['x-'+'n'.repeat(300)+i,'b'.repeat(9200)]);
+    const response=await fetch(url,{headers,method:'M'+'A'.repeat(80)});
+    return {sameUrl:response.url===url,count:[...response.headers].length,last:response.headers.get(headers.at(-1)[0]).length,statusText:response.statusText.length};
+  `), {maxCalls:1,fetch:async input=>{
+    assert.equal(input.url,url)
+    assert.equal(input.method,'M'+'A'.repeat(80))
+    assert.deepEqual(input.headers,headers)
+    return {status:204,url,headers,statusText:'S'.repeat(500)}
+  }}))
+  assert.deepEqual(result,{sameUrl:true,count:80,last:9200,statusText:500})
+})
+
+test('charges every fetch start', async () => {
+  let requests = 0
+  const transport = async () => { requests++; return {status:204} }
+  await assert.rejects(executeBotTool(options(tool(`
+    await fetch('https://example.com/first');
+    await fetch('https://example.com/second');
+  `), {maxCalls:1,fetch:transport})), /capability_limit|call limit/)
+  assert.equal(requests,1)
+})
+
+test('a fetch consumes the same BOT budget as a non-fetch capability', async () => {
+  let logged = false
+  await assert.rejects(executeBotTool(options(tool(`
+    const response=await fetch('https://example.com/fixture');
+    await response.body.cancel();
+    await ctx.log.info('past budget');
+  `), {maxCalls:1,fetch:async()=>({status:200,body:'fixture'}),log:async()=>{logged=true}})), /capability_limit|call limit/)
+  assert.equal(logged,false)
+})
+
+test('large text upload preserves Unicode and arbitrary response bytes can be buffered', async () => {
+  // The split falls between UTF-16 surrogate halves on the first frame.
+  const text = ' '.repeat(8191) + '😀'.repeat(160_000)
+  const result = await executeBotTool(options(tool(`
+    const response=await fetch('https://example.com/fixture',{method:'POST',body:' '.repeat(8191)+'😀'.repeat(160000)});
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    return {length:bytes.length,last:bytes.at(-1)};
+  `), {maxCalls:1,fetch:async input=>{
+    assert.equal(input.body,text)
+    return {status:200,body:Buffer.alloc(300_000,255)}
+  }}))
+  assert.deepEqual(result,{length:300_000,last:255})
+})
+
+test('breaking body iteration cancels upstream and never drains an ignored body', async () => {
+  const {Readable} = await import('node:stream')
+  let pulls=0, closed=0
+  const result = await executeBotTool(options(tool(`
+    const ignored = await fetch('https://example.com/ignored');
+    const response = await fetch('https://example.com/read');
+    for await (const bytes of response.body) { return bytes[0]; }
+  `), {fetch:async () => ({status:200,stream:Readable.from((function*(){for (;;) {pulls++;yield Buffer.from([255]);}})()),close:()=>closed++})}))
+  assert.equal(result,255)
+  assert.equal(closed,2)
+  assert.ok(pulls <= 2)
+})
+
+
+test('reader cancellation resolves a pending pull without stopping the BOT', async () => {
+  const {Readable} = await import('node:stream')
+  const stream = new Readable({read() { /* Keep the read pending until cancelled. */ }})
+  let closed = 0
+  const result = await executeBotTool(options(tool(`
+    const response = await fetch('https://example.com/fixture');
+    const reader = response.body.getReader();
+    const pending = reader.read();
+    await reader.cancel();
+    return (await pending).done;
+  `), {maxCalls:1,fetch:async()=>({status:200,stream,close:()=>closed++})}))
+  assert.equal(result,true)
+  assert.equal(closed,1)
+  assert.equal(stream.destroyed,true)
+})
+
+test('aborting BOT execution closes an upstream body with a pull in flight', async () => {
+  const {Readable} = await import('node:stream')
+  const controller = new AbortController()
+  let pulls = 0, closed = 0
+  const stream = new Readable({read() { pulls++; controller.abort() }})
+  await assert.rejects(executeBotTool(options(tool(`
+    const response = await fetch('https://example.com/fixture');
+    return await response.body.getReader().read();
+  `), {signal:controller.signal,fetch:async()=>({status:200,stream,close:()=>closed++})})), /aborted/)
+  assert.equal(pulls,1)
+  assert.equal(closed,1)
+  assert.equal(stream.destroyed,true)
+})
+
+test('fetch sends exact binary request bytes to transport', async () => {
+  const result = await executeBotTool(options(tool(`
+    const binary = new Uint8Array([0,255,1,128]);
+    const response = await fetch('https://example.com/fixture',{method:'POST',body:binary.subarray(1)});
+    return response.status;
+  `), {fetch:async input=>{
+    assert.deepEqual(input.body,{base64:Buffer.from([255,1,128]).toString('base64')})
+    return {status:204}
+  }}))
+  assert.equal(result,204)
 })

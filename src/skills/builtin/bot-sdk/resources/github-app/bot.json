@@ -19,62 +19,6 @@
       "enabled": false,
       "tools": [
         "list_issues"
-      ],
-      "services": [
-        {
-          "id": "exchange",
-          "kind": "http",
-          "origin": "https://api.github.com",
-          "allowedHeaders": [
-            "authorization"
-          ],
-          "sensitiveResponse": true,
-          "routes": [
-            {
-              "method": "POST",
-              "path": "/app/installations/67890/access_tokens",
-              "effect": "read",
-              "bodySchema": {
-                "type": "object",
-                "required": [
-                  "repositories",
-                  "permissions"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "repositories": {
-                    "const": [
-                      "example-repo"
-                    ]
-                  },
-                  "permissions": {
-                    "const": {
-                      "issues": "read"
-                    }
-                  }
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": "issues",
-          "kind": "http",
-          "origin": "https://api.github.com",
-          "allowedHeaders": [
-            "authorization"
-          ],
-          "routes": [
-            {
-              "method": "GET",
-              "path": "/repos/example-owner/example-repo/issues",
-              "querySchema": {
-                "type": "object",
-                "additionalProperties": false
-              }
-            }
-          ]
-        }
       ]
     }
   ]

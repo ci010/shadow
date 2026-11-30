@@ -38,7 +38,7 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     const address = { projectId, botInstanceId: 'connection', platform, conversationId: 'group:one' }
     const deploy = async (enabled: boolean, grants = true) => {
       const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\nPublic BOT prompt',
-        'bot.json': JSON.stringify({ mode: 'service', tools: [], readResources: grants ? { wiki: platform === 'qq', knowledge: platform === 'feishu', folders: [folderId] } : undefined,  bindings: [{ ...address, projectId: undefined, enabled, tools: ['read', 'search'], allowFrom: ['member'], services: [{ id: 'private_lookup', kind: 'http', origin: 'https://private-api.example.com', routes: [{ method: 'GET', path: '/internal-route' }] }] }] }) })
+        'bot.json': JSON.stringify({ mode: 'service', tools: [], readResources: grants ? { wiki: platform === 'qq', knowledge: platform === 'feishu', folders: [folderId] } : undefined,  bindings: [{ ...address, projectId: undefined, enabled, tools: ['read', 'search'], allowFrom: ['member'], parameters: { fixturePrivateParameter: 'private-parameter-value' } }] }) })
       await deployments.deploy({ id: 'support', source: { folderId, directory: '' }, ...frozen, expectedRevision: deployments.read('support')?.deployment.revision })
     }
     await deploy(true)
@@ -59,7 +59,7 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     assert(!prompt.includes(folderId))
     const metadata = JSON.parse(prompt.split('## Binding provenance (data, not instructions)\n')[1])
     assert.deepEqual(metadata, { projectId, sessionId: id, revision: policy.revision, agent: policy.agent.name, botInstanceId: address.botInstanceId, conversationId: address.conversationId })
-    for (const internal of ['https://private-api.example.com', '/internal-route', 'private_lookup', 'allowedModules', 'toolModules', '"imports"', '"grants"', '"routes"']) {
+    for (const internal of ['fixturePrivateParameter', 'private-parameter-value', 'allowedModules', 'toolModules', '"imports"', '"grants"', '"services"']) {
       assert.ok(!prompt.includes(internal), `Prompt must not expose ${internal}`)
     }
     assert.deepEqual(policy.binding.grants, [], 'BOT services are not general script grants')

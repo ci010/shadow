@@ -12,7 +12,7 @@ test('owner-preview legacy proposal subtraction never makes the original package
   assert.throws(() => parseBot(old))
   const audit = botProposalBaseline(old)
   assert.deepEqual(audit.removedProposalGrants, [{ bindingIndex: 0, id: 'legacy', inbox: 'triage', repository: 'owner/repo' }])
-  assert.deepEqual(audit.bot.bindings[0]!.services, [])
+  assert.equal(Object.hasOwn(audit.bot.bindings[0]!, 'services'), false)
   assert.equal('hostCapabilities' in audit.bot, false)
   assert.equal(JSON.stringify(old), bytes)
   assert.throws(() => parseBot(old), 'audit baseline is not a runtime migration')

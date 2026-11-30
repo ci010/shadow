@@ -2,6 +2,7 @@ import { execFile, fork, type ChildProcess, type ForkOptions } from 'node:child_
 import { join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
+import { isBotFetchBroker, isBotFetchContinuation } from './bot-fetch-frames.ts'
 import { checkTextSize, decodeJson, encodeJson } from './json-boundary.ts'
 import {
   callFailureMessage, ChildPacketSchema, PolicySchema, SafeCallCodeSchema, ToolNameSchema,
@@ -22,6 +23,8 @@ export interface ScriptOptions {
   timeoutMs?: number | null
   memoryLimitBytes?: number
   maxCalls?: number
+  /** Trusted BOT host opt-in, never inferred from caller-configured imports. */
+  botFetchFrames?: boolean
   env?: NodeJS.ProcessEnv
 }
 
@@ -126,6 +129,10 @@ export function startScript(options: ScriptOptions): ScriptRun {
   const started = performance.now()
   const policy = PolicySchema.parse(options.policy)
   const host = policy.kind === 'host'
+  const botFetchFrames = options.botFetchFrames === true
+  if (botFetchFrames && (!isBotFetchBroker(policy, 'bot-runtime') || !options.callModule)) {
+    throw new Error('BOT fetch frames require the private BOT broker.')
+  }
   if (policy.kind === 'restricted') validateImports(policy.imports, policy.mode)
   if (options.entry !== 'run' && options.entry !== 'script') throw new Error('Invalid script entry.')
   if (options.timeoutMs === null && !host) throw new Error('Only host scripts can disable their timeout.')
@@ -162,6 +169,7 @@ export function startScript(options: ScriptOptions): ScriptRun {
   const packet: ParentPacket = {
     type: 'start', code: options.code, args, policy, entry: options.entry, filename,
     toolNames, inferEnabled: !!options.infer, maxCalls, envKeys: Object.keys(env),
+    ...(botFetchFrames ? {botFetchFrames:true} : {}),
   }
   let child: ChildProcess | undefined
   let cancel = () => {}
@@ -175,6 +183,7 @@ export function startScript(options: ScriptOptions): ScriptRun {
     let failure: Error | undefined
     let value: unknown
     let calls = 0
+    let sequence = 0
     let toolCalls = 0
     let outputBytes = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -292,7 +301,8 @@ export function startScript(options: ScriptOptions): ScriptRun {
           finish(new Failure(detail ?? (message.failure
             ? callFailureMessage(message.failure) : `Script ${message.code}.`)))
         } else {
-          if (message.id !== calls + 1 || ++calls > maxCalls) {
+          const bot = botFetchFrames && message.type === 'call' && isBotFetchBroker(policy, message.name)
+          if (message.id !== ++sequence || (!bot && ++calls > maxCalls)) {
             finish(new Error('Script module call limit or sequence violated.'))
             return
           }
@@ -314,6 +324,10 @@ export function startScript(options: ScriptOptions): ScriptRun {
             return
           }
           const input = decodeJson(message.json, 'module input', true) as Record<string, unknown>
+          if (bot && !isBotFetchContinuation(input) && ++calls > maxCalls) {
+            finish(new Error('Script module call limit or sequence violated.'))
+            return
+          }
           launchCall(options.callModule, controller.signal, message.name, input, message.id, state, host || policy.kind === 'javascript')
         }
       } catch {

@@ -20,7 +20,7 @@ inside an ALREADY approved BOT tool module, NOT model tool names or chat command
       return await ctx.messages.call({action:'read',limit:5});
     }};
 
-ctx has channel.call(name,input), services.call(name,input), storage.get(key),
+ctx has channel.call(name,input), storage.get(key),
 storage.set(key,value), storage.delete(key), log.info/warn/error(message), and
 wake/watermark/messages/work/send.call(input). There is no ctx.tools or raw QQ
 client. Host context.tools is an internal registry, not a script API. Do not call
@@ -77,7 +77,7 @@ or unrestricted network API by default. Report unavailable bytes honestly; no
 QQ attachment download callback is provided. Outbound host media support does not
 make ctx.send accept attachments.
 
-## Wake, services and storage
+## Wake, HTTP and storage
 Import `shadow/sdk` for all BOT methods; no extra host/module/ref capability
 lists are required. The published wrapper is a model-selected tool; SDK methods
 do not depend on the binding's model tool list. Arguments cannot choose another
@@ -88,10 +88,7 @@ ctx.wake.call accepts {action:'inspect'}, {action:'stop'}, or
 intervalMinutes?:number}. Only this binding's schedule is affected. Tick admission
 does not advance source progress; ack explicitly after processing.
 
-ctx.services.call('configured_service_id', input) uses this binding's `services`
-transport configuration, without entry-module grants or pseudo-package imports.
-Input/result are service-specific; use the wrapper schema, not guessed routes.
-This is not arbitrary fetch or a way to acquire additional tools.
+Use global fetch for public HTTPS in deployed BOT tools; there is no binding HTTP configuration.
 Authentication SDK rules are readable at v:skills/bot-sdk with the provided read tool:
 explicitly authorized frozen scripts can read raw secrets and use a host-memory
 sensitive cache plus generic RS256 signing. Those methods are NOT model tools.

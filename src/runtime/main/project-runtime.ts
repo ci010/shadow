@@ -856,7 +856,6 @@ export async function createProjectRuntime(
     deliver: (id, input) => deliverInput(id, input),
     canDeliver: canDeliverAuthoredMessage,
   })
-  directoryBots.setBroker(capabilityBroker)
   const botPolicies = new DirectoryBotService({
     projectId: project.id, workspace,
     folders: folderRegistry, remoteExecutor, knowledge: knowledgeService,
@@ -2109,7 +2108,7 @@ export async function createProjectRuntime(
     return botSend.execute(scope, input, context)
   })
   const botPackageOptions = {
-    projectId:project.id,deployments:botDeployments,runtime:directoryBots,folders:folderRegistry,
+    projectId:project.id,deployments:botDeployments,folders:folderRegistry,
     canAuthor:canAuthorBot,inventory:botInventory,pending:new Map<string,unknown>(),
     channelSource: (sessionId: string) => {
       const state = sessions.getSessionState(sessionId)

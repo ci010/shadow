@@ -105,6 +105,11 @@ test('virtual modules use the same JSON broker in live/test and abort broker wor
     import call from '@shadow/lookup';
     export async function run() { try { await call({}); } catch {} return true }
   `, { policy: restricted(['@shadow/lookup']), maxCalls: 0 }), /capability_limit/)
+  // The import name and continuation shape alone do not enable BOT framing.
+  await assert.rejects(execute(`
+    import call from '@shadow/bot-runtime';
+    export async function run() { try { await call({kind:'fetch',name:'pull',input:{}}); } catch {} return true }
+  `, { policy: restricted(['@shadow/bot-runtime']), maxCalls: 0 }), /capability_limit/)
   await assert.rejects(execute(`
     import call from '@shadow/lookup';
     export async function run() { try { await call({ value: undefined }); } catch {} return true }
