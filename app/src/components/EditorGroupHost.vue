@@ -5,18 +5,18 @@
     <header v-if="!mobile?.enabled.value" class="editor-workspace-header">
       <HoverInfo v-if="apiBase" :text="knowledgeContext ? t('Toggle Knowledge navigation (Ctrl+Shift+E)') : t('Toggle files (Ctrl+Shift+E)')" v-slot="{ triggerProps }"><button v-bind="triggerProps" ref="explorerToggle" class="project-explorer-toggle" :aria-label="knowledgeContext ? t('Toggle Knowledge navigation') : t('Toggle files')" aria-keyshortcuts="Control+Shift+E Meta+Shift+E" :aria-controls="`${hostId}-${knowledgeContext ? 'explorer' : 'files'}`" :aria-expanded="explorerOpen" @click="groups.toggleExplorer(projectId)"><span class="i-lucide-panel-left" aria-hidden="true" /></button></HoverInfo>
       <div class="editor-header-groups">
-        <ProjectEditorTabs v-if="active && surroundingTabs.before.length" class="other-project-tabs" :groups="surroundingTabs.before" :has-adjacent-project="hasLocalTabs" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
-        <span v-if="showProjectMarker" class="editor-project-marker" :id="`${hostId}-project`">{{ projectName }}</span>
-        <div v-for="side in sides" :key="side" :data-editor-header-group="side" class="editor-header-group" :class="{ 'active-group': state.active === side, 'empty-group': !state[side].length, 'drag-target': dragging, 'drag-over': dragOver === side }" :style="side === 'right' && state.left.length ? { flexBasis: `${rightWidth}px`, flexGrow: 0 } : undefined">
-          <div class="editor-tabs" @pointerdown.capture="($event.button !== 1) && groups.focus(projectId, side)" @focusin="groups.focus(projectId, side)" @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" @dragenter="drag.enter($event, side)" @dragover="drag.enter($event, side)" @dragleave="leaveDrop($event, side)" @drop="dropTab($event, side)" role="tablist" :aria-describedby="showProjectMarker ? `${hostId}-project` : undefined" :aria-label="t(side === 'left' ? 'Left editor group' : 'Right editor group')">
+        <div v-for="side in sides" :key="side" :data-editor-header-group="side" class="editor-header-group" :class="{ 'active-group': state.active === side, 'empty-group': !state[side].length, 'drag-target': dragging, 'drag-over': dragOver === side }" :style="side === 'right' && hasHeaderTabs('left') && hasHeaderTabs('right') ? { flexBasis: `${rightWidth}px`, flexGrow: 0 } : undefined">
+          <ProjectEditorTabs v-if="active && surroundingTabs[side].before.length" class="other-project-tabs" :groups="surroundingTabs[side].before" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
+          <span v-if="showProjectMarker(side)" class="editor-project-marker" :id="`${hostId}-project-${side}`">{{ projectName }}</span>
+          <div class="editor-tabs" @pointerdown.capture="($event.button !== 1) && groups.focus(projectId, side)" @focusin="groups.focus(projectId, side)" @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" @dragenter="drag.enter($event, side)" @dragover="drag.enter($event, side)" @dragleave="leaveDrop($event, side)" @drop="dropTab($event, side)" role="tablist" :aria-describedby="showProjectMarker(side) ? `${hostId}-project-${side}` : undefined" :aria-label="t(side === 'left' ? 'Left editor group' : 'Right editor group')">
             <div v-for="editor in entries(side)" :key="editor.id" class="editor-tab" :class="{ selected: state.selected[side] === editor.id }" @mousedown="preventMiddleScroll" @auxclick="middleClickTab($event, editor.id)" @contextmenu.prevent="openMenu($event, editor.id)">
               <HoverInfo :text="editor.label" v-slot="{ triggerProps }"><button v-bind="triggerProps" draggable="true" @dragstart="drag.start($event, editor.id)" @dragend="drag.clear" :id="`${hostId}-tab-${encodeURIComponent(editor.id)}`" role="tab" :aria-controls="`${hostId}-${side}`" :aria-selected="state.selected[side] === editor.id" :tabindex="state.selected[side] === editor.id ? 0 : -1" @click="groups.activate(editor.id)" @keydown="tabKey($event, side, editor.id)"><SessionActivity v-if="editor.activity" v-bind="editor.activity" compact icon-only status-icons /><span v-else :class="editor.icon" aria-hidden="true" /><span class="editor-tab-label">{{ editor.label }}</span></button></HoverInfo>
               <HoverInfo v-if="editor.closable" :text="t('Close')" v-slot="{ triggerProps }"><button v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: editor.label })" @click="groups.close(editor.id)"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo>
             </div>
             <span v-if="dragging && !state[side].length" class="editor-drop-label">{{ t(side === 'left' ? 'Move to main area' : 'Move to right') }}</span>
           </div>
+          <ProjectEditorTabs v-if="active && surroundingTabs[side].after.length" class="other-project-tabs" :groups="surroundingTabs[side].after" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
         </div>
-        <ProjectEditorTabs v-if="active && surroundingTabs.after.length" class="other-project-tabs" :groups="surroundingTabs.after" :has-adjacent-project="hasLocalTabs" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
       </div>
     </header>
     <div class="editor-workspace-body">
@@ -53,7 +53,7 @@ import HoverInfo from './HoverInfo.vue'
 import MobileSheet from './MobileSheet.vue'
 import MobileEditorChrome from './MobileEditorChrome.vue'
 import type { ProjectTopTabGroup } from '../project-top-tabs.ts'
-import { surroundingProjectTabGroups } from '../project-tab-placement.ts'
+import { surroundingProjectTabGroupsForSide } from '../project-tab-placement.ts'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import SessionActivity from './SessionActivity.vue'
 import ProjectFileExplorer from './files/ProjectFileExplorer.vue'
@@ -67,10 +67,18 @@ const mobile = useMobileChrome()
 const mobileExplorerTarget = ref<HTMLElement>()
 const sides: EditorSide[] = ['left', 'right']
 const state = computed(() => groups.state(props.projectId))
-const surroundingTabs = computed(() => surroundingProjectTabGroups(props.otherProjectTabs ?? [], props.projectId,
-  [...groups.projects.keys()].filter(id => id !== APP_EDITOR_SCOPE).concat(APP_EDITOR_SCOPE)))
-const hasLocalTabs = computed(() => Boolean(state.value.left.length || state.value.right.length))
-const showProjectMarker = computed(() => Boolean(props.projectName && hasLocalTabs.value && props.active && props.otherProjectTabs?.length))
+const surroundingTabs = computed(() => {
+  const order = [...groups.projects.keys()].filter(id => id !== APP_EDITOR_SCOPE).concat(APP_EDITOR_SCOPE)
+  const other = props.active ? props.otherProjectTabs ?? [] : []
+  const forSide = (side: EditorSide) => surroundingProjectTabGroupsForSide(other, props.projectId, order, groups.side, side)
+  return { left: forSide('left'), right: forSide('right') }
+})
+function hasHeaderTabs(side: EditorSide) {
+  return !!(state.value[side].length || surroundingTabs.value[side].before.length || surroundingTabs.value[side].after.length)
+}
+function showProjectMarker(side: EditorSide) {
+  return !!(props.projectName && state.value[side].length && props.active && props.otherProjectTabs?.length)
+}
 const knowledgeContext = computed(() => groups.active(props.projectId)?.explorer)
 const explorerOpen = computed(() => groups.explorerOpen(props.projectId))
 // Open Knowledge navigation without changing the file explorer preference.
@@ -197,7 +205,8 @@ function shortcut(event: KeyboardEvent) {
 .editor-tabs::-webkit-scrollbar { height: 3px; }
 .editor-tabs::-webkit-scrollbar-thumb { background: var(--c-scrollbar-thumb); border-radius: 0; }
 .editor-tabs::-webkit-scrollbar-thumb:hover { background: var(--c-scrollbar-thumb-hover); }
-.editor-header-group.empty-group:not(:has(.other-project-tabs)) { flex: 0 0 120px !important; }
+.editor-header-group.empty-group:not(:has(.other-project-tabs)) { flex: 0 0 120px; }
+.editor-header-group.empty-group:not(.drag-target):has(.other-project-tabs) .editor-tabs { display: none; }
 .editor-drop-label { align-self: center; padding: 0 12px; color: var(--c-text-secondary); font-size: 12px; pointer-events: none; }
 .drag-target .editor-tabs { outline: 1px dashed var(--c-border-hover); outline-offset: -2px; min-width: 90px; }
 .drag-over .editor-tabs { background: var(--c-selection-bg); outline: 2px solid var(--c-primary); outline-offset: -2px; }
