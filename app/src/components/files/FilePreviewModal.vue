@@ -37,7 +37,8 @@
       <p v-if="fullscreenError" class="file-download-error" role="alert">{{ fullscreenError }}</p>
       <p v-if="raw && downloads.errors.has(raw)" class="file-download-error" role="alert">{{ downloads.errors.get(raw) }}</p>
       <div ref="previewBody" class="file-modal-body" :class="{ 'editor-preview': editorOpen, 'video-preview': kind === 'video', 'viewer-preview': !!viewerFormat || ((isOtio || isModel) && !sourceView), 'html-preview': kind === 'html' && !textMode && !offline && (!remote || loaded) }">
-        <FileSourceEditor v-if="editorOpen" ref="sourceEditor" :path="path" :read="readSource" :write="saveSource" />
+        <FileSourceEditor v-if="editorOpen" ref="sourceEditor" :path="path" :read="readSource" :write="saveSource"
+          :autofocus="editorChoice === 'editor'" @load-error="fallbackToPreview" />
         <NodeOfflineState v-else-if="offline" :checking="loading" :description="t('This preview will be available when the owning node reconnects.')" @retry="loadText" />
         <div v-else-if="entry.archive && (!loaded || error)" class="file-modal-note" :role="error ? 'alert' : 'status'">
           {{ error || t('Reading archive entry...') }} <button v-if="error" class="file-modal-btn" @click="loadText">{{ t('Retry') }}</button>
@@ -136,6 +137,7 @@ import ImageAnnotationPreview from './ImageAnnotationPreview.vue'
 import NodeOfflineState from './NodeOfflineState.vue'
 import { isNodeOfflineError } from '../../workdir-request-error.ts'
 import type { ImageContextBusy, ImageContextUpdate } from '../../image-context.ts'
+import { EDIT_TEXT_LIMIT } from '../../../../src/execution/filesystem/edit-text-contract.ts'
 import { decodeTextPreview, textEncodings, type TextEncoding } from '../../../../src/execution/filesystem/text-encoding.ts'
 import { isArchive } from '../../archive-format.ts'
 import { readArchiveEntry } from '../../archive-files.ts'
@@ -316,11 +318,28 @@ const highlight = ref<InstanceType<typeof FileHighlightText>>()
 const highlightError = ref('')
 const selectionRoot = ref<HTMLElement>()
 const editorOpen = ref(false)
+const editorChoice = ref<'default' | 'preview' | 'editor'>('default')
 const sourceEditor = ref<InstanceType<typeof FileSourceEditor>>()
+const previewSize = ref(0)
+const previewEncoding = ref<TextEncoding>()
 const canOpenEditor = computed(() => props.active && loaded.value && textMode.value && !binary.value && !offline.value
   && !props.remote && !sourcePath.value && !props.attachmentUrl && !props.entry.archive && !resources.native
   && (!isMarkdown.value && !isMemoryLogs.value || sourceView.value)
+  && previewSize.value <= EDIT_TEXT_LIMIT && !encodingWarning.value
+  && (!previewEncoding.value || previewEncoding.value === 'utf-8')
   && (encoding.value === 'auto' || encoding.value === 'utf-8'))
+const defaultsToEditor = computed(() => canOpenEditor.value && kind.value === 'text'
+  && !isMarkdown.value && !isMemoryLogs.value && !isModel.value && !isOtio.value)
+watch(defaultsToEditor, enabled => {
+  if (enabled && editorChoice.value === 'default') editorOpen.value = true
+})
+function fallbackToPreview() {
+  // The backend owns write eligibility (e.g. Windows or a read-only resource).
+  // Keep the already-loaded preview if opening the automatic editor fails.
+  if (editorChoice.value !== 'default') return
+  editorChoice.value = 'preview'
+  editorOpen.value = false
+}
 function readSource(signal: AbortSignal) { return files.value.readSource(props.sessionId, path.value, signal) }
 function saveSource(content: string, version: string, signal: AbortSignal) {
   return files.value.saveSource(props.sessionId, path.value, content, version, signal)
@@ -330,9 +349,13 @@ function closePreview() { if (props.inline || confirmSourceClose()) emit('close'
 function toggleEditor() {
   if (editorOpen.value) {
     if (!confirmSourceClose()) return
+    editorChoice.value = 'preview'
     editorOpen.value = false
     void loadText()
-  } else if (canOpenEditor.value) editorOpen.value = true
+  } else if (canOpenEditor.value) {
+    editorChoice.value = 'editor'
+    editorOpen.value = true
+  }
 }
 const sourceCloseBlocked = computed(() => sourceEditor.value?.closeBlocked ?? false)
 defineExpose({ confirmSourceClose, sourceCloseBlocked })
@@ -452,6 +475,8 @@ async function loadText(): Promise<void> {
     if (controller.signal.aborted) return
     offline.value = false
     binary.value = p.binary
+    previewSize.value = p.size
+    previewEncoding.value = p.encoding
     encodingWarning.value = p.encodingWarning ?? ''
     if (!p.binary && p.content != null) {
       textContent.value = p.content
@@ -471,6 +496,7 @@ async function loadText(): Promise<void> {
 
 watch(() => [props.apiBase, props.sessionId, props.folderId, props.sessionWorkspace, path.value, kind.value, props.remote, props.entry.archive, props.attachmentUrl], () => {
   editorOpen.value = false
+  editorChoice.value = 'default'
   releaseArchive()
   downloads.reset()
   encoding.value = 'auto'

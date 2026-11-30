@@ -11,8 +11,8 @@
     <div ref="outlineHost" class="outline-host" />
   </aside>
   <EditorViewHost v-for="file in files" :key="fileTabKey(file)" :descriptor="descriptor(file)" :active="active">
-    <ProjectExplorerFile :api-base="apiBase" :file="file" :outline-target="desktopOutlineHost && groups.active(projectId)?.id === editorId(file) ? desktopOutlineHost : undefined"
-      :outline-in-background="!!desktopOutlineHost && groups.active(projectId)?.id !== editorId(file)" :can-quote="canQuote" @quote="emit('quote', $event)" :active="active && groups.visible(editorId(file))" @open="openFile" @close="close(file)" />
+    <ProjectExplorerFile :ref="value => setFileView(file, value)" :api-base="apiBase" :file="file" :outline-target="desktopOutlineHost && groups.active(projectId)?.id === editorId(file) ? desktopOutlineHost : undefined"
+      :outline-in-background="!!desktopOutlineHost && groups.active(projectId)?.id !== editorId(file)" :can-quote="canQuote" @quote="emit('quote', $event)" :active="active && groups.visible(editorId(file))" @open="openFile" @close="groups.close(editorId(file))" />
   </EditorViewHost>
 </template>
 <script setup lang="ts">
@@ -124,10 +124,16 @@ const preferredFolderId = computed(() => {
 })
 function editorId(file: OpenFile) { return JSON.stringify([props.projectId, 'explorer-file', fileTabKey(file)]) }
 function close(file: OpenFile) { descriptors.delete(editorId(file)); files.value = files.value.filter(item => fileTabKey(item) !== fileTabKey(file)) }
+const fileViews = new Map<string, InstanceType<typeof ProjectExplorerFile>>()
+function setFileView(file: OpenFile, value: unknown) {
+  const id = editorId(file)
+  if (value) fileViews.set(id, value as InstanceType<typeof ProjectExplorerFile>)
+  else fileViews.delete(id)
+}
 const descriptors = new Map<string, EditorDescriptor>()
 function descriptor(file: OpenFile): EditorDescriptor {
   const id = editorId(file)
-  if (!descriptors.has(id)) descriptors.set(id, { id, projectId: props.projectId, owner: `${props.projectId}:explorer`, label: file.entry.name, icon: file.view === 'diff' ? 'i-lucide-file-diff' : 'i-lucide-file', closable: true, select() {}, close: () => close(file), commands: { toggleExplorer: () => groups.toggleExplorer(props.projectId) } })
+  if (!descriptors.has(id)) descriptors.set(id, { id, projectId: props.projectId, owner: `${props.projectId}:explorer`, label: file.entry.name, icon: file.view === 'diff' ? 'i-lucide-file-diff' : 'i-lucide-file', closable: true, select() {}, confirmClose: () => fileViews.get(id)?.confirmSourceClose() ?? true, close: () => close(file), commands: { toggleExplorer: () => groups.toggleExplorer(props.projectId) } })
   return descriptors.get(id)!
 }
 function openFile(file: OpenFile) {

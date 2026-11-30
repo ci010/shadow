@@ -1,9 +1,9 @@
 <template>
   <FileDiffPreview v-if="file.view === 'diff'" :api-base="apiBase" :session-id="source.sessionId ?? ''" :folder-id="source.folderId" :session-workspace="source.sessionWorkspace" :path="file.path" :active="active" :selection-active="active" :can-quote="canQuote" @quote="emit('quote', $event)" :revision="revision" @open-source="emit('open', { ...file, view: undefined })" />
-  <FilePreviewModal v-else inline :remote="source.remote" :api-base="apiBase" :session-id="source.sessionId ?? ''" :folder-id="source.folderId" :session-workspace="source.sessionWorkspace" :context-key="fileTabKey(file)" :active="active" :selection-active="active" :can-quote="canQuote" @quote="emit('quote', $event)" :entry="file.entry" :dir="file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''" @close="emit('close')" />
+  <FilePreviewModal v-else ref="preview" inline :remote="source.remote" :api-base="apiBase" :session-id="source.sessionId ?? ''" :folder-id="source.folderId" :session-workspace="source.sessionWorkspace" :context-key="fileTabKey(file)" :active="active" :selection-active="active" :can-quote="canQuote" @quote="emit('quote', $event)" :entry="file.entry" :dir="file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''" @close="emit('close')" />
 </template>
 <script setup lang="ts">
-import { computed, inject, provide } from 'vue'
+import { computed, inject, provide, ref } from 'vue'
 import { EditorGroupsKey } from '../../editor-groups.ts'
 import { createExplorerGltfReferenceDraftBridge, GltfReferenceDraftKey } from '../../gltf-reference.ts'
 import { liveProjectId } from '../../composables/useLiveClient.ts'
@@ -16,6 +16,8 @@ const props = defineProps<{ apiBase: string; file: OpenFile; active: boolean; ca
 // This context belongs to a single editor view, including its teleported preview.
 provide(OtioOutlineHostKey, { target: () => props.outlineTarget, background: () => !!props.outlineInBackground })
 const emit = defineEmits<{ open: [file: OpenFile]; close: []; quote: [text: string] }>()
+const preview = ref<InstanceType<typeof FilePreviewModal>>()
+defineExpose({ confirmSourceClose: () => preview.value?.confirmSourceClose() ?? true })
 const groups = inject(EditorGroupsKey)
 if (groups) provide(GltfReferenceDraftKey, createExplorerGltfReferenceDraftBridge(groups, () => props.active
   ? { apiBase: props.apiBase, projectId: liveProjectId(props.apiBase) }

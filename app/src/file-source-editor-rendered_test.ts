@@ -18,7 +18,7 @@ const requireDesktop = createRequire(new URL('../../desktop/package.json', impor
 
 test('Monaco source editor finds text, explicitly saves complete source and retains edits on conflict', {
   timeout: 90_000,
-  skip: process.platform === 'win32' ? 'Safe source editing is unavailable on Windows.' : process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
+  skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
   const { root, folders } = await folderFixture(t)
   const file = join(folders, 'file.ts')
@@ -26,11 +26,18 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   await writeFile(file, original)
   const api = new Hono()
   let saves = 0
+  const sourceReads: Array<string | undefined> = []
   api.on(['GET', 'PUT'], '/api/sessions/fixture/files/source', c => {
     if (c.req.method === 'PUT') saves++
+    else sourceReads.push(c.req.query('path'))
+    if (c.req.query('path') === 'unsupported.ts') return c.json({ error: 'source_edit_rejected', message: 'Safe source editing is unavailable.' }, 501)
     return serveEditableText(c, async () => folders)
   })
-  api.get('/api/sessions/fixture/preview', c => c.json({ binary: false, size: original.length, content: original.slice(1) }))
+  api.get('/api/sessions/fixture/preview', c => {
+    const path = c.req.query('path')
+    const content = path === 'readme.md' ? '# Rendered Markdown' : original.slice(1)
+    return c.json({ binary: false, size: path === 'large.ts' ? 300_000 : content.length, content, truncated: path === 'large.ts' })
+  })
   let firstSave: string | undefined
   api.post('/external-change', async c => { firstSave = await readFile(file, 'utf8'); await writeFile(file, 'external\n'); return c.text('ok') })
   await mkdir(join(root, 'vite'))
@@ -40,7 +47,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
       resolveId: id => id === '/fixture.ts' ? '\0source-editor-fixture' : undefined,
       load(id) {
         if (id !== '\0source-editor-fixture') return
-        return `import {createApp,h} from 'vue'; import Modal from '/src/components/files/FilePreviewModal.vue'; import '/src/styles.css'; import {setLocalePreference} from '/src/i18n.ts'; setLocalePreference('en'); createApp({render:()=>h(Modal,{apiBase:location.origin,sessionId:'fixture',dir:'',entry:{name:'file.ts',ext:'.ts',type:'file',size:50}})}).mount('#app');`
+        return `import {createApp,h} from 'vue'; import Modal from '/src/components/files/FilePreviewModal.vue'; import '/src/styles.css'; import {setLocalePreference} from '/src/i18n.ts'; setLocalePreference('en'); const name=location.hash.slice(1)||'file.ts'; createApp({render:()=>h(Modal,{apiBase:location.origin,sessionId:'fixture',remote:name==='remote.ts',dir:'',entry:{name,ext:name.slice(name.lastIndexOf('.')),type:'file',size:50}})}).mount('#app');`
       },
       configureServer(server) {
         const listener = getRequestListener(api.fetch)
@@ -65,10 +72,20 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     const run=async s=>{try{return await win.webContents.executeJavaScript(s)}catch(error){console.error(s);throw error}};
     const wait=async s=>{for(let i=0;i<240;i++){if(await run(s))return;await delay(50)}throw Error(s+' not met: '+await run('document.body.innerText'))};
     const click=label=>run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()');
-    await win.loadURL(${JSON.stringify(url)});
-    await wait('document.body.innerText.includes("Open source editor")');
-    assert.equal(await run('!!document.querySelector(".monaco-editor")'), false);
-    await click('Open source editor');
+    const open=async name=>{await win.loadURL('about:blank');await win.loadURL(${JSON.stringify(url)}+'#'+name)};
+    await open('unsupported.ts');
+    await wait('!!document.querySelector(".file-modal-text") && document.body.innerText.includes("needle")');
+    await open('large.ts');
+    await wait('document.body.innerText.includes("Preview truncated")');
+    await open('remote.ts');
+    await wait('!!document.querySelector(".file-modal-text") && document.body.innerText.includes("needle")');
+    await open('readme.md');
+    await wait('document.querySelector(".file-markdown h1")?.textContent === "Rendered Markdown"');
+    await open('file.ts');
+    if(process.platform === 'win32'){
+      await wait('!!document.querySelector(".file-modal-text") && document.body.innerText.includes("needle")');
+      app.exit(0); return;
+    }
     await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
     win.setSize(390, 700);
     await run('document.documentElement.classList.add("dark")');
@@ -95,7 +112,10 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     await run('window.confirm=()=>false;undefined'); await click('Back to source preview');
     assert.equal(await run('!!document.querySelector(".monaco-editor")'), true);
     await run('window.confirm=()=>true;undefined'); await click('Back to source preview');
-    await wait('!document.querySelector(".monaco-editor")');
+    await wait('!!document.querySelector(".file-modal-text") && document.body.innerText.includes("Open source editor")');
+    assert.equal(await run('!!document.querySelector(".monaco-editor")'), false);
+    await click('Open source editor');
+    await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
     app.exit(0);
   })().catch(error=>{console.error(error);app.exit(1)});`
   const main = join(root, 'source-editor.cjs')
@@ -107,6 +127,8 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   t.after(() => { if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close')
   assert.equal(code, 0, log)
+  assert.deepEqual(sourceReads, process.platform === 'win32' ? ['unsupported.ts', 'file.ts'] : ['unsupported.ts', 'file.ts', 'file.ts'])
+  if (process.platform === 'win32') { assert.equal(saves, 0); return }
   assert.equal(saves, 2)
   assert.ok(firstSave?.startsWith('\ufeff'))
   assert.ok(firstSave?.includes('// edit'))

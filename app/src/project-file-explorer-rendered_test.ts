@@ -17,8 +17,15 @@ test('Project explorer roots stay left, expand independently and show the curren
   await mkdir(directory, { recursive: true }); t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const requests: string[] = []
   const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), cacheDir: resolve(directory, 'cache'), logLevel: 'error', optimizeDeps: { noDiscovery: true, include: ['vue'] }, plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
-    name: 'explorer-fixture', resolveId: id => id === '/fixture.ts' ? '\0fixture' : undefined,
-    load(id) { if (id !== '\0fixture') return; return `import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h, provide, ref} from 'vue';import Host from '/src/components/EditorGroupHost.vue';import View from '/src/components/EditorViewHost.vue';import {createEditorGroups,EditorGroupsKey} from '/src/editor-groups.ts';import {setLocalePreference} from '/src/i18n.ts';import '/src/styles.css';import 'virtual:uno.css';setLocalePreference('en');
+    name: 'explorer-fixture', enforce: 'pre', resolveId: id => id === '/fixture.ts' ? '\0fixture' : id === './monaco-source.ts' ? '\0fixture-source-editor' : undefined,
+    load(id) {
+      // Core Monaco is exercised separately. Use a lightweight model here to test tab ownership and discard prompts.
+      if (id === '\0fixture-source-editor') return `export function createSourceEditor(host, path, content) {
+        const input = document.createElement('textarea'); input.className = 'fixture-source-input'; input.value = content; host.append(input);
+        let revision = 0;
+        return { model: { getValue: () => input.value, getAlternativeVersionId: () => revision, onDidChangeContent: fn => input.addEventListener('input', () => { revision++; fn() }), dispose() {} }, instance: { dispose: () => input.remove() }, setDark() {} };
+      }`;
+      if (id !== '\0fixture') return; return `import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h, provide, ref} from 'vue';import Host from '/src/components/EditorGroupHost.vue';import View from '/src/components/EditorViewHost.vue';import {createEditorGroups,EditorGroupsKey} from '/src/editor-groups.ts';import {setLocalePreference} from '/src/i18n.ts';import '/src/styles.css';import 'virtual:uno.css';setLocalePreference('en');
       const groups=createEditorGroups();window.groups=groups; const project=ref('p');window.switchProject=id=>project.value=id;
       const descriptors=['A','B'].map(label=>({id:label,projectId:'p',owner:label,label,icon:'i-lucide-message-square',closable:true,conversation:{sessionId:'web:'+label,editable:true,folderId:label==='A'?'one':'two'},select(){},close(){}}));
       createApp({setup(){provide(EditorGroupsKey,groups);return()=>h('div',{style:'display:flex;height:100vh'},[h(Host,{projectId:'p',apiBase:location.origin+'/projects/p',active:project.value==='p',style:{display:project.value==='p'?undefined:'none'}}),h(Host,{projectId:'other',active:project.value==='other',style:{display:project.value==='other'?undefined:'none'}}),...descriptors.map(descriptor=>h(View,{descriptor},()=>h('div',{class:'chat-fixture'},[h('button',{class:'chat-right-action',style:'float:right'},'Chat action')])))]);}}).mount('#app');` },
@@ -29,7 +36,7 @@ test('Project explorer roots stay left, expand independently and show the curren
       requests.push(url.pathname + url.search); res.setHeader('Content-Type', 'application/json')
       if (url.pathname.endsWith('/folders')) res.end(JSON.stringify({ folders: [{ id: 'unrelated', name: 'Unrelated project root', path: '/synthetic/unrelated', createdAt: '2026-01-01' }, { id: 'one', name: 'shadow with a very long folder name that must never wrap', path: '/synthetic/shadow', createdAt: '2026-01-01' }, ...['two', 'two-alias'].map(id => ({ id, name: 'shadow with a very long folder name that must never wrap', path: 'C:\\synthetic\\shadow', createdAt: '2026-01-01', kind: 'remote', workdir: { version: 2, nodeId: 'windows-node', workdirId: 'registered-' + id }, identity: { version: 1, rootId: 'a'.repeat(64), ancestorIds: [] } }))] }))
       else if (url.pathname.endsWith('/picker/devices')) res.end(JSON.stringify({devices:[{nodeId:'windows-node',name:'CI010',role:'child',online:true,supported:true}]}))
-      else if (url.pathname.endsWith('/files')) res.end(JSON.stringify({ path: '', entries: [{ name: 'same.md', type: 'file', ext: '.md', size: 12, mtime: null }, ...['00-first.otio', '01-second.otio'].map(name => ({ name, type: 'file', ext: '.otio', size: 12, mtime: null })), ...Array.from({ length: 60 }, (_, i) => ({ name: `file-${i}.md`, type: 'file', ext: '.md', size: 12, mtime: null }))] }))
+      else if (url.pathname.endsWith('/files')) res.end(JSON.stringify({ path: '', entries: [{ name: 'same.md', type: 'file', ext: '.md', size: 12, mtime: null }, { name: 'source.txt', type: 'file', ext: '.txt', size: 12, mtime: null }, ...['00-first.otio', '01-second.otio'].map(name => ({ name, type: 'file', ext: '.otio', size: 12, mtime: null })), ...Array.from({ length: 60 }, (_, i) => ({ name: `file-${i}.md`, type: 'file', ext: '.md', size: 12, mtime: null }))] }))
       else if (url.pathname.endsWith('/raw') && url.searchParams.get('path')?.endsWith('.otio')) {
         const name = url.searchParams.get('path') === '00-first.otio' ? 'First assembly' : 'Second assembly'
         const time = (value: number) => ({ OTIO_SCHEMA: 'RationalTime.1', value, rate: 24 })
@@ -39,6 +46,7 @@ test('Project explorer roots stay left, expand independently and show the curren
           ] },
         ] } }))
       }
+      else if (url.pathname.endsWith('/files/source') && url.searchParams.get('path') === 'source.txt') res.end(JSON.stringify({ content: 'fixture text\n', version: 'a'.repeat(64) }))
       else if (url.pathname.endsWith('/preview')) res.end(JSON.stringify({ binary: false, size: 12, content: '# ' + url.pathname }))
       else if (url.pathname.endsWith('/git/diff')) res.end(JSON.stringify({ path: 'same.md', status: 'modified', base: 'HEAD', binary: false, truncated: false, hunks: [], notice: url.pathname }))
       else if (url.pathname.endsWith('/git/status')) res.end(JSON.stringify({ available: true, entries: [{ path: 'same.md', status: 'modified' }] }))
@@ -90,6 +98,17 @@ test('Project explorer roots stay left, expand independently and show the curren
     assert.equal(await expanded('folder:two'),'true','the focused conversation workspace is revealed');
     await run('window.groups.move("B","left")');await delay(80);
     for(const id of ['folder:one','folder:two']){const root='document.querySelector('+JSON.stringify('[data-root-id="'+id+'"]')+')';if(await expanded(id)==='false')await run(root+'.querySelector(".root-toggle").click()');await wait(root+'.textContent.includes("same.md")');}
+    await run('document.querySelector(\'[data-root-id="folder:one"] .tree-row[data-path="source.txt"]\').click()');
+    await wait('document.querySelector(".fixture-source-input")?.getClientRects().length');
+    await run('const input=document.querySelector(".fixture-source-input"); input.value="unsaved"; input.dispatchEvent(new Event("input"))');
+    await wait('document.querySelector(".source-toolbar [role=status]")?.textContent === "Unsaved changes"');
+    const closeSource = 'document.querySelector(\'[aria-label="Close source.txt"]\')';
+    await run('window.confirm=()=>false;'+closeSource+'.click()');
+    assert.equal(await run('window.groups.active("p")?.label'), 'source.txt','canceling discard keeps the source tab selected');
+    assert.equal(await run('document.querySelector(".source-toolbar [role=status]")?.textContent'), 'Unsaved changes');
+    await run('window.confirm=()=>true;'+closeSource+'.click()');
+    await wait('!'+closeSource+' && !document.querySelector(".fixture-source-input")');
+    await run('window.groups.activate("A")');
     await run('window.groups.toggleExplorer("p");window.groups.activate("A");window.groups.toggleExplorer("p")');await delay(80);
     assert.equal(await expanded('folder:one'),'true','manual folder expansion survives reopen');
     assert.equal(await expanded('session:web:A'),'false','reopening does not reveal session data alongside a workspace');

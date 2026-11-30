@@ -18,9 +18,11 @@ import type { createSourceEditor } from './monaco-source.ts'
 
 const props = defineProps<{
   path: string
+  autofocus?: boolean
   read: (signal: AbortSignal) => Promise<{ content: string; version: string }>
   write: (content: string, version: string, signal: AbortSignal) => Promise<string>
 }>()
+const emit = defineEmits<{ 'load-error': [] }>()
 const host = ref<HTMLElement>()
 const ready = ref(false)
 const dirty = ref(false)
@@ -54,10 +56,13 @@ async function load() {
     theme.observe(document.documentElement, { attributeFilter: ['class'] })
     ready.value = true
     await nextTick()
-    if (host.value?.getClientRects().length) editor?.instance.focus()
+    if (props.autofocus && host.value?.getClientRects().length) editor?.instance.focus()
   } catch (cause) {
-    if (!lifetime.signal.aborted) error.value = cause instanceof Error ? cause.message : t('Could not load source editor.')
     disposeEditor()
+    if (!lifetime.signal.aborted) {
+      error.value = cause instanceof Error ? cause.message : t('Could not load source editor.')
+      emit('load-error')
+    }
   }
 }
 

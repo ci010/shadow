@@ -13,6 +13,7 @@ export interface EditorDescriptor {
   icon: string
   closable: boolean
   select(): void
+  confirmClose?(): boolean
   close(): void
   commands?: { toggleExplorer?: () => void }
   explorer?: { kind: 'knowledge'; entryId?: string; select(id: string): void }
@@ -79,7 +80,7 @@ export function createEditorGroups() {
   }
   function close(id: string) {
     const descriptor = descriptors.get(id)
-    if (!descriptor?.closable) return
+    if (!descriptor?.closable || descriptor.confirmClose?.() === false) return
     const project = state(descriptor.projectId)
     const wasActive = project.selected[project.active] === id
     remove(id)
