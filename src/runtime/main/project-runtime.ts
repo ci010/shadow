@@ -2231,7 +2231,7 @@ export async function createProjectRuntime(
     discordIntegrationPlugin({ store: channelIntegrations, runtime: discordIntegration, transport: channels.discordTransport(),
       bots: botStore, memory: memoryDomains, agents: agentTypes, sessions, learning: discordLearning, authorize: dependencies.authorize }),
     slashCommandsPlugin(commandDispatcher, sessions, dependencies.authorize),
-    credentialsPlugin(agentCredentials, dependencies.authorize, credentialRequests),
+    credentialsPlugin(agentCredentials, dependencies.authorize, credentialRequests, directoryBots.sensitiveCache),
     botPackagePlugin(botPackageOptions, dependencies.authorize, (bot, revision, binding) => {
       if (!directoryBots.executionState(bot.id).enabled) return
       if (!binding?.enabled) return

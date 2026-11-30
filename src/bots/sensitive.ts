@@ -13,7 +13,17 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 
 /** Host memory only. Entries and singleflight reservations never enter receipts or disk. */
 export class BotSensitiveCache {
-  private entries = new Map<string, { value: unknown; expires: number }>()
+  private entries = new Map<string, { key: string; scope: string; value: unknown; expires: number }>()
+  /** Metadata only; never clone or serialize cached values. Scope is an opaque digest. */
+  list(): { id: string; key: string; scope: string; expiresAt: number }[] {
+    this.prune()
+    return [...this.entries].map(([id, entry]) => ({ id, key: entry.key, scope: entry.scope, expiresAt: entry.expires })).sort((a, b) => a.key.localeCompare(b.key))
+  }
+  delete(id: string): void {
+    this.entries.delete(id)
+    this.pending.get(id)?.release()
+    this.pending.delete(id)
+  }
   private pending = new Map<string, { owner: string; done: Promise<void>; release(): void }>()
   constructor(private readonly now = Date.now, private readonly capacity = 512) {}
   private closed = false
@@ -72,7 +82,7 @@ export class BotSensitiveCache {
     if ((parsed.refreshBeforeMs ?? 0) >= parsed.ttlMs) throw new Error('Invalid refresh interval')
     this.prune()
     if (!this.entries.has(k) && this.entries.size >= this.capacity) this.entries.delete(this.entries.keys().next().value!)
-    this.entries.set(k, { value: JSON.parse(text), expires: this.now() + parsed.ttlMs - (parsed.refreshBeforeMs ?? 0) })
+    this.entries.set(k, { key: parsed.key, scope, value: JSON.parse(text), expires: this.now() + parsed.ttlMs - (parsed.refreshBeforeMs ?? 0) })
     active?.release(); this.pending.delete(k)
     return null
   }

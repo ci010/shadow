@@ -4739,5 +4739,16 @@
   "Composite audio": "Composite audio",
   "Unmute composite audio": "Unmute composite audio",
   "Mute composite audio": "Mute composite audio",
-  "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support.": "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support."
+  "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support.": "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support.",
+  "Secrets": "Secrets",
+  "Only keys are shown. Secret values cannot be viewed here. Deleting a secret may interrupt bots that use it.": "Only keys are shown. Secret values cannot be viewed here. Deleting a secret may interrupt bots that use it.",
+  "Could not manage secrets. Refresh to retry.": "Could not manage secrets. Refresh to retry.",
+  "Key deleted.": "Key deleted.",
+  "Stored secrets": "Stored secrets",
+  "No stored secrets.": "No stored secrets.",
+  "Sensitive cache": "Sensitive cache",
+  "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.": "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.",
+  "No sensitive cache entries.": "No sensitive cache entries.",
+  "Confirm key deletion": "Confirm key deletion",
+  "Delete key {key}? This cannot be undone.": "Delete key {key}? This cannot be undone."
 }

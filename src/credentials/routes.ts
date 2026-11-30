@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Hono } from 'hono'
+import type { BotSensitiveCache } from '../bots/sensitive.ts'
 import type { CredentialStore } from './store.ts'
 import { CredentialRequests, CredentialRequestError } from './requests.ts'
 
@@ -7,6 +8,7 @@ export function credentialsPlugin(
   credentials: CredentialStore,
   authorize: (request: Request) => boolean | Promise<boolean>,
   requests?: CredentialRequests,
+  cache?: BotSensitiveCache,
 ) {
   const failureStatus = (error: unknown): 400 | 500 => {
     if (error instanceof z.ZodError || error instanceof SyntaxError) return 400
@@ -45,6 +47,23 @@ export function credentialsPlugin(
         if (error instanceof CredentialRequestError) return context.json({ error: error.code, message: error.message }, error.status)
         return context.json({ error: 'Credential request could not be cancelled.' }, failureStatus(error))
       }
+    })
+    app.use('/api/sensitive-cache*', async (context, next) => {
+      context.header('Cache-Control', 'no-store')
+      await next()
+    })
+    app.get('/api/sensitive-cache', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      if (!cache) return context.json({ error: 'Sensitive cache unavailable' }, 503)
+      return context.json({ entries: cache.list() })
+    })
+    app.delete('/api/sensitive-cache/:id', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      if (!cache) return context.json({ error: 'Sensitive cache unavailable' }, 503)
+      const id = context.req.param('id')
+      if (!/^[a-f0-9]{64}$/.test(id)) return context.json({ error: 'Invalid cache identifier' }, 400)
+      cache.delete(id)
+      return context.json({ deleted: true })
     })
     app.get('/api/credentials', async context => {
       if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)

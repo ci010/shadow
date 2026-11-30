@@ -4739,5 +4739,16 @@
   "Composite audio": "合成音频",
   "Unmute composite audio": "取消合成音频静音",
   "Mute composite audio": "静音合成音频",
-  "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support.": "无法校验时间线源版本。请在支持 SHA-256 的安全上下文中打开查看器。"
+  "Cannot verify the timeline source version. Open the viewer in a secure context with SHA-256 support.": "无法校验时间线源版本。请在支持 SHA-256 的安全上下文中打开查看器。",
+  "Secrets": "密钥",
+  "Only keys are shown. Secret values cannot be viewed here. Deleting a secret may interrupt bots that use it.": "仅显示键名，无法在此查看密钥值。删除密钥可能中断使用它的机器人。",
+  "Could not manage secrets. Refresh to retry.": "无法管理密钥，请刷新重试。",
+  "Key deleted.": "已删除键。",
+  "Stored secrets": "已存储密钥",
+  "No stored secrets.": "暂无已存储密钥。",
+  "Sensitive cache": "敏感缓存",
+  "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.": "保存在内存中的临时机器人凭据。过期条目会自动消失，机器人可能重新创建已删除条目。作用域标识隔离的机器人执行上下文。",
+  "No sensitive cache entries.": "暂无敏感缓存条目。",
+  "Confirm key deletion": "确认删除键",
+  "Delete key {key}? This cannot be undone.": "删除键 {key}？此操作无法撤销。"
 }

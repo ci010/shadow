@@ -63,3 +63,38 @@ test('credential HTTP APIs retain desktop authorization, foreign-origin rejectio
     } finally { requestsA.stop(); requestsB.stop() }
   })
 })
+
+test('sensitive cache management is authorized, metadata-only, isolated and invalidates reservations', async () => {
+  const { BotSensitiveCache } = await import('../bots/sensitive.ts')
+  await withTempWorkspace(async workspace => {
+    let now = 100
+    const cache = new BotSensitiveCache(() => now)
+    const other = new BotSensitiveCache(() => now)
+    const signal = new AbortController().signal
+    await cache.call('scope-a', 'set', { key: 'token', value: 'PRIVATE_CANARY', ttlMs: 100 }, signal)
+    await cache.call('scope-b', 'set', { key: 'token', value: 'OTHER_CANARY', ttlMs: 100 }, signal)
+    const app = new Hono()
+    credentialsPlugin(new CredentialStore(workspace), request => request.headers.get('authorization') === 'approved', undefined, cache)(app)
+    const headers = { authorization: 'approved' }
+    assert.equal((await app.request('/api/sensitive-cache')).status, 401)
+    const response = await app.request('/api/sensitive-cache', { headers })
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const text = await response.text()
+    assert.doesNotMatch(text, /PRIVATE_CANARY|OTHER_CANARY|value|owner/)
+    const { entries } = JSON.parse(text)
+    assert.equal(entries.length, 2)
+    assert.notEqual(entries[0].id, entries[1].id)
+    const id = entries[0].id
+    assert.equal((await app.request(`/api/sensitive-cache/${id}`, { method: 'DELETE' })).status, 401)
+    assert.equal(cache.list().length, 2)
+    assert.equal((await app.request(`/api/sensitive-cache/${id}`, { method: 'DELETE', headers })).status, 200)
+    assert.equal(cache.list().length, 1)
+    assert.deepEqual(other.list(), [])
+    now = 201
+    assert.deepEqual(cache.list(), [])
+    const reservation = await cache.call('scope-a', 'acquire', { key: 'token' }, signal) as { owner: string }
+    cache.delete(id)
+    await assert.rejects(cache.call('scope-a', 'set', { key: 'token', owner: reservation.owner, value: 'late', ttlMs: 100 }, signal), /reservation expired/)
+    cache.close(); other.close()
+  })
+})

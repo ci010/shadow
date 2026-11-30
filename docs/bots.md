@@ -671,6 +671,19 @@ remains unavailable to that grant. Secret submission requires HTTPS or loopback,
 even if insecure LAN transport was enabled for pairing. Browser identity,
 origin/CSRF validation, request IDs, cancellation and Project isolation are unchanged.
 
+Project settings → **Secrets** lists stored credential keys and current sensitive
+cache keys without exposing values. Refresh explicitly reloads metadata. Each
+removal requires confirmation; removing a stored credential can interrupt bots.
+Cache entries are process-local, expire automatically, and can be recreated by
+bots. The opaque scope digest distinguishes identical keys in isolated execution
+contexts (binding, package/module and credential version); it is not a permission.
+Authenticated, no-store `/api/sensitive-cache` lists only key, scope, expiry and an
+opaque deletion ID; `DELETE /api/sensitive-cache/:id` removes that entry and revokes
+its active refresh reservation. These APIs use the existing Project owner
+authorization and do not extend the Child pending-request UI grant. Never put
+secret values in cache key names. Deletion is not cancellation of running bots or
+revocation of a credential already acquired by an invocation.
+
 ### Authenticated SDK code and migration
 
 These are **script APIs, not secret-reading model tools**. Owner approval of raw

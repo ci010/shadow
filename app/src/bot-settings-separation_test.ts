@@ -9,7 +9,7 @@ const bot = { id: 'qq-service', projectId: 'p', platform: 'qq', displayName: 'Sh
 test('Connections is a separate Project route and navigation; legacy channels goes to connections', () => {
   const router = readFileSync(new URL('./router.ts', import.meta.url), 'utf8')
   const settings = readFileSync(new URL('./components/ProjectSettings.vue', import.meta.url), 'utf8')
-  assert.match(router, /section\(general\|models\|connections\|bots\)/)
+  assert.match(router, /section\(general\|models\|connections\|bots\|secrets\)/)
   assert.match(router, /path: '\/settings\/channels', redirect: '\/projects\/default\/settings\/connections'/)
   assert.match(settings, /id: 'connections', get label\(\) \{ return t\('Connections'\)/)
   assert.match(settings, /:section="section === 'connections' \? 'connections' : 'bots'"/)

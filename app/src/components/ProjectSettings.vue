@@ -29,6 +29,7 @@
           <RouterLink v-if="installation.mode !== 'child'" class="settings-related" :to="{ name: 'settings', params: { section: 'providers' } }">{{ t('Manage shared provider connections') }}</RouterLink>
           <RouterLink v-if="installation.mode !== 'child'" class="settings-related" :to="{ name: 'settings', params: { section: 'models' } }">{{ t('App model defaults') }}</RouterLink>
         </section>
+        <ProjectSecrets v-if="section === 'secrets' && props.active" :key="projectId" :api-base="apiBase" :available="available" />
         <ChannelsView v-if="botsOpened" v-show="section === 'bots' || section === 'connections'" :section="section === 'connections' ? 'connections' : 'bots'" :api-base="apiBase" :project-id="projectId" :available="available" :active="(section === 'bots' || section === 'connections') && route.name === 'project-settings' && route.params.projectId === projectId"
           :requested-connection-id="section === 'connections' && route.query.connectionId !== undefined ? (typeof route.query.connectionId === 'string' ? route.query.connectionId : '') : undefined"
           :review-bot-id="typeof route.query.discordBot === 'string' ? route.query.discordBot : undefined"
@@ -41,6 +42,7 @@
 
 <script setup lang="ts">
 import UiInput from './UiInput.vue'
+import ProjectSecrets from './ProjectSecrets.vue'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { t } from '../i18n.ts'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -58,7 +60,7 @@ defineOptions({ name: 'ProjectSettings' })
 const route = useRoute()
 const installation = useInstallationContext()
 const available = computed(() => installation.value.mode !== 'child' || installation.value.mainWorkspace === true || installation.value.mainConnection === 'connected')
-const sections = [{ id: 'general', get label() { return t('General') } }, { id: 'models', get label() { return t('Models') } }, { id: 'connections', get label() { return t('Connections') } }, { id: 'bots', get label() { return t('Bots') } }]
+const sections = [{ id: 'general', get label() { return t('General') } }, { id: 'models', get label() { return t('Models') } }, { id: 'connections', get label() { return t('Connections') } }, { id: 'bots', get label() { return t('Bots') } }, { id: 'secrets', get label() { return t('Secrets') } }]
 const section = computed(() => typeof route.params.section === 'string' ? route.params.section : 'general')
 const botsOpened = ref(false)
 const modelsOpened = ref(false)

@@ -28,7 +28,7 @@ export const publishedBotIntegrationId = (id: string) => { const h = digest(['bo
 export class DirectoryBots {
   constructor(readonly deployments: BotDeployments, private broker?: CapabilityBroker) {}
   setBroker(broker: CapabilityBroker): void { this.broker = broker }
-  private readonly sensitiveCache = new BotSensitiveCache()
+  readonly sensitiveCache = new BotSensitiveCache()
   private disposed = false
   disposeSensitiveCache(): void { this.disposed = true; this.sensitiveCache.close() }
   private resolveSecret?: (ref: string) => Promise<string | undefined>
