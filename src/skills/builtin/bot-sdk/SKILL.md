@@ -31,25 +31,35 @@ can be tested without allocating/reusing a public conversation. Do not copy a BO
 or weaken assignment-conflict checks just to test it.
 
 Real authentication/service checks are OPTIONAL and never automatic. Only after
-the owner requests them, use an EXISTING deployed exact revision:
-`bot_package({action:'run-read',id:'BOT_ID',revision:'DEPLOYED_HASH',
-binding:'EXACT_BINDING_KEY',tool:'probe',args:{}})`.
-Only these six keys are accepted. Each call prompts the actual owner for the exact
-revision/binding/module/args and declared HTTP/secret scopes; defaults, parent
-answers, deferral and custom answers do not authorize execution. Result:
-`{synthetic:false,mode:'real-read',revision,binding,tool,module,result}`.
-The restricted SDK gets the existing frozen tool/binding/module permissions only.
+the owner requests them, inspect SOURCE (step 1) and use its exact hash:
+`bot_package({action:'run-read',folderId:'SOURCE_FOLDER',directory:'bot',
+revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',args:{}})`.
+There is no deployed selector: do not publish a diagnostic tool or find a new
+channel. An unpublished/disabled source is valid. The selected binding is only a
+permission scope record: its tools must include the tool, imports/allowedModules,
+sdkCapabilities and HTTP grants declare the candidate scope, NOT authorization.
+No live Connection validation, subscription, assignment or publication is needed.
+Review the entire frozen source including helpers before confirming: code with raw
+secret access can exfiltrate credentials via an approved HTTP route.
+
+Every invocation asks the direct human owner to approve the exact source hash,
+folder/directory, binding scope, module/imports/ceiling, args, secret references and
+module scopes, HTTP origins/routes/headers/body restrictions and sensitive cache.
+Defaults, parent answers, deferral and custom answers do not authorize execution.
+Result: `{synthetic:false,mode:'real-read',revision,binding,tool,module,result}`.
 Allowed effects: explicit raw-secret reads, crypto, revision/credential-scoped
 host-memory token cache, granted HTTP GET and POST routes marked effect:'read'
-(token acquisition). Broker routes are filtered; inbox grants, other POST/PUT/
-PATCH/DELETE, idempotency receipts, channel callbacks, host callbacks and ALL
-storage are unavailable. GET may still have remote audit/quota effects; read
+(token acquisition). Broker routes are actually filtered; inbox grants, other
+POST/PUT/PATCH/DELETE, idempotency receipts, channel callbacks, host callbacks and
+ALL storage are unavailable. GET may have remote audit/quota effects; read
 acquisition may issue a short-lived token. This is not a no-side-effect mock.
-No channel sender is fabricated, no conversation is assigned or activated and no
-public output is sent. A disabled deployed binding may be diagnosed without
-turning it on. Deployment/generation and owner/Project are rechecked every RPC.
-Source edits alone do not change this runner: deploy a reviewed revision first,
-never auto-reload or expand permissions for testing. Do not return credentials.
+No sender is fabricated, conversation assigned/activated, deployment changed, or
+public output sent. Owner/Project and source integrity are rechecked every RPC;
+source edits during confirmation or execution reject. Inspect source again for a
+new revision, then obtain fresh human confirmation. Never auto-reload or expand
+permissions for a diagnostic. Do not return credentials. Use the mock workflow
+first: secret fixtures + real SDK signing + mocked HTTP prove code paths only,
+not real credentials, remote scopes or live platform authorization.
 
 ## Authenticated SDK tools
 Only frozen owner-approved BOT source can use the authentication SDK. These are

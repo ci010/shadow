@@ -385,15 +385,15 @@ test('owner BOT test freezes source and uses production defineTool SDK with mock
 })
 
 
-test('real SDK diagnostic requires direct human answer and exact deployed tuple, never publishes', async t => {
+test('real SDK diagnostic requires direct human answer and exact source tuple, never publishes', async t => {
   const f = fixture(t)
   const config = JSON.parse(files()['bot.json']!)
   config.tools = [{name:'probe',description:'Probe',parameters:{type:'object'},module:'probe.ts',imports:[]}]
   config.bindings[0].tools = ['probe']
   const deployed = f.deployments.freeze({...files(),'bot.json':JSON.stringify(config),'probe.ts':`import {defineTool} from '@shadow/bot-sdk'; export default defineTool({async execute(){return 42}})`})
-  await f.deployments.deploy({id:'support',source:{folderId:'folder',directory:''},...deployed})
+  for (const [name,text] of Object.entries(deployed.files)) writeFileSync(join(f.source,name),text)
   const {conversationBindingKey} = await import('./contracts.ts')
-  const request = {action:'run-read',id:'support',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
+  const request = {action:'run-read',folderId:'folder',revision:deployed.revision,binding:conversationBindingKey(config.bindings[0]),tool:'probe',args:{}}
   const approve = 'Run this exact real read-only SDK diagnostic'
   for (const answer of [{answeredBy:'parent',option:approve},{answeredBy:'timeout',option:approve},{approved:false},{answeredBy:'user',option:'Cancel real diagnostic'},{answeredBy:'user',option:approve,custom:true}]) {
     f.options.ask.execute = async()=>JSON.stringify(answer)
@@ -402,8 +402,14 @@ test('real SDK diagnostic requires direct human answer and exact deployed tuple,
   f.options.ask.execute = async()=>JSON.stringify({answeredBy:'user',option:approve})
   const result = JSON.parse(await f.tool.execute(request,f.context) as string)
   assert.equal(result.result,42); assert.equal(result.synthetic,false)
-  assert.equal(f.deployments.read('support')!.deployment.revision,deployed.revision)
-  await assert.rejects(f.tool.execute({...request,revision:'wrong'},f.context),/deployment changed/)
+  assert.equal(f.deployments.list().length,0)
+  await assert.rejects(f.tool.execute({...request,revision:'wrong'},f.context),/source revision changed/)
+  await assert.rejects(f.tool.execute({...request,binding:'foreign'},f.context),/permission scope/)
+  for (const patch of [{projectId:'foreign'},{sessionId:'not-owner'},{channel:'discord'}])
+    await assert.rejects(f.tool.execute(request,{...f.context,...patch}),/Web execution/)
+  f.options.ask.execute = async()=>{writeFileSync(join(f.source,'probe.ts'),'changed');return JSON.stringify({answeredBy:'user',option:approve})}
+  await assert.rejects(f.tool.execute(request,f.context),/source revision changed/)
+  writeFileSync(join(f.source,'probe.ts'),deployed.files['probe.ts']!)
   f.options.ask.execute = async()=>{f.options.canAuthor=()=>false;return JSON.stringify({answeredBy:'user',option:approve})}
   await assert.rejects(f.tool.execute(request,f.context),/owner authority changed/)
 })

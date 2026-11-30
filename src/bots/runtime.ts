@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, readdir
 import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { assertPrivateFileBoundary } from '../utils/private-document.ts'
-import { BotDeployments, type BotDeployment } from './deployments.ts'
+import { freeze, BotDeployments, type BotDeployment } from './deployments.ts'
 import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import { executeBotTool } from './tool-runtime.ts'
@@ -168,23 +168,20 @@ export class DirectoryBots {
   }
   /** Owner diagnostic execution has no channel actor and cannot call channel,
    * storage or host operations. Never route it through a fabricated sender. */
-  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, authorize: () => void) {
-    const current = this.deployments.read(id)
-    if (!current || current.deployment.revision !== revision) throw new Error('BOT deployment changed.')
+  async runOwnerReadTool(id: string, revision: string, bindingKey: string, name: string, args: Record<string, unknown>, context: ExecutionContext, authorize: () => void, source: {files: Record<string,string>; check: () => void}) {
+    const current = freeze(source.files)
+    if (current.revision !== revision) throw new Error('BOT source revision changed.')
     const bot = parseBot(current.files)
+    if (bot.id !== id) throw new Error('BOT source identity mismatch')
     const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === bindingKey)
     const tool = bot.tools.find(value => value.name === name)
     if (!binding || !tool || !binding.tools.includes(name)) throw new Error('Tool is not granted by the frozen binding')
-    const generation = current.deployment.generation
-    const executionGeneration = this.execution(id).generation
     const check = () => {
       context.signal.throwIfAborted()
       assertBotManagementAccess(this.deployments.projectId, context, () => authorize())
       if (this.disposed) throw new Error('BOT runtime stopped.')
-      this.assertExecution(id)
-      if (this.execution(id).generation !== executionGeneration) throw new Error('BOT execution epoch changed.')
-      const live = this.deployments.read(id)?.deployment
-      if (!live || live.revision !== revision || live.generation !== generation) throw new Error('BOT deployment changed.')
+      source.check()
+      if (freeze(current.files).revision !== revision) throw new Error('BOT source revision changed.')
       if (context.projectId !== this.deployments.projectId || context.channelAddress) throw new Error('Owner runner Project/context mismatch')
     }
     check()
