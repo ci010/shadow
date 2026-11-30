@@ -23,7 +23,9 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   const { root, folders } = await folderFixture(t)
   const file = join(folders, 'file.ts')
   const original = '\ufeffconst first = "needle"\r\nconst second = "needle"\r\n'
+  const json = '{"name":"value","count":42,"ok":true}'
   await writeFile(file, original)
+  await writeFile(join(folders, 'settings.JSON'), json)
   const api = new Hono()
   let saves = 0
   const sourceReads: Array<string | undefined> = []
@@ -35,7 +37,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   })
   api.get('/api/sessions/fixture/preview', c => {
     const path = c.req.query('path')
-    const content = path === 'readme.md' ? '# Rendered Markdown' : original.slice(1)
+    const content = path === 'readme.md' ? '# Rendered Markdown' : path === 'settings.JSON' ? json : original.slice(1)
     return c.json({ binary: false, size: path === 'large.ts' ? 300_000 : content.length, content, truncated: path === 'large.ts' })
   })
   let firstSave: string | undefined
@@ -87,6 +89,8 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
       app.exit(0); return;
     }
     await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
+    const distinctTokenColors=(...tokens)=>'(() => { const spans=[...document.querySelectorAll(".monaco-editor .view-line span[class^=mtk]")]; const matches='+JSON.stringify(tokens)+'.map(token=>spans.find(span=>span.textContent===token)); return matches.every(Boolean) && new Set(matches.map(span=>getComputedStyle(span).color)).size===matches.length })()';
+    await wait(distinctTokenColors('const', '"needle"'));
     win.setSize(390, 700);
     await run('document.documentElement.classList.add("dark")');
     await wait('!!document.querySelector(".monaco-editor.vs-dark") && innerWidth <= 390 && document.documentElement.scrollWidth <= innerWidth');
@@ -116,6 +120,9 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     assert.equal(await run('!!document.querySelector(".monaco-editor")'), false);
     await click('Open source editor');
     await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
+    await open('settings.JSON');
+    await wait(distinctTokenColors('"name"', '"value"', '42', '{'));
+    await wait(distinctTokenColors('true', '{'));
     app.exit(0);
   })().catch(error=>{console.error(error);app.exit(1)});`
   const main = join(root, 'source-editor.cjs')
@@ -127,7 +134,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   t.after(() => { if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close')
   assert.equal(code, 0, log)
-  assert.deepEqual(sourceReads, process.platform === 'win32' ? ['unsupported.ts', 'file.ts'] : ['unsupported.ts', 'file.ts', 'file.ts'])
+  assert.deepEqual(sourceReads, process.platform === 'win32' ? ['unsupported.ts', 'file.ts'] : ['unsupported.ts', 'file.ts', 'file.ts', 'settings.JSON'])
   if (process.platform === 'win32') { assert.equal(saves, 0); return }
   assert.equal(saves, 2)
   assert.ok(firstSave?.startsWith('\ufeff'))

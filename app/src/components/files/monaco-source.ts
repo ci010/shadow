@@ -10,9 +10,14 @@ import 'monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution.js'
 import 'monaco-editor/esm/vs/basic-languages/shell/shell.contribution.js'
 import 'monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution.js'
 import 'monaco-editor/esm/vs/basic-languages/xml/xml.contribution.js'
+import { createTokenizationSupport } from 'monaco-editor/esm/vs/language/json/tokenization.js'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
+
+// Register only JSON highlighting; the JSON contribution also needs a dedicated language-service worker.
+languages.register({ id: 'json', extensions: ['.json'], aliases: ['JSON'] })
+languages.setTokensProvider('json', createTokenizationSupport(false))
 
 let nextModelId = 0
 
