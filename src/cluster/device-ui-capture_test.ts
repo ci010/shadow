@@ -16,6 +16,8 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { CredentialStore } from '../credentials/store.ts'
 import { CredentialRequests } from '../credentials/requests.ts'
 import { credentialsPlugin } from '../credentials/routes.ts'
+import { BotSensitiveCache } from '../bots/sensitive.ts'
+import { createProjectSecretsClient } from '../../app/src/project-secrets.ts'
 import type { MainCluster } from './main-cluster.ts'
 import { InMemoryPairingNodeRegistry } from './registry.ts'
 
@@ -108,7 +110,8 @@ test('direct paired workspace grants bind only a single device to its Viewer acr
   await withTempWorkspace(async workspace => {
     const store = new CredentialStore(join(workspace, 'credentials'))
     const requests = new CredentialRequests({ projectId: scope.projectId, credentials: store })
-    credentialsPlugin(store, ui.authorize, requests)(project)
+    const cache = new BotSensitiveCache()
+    credentialsPlugin(store, ui.authorize, requests, cache)(project)
     try {
       const pending = requests.request({ name: 'child-key', purpose: 'Approved private entry' }, new AbortController().signal, scope.sessionId)
       const id = requests.pending()!.id
@@ -131,13 +134,35 @@ test('direct paired workspace grants bind only a single device to its Viewer acr
       assert.doesNotMatch(text, /synthetic-child-secret/)
       assert.equal((await call(`/projects/capture/api/credential-requests/${cancelId}`, 'DELETE')).status, 200)
       assert.equal((await cancelled).status, 'cancelled')
+      // Exercise the real frontend client through both authorization checks and
+      // Project prefix stripping, not a mock that accepts every route.
+      await cache.call('fixture', 'set', { key: 'token', value: 'CACHE_CANARY', ttlMs: 10000 }, new AbortController().signal)
+      const client = createProjectSecretsClient(endpoint + '/projects/capture', async (input, init) => {
+        const response = await main.request(String(input), { ...init, headers: { authorization: `ShadowDevice ${a.token()}` } })
+        assert.equal(response.status, 200)
+        assert.equal(response.headers.get('cache-control'), 'no-store')
+        assert.doesNotMatch(await response.clone().text(), /synthetic-child-secret|CACHE_CANARY/)
+        return response
+      })
+      const signal = new AbortController().signal
+      const listed = await client.list(signal)
+      assert.deepEqual(listed.names, ['child-key'])
+      assert.equal(listed.entries.length, 1)
+      for (const resource of ['keys', 'cache']) {
+        assert.equal((await main.request(endpoint + `/projects/capture/api/project-secrets/${resource}`)).status, 401)
+        for (const method of ['POST', 'PUT', 'PATCH']) assert.equal((await call(`/projects/capture/api/project-secrets/${resource}`, method)).status, 401)
+      }
+      assert.equal((await call('/projects/capture/api/project-secrets/keys/child-key', 'GET')).status, 401)
+      await client.remove('secret', 'child-key', signal)
+      await client.remove('cache', listed.entries[0]!.id, signal)
+      assert.deepEqual(await client.list(signal), { names: [], entries: [] })
       for (const [path, method] of [
         ['/projects/capture/api/credentials', 'GET'], ['/projects/capture/api/credentials/child-key', 'PUT'],
         ['/projects/capture/api/credentials/child-key', 'DELETE'], ['/api/app/model-defaults', 'PATCH'],
         ['/projects/capture/api/credential-requests', 'POST'],
       ]) assert.equal((await call(path!, method)).status, 401, path)
       assert.equal((await main.request(endpoint + '/projects/capture/api/credential-requests')).status, 401)
-    } finally { requests.stop() }
+    } finally { requests.stop(); cache.close() }
   })
   const forged = await main.request('/projects/capture' + GLTF_CAPTURE_PATH + '/register', {
     method: 'POST', headers: { authorization: 'Bearer main-token', 'Content-Type': 'application/json' }, body: JSON.stringify(scope),

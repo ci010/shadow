@@ -11,7 +11,7 @@ test('client uses scoped metadata endpoints and encoded DELETE without propagati
     return Response.json({ error: 'PRIVATE_CANARY' }, { status: 500 })
   })
   await assert.rejects(client.remove('secret', 'a/b', new AbortController().signal), error => !String(error).includes('PRIVATE_CANARY'))
-  assert.deepEqual(calls, ['DELETE http://localhost/projects/a/api/credentials/a%2Fb'])
+  assert.deepEqual(calls, ['DELETE http://localhost/projects/a/api/project-secrets/keys/a%2Fb'])
 })
 
 test('settings shows only keys, requires confirmation, refreshes after deletion and handles unavailable Main', async t => {
@@ -21,7 +21,7 @@ test('settings shows only keys, requires confirmation, refreshes after deletion 
     const path = new URL(String(input)).pathname
     calls.push(`${init?.method ?? 'GET'} ${path}`)
     if (init?.method === 'DELETE') { deleted = true; return Response.json({ deleted: true }) }
-    return Response.json(path.endsWith('/credentials') ? { names: deleted ? [] : ['service-key'] } : { entries: [] })
+    return Response.json(path.endsWith('/keys') ? { names: deleted ? [] : ['service-key'] } : { entries: [] })
   })
   const view = mountBotUi(t, 'ProjectSecrets.vue', { apiBase: 'http://localhost/projects/a', available: true })
   await settleBotUi()
@@ -51,7 +51,7 @@ test('cache key deletion uses opaque ID, cancel does not mutate, errors stay gen
   t.mock.method(globalThis, 'fetch', async (input: URL | RequestInfo, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
     if (init?.method === 'DELETE') { mutations.push(path); return Response.json({ error: 'PRIVATE_CANARY' }, { status: 500 }) }
-    return Response.json(path.endsWith('/credentials') ? { names: [] } : { entries: [{ id, key: 'token', scope: 'opaque-scope', expiresAt: Date.now() + 10000 }] })
+    return Response.json(path.endsWith('/keys') ? { names: [] } : { entries: [{ id, key: 'token', scope: 'opaque-scope', expiresAt: Date.now() + 10000 }] })
   })
   const view = mountBotUi(t, 'ProjectSecrets.vue', { apiBase: 'http://localhost/projects/a', available: true })
   await settleBotUi()
@@ -60,7 +60,7 @@ test('cache key deletion uses opaque ID, cancel does not mutate, errors stay gen
   assert.deepEqual(mutations, [])
   await view.click('Delete')
   await view.click('Confirm deletion')
-  assert.deepEqual(mutations, [`/projects/a/api/sensitive-cache/${id}`])
+  assert.deepEqual(mutations, [`/projects/a/api/project-secrets/cache/${id}`])
   assert.match(view.text(), /Could not manage secrets/)
   assert.doesNotMatch(view.text(), /PRIVATE_CANARY/)
   assert.match(view.text(), /token/)

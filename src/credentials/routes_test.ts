@@ -57,6 +57,17 @@ test('credential HTTP APIs retain desktop authorization, foreign-origin rejectio
       const names = await request('/projects/a/api/credentials', { headers })
       assert.equal(names.headers.get('cache-control'), 'no-store')
       assert.deepEqual(await names.json(), { names: ['service-key'] })
+      const management = '/projects/a/api/project-secrets/keys'
+      assert.equal((await request(management)).status, 401)
+      const keys = await request(management, { headers })
+      assert.equal(keys.status, 200)
+      assert.equal(keys.headers.get('cache-control'), 'no-store')
+      assert.deepEqual(await keys.json(), { names: ['service-key'] })
+      assert.deepEqual(await (await request('/projects/b/api/project-secrets/keys', { headers })).json(), { names: [] })
+      const deleted = await request(`${management}/service-key`, { headers, method: 'DELETE' })
+      assert.equal(deleted.status, 200)
+      assert.deepEqual(await deleted.json(), { deleted: true })
+      assert.deepEqual(a.names(), [])
       for (const old of ['credentials', 'credential-requests', 'publication-requests', 'probe-requests']) {
         assert.equal((await request(`/projects/a/api/agent-resources/${old}`, { headers })).status, 404)
       }

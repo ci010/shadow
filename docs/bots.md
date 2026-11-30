@@ -677,10 +677,14 @@ removal requires confirmation; removing a stored credential can interrupt bots.
 Cache entries are process-local, expire automatically, and can be recreated by
 bots. The opaque scope digest distinguishes identical keys in isolated execution
 contexts (binding, package/module and credential version); it is not a permission.
-Authenticated, no-store `/api/sensitive-cache` lists only key, scope, expiry and an
-opaque deletion ID; `DELETE /api/sensitive-cache/:id` removes that entry and revokes
-its active refresh reservation. These APIs use the existing Project owner
-authorization and do not extend the Child pending-request UI grant. Never put
+The Project-scoped, authenticated, no-store `/api/project-secrets/keys` and
+`/api/project-secrets/cache` endpoints list only credential names and cache metadata
+(key, scope, expiry, opaque deletion ID). `DELETE` on `keys/:name` or `cache/:id`
+removes that entry; cache deletion also revokes its active refresh reservation.
+Main and approved Child UIs share this management API with the same Project
+routing and authorization checks. It does not expose values or accept writes;
+the older general `/api/credentials` CRUD and `/api/sensitive-cache` routes remain
+unavailable to device UI grants. Never put
 secret values in cache key names. Deletion is not cancellation of running bots or
 revocation of a credential already acquired by an invocation.
 

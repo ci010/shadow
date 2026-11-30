@@ -52,6 +52,36 @@ export function credentialsPlugin(
       context.header('Cache-Control', 'no-store')
       await next()
     })
+    // Narrow management API for approved device UIs: metadata and deletion only.
+    // Do not expose credential creation, replacement, or value resolution here.
+    app.use('/api/project-secrets/*', async (context, next) => {
+      context.header('Cache-Control', 'no-store')
+      await next()
+    })
+    app.get('/api/project-secrets/keys', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      return context.json({ names: credentials.names() })
+    })
+    app.delete('/api/project-secrets/keys/:name', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      try {
+        credentials.delete(context.req.param('name'))
+        return context.json({ deleted: true })
+      } catch (error) { return context.json({ error: 'Credential could not be removed.' }, failureStatus(error)) }
+    })
+    app.get('/api/project-secrets/cache', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      if (!cache) return context.json({ error: 'Sensitive cache unavailable' }, 503)
+      return context.json({ entries: cache.list() })
+    })
+    app.delete('/api/project-secrets/cache/:id', async context => {
+      if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
+      if (!cache) return context.json({ error: 'Sensitive cache unavailable' }, 503)
+      const id = context.req.param('id')
+      if (!/^[a-f0-9]{64}$/.test(id)) return context.json({ error: 'Invalid cache identifier' }, 400)
+      cache.delete(id)
+      return context.json({ deleted: true })
+    })
     app.get('/api/sensitive-cache', async context => {
       if (!await authorize(context.req.raw)) return context.json({ error: 'Unauthorized' }, 401)
       if (!cache) return context.json({ error: 'Sensitive cache unavailable' }, 503)

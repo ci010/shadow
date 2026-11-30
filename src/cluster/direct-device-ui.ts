@@ -43,7 +43,13 @@ export function directDeviceUiPath(path: string, method: string): boolean {
     return (bare === '/api/credential-requests' && method === 'GET')
       || (/^\/api\/credential-requests\/[^/]+$/.test(bare) && ['POST', 'DELETE'].includes(method))
   }
-  if (/^\/api\/(?:auth|deepseek-account|credentials|web-auth|mobile)(?:\/|$)/.test(bare)) return false
+  // Approved devices may manage Project key metadata, never arbitrary credential CRUD.
+  // Match exact resources/methods rather than admitting future subroutes by default.
+  if (/^\/api\/project-secrets(?:\/|$)/.test(bare)) {
+    return (method === 'GET' && /^\/api\/project-secrets\/(?:keys|cache)$/.test(bare))
+      || (method === 'DELETE' && /^\/api\/project-secrets\/(?:keys|cache)\/[^/]+$/.test(bare))
+  }
+  if (/^\/api\/(?:auth|deepseek-account|credentials|sensitive-cache|web-auth|mobile)(?:\/|$)/.test(bare)) return false
   // The strictly validated project model-defaults patch does not change host or credential settings.
   if (bare === '/api/config/model-defaults' && path.startsWith('/projects/') && method === 'PATCH') return true
   if (/^\/api\/(?:config|app|providers?|provider-setup|settings)(?:\/|$)/.test(bare)) {

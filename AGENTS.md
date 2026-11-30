@@ -133,6 +133,11 @@ buttons a localized `aria-label`; keep hints available on keyboard focus too.
   registered Project Folders, not Capability IDs. Never interpret its
   display path on Main, silently fall back to Main's filesystem, or mark a tool
   remote-capable without implementing and testing that execution route.
+- Approved Child and Main devices must have the same product permissions; do not
+  restrict a feature merely because the client runs on a Child. Both must still
+  pass the same identity, Project, and resource authorization checks: connection
+  approval is not a bypass. Verify permission behavior on both device roles for
+  new features and fixes.
 - Keep base tool schemas small. Session-imported tools are invoked through
   `invoke_tool`; skills are instruction documents read through `v:skills`.
   A skill is not an executable tool registration.
