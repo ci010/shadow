@@ -38,7 +38,7 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
   try {
     const target = join(root, 'resources/backend')
     const prepared = join(root, 'prepared')
-    await compileBackend(repository, join(prepared, 'dist'), [...backendEntries, 'events/input-processor-compiler', 'browser/chrome-adapter', 'mcp/client'])
+    await compileBackend(repository, join(prepared, 'dist'), [...backendEntries, 'events/input-processor-compiler', 'browser/chrome-adapter', 'mcp/client', 'bots/instruction-skills'])
     const fingerprint = await directoryFingerprint(join(prepared, 'dist'))
     await stageBackend(prepared, target)
     assert.equal(await directoryFingerprint(join(target, 'dist')), fingerprint)
@@ -60,6 +60,18 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
     await assert.rejects(readFile(join(target, 'dist/src/execution/computer/windows-host.cs')), { code: 'ENOENT' })
     await assert.rejects(readFile(join(target, 'dist/src/execution/computer/testing/window.cs')), { code: 'ENOENT' })
     await assert.rejects(readFile(join(target, 'dist/src/execution/computer/testing/input.cs')), { code: 'ENOENT' })
+    const skillProbe = `
+      import assert from 'node:assert/strict';
+      import { instructionSkills } from ${JSON.stringify(pathToFileURL(join(target, 'dist/src/bots/instruction-skills.js')).href)};
+      for (const platform of ['qq', 'discord']) {
+        const bundle = instructionSkills(platform);
+        assert.match(bundle.hint, /Read when/);
+        assert.ok(bundle.documents.get('v:skills/' + platform + '-api').includes('ctx.'));
+        assert.match(bundle.documents.get('v:skills/bot-sdk/resources/github-app/github-app.ts.txt'), /ctx.crypto.sign/);
+        assert.ok(!bundle.documents.has('v:skills/tool-operations'));
+      }
+    `
+    execFileSync(process.execPath, ['--input-type=module', '-e', skillProbe], { cwd: root, stdio: 'pipe' })
     const entry = join(target, 'dist/src/index.js')
     execFileSync(process.execPath, ['--input-type=module', '-e',
       `const backend = await import(${JSON.stringify(pathToFileURL(entry).href)}); if(typeof backend.runRootProcessEntry !== 'function') throw Error('missing CLI');`],

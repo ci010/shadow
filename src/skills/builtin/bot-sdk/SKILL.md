@@ -1,5 +1,8 @@
-/** Instruction-only guidance; grants and private values are never embedded here. */
-export const botAuthenticationGuide = `## Authenticated SDK tools
+---
+name: bot-sdk
+description: Read when authoring or reviewing frozen BOT SDK tools, authentication, secret references, signing, sensitive token caching or HTTP service grants.
+---
+## Authenticated SDK tools
 Only frozen owner-approved BOT source can use the authentication SDK. These are
 script methods, not model-callable secret tools. Never request credential values
 in chat, put them in source, return them, log them, or persist them in ctx.storage.
@@ -46,4 +49,16 @@ No redirect following, arbitrary fetch, automatic grant expansion or GitHub host
 provider is implied. Old BOT grant.credential injection is rejected with a manual
 migration error: use the SDK path above. Signal-internal legacy credential
 injection is separate and grants no BOT permission.
-`
+
+## GitHub App SDK example resources
+Read these exact paths with the existing read tool (offset/limit supported):
+- v:skills/bot-sdk/resources/github-app/BOT.md
+- v:skills/bot-sdk/resources/github-app/bot.json
+- v:skills/bot-sdk/resources/github-app/github-app.ts.txt
+
+These are inert, disabled/unsubscribed example source resources, not tool
+declarations. For owner-reviewed authoring copy the last resource as github-app.ts
+in the package alongside BOT.md and bot.json. Never execute, publish, request
+secrets or enable a binding merely because this Skill was read. Identifiers and
+grants must be reviewed by the authenticated owner. No built-in GitHub capability
+is provided. Only published frozen source can use the SDK.

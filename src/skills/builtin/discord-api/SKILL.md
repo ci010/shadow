@@ -1,10 +1,11 @@
-/** Host-owned BOT documentation, not a Skill or executable tool source. */
-export const discordApiGuidePath = 'v:channel/discord-api'
-export const discordApiGuideHint = `Discord API guide: read({path:"${discordApiGuidePath}"}). Instruction-only; requires the read tool and activates no tools. If read is unavailable, report the limitation; do not bypass the binding tool allowlist.`
-export const discordApiGuide = `# Discord API for managed Service BOTs
+---
+name: discord-api
+description: Read when a Discord BOT needs history, messages, attachments or channel SDK callbacks; check calling examples and binding permission requirements.
+---
+# Discord API for managed Service BOTs
 
 This built-in guide needs no source checkout, Project folder grant or Skill activation.
-For authenticated frozen SDK tools, read v:bot-sdk with the provided read tool.
+For authenticated frozen SDK tools, read v:skills/bot-sdk with the provided read tool.
 It describes explicit raw-secret permissions, memory cache and signing; reading
 it grants no secret access and does not add model-callable secret tools.
 Only tools actually provided to this execution are usable. Examples use placeholder
@@ -103,7 +104,7 @@ changes/revocation invalidate old access. History source tracking is bounded to
 200 locations per context; a new context is not a way to widen permissions.
 
 ## Executable model-tool examples (only if granted)
-read({path:'v:channel/discord-api'})
+read({path:'v:skills/discord-api'})
 discord_history({limit:5})
 discord_history({limit:5,before:'800'})
 discord_message_get({messageId:'800'})
@@ -125,4 +126,3 @@ Connection/credential setup and permission changes are not BOT chat capabilities
 Do not use owner v:tools/v:bots resources, repository paths or dynamic v:skills
 activation as a workaround. Managed Service Skills are frozen instruction/tool
 bundles selected at publication; reading this guide never enables extra tools.
-`

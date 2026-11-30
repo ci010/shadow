@@ -775,9 +775,9 @@ its source is migrated and explicitly reloaded. **Signal providers retain their
 separate internal static credential contract**; this change does not migrate or
 remove Signal state and does not permit BOTs to declare that legacy field.
 
-The disabled, unsubscribed [GitHub App SDK example](../examples/bot-auth/BOT.md)
-with [configuration](../examples/bot-auth/bot.json) and
-[source](../examples/bot-auth/github-app.ts) builds RS256 JWTs in SDK code and
+The disabled, unsubscribed [GitHub App SDK example](../src/skills/builtin/bot-sdk/resources/github-app/BOT.md)
+with [configuration](../src/skills/builtin/bot-sdk/resources/github-app/bot.json) and
+[source](../src/skills/builtin/bot-sdk/resources/github-app/github-app.ts.txt) builds RS256 JWTs in SDK code and
 exchanges them through a fixed-origin/path/body-schema grant. Change all example
 identifiers, repository/permission constraints and the cache key consistently;
 request the PEM with private credential entry (select **Private PEM key**, visible
@@ -785,7 +785,7 @@ while editing), then obtain separate owner authorization for the binding and
 publication. PEM is validated cryptographically by Main and is still forbidden
 as a static header. The example is verified with synthetic keys/mock transport;
 no live GitHub installation, scope acceptance, or production deployment is claimed.
-BOT-readable instructions are at `v:bot-sdk` when the binding provides `read`;
+BOT-readable instructions are at `v:skills/bot-sdk` when the binding provides `read`;
 Discord/QQ guides link there. Reading a guide activates no capabilities.
 
 ## Retired resource workflow and data compatibility
@@ -1020,18 +1020,18 @@ multi-post parents retain their index.
 ### Discord Service BOT API guide (runtime-readable)
 
 Discord managed conversation runtimes expose the host-owned, instruction-only
-`read({"path":"v:channel/discord-api"})` resource. No repository checkout, source
-folder grant, Project Skill or publication of a new BOT bundle is needed. The
+`read({"path":"v:skills/discord-api"})` resource. No repository checkout, source
+folder grant, Project-installed Skill or publication of a new BOT bundle is needed. The
 managed prompt contains this exact entry point (not the whole document); the
 managed `read` tool description also lists it. This is specifically the closed
-Discord managed tool registry, not the owner Web virtual filesystem. Other
+Discord managed tool registry, also available through the standard owner Web Skill catalog. Other
 Service platforms do not automatically receive this resource. Zero-tool isolated
 observation services do not receive the prompt hint or read capability.
 
 The guide documents all three Discord read/download operations, their normalized
 results, directory BOT `ctx.channel.call` examples, history/epoch and thread
 restrictions, upload-reference versus file-byte access, and unsupported owner
-operations. The document is maintained in `src/channels/discord-api-guide.ts`
+operations. The single instruction source is `src/skills/builtin/discord-api/SKILL.md`
 against `operations.ts`, `discord-operations.ts`, `discord.ts` and the managed
 wrappers in `integration.ts` (all under `src/channels/`). These are maintainer
 references, not paths the BOT must read.
@@ -1040,10 +1040,12 @@ The existing effective binding/Agent tool ceiling is unchanged: when `read` is
 not allowed, the prompt tells the BOT the exact path and to report that limitation,
 not bypass it. This resource only accepts its exact path, supports the Service
 read tool's `offset`/`limit` line paging, and is checked through the same live
-binding and Project boundary as other managed reads. It neither activates Skills
-nor enables extra tools, arbitrary `v:` resources, host paths or upload byte reads.
-No new search or directory namespace is exposed; discovery uses the precise hint
-and read description. Selected Service Skill bundles remain frozen at publication.
+binding and Project boundary as other managed reads. It never registers Skill tool declarations
+or enables extra tools, arbitrary `v:` resources, host paths or upload byte reads.
+The closed `v:skills` index lists only the host-approved instruction Skills for
+this platform. Exact Skill and bundled resource paths support line paging;
+search and arbitrary Skill activation remain unavailable. Discovery uses metadata
+parsed from the same builtin SKILL.md files as the ordinary Skill catalog. Selected Service Skill bundles remain frozen at publication.
 
 Deploy the updated backend code and restart the running backend to load this
 built-in guide; existing BOT source packages do not need reload/republication.
@@ -1054,12 +1056,12 @@ proof of live Discord delivery or a running deployment upgrade.
 ### Built-in QQ API guide
 
 Managed QQ Service sessions with the `read` tool discover
-`read({"path":"v:channel/qq-api"})` in their boundary prompt and read description.
+`read({"path":"v:skills/qq-api"})` in their boundary prompt and read description.
 This exact host-owned instruction document needs no repository/Skill/folder grant;
 it does not enable `read` or any extra tool. Other platforms do not receive it.
 Pagination uses 1-based `offset` and `limit` (1–500); adjacent paths and guide
-search are not supported. The standalone [QQ API guide](qq-api.md) mirrors
-`src/channels/qq-api-guide.ts`.
+search are not supported. The maintenance [QQ API reference](qq-api.md) links to the canonical
+`src/skills/builtin/qq-api/SKILL.md`.
 
 The guide distinguishes model tools from approved module callbacks, and documents
 received-journal messages/ack/retry, original-conversation text send, wake, services,

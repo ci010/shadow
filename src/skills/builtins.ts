@@ -17,3 +17,5 @@ const BUILTIN_SKILLS_DIR = join(
 export function getBuiltinSkills(): Promise<Map<string, Skill>> {
   return scanSkillsDirectory(BUILTIN_SKILLS_DIR)
 }
+
+export { BUILTIN_SKILLS_DIR }

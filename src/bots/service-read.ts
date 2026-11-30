@@ -81,7 +81,7 @@ export function serviceReadTools(backend: ServiceReadBackend): Tool<ToolResult>[
   const projectPath = (path: string, root: string) => path === root || path.startsWith(`${root}/`)
   const legacyMemory = /^v:memory\/[a-f0-9-]{36}\/[a-f0-9-]{36}$/
   return [{
-    name: 'read', readonly: true, description: serviceReadGuide + (backend.documents?.size ? ` Built-in API guides (instruction-only): ${[...backend.documents.keys()].join(', ')}. Read an exact path; no tools are activated.` : ''),
+    name: 'read', readonly: true, description: serviceReadGuide + (backend.documents?.size ? ` Built-in Skills and resources (instruction-only): ${[...backend.documents.keys()].join(', ')}. Read an exact path; no tools are activated.` : ''),
     parameters: { type: 'object', properties: { path: string, offset: integer, limit: integer }, required: ['path'], additionalProperties: false },
     execute: async (raw, context) => {
       scope(context)

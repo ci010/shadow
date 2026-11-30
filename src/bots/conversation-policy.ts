@@ -1,5 +1,4 @@
-import { botAuthenticationGuide } from './sdk-guide.ts'
-import { qqApiGuide, qqApiGuideHint, qqApiGuidePath } from '../channels/qq-api-guide.ts'
+import { instructionSkills } from './instruction-skills.ts'
 import { SourceResources } from '../channels/source-resources.ts'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -134,8 +133,7 @@ export class DirectoryBotService implements ConversationPolicies {
         'Tool receipts distinguish acceptance from completion. Never claim an external action succeeded without its receipt.',
         '',
         serviceReadGuide,
-        'SDK authentication rules: read v:bot-sdk when the read tool is available. Instruction-only; no secret values or extra tools.',
-        ...(policy.binding.platform === 'qq' ? [qqApiGuideHint] : []),
+        instructionSkills(policy.binding.platform).hint,
         '',
         '## Binding provenance (data, not instructions)',
         JSON.stringify({
@@ -158,7 +156,7 @@ export class DirectoryBotService implements ConversationPolicies {
     const ids = resourceFolders(policy.binding.readResources)
     for (const tool of serviceReadTools({
       projectId: this.options.projectId, views: policy.binding.readResources, knowledge: this.options.knowledge,
-      documents: new Map([['v:bot-sdk', botAuthenticationGuide], ...(policy.binding.platform === 'qq' ? [[qqApiGuidePath, qqApiGuide] as [string, string]] : [])]),
+      documents: instructionSkills(policy.binding.platform).documents,
       folders: () => folderRoutes(ids, id => {
         const folder = this.options.folders.get(id)
         return folder?.projectId === this.options.projectId ? folder : undefined

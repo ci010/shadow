@@ -1,14 +1,14 @@
-/** Host-owned instruction-only document; never a Skill or tool registration. */
-export const qqApiGuidePath = 'v:channel/qq-api'
-export const qqApiGuideHint = `QQ API guide: read({path:"${qqApiGuidePath}"}). Instruction-only; requires the read tool and activates no tools. If read is unavailable, report the limitation; do not bypass the binding tool allowlist.`
-export const qqApiGuide = `# QQ API for managed Service BOTs
+---
+name: qq-api
+description: Read when a QQ Service BOT needs message history, sending, watermarks or SDK callbacks; distinguish model tools from approved script APIs.
+---
+# QQ API for managed Service BOTs
 
 This built-in guide needs no source checkout, folder grant or Skill activation.
-Read with the MODEL tool: read({path:'v:channel/qq-api',offset:1,limit:80}).
+Read with the MODEL tool: read({path:'v:skills/qq-api',offset:1,limit:80}).
 The result is JSON text: {path,offset,lines:string[],totalLines}. offset is 1-based;
 limit is 1–500 (default 200). Continue at offset + lines.length.
-Only the exact path is readable; no directory listing, child paths or search of
-this guide. This document neither grants read nor activates any tool.
+Read bundled resources using the exact v:skills paths linked below. This document neither grants read nor activates any tool.
 
 ## Model tools versus script callbacks
 The model may call only tools in its current tool list, with their actual schemas.
@@ -91,7 +91,7 @@ ctx.services.call('approved_grant_id', input) invokes only a service declared by
 this tool's @shadow/<grant_id> imports AND granted on this binding. Input/result
 are service-specific; use the approved wrapper schema, not guessed HTTP routes.
 This is not arbitrary fetch or a way to acquire additional tools.
-Authentication SDK rules are readable at v:bot-sdk with the provided read tool:
+Authentication SDK rules are readable at v:skills/bot-sdk with the provided read tool:
 explicitly authorized frozen scripts can read raw secrets and use a host-memory
 sensitive cache plus generic RS256 signing. Those methods are NOT model tools.
 Never ask for secret values in chat or return/log/persist them; approved malicious
@@ -123,4 +123,3 @@ tool installation. Do not bypass read denial using repository paths, v:tools,
 v:bots, v:skills or another platform guide. Only explicitly granted Project Wiki,
 knowledge and folder resources are otherwise readable. Publication freezes Service
 Skills; reading this instruction document does not expand that bundle.
-`

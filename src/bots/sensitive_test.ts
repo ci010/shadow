@@ -74,7 +74,7 @@ test('real child signs JWT, fixed mock exchange uses broker grants, concurrent c
         business++; assert.equal(auth, 'Bearer synthetic-installation-token')
         return Response.json({ ok: true, accidentalEcho: 'synthetic-installation-token' })
       } })
-    const example = await readFile(new URL('../../examples/bot-auth/github-app.ts', import.meta.url), 'utf8')
+    const example = await readFile(new URL('../skills/builtin/bot-sdk/resources/github-app/github-app.ts.txt', import.meta.url), 'utf8')
     const input = options('', {
       sensitive: sdk({ resolveSecret: async ref => store.resolve(ref), credentialVersion: async ref => store.version(ref), cache,
         capabilities: { secrets: [{ secretRef: 'github-app-key', modules: ['tools/main.ts'] }], sensitiveCache: ['tools/main.ts'] } }),
@@ -207,7 +207,7 @@ test('cache entry module isolation and rotation during a singleflight acquisitio
 })
 
 test('the shipped disabled GitHub App package is parseable and contains exact acquisition/body limits', async () => {
-  const files = Object.fromEntries(await Promise.all(['BOT.md', 'bot.json', 'github-app.ts'].map(async name => [name, await readFile(new URL(`../../examples/bot-auth/${name}`, import.meta.url), 'utf8')])) )
+  const files = Object.fromEntries(await Promise.all(['BOT.md', 'bot.json', 'github-app.ts'].map(async name => [name, await readFile(new URL(`../skills/builtin/bot-sdk/resources/github-app/${name === 'github-app.ts' ? name + '.txt' : name}`, import.meta.url), 'utf8')])) )
   const bot = parseBot(files)
   assert.equal(bot.bindings[0].enabled, false); assert.deepEqual(bot.subscriptions, [])
   assert.equal(bot.bindings[0].grants[0].kind, 'http')

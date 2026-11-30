@@ -1561,22 +1561,24 @@ test('closed managed registry exposes attachment downloads with host epoch bound
 test('managed Discord discovers and reads the built-in API guide without source or Skill access', async t => {
   const f = await fixture(t)
   f.responses.push({ content: '', toolCalls: [
-    { id: 'api-guide', name: 'read', arguments: { path: 'v:channel/discord-api' } },
-    { id: 'api-page', name: 'read', arguments: { path: 'v:channel/discord-api', offset: 2, limit: 1 } },
-    { id: 'api-other', name: 'read', arguments: { path: 'v:channel/discord-api/private' } },
+    { id: 'sdk-resource', name: 'read', arguments: { path: 'v:skills/bot-sdk/resources/github-app/github-app.ts.txt', offset: 1, limit: 500 } },
+    { id: 'api-guide', name: 'read', arguments: { path: 'v:skills/discord-api' } },
+    { id: 'api-page', name: 'read', arguments: { path: 'v:skills/discord-api', offset: 2, limit: 1 } },
+    { id: 'api-other', name: 'read', arguments: { path: 'v:skills/discord-api/private' } },
     { id: 'skill-denied', name: 'read', arguments: { path: 'v:skills/tool-operations' } },
     { id: 'source-denied', name: 'read', arguments: { path: 'src/channels/discord.ts' } },
   ] })
   await f.send()
   const messages = f.requests.flatMap(request => request.messages)
   const result = (id: string) => String(messages.find(message => message.role === 'tool' && message.tool_call_id === id)?.content)
+  assert.match(result('sdk-resource'), /ctx.crypto.sign/)
   assert.match(result('api-guide'), /Discord API for managed Service BOTs/)
   assert.match(result('api-guide'), /ctx.channel.call/)
   assert.match(result('api-guide'), /25 MiB/)
   assert.match(result('api-guide'), /preEpoch/)
-  assert.deepEqual(JSON.parse(result('api-page')).lines, [''])
+  assert.deepEqual(JSON.parse(result('api-page')).lines, ['name: discord-api'])
   for (const id of ['api-other', 'skill-denied', 'source-denied']) assert.match(result(id), /outside the authorized service scope/)
-  assert.match(JSON.stringify(messages), /Discord API guide: read/)
+  assert.match(JSON.stringify(messages), /discord-api: Read when/)
   assert(f.requests.every(request => !request.tools.includes('exec') && !request.tools.includes('invoke_tool')))
   assert(!f.escaped())
 
@@ -1588,5 +1590,5 @@ test('managed Discord discovers and reads the built-in API guide without source 
   await f.send()
   assert(f.requests.length > 0)
   assert(f.requests.every(request => !request.tools.includes('read')))
-  assert.match(JSON.stringify(f.requests[0].messages), /v:channel\/discord-api/)
+  assert.match(JSON.stringify(f.requests[0].messages), /v:skills\/discord-api/)
 })
