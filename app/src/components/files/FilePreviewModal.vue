@@ -10,7 +10,26 @@
             </UiSelect>
           </label>
           <button v-if="!editorOpen && (isOtio || modelHasSource || isMarkdown || isMemoryLogs || (kind === 'html' && !resources.native && !entry.archive))" class="file-modal-btn" :aria-pressed="sourceView" @click="sourceView = !sourceView">{{ sourceView ? t('Preview') : t('Source') }}</button>
-          <button v-if="editorOpen || canOpenEditor" type="button" class="file-modal-btn" :aria-pressed="editorOpen" @click="toggleEditor">{{ editorOpen ? t('Back to source preview') : t('Open source editor') }}</button>
+          <template v-if="editorOpen">
+            <HoverInfo :text="t('Find in file')" v-slot="{ triggerProps }">
+              <button type="button" v-bind="triggerProps" class="file-modal-btn" :aria-label="t('Find in file')"
+                aria-keyshortcuts="Control+F Meta+F" :disabled="!sourceEditor?.ready" @keydown.esc.stop @click="sourceEditor?.find()">
+                <span class="file-action-icon i-lucide-search w-4 h-4" aria-hidden="true" /><span class="file-action-label">{{ t('Find in file') }}</span>
+              </button>
+            </HoverInfo>
+            <HoverInfo :text="t('Save')" v-slot="{ triggerProps }">
+              <button type="button" v-bind="triggerProps" class="file-modal-btn file-editor-save" :aria-label="t('Save')"
+                aria-keyshortcuts="Control+S Meta+S" :disabled="!sourceEditor?.canSave" @keydown.esc.stop @click="sourceEditor?.save()">
+                <span class="file-action-icon i-lucide-save w-4 h-4" aria-hidden="true" /><span class="file-action-label">{{ t('Save') }}</span>
+              </button>
+            </HoverInfo>
+            <HoverInfo :text="t('Back to source preview')" v-slot="{ triggerProps }">
+              <button type="button" v-bind="triggerProps" class="file-modal-btn" :aria-label="t('Back to source preview')" :aria-pressed="editorOpen" @click="toggleEditor">
+                <span class="file-action-icon i-lucide-arrow-left w-4 h-4" aria-hidden="true" /><span class="file-action-label">{{ t('Back to source preview') }}</span>
+              </button>
+            </HoverInfo>
+          </template>
+          <button v-else-if="canOpenEditor" type="button" class="file-modal-btn" :aria-pressed="false" @click="toggleEditor">{{ t('Open source editor') }}</button>
           <HoverInfo v-if="canReloadPreview && !editorOpen" :text="t('Reload preview')" v-slot="{ triggerProps }">
             <button type="button" v-bind="triggerProps" class="file-modal-btn file-reload-btn" :aria-label="t('Reload preview')"
               :aria-disabled="!active || loading" @click="reloadPreview">
@@ -25,12 +44,14 @@
             :aria-label="fullscreen ? t('Exit fullscreen') : t('Fullscreen')"
           ><span class="w-4 h-4" :class="fullscreen ? 'i-lucide-minimize' : 'i-lucide-maximize'" aria-hidden="true" /></button>
           </HoverInfo>
-          <a v-if="raw && !offline" class="file-modal-btn" :href="raw" :download="entry.name" :aria-label="t('Download {name}', { name: entry.name })" referrerpolicy="no-referrer"
-            :aria-busy="downloads.pending.has(raw)" :aria-disabled="downloads.pending.has(raw)"
-            @click="downloads.download($event, raw, entry.name)">
-            <span class="w-4 h-4" :class="downloads.pending.has(raw) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-download'" aria-hidden="true" />
-            {{ downloads.pending.has(raw) ? t('Downloading...') : t('Download') }}
-          </a>
+          <HoverInfo v-if="raw && !offline" :text="downloads.pending.has(raw) ? t('Downloading...') : t('Download')" v-slot="{ triggerProps }">
+            <a v-bind="triggerProps" class="file-modal-btn" :href="raw" :download="entry.name" :aria-label="t('Download {name}', { name: entry.name })" referrerpolicy="no-referrer"
+              :aria-busy="downloads.pending.has(raw)" :aria-disabled="downloads.pending.has(raw)"
+              @click="downloads.download($event, raw, entry.name)">
+              <span class="w-4 h-4" :class="downloads.pending.has(raw) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-download'" aria-hidden="true" />
+              <span class="file-action-label">{{ downloads.pending.has(raw) ? t('Downloading...') : t('Download') }}</span>
+            </a>
+          </HoverInfo>
           <HoverInfo v-if="!inline" text="Close file preview" v-slot="{ triggerProps }"><button v-bind="triggerProps" class="file-modal-btn" :aria-label="t('Close file preview')" @click="closePreview"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button></HoverInfo>
         </div>
       </div>
@@ -667,6 +688,37 @@ onUnmounted(() => { request?.abort(); releaseArchive() })
 .file-modal-btn:hover {
   border-color: var(--c-primary, #6366f1);
 }
+.file-modal.source-editor-open { container-type: inline-size; }
+.source-editor-open .file-modal-header { flex-wrap: nowrap; gap: 8px; }
+.source-editor-open .file-modal-title { flex: 1; min-width: 0; }
+.source-editor-open .file-modal-actions { flex-wrap: nowrap; }
+.source-editor-open .file-modal-btn { box-sizing: border-box; white-space: nowrap; }
+.file-action-icon { display: none; }
+.file-modal-btn:disabled { opacity: .6; cursor: default; }
+.file-modal-btn.file-editor-save:not(:disabled) {
+  background: var(--c-primary-bg);
+  color: var(--c-text-on-primary);
+}
+.file-modal-btn.file-editor-save:not(:disabled):hover { background: var(--c-primary-bg-hover); }
+@container (max-width: 640px) {
+  .source-editor-open .file-modal-header { gap: 4px; padding-inline: 8px; }
+  .source-editor-open .file-modal-actions { gap: 2px; }
+  .source-editor-open .file-action-label { display: none; }
+  .source-editor-open .file-action-icon { display: inline-block; }
+  .source-editor-open .file-modal-btn { min-width: 32px; padding-inline: 0; }
+}
+/* Exceptionally narrow split panes keep every control reachable without a second row. */
+@container (max-width: 301px) {
+  .source-editor-open .file-modal-header { overflow-x: auto; }
+  .source-editor-open .file-modal-title { min-width: 24px; }
+  .source-editor-open .file-modal-actions { max-width: none; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .file-modal-backdrop:not(.inline):has(.source-editor-open) { padding-inline: 4px; }
+  .file-modal.source-editor-open { max-width: 100%; }
+  .source-editor-open .file-modal-btn { min-width: 44px; min-height: 44px; }
+}
+
 .file-reload-btn[aria-disabled='true'] { opacity: 0.55; cursor: default; }
 .file-modal-btn:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .file-download-error { margin: 0; padding: 8px 16px; color: var(--c-error); font-size: 13px; overflow-wrap: anywhere; }

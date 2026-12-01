@@ -49,7 +49,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
       resolveId: id => id === '/fixture.ts' ? '\0source-editor-fixture' : undefined,
       load(id) {
         if (id !== '\0source-editor-fixture') return
-        return `import {createApp,h} from 'vue'; import Modal from '/src/components/files/FilePreviewModal.vue'; import '/src/styles.css'; import {setLocalePreference} from '/src/i18n.ts'; setLocalePreference('en'); const name=location.hash.slice(1)||'file.ts'; createApp({render:()=>h(Modal,{apiBase:location.origin,sessionId:'fixture',remote:name==='remote.ts',dir:'',entry:{name,ext:name.slice(name.lastIndexOf('.')),type:'file',size:50}})}).mount('#app');`
+        return `import {createApp,h} from 'vue'; import Modal from '/src/components/files/FilePreviewModal.vue'; import '/src/styles.css'; import {setLocalePreference} from '/src/i18n.ts'; setLocalePreference('en'); const [name,mode]=(location.hash.slice(1)||'file.ts').split(':'); const inline=mode==='inline'; createApp({render:()=>h('div',{style:inline?'display:flex;width:280px;height:500px':undefined},[h(Modal,{inline,apiBase:location.origin,sessionId:'fixture',remote:name==='remote.ts',dir:'',entry:{name,ext:name.slice(name.lastIndexOf('.')),type:'file',size:50}})])}).mount('#app');`
       },
       configureServer(server) {
         const listener = getRequestListener(api.fetch)
@@ -73,7 +73,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     win.webContents.on('console-message',event=>console.log(event.message));
     const run=async s=>{try{return await win.webContents.executeJavaScript(s)}catch(error){console.error(s);throw error}};
     const wait=async s=>{for(let i=0;i<240;i++){if(await run(s))return;await delay(50)}throw Error(s+' not met: '+await run('document.body.innerText'))};
-    const click=label=>run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()');
+    const click=label=>run('[...document.querySelectorAll("button")].find(b=>(b.getAttribute("aria-label")||b.textContent.trim())==='+JSON.stringify(label)+').click()');
     const open=async name=>{await win.loadURL('about:blank');await win.loadURL(${JSON.stringify(url)}+'#'+name)};
     await open('unsupported.ts');
     await wait('!!document.querySelector(".file-modal-text") && document.body.innerText.includes("needle")');
@@ -91,21 +91,36 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
     const distinctTokenColors=(...tokens)=>'(() => { const spans=[...document.querySelectorAll(".monaco-editor .view-line span[class^=mtk]")]; const matches='+JSON.stringify(tokens)+'.map(token=>spans.find(span=>span.textContent===token)); return matches.every(Boolean) && new Set(matches.map(span=>getComputedStyle(span).color)).size===matches.length })()';
     await wait(distinctTokenColors('const', '"needle"'));
-    win.setSize(390, 700);
+    win.setSize(320, 700);
     await run('document.documentElement.classList.add("dark")');
-    await wait('!!document.querySelector(".monaco-editor.vs-dark") && innerWidth <= 390 && document.documentElement.scrollWidth <= innerWidth');
-    win.setSize(900, 700);
+    await wait('!!document.querySelector(".monaco-editor.vs-dark") && innerWidth <= 320 && document.documentElement.scrollWidth <= innerWidth');
+    const headerIsSingleRow = \`(() => {
+      const header = document.querySelector('.file-modal-header');
+      const required = ['.file-modal-title', '[aria-keyshortcuts="Control+F Meta+F"]', '[aria-keyshortcuts="Control+S Meta+S"]', '[aria-label="Back to source preview"]', 'a[download]'];
+      const controls = [...header.querySelectorAll('button,a[download],.file-modal-title')];
+      const rect = header.getBoundingClientRect();
+      return required.every(selector => header.querySelector(selector)) && !document.querySelector('.source-toolbar') && controls.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.left >= rect.left && r.right <= rect.right && Math.abs(r.top + r.height / 2 - (rect.top + rect.height / 2)) <= 1;
+      });
+    })()\`;
+    await wait(headerIsSingleRow);
+    assert.equal(await run('getComputedStyle(document.querySelector(".file-action-label")).display'), 'none');
+    assert.equal(await run('document.querySelector(".file-editor-save").disabled'), true);
     await click('Find in file');
     await wait('!!document.querySelector(".find-widget.visible .find-part :is(textarea,input)")');
     await run('const field=document.querySelector(".find-widget.visible .find-part :is(textarea,input)");field.focus();field.select()');
     await win.webContents.insertText('needle');
     await wait('document.querySelector(".find-widget .matchesCount")?.textContent.includes("of 2")');
     await run('document.querySelector(".find-widget .button.codicon-widget-close")?.click()');
+    win.setSize(900, 700);
+    await wait(headerIsSingleRow);
+    await wait('getComputedStyle(document.querySelector(".file-action-label")).display !== "none"');
     await run('document.querySelector(".monaco-editor :is(textarea.inputarea,.native-edit-context)").focus()');
     await win.webContents.insertText('// edit');
     await wait('document.body.innerText.includes("Unsaved changes")');
     await click('Save');
-    await wait('document.querySelector(".source-toolbar [role=status]").textContent === "Saved"');
+    await wait('document.querySelector(".source-editor [role=status]").textContent === "Saved"');
     assert.equal(await run('fetch("/external-change",{method:"POST"}).then(r=>r.text())'), 'ok');
     await run('document.querySelector(".monaco-editor :is(textarea.inputarea,.native-edit-context)").focus()');
     await win.webContents.insertText('again');
@@ -123,6 +138,10 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
     await open('settings.JSON');
     await wait(distinctTokenColors('"name"', '"value"', '42', '{'));
     await wait(distinctTokenColors('true', '{'));
+    await open('file.ts:inline');
+    await wait('document.querySelector(".monaco-editor")?.getBoundingClientRect().height > 100');
+    await wait(headerIsSingleRow);
+    assert.equal(await run('getComputedStyle(document.querySelector(".file-action-label")).display'), 'none');
     app.exit(0);
   })().catch(error=>{console.error(error);app.exit(1)});`
   const main = join(root, 'source-editor.cjs')
@@ -134,7 +153,7 @@ test('Monaco source editor finds text, explicitly saves complete source and reta
   t.after(() => { if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close')
   assert.equal(code, 0, log)
-  assert.deepEqual(sourceReads, process.platform === 'win32' ? ['unsupported.ts', 'file.ts'] : ['unsupported.ts', 'file.ts', 'file.ts', 'settings.JSON'])
+  assert.deepEqual(sourceReads, process.platform === 'win32' ? ['unsupported.ts', 'file.ts'] : ['unsupported.ts', 'file.ts', 'file.ts', 'settings.JSON', 'file.ts'])
   if (process.platform === 'win32') { assert.equal(saves, 0); return }
   assert.equal(saves, 2)
   assert.ok(firstSave?.startsWith('\ufeff'))

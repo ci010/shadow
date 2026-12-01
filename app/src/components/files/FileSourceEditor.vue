@@ -1,12 +1,10 @@
 <template>
   <section class="source-editor" :aria-label="t('Source editor')" @keydown.esc.stop>
-    <div class="source-toolbar">
-      <button type="button" class="source-action" :disabled="!ready" aria-keyshortcuts="Control+F Meta+F" @click="find">{{ t('Find in file') }}</button>
-      <button type="button" class="source-action source-save" aria-keyshortcuts="Control+S Meta+S" :disabled="!ready || !dirty || saving" @click="save">{{ t('Save') }}</button>
-      <span role="status">{{ status }}</span>
-      <button v-if="!ready && error" type="button" class="source-action" @click="load">{{ t('Retry') }}</button>
+    <p class="source-status" :class="{ 'has-text': status }" role="status">{{ status }}</p>
+    <div v-if="error" class="source-error">
+      <p role="alert">{{ error }}</p>
+      <button v-if="!ready" type="button" class="btn btn-sm" @click="load">{{ t('Retry') }}</button>
     </div>
-    <p v-if="error" class="source-error" role="alert">{{ error }}</p>
     <div v-show="ready" ref="host" class="source-surface" />
   </section>
 </template>
@@ -111,15 +109,17 @@ onBeforeUnmount(() => {
   disposeEditor()
 })
 const closeBlocked = computed(() => dirty.value || saving.value)
-defineExpose({ confirmClose, closeBlocked })
+const canSave = computed(() => ready.value && dirty.value && !saving.value)
+defineExpose({ confirmClose, closeBlocked, ready, canSave, find, save })
 </script>
 
 <style scoped>
 .source-editor { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--c-bg-card); }
-.source-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem .75rem; border-bottom: 1px solid var(--c-border); color: var(--c-text-muted); font-size: .75rem; }
-.source-action { border: 1px solid var(--c-border); border-radius: var(--radius-control); padding: .25rem .55rem; background: var(--c-bg-card); color: var(--c-text); }
-.source-action:disabled { opacity: .6; }
-.source-save:not(:disabled) { background: var(--c-primary-bg); color: var(--c-text-on-primary); }
-.source-error { padding: .5rem .75rem; color: var(--c-error); margin: 0; }
+.source-status, .source-error { margin: 0; font-size: .75rem; overflow-wrap: anywhere; }
+.source-status { color: var(--c-text-secondary); }
+.source-status.has-text, .source-error { padding: .375rem .75rem; }
+.source-error { color: var(--c-error); }
+.source-error p { margin: 0; }
+.source-error button { margin-top: .375rem; }
 .source-surface { flex: 1; min-height: 0; }
 </style>
