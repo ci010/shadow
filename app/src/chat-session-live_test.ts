@@ -1106,3 +1106,43 @@ test('older paging during a disconnected socket revalidates independent delivery
   await paging
   assert.equal(state.messages[0]?.content, 'History')
 })
+
+test('local draft send and socket snapshot populate currentWorkdir so image paste succeeds without stale remote error', async t => {
+  const f = fixture(t, true, true)
+  const draftState = f.mount('a', '').state()
+  const sending = draftState.sendMessage()
+  await settle()
+  assert.equal(draftState.currentWorkdir?.kind, 'local')
+  assert.equal(draftState.canAttachFiles, true)
+  f.requests.find(request => request.path.endsWith('/send'))!.finish({
+    chatId: draftState.activeSessionId.slice(4), requestId: 'draft-send',
+  })
+  await sending
+  const image = new File(['synthetic image'], 'screenshot.png', { type: 'image/png' })
+  await draftState.handleComposerPaste({ clipboardData: { files: [image], getData: () => '' }, preventDefault() {} })
+  assert.equal(draftState.pendingAttachments.length, 1)
+  assert.equal(draftState.composerError, '')
+
+  const existing = f.mount('a').state()
+  assert.equal(existing.canAttachFiles, false)
+  await existing.handleComposerPaste({ clipboardData: { files: [image], getData: () => '' }, preventDefault() {} })
+  assert.match(existing.composerError, /cannot receive file attachments/)
+  assert.doesNotMatch(existing.composerError, /remote workspace/)
+  const load = existing.loadDirectChat()
+  const sub = f.subscriptions.findLast(item => item.kind === 'chat' && !item.closed)!
+  sub.observer.conversationSnapshot!({
+    chat: { chatId: root.slice(4), currentPhysicalId: 'segment', historyStart: 0, history: [] },
+    inputDelivery: [],
+    details: {
+      sessionId: root, name: 'Fixture', usage: null, usageScope: 'session',
+      workdir: { kind: 'local', displayPath: 'C:\\fixture' },
+      context: { usedTokens: null, windowTokens: null },
+    },
+  })
+  await load
+  assert.equal(existing.currentWorkdir?.kind, 'local')
+  assert.equal(existing.canAttachFiles, true)
+  await existing.handleComposerPaste({ clipboardData: { files: [image], getData: () => '' }, preventDefault() {} })
+  assert.equal(existing.pendingAttachments.length, 1)
+  assert.equal(existing.composerError, '')
+})

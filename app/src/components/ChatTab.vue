@@ -1300,7 +1300,9 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketInputDelivery = data.inputDelivery
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery }
       socketSnapshotRefresh.received()
-      conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'socket', data: startData(data, sessionId) }
+      const started = startData(data, sessionId)
+      if (started.details?.workdir) currentWorkdir.value = started.details.workdir
+      conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'socket', data: started }
       drainSocketHistory()
     },
     conversationRefreshFailed() {
@@ -1326,7 +1328,9 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       if (isRecord(payload) && payload.event === 'conversation_summary') {
         const state = conversationStart.value
         if (state?.phase === 'socket' && isRecord(payload.data)) {
-          conversationStart.value = { ...state, data: { ...state.data, ...startData(payload.data, state.sessionId) } }
+          const updated = startData(payload.data, state.sessionId)
+          if (updated.details?.workdir) currentWorkdir.value = updated.details.workdir
+          conversationStart.value = { ...state, data: { ...state.data, ...updated } }
         }
         return
       }
@@ -2322,7 +2326,9 @@ async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
     // Keep native text paste/undo when the clipboard also contains plain text.
     if (!text) event.preventDefault()
     if (!canAttachFiles.value) {
-      composerError.value = t('Local file attachments are not transferred to the selected remote workspace.')
+      composerError.value = remoteConversation.value
+        ? t('Local file attachments are not transferred to the selected remote workspace.')
+        : t('This conversation cannot receive file attachments right now.')
       return
     }
     if (!files.length && native) {
@@ -3258,7 +3264,11 @@ async function sendMessage(overrideContent?: string, opts?: {
     historyRequest?.abort()
     historyRequest = undefined
     loadingHistory.value = false
-    if (startingDraft && draftRemote.value) currentWorkdir.value = { kind: 'remote', displayPath: draftRemote.value.displayPath ?? null }
+    if (startingDraft) {
+      currentWorkdir.value = draftRemote.value
+        ? { kind: 'remote', displayPath: draftRemote.value.displayPath ?? null }
+        : { kind: 'local', displayPath: draft.value.folder?.path ?? null }
+    }
     if (startingDraft) {
       referenceDraftKey = composerDraftKey(props.apiBase, props.projectId ?? '', sessionId)
       composerDraft.migrate(referenceDraftKey)
