@@ -1,4 +1,13 @@
 {
+  "Live connection": "Live connection",
+  "Saved on this client only. Changes apply when the next timer starts, without forcing a reconnect.": "Saved on this client only. Changes apply when the next timer starts, without forcing a reconnect.",
+  "No-message timeout (seconds)": "No-message timeout (seconds)",
+  "Reconnect if no frames, including heartbeats, arrive before this timeout.": "Reconnect if no frames, including heartbeats, arrive before this timeout.",
+  "Subscription confirmation timeout (seconds)": "Subscription confirmation timeout (seconds)",
+  "Reconnect if Main does not acknowledge the WebSocket subscription before this timeout.": "Reconnect if Main does not acknowledge the WebSocket subscription before this timeout.",
+  "Restore timeout defaults": "Restore timeout defaults",
+  "Live connection settings saved.": "Live connection settings saved.",
+  "Could not save live connection settings on this client.": "Could not save live connection settings on this client.",
   "Back to source preview": "Back to source preview",
   "Open source editor": "Open source editor",
   "Source editor": "Source editor",

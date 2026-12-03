@@ -71,6 +71,15 @@ and reconciles the desktop, ensures activity has stopped, and restarts Shadow.
 Normal completed calls do not require recovery. See [desktop use](computer-use.md)
 for access, privacy and lifecycle details. Browser-specific tools remain unchanged.
 
+## Live connection
+
+In **App settings > Live connection**, configure the no-message timeout
+(45 seconds by default, 30–600 seconds) and the WebSocket subscription
+confirmation timeout (10 seconds by default, 1–120 seconds). Heartbeats count
+as messages. Preferences are stored on this client only and take effect the
+next time the corresponding timer starts. **Restore timeout defaults** saves
+the original values without forcing a reconnect.
+
 ## Language
 
 Choose **English**, **Simplified Chinese**, or **System language** using the

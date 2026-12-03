@@ -1,3 +1,4 @@
+import { readLiveTimeouts } from './live-timeouts.ts'
 import { projectionKinds, type ProjectionTopic } from '../../src/realtime/projection-wire.ts'
 import type { PresenceReport } from '../../src/sessions/presence.ts'
 import { t } from './i18n.ts'
@@ -186,7 +187,7 @@ export function createLiveClient(base: string, options: {
   }
   function heartbeat() {
     clearTimeout(watchdog)
-    watchdog = setTimeout(() => reconnect({ transport: socket ? 'ws' : 'sse', stage: socket && !socketOpened ? 'open' : 'stream', code: 'timeout' }), options.heartbeatTimeoutMs ?? 45_000)
+    watchdog = setTimeout(() => reconnect({ transport: socket ? 'ws' : 'sse', stage: socket && !socketOpened ? 'open' : 'stream', code: 'timeout' }), options.heartbeatTimeoutMs ?? readLiveTimeouts().heartbeat * 1000)
   }
   function reconnect(failure: LiveFailure) {
     if (disposed) return
@@ -335,7 +336,7 @@ export function createLiveClient(base: string, options: {
     pending = { id: ++requestId, desired, opening, capabilitiesKnown: supportsConversationOpen,
       topology: new Map([...desired].map(key => [key, topicTopology.get(key) ?? 0])),
     }
-    acknowledgementTimer = setTimeout(() => reconnect({ transport: 'ws', stage: 'subscribe', code: 'timeout' }), options.readyTimeoutMs ?? 10_000)
+    acknowledgementTimer = setTimeout(() => reconnect({ transport: 'ws', stage: 'subscribe', code: 'timeout' }), options.readyTimeoutMs ?? readLiveTimeouts().subscription * 1000)
     try {
       socket.send(JSON.stringify({ type: opening.size ? 'openConversation' : 'subscribe', id: requestId,
         ...(opening.size ? { conversations: selected.filter(topic => opening.has(realtimeTopicKey(topic))) } : {}),

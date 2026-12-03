@@ -3,7 +3,7 @@
     <header class="settings-heading"><h1>{{ t('App settings') }}</h1><p>{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p></header>
     <p v-if="!sections.length" role="status">{{ t('Settings are managed by Main administrators.') }}</p>
     <div v-else class="settings-layout">
-      <p v-if="context.mode === 'child'" class="settings-owner-hint">{{ t('Settings are managed by Main administrators.') }}</p>
+      <p v-if="context.mode === 'child' && section !== 'live-connection'" class="settings-owner-hint">{{ t('Settings are managed by Main administrators.') }}</p>
       <nav class="settings-navigation" :aria-label="t('Settings sections')">
         <RouterLink v-for="item in sections" :key="item.id" :to="{ name: 'settings', params: { section: item.id } }"
           :aria-current="section === item.id ? 'page' : undefined" :class="{ selected: section === item.id }">
@@ -19,6 +19,7 @@
         </template>
         <WebSearchSettings v-if="section === 'web-search'" :api-base="apiBase" />
         <ProxySettings v-if="section === 'proxy'" :api-base="apiBase" />
+        <LiveConnectionSettings v-if="section === 'live-connection'" />
         <SoundSettings v-if="section === 'sounds'" />
         <section v-if="section === 'language'" aria-labelledby="language-settings-title">
           <h2 id="language-settings-title">{{ t('Language') }}</h2>
@@ -44,6 +45,7 @@ import AgentVersionDefaultsForm from './AgentVersionDefaultsForm.vue'
 import CompactionSettingsForm from './CompactionSettingsForm.vue'
 import WebSearchSettings from './WebSearchSettings.vue'
 import ProxySettings from './ProxySettings.vue'
+import LiveConnectionSettings from './LiveConnectionSettings.vue'
 import SoundSettings from './SoundSettings.vue'
 import LanguageSelector from './LanguageSelector.vue'
 import { t } from '../i18n.ts'
@@ -60,7 +62,9 @@ const sections = computed(() => [
   { id: 'proxy', get label() { return t('Proxy') }, icon: 'i-lucide-network' },
   { id: 'sounds', get label() { return t('Sounds') }, icon: 'i-lucide-volume-2' },
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
+  { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
 ].filter(item => {
+  if (item.id === 'live-connection') return true
   if (item.id === 'nodes') return context.value.mode !== 'client'
   if (item.id === 'sounds' || item.id === 'language') return props.available || context.value.mode === 'child'
   return props.available

@@ -1,4 +1,13 @@
 {
+  "Live connection": "实时连接",
+  "Saved on this client only. Changes apply when the next timer starts, without forcing a reconnect.": "仅保存在当前客户端。下次启动计时器时生效，不会强制重连。",
+  "No-message timeout (seconds)": "无消息超时（秒）",
+  "Reconnect if no frames, including heartbeats, arrive before this timeout.": "在此时间内未收到任何帧（包括心跳）时重连。",
+  "Subscription confirmation timeout (seconds)": "订阅确认超时（秒）",
+  "Reconnect if Main does not acknowledge the WebSocket subscription before this timeout.": "如果 Main 未在此时间内确认 WebSocket 订阅，则重连。",
+  "Restore timeout defaults": "恢复默认超时",
+  "Live connection settings saved.": "实时连接设置已保存。",
+  "Could not save live connection settings on this client.": "无法在当前客户端保存实时连接设置。",
   "Back to source preview": "返回源码预览",
   "Open source editor": "打开源码编辑器",
   "Source editor": "源码编辑器",
