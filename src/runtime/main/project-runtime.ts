@@ -1598,6 +1598,7 @@ export async function createProjectRuntime(
   tools.register(new AskTool(sessions.yields, sessions.inputs, () => alignment))
   if (!coordinator) importTool.registerBuiltin('generate_image', createGenerateImageTool({
     providers: () => activeConfig.providers,
+    copilotAuth,
     ownerSession: context => context.projectId === project.id && canAuthor(context.sessionId),
     askOwner: (...args) => sessions.yields.askOwner(...args),
   }))

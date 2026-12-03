@@ -803,7 +803,7 @@ async function inlineExternalImages(
   )
 }
 
-function copilotHeaders(): Record<string, string> {
+export function copilotHeaders(): Record<string, string> {
   return {
     'copilot-integration-id': 'copilot-developer-app',
     'user-agent': USER_AGENT,

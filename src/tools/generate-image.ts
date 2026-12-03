@@ -1,5 +1,7 @@
 import type { Config } from '../config/schema.ts'
-import { providerType } from '../providers/factory.ts'
+import type { CopilotAuthenticator } from '../providers/copilot.ts'
+import { DEFAULT_COPILOT_IMAGE_MODEL, generateCopilotImage } from '../providers/copilot-images.ts'
+import { isCopilotProviderType, providerType } from '../providers/factory.ts'
 import { generateOpenRouterImage } from '../providers/openrouter-images.ts'
 import { isDirectOwnerTurn } from '../sessions/owner-policy.ts'
 import { parseYieldAnswer, type YieldRequest } from '../sessions/yield-contract.ts'
@@ -9,21 +11,26 @@ import type { Tool, ToolResult } from './tool.ts'
 
 const APPROVE = 'Generate one image (may incur charges)'
 const DECLINE = 'Do not generate'
-const DEFAULT_MODEL = 'bytedance-seed/seedream-4.5'
+const DEFAULT_OPENROUTER_MODEL = 'bytedance-seed/seedream-4.5'
+
+type ResolvedTarget =
+  | { kind: 'openrouter'; label: 'OpenRouter'; model: string; key: string }
+  | { kind: 'copilot'; label: 'Copilot'; model: string; auth: CopilotAuthenticator; revision: number }
 
 export function createGenerateImageTool(options: {
   providers: () => Config['providers']
+  copilotAuth?: CopilotAuthenticator
   ownerSession: (context: ExecutionContext) => boolean
   askOwner: YieldManager['askOwner']
   send?: typeof fetch
 }): Tool<ToolResult> {
   return {
     name: 'generate_image',
-    description: 'Generate one image attachment using saved OpenRouter credentials. Only call when the owner explicitly requests image generation in private Web chat. A fresh owner confirmation is required before the paid request. The image model is independent of the chat model.',
+    description: 'Generate one image attachment using saved OpenRouter or GitHub Copilot credentials. Only call when the owner explicitly requests image generation in private Web chat. A fresh owner confirmation is required before the paid request. The image model is independent of the chat model.',
     parameters: { type: 'object', additionalProperties: false, required: ['prompt'], properties: {
-      prompt: { type: 'string', description: 'Exact image prompt to send to OpenRouter (up to 2,000 characters).' },
-      model: { type: 'string', description: `OpenRouter image model ID; defaults to ${DEFAULT_MODEL}.` },
-      provider: { type: 'string', description: 'Saved OpenRouter provider instance; defaults to openrouter.' },
+      prompt: { type: 'string', description: 'Exact image prompt to send to the provider (up to 2,000 characters).' },
+      model: { type: 'string', description: `Image model ID; defaults to ${DEFAULT_OPENROUTER_MODEL} for OpenRouter or ${DEFAULT_COPILOT_IMAGE_MODEL} for Copilot.` },
+      provider: { type: 'string', description: 'Saved OpenRouter or Copilot provider instance; defaults to openrouter.' },
     } },
     async execute(args, context) {
       const authorized = () => isDirectOwnerTurn(context) && options.ownerSession(context) &&
@@ -31,21 +38,46 @@ export function createGenerateImageTool(options: {
         !context.recoveringToolCall
       if (!authorized()) return 'Blocked: image generation requires a new owner message in a local private Web session.'
       context.signal.throwIfAborted()
-      const { prompt, model = DEFAULT_MODEL, provider = 'openrouter' } = args
+      const { prompt, model: rawModel, provider = 'openrouter' } = args
       if (Object.keys(args).some(key => !['prompt', 'model', 'provider'].includes(key)) ||
         typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000 ||
-        typeof model !== 'string' || model.length > 160 || !/^[\w.-]+\/[\w.:-]+$/.test(model) ||
+        (rawModel !== undefined && (typeof rawModel !== 'string' || rawModel.length > 160)) ||
         typeof provider !== 'string' || !/^[\w.-]{1,100}$/.test(provider)) return 'Error: invalid image prompt, model, or provider.'
-      const credential = () => {
+
+      const resolveTarget = (): { target?: ResolvedTarget; error?: string } => {
         const providers = options.providers()
-        if (!Object.hasOwn(providers, provider) || providerType({ providers }, provider) !== 'openrouter') return undefined
-        const instance = providers[provider]
-        if (instance.baseUrl && instance.baseUrl.replace(/\/+$/, '') !== 'https://openrouter.ai/api/v1') return undefined
-        return instance.apiKey?.trim() || undefined
+        const type = Object.hasOwn(providers, provider) ? providerType({ providers }, provider) : undefined
+        if (type === 'openrouter') {
+          const model = rawModel ?? DEFAULT_OPENROUTER_MODEL
+          if (!/^[\w.-]+\/[\w.:-]+$/.test(model)) return { error: 'Error: invalid image prompt, model, or provider.' }
+          const instance = providers[provider]
+          if (instance.baseUrl && instance.baseUrl.replace(/\/+$/, '') !== 'https://openrouter.ai/api/v1') {
+            return { error: 'Error: connect an OpenRouter provider with a saved API key and the official endpoint before generating images.' }
+          }
+          const key = instance.apiKey?.trim() || undefined
+          if (!key) return { error: 'Error: connect an OpenRouter provider with a saved API key and the official endpoint before generating images.' }
+          return { target: { kind: 'openrouter', label: 'OpenRouter', model, key } }
+        }
+        if (type && isCopilotProviderType(type)) {
+          const model = rawModel ?? DEFAULT_COPILOT_IMAGE_MODEL
+          if (!/^[\w.:-]+$/.test(model)) return { error: 'Error: invalid image prompt, model, or provider.' }
+          if (!options.copilotAuth) return { error: 'Error: sign in to GitHub Copilot before generating images.' }
+          let auth: CopilotAuthenticator
+          try {
+            auth = options.copilotAuth.forInstance(provider)
+          } catch {
+            return { error: 'Error: invalid image prompt, model, or provider.' }
+          }
+          if (!auth.hasValidApiKey()) return { error: 'Error: sign in to GitHub Copilot before generating images.' }
+          return { target: { kind: 'copilot', label: 'Copilot', model, auth, revision: auth.getRevision() } }
+        }
+        return { error: 'Error: connect an OpenRouter provider with a saved API key and the official endpoint, or sign in to GitHub Copilot, before generating images.' }
       }
-      const key = credential()
-      if (!key) return 'Error: connect an OpenRouter provider with a saved API key and the official endpoint before generating images.'
-      const question = `Send this exact prompt to OpenRouter to generate one image? OpenRouter may charge provider instance ${provider} using model ${model}.\n\n${prompt}`
+
+      const initial = resolveTarget()
+      if (!initial.target) return initial.error!
+      const target = initial.target
+      const question = `Send this exact prompt to ${target.label} to generate one image? ${target.label} may charge provider instance ${provider} using model ${target.model}.\n\n${prompt}`
       let opened: YieldRequest | undefined
       const outcome = await options.askOwner(context.sessionId, {
         independent: true, question, options: [APPROVE, DECLINE], defaultOption: DECLINE,
@@ -65,8 +97,21 @@ export function createGenerateImageTool(options: {
         Date.parse(answer.answeredAt) < Date.parse(opened.createdAt) || Date.parse(answer.answeredAt) > Date.parse(opened.deadline!)) {
         return 'Blocked: generation was not approved; no request was sent.'
       }
-      if (key !== credential()) return 'Blocked: the OpenRouter connection changed. A new confirmation is required.'
-      const image = await generateOpenRouterImage(key, model, prompt, context.signal, options.send)
+      const current = resolveTarget().target
+      if (!current || current.kind !== target.kind ||
+        (target.kind === 'openrouter' && current.kind === 'openrouter' && current.key !== target.key) ||
+        (target.kind === 'copilot' && current.kind === 'copilot' && current.revision !== target.revision)) {
+        return `Blocked: the ${target.label} connection changed. A new confirmation is required.`
+      }
+      if (target.kind === 'copilot') {
+        const token = await target.auth.getApiKey(context.signal)
+        if (target.auth.getRevision() !== target.revision) {
+          return 'Blocked: the Copilot connection changed. A new confirmation is required.'
+        }
+        const image = await generateCopilotImage(target.auth.getApiBase(), token, target.model, prompt, context.signal, options.send)
+        return { content: [{ type: 'text', text: 'Generated one image with Copilot. The image is attached to this tool result.' }, image] }
+      }
+      const image = await generateOpenRouterImage(target.key, target.model, prompt, context.signal, options.send)
       return { content: [{ type: 'text', text: 'Generated one image with OpenRouter. The image is attached to this tool result.' }, image] }
     },
   }

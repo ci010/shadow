@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { COPILOT_IMAGES_PATH, DEFAULT_COPILOT_IMAGE_MODEL, generateCopilotImage } from '../providers/copilot-images.ts'
+import type { CopilotAuthenticator } from '../providers/copilot.ts'
 import { generateOpenRouterImage, OPENROUTER_IMAGES_URL } from '../providers/openrouter-images.ts'
 import { YieldManager } from '../sessions/yield.ts'
 import type { YieldRequest } from '../sessions/yield-contract.ts'
@@ -29,8 +31,22 @@ function fixture() {
   })
   const calls: { url: string; init?: RequestInit }[] = []
   const provider = { apiKey: 'fixture-secret' }
-  const tool = createGenerateImageTool({ providers: () => ({ openrouter: provider }), ownerSession: () => true,
-    askOwner: yields.askOwner.bind(yields), send: async (url, init) => { calls.push({ url: String(url), init }); return response() } })
+  let copilotValid = true
+  let copilotRevision = 1
+  const copilotAuth = {
+    forInstance: () => copilotAuth,
+    hasValidApiKey: () => copilotValid,
+    getRevision: () => copilotRevision,
+    getApiKey: async () => 'copilot-secret',
+    getApiBase: () => 'https://api.githubcopilot.com',
+  } as unknown as CopilotAuthenticator
+  const tool = createGenerateImageTool({
+    providers: () => ({ openrouter: provider, copilot: { type: 'copilot' } }),
+    copilotAuth,
+    ownerSession: () => true,
+    askOwner: yields.askOwner.bind(yields),
+    send: async (url, init) => { calls.push({ url: String(url), init }); return response() },
+  })
   const importer = new ImportTool(new Map(), '.')
   importer.registerBuiltin('generate_image', tool)
   const base = new Tools('.')
@@ -40,6 +56,8 @@ function fixture() {
   tools.setExecutionScope('session', [])
   context.tools = tools
   return { tool, tools, context, provider, calls, published: published.promise,
+    setCopilotValid: (valid: boolean) => { copilotValid = valid },
+    bumpCopilotRevision: () => { copilotRevision++ },
     invoke: (overrides: Partial<ExecutionContext> = {}, imageArgs: Record<string, unknown> = args) =>
       tools.execute('invoke_tool', { name: 'generate_image', args: imageArgs }, { ...context, toolCallName: 'invoke_tool', ...overrides }),
     contract: () => importer.readVirtual('generate_image', context),
@@ -142,3 +160,57 @@ test('unsafe, oversized and ambiguous image responses are sanitized and never re
     assert.equal(calls, 1)
   }
 })
+
+test('copilot image generation waits for confirmation, uses default model and sends Copilot headers', async () => {
+  const f = fixture()
+  const result = f.invoke({}, { prompt: 'A minimal paper airplane icon', provider: 'copilot' })
+  const request = await f.published
+  assert.equal(request.ownerOnly, true)
+  assert.match(request.question, new RegExp(`Copilot.*${DEFAULT_COPILOT_IMAGE_MODEL}\\.\\n\\nA minimal paper airplane icon$`))
+  assert.doesNotMatch(request.question, /copilot-secret/)
+  assert.equal(f.calls.length, 0)
+  await f.answer(request, request.options[0])
+  const output = await result
+  assert.equal(f.calls.length, 1)
+  const [{ url, init }] = f.calls
+  assert.equal(url, `https://api.githubcopilot.com${COPILOT_IMAGES_PATH}`)
+  assert.equal(init?.method, 'POST')
+  assert.equal(init?.redirect, 'error')
+  const headers = new Headers(init?.headers)
+  assert.equal(headers.get('authorization'), 'Bearer copilot-secret')
+  assert.equal(headers.get('copilot-integration-id'), 'copilot-developer-app')
+  assert.deepEqual(JSON.parse(String(init?.body)), {
+    model: DEFAULT_COPILOT_IMAGE_MODEL,
+    prompt: 'A minimal paper airplane icon',
+    n: 1,
+    response_format: 'b64_json',
+  })
+  assert.ok(typeof output !== 'string')
+  assert.deepEqual(output.content[1], { type: 'image_url', image_url: { url: `data:image/png;base64,${png}`, detail: 'auto' } })
+  assert.doesNotMatch(JSON.stringify(output), /copilot-secret/)
+})
+
+test('copilot image generation rejects missing sign-in and auth revision changes while waiting', async () => {
+  const missing = fixture()
+  missing.setCopilotValid(false)
+  assert.match(String(await missing.tool.execute({ prompt: 'A fox', provider: 'copilot' }, missing.context)), /sign in to GitHub Copilot/)
+
+  const changed = fixture()
+  const result = changed.invoke({}, { prompt: 'A fox', provider: 'copilot' })
+  const request = await changed.published
+  changed.bumpCopilotRevision()
+  await changed.answer(request, request.options[0])
+  assert.match(String(await result), /^Blocked: the Copilot connection changed/)
+  assert.equal(changed.calls.length, 0)
+})
+
+test('copilot image responses sanitize failures and never retry', async () => {
+  const signal = new AbortController().signal
+  let calls = 0
+  await assert.rejects(generateCopilotImage('https://api.githubcopilot.com', 'copilot-secret', DEFAULT_COPILOT_IMAGE_MODEL, 'fox', signal,
+    async () => { calls++; return new Response('copilot-secret', { status: 503 }) }),
+    error => error instanceof ToolOutcomeUnknownError &&
+      /Charges may have occurred/.test(error.message) && !error.message.includes('copilot-secret'))
+  assert.equal(calls, 1)
+})
+
