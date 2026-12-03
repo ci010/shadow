@@ -842,6 +842,7 @@ export async function createProjectRuntime(
   cleanup.push(channelIntegrations.onChange(() => realtime.invalidateIntegrations?.()))
   cleanup.push(() => discordIntegration.stop())
   const agentCredentials = new CredentialStore(capabilityStateDirectory)
+  directoryBots.setAgentTools(tools)
   directoryBots.setSecretResolver(async ref => agentCredentials.resolve(ref), async () => JSON.stringify(agentCredentials.names().map(ref => [ref, agentCredentials.version(ref)])))
   cleanup.push(() => directoryBots.disposeSensitiveCache())
   const credentialRequests = new CredentialRequests({ projectId: project.id, credentials: agentCredentials, changed: () => realtime.invalidateResource?.('interactions') })
@@ -858,8 +859,7 @@ export async function createProjectRuntime(
   })
   const botPolicies = new DirectoryBotService({
     projectId: project.id, workspace,
-    folders: folderRegistry, remoteExecutor, knowledge: knowledgeService,
-
+    folders: folderRegistry, remoteExecutor, knowledge: knowledgeService, baseTools: tools,
   }, directoryBots)
   const sessions: SessionManager = new SessionManager({
     sessionIdentityAliases,
@@ -1600,7 +1600,6 @@ export async function createProjectRuntime(
     providers: () => activeConfig.providers,
     copilotAuth,
     ownerSession: context => context.projectId === project.id && canAuthor(context.sessionId),
-    askOwner: (...args) => sessions.yields.askOwner(...args),
   }))
   tools.register(new ReplyTool(sessions.yields, sessions.inputs, a2a.sessions))
   tools.register(new CancelTool(sessions, a2a.sessions, backgroundTasks))
@@ -2123,14 +2122,19 @@ export async function createProjectRuntime(
     },
     validate:async (files:Record<string,string>,signal:AbortSignal) => {
       const bot = parseBot(files)
-      if (bot.mode === 'service' && (bot.model !== undefined || bot.reasoningEffort !== undefined)) {
+      if (bot.model !== undefined || bot.reasoningEffort !== undefined) {
         const catalog = await inferenceCatalog()
         signal.throwIfAborted()
         validateBotInference(bot, catalog.defaults, catalog.models, id => provider.qualifiedModelId(id))
       }
-      if (bot.mode === 'personal') {
-        const role = agentTypes.resolve(bot.agent!)
-        if (!role || role.defaultMode !== 'session') throw new Error('Personal BOT requires an existing session agent role.')
+      if (bot.agent) {
+        const role = agentTypes.resolve(bot.agent)
+        if (!role || role.defaultMode !== 'session') throw new Error('BOT agent requires an existing session agent role.')
+      }
+      if (bot.entry) {
+        const { inspectBotEntry } = await import('../../bots/tool-runtime.ts')
+        const revision = botDeployments.freeze(files).revision
+        directoryBots.cacheEntry(revision, await inspectBotEntry(files, bot.entry, signal))
       }
       const candidate = directoryBots.discord([{bot,files,deployment:{id:bot.id,revision:botDeployments.freeze(files).revision,source:{folderId:'validation',directory:''},mode:'bounded'}}])
       await channelIntegrations.validateBotDeployment(candidate.agents,candidate.bindings,signal)
@@ -2247,7 +2251,7 @@ export async function createProjectRuntime(
           service: { kind: 'channel-integration', id: publishedBotIntegrationId(bot.id), revision }, integrationBindingId: binding.id,
         })
       }
-      if (bot.mode === 'personal') {
+      if (bot.mode === 'personal' && bot.agent) {
         const inbox = { ...address, conversationId: binding.conversationId }
         const assigned = directoryBots.personalInbox(inbox)
         if (!assigned?.enabled || assigned.bot.id !== bot.id || agentTypes.resolve(bot.agent)?.defaultMode !== 'session') return
