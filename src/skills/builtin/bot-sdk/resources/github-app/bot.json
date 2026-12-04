@@ -1,25 +1,11 @@
 {
-  "tools": [
-    {
-      "name": "list_issues",
-      "description": "List issues in the approved example repository",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "module": "github-app.ts"
-    }
-  ],
   "subscriptions": [],
   "bindings": [
     {
       "platform": "qq",
       "botInstanceId": "replace-with-approved-connection",
       "conversationId": "replace-with-approved-conversation",
-      "enabled": false,
-      "tools": [
-        "list_issues"
-      ]
+      "enabled": false
     }
   ]
 }

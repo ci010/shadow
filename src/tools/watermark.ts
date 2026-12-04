@@ -8,7 +8,7 @@ const request = z.object({ action: z.enum(['inspect', 'prepare', 'claim', 'ack',
 /** Sessions may manage only their own bookkeeping namespace. No source access is granted. */
 export class WatermarkTool implements Tool {
   readonly name = 'watermark'
-  readonly description = 'Durable session-owned incremental consumption bookkeeping. Inspect/prepare/claim/ack/retry. Does not read sources, authorize Discord, send messages, or provide exactly-once delivery. Ack only after successful processing.'
+  readonly description = 'Durable incremental consumption bookkeeping (inspect/prepare/claim/ack/retry) shared by ordinary sessions and BOTs via the `watermark` ToolSet. Persists opaque source cursors and unfinished batches across restarts; never reads sources, authorizes channels, sends messages, or provides exactly-once delivery. Resume unfinished batches before preparing new ranges, and ack only after side effects succeed.'
   readonly parameters: ToolParameters = { type: 'object', properties: {
     action: { type: 'string', enum: ['inspect', 'prepare', 'claim', 'ack', 'retry'] }, consumer: { type: 'string' },
     source: { type: 'string' }, from: { type: 'string', description: 'Opaque cursor; omit for initial null cursor.' }, to: { type: 'string', description: 'Opaque cursor; omit for initial null cursor.' },

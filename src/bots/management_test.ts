@@ -75,7 +75,7 @@ test('create is explicit new source plus immediate exact publication, never over
   const result = JSON.parse(await f.tool.execute({ action: 'create', id: 'new-role', folderId: 'folder', directory: 'new-role', prompt: 'Only this role', summary: 'Create a BOT' }, f.context) as string)
   assert.equal(result.status, 'deployed'); assert.equal(f.asks, 0)
   const { parseBot } = await import('./sdk.ts'), bot = parseBot(f.deployments.read('new-role')!.files)
-  assert.deepEqual(bot.bindings, []); assert.deepEqual(bot.subscriptions, []); assert.deepEqual(bot.tools, [])
+  assert.deepEqual(bot.bindings, []); assert.equal(bot.subscriptions, undefined); assert.deepEqual(bot.tools, [])
   await assert.rejects(() => f.tool.execute({ action: 'create', id: 'other', folderId: 'folder', directory: 'new-role', prompt: 'Other', summary: 'Create' }, f.context), /overwrite/)
 })
 test('source resolves trusted addresses read-only; ordinary source edits reload without preflight', async t => {

@@ -150,9 +150,12 @@ test('shipped GitHub App tool signs and exchanges a synthetic JWT via restricted
   const files = Object.fromEntries(await Promise.all(['BOT.md', 'bot.json', 'github-app.ts'].map(async name => [name, await readFile(new URL(`../skills/builtin/bot-sdk/resources/github-app/${name === 'github-app.ts' ? name + '.txt' : name}`, import.meta.url), 'utf8')])) )
   const {privateKey,publicKey} = generateKeyPairSync('rsa',{modulusLength:2048})
   const pem = privateKey.export({type:'pkcs8',format:'pem'}).toString()
-  const tool = parseBot(files).tools[0].name
+  const { inspectBotEntry } = await import('./tool-runtime.ts')
+  const parsed = parseBot(files)
+  const entry = await inspectBotEntry(files, parsed.entry!)
+  const target = entry.tools[0]!
   const requests: string[] = []
-  const result = await executeBotTool({files,tool,args:{},allowedTools:[tool],authorize(){},signal:new AbortController().signal,
+  const result = await executeBotTool({files,tool:target.name,target,args:{},allowedTools:[target.name],authorize(){},signal:new AbortController().signal,
     sensitive:sdk({resolveSecret:async ref=>{assert.equal(ref,'github-app-key');return pem}}),
     fetch:async input=>{
       requests.push(input.method)

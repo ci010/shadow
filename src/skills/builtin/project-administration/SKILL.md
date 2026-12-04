@@ -34,22 +34,31 @@ Connection identity, permissions and conflicts even when source was written dire
 existing inventory callers. Source edits do not activate it.
 Never write private deployment storage or activate through general tools.
 
-All three platforms use `BOT.md` with header `{id, config: bot.json, mode}` and
-prompt body. Service `model`, `temperature`, `maxTokens`, `thinking` and
-`reasoningEffort`, or Personal `agent`, belong only in this frontmatter. Use
-provider capabilities to choose supported settings, not session overrides.
-Data-only JSON retains `subscriptions`, `bindings`, `tools`,
-`skills` and read scopes; mode-specific restrictions still apply.
+All three platforms use `BOT.md` with YAML frontmatter (`id`, optional `toolsets`
+such as `files.readonly`, `discord`, `feishu`, `watermark`, optional `entry`
+JS/TS module exporting `defineTool`/`defineToolSet` from `shadow/sdk`, optional
+`agent` for personal/agent-backed assistants, and optional inference overrides
+`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) plus the
+prompt body (`mode` and `config: bot.json` are optional). Use provider
+capabilities to choose supported settings, not session overrides.
+Data-only `bot.json` retains `bindings`, optional `wake: {intervalMinutes, prompt?}`
+per binding (reconciled into `CronService` for host-enforced silent periodic
+sweeps), optional `readResources` / `discordHistory` / `skills`, and optional
+`subscriptions` (when omitted, `binding.enabled` is the single switch). Omitting
+`binding.tools` inherits expanded `toolsets` + entry custom tools; explicit
+`tools: []` keeps a binding strictly locked down.
 Whole legacy packages (header only `id/config`, all behavior fields in JSON) remain
 readable temporarily. Never mix formats or duplicate fields, even identical values:
 there is no priority/override rule. Format upgrades preserve all raw policy values,
 require comparing source and active policy plus a backup outside the package, and
 still use the owning Project's authorized publication path. Do not
 rewrite private deployment slots/hashes or repair invalid policy as a format change.
-Binding tools select model-visible tools; folders/domains and participants retain
-their resource/platform scopes. BOT code imports only `shadow/sdk`, whose methods
-need no additional capability lists. Binding `services` defines named transports,
-not method grants; see `v:skills/bot-sdk` for manual old-contract migration. Do not introduce
+Permissions are declared directly in each binding (subject to BOT-level
+`readResources` and `discordHistory` ceilings); folders/domains and participants
+retain their resource/platform scopes. BOT code imports only `shadow/sdk`, uses
+global `fetch` directly for public HTTPS, and can invoke Project tools via
+`ctx.tools.<name>(args)` without extra capability lists; see `v:skills/bot-sdk`
+for manual old-contract migration and periodic wake + watermark guides. Do not introduce
 `capabilityProfiles` or infer grants from old bindings. Web and verified Personal input stay ordinary
 sessions. Internal session events/cron are not external BOT subscriptions.
 

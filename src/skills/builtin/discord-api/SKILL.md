@@ -13,23 +13,32 @@ numeric IDs: replace them with verified IDs returned by authorized operations.
 All IDs below are strings of 1–20 decimal digits. Unknown arguments are rejected.
 
 ## Calling surfaces
-The model calls the provided discord_history, discord_message_get and
- discord_attachment_download tools directly with JSON arguments. No import is needed.
+Mount the built-in `discord` ToolSet in `BOT.md` (`toolsets: [files.readonly, discord]`
+— optionally add `watermark` for incremental sweeps) so the model calls
+`discord_history`, `discord_message_get` and `discord_attachment_download`
+directly with JSON arguments. No import is needed.
 In an already approved directory BOT tool module, use:
 
-    export default { async execute(args, ctx) {
-      return await ctx.channel.call('discord_history', {limit: 5});
-    }};
+    import { defineTool } from 'shadow/sdk';
+    export const peek = defineTool({
+      description: 'Read recent Discord messages',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async execute(args, ctx) {
+        return await ctx.channel.call('discord_history', { limit: 5 });
+      },
+    });
 
-ctx.channel.call(name, args) is the restricted BOT SDK callback, not a raw Discord
-client. The operation must also be allowed by the effective binding; approving the
-wrapper alone is insufficient. It returns the host tool result (normally a JSON
-text result for these operations); parse only when typeof result === 'string'.
-The module must already be published through the owner workflow. Chat cannot
-install or execute an arbitrary new module. There is no ctx.tools in this SDK.
-Host context.tools is an internal session tool registry used by Shadow; it is not
-available to BOT scripts and is not an alternate authorization path.
-Read this guide using the model's read tool, not ctx.channel.call('read', ...).
+`ctx.channel.call(name, args)` is the restricted BOT SDK callback, not a raw
+Discord client. It returns the host tool result (normally JSON text for these
+operations); parse only when `typeof result === 'string'`. Custom tools also
+receive `ctx.tools.<name>(args)` for Project Agent tools, `ctx.storage`,
+`ctx.secrets`, `ctx.sensitiveCache`, `ctx.crypto`, and `ctx.wake/watermark/messages/work/send`.
+The module must already be published through the owner workflow; chat cannot
+install or execute an arbitrary new module.
+Read this guide using the model's `read` tool, not `ctx.channel.call('read', ...)`.
+For periodic silent channel sweeps, declare `wake: {intervalMinutes, prompt?}` on
+the Discord binding in `bot.json` and pair it with the `watermark` ToolSet (or
+`ctx.watermark` / `ctx.messages`, whose cursors persist across deployment reloads).
 
 ## discord_history arguments
 {limit?, before?, channelId?, query?, threads?, threadAfter?, archiveBefore?}

@@ -17,7 +17,7 @@ test('ordinary Web sessions discover administration on demand', async () => {
   const skill = (await getBuiltinSkills()).get('project-administration')!
   assert.equal(skill.meta.admin, true)
   assert.match(skill.body, /Reading this\s+Skill grants no authority/)
-  assert.match(skill.body, /native Deploy\/Cancel confirmation/)
+  assert.match(skill.body, /bot_package` reload/)
   assert.match(skill.body, /Never request\/pass secret values through chat/)
   assert.match(skill.body, /credential_request/)
   assert.doesNotMatch(skill.body, /`authoring_change`|`project_config`|v:authoring/)

@@ -20,12 +20,12 @@ inside an ALREADY approved BOT tool module, NOT model tool names or chat command
       return await ctx.messages.call({action:'read',limit:5});
     }};
 
-ctx has channel.call(name,input), storage.get(key),
-storage.set(key,value), storage.delete(key), log.info/warn/error(message), and
-wake/watermark/messages/work/send.call(input). There is no ctx.tools or raw QQ
-client. Host context.tools is an internal registry, not a script API. Do not call
-read through ctx.channel. Publishing code, approvals, Connection setup and secrets
-are owner workflow operations, unavailable from QQ chat.
+ctx has `tools.<name>(args)` (Project Agent tools), `channel.call(name,input)`,
+`storage.get/set/delete(key)`, `log.info/warn/error(message)`, `secrets.get(ref)`,
+`crypto.sign/base64url`, `sensitiveCache`, and `wake/watermark/messages/work/send.call(input)`.
+There is no raw QQ client. Do not call `read` through `ctx.channel`. Publishing
+code, approvals, Connection setup and secrets are owner workflow operations,
+unavailable from QQ chat.
 
 ## QQ channel operations and received messages
 ctx.channel.call currently provides NO QQ platform operations. Do not call
@@ -79,14 +79,16 @@ make ctx.send accept attachments.
 
 ## Wake, HTTP and storage
 Import `shadow/sdk` for all BOT methods; no extra host/module/ref capability
-lists are required. The published wrapper is a model-selected tool; SDK methods
-do not depend on the binding's model tool list. Arguments cannot choose another
-Project, BOT, revision, session or audience. Real binding/connection/platform
-checks remain; revocation/republish can invalidate execution.
-ctx.wake.call accepts {action:'inspect'}, {action:'stop'}, or
-{action:'set',intervalMinutes:integer 1–10080}. Returns {enabled:boolean,
-intervalMinutes?:number}. Only this binding's schedule is affected. Tick admission
-does not advance source progress; ack explicitly after processing.
+lists are required. Omitting `binding.tools` automatically exposes expanded
+`toolsets` + entry tools; SDK methods never require model tool selection.
+Arguments cannot choose another Project, BOT, revision, session or audience.
+Real binding/connection/platform checks remain; revocation/republish can
+invalidate execution.
+For periodic silent sweeps, prefer declarative `wake: {intervalMinutes, prompt?}`
+on the binding in `bot.json` (reconciled automatically into `CronService` on
+startup/reload). Imperative `ctx.wake.call` remains available with
+`{action:'inspect'}`, `{action:'stop'}`, or `{action:'set',intervalMinutes:1..10080}`.
+Tick admission does not advance source progress; ack explicitly after processing.
 
 Use global fetch for public HTTPS in deployed BOT tools; there is no binding HTTP configuration.
 Authentication SDK rules are readable at v:skills/bot-sdk with the provided read tool:
@@ -100,9 +102,12 @@ are at most 256000 bytes; quota 256 keys/8 MiB per scoped store. Storage is BOT/
 binding/session-scoped, not a filesystem API or cross-conversation memory grant.
 
 ## Other host helpers (bounded examples, not QQ platform APIs)
-ctx.watermark.call({action:'inspect'}) returns {cursors,batches} with unfinished
-batches and latest attempts, scoped to this deployment/binding. Watermarks track
-progress for separately authorized feeds; they neither read QQ nor send messages.
+For model-driven incremental cursors, mount the built-in `watermark` ToolSet in
+`BOT.md` (`toolsets: [files.readonly, watermark]`). Inside custom tool code,
+`ctx.watermark.call({action:'inspect'})` returns `{cursors,batches}` with
+unfinished batches and latest attempts, scoped to `(projectId, botId, bindingKey, sessionId)`
+so cursors survive deployment reloads. Watermarks track progress for separately
+authorized feeds; they neither read QQ nor send messages.
 The wider prepare/claim/ack/retry protocol should be encapsulated by a published
 wrapper; do not guess cursors or mark unprocessed data done.
 ctx.work.call({action:'query',offset:0,limit:20}) queries only Work admitted through

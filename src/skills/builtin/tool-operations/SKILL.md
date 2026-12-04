@@ -194,18 +194,25 @@ Publish BOT mode and assignment independently of the Connection.
 ### Directory BOTs
 
 For registered local BOT directories on QQ, Feishu and Discord, read
-`v:skills/project-administration`. Read `v:bots/overview` and its connection/deployment
-indexes for state; use `bot_package` reload for publication (legacy status remains
-compatible). Read/search never connect, publish or execute source. All use
-`BOT.md` `{id, config, mode}` plus prompt body, with Service inference
-(`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) or Personal
-`agent` in frontmatter. JSON retains subscriptions, bindings, tools,
-skills and read scopes. BOT SDK code imports only `shadow/sdk`; SDK methods do
-not require allowedModules/imports/hostCapabilities/sdkCapabilities. Binding
-`services` supplies named HTTP/inbox transport configuration. Read
-`v:skills/bot-sdk` for explicit migration instructions; old BOT authorization
-fields fail rather than inheriting or automatically migrating authority. Whole legacy JSON-behavior packages remain
-readable during transition; mixed/duplicate fields are rejected, never overridden.
+`v:skills/project-administration` and `v:skills/bot-sdk`. Read `v:bots/overview`,
+`v:bots/authoring`, and its connection/deployment indexes for state; use
+`bot_package` reload for publication (legacy status remains compatible).
+Read/search never connect, publish or execute source. All platforms use `BOT.md`
+frontmatter (`id`, optional `toolsets` such as `files.readonly`/`discord`/`feishu`/`watermark`,
+optional `entry` JS/TS module, optional `agent`, and optional inference overrides
+`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) plus the
+prompt body (`mode` and `config: bot.json` are optional). Companion `bot.json`
+retains `bindings` (with optional `wake: {intervalMinutes, prompt?}` for periodic
+silent sweeps), optional `readResources`, `discordHistory`, `skills`, and
+optional `subscriptions`. Omitting `binding.tools` inherits expanded `toolsets`
++ entry custom tools; explicit `tools: []` locks a binding down. BOT SDK code
+imports only `shadow/sdk`, exports `defineTool`/`defineToolSet`, uses global
+`fetch` for public HTTPS, and may call Project tools via `ctx.tools.<name>(args)`
+without extra allowedModules/imports/hostCapabilities/sdkCapabilities. Read
+`v:skills/bot-sdk` for explicit migration instructions and wake/watermark patterns;
+old BOT authorization fields fail rather than inheriting or automatically migrating
+authority. Whole legacy JSON-behavior packages remain readable during transition;
+mixed/duplicate fields are rejected, never overridden.
 Source format upgrades are not live deployments and require the same owner review.
 Use host-recorded group references for exact addresses; optional `bot_package` source
 returns binding/subscription addresses read-only, without revision or required preflight.

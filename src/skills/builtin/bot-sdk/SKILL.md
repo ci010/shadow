@@ -1,6 +1,6 @@
 ---
 name: bot-sdk
-description: Author or review frozen BOT tools using shadow/sdk, Project secret references, signing, sensitive token caching and public HTTPS fetch.
+description: Read when authoring or reviewing BOT packages (BOT.md, bot.json, ToolSets, periodic wake + watermark sweeps, shadow/sdk custom tools, secrets, signing, token cache, and fetch).
 ---
 # One SDK entry
 
@@ -77,6 +77,63 @@ watermark cursors):
   "bindings": []
 }
 ```
+
+## Periodic wake and watermark sweeps
+
+Use declarative `wake` on a Discord/QQ/Feishu service binding together with the
+built-in `watermark` ToolSet (or SDK `ctx.messages` / `ctx.watermark`) when a
+BOT needs to periodically inspect new conversation activity and perform bounded
+actions (for example opening a Draft PR, filing an Issue, or collecting Work):
+
+```md
+---
+id: support-sweeper
+toolsets: [files.readonly, discord, watermark]
+entry: bot.js
+---
+Inspect new messages since the last watermark cursor, process actionable items,
+and only ack after downstream actions succeed.
+```
+
+```json
+{
+  "bindings": [
+    {
+      "platform": "discord",
+      "id": "11111111-1111-4111-8111-111111111111",
+      "botInstanceId": "CONN_ID",
+      "botUserId": "BOT_USER_ID",
+      "target": { "kind": "channel", "guildId": "GUILD_ID", "channelId": "CHANNEL_ID" },
+      "inheritThreads": true,
+      "wake": {
+        "intervalMinutes": 30,
+        "prompt": "Check unanswered threads since the last cursor and triage actionable requests."
+      }
+    }
+  ]
+}
+```
+
+- **Lifecycle**: `bot_package reload` and Project startup automatically reconcile
+  declared `binding.wake` entries into the Project's durable `CronService`
+  (updating intervals/prompts in-place and removing schedules when a binding is
+  disabled or removed).
+- **Silent safety boundary**: Scheduled wake turns are host-enforced silent —
+  assistant text, tool chatter, and failures are never sent to the group chat.
+  Only an explicit approved send tool (`ctx.send.call`) can message the channel.
+- **Model `watermark` ToolSet vs SDK `ctx.messages` / `ctx.watermark`**:
+  - Add `watermark` to `BOT.md` `toolsets` when the model itself coordinates
+    `inspect` → `prepare(from..to)` → `claim(attempt)` → process → `ack` (or
+    `retry` on failure), e.g. paired with `discord_history` / `feishu_history`
+    or external feeds. The same `watermark` tool is also available to ordinary
+    sessions via `v:tools/watermark`.
+  - Use `ctx.messages.call({action:'read'|'ack'|'retry'})` inside custom tool
+    code to read incremental actually-received events from the local channel
+    journal (essential on QQ, which has no platform history API), or
+    `ctx.watermark.call(...)` for code-managed opaque cursors.
+  - Both `ctx.watermark` and `ctx.messages` persist cursors by
+    `(projectId, botId, bindingKey, sessionId)` and survive deployment reloads
+    without resetting progress.
 
 ### HTTP from BOT TypeScript
 
@@ -155,14 +212,16 @@ allowedModules and synthetic grant contracts; do not remove those contracts.
 2. `bot_package({action:'test',folderId:'SOURCE_FOLDER',directory:'bot',
    revision:'EXACT_SOURCE_HASH',binding:'KEY_FROM_SOURCE',tool:'probe',cases:[
    {name:'fixture',args:{},responses:{'storage:get':{ok:true}},expected:{ok:true}}
-   ]})` uses the production bundler/SDK subprocess, with mock callbacks only.
+   ]})` uses the production Node VM SDK subprocess, with mock callbacks only.
 
 Each of 1–12 cases requires name/args/expected and optional responses (default
 {}). Every callback needs an explicit `kind:name` JSON fixture:
 `fetch:https://example.com/items` (value: `{status, body?, headers?}`, body is text, headers are pairs), `channel:operation`, `host:wake|watermark|messages|work|send`,
 `storage:get|set|delete`, `log:info|warn|error`, `secrets:ref`. Real signing and
 isolated cache run locally. Mocks do not prove live network access, platform permissions or authentication.
-The selected entry tool must be present in binding.tools; SDK methods do not.
+The selected entry tool must be allowed by the target binding (automatically
+inherited when `binding.tools` is omitted, or explicitly listed in `binding.tools`);
+SDK methods do not need to appear in `binding.tools`.
 No credentials/network/deployment/storage writes/public delivery occur. Disabled,
 unsubscribed candidates may be tested. Never duplicate a BOT on an occupied
 conversation merely to test it.
