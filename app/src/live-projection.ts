@@ -25,6 +25,8 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
   let initialized = false, live = false, readyFailure = false, revoked = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let poll = false, recovering = false, recoverySeen = false, dirtyDuringRead = false
+  const recoveryWaiters = new Set<() => void>()
+  function settleRecovery() { for (const done of recoveryWaiters) done(); recoveryWaiters.clear() }
   function clearTimer() { clearTimeout(timer); timer = undefined; poll = false }
   function offlinePoll() {
     if (!live && optionsPoolObservation && !revoked && !disposed) {
@@ -50,6 +52,7 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
     if (dirtyDuringRead || !initialized || !resource.state.loading) resource.invalidate('projection-fallback')
     dirtyDuringRead = false
     initialized = true; resolve()
+    settleRecovery()
     offlinePoll()
   }
   function recover(change = false) {
@@ -107,6 +110,7 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
       clearTimer(); recovering = dirtyDuringRead = false
       resource.replace(parsed)
       initialized = true; resolve()
+      settleRecovery()
     } catch {
       if (record(payload) && payload.event === 'snapshot') { readyFailure = true; fallback() }
       else recover()
@@ -119,6 +123,7 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
       revision = undefined; wire = undefined
       resource.revoke('Project is unavailable')
       initialized = true; resolve()
+      settleRecovery()
     } else {
       if (reason === 'project-restored') { revoked = false; recoverySeen = false }
       if (revoked) return
@@ -179,11 +184,15 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
   return {
     state: shallowReadonly(state),
     async read() { await first; await resource.read() },
-    refresh() { recover(true); return first.then(() => resource.read()) },
+    refresh() {
+      recover(true)
+      const wait = recovering ? new Promise<void>(done => { recoveryWaiters.add(done) }) : Promise.resolve()
+      return first.then(() => wait).then(() => resource.read())
+    },
     invalidate() { recover(true) }, reset: resetProjection,
     update: resource.update,
     replace(value: T) { resource.replace(value) },
     get hasSnapshot() { return revision !== undefined },
-    dispose() { disposed = true; lifetime.abort(); clearTimer(); unobserve?.(); subscription.close(); legacy?.close(); resource.dispose(); stop(); resolve() },
+    dispose() { disposed = true; lifetime.abort(); clearTimer(); unobserve?.(); subscription.close(); legacy?.close(); resource.dispose(); stop(); resolve(); settleRecovery() },
   }
 }

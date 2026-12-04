@@ -41,6 +41,8 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
       const subscription = { projectId: topic.projectId!, kind: topic.kind, observer, closed: false }
       subscriptions.push(subscription)
       return { ready: async () => {}, close: () => { subscription.closed = true },
+        ...(socketSnapshot && (topic.kind === 'session-summary' || topic.kind === 'session-stages')
+          ? { refreshProjection: () => true } : {}),
         refreshConversation: () => { if (socketSnapshot) refreshRequests++; return socketSnapshot } }
     },
   }) }
@@ -1146,3 +1148,106 @@ test('local draft send and socket snapshot populate currentWorkdir so image past
   assert.equal(existing.pendingAttachments.length, 1)
   assert.equal(existing.composerError, '')
 })
+
+test('WS activity push settles requestBusy after stop even when turn_finished was missed', async t => {
+  const f = fixture(t, true, true)
+  const state = f.mount('a').state()
+  const summarySub = f.subscriptions.find(item => item.kind === 'session-summary' && !item.closed)!
+  const stagesSub = f.subscriptions.find(item => item.kind === 'session-stages' && !item.closed)!
+  const sessionsSub = f.subscriptions.find(item => item.kind === 'sessions' && !item.closed)!
+
+  // Seed initial WS projections (no HTTP readRevision increments).
+  summarySub.observer.projectionSnapshot!({ event: 'snapshot', revision: 's1', data: graph() })
+  stagesSub.observer.projectionSnapshot!({
+    event: 'snapshot', revision: 'a1',
+    data: { activity: { [root]: { stage: 'idle', waitingForCall: false, activeRequestId: null, recovery: null } } },
+  })
+  await settle()
+
+  // User sends a message; server admits it and starts working.
+  state.inputText = 'Oops wrong message'
+  const sending = state.sendMessage()
+  await settle()
+  const sendReq = f.requests.find(request => request.path.endsWith('/send'))!
+  sendReq.finish({ chatId: root.slice(4), requestId: 'req-stop-1' })
+  await sending
+  assert.equal(state.requestBusy, true)
+
+  // WS pushes working activity for this request.
+  sessionsSub.observer.event({
+    type: 'event', version: 1, cursor: 'fixture:1', topic: { kind: 'sessions', projectId: 'a' },
+    payload: { event: 'activity', sessionId: root, activity: { stage: 'llm', waitingForCall: false, activeRequestId: 'req-stop-1', recovery: null } },
+  })
+  await settle()
+  assert.equal(state.requestBusy, true)
+
+  // User clicks Stop; server acknowledges cancel as 'requested'.
+  const stopping = state.stopCurrentRequest()
+  await settle()
+  const cancelReq = f.requests.find(request => request.path.endsWith('/cancel'))!
+  cancelReq.finish({ sessionId: root, status: 'requested' })
+  await settle()
+
+  // Turn aborts on Main and WS pushes settled activity + recovery, but chat
+  // turn_finished is missed (or arrives out of order / dropped).
+  const settledSnapshot = {
+    event: 'snapshot', revision: 'a2',
+    data: { activity: { [root]: {
+      stage: 'idle', waitingForCall: false, activeRequestId: null,
+      recovery: { id: 'turn-stopped', reason: 'stopped', userInvolved: true, pendingToolCalls: 0 },
+    } } },
+  }
+  stagesSub.observer.projectionSnapshot!(settledSnapshot)
+  await stopping
+  await settle()
+
+  assert.equal(state.requestBusy, false, 'composer must leave busy state after WS settled activity')
+  assert.equal(state.streaming, false)
+  assert.equal(state.currentRequest?.state.phase, 'finished')
+  assert.equal(state.currentRecovery?.reason, 'stopped')
+})
+
+test('stop during fast cancel settles requestBusy when WS stages refresh confirms idle without prior working stage', async t => {
+  const f = fixture(t, true, true)
+  const state = f.mount('a').state()
+  const summarySub = f.subscriptions.find(item => item.kind === 'session-summary' && !item.closed)!
+  const stagesSub = f.subscriptions.find(item => item.kind === 'session-stages' && !item.closed)!
+
+  summarySub.observer.projectionSnapshot!({ event: 'snapshot', revision: 's1', data: graph() })
+  stagesSub.observer.projectionSnapshot!({
+    event: 'snapshot', revision: 'a1',
+    data: { activity: { [root]: { stage: 'idle', waitingForCall: false, activeRequestId: null, recovery: null } } },
+  })
+  await settle()
+
+  state.inputText = 'Fast stop message'
+  const sending = state.sendMessage()
+  await settle()
+  f.requests.find(request => request.path.endsWith('/send'))!.finish({ chatId: root.slice(4), requestId: 'req-stop-fast' })
+  await sending
+  assert.equal(state.requestBusy, true)
+
+  // Click Stop before any working activity event reached the client.
+  // Cancel returns 409 because the turn already stopped (or race with unwind);
+  // stopCurrentRequest() then triggers refreshSessionActivity() over WS.
+  const stopping = state.stopCurrentRequest()
+  await settle()
+  f.requests.find(request => request.path.endsWith('/cancel'))!.finish({ error: 'request_not_active' }, 409)
+  await settle()
+  assert.equal(state.currentRequest?.state.stopping, false)
+  assert.equal(state.requestBusy, true)
+
+  // WS projection refresh returns the authoritative settled idle snapshot.
+  stagesSub.observer.projectionSnapshot!({
+    event: 'snapshot', revision: 'a2',
+    data: { activity: { [root]: { stage: 'idle', waitingForCall: false, activeRequestId: null, recovery: null } } },
+  })
+  await stopping
+  await settle()
+
+  assert.equal(state.requestBusy, false, 'WS activity refresh after stop must settle busy state')
+  assert.equal(state.streaming, false)
+  assert.equal(state.currentRequest?.state.phase, 'finished')
+})
+
+

@@ -110,6 +110,7 @@
           <ChannelGroupContext v-if="/^(qq:|feishu:|bot:)/.test(activeSessionId) && !viewingPhysicalId" :key="activeSessionId" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :group-key="activeSession?.channelAddress ? serviceGroupKey(activeSession.channelAddress) : undefined" :session-id="activeSessionId" :active="visible && chatRouteActive" />
           <ChannelInboxNotice v-if="activeSession?.channelSource" :source="activeSession.channelSource" />
           <div class="chat-message-list">
+          <div ref="historyStartHeader" class="chat-history-header">
           <div v-if="!viewingPhysicalId && (currentHistoryStart > 0 || oldestPhysicalId)" class="timeline-older">
             <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="prependOlderSegment">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
@@ -134,8 +135,27 @@
               </ul>
             </div>
           </details>
-          <template v-for="{ msg, idx } in mountedHistoryRows" :key="msg.timelineKey ?? `${activeSessionId}:${viewingPhysicalId ?? ''}:${msg.responseContext?.responseId ?? idx}`">
-          <div v-if="toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <div v-if="yieldDecisions.unlinked.length" class="unlinked-decisions">
+            <p class="decision-history-note">{{ t('Unlinked decision history ·') }} {{ yieldDecisions.unlinked.length }}{{ t('. The original ask could not be located in this view.') }}</p>
+            <YieldDecision v-for="[index, decision] in yieldDecisions.unlinked"
+              :key="decision.requestId" :decision="decision" :api-base="apiBase"
+              :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)"
+              :data-msg-idx="index" :can-manage="true" @updated="refreshDecisionRecords" @inspect="inspectExecution" @interact="clearSelection" />
+          </div>
+          </div>
+          <Virtualizer
+            v-if="historyRows.length"
+            ref="historyVirtualizer"
+            :key="`${props.apiBase}:${activeSessionId}:${viewingPhysicalId ?? ''}`"
+            :data="historyRows"
+            :scroll-ref="messagesContainer"
+            :shift="virtualShift"
+            :start-margin="virtualStartMargin"
+            :buffer-size="600"
+            @resize="handleVirtualResize"
+            v-slot="{ item: { msg, idx } }"
+          >
+          <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -155,17 +175,12 @@
               :running="streaming && !viewingPhysicalId" @inspect="inspectExecution" @interact="clearSelection">
               <MarkdownContent class="chat-content prose" :text="messageActions.entries.get(idx)!.content" :render-content="renderMarkdown" />
             </MessageAction>
-            <InlineAskRound v-else-if="askRounds.entries.has(idx)" :round="askRounds.entries.get(idx)!"
-              :editable="canEditAskRound(askRounds.entries.get(idx)!)" :drafts="inlineDraft?.answers ?? []" :target="inlineDraft?.focused ?? -1"
-              :busy="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0" :loading="yieldQuestion?.loading"
-              :error="yieldQuestion?.roundError" :deadline="inlineAsk ? yieldDeadlineText(inlineAsk, 0) : undefined" :composer-id="domId('message-input')" :render-content="renderMarkdown"
-              :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" :data-msg-idx="idx"
-              @choose="(question, option) => chooseInlineOption(askRounds.entries.get(idx)!.requestId, question, option)"
-              @custom="focusInlineQuestion(askRounds.entries.get(idx)!.requestId, $event)" @submit="submitStagedInlineAnswers(askRounds.entries.get(idx)!.requestId)" @refresh="yieldQuestion?.refresh()"
-              @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
             <InputQuestion v-else-if="inputQuestions.entries.has(idx)" :entry="inputQuestions.entries.get(idx)!"
               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" :data-msg-idx="idx"
               @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" @interact="clearSelection" />
+            <YieldDecision v-else-if="yieldDecisions.entries.has(idx)" :decision="yieldDecisions.entries.get(idx)!"
+              :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)"
+              :api-base="apiBase" :data-msg-idx="idx" :can-manage="true" @updated="refreshDecisionRecords" @inspect="inspectExecution" @interact="clearSelection" />
             <ToolActivityGroup v-else-if="toolActivity.has(idx)" :batch="toolActivity.get(idx)!" :render-content="renderMarkdown" :preview-image="openImagePreview"
               :api-base="apiBase" :session-id="activeSessionId"
               :default-open="streaming && !viewingPhysicalId && !streamContent && toolActivity.get(idx)!.end === displayMessages.length"
@@ -214,21 +229,6 @@
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
               </div>
               <MessageAttachments :paths="msg.attachmentBody.paths"               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
-              <div
-                v-if="followUpOptionsFor(idx)"
-                class="ask-options"
-                role="group"
-                :aria-label="t('Suggested follow-ups')"
-              >
-                <button
-                  v-for="option in followUpOptionsFor(idx)"
-                  :key="option"
-                  type="button"
-                  class="btn btn-sm ask-option"
-                  :disabled="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0"
-                  @click="chooseFollowUpOption(option)"
-                >{{ option }}</button>
-              </div>
               <div class="chat-footer">
               <span v-if="msg.delivery" class="chat-delivery-label" role="status">{{ deliveryLabel(msg.delivery) }}</span>
               <div v-if="msg.usage" class="usage-info">
@@ -244,18 +244,17 @@
               </div>
             </component>
             </template>
+            <YieldDecision v-for="[index, decision] in yieldDecisions.after.get(idx)"
+              :key="decision.requestId" :decision="decision" :api-base="apiBase"
+              :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)"
+              :data-msg-idx="index" :can-manage="true" @updated="refreshDecisionRecords" @inspect="inspectExecution" @interact="clearSelection" />
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
           </div>
-          </template>
+          </Virtualizer>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
-          <InlineAskRound v-for="round in askRounds.unlinked" :key="round.requestId" :round="round"
-              :editable="canEditAskRound(round)" :drafts="inlineDraft?.answers ?? []" :target="inlineDraft?.focused ?? -1"
-              :busy="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0" :loading="yieldQuestion?.loading"
-              :error="yieldQuestion?.roundError" :deadline="inlineAsk ? yieldDeadlineText(inlineAsk, 0) : undefined" :composer-id="domId('message-input')" :render-content="renderMarkdown"
-              :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir"
-              @choose="(question, option) => chooseInlineOption(round.requestId, question, option)"
-              @custom="focusInlineQuestion(round.requestId, $event)" @submit="submitStagedInlineAnswers(round.requestId)" @refresh="yieldQuestion?.refresh()"
-              @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
+          <p v-if="decisionRecordError" class="composer-error" role="alert">{{ decisionRecordError }}
+            <button type="button" @click="refreshDecisionRecords">{{ t('Retry decision history') }}</button>
+          </p>
           <InputQuestion v-if="inputQuestions.unlinked" :entry="inputQuestions.unlinked"
             :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir"
             @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" @interact="clearSelection" />
@@ -310,7 +309,7 @@
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :stage="sessionStage" :can-answer="true" @cancelled="handleYieldCancelled"
           :use-composer="isDirectChat && !viewingPhysicalId" :composer-id="domId('message-input')" :composer-busy="submittingMessage"
-          @request="handleYieldRequest" @confirmed="inlineConfirmation = $event" @inspect="inspectExecution" @custom="focusQuestionComposer" />
+          @request="handleYieldRequest" @inspect="inspectExecution" @custom="focusQuestionComposer" />
         <BotChatSetup :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :can-submit="true" />
@@ -373,8 +372,7 @@
             @dragover="handleAttachmentDragOver" @dragleave="handleAttachmentDragLeave" @drop="handleAttachmentDrop">
           <p v-if="answeringQuestion" :id="domId('reply-context')" class="composer-reply-context">
             <span class="i-lucide-message-circle-reply w-4 h-4" aria-hidden="true" />
-            <span>{{ inlineAsk && inlineTarget < 0 ? t('Review your answers above.')
-              : inlineAsk && inlineAsk.questions.length > 1 ? t('Answering question {number} of {total}', { number: inlineTarget + 1, total: inlineAsk.questions.length }) : t('Your answer') }}</span>
+            <span>{{ t('Your answer') }}</span>
           </p>
           <SlashCommandMenu ref="slashMenu" :api-base="apiBase" :session-id="activeSessionId || ''"
             :text="inputText" :input="chatInput" :focused="composerFocused"
@@ -401,7 +399,7 @@
               <button :disabled="submissionBusy" :aria-label="t('Remove {name}', { name: attachment.file.name })" @click="removePendingAttachment(attachment.key)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
             </span>
           </div>
-          <div v-if="!inlineAsk && selectedWorkflowReference" class="composer-context" role="status" :aria-label="t('Current selection')">
+          <div v-if="selectedWorkflowReference" class="composer-context" role="status" :aria-label="t('Current selection')">
             <span class="context-chip">
               <span class="context-icon i-lucide-workflow" aria-hidden="true" />
               <span>{{ t('Current selection') }}: {{ selectedWorkflowReference.label }}</span>
@@ -410,7 +408,7 @@
               </HoverInfo>
             </span>
           </div>
-          <div v-if="!inlineAsk && gltfReferences.length" class="composer-context gltf-reference-context" :aria-label="t('Attached context')">
+          <div v-if="gltfReferences.length" class="composer-context gltf-reference-context" :aria-label="t('Attached context')">
             <span v-for="item in gltfChips" :key="item.key" class="context-chip">
               <span class="context-icon i-lucide-box" aria-hidden="true" />
               <HoverInfo :text="item.details" v-slot="{ triggerProps }">
@@ -421,7 +419,7 @@
               </HoverInfo>
             </span>
           </div>
-          <div v-if="!inlineAsk && otioReferences.length" class="composer-context" :aria-label="t('Attached context')">
+          <div v-if="otioReferences.length" class="composer-context" :aria-label="t('Attached context')">
             <span v-for="item in otioReferences" :key="item.key" class="context-chip otio-reference-chip">
               <button v-if="item.attachment?.previewUrl" type="button" class="attachment-preview" aria-haspopup="dialog" :aria-label="t('View image: {name}', { name: item.attachment.file.name })"
                 @click="openImagePreview({ src: item.attachment.previewUrl, name: item.attachment.file.name, trigger: $event.currentTarget as HTMLButtonElement })">
@@ -434,7 +432,7 @@
               </HoverInfo>
             </span>
           </div>
-          <div v-if="!inlineAsk && manuallyAttachedReferences.length" class="composer-context" :aria-label="t('Attached context')">
+          <div v-if="manuallyAttachedReferences.length" class="composer-context" :aria-label="t('Attached context')">
             <span v-for="item in manuallyAttachedReferences" :key="inputReferenceKey(item.reference)" class="context-chip">
               <span class="context-icon i-lucide-workflow" aria-hidden="true" />
               <span>{{ item.label }}</span>
@@ -443,7 +441,7 @@
               </HoverInfo>
             </span>
           </div>
-          <div v-if="!inlineAsk && contextItems.length" class="composer-context" :aria-label="t('Attached context')">
+          <div v-if="contextItems.length" class="composer-context" :aria-label="t('Attached context')">
             <span v-for="(item, index) in contextItems" :key="`${item.kind}:${item.path}`" class="context-chip" :title="item.path">
               <span class="context-icon" :class="item.kind === 'folder' ? 'i-lucide-folder' : 'i-lucide-file'" aria-hidden="true" />
               <span>{{ chatContextName(item.path) }}</span>
@@ -453,7 +451,7 @@
           <div class="composer-input">
             <ReferenceComposer
               ref="chatInput"
-              :key="inlineDraftKey"
+              :key="composerKey"
               :images="composerImages"
               @preview="previewComposerImage"
               :id="domId('message-input')"
@@ -467,7 +465,7 @@
               :aria-expanded="!!(sessionReferenceMenu?.open || slashMenu?.open)"
               :aria-controls="sessionReferenceMenu?.open ? sessionReferenceMenu.listId : slashMenu?.open ? slashMenu.listId : undefined"
               :aria-activedescendant="sessionReferenceMenu?.activeId || slashMenu?.activeId"
-              :disabled="submissionBusy || !!inlineAsk && inlineTarget < 0"
+              :disabled="submissionBusy"
               @keydown="handleKeyDown"
               @input="updateComposerSelection()"
               @focus="composerFocused = true; updateComposerSelection()"
@@ -508,7 +506,7 @@
 
             </div>
             <div class="composer-submit">
-            <span class="composer-hint" role="status">{{ currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue') }}</span>
+            <span class="composer-hint" role="status">{{ currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue') }}</span>
             <button
               v-if="requestBusy"
               class="composer-send composer-stop"
@@ -522,15 +520,15 @@
             </button>
             <AudioSetupButton :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" @transcript="inputText = [inputText, $event].filter(Boolean).join('\n')" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote" />
             <button
-              v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
+              v-if="showComposerSend"
               class="composer-send"
-              :class="{ 'composer-queue': queueModifier && !inlineAsk }"
+              :class="{ 'composer-queue': queueModifier }"
               :disabled="!canSend"
-              :aria-label="queueModifier && !inlineAsk ? t('Add to queue') : answeringQuestion ? t('Send answer') : t('Send message')"
-              :title="submissionBusy ? t('Sending...') : queueModifier && !inlineAsk ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
+              :aria-label="queueModifier ? t('Add to queue') : answeringQuestion ? t('Send answer') : t('Send message')"
+              :title="submissionBusy ? t('Sending...') : queueModifier ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
               @click="sendMessage(undefined, { queue: queueModifier || $event.ctrlKey })"
             >
-              <span :class="queueModifier && !inlineAsk ? 'i-lucide-list-plus' : answeringQuestion ? 'i-lucide-message-circle-reply' : 'i-lucide-arrow-up'" class="w-5 h-5" aria-hidden="true" />
+              <span :class="queueModifier ? 'i-lucide-list-plus' : answeringQuestion ? 'i-lucide-message-circle-reply' : 'i-lucide-arrow-up'" class="w-5 h-5" aria-hidden="true" />
             </button>
             </div>
           </div>
@@ -550,7 +548,7 @@
       :active="visible && keyboardActive && conversationDocumentVisible && chatRouteActive"
       :can-quote="canQuoteSelection" @quote="quoteSelection" />
     <SessionDeleteDialog v-if="deletion" :target="deletion" @close="deletion = undefined" @deleted="sessionsDeleted" />
-    <ImageViewer v-if="imagePreview" :image="imagePreview" :context-key="attachmentContextKey"
+    <ImageViewer v-if="imagePreview" :image="imagePreview" :context-key="fileContextKey"
       :editable="canQuoteSelection && canAttachFiles && !submissionBusy"
       @image-context="handleDraftImageContext" @image-busy="handleImageBusy" @close="imagePreview = undefined" />
   </div>
@@ -568,7 +566,8 @@ import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.t
 import { mergeInputDelivery } from '../chat-input-delivery.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
-import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
+import { Virtualizer, type VirtualizerHandle } from 'virtua/vue'
+import { historyPresentationRows, historyRevealRow } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
 import { createCommitBottomScroll, firstSessionIndex } from '../chat-render-hotspots'
 import { useRoute, useRouter } from 'vue-router'
@@ -591,7 +590,6 @@ import MessageAttachments from './MessageAttachments.vue'
 import ImageViewer from './ImageViewer.vue'
 import { imagePreviewFromEvent, imagePreviewMarkup, type ImagePreview } from '../image-viewer.ts'
 import { messageAttachments } from '../message-attachments.ts'
-import { activeFollowUpOptions } from '../followup-options.ts'
 import { conversationFileLink } from '../conversation-file-link.ts'
 import { discordReviewLink } from '../discord-integration.ts'
 import { composerDraftKey, useComposerDraft } from '../composables/useComposerDraft.ts'
@@ -623,16 +621,16 @@ import ConversationHistoryMenu from './ConversationHistoryMenu.vue'
 import WorkingWave from './WorkingWave.vue'
 import YieldQuestion from './YieldQuestion.vue'
 import InputQuestion from './InputQuestion.vue'
-import InlineAskRound from './InlineAskRound.vue'
-import { inlineAskRounds, type InlineAskRound as AskRound, type InlineAskConfirmation } from '../inline-ask-history.ts'
-import { isInlineAskRequest, inlineAnswerTarget, validateInlineAnswers, type InlineAskAnswer, type InlineAskRequest } from '../inline-ask.ts'
 import { inlineInputQuestions } from '../input-history.ts'
 import { composerSubmitIntent } from '../composer-submit.ts'
 import SessionWorkControls from './SessionWorkControls.vue'
 import SessionWorkStatus from './SessionWorkStatus.vue'
 
 import SessionMessageDisclosure from './SessionMessageDisclosure.vue'
-import { isInputRequest, MAX_YIELD_CUSTOM_TEXT_LENGTH, yieldDeadlineText, type AskRequest } from '../yield-requests.ts'
+import YieldDecision from './YieldDecision.vue'
+import { inlineYieldDecisions, parseDecisionRecords } from '../yield-history.ts'
+import type { YieldRequest, YieldDecisionRecord } from '../../../src/sessions/yield-contract.ts'
+import { isInputRequest, MAX_YIELD_CUSTOM_TEXT_LENGTH, type AskRequest } from '../yield-requests.ts'
 import { MAX_ANSWER_ATTACHMENTS } from '../../../src/sessions/answer-media.ts'
 import CredentialRequest from './CredentialRequest.vue'
 import BotChatSetup from './BotChatSetup.vue'
@@ -849,17 +847,7 @@ const draftRemote = computed(() => 'remote' in draft.value ? draft.value.remote 
 const currentWorkdir = ref<SessionDetails['workdir']>()
 const remoteConversation = computed(() => !activeSessionId.value ? !!draftRemote.value : currentWorkdir.value?.kind === 'remote')
 const contextItems = ref<ChatContextItem[]>([])
-const messageAttachmentsDraft = ref<PendingChatAttachment[]>([])
-const pendingAttachments = computed({
-  get: () => inlineAsk.value ? inlineDraft.value?.composers[inlineTarget.value]?.attachments ?? [] : messageAttachmentsDraft.value,
-  set: (attachments: PendingChatAttachment[]) => {
-    if (!inlineAsk.value) messageAttachmentsDraft.value = attachments
-    else {
-      const target = inlineDraft.value?.composers[inlineTarget.value]
-      if (target) target.attachments = attachments
-    }
-  },
-})
+const pendingAttachments = ref<PendingChatAttachment[]>([])
 const composerImages = computed(() => pendingAttachments.value.filter(item => item.kind === 'image').map(item => ({
   key: item.key, label: item.file.name, reference: imageAttachmentReference(item), previewUrl: item.previewUrl,
 })))
@@ -876,8 +864,8 @@ const submittingMessage = ref(false)
 const pickingContext = ref(false)
 const pastingFiles = ref(false)
 const attachmentInput = ref<HTMLInputElement>()
-const canAttachFiles = computed(() => (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
-const canPickContext = computed(() => !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && !remoteConversation.value && installation.value.mode === 'main' && !!window.shadowDesktop?.chatContext)
+const canAttachFiles = computed(() => (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
+const canPickContext = computed(() => (!activeSessionId.value || !!currentWorkdir.value) && !remoteConversation.value && installation.value.mode === 'main' && !!window.shadowDesktop?.chatContext)
 const canOpenComposerPopover = computed(() => canAttachFiles.value || canPickContext.value)
 const composerPopoverTitle = computed(() =>
   remoteConversation.value ? t('Add images for model vision (not copied to the selected device)')
@@ -886,16 +874,13 @@ const composerPopoverTitle = computed(() =>
     : canAttachFiles.value
     ? t('Add files, or use the local Main desktop app to attach folders')
     : t('Folder context requires the local Main desktop app'))
-const canSend = computed(() => (inlineAsk.value
-  ? inlineTarget.value >= 0 && (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0)
-  : !awaitingAskSnapshot.value && !providerSendBlocked.value && !modelSelection?.loading.value && !modelSelection?.error.value && !isExecution.value && (!props.embedded || !!activeSession.value) && canSendChatMessage(
+const canSend = computed(() => !providerSendBlocked.value && !modelSelection?.loading.value && !modelSelection?.error.value && !isExecution.value && (!props.embedded || !!activeSession.value) && canSendChatMessage(
   inputText.value,
   contextItems.value.length + manuallyAttachedReferences.value.length + (answeringQuestion.value ? 0 : otioReferences.value.length + gltfReferences.value.length) + (selectedWorkflowReference.value ? 1 : 0),
   pendingAttachments.value.length,
-)) && !submissionBusy.value && !currentRequest.value?.state.stopping
+) && !submissionBusy.value && !currentRequest.value?.state.stopping
   && !pickingContext.value && !pastingFiles.value && !savingSettings.value && imageEditsBusy.value.size === 0)
 let sendRequest: AbortController | undefined
-let inlineAttachmentUpload: AbortController | undefined
 let historyRequest: AbortController | undefined
 let olderDirectRead: AbortController | undefined
 const { activeSessionId, selectedMode, requestSession, selectSession, inspectExecution, restoreSession } = useConversationNavigation({
@@ -967,16 +952,8 @@ function clearWorkflowReference() {
   if (selectedWorkflowReferenceKey.value) removeInputReference(selectedWorkflowReferenceKey.value)
   workflowReferenceHub?.clearSelection?.()
 }
-const inputText = computed({
-  get: () => inlineAsk.value ? inlineDraft.value?.composers[inlineTarget.value]?.text ?? '' : composerDraft.text.value,
-  set: (text: string) => {
-    if (!inlineAsk.value) composerDraft.text.value = text
-    else {
-      const target = inlineDraft.value?.composers[inlineTarget.value]
-      if (target) target.text = text
-    }
-  },
-})
+const inputText = composerDraft.text
+watch(inputText, () => { void nextTick(autoResize) })
 onMounted(autoResize)
 const slashMenu = ref<InstanceType<typeof SlashCommandMenu>>()
 const sessionReferenceMenu = ref<InstanceType<typeof SessionReferenceMenu>>()
@@ -985,17 +962,6 @@ const composerComposing = ref(false)
 const queueModifier = ref(false)
 const yieldQuestion = ref<InstanceType<typeof YieldQuestion>>()
 const activeAsk = shallowRef<AskRequest | null>(null)
-const inlineConfirmation = shallowRef<InlineAskConfirmation | null>(null)
-const inlineDraft = ref<{
-  requestId: string; focused?: number; answers: (InlineAskAnswer | undefined)[];
-  composers: { text: string; attachments: PendingChatAttachment[] }[];
-}>()
-const inlineAsk = computed(() => answeringQuestion.value && isInlineAskRequest(activeAsk.value) ? activeAsk.value : null)
-const inlineTarget = computed(() => inlineDraft.value ? inlineAnswerTarget(inlineDraft.value.answers, inlineDraft.value.focused) : -1)
-const inlineDraftKey = computed(() => inlineAsk.value ? `${composerKey.value}:ask:${inlineAsk.value.id}:${inlineTarget.value}` : composerKey.value)
-// Do not dispatch a normal turn in the gap between the waiting notification
-// and the authoritative /ask snapshot (including after a just-answered round).
-const awaitingAskSnapshot = computed(() => isDirectChat.value && sessionStage.value === 'waiting' && !activeAsk.value)
 const answeringQuestion = computed(() => isDirectChat.value && !viewingPhysicalId.value && sessionStage.value === 'waiting'
   && activeAsk.value?.sessionId === activeSessionId.value && activeAsk.value.recipient.kind === 'user')
 async function focusQuestionComposer() {
@@ -1211,8 +1177,17 @@ async function changeConversationSettings(patch: ConversationSettings): Promise<
 }
 let lastReadonlyRefresh = 0
 
+let activityRefreshRequest: typeof currentRequest.value
+let activityRefreshActive = false
+let activityRefreshSessionId = ''
+
 async function refreshSessionActivity(): Promise<void> {
+  activityRefreshRequest = currentRequest.value
+  activityRefreshActive = activityRefreshRequest?.state.phase === 'active' || streaming.value
+  activityRefreshSessionId = activeSessionId.value
   await projectLease?.activity.refresh()
+  const snapshot = projectLease?.activity.state.value
+  if (snapshot) applySessionActivity(snapshot, activityRefreshRequest, activityRefreshActive, activityRefreshSessionId)
 }
 
 function applySessionActivity(
@@ -1221,6 +1196,11 @@ function applySessionActivity(
 ): void {
   const { stages, activeRequestIds: identities, recoveries } = snapshot
   const previous = sessionStages.value[activeSessionId.value]
+  const previousRecoveryId = sessionRecoveries.value[activeSessionId.value]?.id
+  const activeId = activeSessionId.value
+  const stage = activeId ? stages[activeId] : undefined
+  const identity = activeId ? identities[activeId] : undefined
+  const recovery = activeId ? recoveries[activeId] : undefined
   sessionStages.value = { ...stages }
   for (const session of allSessions.value) {
     if (stages[session.sessionId]) session.waitingForCall = stages[session.sessionId] === 'waiting-for-call'
@@ -1228,26 +1208,38 @@ function applySessionActivity(
   activeRequestIds.value = { ...identities }
   sessionRecoveries.value = { ...recoveries }
   stageError.value = ''
-  if (observedActive && observedRequest === currentRequest.value && observedSessionId === activeSessionId.value
-    && isSettledRequestActivity(stages[observedSessionId], identities[observedSessionId])
-    && !sendRequest) {
-    observedRequest?.finish()
+  const current = currentRequest.value
+  const settledCurrent = !sendRequest && !!activeId && isSettledRequestActivity(stage, identity) && (
+    observedActive && observedRequest === current && observedSessionId === activeId
+    || activityRefreshActive && activityRefreshRequest === current && activityRefreshSessionId === activeId
+    || (current?.state.phase === 'active' || streaming.value) && (
+      isWorkingStage(previous)
+      || !!current?.state.stopping
+      || !!recovery && recovery.id !== previousRecoveryId
+    )
+  )
+  if (settledCurrent) {
+    activityRefreshActive = false
+    current?.finish()
     streaming.value = false
+    bgStreamState = { accumulated: '' }
+    streamRequestId = undefined
+    resetStreamPresentation()
     streamPhase.value = undefined
+    streamingToolCallData.value = null
     if (isDirectChat.value) refreshDirectHistory()
   }
-  const identity = identities[activeSessionId.value]
-  const current = currentRequest.value
-  if (!sendRequest && identity && isWorkingStage(stages[activeSessionId.value])
-    && (!current || current.state.phase === 'finished'
-      || current.state.phase === 'active' && current.state.requestId !== identity)) {
+  const latestCurrent = currentRequest.value
+  if (!sendRequest && identity && isWorkingStage(stage)
+    && (!latestCurrent || latestCurrent.state.phase === 'finished'
+      || latestCurrent.state.phase === 'active' && latestCurrent.state.requestId !== identity)) {
     // A different active input confirms the old one ended, even if its
     // terminal SSE was missed. Never forward its pending Stop to this input.
-    const error = current?.state.error
-    current?.finish()
-    const restored = createChatRequestControl(props.apiBase, () => {}, fetch, activeSessionId.value, identity)
+    const error = latestCurrent?.state.error
+    latestCurrent?.finish()
+    const restored = createChatRequestControl(props.apiBase, () => {}, fetch, activeId, identity)
     if (error) restored.state.error = error
-    requestControls.set(activeSessionId.value, restored)
+    requestControls.set(activeId, restored)
   }
   if (conversationDocumentVisible.value && activeSessionId.value && activeSession.value && !isDirectChat.value && !viewingPhysicalId.value && !historyRequest
     && shouldRefreshReadonlyHistory(stages[activeSessionId.value], previous, Date.now() - lastReadonlyRefresh)) {
@@ -1627,8 +1619,9 @@ interface ChatMsg {
 }
 
 const messages = ref<ChatMsg[]>([])
-const olderSegments = shallowRef<TimelineSegment<ChatMsg, unknown>[]>([])
+const olderSegments = shallowRef<TimelineSegment<ChatMsg, YieldDecisionRecord>[]>([])
 let currentTimelinePhysicalId: string | undefined
+let currentTimelineDecisions: YieldDecisionRecord[] = []
 let currentTimelinePrevious: string | null | undefined
 let timelineKeySequence = 0
 const oldestPhysicalId = computed(() => olderSegments.value[0]?.previousId ?? (olderSegments.value.length ? null : previousPhysicalId.value))
@@ -1647,10 +1640,11 @@ function tagTimelineMessages(items: ChatMsg[]): ChatMsg[] {
 function resetTimeline(): void {
   olderSegments.value = []
   currentTimelinePrevious = undefined
+  currentTimelineDecisions = []
   currentTimelinePhysicalId = undefined
   currentHistoryStart.value = 0
 }
-function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physicalId?: string, start = 0): void {
+function applyCurrentTimeline(items: ChatMsg[], records: YieldDecisionRecord[], previousId: string | null, physicalId?: string, start = 0): void {
   const container = messagesContainer.value
   const anchor = historyBrowsing.value && container
     ? [...container.querySelectorAll<HTMLElement>('[data-timeline-key]')].find(element => element.getBoundingClientRect().bottom > container.getBoundingClientRect().top)
@@ -1664,21 +1658,26 @@ function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physi
     // A partial segment must not masquerade as a complete archived segment,
     // otherwise older navigation would skip its unseen prefix after rollover.
     if (currentHistoryStart.value > 0 && currentTimelinePhysicalId !== physicalId) olderSegments.value = []
-    else olderSegments.value = retainTimelineRollover(olderSegments.value, tagTimelineMessages(current.filter(message => !message.delivery)), [], currentTimelinePrevious, previousId, currentTimelinePhysicalId ?? previousId)
+    else olderSegments.value = retainTimelineRollover(olderSegments.value, tagTimelineMessages(current.filter(message => !message.delivery)), currentTimelineDecisions, currentTimelinePrevious, previousId, currentTimelinePhysicalId ?? previousId)
   }
   if (viewingPhysicalId.value) resetTimeline()
   const tagged = currentTimelinePhysicalId === physicalId ? reconcileTimelineKeys(items, current) : items
   const expandedKeys = new Set([...expandedThinking].map(index => messages.value[index]?.timelineKey).filter(Boolean))
+  const prepended = !viewingPhysicalId.value && currentTimelinePhysicalId === physicalId && start < currentHistoryStart.value
+  if (prepended) virtualShift.value = true
   messages.value = [...olderSegments.value.flatMap(segment => segment.messages), ...tagTimelineMessages(tagged)]
+  if (prepended) void nextTick(() => { virtualShift.value = false })
   expandedThinking.clear()
   messages.value.forEach((message, index) => { if (expandedKeys.has(message.timelineKey)) expandedThinking.add(index) })
+  decisionRecords.value = [...new Map([...olderSegments.value.flatMap(segment => segment.decisions), ...records].map(record => [record.request.id, record])).values()]
   currentTimelinePrevious = previousId
+  currentTimelineDecisions = records
   currentTimelinePhysicalId = physicalId
   currentHistoryStart.value = start
   if (!historyBrowsing.value) pruneFollowingTimeline()
   const anchorContext = `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${route.fullPath}`
   const anchorVersion = historyScrollVersion
-  if (anchorKey && anchorTop !== undefined) void nextTick(() => {
+  if (!prepended && anchorKey && anchorTop !== undefined) void nextTick(() => {
     if (!progressiveActive() || anchorVersion !== historyScrollVersion
       || anchorContext !== `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${route.fullPath}`) return
     const retained = [...(container?.querySelectorAll<HTMLElement>('[data-timeline-key]') ?? [])].find(element => element.dataset.timelineKey === anchorKey)
@@ -1706,21 +1705,21 @@ async function prependOlderSegment(): Promise<void> {
     if (!res.ok) throw new Error(t('Could not load this historical segment. Refresh to retry.'))
     const data = await res.json()
     if (controller.signal.aborted) return
-    const segment = { id, previousId: data.previousPhysicalId ?? null, messages: tagTimelineMessages(mergeCommandResults(collapseHistory(data.messages ?? []), data.commandResults)), decisions: [] }
-    const restore = container ? captureHistoryScroll(container, false) : undefined
+    const segment = { id, previousId: data.previousPhysicalId ?? null, messages: tagTimelineMessages(mergeCommandResults(collapseHistory(data.messages ?? []), data.commandResults)), decisions: parseDecisionRecords(data.decisionRecords ?? []) }
     olderSegments.value = [segment, ...olderSegments.value]
     const expanded = [...expandedThinking]
     expandedThinking.clear()
     expanded.forEach(index => expandedThinking.add(index + segment.messages.length))
+    virtualShift.value = true
     messages.value = [...segment.messages, ...tagTimelineMessages(messages.value)]
+    decisionRecords.value = [...new Map([...segment.decisions, ...decisionRecords.value].map(record => [record.request.id, record])).values()]
     composerError.value = ''
     await nextTick()
-    // Retain the old row across any newly inserted boundary on this first
-    // commit. Later batches each retain their own CURRENT viewport; a final
-    // height-delta jump would overwrite user scrolling during the multi-frame load.
-    if (!controller.signal.aborted && progressiveActive() && restore) progressiveScrollTop = restore()
-    const first = historyRows.value[0]
-    if (first) await revealHistoryRow(historyRowKey(first), controller.signal)
+    virtualShift.value = false
+    if (!controller.signal.aborted && progressiveActive() && container) {
+      progressiveScrollTop = container.scrollTop
+      retainedHistoryScrollTop = progressiveScrollTop
+    }
   } catch (cause) {
     if (!controller.signal.aborted) composerError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
@@ -1733,6 +1732,7 @@ function pruneFollowingTimeline(): void {
   if (retained === olderSegments.value) return
   olderSegments.value = retained
   messages.value = [...retained.flatMap(segment => segment.messages), ...current]
+  decisionRecords.value = [...new Map([...retained.flatMap(segment => segment.decisions), ...currentTimelineDecisions].map(record => [record.request.id, record])).values()]
 }
 function returnToLatest(): void {
   conversationSearch.value?.close()
@@ -1755,45 +1755,63 @@ const unlinkedExecutions = computed(() => {
   return ownedExecutions(allSessions.value, activeSessionId.value).filter(execution => !linked.has(execution.sessionId))
 })
 const messageActions = computed(() => inlineMessageActions(displayMessages.value, allSessions.value))
+const pendingYield = shallowRef<YieldRequest | null>(null)
+const decisionRecords = shallowRef<YieldDecisionRecord[]>([])
+const decisionRecordError = ref('')
+let decisionRecordRequest: AbortController | undefined
+const yieldDecisions = computed(() => inlineYieldDecisions(
+  displayMessages.value, !viewingPhysicalId.value && sessionStage.value === 'waiting'
+    && pendingYield.value?.sessionId === activeSessionId.value ? pendingYield.value : null, decisionRecords.value,
+))
 
 const inputQuestions = computed(() => inlineInputQuestions(
   displayMessages.value, !viewingPhysicalId.value && sessionStage.value === 'waiting'
-    && activeAsk.value?.sessionId === activeSessionId.value && isInputRequest(activeAsk.value) && !isInlineAskRequest(activeAsk.value) ? activeAsk.value : null,
+    && activeAsk.value?.sessionId === activeSessionId.value && isInputRequest(activeAsk.value) ? activeAsk.value : null,
 ))
 
-const askRounds = computed(() => {
-  const physicalByIndex = olderSegments.value.flatMap(segment => segment.messages.map(() => segment.id))
-  const pending = activeAsk.value
-  return inlineAskRounds(displayMessages.value, !viewingPhysicalId.value && sessionStage.value === 'waiting'
-    && pending?.sessionId === activeSessionId.value && isInlineAskRequest(pending) ? pending : null,
-  !viewingPhysicalId.value && inlineConfirmation.value?.request.sessionId === activeSessionId.value ? inlineConfirmation.value : null,
-  index => physicalByIndex[index] ?? viewingPhysicalId.value ?? currentTimelinePhysicalId)
-})
-function isWaitingOnInline(id: string | undefined) {
-  return !!id && inlineAsk.value?.id === id && (askRounds.value.unlinked.some(round => round.requestId === id && round.status === 'waiting-user')
-    || [...askRounds.value.entries.values()].some(round => round.requestId === id && round.status === 'waiting-user'))
-}
-function canEditAskRound(round: AskRound) { return round.status === 'waiting-user' && inlineAsk.value?.id === round.requestId }
-function followUpOptionsFor(index: number): readonly string[] | undefined {
-  return activeFollowUpOptions(displayMessages.value, index, {
-    streaming: streaming.value,
-    requestBusy: requestBusy.value,
-    hasActiveAsk: !!activeAsk.value,
-    viewingHistory: !!viewingPhysicalId.value,
-    isExecution: isExecution.value,
-  })
-}
-function chooseFollowUpOption(option: string): void {
-  void sendMessage(option)
-}
 function handleYieldRequest(value: AskRequest | null) {
+  const request = value && !isInputRequest(value) ? value : null
   if (disposed) return
   activeAsk.value = value
+  const previous = pendingYield.value
+  pendingYield.value = request
+  if (request?.sessionId === activeSessionId.value && request.origin && !viewingPhysicalId.value) {
+    if (!decisionRecords.value.some(record => record.request.id === request.id)) {
+      decisionRecords.value = [...decisionRecords.value, { request }]
+    }
+    if (previous && previous.id !== request.id) void refreshDecisionRecords()
+  } else if (!request && previous?.origin && previous.sessionId === activeSessionId.value && !viewingPhysicalId.value) {
+    void refreshDecisionRecords()
+  }
 }
 
+async function refreshDecisionRecords() {
+  decisionRecordRequest?.abort()
+  const controller = new AbortController()
+  decisionRecordRequest = controller
+  const sessionId = activeSessionId.value
+  const physicalId = viewingPhysicalId.value
+  if (!sessionId) return
+  try {
+    const response = await fetch(buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}/decisions`,
+      physicalId ? { physicalId } : undefined), { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) })
+    if (!response.ok) throw new Error(t('Could not refresh decision history.'))
+    const data = await response.json()
+    const records = parseDecisionRecords(data.records)
+    if (!controller.signal.aborted && activeSessionId.value === sessionId && viewingPhysicalId.value === physicalId) {
+      if (!physicalId) currentTimelineDecisions = records
+      decisionRecords.value = [...new Map([...olderSegments.value.flatMap(segment => segment.decisions), ...records].map(record => [record.request.id, record])).values()]
+      decisionRecordError.value = ''
+    }
+  } catch (cause) {
+    if (!controller.signal.aborted && activeSessionId.value === sessionId && viewingPhysicalId.value === physicalId) {
+      decisionRecordError.value = cause instanceof Error ? cause.message : t('Could not refresh decision history.')
+    }
+  }
+}
 const toolActivity = computed(() => groupToolActivity(displayMessages.value, new Set([
-  ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...inputQuestions.value.excluded, ...askRounds.value.excluded,
-]), new Set([...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
+  ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...yieldDecisions.value.excluded, ...inputQuestions.value.excluded,
+]), new Set([...yieldDecisions.value.after.keys(), ...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
 const allSessions = ref<SidebarSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
@@ -1804,23 +1822,6 @@ const expandedThinking = reactive(new Set<number>())
 const previousPhysicalId = ref<string | null>(null)
 const viewingPhysicalId = ref<string | null>(null)
 const imagePreview = shallowRef<ImagePreview>()
-const attachmentContextKey = computed(() => inlineAsk.value ? JSON.stringify([fileContextKey.value, inlineDraftKey.value]) : fileContextKey.value)
-watch(inputText, () => { void nextTick(autoResize) })
-watch(() => inlineAsk.value?.id, (id, previous) => {
-  inlineAttachmentUpload?.abort()
-  inlineAttachmentUpload = undefined
-  for (const draft of inlineDraft.value?.composers ?? []) revokeChatAttachmentPreviews(draft.attachments)
-  inlineDraft.value = id && inlineAsk.value ? {
-    requestId: id, answers: inlineAsk.value.questions.map(() => undefined),
-    composers: inlineAsk.value.questions.map(() => ({ text: '', attachments: [] })),
-  } : undefined
-  if (id || previous) {
-    composerError.value = ''
-    attachmentDropTarget.value = false
-    imageEditsBusy.value.clear()
-    imagePreview.value = undefined
-  }
-}, { flush: 'sync' })
 function openImagePreview(image: ImagePreview) {
   clearSelection()
   const attachment = pendingAttachments.value.find(item => item.previewUrl === image.src)
@@ -1857,13 +1858,35 @@ const { after: ioAfter, earlier: ioEarlier, error: ioError } = useIoConversation
 // All projections/search/rail keep the complete displayMessages and original idx.
 const historyRows = computed(() => historyPresentationRows(displayMessages.value, {
   entries: [toolActivity.value, inlineExecutions.value.entries, messageActions.value.entries,
-    inputQuestions.value.entries, askRounds.value.entries],
-  after: [ioAfter.value],
+    inputQuestions.value.entries, yieldDecisions.value.entries],
+  after: [ioAfter.value, yieldDecisions.value.after],
   boundaries: timelineBoundaries.value,
 }))
 function historyRowKey(row: { msg: ChatMsg; idx: number }): string {
   return row.msg.timelineKey ?? `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${row.msg.responseContext?.responseId ?? row.idx}`
 }
+const historyVirtualizer = ref<VirtualizerHandle>()
+const historyStartHeader = ref<HTMLElement>()
+const virtualStartMargin = ref(0)
+const virtualShift = ref(false)
+let headerResizeObserver: ResizeObserver | undefined
+function updateVirtualStartMargin(): void {
+  const container = messagesContainer.value
+  const header = historyStartHeader.value
+  if (!container || !header) { virtualStartMargin.value = 0; return }
+  const margin = header.offsetTop + header.offsetHeight
+  virtualStartMargin.value = Number.isFinite(margin) && margin > 0 ? margin : 0
+}
+watch([messagesContainer, historyStartHeader], ([container, header]) => {
+  headerResizeObserver?.disconnect()
+  headerResizeObserver = undefined
+  updateVirtualStartMargin()
+  if (container && header && typeof ResizeObserver !== 'undefined') {
+    headerResizeObserver = new ResizeObserver(updateVirtualStartMargin)
+    headerResizeObserver.observe(header)
+  }
+}, { immediate: true, flush: 'post' })
+onUnmounted(() => { headerResizeObserver?.disconnect(); headerResizeObserver = undefined })
 let historyScrollVersion = 0
 let progressiveScrollTop: number | undefined
 let scrollCommit = 0
@@ -1871,32 +1894,25 @@ onUpdated(() => { scrollCommit++ })
 const followCommittedBottom = createCommitBottomScroll()
 const progressiveActive = () => paneActive.value && conversationDocumentVisible.value
   && chatRouteActive.value
-const { mountedRows: mountedHistoryRows, reveal: revealHistoryRow } = useProgressiveHistory({
-  rows: historyRows,
-  key: historyRowKey,
-  context: () => `${props.apiBase}:${activeSessionId.value}:${viewingPhysicalId.value ?? ''}`,
-  active: progressiveActive,
-  navigation: () => route.fullPath,
-  beforeBatch: () => {
-    const container = messagesContainer.value
-    if (!container) return
-    const version = historyScrollVersion
-    const following = !historyBrowsing.value && !searchOpen.value
-    // Browsing retains its pre-commit anchor; following needs no pre-commit read.
-    const restore = following ? undefined : captureHistoryScroll(container, false)
-    return () => {
-      if (version !== historyScrollVersion || following && (historyBrowsing.value || searchOpen.value)) return
-      progressiveScrollTop = following
-        ? followCommittedBottom(container, scrollCommit, version, bottomScrollGeneration)
-        : restore!()
-      retainedHistoryScrollTop = progressiveScrollTop
-    }
-  },
-})
 async function revealHistoryIndex(index: number, signal?: AbortSignal): Promise<boolean> {
-  const row = historyRevealRow(index, historyRows.value, toolActivity.value, new Map())
-  if (row) return await revealHistoryRow(historyRowKey(row), signal)
-  // Streaming output and unlinked decisions live outside the scheduled loop.
+  if (signal?.aborted || !progressiveActive()) return false
+  const row = historyRevealRow(index, historyRows.value, toolActivity.value, yieldDecisions.value.after)
+  if (row) {
+    const rowIndex = historyRows.value.indexOf(row)
+    if (rowIndex < 0) return false
+    const selector = `[data-history-row-key="${CSS.escape(historyRowKey(row))}"]`
+    if (!messagesContainer.value?.querySelector(selector)) {
+      historyVirtualizer.value?.scrollToIndex(rowIndex, { align: 'center' })
+      await nextTick()
+      if (signal?.aborted || !progressiveActive()) return false
+      if (!messagesContainer.value?.querySelector(selector)) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        await nextTick()
+      }
+    }
+    return !signal?.aborted && progressiveActive() && !!messagesContainer.value?.querySelector(selector)
+  }
+  // Streaming output and unlinked decisions live outside the virtualized loop.
   return !signal?.aborted && progressiveActive() && !!messagesContainer.value?.querySelector(
     `[data-msg-idx="${index}"], [data-search-message-idx="${index}"]`,
   )
@@ -2140,7 +2156,7 @@ watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base,
   let observedSessionId = ''
   const stopRead = watch(() => lease.activity.state.readRevision, () => {
     observedRequest = currentRequest.value
-    observedActive = observedRequest?.state.phase === 'active'
+    observedActive = observedRequest?.state.phase === 'active' || streaming.value
     observedSessionId = activeSessionId.value
   }, { flush: 'sync' })
   const stopSessions = watch(() => lease.sessions.state.revision, () => {
@@ -2230,22 +2246,22 @@ function selectExecutionLocation(target: ExecutionLocation | undefined): void {
 }
 
 function clearPendingAttachments(): void {
-  revokeChatAttachmentPreviews(messageAttachmentsDraft.value)
-  messageAttachmentsDraft.value = []
+  revokeChatAttachmentPreviews(pendingAttachments.value)
+  pendingAttachments.value = []
   imageEditsBusy.value.clear()
   attachmentDropTarget.value = false
   if (attachmentInput.value) attachmentInput.value.value = ''
 }
 
 function handleImageBusy(update: ImageContextBusy): void {
-  if (update.contextKey !== attachmentContextKey.value || disposed) return
+  if (update.contextKey !== fileContextKey.value || disposed) return
   if (update.busy) imageEditsBusy.value.add(update.sourceKey)
   else imageEditsBusy.value.delete(update.sourceKey)
 }
 
 function handleDraftImageContext(update: ImageContextUpdate): void {
   const image = imagePreview.value
-  if (disposed || update.contextKey !== attachmentContextKey.value || !image?.localFile
+  if (disposed || update.contextKey !== fileContextKey.value || !image?.localFile
     || image.attachmentKey !== update.sourceKey) return
   if (!canQuoteSelection.value || !canAttachFiles.value || submissionBusy.value) return
   try {
@@ -2256,7 +2272,7 @@ function handleDraftImageContext(update: ImageContextUpdate): void {
 }
 
 function handleImageContext(update: ImageContextUpdate): void {
-  if (update.contextKey !== fileContextKey.value || disposed || inlineAsk.value) return
+  if (update.contextKey !== fileContextKey.value || disposed) return
   if (update.file && (!canQuoteSelection.value || !canAttachFiles.value)) {
     composerError.value = t('This conversation cannot receive an image right now. Retry after the current message finishes.')
     return
@@ -2299,7 +2315,6 @@ function handleAttachmentDrop(event: DragEvent): void {
   }
   try {
     if (hasFileReference(event.dataTransfer)) {
-      if (inlineAsk.value) throw new Error(t('Use Add file to attach a file to your answer.'))
       if (remoteConversation.value) throw new Error(t('File and folder context is unavailable in remote conversations. Attach an image instead.'))
       const reference = readFileReference(event.dataTransfer)
       if (!reference || reference.apiBase !== props.apiBase) throw new Error(t('Drag a file from this project’s file tree again.'))
@@ -2340,7 +2355,6 @@ function removePendingAttachment(key: string): void {
   pendingAttachments.value = pendingAttachments.value.filter(item => item.key !== key)
 }
 
-let pickerDraftKey: string | undefined
 function openAttachmentPicker(): void {
   composerError.value = ''
   if (!canAttachFiles.value || !attachmentInput.value) {
@@ -2348,7 +2362,6 @@ function openAttachmentPicker(): void {
     return
   }
   closeAttachmentPicker()
-  pickerDraftKey = inlineDraftKey.value
   finishAttachmentPicker = mobileSession?.beginFilePicker()
   attachmentInput.value.value = ''
   try { attachmentInput.value.click() }
@@ -2361,7 +2374,6 @@ function handleAttachmentInput(event: Event): void {
   if (!(input instanceof HTMLInputElement)) return
   const files = Array.from(input.files ?? [])
   if (files.length === 0) return
-  if (pickerDraftKey !== inlineDraftKey.value) { input.value = ''; return }
   if (!canAttachFiles.value) {
     input.value = ''
     composerError.value = composerPopoverTitle.value
@@ -2381,7 +2393,6 @@ function handleAttachmentInput(event: Event): void {
 async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
   if (!canQuoteSelection.value) { event.preventDefault(); return }
   const generation = sessionSelectionGeneration
-  const pasteDraftKey = inlineDraftKey.value
   let readingNative = false
   try {
     const text = event.clipboardData?.getData('text/plain')
@@ -2414,7 +2425,7 @@ async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
       readingNative = true
       pastingFiles.value = true
       const copied = await native.readFiles()
-      if (generation !== sessionSelectionGeneration || pasteDraftKey !== inlineDraftKey.value || !canAttachFiles.value || !canQuoteSelection.value) return
+      if (generation !== sessionSelectionGeneration || !canAttachFiles.value || !canQuoteSelection.value) return
       files = nativeClipboardChatFiles(copied)
     }
     if (remoteConversation.value) assertRemoteChatImages(files)
@@ -2476,7 +2487,6 @@ async function sessionsDeleted(ids: string[]): Promise<void> {
 function resetConversation(): void {
   deletion.value = undefined
   activeAsk.value = null
-  inlineConfirmation.value = null
   modelOverride.value = undefined
   currentWorkdir.value = undefined
   sessionSelectionGeneration++
@@ -2505,6 +2515,9 @@ function resetConversation(): void {
   clearSelection()
   disconnectEventStream()
   messages.value = []
+  decisionRecordRequest?.abort()
+  decisionRecords.value = []
+  decisionRecordError.value = ''
   historyBrowsing.value = false
   historyLeftBottom = false
   resetStreamPresentation()
@@ -2653,7 +2666,7 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     const socketSnapshot = takeSocketHistory(from)
     const initial = socketSnapshot && canUseConversationHistory(socketSnapshot.chat, currentTimelinePhysicalId, currentHistoryStart.value, from)
       ? socketSnapshot : undefined
-    if (!initial && !background && from === undefined && conversationStart.value?.phase !== 'socket') {
+    if (!initial && from === undefined && conversationStart.value?.phase !== 'socket') {
       conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
     }
     const res = initial ? { ok: true, status: 200, data: initial.chat }
@@ -2709,7 +2722,8 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
       if (delivery !== undefined || !('requestId' in message) || !message.requestId || previousDelivery.has(message.requestId)) return message
       return { ...message, delivery: 'unconfirmed' }
     }), pending, previous)
-    applyCurrentTimeline(timeline, data.previousPhysicalId ?? null, data.currentPhysicalId, data.historyStart)
+    applyCurrentTimeline(timeline, parseDecisionRecords(data.decisionRecords ?? []), data.previousPhysicalId ?? null, data.currentPhysicalId, data.historyStart)
+    decisionRecordError.value = ''
     if (!sendRequest && !streaming.value) {
       streaming.value = false
       resetStreamPresentation()
@@ -2757,7 +2771,7 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     const socketSnapshot = takeSocketHistory(from)
     const initial = socketSnapshot && canUseConversationHistory(socketSnapshot.chat, currentTimelinePhysicalId, currentHistoryStart.value, from)
       ? socketSnapshot : undefined
-    if (!initial && !background && from === undefined && conversationStart.value?.phase !== 'socket') {
+    if (!initial && from === undefined && conversationStart.value?.phase !== 'socket') {
       conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
     }
     const histRes = initial ? undefined : await chatResources.readReadonly(buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}`, { shallow: 'true', ...historyWindowQuery(from) }), chatReadScope(), AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
@@ -2767,7 +2781,8 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     const container = messagesContainer.value
     followBottom = from === undefined && (!container || container.scrollHeight - container.scrollTop - container.clientHeight < 32)
     const rawMessages: RawMessage[] = histData.messages ?? []
-    applyCurrentTimeline(mergeCommandResults(collapseHistory(rawMessages), histData.commandResults), histData.previousPhysicalId ?? null, histData.currentPhysicalId, histData.historyStart)
+    applyCurrentTimeline(mergeCommandResults(collapseHistory(rawMessages), histData.commandResults), parseDecisionRecords(histData.decisionRecords ?? []), histData.previousPhysicalId ?? null, histData.currentPhysicalId, histData.historyStart)
+    decisionRecordError.value = ''
     previousPhysicalId.value = histData.previousPhysicalId ?? null
     if (!background) {
       viewingPhysicalId.value = null
@@ -2823,10 +2838,13 @@ async function loadHistoricalSegment(physId: string, direction: 'previous' | 'ne
     if (controller.signal.aborted) return
     const rawMessages: RawMessage[] = data.messages ?? []
     const nextMessages = mergeCommandResults(collapseHistory(rawMessages), data.commandResults)
+    const nextDecisions = parseDecisionRecords(data.decisionRecords ?? [])
     if (direction === 'previous') physicalIdStack.value.push(viewingPhysicalId.value ?? '')
     else physicalIdStack.value.pop()
     resetTimeline()
     messages.value = nextMessages
+    decisionRecords.value = nextDecisions
+    decisionRecordError.value = ''
     viewingPhysicalId.value = physId
     previousPhysicalId.value = data.previousPhysicalId ?? null
     composerError.value = ''
@@ -2863,7 +2881,7 @@ interface SearchSegment {
   previousId: string | null
   physicalId?: string
   messages: ChatMsg[]
-  decisions: unknown[]
+  decisions: YieldDecisionRecord[]
 }
 const searchMessages = new WeakMap<ConversationSearchEntry, ChatMsg>()
 let searchSegments: SearchSegment[] = []
@@ -2884,8 +2902,9 @@ function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
   const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: messageAttachments(msg.content, msg.media) }))
   const executions = inlineExecutionMessages(displayed, allSessions.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
+  const decisions = inlineYieldDecisions(displayed, null, segment.decisions)
   return displayed.flatMap((msg, messageIndex) => {
-    if (msg.event === 'tool_call' || msg.event === 'tool_result') return []
+    if (msg.event === 'tool_call' || msg.event === 'tool_result' || decisions.entries.has(messageIndex)) return []
     const content = executions.entries.has(messageIndex) ? executions.entries.get(messageIndex)!.output ?? ''
       : actions.entries.get(messageIndex)?.content ?? msg.attachmentBody.text
     const document = new DOMParser().parseFromString(renderMarkdown([msg.reasoningContent || msg.reasoningText, content].filter(Boolean).join('\n\n')), 'text/html')
@@ -2896,7 +2915,7 @@ function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
 }
 const currentSearchEntries = computed(() => {
   if (!searchOpen.value || viewingPhysicalId.value || currentHistoryStart.value > 0) return undefined
-  return searchEntries({ id: null, previousId: previousPhysicalId.value, messages: messages.value.slice(timelinePrefixLength.value), decisions: [] })
+  return searchEntries({ id: null, previousId: previousPhysicalId.value, messages: messages.value.slice(timelinePrefixLength.value), decisions: decisionRecords.value })
 })
 const liveSearchEntries = computed(() => {
   const entries = currentSearchEntries.value
@@ -2913,13 +2932,13 @@ async function loadSearchEntries(signal: AbortSignal): Promise<ConversationSearc
       id: segment.id, previousId: segment.previousId,
       physicalId: typeof segment.data.currentPhysicalId === 'string' ? segment.data.currentPhysicalId : undefined,
       messages: mergeCommandResults(collapseHistory(segment.data.messages), segment.data.commandResults),
-      decisions: [],
+      decisions: parseDecisionRecords(segment.data.decisionRecords ?? []),
     }
   })
   if (!viewingPhysicalId.value && !loadingHistory.value && currentHistoryStart.value === 0) {
     const current = segments.at(-1)!
     current.messages = messages.value.slice(timelinePrefixLength.value)
-    current.decisions = []
+    current.decisions = decisionRecords.value
   }
   searchSegments = segments
   return segments.flatMap(searchEntries)
@@ -2947,6 +2966,8 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
     loadingHistory.value = false
     resetTimeline()
     messages.value = tagTimelineMessages(segment.messages)
+    decisionRecords.value = segment.decisions
+    decisionRecordError.value = ''
     viewingPhysicalId.value = segment.id
     previousPhysicalId.value = segment.previousId
     const newer = searchSegments.slice(searchSegments.indexOf(segment) + 1)
@@ -3059,120 +3080,6 @@ function handleKeyDown(e: KeyboardEvent): void {
     e.preventDefault()
     void sendMessage(undefined, { queue: intent === 'queue' })
   }
-}
-
-function activeInlineDraft(requestId: string | undefined) {
-  const draft = inlineDraft.value
-  if (!draft || draft.requestId !== requestId || !isWaitingOnInline(requestId) || submissionBusy.value
-    || !props.visible || !composerVisible.value || !chatRouteActive.value || pastingFiles.value || pickingContext.value
-    || imageEditsBusy.value.size > 0) return
-  return draft
-}
-
-function clearInlineComposer(draft: NonNullable<typeof inlineDraft.value>, index: number) {
-  const composer = draft.composers[index]!
-  revokeChatAttachmentPreviews(composer.attachments)
-  composer.attachments = []
-  composer.text = ''
-  if (draft.focused === index) draft.focused = undefined
-}
-
-function focusInlineQuestion(requestId: string | undefined, index: number) {
-  const draft = activeInlineDraft(requestId)
-  if (!draft?.composers[index]) return
-  draft.focused = index
-  composerError.value = ''
-  void nextTick(() => {
-    if (inlineDraft.value === draft && inlineTarget.value === index) {
-      chatInput.value?.focus()
-      autoResize()
-    }
-  })
-}
-
-async function postInlineAnswers(request: InlineAskRequest, values: readonly (InlineAskAnswer | undefined)[]) {
-  const answers = validateInlineAnswers(request.questions, values)
-  if (!answers || !isWaitingOnInline(request.id)) return false
-  const accepted = await yieldQuestion.value?.submitRound(request.id, answers)
-  if (accepted && activeSessionId.value === request.sessionId) {
-    refreshDirectHistory()
-    void refreshSessionActivity()
-  }
-  return accepted === true
-}
-
-function chooseInlineOption(requestId: string | undefined, index: number, option: string) {
-  const draft = activeInlineDraft(requestId)
-  const request = inlineAsk.value
-  if (!draft || !request?.questions[index]?.options.includes(option) || currentRequest.value?.state.stopping) return
-  composerError.value = ''
-  if (request.questions.length === 1) { void postInlineAnswers(request, [{ option }]); return }
-  clearInlineComposer(draft, index)
-  draft.answers[index] = { option }
-}
-
-function submitStagedInlineAnswers(requestId: string | undefined) {
-  const draft = activeInlineDraft(requestId)
-  const request = inlineAsk.value
-  if (!draft || !request || request.questions.length < 2 || currentRequest.value?.state.stopping) return
-  if (draft.composers.some(composer => composer.text.trim() || composer.attachments.length)) {
-    composerError.value = t('Send your draft answer in the message box before submitting all answers.')
-    return
-  }
-  void postInlineAnswers(request, draft.answers)
-}
-
-async function stageInlineCustomAnswer(): Promise<void> {
-  const request = inlineAsk.value
-  const draft = activeInlineDraft(request?.id)
-  const index = inlineTarget.value
-  const composer = draft?.composers[index]
-  if (!request || !draft || !composer || currentRequest.value?.state.stopping) return
-  const text = composer.text.trim()
-  const attachments = [...composer.attachments]
-  if (!text && !attachments.length) return
-  if (text.length > MAX_YIELD_CUSTOM_TEXT_LENGTH) {
-    composerError.value = t('Keep your answer within {MAX_YIELD_CUSTOM_TEXT_LENGTH} characters, then send it again.', { MAX_YIELD_CUSTOM_TEXT_LENGTH })
-    return
-  }
-  const stagedCount = draft.answers.reduce((count, answer, i) => count + (i !== index && answer && 'text' in answer ? answer.media?.length ?? 0 : 0), 0)
-  if (stagedCount + attachments.length > MAX_ANSWER_ATTACHMENTS) {
-    composerError.value = t('Attach up to {MAX_ANSWER_ATTACHMENTS} files, then send your answer again.', { MAX_ANSWER_ATTACHMENTS })
-    return
-  }
-  const generation = sessionSelectionGeneration
-  const controller = new AbortController()
-  sendRequest = controller
-  submittingMessage.value = true
-  composerError.value = ''
-  let staged = false
-  const stillCurrent = () => !controller.signal.aborted && generation === sessionSelectionGeneration && inlineDraft.value === draft
-    && inlineTarget.value === index && isWaitingOnInline(request.id) && !currentRequest.value?.state.stopping
-  try {
-    if (attachments.length) inlineAttachmentUpload = controller
-    const uploaded = attachments.length
-      ? await uploadChatAttachments(props.apiBase, request.sessionId.replace('web:', ''), attachments, controller.signal) : []
-    if (inlineAttachmentUpload === controller) inlineAttachmentUpload = undefined
-    if (!stillCurrent()) return
-    // Media is structured; don't expose the transport's attachment markup as the human answer.
-    const answer: InlineAskAnswer = { text: text || t('See attached files.'), ...(uploaded.length ? { media: uploaded.map(item => item.path) } : {}) }
-    if (request.questions.length === 1) await postInlineAnswers(request, [answer])
-    else {
-      clearInlineComposer(draft, index)
-      draft.answers[index] = answer
-      staged = true
-    }
-  } catch (error) {
-    if (stillCurrent()) composerError.value = error instanceof Error ? error.message : t('Could not send your answer. Check the connection and retry.')
-  } finally {
-    if (inlineAttachmentUpload === controller) inlineAttachmentUpload = undefined
-    if (sendRequest === controller) { sendRequest = undefined; submittingMessage.value = false }
-  }
-  if (staged) await nextTick(() => {
-    if (inlineDraft.value !== draft) return
-    if (inlineTarget.value >= 0) chatInput.value?.focus({ preventScroll: true })
-    else messagesContainer.value?.querySelector<HTMLButtonElement>('[data-inline-ask-submit]')?.focus()
-  })
 }
 
 async function sendQuestionAnswer(question: AskRequest, text: string, attachments: PendingChatAttachment[]): Promise<void> {
@@ -3349,11 +3256,6 @@ async function sendMessage(overrideContent?: string, opts?: {
   retryContent?: string
   retryMedia?: string[]
 }): Promise<void> {
-  if (inlineAsk.value) {
-    if (!opts?.retry && overrideContent === undefined) await stageInlineCustomAnswer()
-    return
-  }
-  if (awaitingAskSnapshot.value) return
   if (modelSelection?.loading.value || modelSelection?.error.value) {
     composerError.value = t('Project models are unavailable. Retry models or update this project’s model settings.')
     return
@@ -3571,6 +3473,11 @@ async function sendMessage(overrideContent?: string, opts?: {
       controller.abort()
       return
     }
+    if (startingDraft) {
+      // Initial openConversation ran before Main persisted this draft; reopen
+      // now so the server registers conversationTopics and pushes summaries.
+      eventStream?.refreshConversation?.()
+    }
     pendingDraftSettings.value = undefined
     void loadSessionList()
   } catch (err) {
@@ -3701,6 +3608,14 @@ watch(progressiveActive, active => {
     } else scrollToBottom()
   })
 }, { flush: 'sync' })
+function handleVirtualResize(): void {
+  if (disposed || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
+  const el = messagesContainer.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+  progressiveScrollTop = el.scrollTop
+  retainedHistoryScrollTop = progressiveScrollTop
+}
 function scrollToBottom(): void {
   bottomScrollRequest = { generation: bottomScrollGeneration, version: historyScrollVersion }
   if (bottomScrollQueued) return
@@ -3712,6 +3627,9 @@ function scrollToBottom(): void {
       || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
     const el = messagesContainer.value
     if (el) {
+      if (historyRows.value.length && historyVirtualizer.value) {
+        historyVirtualizer.value.scrollToIndex(historyRows.value.length - 1, { align: 'end' })
+      }
       progressiveScrollTop = followCommittedBottom(el, scrollCommit, version, generation)
       retainedHistoryScrollTop = progressiveScrollTop
     }
@@ -3831,6 +3749,7 @@ const onGlobalConfigChanged = (event: Event) => {
 window.addEventListener('shadow:config-changed', onGlobalConfigChanged)
 onUnmounted(() => {
   disposed = true
+  decisionRecordRequest?.abort()
   dockObserver?.disconnect()
   settingsRequest?.abort()
   sessionSelectionGeneration++
@@ -3843,7 +3762,6 @@ onUnmounted(() => {
   window.removeEventListener('shadow:config-changed', onGlobalConfigChanged)
   disconnectEventStream()
   clearPendingAttachments()
-  for (const draft of inlineDraft.value?.composers ?? []) revokeChatAttachmentPreviews(draft.attachments)
   otioReferenceDraft.dispose()
   gltfReferenceDraft.dispose()
 })
@@ -3922,7 +3840,7 @@ watch(composerDock, element => {
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
 const canResend = computed(() => !requestBusy.value && !currentRecovery.value && !!resendCandidate.value)
 const historyMarkers = computed(() => groupMessageHistoryMarkers(
-  messageHistoryMarkers(messages.value, allSessions.value), messages.value,
+  messageHistoryMarkers(messages.value, allSessions.value, yieldDecisions.value.entries, yieldDecisions.value.after), messages.value,
 ))
 
 function resendLastMessage() {
@@ -3990,22 +3908,13 @@ function resendLastMessage() {
 .draft-heading .draft-scratch { margin-top: 14px; }
 .draft-io { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 18px; }
 .chat-history { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
-/* Keep row state/searchable DOM, but do not lay out every retained Markdown
- * subtree when KeepAlive restores a long conversation. A real row box is needed
- * for containment and lets the rail measure anchors without unlocking children. */
 .chat-message-entry {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
-  flex-shrink: 0;
-  content-visibility: auto;
-  /* Paint containment must not cut off execution-card breathing/reveal halos.
-   * Keep the layout/visibility optimization, allowing the 22px glow on all sides. */
-  overflow-clip-margin: 24px;
-  contain-intrinsic-block-size: auto 160px;
+  padding-bottom: 0.5rem;
 }
-@media print { .chat-message-entry { content-visibility: visible; } }
 .conversation-find, .conversation-actions { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--c-text-secondary); cursor: pointer; }
 .conversation-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-basis: auto; width: auto; padding: 0 8px; margin-left: auto; font: inherit; font-size: 13px; }
 .conversation-find { margin-left: 0; }
@@ -4134,20 +4043,6 @@ function resendLastMessage() {
 }
 .retry-row {
   margin-top: 0.5rem;
-}
-
-.ask-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-  margin-block: 0.6rem 0.25rem;
-}
-
-.ask-option {
-  max-width: 100%;
-  text-align: start;
-  white-space: normal;
 }
 
 .retry-btn {
