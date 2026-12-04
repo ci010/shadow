@@ -16,10 +16,10 @@ test('Project dispatch documents are writable from a remote-bound session withou
     remoteWorkdir: { nodeId: 'remote', workdirId: 'directory' },
     tools: { executionMode: 'session' },
   } as unknown as ExecutionContext
-  for (const file of ['dispatch-instructions.md', 'dispatch-memory.md']) {
+  for (const file of ['conventions.md', 'dispatch-instructions.md', 'dispatch-memory.md']) {
     assert.equal(await vfs.write(`v:project/${file}`, { content: file }, context), file)
   }
-  assert.deepEqual(writes, ['dispatch-instructions.md', 'dispatch-memory.md'])
+  assert.deepEqual(writes, ['conventions.md', 'dispatch-instructions.md', 'dispatch-memory.md'])
   for (const path of ['v:project/workspaces', 'v:project/dispatch-memory.md/extra', 'v:project/other.md', 'v:config/mcp.json']) {
     assert.throws(() => vfs.write(path, { content: 'no' }, context), /local workdir/)
   }

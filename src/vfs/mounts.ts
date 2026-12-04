@@ -3,7 +3,7 @@ import { safePath } from '../knowledge/service.ts'
 import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
 import { readSessionEditPatch } from './session-edit-patch.ts'
 import { SELF_EDIT_PATCH_ROUTE } from '../sessions/file-change-path.ts'
-import { sessionEdits } from './session-edits.ts'
+import { sessionEdits, sessionFiles } from './session-edits.ts'
 import { listRemoteFolderSkillResources } from '../skills/remote-folder.ts'
 import { discoverFolderSkills, folderSkillsSummary, readFolderSkillResource, type FolderSkillScope } from '../skills/folder.ts'
 import { delegationOwner } from '../sessions/execution-scope.ts'
@@ -94,6 +94,9 @@ export function createSessionsHandler(
     if (requested && /\/edits(?:\?|$)/.test(requested)) {
       return [{ name: requested, content: await sessionEdits(sessions, requested, context) }]
     }
+    if (requested && /\/files(?:\?|$)/.test(requested)) {
+      return [{ name: requested, content: await sessionFiles(sessions, requested, context) }]
+    }
     // Explicit navigation views only: don't duplicate index text in global grep/glob.
     if (requested && !requested.startsWith('remote:') && isIndex(requested)) {
       return [{ name: requested, content: options?.content === false ? '' : renderSessionDirectory(await index(requested, context)) }]
@@ -178,6 +181,7 @@ export function createSessionsHandler(
       context.signal.throwIfAborted()
       if (!selected(s.sessionId)) continue
       entries.push({ name: `${s.sessionId}/edits`, content: options?.content === false ? '' : `Recorded edit index: v:sessions/${s.sessionId}/edits (paged; patch paths remain current-session only).` })
+      entries.push({ name: `${s.sessionId}/files`, content: options?.content === false ? '' : `Recorded modified files: v:sessions/${s.sessionId}/files (paged; patch paths remain current-session only).` })
       if (options?.content === false) {
         entries.push({ name: s.sessionId + viewSuffix, content: '' })
         continue

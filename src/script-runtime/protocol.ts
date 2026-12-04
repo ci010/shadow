@@ -52,6 +52,7 @@ export const ParentPacketSchema = z.discriminatedUnion('type', [
     toolNames: z.array(ToolNameSchema).max(1024),
     inferEnabled: z.boolean().default(false),
     botFetchFrames: z.literal(true).optional(),
+    virtualModules: z.record(z.string().max(256), text).optional(),
     maxCalls: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     envKeys: z.array(z.string()),
   }).strict(),

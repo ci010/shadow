@@ -13,6 +13,7 @@ import { JsonlSessionStore } from '../session-store-jsonl.ts'
 import type { LLMProvider } from '../../providers/provider.ts'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { MemoryStore } from '../../agent/memory.ts'
 import type { ExecutionContext } from '../../tools/context.ts'
 
 function fallback(): HandoffContext {
@@ -147,6 +148,34 @@ test('handoff summary loops receive each source turn budget without mutating sha
         [{ role: 'user', content: 'Preserve this objective' }], 'fixture', undefined, undefined, window)))
       assert.deepEqual(windows.sort((a, b) => a - b), [256000, 1000000])
       assert.equal(manager.getContextPolicy().windowTokens, 123456)
+    } finally { await manager.stop() }
+  })
+})
+
+test('handoff summary includes touched files for non-scoped sessions and omits them for scoped sessions', async () => {
+  await withTempWorkspace(async home => {
+    const memory = new MemoryStore(home)
+    await memory.recordModifiedFile('web:touched', 'src/a.ts', 'write')
+    await memory.recordModifiedFile('web:touched', 'src/b.ts', 'edit')
+    const manager = new HandoffManager({} as LLMProvider, 100_000, {}, home, new JsonlSessionStore(join(home, '.sessions')))
+    try {
+      const result = await manager.createFromContext(
+        'web:touched', 'old-0', 'new-1', 4,
+        { summary: 'Did work', currentObjective: 'Continue', recentTranscript: [] },
+        new AbortController().signal,
+      )
+      assert.match(result.prompt, /## Touched Files\n- src\/a\.ts\n- src\/b\.ts \(edit\)/)
+      assert.match(result.prompt, /v:sessions\/self\/files/)
+      assert.match(result.prompt, /v:sessions\/self\/edits/)
+
+      const scoped = await manager.createFromContext(
+        'web:touched', 'old-0', 'new-1', 4,
+        { summary: 'Did work', currentObjective: 'Continue', recentTranscript: [] },
+        new AbortController().signal,
+        { signal: new AbortController().signal, assertCurrent() {}, async rememberSummary() {} } as never,
+      )
+      assert.doesNotMatch(scoped.prompt, /## Touched Files/)
+      assert.doesNotMatch(scoped.prompt, /v:sessions\/self\/files/)
     } finally { await manager.stop() }
   })
 })

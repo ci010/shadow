@@ -45,6 +45,8 @@ export interface SessionPromptContext {
   agent: AgentTypeDefinition
   /** Personal BOT deployment instructions, separate from the role definition. */
   personalBotPrompt?: string
+  /** Active custom ToolSets (e.g. from BOT entry module) contributing instructions. */
+  customToolSets?: ReadonlyArray<{ id: string; instruction?: string; tools?: ReadonlyArray<{ name: string; guidance?: string }> }>
   promptVersion?: PromptVersion
   promptDraft?: AgentPromptDraft
   subDraft?: { revision: string; markdown: string }
@@ -178,7 +180,7 @@ export class ContextBuilder {
         candidates.map((part, i) => (i ? part.separatorBefore ?? '' : '') + part.content).join('') === section.content
       const parts = matches ? candidates! : [section]
       return parts.map((part, i) => ({ ...part, characters: part.content.length,
-        ...(version === 'v2' && section.name === 'execution-contract' ? { kind: 'contract' as const, editability: 'fixed' as const } : {}),
+        ...(version === 'v2' && section.name === 'execution-contract' ? { kind: 'behavior' as const, editability: 'fixed' as const } : {}),
         separatorBefore: i ? part.separatorBefore ?? '' : index ? PROMPT_SEPARATOR : '' }))
     })
     return version === 'v2' ? assemblePromptV2(annotated) : { systemPrompt: assemblePromptV1(annotated), sections: annotated }

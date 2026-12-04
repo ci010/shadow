@@ -201,3 +201,168 @@ test('open view sheets fill each row and align independent close targets at narr
     }
   })
 })
+
+test('SessionDiagnosis transitions, ToolSets tab, and removal of Stats tab work in rendered Electron browser', {
+  timeout: 60_000,
+  skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
+}, async () => {
+  await withTempWorkspace(async directory => {
+    const server = await createServer({
+      optimizeDeps: { noDiscovery: true, include: ['vue'], entries: [] }, configFile: false, root: resolve(root, 'app'), logLevel: 'error',
+      cacheDir: join(directory, 'vite-cache'),
+      plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
+        name: 'diagnosis-toolsets-fixture',
+        resolveId: id => id === '/diag-entry.ts' ? '\0diag-entry' : id === '/diag-fixture.vue' ? resolve(root, 'app/diag-fixture.vue').replaceAll('\\', '/') : undefined,
+        load(id) {
+          if (id === '\0diag-entry') return `import 'uno.css';import '/src/styles.css';import {createApp} from 'vue';import Fixture from '/diag-fixture.vue';createApp(Fixture).mount('#app');`
+          if (id !== resolve(root, 'app/diag-fixture.vue').replaceAll('\\', '/')) return
+          return `<script setup>
+            import { ref } from 'vue';
+            import DiagnosisDialog from '/src/components/DiagnosisDialog.vue';
+            import SessionDiagnosis from '/src/components/SessionDiagnosis.vue';
+            const open = ref(false);
+            const trigger = ref();
+            const section = ref('trace');
+            const apiBase = location.origin;
+          </script>
+          <template>
+            <button id="open-diag" ref="trigger" @click="open = true">Open diagnosis</button>
+            <DiagnosisDialog v-if="open" :return-focus="trigger" @close="open = false">
+              <SessionDiagnosis v-model:section="section" :api-base="apiBase" session-id="web:diag-fixture"
+                :physical-id="null" :active="true" :can-read-trace="false" :working="false" compaction-summary="" />
+            </DiagnosisDialog>
+          </template>`
+        },
+        configureServer(server) {
+          server.middlewares.use((request, response, next) => {
+            if (request.url === '/__diag') {
+              response.setHeader('Content-Type', 'text/html')
+              response.end('<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><main id="app" style="padding:16px"></main><script type="module" src="/diag-entry.ts"></script></body></html>')
+              return
+            }
+            if (request.url?.startsWith('/api/sessions/web%3Adiag-fixture/context')) {
+              response.setHeader('Content-Type', 'application/json')
+              response.end(JSON.stringify({
+                key: 'web:diag-fixture',
+                source: 'active-history',
+                systemPrompt: '# Information\n\n## Runtime\n\n---\n\n# Behavior\n\n## Files\nUse read/write.',
+                tools: [{ name: 'read', description: 'Read files' }, { name: 'exec', description: 'Run shell' }],
+                toolsets: [
+                  {
+                    id: 'files',
+                    kind: 'builtin',
+                    description: 'Workspace selection, file reading, searching and exact text editing',
+                    tools: ['workspace_use', 'read', 'search', 'write'],
+                    dynamicTools: [],
+                    vfsPrefixes: ['v:project', 'v:devices'],
+                    informationSections: ['toolset-info:files'],
+                    informationSummary: 'Device Inventory (owner Web), Attachments',
+                    informationContent: '## Attachments\n- Uploaded files: uploads/',
+                    behaviorInstruction: '## Files\n\nUse read/write carefully.',
+                  },
+                  {
+                    id: 'project',
+                    kind: 'builtin',
+                    description: 'Project conventions and coordination',
+                    tools: ['message', 'work'],
+                    dynamicTools: ['work_create', 'sql'],
+                    vfsPrefixes: ['v:works', 'v:sessions'],
+                    informationSections: [],
+                    informationSummary: 'Work context freshness',
+                    behaviorInstruction: '## Project & Coordination\n\nManage conventions in v:project/conventions.md.',
+                  },
+                ],
+              }))
+              return
+            }
+            next()
+          })
+        },
+      }],
+      server: { host: '127.0.0.1', port: 0 },
+    })
+    let child: ReturnType<typeof spawn> | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await server.listen()
+      const url = server.resolvedUrls?.local[0]
+      assert.ok(url)
+      await mkdir(join(directory, 'profile'))
+      await writeFile(join(directory, 'main.cjs'), `
+        const assert = require('node:assert/strict');
+        const { join } = require('node:path');
+        const { setTimeout: delay } = require('node:timers/promises');
+        const { app, BrowserWindow } = require('electron');
+        app.setPath('userData', join(process.cwd(), 'profile'));
+        app.on('window-all-closed', () => {});
+        async function main() {
+          await app.whenReady();
+          const window = new BrowserWindow({ show: false, width: 1200, height: 860,
+            webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+          const execute = code => window.webContents.executeJavaScript(code);
+          const wait = async code => {
+            const deadline = Date.now() + 10000;
+            while (Date.now() < deadline) { if (await execute(code)) return; await delay(30); }
+            throw new Error('Timed out: ' + code + '\\n' + await execute('document.body.innerText'));
+          };
+          window.webContents.on('console-message', (_e, _lvl, msg) => console.log('[page]', msg));
+          try {
+            await window.loadURL(new URL('__diag', process.env.DIAG_SMOKE_URL).href);
+            await wait('!!document.querySelector("#open-diag")');
+            await execute('document.querySelector("#open-diag").focus(); document.querySelector("#open-diag").click()');
+            await wait('document.querySelector(".diagnosis-dialog")?.classList.contains("is-open")');
+            // Verify CSS transition is configured on the dialog.
+            const transitionProp = await execute('getComputedStyle(document.querySelector(".diagnosis-dialog")).transitionProperty');
+            assert.match(transitionProp, /opacity/);
+            assert.match(transitionProp, /transform/);
+            // Verify tabs: Trace, System prompt, ToolSets, Tools — no Statistics tab.
+            const tabIds = await execute('[...document.querySelectorAll("[role=tab]")].map(b => b.id)');
+            assert.deepEqual(tabIds, ['diagnosis-trace-tab', 'diagnosis-prompt-tab', 'diagnosis-toolsets-tab', 'diagnosis-tools-tab']);
+            // Switch to ToolSets tab and verify table rows & detail expansion.
+            await execute('document.querySelector("#diagnosis-toolsets-tab").click()');
+            await wait('document.querySelectorAll(".toolsets-table tbody tr").length === 2');
+            const firstRowText = await execute('document.querySelector(".toolsets-table tbody tr").innerText');
+            assert.match(firstRowText, /files/);
+            assert.match(firstRowText, /v:project\\//);
+            assert.match(firstRowText, /Device Inventory/);
+            await execute('document.querySelector(".toolsets-table tbody tr").click()');
+            await wait('!!document.querySelector(".toolset-detail")');
+            const detailText = await execute('document.querySelector(".toolset-detail").innerText');
+            assert.match(detailText, /Use read\\/write carefully/);
+            assert.match(detailText, /Uploaded files/);
+            // Close via button — transitions through is-closing before unmounting and restores focus.
+            await execute('document.querySelector(".diagnosis-close").click()');
+            await wait('!document.querySelector(".diagnosis-dialog")');
+            assert.equal(await execute('document.activeElement?.id'), 'open-diag');
+            console.log('DIAGNOSIS_TOOLSETS_SMOKE_OK');
+          } finally { window.destroy(); }
+        }
+        main().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
+      `)
+      const env: NodeJS.ProcessEnv = { DIAG_SMOKE_URL: url }
+      for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
+        if (process.env[key] !== undefined) env[key] = process.env[key]
+      }
+      for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMP', 'TEMP', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME']) env[key] = directory
+      child = spawn(desktopRequire('electron') as string, [join(directory, 'main.cjs')], {
+        cwd: directory, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let output = ''
+      child.stdout!.setEncoding('utf8').on('data', chunk => { output += chunk })
+      child.stderr!.setEncoding('utf8').on('data', chunk => { output += chunk })
+      timer = setTimeout(() => child?.kill(), 45_000)
+      const [code] = await once(child, 'close')
+      assert.equal(code, 0, output)
+      assert.match(output, /DIAGNOSIS_TOOLSETS_SMOKE_OK/)
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (child && child.exitCode === null) {
+        const closed = once(child, 'close')
+        child.kill()
+        await closed
+      }
+      await server.close()
+      await rm(join(directory, 'profile'), { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
+    }
+  })
+})

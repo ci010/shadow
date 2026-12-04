@@ -149,13 +149,16 @@ test('all native module loading routes fail, even pure builtins and re-exports',
   await assert.rejects(executeBotTool(options('', {files})))
 })
 
-test('host inputs are finite plain JSON, hard execution limits cannot be increased', async () => {
+test('host inputs are finite plain JSON, and unbounded execution limits are allowed by default', async () => {
   let accessed = false
   const args = {get text() { accessed = true; return 'hello' }}
   await assert.rejects(executeBotTool(options(tool('return 1'), {args})))
   assert.equal(accessed, false)
-  await assert.rejects(executeBotTool(options(tool('return 1'), {timeoutMs:60_001})))
-  await assert.rejects(executeBotTool(options(tool('return 1'), {maxCalls:129})))
+  // BOT tools have no artificial timeout or call-count ceiling by default, while explicit overrides remain respected.
+  assert.equal(await executeBotTool(options(tool('return 1'), {timeoutMs:null})), 1)
+  assert.equal(await executeBotTool(options(tool('for (let i = 0; i < 40; i++) await ctx.storage.get("k"); return 40'), {
+    storage: async () => 'ok',
+  })), 40)
 })
 
 

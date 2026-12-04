@@ -22,8 +22,15 @@ export type ConversationBinding = z.infer<typeof ConversationBindingSchema>
 export interface PolicyTool {
   name: string
   description: string
+  guidance?: string
   parameters: Record<string, unknown>
   imports?: readonly string[]
+}
+export interface PolicyToolSet {
+  id: string
+  description?: string
+  instruction?: string
+  tools: Array<{ name: string; guidance?: string }>
 }
 export type PublishedAgent = AgentTypeDefinition
 export interface ResolvedConversationPolicy {
@@ -35,6 +42,7 @@ export interface ResolvedConversationPolicy {
   agent: PublishedAgent
   skillPrompts: Array<{ name: string; content: string }>
   tools: PolicyTool[]
+  toolSets?: PolicyToolSet[]
 }
 
 export function conversationBindingKey(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>): string {

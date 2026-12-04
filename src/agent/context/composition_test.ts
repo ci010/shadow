@@ -31,6 +31,8 @@ test('assembled prompt separates current identity, work, environment, guidance, 
     const oldSummary = '# Session Summary\nUpdated: 2026-09-21T10:55:48Z\n## Current Focus\nRemain archived and paused.'
     await writeFile(summaryPath, oldSummary)
     await memory.recordModifiedFile(ctx.sessionId, 'src/example.ts', 'edit')
+    await mkdir(join(home, 'memory', 'topics'), { recursive: true })
+    await writeFile(join(home, 'memory', 'topics', 'example.md'), '# Example\n')
     const runtime: RuntimeProviderDeps = {
       projectId: ctx.projectId, identity: new IdentityManager(home),
       getSkillsSummary: () => 'DISCOVER_SKILLS', getAgentTypesSummary: () => 'DISCOVER_ROLES',
@@ -56,6 +58,7 @@ test('assembled prompt separates current identity, work, environment, guidance, 
       'runtime', 'execution-contract', 'work-context', 'workspace-intro',
       'AGENT.md', 'tool-guidance', 'capability-discovery', 'memory',
     ])
+    assert.doesNotMatch(built.systemPrompt, /src\/example\.ts/)
     const work = '# Current work contracts (runtime facts)\nRevision 2: current human-confirmed outcome. Boundary: No external publication.'
     const messages = [{ role: 'system' as const, content: built.systemPrompt }, { role: 'user' as const, content: 'Task history' }]
     const composed = [...messages, (await runtimeContextEvent(messages, 'work', work, home))!]

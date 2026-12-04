@@ -24,22 +24,26 @@ function boundedInline(value: string, max: number): string {
   return points.length > max ? points.slice(0, max).join('') + '…' : points.join('')
 }
 
-function formatLogEntry(log: LogEntry, date: string, showOrigin = false): string {
-  const when = boundedInline(formatLogTime(log.when), 40)
+function formatLogEntry(log: LogEntry, date: string): string {
+  const when = boundedInline(formatLogTime(log.when, date), 24)
   const who = boundedInline(log.who ?? 'unknown', 60)
-  const origin = showOrigin && log.origin ? ` [${boundedInline(log.origin, 100)}]` : ''
   const summary = log.summary && Array.from(log.summary).length <= 280
     ? sanitizeMarkdownInline(log.summary) : ''
   // Old records have no authored summary. Never present an excerpt as one.
   const brief = summary || `[legacy/detail preview, not a summary] ${boundedInline(log.what ?? '', 180)}`
-  return `- ${when}${origin} **${who}** — ${brief} (details: v:memory/events/${date}.jsonl, line ${log.detailLine})`
+  return `- ${when} **${who}** — ${brief} (details: v:memory/events/${date}.jsonl, line ${log.detailLine})`
 }
 
-function formatLogTime(value?: string): string {
+function formatLogTime(value?: string, fileDate?: string): string {
   if (!value) return 'unknown time'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return sanitizeMarkdownInline(value)
-  return date.toISOString()
+  const iso = date.toISOString()
+  // Same-day entries share the YYYY-MM-DD file date already shown in the detail ref; emit HH:MMZ.
+  // Cross-day entries keep YYYY-MM-DD HH:MMZ so embedded historical dates are preserved.
+  const day = iso.slice(0, 10)
+  const hm = iso.slice(11, 16)
+  return fileDate && day === fileDate ? `${hm}Z` : `${day} ${hm}Z`
 }
 
 function sanitizeMarkdownInline(value: string): string {
@@ -78,7 +82,7 @@ function keywordPurpose(prefix: string, truncated: boolean): string {
   }
   const title = lines.slice(bodyStart).find(line => /^#{1,6}\s+\S/u.test(line))?.replace(/^#{1,6}\s+/u, '') ?? ''
   // Strip markup delimiters/control characters and flatten authored multiline text.
-  return boundedInline((description || title).replace(/[\x00-\x1f\x7f`<>]/gu, ' '), 160)
+  return boundedInline((description || title).replace(/[\x00-\x1f\x7f`<>]/gu, ' '), 80)
 }
 
 /**
@@ -200,7 +204,7 @@ export class MemoryStore {
         ...shownOwn.map(e => formatLogEntry(e, date))].join('\n'))
       const hidden = gatingEnabled ? relevant.length - shownRelated.length + irrelevant : 0
       if (shownRelated.length || hidden) sections.push(['### Related Logs (other sessions)',
-        ...shownRelated.map(e => formatLogEntry(e, date, true)),
+        ...shownRelated.map(e => formatLogEntry(e, date)),
         ...(hidden ? [`- +${hidden} more in other sessions`] : [])].join('\n'))
       if (omitted) sections.push(`- ${omitted} log briefings omitted by budget; details: v:memory/events/${date}.jsonl`)
       return sections.join('\n\n')
@@ -324,11 +328,13 @@ export class MemoryStore {
   async readKeywords(maxPerGroup = 40): Promise<string> {
     const visibility = this.maintenance.visibilityRevision()
     const dirs = ['decisions', 'topics', 'identities', 'concepts', 'tools']
-    const heading = '**Long-term keywords** (lazy — expand via `v:memory/<group>/<kw>.md`):'
+    const heading = '**Long-term keywords** (recent first, lazy — expand via `v:memory/<group>/<kw>.md`):'
     const groups: string[] = []
     // Hard ceilings apply even when a caller requests an unbounded group size.
     const perGroup = Number.isFinite(maxPerGroup) ? Math.min(40, Math.max(0, Math.floor(maxPerGroup))) : 40
     let remainingEntries = 100
+    // 1 KiB header read covers frontmatter + title for up to 100 entries within 128 KiB.
+    const HEADER_READ_BYTES = 1024
     let remainingReadBytes = 128 * 1024
     let remainingChars = 12000 - heading.length
     for (const d of dirs) {
@@ -338,8 +344,23 @@ export class MemoryStore {
       } catch {
         continue
       }
-      const entries: string[] = []
-      for (const name of names.filter(n => n.endsWith('.md')).sort().slice(0, perGroup)) {
+      const candidates = names.filter(n => n.endsWith('.md'))
+      const ranked = await Promise.all(candidates.map(async name => {
+        try {
+          const info = await stat(join(this.memoryDir, d, name))
+          return { name, mtimeMs: info.mtimeMs }
+        } catch {
+          return { name, mtimeMs: 0 }
+        }
+      }))
+      // Most recently updated first; deterministic alphabetical tie-breaker.
+      ranked.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.name.localeCompare(b.name))
+
+      const described: string[] = []
+      const plain: string[] = []
+      let groupChars = 0
+      const headerOverhead = (groups.length ? 2 : 1) + d.length + 5 // "\n### <d>\n"
+      for (const { name } of ranked.slice(0, perGroup)) {
         if (!remainingEntries) break
         if (this.maintenance.isHidden(`memory/${d}/${name}`)) continue
         // Unusual names remain readable via VFS, but must not break index syntax.
@@ -350,26 +371,34 @@ export class MemoryStore {
           try {
             const file = await open(join(this.memoryDir, d, name), 'r')
             try {
-              if ((await file.stat()).isFile()) {
-                const buffer = Buffer.alloc(Math.min(4096, remainingReadBytes))
+              const info = await file.stat()
+              if (info.isFile()) {
+                const buffer = Buffer.alloc(Math.min(HEADER_READ_BYTES, remainingReadBytes))
                 // Charge the requested size: failed/short reads cannot amplify the budget.
                 remainingReadBytes -= buffer.length
                 const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-                purpose = keywordPurpose(buffer.subarray(0, bytesRead).toString('utf8'), (await file.stat()).size > bytesRead)
+                purpose = keywordPurpose(buffer.subarray(0, bytesRead).toString('utf8'), info.size > bytesRead)
               }
             } finally { await file.close() }
           } catch { /* Missing/unreadable content still has a filename entry. */ }
         }
-        const entry = purpose ? `${keyword} — ${purpose}` : keyword
-        const cost = entry.length + (entries.length ? 2 : d.length + 5)
-        if (cost > remainingChars) continue
-        remainingChars -= cost
+        const entry = purpose ? `- ${keyword} — ${purpose}` : keyword
+        const firstInGroup = described.length === 0 && plain.length === 0
+        const entryCost = (firstInGroup ? headerOverhead : 0) + (purpose ? entry.length + 1 : entry.length + (plain.length ? 2 : 3))
+        if (groupChars + entryCost > remainingChars) continue
+        groupChars += entryCost
         remainingEntries--
-        entries.push(entry)
+        if (purpose) described.push(entry)
+        else plain.push(entry)
       }
-      if (entries.length) groups.push(`- ${d}: ${entries.join(', ')}`)
+      if (described.length || plain.length) {
+        remainingChars -= groupChars
+        const lines = [`### ${d}`, ...described]
+        if (plain.length) lines.push(`- ${plain.join(', ')}`)
+        groups.push(lines.join('\n'))
+      }
     }
     this.maintenance.assertView(visibility)
-    return groups.length ? [heading, ...groups].join('\n') : ''
+    return groups.length ? [heading, ...groups].join('\n\n') : ''
   }
 }

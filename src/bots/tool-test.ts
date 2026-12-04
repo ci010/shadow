@@ -2,7 +2,7 @@ import { discordHistoryArguments, discordMessageArguments, discordAttachmentArgu
 import { BotSensitiveCache } from './sensitive.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { executeBotTool } from './tool-runtime.ts'
+import { executeBotTool, inspectBotEntry } from './tool-runtime.ts'
 import { parseBot } from './sdk.ts'
 import { conversationBindingKey } from './contracts.ts'
 
@@ -20,8 +20,13 @@ export async function testBotTool(files: Record<string, string>, input: z.infer<
   signal: AbortSignal, authorize: () => void | Promise<void>) {
   const bot = parseBot(files)
   const binding = bot.bindings.find(value => (value.platform === 'discord' ? value.id : conversationBindingKey(value)) === input.binding)
-  const tool = bot.tools.find(value => value.name === input.tool)
-  if (!binding || !tool || !binding.tools.includes(tool.name)) throw new Error('Test tool is not allowed by the selected frozen binding')
+  const entry = bot.entry ? await inspectBotEntry(files, bot.entry, signal) : undefined
+  const discovered = entry?.tools.find(value => value.name === input.tool)
+  const tool = bot.tools.find(value => value.name === input.tool) ?? discovered
+  const allowedTools = binding
+    ? (binding.tools.length > 0 ? binding.tools : (entry?.tools.map(t => t.name) ?? []))
+    : []
+  if (!binding || !tool || !allowedTools.includes(tool.name)) throw new Error('Test tool is not allowed by the selected frozen binding')
   if (Buffer.byteLength(JSON.stringify(input)) > 1024 * 1024) throw new Error('BOT test input exceeds 1 MiB')
   const results = []
   let bytes = 0
@@ -42,7 +47,9 @@ export async function testBotTool(files: Record<string, string>, input: z.infer<
     let actual: unknown, error: string | undefined
     try {
       actual = await executeBotTool({ files, tool: input.tool, args: scenario.args, signal,
-        allowedTools: binding.tools, authorize: async () => { await authorize() },
+        allowedTools, authorize: async () => { await authorize() },
+        ...(discovered ? { target: discovered } : {}),
+        agentTools: { names: [], call: (name, args) => mock('tool', name, args) },
         sensitive:{projectId:'synthetic',botId:bot.id,revision:input.revision,bindingKey:input.binding,cache,
           resolveSecret:async(secretRef:string) => {const value = await mock('secrets',secretRef,{}); if (typeof value !== 'string') throw new Error('Mock secret must be a string'); return value},
           credentialEpoch:async()=>'synthetic-version',

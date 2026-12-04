@@ -79,6 +79,7 @@ export async function handleBotInput(id: string, input: InputEnvelope<ChannelInp
   directory.assertExecution(id)
   const bot = directory.definition(id)
   if (!bot) throw new Error('BOT no longer deployed')
+  if (bot.entry) await directory.discoverEntry(id)
   const payload = input.payload
   if (!botInputListeners(bot).some(listener => matchesInput(listener, input))) throw new Error('BOT is not subscribed to this input')
   if (payload.kind === 'observation') {

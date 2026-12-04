@@ -1,4 +1,5 @@
 import vm from 'node:vm'
+import { posix } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -170,8 +171,50 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
     Object.assign(sandbox, globals)
     Object.assign(globalThis, globals)
   }
+  const virtualFiles = packet.virtualModules
+  const resolveVirtualKey = (specifier: string, referrer?: vm.Module): string | undefined => {
+    if (!virtualFiles) return undefined
+    if (Object.hasOwn(virtualFiles, specifier)) return specifier
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      const refId = referrer?.identifier ?? ''
+      const baseDir = refId.startsWith('bot-file:') ? posix.dirname(refId.slice('bot-file:'.length)) : ''
+      const normalized = posix.normalize(baseDir && baseDir !== '.' ? posix.join(baseDir, specifier) : specifier)
+      if (!normalized.startsWith('..') && !normalized.startsWith('/') && Object.hasOwn(virtualFiles, normalized)) {
+        return normalized
+      }
+    }
+    return undefined
+  }
   const identifier = javascript ? 'shadow:exec' : pathToFileURL(packet.filename).href
-  const resolveModule = async (specifier: string): Promise<vm.SyntheticModule | vm.SourceTextModule> => {
+  const resolveModule = async (specifier: string, referrer?: vm.Module): Promise<vm.SyntheticModule | vm.SourceTextModule> => {
+    const virtualKey = resolveVirtualKey(specifier, referrer)
+    if (virtualKey !== undefined) {
+      const cacheKey = `virtual:${virtualKey}`
+      let existing = modules.get(cacheKey)
+      if (!existing) {
+        existing = (async () => {
+          const raw = virtualFiles![virtualKey]!
+          const isBotEntry = virtualKey.startsWith('@shadow/')
+          const id = isBotEntry ? virtualKey : `bot-file:${virtualKey}`
+          const transpiled = /\.(?:ts|mts|cts)$/i.test(virtualKey)
+            ? stripTypeScriptTypes(raw, { mode: 'transform', sourceUrl: id })
+            : raw
+          return new vm.SourceTextModule(transpiled, {
+            context,
+            identifier: id,
+            importModuleDynamically: async (dynSpec, dynRef) => dynamicImport(dynSpec, dynRef),
+          })
+        })()
+        modules.set(cacheKey, existing)
+      }
+      return existing
+    }
+    if (virtualFiles && specifier === '@shadow/bot-runtime' && referrer && (referrer.identifier === identifier || referrer.identifier === '@shadow/bot-fetch-shim')) {
+      // Only the host-generated entry/fetch shim may bind @shadow/bot-runtime.
+    } else if (virtualFiles && specifier === '@shadow/bot-runtime') {
+      fail('import_denied')
+      throw new Error('Import denied.')
+    }
     if (((!host || specifier.startsWith('@shadow/')) && !allowed.has(specifier)) &&
       !(javascript && packet.inferEnabled && specifier === '@shadow/infer')) {
       fail('import_denied')
@@ -245,12 +288,12 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
     }
     return existing
   }
-  const dynamicImport = async (specifier: string): Promise<vm.Module> => {
-    const module = await resolveModule(specifier)
+  const dynamicImport = async (specifier: string, referrer?: vm.Module): Promise<vm.Module> => {
+    const module = await resolveModule(specifier, referrer)
     let load = loads.get(module)
     if (!load) {
       load = (async () => {
-        if (module.status === 'unlinked') await module.link(resolveModule)
+        if (module.status === 'unlinked') await module.link((s, ref) => resolveModule(s, ref))
         if (module.status === 'linked') await module.evaluate()
       })()
       loads.set(module, load)
@@ -271,7 +314,7 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
     ? stripTypeScriptTypes(packet.code, { mode: host ? 'transform' : 'strip', sourceUrl: identifier })
     : packet.code
   const source = new vm.SourceTextModule(code, {
-    context, identifier, ...(javascript ? {} : { importModuleDynamically: dynamicImport }),
+    context, identifier, ...(javascript ? {} : { importModuleDynamically: (spec, ref) => dynamicImport(spec, ref) }),
     initializeImportMeta: meta => {
       meta.url = identifier
       if (host) {
@@ -280,7 +323,7 @@ async function execute(packet: Extract<ParentPacket, { type: 'start' }>): Promis
       }
     },
   })
-  await source.link(resolveModule)
+  await source.link((s, ref) => resolveModule(s, ref))
   await source.evaluate()
   if (failed) return
   const namespace = source.namespace as { run?: unknown; default?: unknown; main?: unknown }

@@ -49,7 +49,7 @@ async function seedEvent(workspace: string, origin: string): Promise<void> {
   )
 }
 
-test('memory provider composes keywords, logs and working set without a second convention authority', async () => {
+test('memory provider composes keywords and logs without working set or a second convention authority', async () => {
   await withTempWorkspace(async (workspace) => {
     const memory = new MemoryStore(workspace)
     await memory.recordModifiedFile('discord:1', 'src/a.ts', 'write')
@@ -63,10 +63,10 @@ test('memory provider composes keywords, logs and working set without a second c
 
     const iKw = out.indexOf('**Long-term keywords**')
     const iEvents = out.indexOf('### Recent Logs')
-    const iWs = out.indexOf('### Working Set')
-    assert(iKw >= 0 && iEvents >= 0 && iWs >= 0, 'all sections present')
+    assert(iKw >= 0 && iEvents >= 0, 'keywords and logs present')
     assert(iKw < iEvents, 'keywords before events')
-    assert(iEvents < iWs, 'events before working set')
+    assert(!out.includes('Previously touched files'), 'working set moved out of system prompt')
+    assert(!out.includes('### Working Set'), 'working set moved out of system prompt')
   })
 })
 
@@ -158,9 +158,11 @@ test('memory provider — returns null when nothing to inject', async () => {
       const context = { ...ctx('web:clear', agent('general')), contextResetAt: reset }
       const provider = memoryProvider(memory, () => undefined)
       const prompt = await provider.getPromptSection(context)
-      assert.match(prompt!, /NEW_FILE/)
+      assert.doesNotMatch(prompt!, /NEW_FILE/)
       assert.match(prompt!, /NEW_EVENT/)
       assert.doesNotMatch(prompt!, /OLD_/)
+      assert.match(await memory.readWorkingSet(context.sessionId, 50, reset), /NEW_FILE/)
+      assert.doesNotMatch(await memory.readWorkingSet(context.sessionId, 50, reset), /OLD_FILE/)
       assert.equal(await readFile(summary, 'utf8'), 'OLD_SUMMARY')
       await writeFile(summary, 'NEW_SUMMARY')
       await utimes(summary, new Date('2026-07-08T13:00:00Z'), new Date('2026-07-08T13:00:00Z'))
@@ -188,7 +190,7 @@ test('memory provider keeps descriptions main-only and historical, and gates rel
       assert(!(out ?? '').includes('BODY_NOT_FOR_PROMPT'))
       const related = await provider.getPromptSection(ctx('self', agent(role), 'work'))
       assert(related?.includes('### Related Logs'))
-      assert(related?.includes('[other]'))
+      assert(!related?.includes('[other]'))
     }
   })
 })

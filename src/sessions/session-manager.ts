@@ -1,3 +1,4 @@
+import { summarizeActiveToolSets, type ToolSetSummary } from '../tools/toolset.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { WorkKickoff, WorkKickoffReceipt, WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
 import { agentDraftScope, parseAgentPromptDraft } from '../agent/context/sub-override.ts'
@@ -866,13 +867,14 @@ ${JSON.stringify(request)}`,
   }
 
   // Ephemeral provenance only. Never apply regenerated metadata to persisted history.
-  private promptProvenance = new Map<string, { systemPrompt: string; sections: import('../agent/context/builder.ts').SystemPromptSection[]; policyRevision?: string; policyGeneration?: string; personalBotPrompt?: string; promptIdentity?: PromptIdentity }>()
+  private promptProvenance = new Map<string, { systemPrompt: string; sections: import('../agent/context/builder.ts').SystemPromptSection[]; toolsets?: ToolSetSummary[]; policyRevision?: string; policyGeneration?: string; personalBotPrompt?: string; promptIdentity?: PromptIdentity }>()
 
   private async runtimeSystemPrompt(sessionId: string, ctx: SessionPromptContext,
     policy?: ReturnType<NonNullable<SessionManagerDeps['conversationPolicies']>['resolve']>, state?: SessionState): Promise<string> {
     const details = policy ? this.deps.conversationPolicies!.prompt(policy, sessionId, state)
       : await this.deps.context.buildSystemPromptDetails({ ...ctx, runtimePrompt: true })
-    this.promptProvenance.set(sessionId, { ...details, promptIdentity: policy ? undefined : promptIdentity(ctx), policyRevision: policy?.revision, policyGeneration: policy?.generation, personalBotPrompt: ctx.personalBotPrompt })
+    const toolsets = summarizeActiveToolSets(ctx, details.sections)
+    this.promptProvenance.set(sessionId, { ...details, toolsets, promptIdentity: policy ? undefined : promptIdentity(ctx), policyRevision: policy?.revision, policyGeneration: policy?.generation, personalBotPrompt: ctx.personalBotPrompt })
     return details.systemPrompt
   }
 
@@ -4260,6 +4262,7 @@ ${JSON.stringify(request)}`,
     rolePreview?: 'owner-web'
     promptIdentity?: PromptIdentity
     sections?: import('../agent/context/builder.ts').SystemPromptSection[]
+    toolsets?: ToolSetSummary[]
     tools: Array<{ name: string; description: string; parameters: unknown }>
   }> {
     const ownerWebPreview = opts.rolePreview === 'owner-web'
@@ -4289,14 +4292,52 @@ ${JSON.stringify(request)}`,
       const systemPrompt = extractSystemPrompt(active.history[0])
       const current = this.promptProvenance.get(sessionId)
       const provenance = current?.systemPrompt === systemPrompt ? current : undefined
+      const tools = this.getToolDefinitions(sessionId)
+      let toolsets = provenance?.toolsets
+      if (!toolsets) {
+        const state = this.sessionStates[sessionId]
+        const agentTypeName = opts.agentType ?? state?.agentType ?? 'general'
+        const resolved = this.deps.agentTypes.resolve(agentTypeName)
+        if (resolved) {
+          const personal = this.deps.conversationPolicies?.personal?.(sessionId)
+          toolsets = summarizeActiveToolSets({
+            projectId: this.deps.projectId,
+            behavior: state?.config ?? {},
+            channel,
+            chatId,
+            channelAddress: channelAddressFromSessionId(sessionId),
+            sessionId,
+            agent: resolved,
+            mode: state?.mode ?? resolved.defaultMode,
+            parentSessionId: delegationOwner(state),
+            customToolSets: personal?.customToolSets,
+            offeredTools: new Set(tools.map(t => t.name)),
+          }, provenance?.sections)
+        }
+      }
       return { source: 'active-history', systemPrompt, promptIdentity: provenance?.promptIdentity,
-        sections: provenance?.sections, tools: this.getToolDefinitions(sessionId) }
+        sections: provenance?.sections, ...(toolsets ? { toolsets } : {}), tools }
     }
 
     if (conversationPolicy) {
+      const promptResult = this.deps.conversationPolicies!.prompt(conversationPolicy, sessionId, structuredClone(this.sessionStates[sessionId]))
+      const tools = this.getToolDefinitions(sessionId)
+      const toolsets = summarizeActiveToolSets({
+        projectId: this.deps.projectId,
+        behavior: this.sessionStates[sessionId]?.config ?? {},
+        channel,
+        chatId,
+        channelAddress: channelAddressFromSessionId(sessionId),
+        sessionId,
+        agent: conversationPolicy.agent,
+        mode: conversationPolicy.agent.defaultMode,
+        customToolSets: conversationPolicy.toolSets,
+        offeredTools: new Set(tools.map(t => t.name)),
+      }, promptResult.sections)
       return {
-        source: 'preview', ...this.deps.conversationPolicies!.prompt(conversationPolicy, sessionId, structuredClone(this.sessionStates[sessionId])),
-        tools: this.getToolDefinitions(sessionId),
+        source: 'preview', ...promptResult,
+        ...(toolsets.length ? { toolsets } : {}),
+        tools,
       }
     }
 
@@ -4328,6 +4369,7 @@ ${JSON.stringify(request)}`,
       subDraft: state?.subDraft,
       promptDraft: opts.previewDraft?.draft ?? state?.promptDraft,
       personalBotPrompt: personal?.prompt,
+      customToolSets: personal?.customToolSets,
       mode: opts.previewDraft?.mode ?? state?.mode ?? agentType.defaultMode,
       taskReviewable: !!state?.task,
       ...(ownerWebPreview ? { admin: true, isGroup: false } : {}),
@@ -4346,9 +4388,11 @@ ${JSON.stringify(request)}`,
     const { systemPrompt, sections } = await this.deps.context.buildSystemPromptDetails(promptCtx)
 
     const decisions = opts.sessionId ? await this.decisionValidityPrompt(sessionId) : ''
+    const toolsets = summarizeActiveToolSets(promptCtx, sections)
     return { source: 'preview', promptIdentity: promptIdentity(promptCtx), ...(ownerWebPreview ? { rolePreview: 'owner-web' as const } : {}),
       systemPrompt: decisions ? `${systemPrompt}\n\n${decisions}` : systemPrompt,
-      sections: decisions ? [...sections, { name: 'decision-validity', content: decisions, characters: decisions.length }] : sections, tools }
+      sections: decisions ? [...sections, { name: 'decision-validity', content: decisions, characters: decisions.length }] : sections,
+      toolsets, tools }
   }
 
   // ── Private helpers ────────────────────────────────────────────────
@@ -4559,6 +4603,7 @@ ${JSON.stringify(request)}`,
       subDraft: state.subDraft,
       promptDraft: state.promptDraft,
       personalBotPrompt: personal?.prompt,
+      customToolSets: personal?.customToolSets,
       mode: state.mode,
       taskReviewable: !!state.task,
       workRequired: this.alignment?.required(sessionId) ?? false,
@@ -4590,10 +4635,18 @@ ${JSON.stringify(request)}`,
       : this.calls.get(sessionId)?.tools ?? new SessionTools(
       this.deps.tools,
       this.deps.workspace,
-      this.executionLimits.get(sessionId)?.allowedTools ? [...this.executionLimits.get(sessionId)!.allowedTools] : allowedTools,
+      this.executionLimits.get(sessionId)?.allowedTools ? [...this.executionLimits.get(sessionId)!.allowedTools]
+        : personal?.customTools?.length && allowedTools
+          ? [...new Set([...allowedTools, ...personal.customTools.map(tool => tool.name)])]
+          : allowedTools,
       blockedTools,
       resolvedAgentType.allowedModules,
     )
+    if (personal?.customTools?.length && !conversationPolicy && !this.calls.has(sessionId)) {
+      for (const tool of personal.customTools) {
+        if (!sessionTools.has(tool.name)) sessionTools.register(tool)
+      }
+    }
     if (personal?.assertCurrent) {
       const check = personal.assertCurrent, snapshot = sessionTools.assertSnapshot, stamp = sessionTools.stampOutput
       check() // includes changes while prompt/history preparation awaited

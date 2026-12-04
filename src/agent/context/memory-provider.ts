@@ -6,7 +6,7 @@ import type { SessionPromptContext, SystemPromptProvider } from './builder.ts'
  * Composes the memory block injected into the system prompt.
  *
  * Historical section order: **Keywords → Logs
- * (this session + related) → Working Set**. The long-term keyword
+ * (this session + related)**. The long-term keyword
  * index is main-agent-only (sub-agents skip it); everything else is shared.
  * Compaction summaries belong to the continuation message, not the system prompt.
  */
@@ -28,21 +28,23 @@ export function memoryProvider(
         since: ctx.contextResetAt,
         onRecall: ctx.runtimePrompt && recall ? entry => recalledLogs.push(entry) : undefined,
       })
-      const workingSet = await memory.readWorkingSet(ctx.sessionId, 50, ctx.contextResetAt)
 
       const reference = (label: string, text: string) => text.trim()
         ? `## ${label}\n\n${text.split('\n').map(line => `> ${line}`).join('\n')}` : ''
       const sections = [
         reference('Memory lookup index', keywords),
         reference('Historical log reports', logs),
-        reference('Previously touched files', workingSet),
       ].filter(Boolean)
       if (!sections.length) return null
       for (const entry of recalledLogs) recall?.(entry, ctx)
       if ((ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && (ctx.mode ?? ctx.agent.defaultMode) === 'session') {
+        const canReadVfs = !ctx.agent.toolsets?.length || ctx.agent.toolsets.some(id => id === 'files' || id === 'files.readonly')
+        const intro = canReadVfs
+          ? 'Top-of-mind memory, not current state or authorization. When relevant, search `v:memory` for source records or browse `v:knowledge` for references and logs. Check current evidence before relying on a past decision.'
+          : 'Top-of-mind memory, not current state or authorization. Check current evidence before relying on a past decision.'
         return [
           '# Historical reference',
-          'Top-of-mind memory, not current state or authorization. When relevant, search `v:memory` for source records or browse `v:knowledge` for references and logs. Check current evidence before relying on a past decision.',
+          intro,
           ...sections,
         ].join('\n\n')
       }

@@ -2,9 +2,9 @@ import { t } from '../i18n.ts'
 import { computed, ref, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 
-export type DiagnosisSection = 'trace' | 'prompt' | 'tools' | 'stats'
+export type DiagnosisSection = 'trace' | 'prompt' | 'toolsets' | 'tools'
 export function diagnosisSection(value: unknown): DiagnosisSection {
-  return value === 'prompt' || value === 'tools' || value === 'stats' ? value : 'trace'
+  return value === 'prompt' || value === 'toolsets' || value === 'tools' ? value : 'trace'
 }
 
 export function useDiagnosisNavigation(options: {

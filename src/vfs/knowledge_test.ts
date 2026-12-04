@@ -67,20 +67,43 @@ test('knowledge VFS uses canonical originals, explicit relations, visibility and
 
 test('session edit index preserves history authorization and current-session patch scope', async () => {
   const state = { sessionId: 'web:one', projectId: 'p', segmentIndex: 0, physicalId: 'physical' }
+  const changes = [
+    { id: 'edit2', path: '/a.ts', toolCallId: 'call2', mode: 'edit', patch: '@@ -1 +1 @@', timestamp: '2026-07-08T12:05:00Z', sessionId: 'web:one' },
+    { id: 'edit1', path: '/not-opened', toolCallId: 'call', mode: 'write', patch: '', sessionId: 'web:one' },
+    { id: 'edit0', path: '/a.ts', toolCallId: 'call0', mode: 'write', patch: '@@ -0 +1 @@', timestamp: '2026-07-08T12:00:00Z', sessionId: 'web:one' },
+  ]
   const sessions = {
-    listSessions: () => [state], getSessionState: () => state,
+    listSessions: () => [state], getSessionState: (id: string) => id === 'web:one' ? state : null,
     getHistory: async () => ({ messages: [{ role: 'assistant', tool_calls: [{ id: 'call', type: 'function', function: { name: 'write', arguments: '{}' } }] }], total: 1 }),
-    getFileChanges: async () => ({ total: 1, offset: 0, changes: [{ id: 'edit', path: '/not-opened', toolCallId: 'call', mode: 'write', patch: '', sessionId: 'web:one' }] }),
+    getFileChanges: async (_id: string, offset: number, limit: number) => ({ total: changes.length, offset, changes: changes.slice(offset, offset + limit) }),
   }
   const handler = createSessionsHandler(sessions as never)
   const own = JSON.parse(await handler.read('web:one/edits', context))
-  assert.equal(own.items[0].patchPath, 'v:sessions/self/edits/edit')
-  assert.equal(own.items[0].when, null); assert.match(own.items[0].history, /\/calls\/call$/)
+  assert.equal(own.items[1].patchPath, 'v:sessions/self/edits/edit1')
+  assert.equal(own.items[1].when, null); assert.match(own.items[1].history, /\/calls\/call$/)
+  const selfEdits = JSON.parse(await handler.read('self/edits?offset=0&limit=1', context))
+  assert.equal(selfEdits.items.length, 1)
+  assert.equal(selfEdits.items[0].editId, 'edit2')
+  assert.equal(selfEdits.items[0].patchPath, 'v:sessions/self/edits/edit2')
+  assert.equal(selfEdits.next, 'v:sessions/self/edits?offset=1&limit=1')
+  const selfFiles = JSON.parse(await handler.read('self/files', context))
+  assert.equal(selfFiles.total, 2)
+  assert.deepEqual(selfFiles.items, [
+    { file: '/a.ts', mode: 'edit', when: '2026-07-08T12:05:00Z', editCount: 2, latestEditId: 'edit2', patchPath: 'v:sessions/self/edits/edit2' },
+    { file: '/not-opened', mode: 'write', when: null, editCount: 1, latestEditId: 'edit1', patchPath: 'v:sessions/self/edits/edit1' },
+  ])
+  const selfFilesPaged = JSON.parse(await handler.read('self/files?offset=0&limit=1', context))
+  assert.equal(selfFilesPaged.items.length, 1)
+  assert.equal(selfFilesPaged.next, 'v:sessions/self/files?offset=1&limit=1')
   const other = JSON.parse(await handler.read('web:one/edits', { ...context, sessionId: 'web:two' }))
   assert.equal(other.items[0].patchPath, null)
+  const otherFiles = JSON.parse(await handler.read('web:one/files', { ...context, sessionId: 'web:two' }))
+  assert.equal(otherFiles.items[0].patchPath, null)
   await assert.rejects(async () => handler.read('web:one/edits', { ...context, projectId: 'other' }), /Project/)
+  await assert.rejects(async () => handler.read('self/files', { ...context, projectId: 'other' }), /Project/)
   const denied = createSessionsHandler({ ...sessions, getHistory: async () => { throw new Error('history denied') } } as never)
   await assert.rejects(async () => denied.read('web:one/edits', context), /history denied/)
+  await assert.rejects(async () => denied.read('self/files', context), /history denied/)
 })
 
 test('runtime composition advertises only the short discovery mount and preserves raw memory list routing', async () => {

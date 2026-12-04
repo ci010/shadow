@@ -33,7 +33,9 @@ const files = (extra = {}) => ({
 })
 test('personal discriminator denies package-defined authority and service escalation', () => {
   assert.equal(parseBot(files()).mode,'personal')
-  for(const extra of [{connection:'00000000-0000-4000-8000-000000000001'},{admin:true},{verifiedOwner:{senderId:'attacker'}},{tools:[{name:'read'}]},{agent:undefined},{mode:'service'},{mode:undefined},{readDomains:[]}]) assert.throws(()=>parseBot(files(extra)))
+  for(const extra of [{connection:'00000000-0000-4000-8000-000000000001'},{admin:true},{verifiedOwner:{senderId:'attacker'}},{tools:[{name:'read'}]},{agent:undefined},{mode:'service'},{readDomains:[]}]) assert.throws(()=>parseBot(files(extra)))
+  // Unified BOT without mode derives personal behavior when agent is specified
+  assert.equal(parseBot(files({mode:undefined})).mode, 'personal')
 })
 test('personal deployment uses real normal SessionManager prompt/tools, exact inbox without owner authority; service stays restricted', async () => {
   await withTempWorkspace(async workspace => {

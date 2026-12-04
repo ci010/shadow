@@ -11,6 +11,7 @@ import type { ChannelAddress } from '../bus/events.ts'
 import { channelAddressFromSessionId } from '../bus/events.ts'
 import type { SessionInput } from '../sessions/input.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
+import { renderToolSetInstructions } from '../tools/toolset.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { ToolParameters } from '../tools/tool.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
@@ -28,7 +29,15 @@ import type { ChannelBoundary } from '../channels/integration-contract.ts'
 export class ConversationAssignmentUnavailable extends Error {}
 
 export interface ConversationPolicies {
-  personal?(sessionId: string): { agent: string; prompt: string; assertCurrent?: () => void } | undefined
+  personal?(sessionId: string): {
+    agent: string
+    prompt: string
+    botId?: string
+    revision?: string
+    customTools?: import('../tools/tool.ts').Tool[]
+    customToolSets?: ReadonlyArray<{ id: string; instruction?: string; tools?: ReadonlyArray<{ name: string; guidance?: string }> }>
+    assertCurrent?: () => void
+  } | undefined
   managed(sessionId: string): boolean
   inspect?(sessionId: string): ResolvedConversationPolicy | undefined
   resolve(sessionId: string): ResolvedConversationPolicy | undefined
@@ -57,6 +66,8 @@ export class DirectoryBotService implements ConversationPolicies {
     folders: Pick<FolderRegistry, 'get' | 'requireAvailable' | 'acquireAccess'>
     knowledge?: ServiceReadBackend['knowledge']
     remoteExecutor?: Executor
+    /** Project base tools available when a BOT explicitly enables built-in toolsets. */
+    baseTools?: Tools
   }, private readonly bots: DirectoryBots) {}
 
   private get policyStore() { return this.bots }
@@ -120,8 +131,24 @@ export class DirectoryBotService implements ConversationPolicies {
   }
 
   prompt(policy: ResolvedConversationPolicy, sessionId: string) {
+    const toolsetSections = renderToolSetInstructions({
+      projectId: this.options.projectId,
+      channel: policy.binding.platform,
+      chatId: policy.binding.conversationId,
+      sessionId,
+      behavior: {},
+      agent: policy.agent,
+      mode: 'session',
+      offeredTools: new Set(policy.agent.allowedTools ?? []),
+    }, policy.toolSets ?? []).map(section => ({ name: `toolset:${section.id}`, content: section.content }))
+    const toolGuidance = policy.tools
+      .filter(tool => tool.guidance?.trim() && !(policy.toolSets ?? []).some(set => set.tools.some(t => t.name === tool.name && t.guidance)))
+      .map(tool => `- \`${tool.name}\`: ${tool.guidance!.trim()}`)
+      .join('\n')
     const parts = [
       { name: 'agent', content: policy.agent.prompt },
+      ...toolsetSections,
+      ...(toolGuidance ? [{ name: 'toolset:custom', content: toolGuidance }] : []),
       ...policy.skillPrompts.map(skill => ({ name: `skill:${skill.name}`, content: skill.content })),
       { name: 'conversation-policy', content: [
         '# Conversation execution boundary',
@@ -153,6 +180,18 @@ export class DirectoryBotService implements ConversationPolicies {
       context.signal.throwIfAborted()
       this.assertCurrent(policy, sessionId)
     }
+    if (this.options.baseTools && policy.agent.toolsets?.length) {
+      for (const name of policy.agent.allowedTools ?? []) {
+        const builtin = this.options.baseTools.get(name)
+        if (!builtin || policy.tools.some(tool => tool.name === name)) continue
+        base.register({ ...builtin, execute: async (args, context) => {
+          contextCheck(context)
+          const output = await builtin.execute(args, context)
+          contextCheck(context)
+          return output
+        } })
+      }
+    }
     const ids = resourceFolders(policy.binding.readResources)
     for (const tool of serviceReadTools({
       projectId: this.options.projectId, views: policy.binding.readResources, knowledge: this.options.knowledge,
@@ -181,12 +220,16 @@ export class DirectoryBotService implements ConversationPolicies {
         const content = await this.read(policy, sessionId, id, path, context)
         return searchResourceText([{ path, content }], input)
       },
-    })) base.register({ ...tool, supportsRemoteWorkdir: true, execute: async (args, context) => {
-      contextCheck(context)
-      const output = await tool.execute(args, context)
-      contextCheck(context)
-      return output
-    } })
+    })) {
+      if (policy.binding.readResources || !base.has(tool.name)) {
+        base.register({ ...tool, supportsRemoteWorkdir: true, execute: async (args, context) => {
+          contextCheck(context)
+          const output = await tool.execute(args, context)
+          contextCheck(context)
+          return output
+        } })
+      }
+    }
     for (const tool of policy.tools) {
       assertSupportedJsonSchema(tool.parameters)
       base.register({

@@ -47,14 +47,44 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
       const bot = botFor(id)
       resolve(id) // Live assignment, connection and Project checks.
       const assigned = explicitPersonal(id)
-      if (bot && assigned) {
+      if (bot && assigned && assigned.bot.agent) {
         const verify = store.accessGuard(bot.id)
-        return { agent: assigned.bot.agent, prompt: assigned.bot.prompt, assertCurrent: () => {
+        const check = () => {
           verify()
           directory!.assertExecution(assigned.bot.id)
           const live = explicitPersonal(id)
           if (!live?.enabled || live.bot.id !== assigned.bot.id || live.generation !== assigned.generation) throw new Error('Personal BOT execution changed')
-        } }
+        }
+        const entry = directory?.discoveredEntry(assigned.revision)
+        const declaredAndDiscovered = [
+          ...assigned.bot.tools,
+          ...(entry?.tools ?? []).filter(discovered => !assigned.bot.tools.some(declared => declared.name === discovered.name)),
+        ]
+        const allowedNames = declaredAndDiscovered.map(tool => tool.name)
+        const customTools = declaredAndDiscovered.map(tool => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters as import('../tools/tool.ts').ToolParameters,
+          execute: async (args: Record<string, unknown>, context: import('../tools/context.ts').ExecutionContext) => {
+            check()
+            const output = await directory!.execute(assigned.bot.id, assigned.revision, allowedNames, tool.name, args, context, undefined, async () => { check() })
+            check()
+            return JSON.stringify(output)
+          },
+        }))
+        const customToolSets = entry ? [
+          ...entry.toolsets,
+          ...(entry.instruction ? [{ id: `bot:${assigned.bot.id}`, instruction: entry.instruction, tools: [] }] : []),
+        ] : undefined
+        return {
+          agent: assigned.bot.agent,
+          prompt: assigned.bot.prompt,
+          botId: assigned.bot.id,
+          revision: assigned.revision,
+          ...(customTools.length ? { customTools } : {}),
+          ...(customToolSets?.length ? { customToolSets } : {}),
+          assertCurrent: check,
+        }
       }
       return undefined
     },

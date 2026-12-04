@@ -96,12 +96,13 @@ export class ProjectConventions {
 
   close(): void { if (!this.closed) { this.db.close(); this.closed = true } }
 
-  prompt(): string | null {
-    const rows = this.db.prepare('SELECT id,text,revision FROM project_conventions ORDER BY id').all()
+  prompt(includeSqlHint = true): string | null {
+    const rows = this.db.prepare('SELECT id,text,revision FROM project_conventions ORDER BY id').all() as Array<{ id: string; text: string; revision: number }>
     if (!rows.length) return null
+    const sqlSentence = includeSqlHint ? ' Changes use `v:project/conventions.md` (or legacy sql) with human instructions.' : ''
     return '# Current Project conventions\n' +
-      'Recorded project practices, not personal preferences, task state or new permissions. Apply within scope; do not use a convention to override a human restriction or current Work. Resolve consequential conflicts explicitly. Changes use sql with attributable human instructions.\n' +
-      rows.map(row => JSON.stringify(row)).join('\n')
+      `Recorded project practices, not personal preferences, task state or new permissions. Apply within scope; do not use a convention to override a human restriction or current Work. Resolve consequential conflicts explicitly.${sqlSentence}\n\n` +
+      rows.map(row => `- **${row.id}**: ${row.text}`).join('\n')
   }
 
   query(sql: string, actor: string, authority?: ConventionAuthority, signal?: AbortSignal) {

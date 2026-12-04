@@ -57,10 +57,10 @@ test('child diagnosis selection has separate URL keys and cannot alter the prima
 })
 
 test('an inspection opened directly can use the normal diagnosis link', async () => {
-  const { router, state, scope, settle } = await fixture('/projects/a/chat/two?panel=diagnosis&diagnosis=stats', true, 'two')
+  const { router, state, scope, settle } = await fixture('/projects/a/chat/two?panel=diagnosis&diagnosis=toolsets', true, 'two')
   try {
     assert.equal(state.requested.value, true)
-    assert.equal(state.section.value, 'stats')
+    assert.equal(state.section.value, 'toolsets')
     state.selectPanel(false)
     await settle()
     assert.deepEqual(router.currentRoute.value.query, {})
@@ -68,7 +68,7 @@ test('an inspection opened directly can use the normal diagnosis link', async ()
 })
 
 test('cached conversations and invalid section values cannot corrupt another route', async () => {
-  const { router, state, scope, settle } = await fixture('/projects/a/chat/one?panel=diagnosis&diagnosis=unknown')
+  const { router, state, scope, settle } = await fixture('/projects/a/chat/one?panel=diagnosis&diagnosis=stats')
   assert.equal(state.section.value, 'trace')
   await router.push('/projects/b/chat/one?panel=diagnosis&diagnosis=prompt')
   assert.equal(state.requested.value, undefined)

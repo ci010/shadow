@@ -25,6 +25,10 @@ export interface ScriptOptions {
   maxCalls?: number
   /** Trusted BOT host opt-in, never inferred from caller-configured imports. */
   botFetchFrames?: boolean
+  /** In-memory ESM module map (relative paths and virtual specifiers like 'shadow/sdk'). */
+  virtualModules?: Readonly<Record<string, string>>
+  /** Allow disabling timeout and call-count caps (e.g. BOT tools). */
+  unbounded?: boolean
   env?: NodeJS.ProcessEnv
 }
 
@@ -133,15 +137,17 @@ export function startScript(options: ScriptOptions): ScriptRun {
   if (botFetchFrames && (!isBotFetchBroker(policy, 'bot-runtime') || !options.callModule)) {
     throw new Error('BOT fetch frames require the private BOT broker.')
   }
+  const unbounded = host || options.unbounded === true
   if (policy.kind === 'restricted') validateImports(policy.imports, policy.mode)
   if (options.entry !== 'run' && options.entry !== 'script') throw new Error('Invalid script entry.')
-  if (options.timeoutMs === null && !host) throw new Error('Only host scripts can disable their timeout.')
+  if (options.timeoutMs === null && !unbounded) throw new Error('Only host scripts can disable their timeout.')
   const timeoutMs = options.timeoutMs === null ? null
+    : options.timeoutMs === undefined && options.unbounded === true ? null
     : boundedInteger(options.timeoutMs ?? 15_000, 'timeoutMs', 1, 2_147_483_647)
   const memoryLimitBytes = boundedInteger(options.memoryLimitBytes ?? 64 * 1024 * 1024,
     'memoryLimitBytes', 16 * 1024 * 1024, 256 * 1024 * 1024)
-  const maxCalls = boundedInteger(options.maxCalls ?? (host ? Number.MAX_SAFE_INTEGER : 32),
-    'maxCalls', 0, host ? Number.MAX_SAFE_INTEGER : 128)
+  const maxCalls = boundedInteger(options.maxCalls ?? (unbounded ? Number.MAX_SAFE_INTEGER : 32),
+    'maxCalls', 0, unbounded ? Number.MAX_SAFE_INTEGER : 128)
   const toolNames = (options.toolNames ?? []).map(name => ToolNameSchema.parse(name))
   if (options.infer && (policy.kind === 'restricted' || options.entry !== 'script')) throw new Error('infer is available only in inline exec scripts.')
   if (toolNames.includes('infer')) throw new Error('infer is a Node capability, not a tool name.')
@@ -166,10 +172,17 @@ export function startScript(options: ScriptOptions): ScriptRun {
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'NODE_OPTIONS') delete env[key]
   env.TSX_DISABLE_CACHE = '1'
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
+  const virtualModules = options.virtualModules ? Object.fromEntries(
+    Object.entries(options.virtualModules).map(([key, value]) => {
+      checkTextSize(value, `virtual module ${key}`)
+      return [key, value]
+    }),
+  ) : undefined
   const packet: ParentPacket = {
     type: 'start', code: options.code, args, policy, entry: options.entry, filename,
     toolNames, inferEnabled: !!options.infer, maxCalls, envKeys: Object.keys(env),
-    ...(botFetchFrames ? {botFetchFrames:true} : {}),
+    ...(botFetchFrames ? { botFetchFrames: true } : {}),
+    ...(virtualModules ? { virtualModules } : {}),
   }
   let child: ChildProcess | undefined
   let cancel = () => {}
@@ -240,9 +253,9 @@ export function startScript(options: ScriptOptions): ScriptRun {
     state.send = send
     state.fail = finish
     const drain = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
-      if (host) {
-        // Long-lived developer scripts may log indefinitely. Capture only the
-        // first 64 KiB; restricted execution instead treats flooding as failure.
+      if (unbounded) {
+        // Long-lived developer scripts and BOT tools may log freely. Capture only
+        // the first 64 KiB instead of killing execution on verbose output.
         const captured = chunk.subarray(0, Math.max(0, 64 * 1024 - outputBytes))
         outputBytes += captured.length
         if (stream === 'stdout') stdout += stdoutDecoder.write(captured)

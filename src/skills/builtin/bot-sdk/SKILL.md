@@ -4,39 +4,66 @@ description: Author or review frozen BOT tools using shadow/sdk, Project secret 
 ---
 # One SDK entry
 
-BOT code imports only `shadow/sdk`, a virtual compiler/runtime builtin:
+BOT code imports only `shadow/sdk`, a virtual runtime builtin (loaded directly
+in a per-call Node VM subprocess using native JS/TS support without esbuild):
 
-```ts
-import {defineTool, type BotToolContext} from 'shadow/sdk'
-export default defineTool({async execute(args, ctx) {
-  return await ctx.storage.get('cursor')
-}})
+```js
+import {defineTool, defineToolSet} from 'shadow/sdk'
+
+export const notes = defineToolSet({
+  name: 'notes',
+  instruction: 'Summarize notes cleanly before saving.',
+  tools: {
+    remember_note: defineTool({
+      description: 'Read or save a note',
+      guidance: 'Keep notes concise.',
+      parameters: {type: 'object', properties: {text: {type: 'string'}}, required: ['text']},
+      async execute(args, ctx) {
+        const existing = await ctx.tools.read({path: 'notes.md'})
+        await ctx.storage.set('last', args.text)
+        return {existing, saved: args.text}
+      },
+    }),
+  },
+})
 ```
 
-No dependency installation or package split is needed. The virtual bundler loads
-only frozen package sources and this SDK; it does not grant Node, fs, process,
-arbitrary fetch or host module resolution. Relative nested helpers use the same
-SDK and invoking entry context. All exposed SDK methods are callable without
-additional method/module/ref grants. `bindings[].tools` selects **model-visible
-tools**, not SDK methods. Real Project, BOT, binding, connection, actor, platform
-history/audience, input-schema, deployment/revision and resource checks remain.
+A BOT package can use a single entry JS/TS file (auto-detected `bot.js` /
+`bot.ts` / `index.js` / `index.ts`, or configured via `entry:` in `BOT.md`)
+exporting `defineTool` and/or `defineToolSet`, and can naturally split across
+multiple relative ESM modules (`import ... from './helper.js'`). No dependency
+installation or bundler is needed. The VM loader loads only frozen package
+sources and `shadow/sdk`; it does not grant Node `fs`, `process` or host module
+resolution.
+
+- `ctx.tools.<name>(args)` invokes the Project's regular Agent tools (`read`,
+  `write`, `search`, `exec`, `invoke_tool`, `sql`, etc.) directly from BOT tool
+  code without extra config flags.
+- BOT tool execution has no artificial timeout or call-count ceiling by default
+  (cancellation still terminates the child subprocess immediately).
+- All exposed SDK methods are callable without additional method/module/ref
+  grants. `bindings[].tools` selects **model-visible tools** (or omit to expose
+  discovered entry tools), not SDK methods. Real Project, BOT, binding,
+  connection, actor, platform history/audience, input-schema,
+  deployment/revision and resource checks remain.
 
 ## Minimal source configuration
 
-`BOT.md`:
+Unified `BOT.md` (no `mode` field required; specify `agent: general` when
+inheriting a built-in/workspace role, or `toolsets: [...]` to mount built-in
+ToolSets):
+
 ```md
 ---
 id: example
-config: bot.json
-mode: service
+entry: bot.js
 ---
 Use the selected tools for this conversation.
 ```
 
-`bot.json` (inert until an owner assigns a real binding and publishes):
+Optional `bot.json` (inert until an owner assigns a real binding and publishes):
 ```json
 {
-  "tools": [{"name":"probe","description":"Read cursor","parameters":{"type":"object"},"module":"probe.ts"}],
   "bindings": [],
   "subscriptions": []
 }

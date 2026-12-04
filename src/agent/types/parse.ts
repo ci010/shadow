@@ -3,6 +3,7 @@ import { parseFrontmatter } from '../../utils/frontmatter.ts'
 import { isReasoningEffort } from '../llm-config.ts'
 import { parseExecutionMode } from '../../sessions/execution-mode.ts'
 import { ScriptImportsSchema } from '../../script-runtime/module-policy.ts'
+import { expandToolSets, isBuiltinToolSet } from '../../tools/toolset.ts'
 
 /**
  * Parse an AGENT.md file into an AgentTypeDefinition.
@@ -37,13 +38,30 @@ export function parseAgentFile(
     console.warn(`[agent-types] "${fallbackName}" uses deprecated ephemeral; replace it with defaultMode: ${fm.ephemeral ? 'task' : 'session'}.`)
   }
 
+  const toolsets = toStringArray(fm.toolsets)
+  if (toolsets) {
+    for (const id of toolsets) {
+      if (!isBuiltinToolSet(id)) {
+        throw new TypeError(`Agent "${fallbackName}": unknown toolset "${id}".`)
+      }
+    }
+  }
+  const explicitAllowed = toStringArray(fm.allowedTools)
+  const blockedTools = toStringArray(fm.blockedTools)
+  const allowedTools = explicitAllowed !== undefined
+    ? toolsets ? [...new Set([...expandToolSets(toolsets), ...explicitAllowed])] : explicitAllowed
+    : toolsets && !fm.root && blockedTools === undefined
+      ? expandToolSets(toolsets)
+      : undefined
+
   return {
     name: typeof fm.name === 'string' ? fm.name : fallbackName,
     description: typeof fm.description === 'string' ? fm.description : '',
     prompt: body,
     definitionMarkdown: content,
-    allowedTools: toStringArray(fm.allowedTools),
-    blockedTools: toStringArray(fm.blockedTools),
+    allowedTools,
+    blockedTools,
+    toolsets,
     allowedModules: fm.allowedModules === undefined ? undefined : ScriptImportsSchema.parse(fm.allowedModules),
     defaultMode: fm.defaultMode === undefined
       ? fm.ephemeral === true ? 'task' : 'session'

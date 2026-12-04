@@ -20,6 +20,7 @@ import type { SessionStore } from '../session-store.ts'
 import { getProjectScope, type ProjectScope } from '../../projects/scope.ts'
 import type { RuntimeBoundary } from '../runtime-boundary.ts'
 import type { SessionState } from '../session-store.ts'
+import { MemoryStore } from '../../agent/memory.ts'
 const handoffPromptTemplate = readFileSync(new URL('./HANDOFF.md', import.meta.url), 'utf8')
 
 const MAX_HANDOFF_SUMMARY_LENGTH = 10_000
@@ -39,6 +40,7 @@ interface HandoffOptions {
   targetSessionId: string
   ts: string
   context: HandoffContext
+  touchedFiles?: string[]
 }
 
 export interface CompactResult {
@@ -151,7 +153,8 @@ export class HandoffManager {
       contextWindow,
     )
 
-    return this.buildResult(sessionId, sourceSessionId, targetSessionId, messages.length, context, !!boundary)
+    const touchedFiles = await this.readTouchedFiles(sessionId, !!boundary, sourceState?.contextResetAt)
+    return this.buildResult(sessionId, sourceSessionId, targetSessionId, messages.length, context, !!boundary, touchedFiles)
   }
 
   /** Persist an in-context receipt through the legacy continuation format. */
@@ -163,16 +166,25 @@ export class HandoffManager {
     context: HandoffContext,
     signal: AbortSignal,
     boundary?: RuntimeBoundary,
+    sourceState?: SessionState,
   ): Promise<CompactResult> {
     signal.throwIfAborted()
     boundary?.assertCurrent()
     await this.rememberSummary(sessionId, context, boundary)
-    return this.buildResult(sessionId, sourceSessionId, targetSessionId, sourceMessageCount, context, !!boundary)
+    const touchedFiles = await this.readTouchedFiles(sessionId, !!boundary, sourceState?.contextResetAt)
+    return this.buildResult(sessionId, sourceSessionId, targetSessionId, sourceMessageCount, context, !!boundary, touchedFiles)
+  }
+
+  private async readTouchedFiles(sessionId: string, scoped: boolean, since?: string): Promise<string[]> {
+    if (scoped) return []
+    const workingSet = await new MemoryStore(this.workspace).readWorkingSet(sessionId, 50, since)
+    if (!workingSet) return []
+    return workingSet.split('\n').filter(line => line.startsWith('- '))
   }
 
   private buildResult(
     sessionId: string, sourceSessionId: string, targetSessionId: string, sourceMessageCount: number,
-    context: HandoffContext, scoped: boolean,
+    context: HandoffContext, scoped: boolean, touchedFiles: string[] = [],
   ): CompactResult {
     const snapshot: HandoffOptions = {
       sourceSessionKey: sessionId,
@@ -181,6 +193,7 @@ export class HandoffManager {
       targetSessionId,
       ts: new Date().toISOString(),
       context,
+      touchedFiles,
     }
 
     const summary = this.buildHandoffSummary(snapshot, scoped)
@@ -420,6 +433,14 @@ export class HandoffManager {
       '## Current Objective',
       snapshot.context.currentObjective,
       '',
+      ...(!scoped && snapshot.touchedFiles?.length
+        ? [
+          '## Touched Files',
+          ...snapshot.touchedFiles,
+          '- Inspect full history via `v:sessions/self/files` and `v:sessions/self/edits`.',
+          '',
+        ]
+        : []),
       '## Continuation Instruction',
       '- Persistent context (themes, files, decisions, progress) is in your Session Memory — refer to it.',
       '- Preserve still-applicable conversation instructions and their source; distinguish them from stable personal preferences, Project conventions and current Work. Do not carry a previous task restriction onto unrelated work or treat remembered approval as new permission.',

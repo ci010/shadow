@@ -949,7 +949,7 @@ export class Session extends BaseSession {
     const targetPhysicalId = physicalSessionId(state, state.segmentIndex + 1)
     const receipt = useCurrentContext ? await this.summarizeCurrentContext(llm, signal) : undefined
     const handoff = receipt ? await this.handoffManager.createFromContext(
-      sessionId, sourcePhysicalId, targetPhysicalId, messages.length, receipt, signal, boundary,
+      sessionId, sourcePhysicalId, targetPhysicalId, messages.length, receipt, signal, boundary, this.state,
     ) : await this.handoffManager.create(
       sessionId,
       sourcePhysicalId,

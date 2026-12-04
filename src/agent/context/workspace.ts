@@ -1,5 +1,5 @@
 import { resolvePrompt } from './prompt-version.ts'
-import type { SessionPromptContext, SystemPromptProvider } from './builder.ts'
+import type { SessionPromptContext, SystemPromptProvider, SystemPromptSection } from './builder.ts'
 import type { VirtualFs } from '../../vfs/virtual-fs.ts'
 import {
   type WorkdirLookup,
@@ -7,6 +7,7 @@ import {
 import { readFileIfExists, workspacePath } from '../../utils/paths.ts'
 import type { ProjectFolderDiscovery } from '../../folders/discovery.ts'
 import { projectProvider } from './project.ts'
+import { usesFirstClassToolSets } from '../../tools/toolset.ts'
 
 export function usesWebWorkspacePreview(ctx: SessionPromptContext): boolean {
   return (ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && ctx.channel === 'web' &&
@@ -30,15 +31,51 @@ export function workspaceProvider(
   workdirLookup?: WorkdirLookup,
   project?: ProjectFolderDiscovery,
 ): SystemPromptProvider {
+  const cachedSections = new WeakMap<SessionPromptContext, SystemPromptSection[]>()
   return {
     name: 'workspace-intro',
+    getPromptSections(ctx) {
+      return cachedSections.get(ctx) ?? []
+    },
     async getPromptSection(ctx) {
       const concise = usesWebWorkspacePreview(ctx)
+      const toolsetV2 = usesFirstClassToolSets({ ...ctx, promptVersion: ctx.promptVersion ?? resolvePrompt(ctx.agent).version })
+      const projectSection = project ? (await projectProvider(project, concise).getPromptSection(ctx) ?? '') : ''
+      const compactProjectSection = toolsetV2
+        ? projectSection.replace(/\nUse `workspace_use`[^\n]*/g, '')
+        : projectSection
       const lines = [
         '# Working context',
         '',
-        ...(project ? [await projectProvider(project, concise).getPromptSection(ctx) ?? '', ''] : []),
+        ...(compactProjectSection ? [compactProjectSection, ''] : []),
       ]
+
+      if (toolsetV2) {
+        // First-class ToolSet mode: workspace-intro carries only toolset-independent Project
+        // metadata (and SOUL.md separated into `# Behavior`). Attachments, Device Inventory,
+        // Virtual resources, Git, and Project knowledge live in their owning ToolSets.
+        const infoContent = compactProjectSection ? lines.join('\n').trim() : ''
+        const soul = ctx.agent.soul !== false
+          ? (await readFileIfExists(workspacePath(workspace, 'SOUL.md')))?.trim()
+          : undefined
+        if (soul && infoContent) {
+          const sections: SystemPromptSection[] = [
+            { name: 'workspace-intro', content: infoContent, characters: infoContent.length, kind: 'information', editability: 'fixed', separatorBefore: '' },
+            { name: 'SOUL.md', content: soul, characters: soul.length, kind: 'behavior', editability: 'editable', separatorBefore: '\n\n' },
+          ]
+          cachedSections.set(ctx, sections)
+          return `${infoContent}\n\n${soul}`
+        }
+        if (soul) {
+          const sections: SystemPromptSection[] = [
+            { name: 'SOUL.md', content: soul, characters: soul.length, kind: 'behavior', editability: 'editable', separatorBefore: '' },
+          ]
+          cachedSections.set(ctx, sections)
+          return soul
+        }
+        cachedSections.delete(ctx)
+        return infoContent || null
+      }
 
       lines.push(
         '## Attachments',

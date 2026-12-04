@@ -931,6 +931,7 @@ export function sessionsApiPlugin(
           source: result.source,
           systemPrompt: result.systemPrompt,
           tools: result.tools,
+          ...(result.toolsets ? { toolsets: result.toolsets } : {}),
           ...(includeSummary ? { compactionSummary: summary?.name === '__compaction_summary__' && typeof summary.content === 'string' ? summary.content : '' } : {}),
           ...(result.sections ? { sections: result.sections } : {}),
           ...(result.promptIdentity ? { promptIdentity: result.promptIdentity } : {}),

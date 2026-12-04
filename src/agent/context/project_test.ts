@@ -116,7 +116,7 @@ test('one environment section owns the effective working directory regardless of
   }
 })
 
-test('General with V2 assembly keeps Web file boundaries and moves the VFS catalog to discovery', async () => {
+test('General with V2 assembly keeps workspace-intro factual and delegates tool info + VFS discovery to ToolSets', async () => {
   const home = resolve('.test-data', 'prompt-home')
   const vfs = new VirtualFs()
   vfs.mount('v:devices', 'device inventory', () => { throw new Error('Prompt assembly must not read VFS content') })
@@ -131,27 +131,25 @@ test('General with V2 assembly keeps Web file boundaries and moves the VFS catal
   const ctx: SessionPromptContext = { ...context, mode: 'session', promptVersion: 'v2', agent: { ...general, soul: false } }
   const candidate = await builder.buildSystemPromptDetails(ctx)
   const legacy = await builder.buildSystemPromptDetails({ ...ctx, promptVersion: 'v1' })
-  const otherChannel = await builder.buildSystemPromptDetails({ ...ctx, channel: 'discord' })
   const section = (result: typeof candidate, name: string) => result.sections.find(part => part.name === name)!.content
   const intro = section(candidate, 'workspace-intro')
-  const catalog = (text: string) => text.match(/Virtual resources:\n\n(?:- `v:[^\n]+\n?)+/)?.[0].trimEnd()
-  assert.match(intro, /only to change this session's default workspace and cwd/)
   assert.match(intro, /never resolve remote display paths on Main/)
-  assert.match(intro, /Use the exact attachment paths supplied in messages/)
-  assert.match(intro, /If the destination is a system user folder, resolve its actual location on the execution device/)
-  assert.match(intro, /Do not silently deliver to session storage/)
-  assert.match(intro, /Verify the final file at its durable destination before claiming delivery/)
-  assert.match(intro, /Session cleanup must not remove files outside session storage/)
-  assert.match(intro, /v:skills\/git-github/)
-  assert.match(intro, /v:skills\/project-knowledge/)
-  assert.equal(catalog(intro), undefined)
-  const candidateDiscovery = section(candidate, 'capability-discovery')
-  const legacyCatalog = catalog(section(legacy, 'workspace-intro'))!
-  assert.equal(catalog(candidateDiscovery), legacyCatalog
-    .replace('v:knowledge original', 'browse Project knowledge, references, backlinks and historical logs (read-only)')
-    .replace('v:memory original', 'read original Project records and edit shared Wiki Markdown'))
-  assert.match(candidateDiscovery, /see `v:skills\/a2a` before delegating remotely/)
-  assert.doesNotMatch(candidateDiscovery, /receipts provide sessionId/)
-  assert.equal(section(otherChannel, 'workspace-intro'), section(legacy, 'workspace-intro'))
-  assert.match(section(candidate, 'capability-discovery'), /`v:devices\/` — device inventory/)
+  assert.doesNotMatch(intro, /only to change this session's default workspace and cwd|## File destinations and delivery|## Installations and cleanup|v:skills\/git-github|v:skills\/project-knowledge|Attachments|Virtual resources:/)
+  // First-class ToolSets own Attachments (`files`), Delegation Targets (`delegation`), and filtered VFS discovery.
+  assert.match(section(candidate, 'toolset-info:files'), /Use the exact attachment paths supplied in messages/)
+  assert.match(section(candidate, 'toolset-info:delegation'), /see `v:skills\/a2a` before delegating remotely/)
+  assert.doesNotMatch(section(candidate, 'toolset-info:delegation'), /receipts provide sessionId/)
+  const vfsSection = section(candidate, 'capability-discovery:vfs')
+  assert.match(vfsSection, /`v:devices\/` — device inventory/)
+  assert.match(vfsSection, /`v:knowledge\/` — browse Project knowledge, references, backlinks and historical logs \(read-only\)/)
+  assert.match(vfsSection, /`v:memory\/` — read original Project records and edit shared Wiki Markdown/)
+  assert.match(section(legacy, 'workspace-intro'), /Virtual resources:/)
+
+  // A role with only `files.readonly` does not see `v:knowledge` / `v:memory` / delegation targets.
+  const filesOnly = await builder.buildSystemPromptDetails({
+    ...ctx,
+    agent: { ...general, soul: false, toolsets: ['files.readonly'], allowedTools: ['read', 'search', 'workspace_use'] },
+  })
+  assert.match(section(filesOnly, 'capability-discovery:vfs'), /`v:devices\/`/)
+  assert.doesNotMatch(filesOnly.systemPrompt, /`v:knowledge\/`|`v:memory\/`|Delegation Targets|v:skills\/a2a/)
 })

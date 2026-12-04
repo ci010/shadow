@@ -115,14 +115,24 @@ symlinks, hardlinks, traversal, special files and unsafe paths are rejected. `.g
 is excluded from the copy. Remote Folder deployment is not implemented and never
 falls back to Main's filesystem.
 
-- `BOT.md`: strict YAML header with `id`, `config`, and `mode`; Service inference
-  (`model`, `temperature`, `maxTokens`, `thinking`, `reasoningEffort`) or Personal
-  `agent`; followed by the Agent prompt.
-- `bot.json` (or the JSON path in `config`): data-only
-  `subscriptions`, `bindings`, `tools`, `skills`, and read scopes
-  (`readResources`, and Discord’s `readDomains` and `discordHistory`). Scope restrictions by mode
-  still apply. Credentials never belong in either file.
-- JS/TS tool modules and their relative JS/TS helpers.
+- `BOT.md`: strict YAML header with `id`, optional `config` (defaults to
+  `bot.json` when present), optional `entry` (auto-detects `bot.js`/`bot.ts`/
+  `index.js`/`index.ts`), optional `toolsets` (built-in ToolSet IDs such as
+  `files`, `files.readonly`, `shell`, `delegation`, `interaction`, `project`,
+  `project.readonly`, `extensions`, `planning`), optional `agent` (inherits an
+  Agent role — the unified replacement for legacy `mode: personal`), optional
+  inference settings (`model`, `temperature`, `maxTokens`, `thinking`,
+  `reasoningEffort`), and optional legacy `mode: service | personal`; followed
+  by the Agent prompt.
+- `bot.json` (optional when no bindings/custom config are needed, or the JSON
+  path in `config`): data-only `subscriptions`, `bindings`, optional `tools`,
+  `skills`, and read scopes (`readResources`, and Discord’s `readDomains` and
+  `discordHistory`). Credentials never belong in either file.
+- Single-file or multi-file JS/TS modules exporting `defineTool` and/or
+  `defineToolSet` from `shadow/sdk`, loaded directly in a per-call Node VM
+  subprocess using Node's native JS/TS support (no `esbuild` bundler). Tool code
+  can call regular Project Agent tools directly via `ctx.tools.<name>(args)`
+  with no artificial timeout or call-count ceiling by default.
 - No executable configuration imports, initialization hooks, package installation,
   native SDKs, arbitrary npm dependencies or deploy-time source execution.
 

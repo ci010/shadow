@@ -198,13 +198,14 @@ for (const [name, createStore] of stores) {
       function assertSingleSummary() {
         const messages = calls.at(-1)!
         assert.equal(messages[0].role, 'system')
-        assert.match(String(messages[0].content), /KEEP_WORKING_SET/)
+        assert.doesNotMatch(String(messages[0].content), /KEEP_WORKING_SET/)
         assert.doesNotMatch(String(messages[0].content), /Historical session summary|UNIQUE_COMPACT_/)
         for (const marker of [continuation.summary, continuation.currentObjective, ...continuation.recentTranscript]) {
           assert.deepEqual(messages.filter(message => String(message.content).includes(marker)).map(message => message.role), ['user'])
           assert.equal(messages.reduce((count, message) => count + String(message.content).split(marker).length - 1, 0), 1)
         }
         assert.match(String(messages[1].content), /Previous Conversation Summary/)
+        assert.match(String(messages[1].content), /## Touched Files[\s\S]*KEEP_WORKING_SET/)
         assert.match(String(messages[1].content), /v:sessions\//)
       }
 

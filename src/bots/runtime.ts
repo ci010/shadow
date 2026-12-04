@@ -1,7 +1,7 @@
 import { ZodError } from 'zod'
 import { BotHostScopeSchema, type BotHostScope, type BotHostCapability } from './host-contract.ts'
 import { DISCORD_READ_OPERATIONS, feishuHistoryArguments, feishuMessageArguments, type ChannelOperationRequest, type ChannelOperationContext } from '../channels/operations.ts'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, readdirSync, lstatSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
@@ -9,7 +9,7 @@ import { assertPrivateFileBoundary } from '../utils/private-document.ts'
 import { BotDeployments, type BotDeployment } from './deployments.ts'
 import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
-import { executeBotTool } from './tool-runtime.ts'
+import { executeBotTool, inspectBotEntry, type DiscoveredBotEntry } from './tool-runtime.ts'
 import { BotSensitiveCache } from './sensitive.ts'
 import { parseAgentFile } from '../agent/types/parse.ts'
 import { conversationBindingKey, type ResolvedConversationPolicy } from './contracts.ts'
@@ -17,6 +17,9 @@ import type { ChannelAddress } from '../bus/events.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { botFetch, type BotFetchTransport } from './fetch.ts'
 import type { IntegrationAgent, DiscordBinding } from '../channels/integration-contract.ts'
+import type { Tools } from '../tools/registry.ts'
+import { toolResultText } from '../tools/tool.ts'
+import { expandToolSets } from '../tools/toolset.ts'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const agentName = (id:string) => `bot_${id.slice(0,40)}_${digest(id).slice(0,16)}`
@@ -34,6 +37,30 @@ export class DirectoryBots {
   private credentialEpoch?: () => Promise<string>
   setSecretResolver(resolve: (ref: string) => Promise<string | undefined>, epoch: () => Promise<string>): void {
     this.resolveSecret = resolve; this.credentialEpoch = epoch
+  }
+  /** Project base tool registry exposed to BOT tool code via ctx.tools.* without extra config switches. */
+  private agentToolsRegistry?: Tools
+  setAgentTools(tools: Tools): void { this.agentToolsRegistry = tools }
+  /** Cache of discovered entry exports keyed by deployment SHA-256 revision. */
+  private readonly entryCache = new Map<string, DiscoveredBotEntry>()
+  /** Inspect and cache a BOT's entry module exports (defineTool / defineToolSet) for its revision. */
+  async discoverEntry(botId: string, signal?: AbortSignal): Promise<DiscoveredBotEntry | undefined> {
+    const current = this.deployments.read(botId)
+    if (!current) return undefined
+    const bot = parseBot(current.files)
+    if (!bot.entry) return undefined
+    const cached = this.entryCache.get(current.deployment.revision)
+    if (cached) return cached
+    const discovered = await inspectBotEntry(current.files, bot.entry, signal)
+    this.entryCache.set(current.deployment.revision, discovered)
+    return discovered
+  }
+  /** Register pre-inspected entry metadata (e.g. during reload/validation). */
+  cacheEntry(revision: string, entry: DiscoveredBotEntry): void {
+    this.entryCache.set(revision, entry)
+  }
+  discoveredEntry(revision: string): DiscoveredBotEntry | undefined {
+    return this.entryCache.get(revision)
   }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }
@@ -118,7 +145,7 @@ export class DirectoryBots {
   personalInbox(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>) {
     const matches = this.definitions().flatMap(({ bot, deployment }) => bot.mode === 'personal' ? bot.bindings
       .filter(binding => binding.platform !== 'discord' && conversationBindingKey(binding) === conversationBindingKey(address))
-      .map(binding => ({ bot, binding, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}` })) : [])
+      .map(binding => ({ bot, binding, revision: deployment.revision, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}` })) : [])
     if (matches.length > 1 || matches.length && this.resolve(address)) throw new Error('Conversation is owned by multiple BOT deployments.')
     const match = matches[0]
     return match && { ...match, enabled: match.binding.enabled && bindingSubscribed(match.bot, match.binding) && this.execution(match.bot.id).enabled }
@@ -136,9 +163,31 @@ export class DirectoryBots {
       const { tools, trigger: _trigger, ...rawData } = binding
       const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
       const data = { ...rawData, ...(upper ? { allowFrom: binding.allowFrom ? binding.allowFrom.filter(id => upper.includes(id)) : upper } : {}) }
-      const agent = parseAgentFile(`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id), defaultMode:'session', allowedTools:tools, allowedModules:[]})}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
+      const entry = this.entryCache.get(deployment.revision)
+      const declaredAndDiscovered = [
+        ...bot.tools,
+        ...(entry?.tools ?? []).filter(discovered => !bot.tools.some(declared => declared.name === discovered.name)),
+      ]
+      const toolsetTools = bot.toolsets?.length ? expandToolSets(bot.toolsets) : []
+      // When binding.tools is omitted/empty and entry tools exist, expose all discovered entry tools by default.
+      const effectiveTools = tools.length > 0
+        ? [...new Set([...toolsetTools, ...tools])]
+        : [...new Set([...toolsetTools, ...(entry?.tools.map(t => t.name) ?? [])])]
+      const agent = parseAgentFile(`---\n${stringify({
+        ...botInferenceSettings(bot),
+        ...(bot.toolsets?.length ? { toolsets: bot.toolsets } : {}),
+        name: agentName(bot.id),
+        defaultMode: 'session',
+        allowedTools: effectiveTools,
+        allowedModules: [],
+      })}---\n${bot.prompt}`, agentName(bot.id), this.deployments.runtimeDirectory(bot.id))
+      const toolSets = entry ? [
+        ...entry.toolsets,
+        ...(entry.instruction ? [{ id: `bot:${bot.id}`, instruction: entry.instruction, tools: [] }] : []),
+      ] : undefined
       return [{ runtimeOrigin: { kind: 'bot' as const, id: bot.id, revision: deployment.revision }, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}`, revision: deployment.revision, binding: { ...data, grants: [], readResources: botReadResources(bot), enabled: data.enabled && bindingSubscribed(bot, binding) && this.execution(bot.id).enabled, skills: [], agent: agentName(bot.id) }, agent,
-        skillPrompts: bot.skills ?? [], tools: bot.tools.filter(tool => tools.includes(tool.name)) }]
+        skillPrompts: bot.skills ?? [], tools: declaredAndDiscovered.filter(tool => effectiveTools.includes(tool.name)),
+        ...(toolSets?.length ? { toolSets } : {}) }]
     }))
     if (matches.length > 1) throw new Error('Conversation is owned by multiple BOT deployments.')
     return matches[0]
@@ -164,7 +213,15 @@ export class DirectoryBots {
     if (new Set(bindings.map(binding => binding.id)).size !== bindings.length || new Set(bindings.map(binding => JSON.stringify([binding.botInstanceId,binding.target]))).size !== bindings.length) throw new Error('Discord conversation is owned by multiple BOT deployments.')
     return {agents,bindings}
   }
-  customTools(name: string) { return this.definitions().find(({bot}) => agentName(bot.id) === name)?.bot.tools ?? [] }
+  customTools(name: string) {
+    const item = this.definitions().find(({ bot }) => agentName(bot.id) === name)
+    if (!item) return []
+    const entry = this.entryCache.get(item.deployment.revision)
+    return [
+      ...item.bot.tools,
+      ...(entry?.tools ?? []).filter(discovered => !item.bot.tools.some(declared => declared.name === discovered.name)),
+    ]
+  }
   async execute(botId: string, revision: string, allowedTools: readonly string[], name: string, args: Record<string,unknown>, context: ExecutionContext, bindingId?:string, authorize?: (signal:AbortSignal)=>Promise<void>, discordRead?: (operation: typeof DISCORD_READ_OPERATIONS[number], input: Record<string,unknown>, signal: AbortSignal, bytes: boolean) => Promise<unknown>) {
     const identity=this.definitions().find(({bot})=>bot.id===botId || agentName(bot.id)===botId)
     if(identity)botId=identity.bot.id
@@ -207,7 +264,31 @@ export class DirectoryBots {
       && context.projectId === this.deployments.projectId && address?.projectId === this.deployments.projectId
       && sdkBinding.platform === address.platform && sdkBinding.botInstanceId === address.botInstanceId
       && (sdkBinding.platform !== 'discord' || !!authorize)
+    const entry = this.entryCache.get(revision) ?? (bot.entry ? await this.discoverEntry(botId, context.signal) : undefined)
+    const discovered = entry?.tools.find(item => item.name === name)
+    const baseAgentTools = this.agentToolsRegistry
+    const customNames = new Set([...bot.tools.map(t => t.name), ...(entry?.tools.map(t => t.name) ?? [])])
+    const agentTools = baseAgentTools ? {
+      names: baseAgentTools.names().filter(toolName => !customNames.has(toolName)),
+      call: async (toolName: string, input: Record<string, unknown>, signal: AbortSignal) => {
+        check()
+        if (customNames.has(toolName)) throw new Error('BOT custom tools cannot recursively invoke custom BOT tools via ctx.tools.')
+        const nested: ExecutionContext = {
+          ...context,
+          signal: AbortSignal.any([context.signal, signal]),
+          toolCallId: randomUUID(),
+          toolCallName: toolName,
+          scriptInvocation: true,
+        }
+        const raw = await baseAgentTools.execute(toolName, input, nested)
+        check()
+        const text = toolResultText(raw)
+        try { return JSON.parse(text) } catch { return text }
+      },
+    } : undefined
     const result = await executeBotTool({files:current.files,tool:name,args,signal:context.signal,allowedTools,
+      ...(discovered ? { target: discovered } : {}),
+      ...(agentTools ? { agentTools } : {}),
       ...(sdkAllowed && this.resolveSecret && this.credentialEpoch ? { sensitive: {
         projectId: this.deployments.projectId, botId, revision,
         bindingKey: sdkBinding.platform === 'discord' ? sdkBinding.id : conversationBindingKey(sdkBinding),

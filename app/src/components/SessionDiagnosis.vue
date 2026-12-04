@@ -6,10 +6,10 @@
           :aria-selected="section === view.id" :aria-controls="domId(`diagnosis-${view.id}`)"
           :tabindex="section === view.id ? 0 : -1" :class="{ selected: section === view.id }"
           @click="section = view.id" @keydown="navigateViews($event, view.id)">
-          {{ view.label }}<span v-if="view.id === 'tools' && inspectedContext" class="view-count">{{ inspectedContext.tools.length }}</span>
+          {{ view.label }}<span v-if="view.id === 'tools' && inspectedContext" class="view-count">{{ inspectedContext.tools.length }}</span><span v-else-if="view.id === 'toolsets' && inspectedContext?.toolsets" class="view-count">{{ inspectedContext.toolsets.length }}</span>
         </button>
       </div>
-      <span v-if="section !== 'stats'" class="diagnosis-status" :class="{ working: working && !physicalId && !error }">
+      <span class="diagnosis-status" :class="{ working: working && !physicalId && !error }">
         <i v-if="working && !physicalId && !error" aria-hidden="true" />
         {{ error ? t('Update unavailable') : physicalId ? t('Historical segment') : working ? t('Recording') : t('Auto-refresh') }}
       </span>
@@ -166,14 +166,17 @@
       <SystemPromptCard :prompt="inspectedPrompt" :sections="inspectedSections" empty-message="No system prompt loaded for this session." />
       <SystemPromptCard :show-provenance="false" v-if="inspectedSummary" :title="t('Compaction Summary')" :prompt="inspectedSummary" :show-token-estimate="true" />
     </div>
+    <div v-show="section === 'toolsets'" :id="domId('diagnosis-toolsets')" class="diagnosis-scroll context-view" role="tabpanel" :aria-busy="promptLoading" :aria-labelledby="domId('diagnosis-toolsets-tab')" tabindex="0">
+      <p class="context-note">{{ t('Active ToolSets composing this session\'s tools, virtual resources, and prompt sections. Select a row to inspect injected prompt text.') }}</p>
+      <p v-if="promptLoading" role="status">{{ t('Loading') }}…</p>
+      <p v-if="promptError" role="alert">{{ promptError }}</p>
+      <ToolSetsCard :toolsets="inspectedContext?.toolsets ?? []" />
+    </div>
     <div v-show="section === 'tools'" :id="domId('diagnosis-tools')" class="diagnosis-scroll context-view" role="tabpanel" :aria-labelledby="domId('diagnosis-tools-tab')" tabindex="0">
       <p class="context-note">{{ t('Currently available tool definitions. Actual calls, arguments and results are in Trace.') }}</p>
       <p v-if="promptLoading" role="status">{{ t('Loading') }}…</p>
       <p v-if="promptError" role="alert">{{ promptError }}</p>
       <ToolsCard :tools="inspectedContext?.tools ?? []" />
-    </div>
-    <div v-show="section === 'stats'" :id="domId('diagnosis-stats')" class="diagnosis-scroll context-view" role="tabpanel" :aria-labelledby="domId('diagnosis-stats-tab')" tabindex="0">
-      <SessionProfile :api-base="apiBase" :session-id="sessionId" :active="active && section === 'stats'" />
     </div>
   </section>
 </template>
@@ -190,7 +193,7 @@ import { computed, inject, nextTick, onUnmounted, reactive, ref, watch } from 'v
 import HoverInfo from './HoverInfo.vue'
 import TraceEventDetails from './TraceEventDetails.vue'
 import SystemPromptCard from './SystemPromptCard.vue'
-import SessionProfile from './SessionProfile.vue'
+import ToolSetsCard, { type ToolSetSummary } from './ToolSetsCard.vue'
 import ToolsCard, { type ToolDef } from './ToolsCard.vue'
 import type { DiagnosisSection } from '../composables/useDiagnosisNavigation.ts'
 import {
@@ -213,9 +216,9 @@ const props = defineProps<{
 const emit = defineEmits<{ 'open-prompt': [] }>()
 const section = defineModel<DiagnosisSection>('section', { default: 'trace' })
 const promptDocuments = inject(PromptDocumentsKey, undefined)
-// Context belongs to the prompt/tools inspector, not conversation history.
-const inspectedContext = ref<{ systemPrompt: string; tools: ToolDef[]; compactionSummary?: string; sections?: unknown; source?: string; promptIdentity?: PromptIdentity }>()
-const wantsContext = computed(() => section.value === 'prompt' || section.value === 'tools')
+// Context belongs to the prompt/toolsets/tools inspector, not conversation history.
+const inspectedContext = ref<{ systemPrompt: string; tools: ToolDef[]; toolsets?: ToolSetSummary[]; compactionSummary?: string; sections?: unknown; source?: string; promptIdentity?: PromptIdentity }>()
+const wantsContext = computed(() => section.value === 'prompt' || section.value === 'toolsets' || section.value === 'tools')
 const promptError = ref('')
 const promptLoading = ref(false)
 let promptRequest: AbortController | undefined
@@ -250,7 +253,7 @@ function openPrompt() {
     prompt: inspectedPrompt.value, sections: validatePromptSections(inspectedPrompt.value, inspectedSections.value) })
 }
 const domId = (id: string) => props.idPrefix ? `${props.idPrefix}-${id}` : id
-const views = [{ id: 'trace', get label() { return t('Trace') } }, { id: 'prompt', get label() { return t('System prompt') } }, { id: 'tools', get label() { return t('Tools') } }, { id: 'stats', get label() { return t('Statistics') } }] as const
+const views = [{ id: 'trace', get label() { return t('Trace') } }, { id: 'prompt', get label() { return t('System prompt') } }, { id: 'toolsets', get label() { return t('ToolSets') } }, { id: 'tools', get label() { return t('Tools') } }] as const
 
 const query = ref('')
 const kinds = ['ALL', 'USER', 'SESSION', 'ASSISTANT', 'TOOL', 'CONTEXT', 'SYSTEM']

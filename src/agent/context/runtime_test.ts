@@ -213,20 +213,19 @@ test('JavaScript-only runtime and tool guidance agree without advertising detect
   assert.match(prompt, /not a security sandbox/)
   assert.doesNotMatch(prompt, /  - (cmd|sh|bash|git-bash|powershell|pwsh)\b/)
   const sections = guidelineProvider().getPromptSections!(ctx)
-  const contract = sections.find(part => part.name === 'tool-operations')!.content
-  const behavior = sections.find(part => part.name === 'AGENT.md')!.content
-  assert.match(contract, /inline JavaScript only/)
-  assert.doesNotMatch(contract, /detected OS shell|semantic judgments|nested OS exec/)
-  assert.match(behavior, /infer\(\).*semantic judgments/)
-  assert.match(behavior, /v:skills\/javascript-scripting/)
+  const shellToolSet = sections.find(part => part.name === 'toolset:shell')!.content
+  assert.match(shellToolSet, /inline JavaScript only/)
+  assert.doesNotMatch(shellToolSet, /detected OS shell|semantic judgments|nested OS exec/)
   const ordinary = (await guidelineProvider().getPromptSection({ ...ctx, execNodeOnly: false }))!
+  assert.match(ordinary, /infer\(\).*semantic judgments/)
+  assert.match(ordinary, /v:skills\/javascript-scripting/)
   assert.match(ordinary, /dependent tool steps such as read → write → test/)
   assert.match(ordinary, /nested OS exec requires an explicit shell/i)
   assert.doesNotMatch(ordinary, /shell: "node"|inline TypeScript/)
   const noExec = (await guidelineProvider().getPromptSection({
     ...ctx, offeredTools: new Set(['read']),
   }))!
-  assert.doesNotMatch(noExec, /infer\(\).*semantic judgments|### Shell/)
+  assert.doesNotMatch(noExec, /infer\(\).*semantic judgments|## Shell|### Shell/)
   const remote = (await runtime.getPromptSection({
     ...ctx, workdir: { version: 2, nodeId: 'child', workdirId: 'opaque' },
   }))!

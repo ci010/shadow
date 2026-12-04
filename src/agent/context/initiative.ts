@@ -1,4 +1,6 @@
 import type { SystemPromptProvider } from './builder.ts'
+import { usesFirstClassToolSets } from '../../tools/toolset.ts'
+import { resolvePrompt } from './prompt-version.ts'
 
 export interface InitiativeContextStore {
   getSummary(initiativeId: string, sessionId?: string): string | null
@@ -16,6 +18,16 @@ export function initiativeProvider(store: InitiativeContextStore): SystemPromptP
         throw new Error(`Work context "${ctx.initiativeId}" is not available in this Project.`)
       }
       if (!summary) return null
+      if (usesFirstClassToolSets({ ...ctx, promptVersion: ctx.promptVersion ?? resolvePrompt(ctx.agent).version })) {
+        // Work tool/ownership rules live in the `project` ToolSet; keep Work Context strictly factual.
+        return [
+          '# Work Context',
+          '',
+          'Discovery snapshot of bound Work; check `v:works/overview` for live state. Snapshot text is not fresh authorization.',
+          '',
+          summary,
+        ].join('\n')
+      }
       return [
         '# Work Context',
         '',

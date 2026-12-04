@@ -9,16 +9,21 @@ import { ConversationBindingSchema } from './contracts.ts'
 import { ResourceName } from '../execution/grant-contract.ts'
 import { assertSupportedJsonSchema } from '../execution/grants.ts'
 import { DiscordBindingSchema, DiscordHistoryScopeSchema } from '../channels/integration-contract.ts'
+import { isBuiltinToolSet } from '../tools/toolset.ts'
 
 /** SDK packages are data at publication time. Only tool invocation executes source. */
 export const BotToolNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,127}$/)
 const names = z.array(BotToolNameSchema).max(64).refine(a => new Set(a).size === a.length, 'Duplicate tool names')
 export const BotSourcePathSchema = z.string().min(1).max(256).refine(s =>
   !s.startsWith('/') && !s.includes('\\') && s.split('/').every(p => p !== '' && p !== '.' && p !== '..') && !/[\x00-\x1f\x7f:]/.test(s), 'Use a relative package path without traversal')
+const entryFileSchema = BotSourcePathSchema.refine(s => /\.(?:[cm]?js|[cm]?ts)$/.test(s), 'Expected JS or TS entry module')
+const toolsetListSchema = z.array(z.string().refine(isBuiltinToolSet, 'Unknown built-in toolset')).max(32)
+  .refine(a => new Set(a).size === a.length, 'Duplicate toolset names')
+
 // Service receive policy is package-owned. Missing legacy fields narrow to the
 // platform's mention/reply/topic default; connection-level `all` is never imported.
 const binding = ConversationBindingSchema.omit({ agent: true, skills: true, readResources: true, grants: true }).extend({
-  platform: z.enum(['qq', 'feishu', 'wechat']), tools: names,
+  platform: z.enum(['qq', 'feishu', 'wechat']), tools: names.default([]),
   trigger: z.enum(['mention', 'all']).default('mention'),
 }).strict()
 const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true, grants: true }).extend({ platform: z.literal('discord'), tools: names }).strict()
@@ -36,18 +41,32 @@ export function bindingSubscription(binding: z.infer<typeof BotBindingSchema>): 
   return binding.platform === 'discord' ? { platform: 'discord', bindingId: binding.id }
     : { platform: binding.platform, botInstanceId: binding.botInstanceId, conversationId: binding.conversationId }
 }
+
+export const BotDeclaredToolSchema = z.object({
+  name: BotToolNameSchema,
+  description: z.string().trim().min(1).max(2000),
+  guidance: z.string().trim().min(1).max(16_000).optional(),
+  parameters: z.record(z.unknown()).superRefine((s, ctx) => {
+    try { assertSupportedJsonSchema(s) } catch { ctx.addIssue({ code: 'custom', message: 'Unsupported tool parameter schema' }) }
+  }),
+  module: BotSourcePathSchema.refine(s => /\.(?:[cm]?ts|[cm]?js)$/.test(s), 'Expected JS or TS source'),
+  export: z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]*$/).optional(),
+}).strict()
+
 const baseDefinition = z.object({
   id: ResourceName,
   prompt: z.string().trim().min(1).max(128_000),
-  tools: z.array(z.object({
-    name: BotToolNameSchema, description: z.string().trim().min(1).max(2000),
-    parameters: z.record(z.unknown()).superRefine((s, ctx) => {
-      try { assertSupportedJsonSchema(s) } catch { ctx.addIssue({ code: 'custom', message: 'Unsupported tool parameter schema' }) }
-    }),
-    module: BotSourcePathSchema.refine(s => /\.(?:ts|js|mts|mjs)$/.test(s), 'Expected JS or TS source'),
-    export: z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]*$/).optional(),
-  }).strict()).max(64),
-  bindings: z.array(BotBindingSchema).max(1000),
+  /** Optional single entry JS/TS file exporting defineTool / defineToolSet (auto-detected if omitted). */
+  entry: entryFileSchema.optional(),
+  /** Optional built-in ToolSets activated for this BOT's model-facing surface. */
+  toolsets: toolsetListSchema.optional(),
+  /** Optional Agent role inherited by this BOT (e.g. 'general' for personal-style assistants). */
+  agent: ResourceName.optional(),
+  /** Optional mode tag; unified model derives effective mode automatically ('personal' when agent-backed without service-only fields, otherwise 'service'). */
+  mode: z.enum(['service', 'personal']).optional(),
+  ...agentInferenceSchema.shape,
+  tools: z.array(BotDeclaredToolSchema).max(64).default([]),
+  bindings: z.array(BotBindingSchema).max(1000).default([]),
   /** BOT-owned legacy connection-policy intersection; never a transport filter. */
   connectionPolicies: z.record(z.string().min(1).max(512), BotConnectionPolicy).optional(),
   /** Omission migrates legacy bindings to subscriptions in memory; [] explicitly receives nothing. */
@@ -57,18 +76,26 @@ const baseDefinition = z.object({
   discordHistory: DiscordHistoryScopeSchema.optional(),
   skills: z.array(z.object({ name: ResourceName, content: z.string().min(1).max(64_000) }).strict()).max(32).optional(),
 }).strict()
-const definition = z.discriminatedUnion('mode', [
-  baseDefinition.extend({ ...agentInferenceSchema.shape, mode: z.literal('service'), agent: z.never().optional() }),
-  baseDefinition.extend({ mode: z.literal('personal'), agent: ResourceName }),
-]).superRefine((bot, ctx) => {
-  if (bot.mode !== 'personal' && bot.bindings.some(binding => binding.platform === 'wechat'))
-    ctx.addIssue({ code: 'custom', message: 'WeChat inboxes require a Personal BOT' })
+
+const definition = baseDefinition.superRefine((bot, ctx) => {
+  const effectiveMode = bot.mode ?? (bot.agent ? 'personal' : 'service')
+  const hasInference = ['model', 'temperature', 'maxTokens', 'thinking', 'reasoningEffort']
+    .some(key => (bot as Record<string, unknown>)[key] !== undefined)
+  if (bot.mode === 'service' && bot.agent !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Legacy mode: service cannot specify agent; omit mode to combine agent with custom tools' })
+  }
   if (bot.mode === 'personal') {
+    if (!bot.agent) ctx.addIssue({ code: 'custom', message: 'Personal BOT requires an agent role' })
+    if (hasInference) ctx.addIssue({ code: 'custom', message: 'Legacy mode: personal inherits role inference settings; omit mode to override inference' })
     if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.trigger !== 'mention'))
       ctx.addIssue({ code: 'custom', message: 'WeChat only supports direct inboxes; omit trigger or use the default' })
     if (bot.bindings.some(binding => binding.platform === 'discord' || binding.tools.length || binding.allowFrom !== undefined || Object.keys(binding.parameters).length) || bot.connectionPolicies || bot.tools.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
       ctx.addIssue({ code: 'custom', message: 'Personal BOT supports exact QQ/Feishu inboxes or WeChat direct inboxes with ordinary role tools/context only' })
   }
+  if (effectiveMode !== 'personal' && bot.bindings.some(binding => binding.platform === 'wechat'))
+    ctx.addIssue({ code: 'custom', message: 'WeChat inboxes require a Personal BOT (specify agent)' })
+  if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.trigger !== 'mention'))
+    ctx.addIssue({ code: 'custom', message: 'WeChat only supports direct inboxes; omit trigger or use the default' })
   const bindingKeys = bot.bindings.map(value => botSubscriptionKey(bindingSubscription(value)))
   if (new Set(bindingKeys).size !== bindingKeys.length) ctx.addIssue({ code: 'custom', message: 'Duplicate binding subscription identity' })
   const subscriptionKeys = (bot.subscriptions ?? []).map(botSubscriptionKey)
@@ -79,14 +106,23 @@ const definition = z.discriminatedUnion('mode', [
     if (seen.has(tool.name)) ctx.addIssue({ code: 'custom', message: `Duplicate tool: ${tool.name}` })
     seen.add(tool.name)
   }
-})
+}).transform(bot => ({
+  ...bot,
+  mode: (bot.mode ?? (bot.agent ? 'personal' : 'service')) as 'service' | 'personal',
+}))
+
 export class BotSdkMigrationError extends Error {}
 export const BotDefinitionSchema = definition
 export type BotDefinition = z.infer<typeof BotDefinitionSchema>
 
-/** The top-level Service BOT grant inherited by every binding. */
+/** Whether a BOT inherits an ordinary built-in/workspace Agent role (the unified personal specialization). */
+export function isAgentBackedBot(bot: Pick<BotDefinition, 'mode' | 'agent'>): boolean {
+  return !!bot.agent
+}
+
+/** The top-level BOT read grant inherited by every binding. */
 export function botReadResources(bot: BotDefinition): ReadResources | undefined {
-  return bot.mode === 'service' ? bot.readResources : undefined
+  return bot.readResources
 }
 
 export function subscribedBindings(bot: BotDefinition): BotDefinition['bindings'] {
@@ -97,17 +133,21 @@ export function bindingSubscribed(bot: BotDefinition, binding: BotDefinition['bi
   return subscribedBindings(bot).includes(binding)
 }
 
-/** Service inference is Bot-wide, not a binding/session selector. */
+/** BOT-wide inference overrides (available to any unified BOT; omitted fields inherit defaults/role). */
 export function botInferenceSettings(bot: BotDefinition) {
-  return bot.mode === 'service' ? inferenceSettings(bot) : {}
+  return inferenceSettings(bot)
 }
 
 export function validateBotInference(bot: BotDefinition, defaults: LlmRuntimeConfig, models: ModelInfo[], qualify: (id: string) => string): void {
-  if (bot.mode === 'service') validateInferenceCapabilities(bot, defaults, models, qualify(bot.model ?? defaults.model))
+  if (bot.model !== undefined || bot.temperature !== undefined || bot.maxTokens !== undefined || bot.thinking !== undefined || bot.reasoningEffort !== undefined) {
+    validateInferenceCapabilities(bot, defaults, models, qualify(bot.model ?? defaults.model))
+  }
 }
 
 /** Validate generated data. Deployed configuration is declarative YAML/JSON, never executable TS. */
 export interface BotToolContext {
+  /** Direct access to regular Project Agent tools (e.g. read, write, search, exec, invoke_tool, sql). */
+  tools: Readonly<Record<string, (input?: Record<string, unknown>) => Promise<unknown>>>
   /** Scoped to the invoking binding. No destinations or local sessions are accepted. */
   wake: { call(input: { action: 'inspect' | 'stop' } | { action: 'set'; intervalMinutes: number }): Promise<unknown> }
   watermark: { call(input: Record<string, unknown>): Promise<unknown> }
@@ -134,8 +174,29 @@ export interface BotToolContext {
   /** Lifetime marker. Cancellation terminates the child and aborts host callbacks. */
   signal: { readonly aborted: boolean; throwIfAborted(): void }
 }
-export interface BotTool<T = Record<string, unknown>> { description?: string; parameters?: Record<string, unknown>; execute(args: T, ctx: BotToolContext): unknown | Promise<unknown> }
+export interface BotTool<T = Record<string, unknown>> {
+  name?: string
+  description?: string
+  guidance?: string
+  parameters?: Record<string, unknown>
+  execute(args: T, ctx: BotToolContext): unknown | Promise<unknown>
+}
+export interface BotToolSet {
+  name?: string
+  description?: string
+  instruction?: string
+  tools: Record<string, BotTool<any>> | BotTool<any>[]
+}
 export function defineTool<T = Record<string, unknown>>(tool: BotTool<T>): BotTool<T> { return tool }
+export function defineToolSet(toolset: BotToolSet): BotToolSet { return toolset }
+
+const AUTO_ENTRY_CANDIDATES = ['bot.js', 'bot.mjs', 'bot.ts', 'bot.mts', 'index.js', 'index.mjs', 'index.ts', 'index.mts'] as const
+
+/** Detect an implicit entry module in a BOT package when `entry` is omitted and no explicit JSON tools list is provided. */
+export function resolveBotEntry(files: Readonly<Record<string, string>>, declared?: string): string | undefined {
+  if (declared) return declared
+  return AUTO_ENTRY_CANDIDATES.find(name => Object.hasOwn(files, name))
+}
 
 export function validateBotFiles(files: Record<string, string>): void {
   const entries = Object.entries(files)
@@ -149,18 +210,23 @@ export function validateBotFiles(files: Record<string, string>): void {
   if (bytes > 2_000_000) throw new Error('Bot package exceeds size limit')
 }
 
-const identityHeader = z.object({ id: ResourceName, config: BotSourcePathSchema.refine(s => s.endsWith('.json')) }).strict()
-const behaviorFields = ['mode', ...Object.keys(agentInferenceSchema.shape), 'agent']
-const botHeader = z.union([
-  identityHeader.extend({ mode: z.literal('service'), ...agentInferenceSchema.shape }),
-  identityHeader.extend({ mode: z.literal('personal'), agent: ResourceName }),
-  // Transitional, whole legacy format only: every behavior field stays in JSON.
-  identityHeader,
-])
+const identityHeader = z.object({
+  id: ResourceName,
+  config: BotSourcePathSchema.refine(s => s.endsWith('.json')).optional(),
+  entry: entryFileSchema.optional(),
+  toolsets: toolsetListSchema.optional(),
+}).strict()
 
-/** BOT.md owns id/config, mode, Service inference or Personal agent, then the prompt.
- * JSON owns subscriptions, bindings, modules, tools and scopes/skills.
- * Whole legacy packages are still read without rewriting frozen deployment bytes.
+const behaviorFields = ['mode', ...Object.keys(agentInferenceSchema.shape), 'agent', 'entry', 'toolsets']
+const botHeader = identityHeader.extend({
+  mode: z.enum(['service', 'personal']).optional(),
+  agent: ResourceName.optional(),
+  ...agentInferenceSchema.shape,
+}).strict()
+
+/** BOT.md owns id, optional config/entry/toolsets/agent/mode/inference, then the prompt.
+ * Optional companion JSON (default bot.json when present) owns subscriptions, bindings, modules, tools and scopes/skills.
+ * Whole legacy packages (with mode in JSON) remain readable without rewriting frozen deployment bytes.
  * Split/duplicate behavior fields are rejected; neither file overrides the other.
  * No module is imported, evaluated or compiled by this pure parser.
  */
@@ -177,11 +243,14 @@ export function parseBotPackage(files: Record<string, string>): { bot: BotDefini
   if (!match) throw new Error('BOT.md requires YAML frontmatter and a prompt')
   const document = parseDocument(match[1]!, { uniqueKeys: true })
   if (document.errors.length) throw new Error('Invalid BOT.md frontmatter')
-  const header = botHeader.parse(document.toJS({ maxAliasCount: 0 }))
-  if (!Object.hasOwn(files, header.config)) throw new Error('Bot config file missing')
-  const config: unknown = JSON.parse(files[header.config]!)
+  const rawHeader = document.toJS({ maxAliasCount: 0 })
+  const header = botHeader.parse(rawHeader)
+  const configPath = header.config ?? (Object.hasOwn(files, 'bot.json') ? 'bot.json' : undefined)
+  if (header.config !== undefined && !Object.hasOwn(files, header.config)) throw new Error('Bot config file missing')
+  const config: unknown = configPath ? JSON.parse(files[configPath]!) : {}
   if (!config || typeof config !== 'object' || Array.isArray(config) || Object.hasOwn(config, 'id') || Object.hasOwn(config, 'prompt')) throw new Error('Bot JSON config must not override identity or prompt')
-  if ('mode' in header) {
+  const headerHasBehavior = behaviorFields.some(key => Object.hasOwn(header, key) && (header as Record<string, unknown>)[key] !== undefined)
+  if (headerHasBehavior) {
     for (const key of behaviorFields) if (Object.hasOwn(config, key))
       throw new Error(`Bot field ${key} belongs only in BOT.md; duplicate or mixed formats are not supported`)
   }
@@ -194,7 +263,17 @@ export function parseBotPackage(files: Record<string, string>): { bot: BotDefini
   if (Array.isArray(bindings) && bindings.some(binding => binding && typeof binding === 'object' && Object.hasOwn(binding, 'services')))
     throw new BotSdkMigrationError('BOT binding.services was removed. Remove it and replace ctx.services.call with direct fetch. Use current-Project secret refs in code; never copy values into source.')
   const { config: _configPath, ...metadata } = header
-  const bot = BotDefinitionSchema.parse({ ...config, ...metadata, prompt: match[2] })
+  const declaredEntry = header.entry
+  const resolvedEntry = resolveBotEntry(files, declaredEntry)
+  if (declaredEntry && !Object.hasOwn(files, declaredEntry)) throw new Error(`BOT entry source missing: ${declaredEntry}`)
+  const hasJsonBehavior = Object.hasOwn(legacy, 'mode') || Object.hasOwn(legacy, 'agent')
+  const bot = BotDefinitionSchema.parse({
+    ...config,
+    ...metadata,
+    ...(resolvedEntry && !declaredEntry ? { entry: resolvedEntry } : {}),
+    prompt: match[2],
+  })
   for (const tool of bot.tools) if (!Object.hasOwn(files, tool.module)) throw new Error(`Tool source missing: ${tool.module}`)
-  return { bot, format: 'mode' in header ? 'frontmatter' : 'legacy-json', configPath: header.config }
+  const isLegacyJson = !headerHasBehavior && hasJsonBehavior
+  return { bot, format: isLegacyJson ? 'legacy-json' : 'frontmatter', configPath: configPath ?? 'bot.json' }
 }

@@ -1,16 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
+import { z } from 'zod'
 import { fetchShim } from './fetch-shim.ts'
 import { botFetchRequest, botFetchResponse, type BotFetchRequest, type BotFetchTransport } from './fetch.ts'
-import { posix } from 'node:path'
-import { build } from 'esbuild'
-import ts from 'typescript'
-import { z } from 'zod'
 import { validateJsonSchema, redact } from '../execution/grants.ts'
 import { credentialScope, sdkSign, type SensitiveSdkOptions } from './sensitive.ts'
 import { executeScript } from '../script-runtime/runtime.ts'
-import { encodeJson, MAX_JSON_BYTES } from '../script-runtime/json-boundary.ts'
-import { parseBot, type BotDefinition, BotSourcePathSchema } from './sdk.ts'
+import { encodeJson } from '../script-runtime/json-boundary.ts'
+import { parseBot, type BotDefinition, BotSourcePathSchema, BotToolNameSchema } from './sdk.ts'
 
 export interface ExecuteBotToolOptions {
   files: Record<string, string>
@@ -22,18 +19,51 @@ export interface ExecuteBotToolOptions {
   /** Recheck current binding/identity/revision before execution AND every callback. */
   authorize(request: { bot: BotDefinition; tool: BotDefinition['tools'][number]; args: Record<string, unknown> }, signal: AbortSignal): void | Promise<void>
   host?(operation: 'wake' | 'watermark' | 'messages' | 'work' | 'send', input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+  /** Regular Project Agent tools exposed on ctx.tools (e.g. read, write, search, exec, invoke_tool). */
+  agentTools?: {
+    names: readonly string[]
+    call(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+  }
   fetch?: BotFetchTransport
   /** Trusted host-selected binding scope, never guest-provided. */
   sensitive?: SensitiveSdkOptions
   channel?(operation: string, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
   storage?(operation: 'get' | 'set' | 'delete', input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
   log?(level: 'info' | 'warn' | 'error', message: string, signal: AbortSignal): void | Promise<void>
-  timeoutMs?: number
+  /** Optional explicit override. Omitted or null means no execution timeout. */
+  timeoutMs?: number | null
+  /** Optional explicit override. Omitted means no call-count cap. */
   maxCalls?: number
+  /** Pre-resolved module/export target (e.g. discovered from entry module). */
+  target?: { module: string; export?: string; toolsetExport?: string; toolKey?: string; description?: string; parameters?: Record<string, unknown> }
 }
 
-const sdkSource = 'export const defineTool = (tool) => tool;'
-const entrySource = (module: string, exported: string, description:string, parameters:Record<string,unknown>) => `
+const BOT_TOOL_MARKER = '__shadowBotTool'
+const BOT_TOOLSET_MARKER = '__shadowBotToolSet'
+
+const sdkSource = `
+export const defineTool = (tool) => {
+  if (!tool || typeof tool !== 'object') throw new TypeError('defineTool requires an object');
+  return Object.freeze({ ...tool, ${BOT_TOOL_MARKER}: true });
+};
+export const defineToolSet = (toolset) => {
+  if (!toolset || typeof toolset !== 'object' || !toolset.tools || typeof toolset.tools !== 'object') {
+    throw new TypeError('defineToolSet requires { tools }');
+  }
+  return Object.freeze({ ...toolset, ${BOT_TOOLSET_MARKER}: true });
+};
+`
+
+const entrySource = (
+  module: string,
+  exported: string | undefined,
+  toolName: string,
+  toolsetExport: string | undefined,
+  toolKey: string | undefined,
+  description: string | undefined,
+  parameters: Record<string, unknown> | undefined,
+  agentToolNames: readonly string[],
+) => `
 import '@shadow/bot-fetch-shim';
 import * as toolModule from ${JSON.stringify('./' + module)};
 import bridge from '@shadow/bot-runtime';
@@ -43,7 +73,21 @@ const rpc = async (kind, name, input = {}) => {
     throw new Error('Bot capability failed');
   }
 };
+const toolNames = ${JSON.stringify(agentToolNames)};
+const toolsTarget = Object.create(null);
+for (const name of toolNames) {
+  toolsTarget[name] = (input = {}) => rpc('tool', name, input && typeof input === 'object' ? input : {});
+}
+const toolsProxy = new Proxy(Object.freeze(toolsTarget), {
+  get(target, prop) {
+    if (typeof prop !== 'string') return undefined;
+    if (Object.prototype.hasOwnProperty.call(target, prop)) return target[prop];
+    if (prop === 'then' || prop === 'toJSON') return undefined;
+    return (input = {}) => rpc('tool', prop, input && typeof input === 'object' ? input : {});
+  },
+});
 const ctx = Object.freeze({
+  tools: toolsProxy,
   ...Object.fromEntries(['wake', 'watermark', 'messages', 'work', 'send'].map(name => [name, Object.freeze({call: input => rpc('host', name, input)})])),
   secrets: Object.freeze({get: secretRef => rpc('secrets', 'get', {secretRef})}),
   crypto: Object.freeze({sign: input => rpc('crypto', 'sign', input), base64url: text => rpc('crypto', 'base64url', {text})}),
@@ -84,83 +128,241 @@ const ctx = Object.freeze({
   log: Object.freeze(Object.fromEntries(['info','warn','error'].map(level => [level, message => rpc('log', level, {message}).then(() => undefined)]))),
   signal: Object.freeze({aborted: false, throwIfAborted() {}}),
 });
+function locateTool() {
+  const tsExport = ${JSON.stringify(toolsetExport ?? null)};
+  const key = ${JSON.stringify(toolKey ?? null)};
+  if (tsExport && key) {
+    const candidate = toolModule[tsExport];
+    if (candidate && candidate.${BOT_TOOLSET_MARKER} && candidate.tools) {
+      if (Array.isArray(candidate.tools)) {
+        return candidate.tools.find(item => item && item.name === key);
+      }
+      return candidate.tools[key];
+    }
+  }
+  const exp = ${JSON.stringify(exported ?? 'default')};
+  const direct = toolModule[exp];
+  if (direct && typeof direct.execute === 'function') return direct;
+  const targetName = ${JSON.stringify(toolName)};
+  for (const [exportKey, value] of Object.entries(toolModule)) {
+    if (!value || typeof value !== 'object') continue;
+    if (value.${BOT_TOOLSET_MARKER} && value.tools) {
+      if (Array.isArray(value.tools)) {
+        const hit = value.tools.find(item => item && item.name === targetName);
+        if (hit) return hit;
+      } else {
+        for (const [k, item] of Object.entries(value.tools)) {
+          if (item && typeof item.execute === 'function' && (item.name ?? k) === targetName) return item;
+        }
+      }
+    } else if (typeof value.execute === 'function' && (value.name ?? (exportKey === 'default' ? targetName : exportKey)) === targetName) {
+      return value;
+    }
+  }
+  return undefined;
+}
 export async function run(args) {
-  const tool = toolModule[${JSON.stringify(exported)}];
+  const tool = locateTool();
   if (!tool || typeof tool.execute !== 'function') throw new Error('Tool export must be defineTool({execute})');
   const canonical = value => Array.isArray(value) ? '['+value.map(canonical).join(',')+']' : value && typeof value === 'object' ? '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}' : JSON.stringify(value);
-  if (tool.description !== undefined && tool.description !== ${JSON.stringify(description)}) throw new Error('Tool description differs from approved declaration');
-  if (tool.parameters !== undefined && canonical(tool.parameters) !== canonical(${JSON.stringify(parameters)})) throw new Error('Tool parameters differ from approved declaration');
+  const expectedDesc = ${JSON.stringify(description ?? null)};
+  const expectedParams = ${JSON.stringify(parameters ?? null)};
+  if (expectedDesc !== null && tool.description !== undefined && tool.description !== expectedDesc) throw new Error('Tool description differs from approved declaration');
+  if (expectedParams !== null && tool.parameters !== undefined && canonical(tool.parameters) !== canonical(expectedParams)) throw new Error('Tool parameters differ from approved declaration');
   return await tool.execute(args, ctx);
 }
 `
 
-/** Bundle virtual package sources only. No plugin resolves or loads host files. */
-async function bundle(files: Record<string, string>, tool: BotDefinition['tools'][number], fetchEnabled: boolean): Promise<string> {
-  const result = await build({
-    entryPoints: ['bot-entry'],
-    bundle: true, write: false, format: 'esm', platform: 'neutral', target: 'es2024', logLevel: 'silent',
-    plugins: [{ name: 'bot-package-only', setup(builder) {
-      builder.onResolve({ filter: /.*/ }, args => {
-        if (args.kind === 'entry-point') return { path: 'entry', namespace: 'bot-entry' }
-        if (args.path === '@shadow/bot-fetch-shim' && args.namespace === 'bot-entry') return { path: 'fetch', namespace: 'bot-fetch' }
-        if (args.path === '@shadow/bot-runtime' && ['bot-entry', 'bot-fetch'].includes(args.namespace)) return { path: args.path, external: true }
-        if (args.path === 'shadow/sdk') return { path: 'sdk', namespace: 'bot-sdk' }
-        if (args.path.startsWith('@shadow/')) throw new Error(`Legacy BOT package removed: ${args.path}. Import shadow/sdk; use fetch directly for HTTPS.`)
-        if (!args.path.startsWith('./') && !args.path.startsWith('../')) throw new Error(`Bot import denied: ${args.path}`)
-        const path = posix.normalize(posix.join(args.namespace === 'bot-files' ? posix.dirname(args.importer) : '', args.path))
-        BotSourcePathSchema.parse(path)
-        if (!Object.hasOwn(files, path) || !/\.(?:[cm]?js|[cm]?ts)$/.test(path)) throw new Error(`Bot source not found: ${path}`)
-        return { path, namespace: 'bot-files' }
-      })
-      builder.onLoad({ filter: /.*/, namespace: 'bot-fetch' }, () => ({contents: fetchEnabled ? fetchShim : `Object.defineProperty(globalThis, 'fetch', {value: async () => { throw new TypeError('BOT fetch is unavailable in this execution mode'); }});`, loader: 'js'}))
-      builder.onLoad({ filter: /.*/, namespace: 'bot-entry' }, () => ({contents: entrySource(tool.module, tool.export ?? 'default',tool.description,tool.parameters), loader: 'js'}))
-      builder.onLoad({ filter: /.*/, namespace: 'bot-sdk' }, () => ({ contents: sdkSource, loader: 'js' }))
-      builder.onLoad({ filter: /.*/, namespace: 'bot-files' }, args => {
-        const contents = files[args.path]!
-        const ast = ts.createSourceFile(args.path, contents, ts.ScriptTarget.Latest, true)
-        const check = (node: ts.Node): void => {
-          if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-            (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) throw new Error('Dynamic module loading denied')
-          ts.forEachChild(node, check)
+const inspectEntrySource = (module: string) => `
+import * as mod from ${JSON.stringify('./' + module)};
+export async function run() {
+  const tools = [];
+  const toolsets = [];
+  const pushTool = (item, fallbackName, exportName, toolsetExport, toolKey) => {
+    if (!item || typeof item !== 'object' || typeof item.execute !== 'function') return;
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : fallbackName;
+    if (!name || name === 'default') throw new Error('BOT tool requires an explicit name or named export');
+    tools.push({
+      name,
+      description: typeof item.description === 'string' && item.description.trim() ? item.description.trim() : name,
+      ...(typeof item.guidance === 'string' && item.guidance.trim() ? { guidance: item.guidance.trim() } : {}),
+      parameters: item.parameters && typeof item.parameters === 'object' && !Array.isArray(item.parameters)
+        ? item.parameters : { type: 'object', properties: {}, additionalProperties: false },
+      module: ${JSON.stringify(module)},
+      ...(exportName !== undefined ? { export: exportName } : {}),
+      ...(toolsetExport ? { toolsetExport, toolKey } : {}),
+    });
+  };
+  for (const [exportKey, value] of Object.entries(mod)) {
+    if (!value || typeof value !== 'object') continue;
+    if (value.${BOT_TOOLSET_MARKER} && value.tools) {
+      const setTools = [];
+      if (Array.isArray(value.tools)) {
+        for (const item of value.tools) {
+          if (!item || typeof item !== 'object' || typeof item.execute !== 'function') continue;
+          const name = typeof item.name === 'string' ? item.name.trim() : '';
+          pushTool(item, name, undefined, exportKey, name);
+          setTools.push({ name, ...(typeof item.guidance === 'string' && item.guidance.trim() ? { guidance: item.guidance.trim() } : {}) });
         }
-        check(ast)
-        return { contents, loader: /\.[cm]?ts$/.test(args.path) ? 'ts' : 'js' }
-      })
-    } }],
-  })
-  // Nonliteral loading cannot bypass the child allowlist; reject esbuild's
-  // unsupported-loading warnings too so dependencies remain reviewable.
-  if (result.warnings.length) throw new Error('Bot tool contains unsupported non-static module loading')
-  const code = result.outputFiles[0]!.text
-  if (Buffer.byteLength(code) > MAX_JSON_BYTES) throw new Error('Bundled bot tool exceeds size limit')
-  return code
+      } else {
+        for (const [k, item] of Object.entries(value.tools)) {
+          if (!item || typeof item !== 'object' || typeof item.execute !== 'function') continue;
+          const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : k;
+          pushTool(item, name, undefined, exportKey, k);
+          setTools.push({ name, ...(typeof item.guidance === 'string' && item.guidance.trim() ? { guidance: item.guidance.trim() } : {}) });
+        }
+      }
+      toolsets.push({
+        id: typeof value.name === 'string' && value.name.trim() ? value.name.trim() : exportKey,
+        ...(typeof value.description === 'string' && value.description.trim() ? { description: value.description.trim() } : {}),
+        ...(typeof value.instruction === 'string' && value.instruction.trim() ? { instruction: value.instruction.trim() } : {}),
+        tools: setTools,
+      });
+    } else if (typeof value.execute === 'function') {
+      pushTool(value, exportKey, exportKey);
+    }
+  }
+  const instruction = typeof mod.instruction === 'string' && mod.instruction.trim() ? mod.instruction.trim() : undefined;
+  return { tools, toolsets, ...(instruction ? { instruction } : {}) };
+}
+`
+
+/** Build the in-memory virtual module map for the worker VM (no esbuild, no host filesystem access). */
+function buildVirtualModules(files: Record<string, string>, fetchEnabled: boolean): Record<string, string> {
+  const modules: Record<string, string> = Object.create(null)
+  modules['shadow/sdk'] = sdkSource
+  modules['@shadow/bot-fetch-shim'] = fetchEnabled
+    ? fetchShim
+    : `Object.defineProperty(globalThis, 'fetch', {value: async () => { throw new TypeError('BOT fetch is unavailable in this execution mode'); }});`
+  for (const [path, contents] of Object.entries(files)) {
+    if (!/\.(?:[cm]?js|[cm]?ts)$/.test(path)) continue
+    BotSourcePathSchema.parse(path)
+    // Preserve migration diagnostic for retired @shadow/<capability> imports.
+    const legacy = /(?:from|import)\s+['"](@shadow\/[^'"]+)['"]/.exec(contents)
+    if (legacy && legacy[1] !== '@shadow/bot-runtime') {
+      throw new Error(`Legacy BOT package removed: ${legacy[1]}. Import shadow/sdk; use fetch directly for HTTPS.`)
+    }
+    modules[path] = contents
+  }
+  return modules
 }
 
-const requestSchema = z.object({ kind: z.enum(['host', 'fetch', 'channel', 'storage', 'log', 'secrets', 'cache', 'crypto']), name: z.string().min(1).max(128), input: z.record(z.unknown()) }).strict()
+export interface DiscoveredBotTool {
+  name: string
+  description: string
+  guidance?: string
+  parameters: Record<string, unknown>
+  module: string
+  export?: string
+  toolsetExport?: string
+  toolKey?: string
+}
+
+export interface DiscoveredBotToolSet {
+  id: string
+  description?: string
+  instruction?: string
+  tools: Array<{ name: string; guidance?: string }>
+}
+
+export interface DiscoveredBotEntry {
+  tools: DiscoveredBotTool[]
+  toolsets: DiscoveredBotToolSet[]
+  instruction?: string
+}
+
+const discoveredToolSchema = z.object({
+  name: BotToolNameSchema,
+  description: z.string().min(1).max(2000),
+  guidance: z.string().max(16_000).optional(),
+  parameters: z.record(z.unknown()),
+  module: BotSourcePathSchema,
+  export: z.string().optional(),
+  toolsetExport: z.string().optional(),
+  toolKey: z.string().optional(),
+}).strict()
+
+const discoveredEntrySchema = z.object({
+  tools: z.array(discoveredToolSchema).max(64),
+  toolsets: z.array(z.object({
+    id: z.string().min(1).max(128),
+    description: z.string().max(2000).optional(),
+    instruction: z.string().max(32_000).optional(),
+    tools: z.array(z.object({ name: BotToolNameSchema, guidance: z.string().max(16_000).optional() }).strict()).max(64),
+  }).strict()).max(32),
+  instruction: z.string().max(32_000).optional(),
+}).strict()
+
+/** Inspect a BOT entry JS/TS file inside an isolated VM subprocess to discover defineTool/defineToolSet exports. */
+export async function inspectBotEntry(
+  files: Record<string, string>,
+  entry: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<DiscoveredBotEntry> {
+  BotSourcePathSchema.parse(entry)
+  if (!Object.hasOwn(files, entry)) throw new Error(`BOT entry source not found: ${entry}`)
+  const virtualModules = buildVirtualModules(files, false)
+  const result = await executeScript({
+    code: inspectEntrySource(entry),
+    args: {},
+    entry: 'run',
+    signal,
+    policy: { kind: 'restricted', imports: [] },
+    virtualModules,
+    timeoutMs: 15_000,
+    maxCalls: 0,
+  })
+  return discoveredEntrySchema.parse(result.value)
+}
+
+const requestSchema = z.object({
+  kind: z.enum(['host', 'fetch', 'channel', 'storage', 'log', 'secrets', 'cache', 'crypto', 'tool']),
+  name: z.string().min(1).max(256),
+  input: z.record(z.unknown()),
+}).strict()
 const keySchema = z.string().min(1).max(256)
 
 /** Host callbacks implement capability-scoped operations, not raw clients or arbitrary paths/URLs.
  * Explicit secret capabilities deliberately expose raw credentials to approved SDK code.
- * A fresh restricted child owns each call.
+ * A fresh restricted child owns each call (Node VM + native stripTypeScriptTypes, no esbuild).
  * No native modules allowed. The existing VM runtime is not an OS sandbox.
  */
 export async function executeBotTool(options: ExecuteBotToolOptions): Promise<unknown> {
   const files = { ...options.files }
   const bot = parseBot(files)
-  const tool = bot.tools.find(t => t.name === options.tool)
-  if (!tool || !options.allowedTools?.includes(tool.name)) throw new Error('Bot tool is not allowed by this binding')
+  const declaredTool = bot.tools.find(t => t.name === options.tool)
+  const target = options.target ?? declaredTool
+  if (!target || !options.allowedTools?.includes(options.tool)) throw new Error('Bot tool is not allowed by this binding')
+  const toolRecord: BotDefinition['tools'][number] = declaredTool ?? {
+    name: options.tool,
+    description: target.description ?? options.tool,
+    parameters: target.parameters ?? { type: 'object', properties: {}, additionalProperties: false },
+    module: target.module,
+    ...(target.export ? { export: target.export } : {}),
+  }
   const args = JSON.parse(encodeJson(options.args, 'bot arguments', true)) as Record<string, unknown>
-  validateJsonSchema(tool.parameters, args)
-  const timeoutMs = z.number().int().min(1).max(60_000).parse(options.timeoutMs ?? 15_000)
-  const maxCalls = z.number().int().min(0).max(128).parse(options.maxCalls ?? 32)
+  validateJsonSchema(toolRecord.parameters, args)
+  const timeoutMs = options.timeoutMs === undefined ? null : options.timeoutMs === null ? null : z.number().int().min(1).parse(options.timeoutMs)
+  const maxCalls = options.maxCalls === undefined ? Number.MAX_SAFE_INTEGER : z.number().int().min(0).parse(options.maxCalls)
   if (typeof options.authorize !== 'function') throw new Error('Bot host authorization is required')
   const authorize = async (signal: AbortSignal) => {
     signal.throwIfAborted()
-    await options.authorize(structuredClone({ bot, tool, args }), signal)
+    await options.authorize(structuredClone({ bot, tool: toolRecord, args }), signal)
     signal.throwIfAborted()
   }
   await authorize(options.signal)
-  const code = await bundle(files, tool, !!options.fetch)
+  const virtualModules = buildVirtualModules(files, !!options.fetch)
+  if (!Object.hasOwn(virtualModules, target.module)) throw new Error(`Bot source not found: ${target.module}`)
+  const code = entrySource(
+    target.module,
+    target.export,
+    options.tool,
+    options.target?.toolsetExport,
+    options.target?.toolKey,
+    declaredTool ? declaredTool.description : options.target?.description,
+    declaredTool ? declaredTool.parameters : options.target?.parameters,
+    options.agentTools?.names ?? [],
+  )
   await authorize(options.signal)
   const sensitiveValues = new Set<string>()
   const remember = (value: unknown): void => {
@@ -176,17 +378,25 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
   const reservations: Array<{ scope: string; key: string; owner: string }> = []
   const streams = new Map<string, { iterator: AsyncIterator<Buffer>; close(): void; remainder?: Buffer; pulling?: boolean }>()
   const uploads = new Map<string, { format: 'text' | 'binary' | null; metadata: string[]; chunks: string[]; padded?: boolean }>()
-  const receipts = new Map<string,{text: string; offset: number}>()
+  const receipts = new Map<string, { text: string; offset: number }>()
   let ended = false
   try {
     const result = await executeScript({
       code, args, entry: 'run', signal: options.signal,
       policy: { kind: 'restricted', imports: ['@shadow/bot-runtime'] },
+      virtualModules,
+      unbounded: true,
       timeoutMs, maxCalls, botFetchFrames: !!options.fetch,
       callModule: async (name, input, signal) => {
         await authorize(signal)
         if (name !== 'bot-runtime') throw new Error('Bot module capability denied')
         const request = requestSchema.parse(input)
+        if (request.kind === 'tool') {
+          if (!options.agentTools) throw new Error('Agent tool bridge unavailable')
+          const value = await options.agentTools.call(request.name, safe(request.input), signal)
+          await authorize(signal)
+          return value
+        }
         if (request.kind === 'secrets') {
           if (!options.sensitive || request.name !== 'get') throw new Error('SDK secret capability denied')
           const { secretRef } = z.object({ secretRef: keySchema }).strict().parse(request.input)
@@ -207,12 +417,12 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
         if (request.kind === 'cache') {
           const sdk = options.sensitive
           if (!sdk) throw new Error('SDK sensitive cache capability denied')
-          const scope = await credentialScope(sdk, tool.module)
+          const scope = await credentialScope(sdk, toolRecord.module)
           await authorize(signal)
           const value = await sdk.cache.call(scope, request.name, request.input, signal)
           if (request.name === 'acquire' && value && typeof value === 'object' && 'owner' in value) reservations.push({ scope, key: keySchema.parse(request.input.key), owner: String(value.owner) })
           await authorize(signal)
-          if (scope !== await credentialScope(sdk, tool.module)) throw new Error('SDK credential rotated')
+          if (scope !== await credentialScope(sdk, toolRecord.module)) throw new Error('SDK credential rotated')
           if (request.name === 'get' || request.name === 'acquire') {
             if (value && typeof value === 'object' && 'value' in value) remember(value.value)
           } else if (request.name === 'set') remember(request.input.value)
@@ -226,7 +436,7 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
           const transport = options.fetch
           const dispatch = async (input: BotFetchRequest, id: string) => {
             const response = botFetchResponse.parse(await transport(input, signal))
-            const {body,stream,close,...metadata} = response
+            const { body, stream, close, ...metadata } = response
             const source = stream ?? Readable.from([Buffer.from(body)])
             const dispose = () => { source.destroy(); close?.() }
             // Register the iterator immediately, including when the guest does
@@ -236,45 +446,45 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
               await authorize(signal)
               if (ended) throw new Error('BOT execution ended')
             } catch (error) { dispose(); throw error }
-            const hasBody = stream !== null && input.method !== 'HEAD' && ![204,205,304].includes(metadata.status)
-            if (hasBody) streams.set(id, {iterator,close:dispose})
+            const hasBody = stream !== null && input.method !== 'HEAD' && ![204, 205, 304].includes(metadata.status)
+            if (hasBody) streams.set(id, { iterator, close: dispose })
             else dispose()
             const text = JSON.stringify(metadata)
-            receipts.set(id,{text,offset:0})
-            return {hasBody,metadataLength:text.length}
+            receipts.set(id, { text, offset: 0 })
+            return { hasBody, metadataLength: text.length }
           }
           if (request.name === 'request') {
-            const {format} = z.object({format:z.enum(['text','binary']).nullable()}).strict().parse(request.input)
+            const { format } = z.object({ format: z.enum(['text', 'binary']).nullable() }).strict().parse(request.input)
             const id = randomUUID()
-            uploads.set(id, {format,metadata:[],chunks:[]})
-            return {id}
+            uploads.set(id, { format, metadata: [], chunks: [] })
+            return { id }
           }
           if (request.name === 'upload') {
-            const {id,part,chunk} = z.object({id:z.string().uuid(),part:z.enum(['metadata','body']),chunk:z.string().min(1).max(8192)}).strict().parse(request.input)
+            const { id, part, chunk } = z.object({ id: z.string().uuid(), part: z.enum(['metadata', 'body']), chunk: z.string().min(1).max(8192) }).strict().parse(request.input)
             const upload = uploads.get(id)
             if (!upload) throw new Error('BOT fetch upload unavailable')
             if (part === 'metadata') { upload.metadata.push(chunk); return null }
             if (upload.format === null) throw new Error('Unexpected BOT fetch body frame')
             if (upload.format === 'binary') {
-              if (upload.padded || Buffer.from(chunk,'base64').toString('base64') !== chunk) throw new Error('Invalid BOT fetch binary frame')
+              if (upload.padded || Buffer.from(chunk, 'base64').toString('base64') !== chunk) throw new Error('Invalid BOT fetch binary frame')
               upload.padded = chunk.endsWith('=')
             }
             upload.chunks.push(chunk)
             return null
           }
-          const { id } = z.object({id:z.string().uuid()}).strict().parse(request.input)
+          const { id } = z.object({ id: z.string().uuid() }).strict().parse(request.input)
           if (request.name === 'dispatch') {
             const upload = uploads.get(id)
             if (!upload) throw new Error('BOT fetch upload unavailable')
             uploads.delete(id)
             const body = upload.chunks.join('')
-            const input = botFetchRequest.parse({...JSON.parse(upload.metadata.join('')),body:upload.format === 'binary' ? {base64:body} : upload.format === 'text' ? body : null})
-            return dispatch(input,id)
+            const input = botFetchRequest.parse({ ...JSON.parse(upload.metadata.join('')), body: upload.format === 'binary' ? { base64: body } : upload.format === 'text' ? body : null })
+            return dispatch(input, id)
           }
           if (request.name === 'metadata') {
             const receipt = receipts.get(id)
             if (!receipt) throw new Error('BOT fetch response metadata unavailable')
-            const chunk = receipt.text.slice(receipt.offset,receipt.offset+8192)
+            const chunk = receipt.text.slice(receipt.offset, receipt.offset + 8192)
             receipt.offset += chunk.length
             if (receipt.offset === receipt.text.length) receipts.delete(id)
             return chunk
@@ -294,7 +504,7 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
             }
             await authorize(signal)
             if (!streams.has(id)) return null
-            const chunk = data.subarray(0,8192)
+            const chunk = data.subarray(0, 8192)
             state.remainder = data.length > chunk.length ? data.subarray(chunk.length) : undefined
             return Array.from(chunk)
           } catch (error) {
