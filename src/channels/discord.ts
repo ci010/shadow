@@ -6,7 +6,7 @@ import type { InputProcessorPolicy } from '../events/input-processor-contract.ts
 import { isDeepStrictEqual } from 'node:util'
 import { extname, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { workspacePath } from '../utils/paths.ts'
+import { workspacePath, streamToUploads } from '../utils/paths.ts'
 import type { Hono } from 'hono'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { OutboundMessage } from '../bus/events.ts'
@@ -649,15 +649,28 @@ export class DiscordChannel extends AbstractChannel {
       const attachments = discordRecord(data).attachments
       const attachment = Array.isArray(attachments) ? attachments.map(discordRecord).find(item => item.id === input.attachmentId) : undefined
       if (!attachment) throw new Error('Attachment not found in the current conversation message.')
-      const bytes = await this.fetchAttachmentBytes(attachment, target.signal, target.discordAttachmentBytes ? 128 * 1024 : undefined)
-      await authorize()
-      this.assertConnection()
-      target.signal.throwIfAborted()
       const filename = typeof attachment.filename === 'string' ? attachment.filename : 'attachment'
-      if (target.discordAttachmentBytes) return { base64: Buffer.from(bytes).toString('base64'), filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
+      const mime = typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream'
+      if (target.discordAttachmentBytes) {
+        const bytes = await this.fetchAttachmentBytes(attachment, target.signal, 128 * 1024)
+        await authorize()
+        this.assertConnection()
+        target.signal.throwIfAborted()
+        return { base64: Buffer.from(bytes).toString('base64'), filename, mime, size: bytes.byteLength }
+      }
       const extension = /^\.[a-zA-Z0-9]{1,16}$/.test(extname(filename)) ? extname(filename) : ''
-      const path = await saveToUploads(this.workspace, target.sessionId ?? this.logicalSessionId(target.chatId), `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`, bytes)
-      return { path, filename, mime: typeof attachment.content_type === 'string' ? attachment.content_type : 'application/octet-stream', size: bytes.byteLength }
+      const saveName = `discord_${input.attachmentId}_${crypto.randomUUID()}${extension}`
+      const saved = await this.streamAttachmentToUploads(
+        attachment,
+        target.sessionId ?? this.logicalSessionId(target.chatId),
+        saveName,
+        target.signal,
+        async () => {
+          await authorize()
+          this.assertConnection()
+        },
+      )
+      return { path: saved.path, filename, mime, size: saved.size }
     }
     if (request.name !== 'discord_history' && request.name !== 'discord_message_get') {
       throw new Error('Operation is not implemented for Discord.')
@@ -1391,22 +1404,33 @@ export class DiscordChannel extends AbstractChannel {
    * Download a Discord attachment, cache it under the session's uploads dir,
    * and return the local relative path (e.g. "uploads/discord_123.png").
    */
-  private async fetchAttachmentBytes(attachment: Record<string, unknown>, signal?: AbortSignal, maxBytes = 25 * 1024 * 1024): Promise<Uint8Array> {
+  private async openAttachmentStream(
+    attachment: Record<string, unknown>,
+    signal?: AbortSignal,
+    maxBytes?: number,
+  ): Promise<ReadableStream<Uint8Array>> {
     if (typeof attachment.url !== 'string') throw new Error('Missing Discord attachment URL')
     const source = new URL(attachment.url)
     if (source.protocol !== 'https:' || source.username || source.password || source.port && source.port !== '443' ||
       !['cdn.discordapp.com', 'media.discordapp.net'].includes(source.hostname) || !source.pathname.startsWith('/attachments/')) {
       throw new Error('Unsupported Discord attachment source')
     }
-    if (typeof attachment.size === 'number' && attachment.size > maxBytes) throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
+    if (maxBytes !== undefined && typeof attachment.size === 'number' && attachment.size > maxBytes) {
+      throw new Error(`Discord attachment exceeds ${maxBytes}-byte limit`)
+    }
     // Never use the authenticated API helper, and never follow a CDN redirect.
     const response = await this.request(source, { signal, redirect: 'error' })
     if (!response.ok) { await response.body?.cancel(); throw new Error(`Discord attachment download failed (${response.status})`) }
-    if (Number(response.headers.get('content-length')) > maxBytes) {
-      await response.body?.cancel(); throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
+    if (maxBytes !== undefined && Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel(); throw new Error(`Discord attachment exceeds ${maxBytes}-byte limit`)
     }
     if (!response.body) throw new Error('Discord attachment response has no body')
-    const reader = response.body.getReader()
+    return response.body
+  }
+
+  private async fetchAttachmentBytes(attachment: Record<string, unknown>, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array> {
+    const body = await this.openAttachmentStream(attachment, signal, maxBytes)
+    const reader = body.getReader()
     const chunks: Uint8Array[] = []
     let size = 0
     try {
@@ -1415,7 +1439,7 @@ export class DiscordChannel extends AbstractChannel {
         const item = await reader.read()
         if (item.done) break
         size += item.value.byteLength
-        if (size > maxBytes) throw new Error(`Discord attachment exceeds ${maxBytes === 25 * 1024 * 1024 ? '25 MiB' : maxBytes + '-byte'} limit`)
+        if (size > maxBytes) throw new Error(`Discord attachment exceeds ${maxBytes}-byte limit`)
         chunks.push(item.value)
       }
       signal?.throwIfAborted()
@@ -1425,6 +1449,17 @@ export class DiscordChannel extends AbstractChannel {
     let offset = 0
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
     return bytes
+  }
+
+  private async streamAttachmentToUploads(
+    attachment: Record<string, unknown>,
+    sessionId: string,
+    saveName: string,
+    signal?: AbortSignal,
+    beforeCommit?: () => Promise<void> | void,
+  ): Promise<{ path: string; size: number }> {
+    const body = await this.openAttachmentStream(attachment, signal)
+    return streamToUploads(this.workspace, sessionId, saveName, body, { signal, beforeCommit })
   }
 
   private async downloadAttachment(
@@ -1437,17 +1472,14 @@ export class DiscordChannel extends AbstractChannel {
     if (!url || !filename) return null
 
     try {
-      const buf = await this.fetchAttachmentBytes(attachment, signal)
-
       const ext = extname(filename) || ''
       const saveName = `discord_${attachment.id ?? Date.now()}${ext}`
-      this.assertConnection()
-      signal?.throwIfAborted()
-      const relativePath = await saveToUploads(
-        this.workspace,
+      const { path: relativePath } = await this.streamAttachmentToUploads(
+        attachment,
         sessionId,
         saveName,
-        buf,
+        signal,
+        () => { this.assertConnection() },
       )
       console.info(`[discord] Cached attachment to ${relativePath}`)
 

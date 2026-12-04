@@ -605,9 +605,10 @@ invoke_tool({ name: "feishu_history", args: { pageToken: "<nextPageToken>" } })
 invoke_tool({ name: "feishu_message_get", args: { messageId: "<native Feishu message ID>" } })
 ```
 
-Discord attachment downloads refresh the message before selecting the attachment ID and
-return `path` (session-relative `uploads/...`), original `filename`, `mime`, and actual
-byte `size`. The 25 MiB limit applies both to declared and streamed sizes. Only HTTPS
+Discord attachment downloads refresh the message before selecting the attachment ID,
+stream directly to a temporary file and atomically rename into `uploads/`, returning
+`path` (session-relative `uploads/...`), original `filename`, `mime`, and actual
+byte `size`. Only HTTPS
 Discord attachment CDN hosts are allowed; redirects are rejected and Bot credentials
 are never sent to the CDN. Files remain untrusted external content. This operation
 is not added to the separate closed integration-history registry.

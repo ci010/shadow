@@ -1,6 +1,6 @@
 import { discordAttachmentArguments } from '../channels/operations.ts'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Hono } from 'hono'
@@ -16,7 +16,7 @@ import type { ChannelOperationContext } from '../channels/operations.ts'
 import type { ChannelId } from '../channels/setup-contract.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { SessionState } from '../sessions/session-store.ts'
-import { readMediaFile } from '../utils/paths.ts'
+import { readMediaFile, sessionWorkspacePath } from '../utils/paths.ts'
 import { channelMessageInput, inputContext } from '../sessions/input.ts'
 import type { ExecutionContext } from './context.ts'
 import { channelTools, ChannelOperationsTool, DiscordHistoryTool, DiscordMessageGetTool, DiscordAttachmentDownloadTool } from './channel.ts'
@@ -496,8 +496,35 @@ test('attachment download refreshes message, writes exact session bytes, and rej
     f.single({ ...message(), attachments: [{ ...attachment, url }] })
     await assert.rejects(tool.execute(args, f.context()), /Unsupported/)
   }
-  f.single({ ...message(), attachments: [{ ...attachment, size: 26 * 1024 * 1024 }] })
-  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
+  // Streamed download > 25 MiB succeeds via temp file + atomic rename, leaving no .tmp-* files behind.
+  const largeSize = 26 * 1024 * 1024
+  const chunk = new Uint8Array(1024 * 1024)
+  chunk.fill(0x5a)
+  f.single({ ...message(), attachments: [{ ...attachment, size: largeSize }] })
+  f.cdn(() => new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < 26; i++) controller.enqueue(chunk)
+      controller.close()
+    },
+  }), { headers: { 'content-length': String(largeSize) } }))
+  const largeResult = JSON.parse(await tool.execute(args, f.context()))
+  assert.equal(largeResult.size, largeSize)
+  const uploadsDir = join(sessionWorkspacePath(f.workspace, f.context().sessionId), 'uploads')
+  const entriesAfterLarge = await readdir(uploadsDir)
+  assert.ok(entriesAfterLarge.every(name => !name.startsWith('.tmp-')), 'temp file must be renamed away after commit')
+  assert.equal((await readMediaFile(f.workspace, f.context().sessionId, largeResult.path)).data.byteLength, largeSize)
+
+  // Mid-stream abort/failure cleans up the temporary file and never creates the final file.
+  f.single({ ...message(), attachments: [attachment] })
+  f.cdn(() => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3]))
+      controller.error(new Error('stream interrupted'))
+    },
+  })))
+  await assert.rejects(tool.execute(args, f.context()), /stream interrupted/)
+  assert.ok((await readdir(uploadsDir)).every(name => !name.startsWith('.tmp-')), 'temp file must be removed on stream error')
+
   f.single({ ...message(), channel_id: '999', attachments: [attachment] })
   await assert.rejects(tool.execute(args, f.context()))
   f.single({ ...message(), attachments: [attachment] })
@@ -505,15 +532,12 @@ test('attachment download refreshes message, writes exact session bytes, and rej
     f.cdn(() => new Response(null, { status, headers: { location: 'http://127.0.0.1/' } }))
     await assert.rejects(tool.execute(args, f.context()), /download failed/)
   }
-  f.cdn(() => new Response('x', { headers: { 'content-length': String(26 * 1024 * 1024) } }))
-  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
-  f.cdn(() => new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(26 * 1024 * 1024)); controller.close() } })))
-  await assert.rejects(tool.execute(args, f.context()), /25 MiB/)
   f.roles[0].permissions = String(P.view)
   await assert.rejects(tool.execute(args, f.context()), /Read Message History/)
   await assert.rejects(tool.execute(args, { ...f.context(), senderId: '999' }), /authorized/)
   await assert.rejects(tool.execute(args, { ...f.context(), remoteWorkdir: {} }), /remote workdirs/)
   await assert.rejects(tool.execute(args, { ...f.context(), signal: AbortSignal.abort() }), /abort/i)
+  assert.ok((await readdir(uploadsDir)).every(name => !name.startsWith('.tmp-')), 'temp file must never linger after rejections')
 })
 
 

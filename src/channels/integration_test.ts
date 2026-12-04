@@ -1574,7 +1574,7 @@ test('managed Discord discovers and reads the built-in API guide without source 
   assert.match(result('sdk-resource'), /ctx.crypto.sign/)
   assert.match(result('api-guide'), /Discord API for managed Service BOTs/)
   assert.match(result('api-guide'), /ctx.channel.call/)
-  assert.match(result('api-guide'), /25 MiB/)
+  assert.match(result('api-guide'), /streaming the attachment/)
   assert.match(result('api-guide'), /preEpoch/)
   assert.deepEqual(JSON.parse(result('api-page')).lines, ['name: discord-api'])
   for (const id of ['api-other', 'skill-denied', 'source-denied']) assert.match(result(id), /outside the authorized service scope/)

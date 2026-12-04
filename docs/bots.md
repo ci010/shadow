@@ -614,8 +614,8 @@ The common guest context is deliberately capability-backed:
   `discord_attachment_download` through the same live authorization wrappers.
   SDK methods do not depend on the binding's model-visible `tools` list.
   For example, `await ctx.channel.call('discord_attachment_download',
-  {messageId: '123', attachmentId: '456'})` refreshes the attachment URL and saves
-  bytes in the calling session's uploads (25 MiB maximum; no caller URL accepted).
+  {messageId: '123', attachmentId: '456'})` refreshes the attachment URL and streams
+  bytes via a temporary file into the calling session's uploads (no caller URL accepted).
   Optional `channelId` requires the existing reviewed `discordHistory` scope;
   downloads enforce its caller/Bot visibility, equivalent output audience and
   `preEpoch` restriction before fetching bytes. Public thread discovery remains

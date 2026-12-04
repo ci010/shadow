@@ -1,8 +1,10 @@
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
 import { projectDataPaths, projectStoragePath } from './data-paths.ts'
 import { resolveLegacyProjectPath } from '../storage/legacy-paths.ts'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { finished } from 'node:stream/promises'
 
 /**
  * Remove stale legacy tool-result temp files older than `maxAgeMs` from `<Project Home>/tmp/`.
@@ -151,6 +153,80 @@ export async function saveToUploads(
   await mkdir(uploadsDir, { recursive: true })
   await writeFile(join(uploadsDir, filename), data)
   return `uploads/${filename}`
+}
+
+/**
+ * Stream a Web ReadableStream directly into a temporary file under the
+ * session's `uploads/` directory, then optionally verify before atomically
+ * renaming it to the final destination. Cleans up the temp file on any error.
+ */
+export async function streamToUploads(
+  workspace: string,
+  sessionId: string,
+  filename: string,
+  body: ReadableStream<Uint8Array>,
+  options?: {
+    signal?: AbortSignal
+    beforeCommit?: (size: number) => Promise<void> | void
+  },
+): Promise<{ path: string; size: number }> {
+  const uploadsDir = join(sessionWorkspacePath(workspace, sessionId), 'uploads')
+  await mkdir(uploadsDir, { recursive: true })
+  const finalPath = join(uploadsDir, filename)
+  const tempPath = join(uploadsDir, `.tmp-${randomUUID()}-${filename}`)
+  const reader = body.getReader()
+  const out = createWriteStream(tempPath, { flags: 'wx' })
+  let size = 0
+  let streamError: unknown = null
+  const onError = (err: unknown) => {
+    if (streamError === null) streamError = err
+  }
+  out.on('error', onError)
+  const waitForDrain = () => new Promise<void>((resolveDrain, rejectDrain) => {
+    if (streamError !== null) return rejectDrain(streamError)
+    const cleanup = () => {
+      out.off('drain', onDrain)
+      out.off('error', onErr)
+      out.off('close', onClose)
+      options?.signal?.removeEventListener('abort', onAbort)
+    }
+    const onDrain = () => { cleanup(); resolveDrain() }
+    const onErr = (err: unknown) => { cleanup(); rejectDrain(err) }
+    const onClose = () => { cleanup(); rejectDrain(streamError ?? new Error('Upload write stream closed unexpectedly')) }
+    const onAbort = () => { cleanup(); rejectDrain(options?.signal?.reason ?? new Error('Aborted')) }
+    out.once('drain', onDrain)
+    out.once('error', onErr)
+    out.once('close', onClose)
+    options?.signal?.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    while (true) {
+      options?.signal?.throwIfAborted()
+      if (streamError !== null) throw streamError
+      const item = await reader.read()
+      if (item.done) break
+      const chunk = item.value
+      size += chunk.byteLength
+      if (!out.write(chunk)) await waitForDrain()
+    }
+    options?.signal?.throwIfAborted()
+    if (streamError !== null) throw streamError
+    out.end()
+    await finished(out)
+    options?.signal?.throwIfAborted()
+    if (options?.beforeCommit) await options.beforeCommit(size)
+    options?.signal?.throwIfAborted()
+    await rename(tempPath, finalPath)
+    return { path: `uploads/${filename}`, size }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    out.destroy()
+    await finished(out).catch(() => {})
+    await rm(tempPath, { force: true }).catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
 }
 
 /**

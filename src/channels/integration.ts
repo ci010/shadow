@@ -745,7 +745,7 @@ export class DiscordIntegration implements ConversationPolicies {
     }
     for (const name of DISCORD_READ_OPERATIONS) base.register({
       name, readonly: name !== 'discord_attachment_download', description: name === 'discord_attachment_download'
-        ? 'Download an attachment by messageId and attachmentId (no URL) into the calling session uploads, maximum 25 MiB. Returns path, filename, mime, size; path is not a script filesystem grant. Optional channelId requires reviewed history scope; caller/Bot visibility, output audience and preEpoch restrictions apply before downloading.'
+        ? 'Download an attachment by messageId and attachmentId (no URL) into the calling session uploads (streamed via temp file + rename). Returns path, filename, mime, size; path is not a script filesystem grant. Optional channelId requires reviewed history scope; caller/Bot visibility, output audience and preEpoch restrictions apply before downloading.'
         : 'Read one bounded Discord history page/message or discover public threads in the exact reviewed channel scope. query is literal within one page. Archived discovery uses archiveBefore timestamps, active discovery is a single bounded response. Caller, Bot and output audience are checked live. Private threads are excluded.',
       parameters: name === 'discord_history'
         ? { type: 'object', properties: { limit: { type: 'integer', description: '1 to 100 messages.' }, before: { type: 'string' }, channelId:{type:'string'}, query:{type:'string'}, threads:{type:'string',enum:['active','archived']},archiveBefore:{type:'string'},threadAfter:{type:'string'} }, additionalProperties: false }
