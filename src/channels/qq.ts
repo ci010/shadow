@@ -162,7 +162,7 @@ export class QQChannel extends AbstractChannel {
   override async onMessage(msg: OutboundMessage): Promise<void> {
     const target = parseChatId(msg.chatId)
     if (target?.kind === 'group' || target?.kind === 'c2c') {
-      if (msg.event !== 'response' || (!msg.done && !msg.yieldRequest)) return
+      if (msg.event !== 'response' || !msg.done) return
     }
     await super.onMessage(msg)
   }

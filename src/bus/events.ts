@@ -130,8 +130,6 @@ export interface OutboundMessage {
   /** Recorded author envelope for a peer message, not assistant response text. */
   sessionMessage?: import('../providers/provider.ts').ChatMessage
   responseContext?: import('../sessions/response-context.ts').ResponseContext
-  /** Structured decision, separate from ordinary progressive response output. */
-  yieldRequest?: import('../sessions/yield-contract.ts').YieldRequest
   /**
    * When true, signals that this is the final message for this queryId.
    * The channel manager will release any stored message-ID tracking for this query.

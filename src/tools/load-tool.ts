@@ -31,7 +31,6 @@ import { chromeToolAllowed } from '../browser/chrome-contract.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { BrowserSetupTool } from './browser-setup.ts'
 import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
-import type { BrowserApprovalVerifier } from '../browser/migration-consent.ts'
 import type { VirtualEntry, VirtualListOptions } from '../vfs/virtual-fs.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
 import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js'
@@ -242,12 +241,11 @@ export class ImportTool implements Tool {
     private canLoad?: (entry: LoadableEntry) => boolean,
     private resolveFolder?: (id: string) => { id: string; path: string } | undefined,
     sharedChrome?: SharedChrome,
-    verifyBrowserApproval?: BrowserApprovalVerifier,
   ) {
     this.sharedChrome = sharedChrome ?? new SharedChrome(resolve(workspace, 'browser-profiles'))
     this.builtins = new Map(loadable)
     this.projectId = this.scope?.projectId ?? browserProjectId
-    this.browserMigration = new BrowserMigrationGateway(resolve(workspace, 'browser-migration'), this.sharedChrome, verifyBrowserApproval, undefined, this.projectId)
+    this.browserMigration = new BrowserMigrationGateway(resolve(workspace, 'browser-migration'), this.sharedChrome, undefined, this.projectId)
     if (this.scope && browserProjectId && browserProjectId !== this.projectId) {
       throw new Error('Import tool Chrome project binding mismatch')
     }

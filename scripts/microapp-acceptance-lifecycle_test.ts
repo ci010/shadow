@@ -20,7 +20,6 @@ const fixtureDefinition = 'Publish the inert **Timeline** fixture without claimi
 test('timeline fixture Work can be snapshotted for app publication', async () => withTempWorkspace(async home => {
   const work = appWorkScopeSchema.parse({ key: 'work:d4557ed7-e276-52d1-8beb-59d95f7d7e39', revision: 1, definition: fixtureDefinition })
   const service = new MicroApps('fixture', home, () => { throw new Error('No model expected') }, () => 'fixture', {
-    ownerSession: id => id, ask: async () => { throw new Error('No approval expected') },
     notify: async () => {}, evidence: async () => {}, work: () => [work],
   })
   try {

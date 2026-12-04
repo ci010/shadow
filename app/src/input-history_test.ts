@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { inlineInputQuestions } from './input-history.ts'
-import { inlineYieldDecisions } from './yield-history.ts'
 import type { InputRequest } from '../../src/sessions/input-request.ts'
 import type { ToolActivityMessage } from './tool-activity.ts'
 const at = '2026-10-12T08:00:00.000Z'
@@ -16,7 +15,6 @@ test('restored input calls pair answers by tool id, including out-of-order resul
   assert.equal(history.entries.get(1)?.answer?.text, 'Tomorrow')
   assert.deepEqual(history.entries.get(0)?.answer?.media, ['/uploads/report.txt'])
   assert.deepEqual([...history.excluded], [0, 3, 1, 2])
-  assert.equal(inlineYieldDecisions(messages).entries.size, 0)
 })
 
 test('only live pending establishes waiting; clearing it never fabricates an answer', () => {

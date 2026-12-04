@@ -298,15 +298,13 @@ Read the exact returned skill path before using its instructions or tools.
 
 Read existing Work via \`v:works/overview\` when relevant to the investigation. Do not update it.
 
-### Questions and decisions
+### Questions
 
-Resolve routine implementation choices yourself. Use ask(kind=input) for missing information, never permission; use ask(kind=decision) for unresolved outcome, scope, budget, permission, or material-risk choices.
+Resolve routine implementation choices yourself. Use \`ask({questions:[{content, options}, ...]})\` for inline clarification rounds (direct Web general conversations) or \`ask({question})\` for plain-text input.
 
-Verify the premise, explain the user-facing consequence, and recommend an option. For decisions, offer two distinct choices and a matching default, then wait. A default is not permission to proceed early; approved:false allows only investigation and authorized unaffected work.
+Verify the premise, explain the user-facing consequence, and recommend an option.
 
-Respect custom answers without treating them as approval of the original proposal. If a recorded premise becomes false, invalidate the decision and reassess dependent choices; use reconsiders when asking again.
-
-Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.
+Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer. Messages and final responses do not resolve pending requests.
 
 ### Peer conversations
 
@@ -350,15 +348,13 @@ Read the exact returned skill path before using its instructions or tools.
 
 Read/list/search Work via \`v:works/overview\`; writes use dynamic \`work_create\`, \`work_update\`, \`work_assign\`, \`work_review\`, \`work_link\`, \`work_note_create\` through invoke_tool with typed fields, not action/data. Prefer Work for durable shared facts: deliverables, dependencies, blockers and responsibility. Reuse relevant Work before creating it; one-off exchanges need no record. Read \`v:skills/work-coordination\` when shared state or recovery is needed. Update only meaningful changes; rely on targeted Work notifications rather than duplicate messages. Comments are silent unless the assignee asks to notify the manager; manager replies notify the original author and never authorize action. Work is not a prerequisite or permission; completion is not human acceptance. Keep shared state/results in summary and transient planning in the session.
 
-### Questions and decisions
+### Questions
 
-Resolve routine implementation choices yourself. Use ask(kind=input) for missing information, never permission; use ask(kind=decision) for unresolved outcome, scope, budget, permission, or material-risk choices.
+Resolve routine implementation choices yourself. Use \`ask({questions:[{content, options}, ...]})\` for inline clarification rounds (direct Web general conversations) or \`ask({question})\` for plain-text input.
 
-Verify the premise, explain the user-facing consequence, and recommend an option. For decisions, offer two distinct choices and a matching default, then wait. A default is not permission to proceed early; approved:false allows only investigation and authorized unaffected work.
+Verify the premise, explain the user-facing consequence, and recommend an option.
 
-Respect custom answers without treating them as approval of the original proposal. If a recorded premise becomes false, invalidate the decision and reassess dependent choices; use reconsiders when asking again.
-
-Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.
+Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer. Messages and final responses do not resolve pending requests.
 
 ### Peer conversations
 
@@ -739,15 +735,13 @@ Use sql to discover Project conventions when relevant. Convention writes require
 - The bridge keeps calls on one resolved workspace and cannot run JavaScript recursively. Nested OS \`exec\` requires an explicit shell and existing permission.
 - JavaScript: use direct \`write\` for ordinary edits and direct \`exec\` for one command. Use \`shell: "javascript"\` for dependent read → write → test steps using admitted tool globals like \`await read({ path: "notes.txt" })\` without imports. Use direct calls for lifecycle or lazy tools; do not use scripts to bypass tool permissions or routine session metadata writes. \`infer()\` handles semantic judgments, not deterministic work. Read \`javascript-scripting\` first for API, budgets, errors and direct-only boundaries.
 
-### Questions and decisions
+### Questions
 
-Resolve routine implementation choices yourself. Use ask(kind=input) for missing information, never permission; use ask(kind=decision) for unresolved outcome, scope, budget, permission, or material-risk choices.
+Resolve routine implementation choices yourself. Use \`ask({questions:[{content, options}, ...]})\` for inline clarification rounds (direct Web general conversations) or \`ask({question})\` for plain-text input.
 
-Verify the premise, explain the user-facing consequence, and recommend an option. For decisions, offer two distinct choices and a matching default, then wait. A default is not permission to proceed early; approved:false allows only investigation and authorized unaffected work.
+Verify the premise, explain the user-facing consequence, and recommend an option.
 
-Respect custom answers without treating them as approval of the original proposal. If a recorded premise becomes false, invalidate the decision and reassess dependent choices; use reconsiders when asking again.
-
-Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.
+Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer. Messages and final responses do not resolve pending requests.
 
 ### Executions
 
@@ -811,15 +805,13 @@ Read the exact returned skill path before using its instructions or tools.
 
 
 
-### Questions and decisions
+### Questions
 
-Resolve routine implementation choices yourself. Use ask(kind=input) for missing information, never permission; use ask(kind=decision) for unresolved outcome, scope, budget, permission, or material-risk choices.
+Resolve routine implementation choices yourself. Use \`ask({questions:[{content, options}, ...]})\` for inline clarification rounds (direct Web general conversations) or \`ask({question})\` for plain-text input.
 
-Verify the premise, explain the user-facing consequence, and recommend an option. For decisions, offer two distinct choices and a matching default, then wait. A default is not permission to proceed early; approved:false allows only investigation and authorized unaffected work.
+Verify the premise, explain the user-facing consequence, and recommend an option.
 
-Respect custom answers without treating them as approval of the original proposal. If a recorded premise becomes false, invalidate the decision and reassess dependent choices; use reconsiders when asking again.
-
-Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.
+Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer. Messages and final responses do not resolve pending requests.
 
 - Review a fixed revision with \`task(action:review,sessionId,revision,outcome:pass|changes_requested|blocked,content)\`. Only the designated reviewer may decide. Changes automatically rerun the worker; only PASS delivers success. Failure or exhausted rounds escalate; Work is unchanged.
 `;

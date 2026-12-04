@@ -14,7 +14,6 @@ import { Tools } from '../tools/registry.ts'
 import { SessionManager } from './session-manager.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { channelSessionId } from '../bus/events.ts'
-import { YieldManager } from './yield.ts'
 import { createProjectScope, getProjectScope } from '../projects/scope.ts'
 
 test('project manager persists ownership and rejects foreign lineage, folders, input and bot addresses', async t => {
@@ -104,20 +103,3 @@ test('project manager persists ownership and rejects foreign lineage, folders, i
   })
 })
 
-test('multi-instance bot yield decisions retain the exact bot session and platform', async () => {
-  const id = channelSessionId({ projectId: 'org-a', botInstanceId: 'qq-a', platform: 'qq', conversationId: 'shared-room' })
-  const other = channelSessionId({ projectId: 'org-a', botInstanceId: 'qq-b', platform: 'qq', conversationId: 'shared-room' })
-  const manager = new YieldManager({
-    getState: sessionId => ({ sessionId, segmentIndex: 0, projectId: 'org-a' }),
-    getPolicy: () => ({ timeoutMs: null }), notifyUser: async () => {}, notifyParent: async () => {},
-  })
-  const question = { question: 'Continue?', options: ['Yes', 'No', 'Stop'] as [string, string, string], defaultOption: 'Yes' }
-  const pending = manager.ask(id, question, new AbortController().signal, { channel: 'qq', senderId: 'user' })
-  const request = manager.get(id)!
-  assert(request)
-  assert.throws(() => manager.answerChannel(other, request.id, 'Yes', 'qq', 'user'), /session/)
-  manager.answerChannel(id, request.id, 'Yes', 'qq', 'user')
-  assert.equal((await pending).option, 'Yes')
-  await assert.rejects(manager.ask(id, question, new AbortController().signal), /initiating human/)
-  manager.stop()
-})

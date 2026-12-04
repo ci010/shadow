@@ -7,7 +7,6 @@ import type { WorkNoteReceipt } from '../initiatives/work-note.ts'
 import type { InitiativeStore } from '../initiatives/store.ts'
 import { WORK_DEFINITION_GUIDANCE } from '../initiatives/work-definition.ts'
 import { WorkConflict, workDefinitionSchema, workProgressSchema, workCompletionSummaryIssue, type WorkActor, type WorkRecord, type WorkStamp } from '../initiatives/work-contract.ts'
-import type { YieldRequest } from './yield-contract.ts'
 import { decisionEvidenceSchema } from './decision-brief.ts'
 import type { SessionState } from './session-store.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -235,11 +234,6 @@ export class WorkAlignment implements WorkToolGuard {
       return record?.revision === node.revision && (node.assignmentRevision === undefined
         || record.assignmentRevision === node.assignmentRevision)
     })
-  }
-
-  currentDecision(request: YieldRequest): boolean {
-    if (request.workContext && !this.currentContext(request.workContext)) return false
-    return this.current(request.workStamps ?? [])
   }
 
   prompt(sessionId: string, _context?: ExecutionContext): string {

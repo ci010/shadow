@@ -9,7 +9,6 @@ import type { Hono } from 'hono'
 import type { DeliveryReceipt, ReceiveChannelMessage, ReceiveChannelPolicy, RunChannelPolicy } from '../sessions/input.ts'
 import type { ChannelState } from './setup-contract.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
-import type { YieldRequest } from '../sessions/yield-contract.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { getProjectScope, type ProjectScope } from '../projects/scope.ts'
 import type { ChannelOperation, ChannelOperationRequest, ChannelOperationTarget } from './operations.ts'
@@ -82,7 +81,6 @@ export interface BaseChannel {
   readonly operationNames?: readonly ChannelOperation[]
   executeOperation?(request: ChannelOperationRequest, target: ChannelOperationTarget): Promise<unknown>
   setDecisionHandler?(handler: ChannelDecisionHandler): void
-  presentDecision?(chatId: string, request: YieldRequest, content: string): Promise<void>
   presentDecisionText?(chatId: string, content: string, replyTo?: string): Promise<void>
 
   /** Start listening for messages (long-running). Receives the gateway Hono app so the channel can register its own routes. */
@@ -252,10 +250,6 @@ export abstract class AbstractChannel implements BaseChannel {
     return this.decisionHandler({
       ...decision, ...(this.botScope ? { channelAddress: this.address(decision.chatId) } : {}),
     })
-  }
-
-  async presentDecision(chatId: string, _request: YieldRequest, content: string): Promise<void> {
-    await this.presentDecisionText(chatId, content)
   }
 
   async presentDecisionText(chatId: string, content: string, replyTo?: string): Promise<void> {

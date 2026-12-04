@@ -35,7 +35,6 @@ import MessageCopyActions from '/src/components/MessageCopyActions.vue';
 import {renderAnswerHtml} from '/src/answer-html.ts';
 import {computed} from 'vue';
 import {captureHistoryScroll,historyRevealRow,useProgressiveHistory} from '/src/progressive-history.ts';
-import YieldDecision from '/src/components/YieldDecision.vue';
 import MessageHistoryRail from '/src/components/MessageHistoryRail.vue';
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 try {
@@ -156,7 +155,7 @@ try {
     const reveal=async(index,signal)=>progressive.reveal(historyRevealRow(index,rows.value,new Map(),decisionAfter.value)?.key ?? '',signal);
     const render=text=>{progressiveCalls++;return DOMPurify.sanitize(marked.parse(text))};
     return ()=>h('main',[
-      h('div',{ref:container,style:'height:100px;overflow:auto'},progressive.mountedRows.value.flatMap(row=>[h(MarkdownContent,{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key,text:row.text,renderContent:render,style:'display:block;height:40px'}),...(showDecision.value && decisionAfter.value.has(row.idx) ? [h(YieldDecision,{key:'external-decision',decision,'data-msg-idx':99})] : [])])),
+      h('div',{ref:container,style:'height:100px;overflow:auto'},progressive.mountedRows.value.flatMap(row=>[h(MarkdownContent,{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key,text:row.text,renderContent:render,style:'display:block;height:40px'}),...(showDecision.value && decisionAfter.value.has(row.idx) ? [h('article',{key:'external-decision','data-msg-idx':99},decision.question)] : [])])),
       h(MessageHistoryRail,{entries:[...rows.value.map(row=>({index:row.idx,kind:'user',label:'User',source:'User',preview:row.text,timestamp:'2026-01-01T00:00:00Z'})),...(showDecision.value ? [{index:99,kind:'decision',label:'Decision',source:'User',preview:decision.question,timestamp:'2026-01-01T00:00:00Z'}] : [])],container:container.value,active:enabled.value,reveal})
     ])
   }});

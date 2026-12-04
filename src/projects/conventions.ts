@@ -6,19 +6,14 @@ import { z } from 'zod'
 import { parseSql, type Statement, type Value } from '../initiatives/sql.ts'
 import type { WorkRecord } from '../initiatives/work-contract.ts'
 import { parseDecisionEvidence, type DecisionEvidence } from '../sessions/decision-brief.ts'
-import { parseYieldReference, type YieldReference } from '../sessions/yield-contract.ts'
 
-export type ConventionSource = DecisionEvidence | ({ kind: 'decision' } & YieldReference)
+export type ConventionSource = DecisionEvidence
 export interface ConventionAuthority {
   source: ConventionSource
   quote: string
 }
 
 export function parseConventionSource(value: unknown): ConventionSource {
-  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'decision') {
-    const { kind: _, ...reference } = value
-    return { kind: 'decision', ...parseYieldReference(reference) }
-  }
   const source = parseDecisionEvidence(value)
   if (source.kind !== 'user') throw new TypeError('Project conventions require a recorded human instruction, not a tool observation.')
   return source
@@ -183,9 +178,8 @@ export class ProjectConventions {
     const expected = statement.operation === 'INSERT' ? `Add Project convention ${id}: ${text}`
       : statement.operation === 'UPDATE' ? `Update Project convention ${id} at revision ${oldRevision}: ${text}`
         : `Remove Project convention ${id} at revision ${oldRevision}: ${text}`
-    if (authority.source.kind === 'decision' ? authority.quote !== expected
-      : statement.operation !== 'DELETE' && authority.quote !== text) {
-      throw new Error(`Convention content must quote the current human instruction exactly, or have a human-selected decision option exactly matching: ${expected}`)
+    if (statement.operation !== 'DELETE' && authority.quote !== text) {
+      throw new Error(`Convention content must quote the current human instruction exactly.`)
     }
     const now = new Date().toISOString()
     const revision = oldRevision + 1

@@ -1,10 +1,9 @@
 import type { ProjectWorkOverview } from '../../src/projects/work-overview.ts'
 import { projectTopics, projectFocusGroups } from './project-topic-history.ts'
-import type { YieldDecisionRecord } from '../../src/sessions/yield-contract.ts'
 export type OverviewNode = { id: string; title: string; kind: string; at: string; authority: string; evidence: string; workKey?: string; sessionId?: string; detail?: string; status?: string; parentId?: string }
 export type OverviewEdge = { from: string; to: string; kind: 'hierarchy' | 'dependency' | 'precedence' | 'context' | 'reference' | 'reconsiders' | 'causal'; evidence: string }
 /** References provide context, not proof of causal impact. Dates only order events. */
-export function overviewGraph(data: ProjectWorkOverview, history: YieldDecisionRecord[] = []) {
+export function overviewGraph(data: ProjectWorkOverview, history: readonly unknown[] = []) {
   if (data.focus?.presentationVersion === 1 || data.focus?.result.groups.some(group => group.cards !== undefined)) {
     const nodes: OverviewNode[] = [], edges: OverviewEdge[] = []
     for (const [index, group] of data.focus.result.groups.entries()) {
@@ -67,22 +66,6 @@ export function overviewGraph(data: ProjectWorkOverview, history: YieldDecisionR
       nodes.push({ id, parentId: item.key, title: item.summary, kind: 'result', at: item.changedAt, authority: 'reported', evidence: `${item.key} notes.summary v${item.sequence}`, workKey: item.key })
       edges.push({ from: item.key, to: id, kind: 'context', evidence: 'Saved report; not user acceptance or proof of impact.' })
     }
-  }
-  const decisionId = (session: string, physical: string, request: string) => `decision:${session}/${physical}/${request}`
-  for (const record of history) {
-    const request = record.request, id = decisionId(request.sessionId, request.origin?.physicalId ?? '', request.id)
-    if (childSessions.has(request.sessionId)) continue
-    if (nodes.some(node => node.id === id)) continue
-    const owner = [...(request.workContext?.path ?? [])].reverse().find(context => data.items.some(item => item.key === context.key))?.key
-      ?? data.items.find(item => item.key === data.sessions.find(session => session.sessionId === request.sessionId)?.workKey || item.observation?.sessionId === request.sessionId || item.assignee === request.sessionId)?.key
-      ?? nodes.find(node => node.sessionId === request.sessionId && node.kind === 'topic')?.id
-    nodes.push({ id, parentId: owner, title: request.question, kind: record.answer ? 'decision' : 'question', at: record.answer?.answeredAt ?? request.createdAt,
-      authority: record.invalidated ? 'invalidated' : record.answer?.answeredBy ?? 'pending', evidence: `${request.sessionId}/${request.origin?.physicalId ?? '?'}/${request.id}`,
-      sessionId: request.sessionId, detail: record.answer?.option ?? record.closed?.message,
-      workKey: owner?.startsWith('session:') ? undefined : owner })
-    for (const context of request.workContext?.path ?? []) edges.push({ from: context.key, to: id, kind: 'context', evidence: 'Original recorded decision context, not inferred impact.' })
-    for (const source of request.sources ?? []) edges.push({ from: decisionId(source.sessionId, source.physicalId, source.requestId), to: id, kind: 'reference', evidence: 'Explicit cited decision reference; context only, not causation.' })
-    if (request.reconsiders) { const source = request.reconsiders; edges.push({ from: decisionId(source.sessionId, source.physicalId, source.requestId), to: id, kind: 'reconsiders', evidence: 'Recorded reconsideration of a prior decision; does not prove downstream plan change.' }) }
   }
   // Missing references remain inspectable without promoting them into top-level topics.
   for (const edge of [...edges]) for (const id of [edge.from, edge.to]) if (!nodes.some(node => node.id === id)) nodes.push({ id, parentId: edge.kind === 'hierarchy' ? undefined : nodes.find(node => node.id === (id === edge.from ? edge.to : edge.from))?.id, title: id, kind: 'unavailable', at: '', authority: 'unknown', evidence: 'Referenced record unavailable in loaded history.' })

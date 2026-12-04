@@ -54,8 +54,6 @@ test('Knowledge and conversation controls preserve layout, navigation and global
           import KnowledgeGraph from '/src/components/KnowledgeGraph.vue';
           import Rail from '/src/components/MessageHistoryRail.vue';
           import ConversationEvent from '/src/components/ConversationEvent.vue';
-          import YieldDecision from '/src/components/YieldDecision.vue';
-          import { inlineYieldDecisions } from '/src/yield-history.ts';
           import { messageHistoryMarkers, groupMessageHistoryMarkers } from '/src/message-history.ts';
           import { render } from '/composer-actions.js';
           const state = reactive({ requestBusy:false, currentRequest:{state:{stopping:false}},
@@ -92,8 +90,7 @@ test('Knowledge and conversation controls preserve layout, navigation and global
             });
             const pending = ref(null); const list = ref(false);
             Object.assign(window, { __navigationMessages:messages, __setPending:request => pending.value = request, __setHistoryList:value => list.value = value });
-            const decisions = computed(() => inlineYieldDecisions(messages, pending.value));
-            const entries = computed(() => groupMessageHistoryMarkers(messageHistoryMarkers(messages, [{ sessionId: 'web:reviewer', label: 'Reviewer' }], decisions.value.entries), messages));
+            const entries = computed(() => groupMessageHistoryMarkers(messageHistoryMarkers(messages, [{ sessionId: 'web:reviewer', label: 'Reviewer' }]), messages));
             return () => h('div', { style: 'height:100vh;display:flex;flex-direction:column;min-width:0' }, [
               h('button', { id:'switch', onClick: () => mode.value = mode.value === 'knowledge' ? 'chat' : 'composer' }, 'Next surface'),
               mode.value === 'knowledge'
@@ -104,9 +101,7 @@ test('Knowledge and conversation controls preserve layout, navigation and global
                     h(ComposerActions),
                   ]) : h('div', { class:'fixture-chat', style:'position:relative;flex:1;min-height:0' }, [
                     h('div', { ref:container, class:'fixture-messages', style:'height:100%;overflow:auto', onScroll:trackHistoryScroll },
-                      [...messages.map((msg, index) => decisions.value.entries.has(index)
-                        ? h(YieldDecision, {decision:decisions.value.entries.get(index),'data-msg-idx':index})
-                        : msg.eventMeta
+                      [...messages.map((msg, index) => msg.eventMeta
                         ? h(ConversationEvent, { meta: msg.eventMeta, 'data-msg-idx':index }, () => msg.content)
                         : h('article', { 'data-msg-idx':index, style:'min-height:700px' }, msg.content)),
                        h('div', { style:'height:900px' })]),

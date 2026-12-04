@@ -13,7 +13,7 @@ import { WORK_DISPATCH_ID, workDispatchConfigSchema, AUTOMATIC_WORK_GUIDANCE, AU
 export interface WorkDispatcherDeps {
   projectId: string
   store: InitiativeStore
-  sessions: Pick<SessionManager, 'getSessionState' | 'isSessionBusy' | 'setAutomaticWorkAdmission' | 'buildSession' | 'validateAutomaticWorkTarget' | 'wakeAutomaticWorkKickoffs' | 'deliver' | 'inputs' | 'yields' | 'isWaitingForCall' | 'isWaitingForExternalExecution' | 'getSessionRecovery' | 'resumeSession' | 'bindAutomaticWorkWorkspace' | 'prepareAutomaticWorkWorkspace'>
+  sessions: Pick<SessionManager, 'getSessionState' | 'isSessionBusy' | 'setAutomaticWorkAdmission' | 'buildSession' | 'validateAutomaticWorkTarget' | 'wakeAutomaticWorkKickoffs' | 'deliver' | 'inputs' | 'isWaitingForCall' | 'isWaitingForExternalExecution' | 'getSessionRecovery' | 'resumeSession' | 'bindAutomaticWorkWorkspace' | 'prepareAutomaticWorkWorkspace'>
   validateProgram?(config: WorkDispatchConfig, signal: AbortSignal): Promise<void>
   validateTarget(config: WorkDispatchConfig, signal: AbortSignal): Promise<void>
   nodeForTarget?(config: WorkDispatchConfig): string
@@ -216,7 +216,7 @@ export class WorkDispatcher {
       && record.assignmentRevision === execution.assignmentRevision
   }
   private waiting(id: string) {
-    return !!this.deps.sessions.inputs.get(id) || !!this.deps.sessions.yields.get(id) || this.deps.sessions.isWaitingForCall(id)
+    return !!this.deps.sessions.inputs.get(id) || this.deps.sessions.isWaitingForCall(id)
       || this.deps.sessions.isWaitingForExternalExecution(id)
   }
   private busy(id: string) {

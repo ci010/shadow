@@ -82,7 +82,7 @@ test('actual ChatTab message template emits no empty assistant article and keeps
       displayMessages, messages: displayMessages, toolActivity: groupToolActivity(displayMessages),
       activeSessionId: 'owner', viewingPhysicalId: null, apiBase: '', activePanel: 'conversation',
       automationConversation: null, inlineExecutions: emptyEntries, messageActions: emptyEntries,
-      ioAfter: new Map(), inputQuestions: emptyEntries, yieldDecisions: emptyEntries, installation: { uiScopes: [] },
+      ioAfter: new Map(), inputQuestions: emptyEntries, askRounds: emptyEntries, installation: { uiScopes: [] },
       streaming: false, streamContent: '', isDirectChat: true, requestBusy: false, currentRecovery: null,
       expandedThinking: new Set(), currentWorkdir: undefined, childSessionId: null,
       t: (key: string) => key, formatNumber: String, renderMarkdown: (text: string) => `<p>${text}</p>`,
@@ -93,7 +93,7 @@ test('actual ChatTab message template emits no empty assistant article and keeps
   const app = createSSRApp(Root)
   app.directive('answer-html', {})
   const Stub = defineComponent({ render: () => null })
-  for (const name of ['AutomationPayload', 'CommandResult', 'ExecutionMessage', 'MessageAction', 'InputQuestion', 'YieldDecision', 'ConversationEvent', 'ConversationSummary', 'SessionMessageDisclosure', 'MessageAttachments', 'MessageTimestamp']) app.component(name, Stub)
+  for (const name of ['AutomationPayload', 'CommandResult', 'ExecutionMessage', 'MessageAction', 'InputQuestion', 'InlineAskRound', 'ConversationEvent', 'ConversationSummary', 'SessionMessageDisclosure', 'MessageAttachments', 'MessageTimestamp']) app.component(name, Stub)
   app.component('ReasoningItem', defineComponent({ props: ['text', 'open'], setup: props => () => h('details', { class: 'reasoning-item', open: props.open }, [h('summary', 'Thinking'), props.open ? h('div', props.text) : null]) }))
   app.component('ToolActivityGroup', defineComponent({ props: ['batch'], setup: props => () => h('section', { class: 'process-fixture' }, props.batch.entries.map((entry: { index: number; reasoning?: string }) => h('span', { 'data-msg-idx': entry.index }, entry.reasoning ?? 'tool'))) }))
   const html = await renderToString(app)

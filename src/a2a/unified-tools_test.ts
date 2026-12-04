@@ -120,7 +120,7 @@ async function fixture(root: string, storage: 'jsonl' | 'sqlite', runner: A2aRun
     (id, input) => sessions.deliver(id, input), (source, target) => sessions.canSendSessionMessage(source, target),
     undefined, undefined, remote)
   const cancel = new CancelTool(sessions, remote, backgroundTasks)
-  const reply = new ReplyTool(sessions.yields, sessions.inputs, remote)
+  const reply = new ReplyTool(sessions.inputs, remote)
   tools.register(subagent); tools.register(message); tools.register(cancel); tools.register(reply)
   const context = (owner = 'web:owner', allowed?: string[], blocked?: string[]): ExecutionContext => {
     const scoped = new SessionTools(tools, workspace, allowed, blocked)
