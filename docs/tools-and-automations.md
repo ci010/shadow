@@ -1640,16 +1640,14 @@ including native Windows Git. There is no backend fallback.
   LayerFS checkpoints do not export to the original checkout. Dynamic `layerfs_*`
   tools remain discoverable/lazily loaded for setup, import and maintenance.
 
-The older `workspace_create` contract remains unchanged: its `source` means a
-registered Workspace for Git but an imported branch name for LayerFS; `branch`
-means a Git base branch or a new LayerFS branch respectively.
-
-Import `workspace_create` from `v:tools/workspace_create`, then invoke it with
-`source` (a registered Workspace selector in the current Project) and `branch`
-(a local branch or existing remote-tracking ref). Optional fields are `description`,
-`workKey`, `name` (safe directory prefix) and `idempotencyKey`. Reuse the same key
-and parameters after an interrupted creation; conflicting requests fail closed.
-The tool is owner-session only and does not change the current session's Workspace.
+Import `workspace_fork` from `v:tools/workspace_fork`, then invoke it with
+`source` (a registered Workspace selector in the current Project, or an immutable
+LayerFS resource UUID when `backend:"layerfs"`) and `baseRef` (for Git: a local
+branch or existing remote-tracking ref) or optional `newBranch` (for LayerFS).
+Optional fields are `description`, `workKey`, `name` (safe directory prefix) and
+`idempotencyKey`. Reuse the same key and parameters after an interrupted creation;
+conflicting requests fail closed. The tool is owner-session only and does not
+change the current session's Workspace.
 
 The shared `DerivedWorkspaces.createDerivedWorkspace` service creates an independent
 Git branch at a resolved commit in a uniquely named directory **beside** the source

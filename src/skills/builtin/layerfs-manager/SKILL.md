@@ -13,16 +13,9 @@ Missing resources: the authorized owner follows `v:skills/layerfs-setup`.
 
 ## Create and assign
 
-Read `v:tools/workspace_create`, then invoke:
-`invoke_tool {name:"workspace_create",args:{backend:"layerfs",source:"EXACT_RESOURCE_ID",idempotencyKey:"task-stable-key"}}`.
-`source` is the registration's revision/ID, not main, a moving branch, SDK module or
-host path. Optional `branch` names the new branch. Creation forks the exact immutable
-baseline, mints a resource-bound identity and registers a normal workspace ID.
-
-`workspace_fork` selects an existing registered workspace and inherits its exact
-resource binding and current branch; it accepts no foreign baseRef. Unknown creation
-cannot be replayed with another key. Assign scopes and tests explicitly. Use ordinary
-workspace selectors/`workspace_use`, not manually encoded LayerFS identities.
+Read `v:tools/workspace_fork`, then invoke:
+`invoke_tool {name:"workspace_fork",args:{backend:"layerfs",source:"EXACT_RESOURCE_ID",idempotencyKey:"task-stable-key"}}`.
+`source` is either the registration's immutable resource UUID or an existing registered LayerFS workspace selector (not main, a moving branch, SDK module or host path). Optional `newBranch` names the new branch. Forking from a resource UUID forks the exact immutable baseline, mints a resource-bound identity and registers a normal workspace ID; forking from an existing registered LayerFS workspace inherits its exact resource binding and current branch and accepts no foreign `baseRef`. Unknown creation cannot be replayed with another key. Assign scopes and tests explicitly. Use ordinary workspace selectors/`workspace_use`, not manually encoded LayerFS identities.
 
 Legacy mount records are preserved but ordinary tools refuse them. Version 3 IDs
 must have been minted by the current Project's resource service. No namespace fallback,

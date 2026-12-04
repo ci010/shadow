@@ -45,6 +45,15 @@ test('workspace_fork refuses invalid/unauthorized sources and unsupported setup 
   assert.equal(calls.length, 0)
 })
 
+test('workspace_fork accepts an immutable LayerFS resource UUID when backend="layerfs"', async () => {
+  const { tool, calls } = fixture()
+  const resourceId = '11111111-2222-4333-8444-555555555555'
+  await tool.execute({ backend: 'layerfs', source: resourceId, newBranch: 'initial', idempotencyKey: 'init-1' }, context)
+  assert.deepEqual(calls, [['layerfs', { source: resourceId, branch: 'initial', idempotencyKey: 'init-1' }, undefined]])
+  await assert.rejects(tool.execute({ backend: 'layerfs', source: resourceId, baseRef: 'main' }, context), /override/)
+  await assert.rejects(tool.execute({ source: resourceId, baseRef: 'main' }, context), /Unknown/)
+})
+
 test('LayerFS backend failure is returned without trying Git', async () => {
   const mount = branchWorkspace('namespace', 'main')
   let gitCalls = 0

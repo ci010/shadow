@@ -352,7 +352,7 @@ and existence via official runtime queries, then resolves the exact immutable La
 through the agent SDK. Provenance is supplied metadata, not secretly fetched/attested.
 It returns `revision`, the resource ID. No recipe or approval gate is involved.
 
-`workspace_create {backend:"layerfs",source:"RETURNED_REVISION",idempotencyKey:"tiny-1"}`
+`workspace_fork {backend:"layerfs",source:"RETURNED_REVISION",idempotencyKey:"tiny-1"}`
 forks that baseline and returns a registered workspaceId. Use it with ordinary
 read/write/search/exec; inspect README, write a file, and run `exit 7` to verify nonzero
 execution still checkpoints. Create a second workspace to verify isolation. Use a

@@ -10,7 +10,7 @@ import { join, dirname, basename } from 'node:path'
 import { DerivedWorkspaces } from './derived-workspace.ts'
 import { FolderRegistry } from './registry.ts'
 import { ProjectCatalog } from '../projects/catalog.ts'
-import { WorkspaceCreateTool } from '../tools/workspace-create.ts'
+import { WorkspaceForkTool } from '../tools/workspace-fork.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { isolationGit as git } from '../cron/work-isolation.ts'
@@ -61,12 +61,13 @@ test('beside worktree, fixed commit, registered descriptions, retry and source p
     assert.equal(folders.get(result.workspaceId)?.description, result.description)
     const [a, b] = await Promise.all([service.createDerivedWorkspace(request, signal), service.createDerivedWorkspace(request, signal)])
     assert.equal(a.workspaceId, b.workspaceId)
-    const tool = new WorkspaceCreateTool(service, 'default', id => id === 'owner')
+    const tool = new WorkspaceForkTool(service, 'default', id => id === 'owner', folders, async () => { throw new Error('unused') })
     const context: ExecutionContext = { projectId: 'default', sessionId: 'owner', physicalSessionId: 'owner', channel: 'web', chatId: 'fixture', senderId: 'owner', messageId: 'test', tools: new SessionTools(new Tools(home), home), signal }
-    assert.equal(JSON.parse(await tool.execute(request, context)).workspaceId, result.workspaceId)
-    await assert.rejects(tool.execute(request, { ...context, projectId: 'foreign' }), /unavailable/)
-    await assert.rejects(tool.execute(request, { ...context, sessionId: 'executor' }), /unavailable/)
-    await assert.rejects(tool.execute({ ...request, sessionId: 'victim' }, context), /Invalid workspace creation parameters/)
+    const forkRequest = { source: registered.id, baseRef: 'older', description: 'My task', workKey: 'work:one', idempotencyKey: 'stable' }
+    assert.equal(JSON.parse(await tool.execute(forkRequest, context)).workspaceId, result.workspaceId)
+    await assert.rejects(tool.execute(forkRequest, { ...context, projectId: 'foreign' }), /unavailable/)
+    await assert.rejects(tool.execute(forkRequest, { ...context, sessionId: 'executor' }), /unavailable/)
+    await assert.rejects(tool.execute({ ...forkRequest, sessionId: 'victim' }, context), /Invalid workspace fork parameters/)
     assert.equal(context.sessionId, 'owner')
     const defaultDescription = await service.createDerivedWorkspace({ source: registered.id, branch: 'refs/heads/main', idempotencyKey: 'default' }, signal)
     assert.match(defaultDescription.description, /Git worktree from .*repo.*refs\/heads\/main/)

@@ -176,9 +176,10 @@ not running-container state). The agent SDK resolves the exact immutable baselin
 No smoke command defines resource readiness. Missing/foreign/changed resources fail
 closed. Multiple projects/images and runtimes coexist without an active namespace.
 
-`workspace_create {backend:"layerfs",source:RESOURCE_ID,...}` forks the immutable
-baseline and returns a normal registered workspaceId. `workspace_fork` inherits the
-selected workspace's exact resource/branch, refusing a foreign baseRef. A version 3
+`workspace_fork {backend:"layerfs",source:RESOURCE_ID,...}` forks the immutable
+baseline and returns a normal registered workspaceId; calling `workspace_fork` with
+an existing registered LayerFS workspace inherits that workspace's exact
+resource/branch, refusing a foreign baseRef. A version 3
 binding identifies owning Project, runtime, resource ID, official project and branch.
 Only identities minted by the resource service route ordinary operations; manually
 changing an encoded branch does not mint another workspace. Host filesystem paths

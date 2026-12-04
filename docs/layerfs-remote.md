@@ -67,9 +67,9 @@ remote shell installer, arbitrary service-script runner or hidden preparation re
 See [the setup guide](../src/skills/builtin/layerfs/setup.md) for native WSL source
 requirements and immutable registration fields.
 
-`workspace_create {backend:"layerfs",source:RESOURCE_ID,...}` on the selected Windows
-target creates and registers a target branch. `workspace_fork` inherits a registered
-source's exact target/resource/branch; changing devices or adopting a new pairing is
+`workspace_fork {backend:"layerfs",source:RESOURCE_ID,...}` on the selected Windows
+target creates and registers a target branch; calling `workspace_fork` with an
+existing registered source inherits that source's exact target/resource/branch; changing devices or adopting a new pairing is
 not implicit. Select the returned Workspace ID with ordinary read/write/search/exec
 or `workspace_use`. It remains a LayerFS Workspace with a separate execution location,
 not a native Windows directory. Writes and exec use target SDK checkpoint/exclusion

@@ -7,7 +7,6 @@ import { layerfsName } from './bridge.ts'
 import { branchWorkspace, parseBranchWorkspace } from './workspace-identity.ts'
 import type { ExecutionContext } from '../../tools/context.ts'
 import { ToolOutcomeUnknownError } from '../../tools/tool.ts'
-import { WorkspaceCreateTool } from '../../tools/workspace-create.ts'
 
 const context = { projectId: 'one', sessionId: 'owner', signal: new AbortController().signal } as ExecutionContext
 
@@ -53,18 +52,6 @@ test('lost branch binding response is not replayed after restart; source validat
     await assert.rejects(new LayerFSWorkspaces(options).create({ source: 'main', sourceReviewed: true }, context), /Invalid/)
     await assert.rejects(new LayerFSWorkspaces(options).create(args, { ...context, projectId: 'foreign' }), /direct local/)
   } finally { await rm(dir, { recursive: true, force: true }) }
-})
-
-test('workspace_create selects backend, preserves default Git contract and never falls back', async () => {
-  const seen: unknown[] = []
-  const git = { createDerivedWorkspace: async (args: unknown) => { seen.push(args); return { workspaceId: 'git' } as never } }
-  const tool = new WorkspaceCreateTool(git, 'one', id => id === 'owner', async args => { seen.push(args); return JSON.stringify({ workspaceId: 'layerfs' }) })
-  assert.equal(JSON.parse(await tool.execute({ source: 'repo', branch: 'main' }, context)).workspaceId, 'git')
-  assert.equal(JSON.parse(await tool.execute({ backend: 'layerfs', source: 'main' }, context)).workspaceId, 'layerfs')
-  assert.deepEqual(seen, [{ source: 'repo', branch: 'main' }, { source: 'main' }])
-  await assert.rejects(tool.execute({ backend: 'unknown', source: 'main' }, context), /Unsupported/)
-  await assert.rejects(new WorkspaceCreateTool(git, 'one', () => true).execute({ backend: 'layerfs', source: 'main' }, context), /no Git or host fallback/)
-  assert.equal(seen.length, 2)
 })
 
 test('registered fork validates namespace and connection before dispatch and on recovery', async () => {

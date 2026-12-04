@@ -247,7 +247,7 @@ retains the same worker, phase and artifacts; use its existing recovery controls
 retry the same source/base after inspecting effects. No automatic alternate-device
 retry, source execution or cleanup is performed. Both session stores preserve the
 phase and prepared identity. Other managed tasks retain the existing owner-only
-`workspace_register`/`workspace_create` gates; this is not a general owner grant.
+`workspace_register`/`workspace_fork` gates; this is not a general owner grant.
 
 ## Coordinator review and existing owners
 

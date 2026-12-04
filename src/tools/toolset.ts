@@ -216,7 +216,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     id: 'workspace',
     description: 'Project workspace selection, device inventory and LayerFS management',
     tools: [],
-    dynamicTools: ['workspace_use', 'workspace_create', 'workspace_fork', 'workspace_remove', 'workspace_register'],
+    dynamicTools: ['workspace_use', 'workspace_fork', 'workspace_remove', 'workspace_register'],
     vfsPrefixes: ['v:project', 'v:devices', 'v:layerfs', 'v:cpp-installations'],
     instruction: ({ offers, policyAllows }) => {
       const switchNote = offers('invoke_tool') && policyAllows('workspace_use')

@@ -37,7 +37,6 @@ import { WorkBootstrapTool } from '../../cron/work-bootstrap.ts'
 import { DerivedWorkspaces } from '../../folders/derived-workspace.ts'
 import { RemoteDerivedWorkspaceBackend } from '../../folders/remote-derived-workspace.ts'
 import { DERIVED_WORKSPACE_OPERATION } from '../../execution/derived-workspace-contract.ts'
-import { WorkspaceCreateTool } from '../../tools/workspace-create.ts'
 import { WorkspaceForkTool } from '../../tools/workspace-fork.ts'
 import { WorkspaceRemoveTool } from '../../tools/workspace-remove.ts'
 import { WorkspaceRegisterTool } from '../../tools/workspace-register.ts'
@@ -1520,19 +1519,18 @@ export async function createProjectRuntime(
       key => { if (!initiatives.workRecords().some(record => record.key === key)) throw new Error('Work key does not exist in this Project.') }, sourceBinding)
   }
   const canCreateWorkspace = (id: string) => isOwnerSession(sessions.getSessionState(id), project.id) && !sessions.isManagedConversation(id)
-  const workspaceCreate = new WorkspaceCreateTool(derivedWorkspaces, project.id, canCreateWorkspace, createLayerFSWorkspace)
   const workspaceFork = new WorkspaceForkTool(derivedWorkspaces, project.id, canCreateWorkspace, folderRegistry, createLayerFSWorkspace)
-  const remoteCreate = coordinator ? { ...workspaceCreate, execute: async (args: Record<string, unknown>, context: import('../../tools/context.ts').ExecutionContext) => {
-    if (args.backend !== 'layerfs' || !layerfsGateway.location({}, context)) throw new Error('Coordinator workspace_create requires an explicitly selected remote LayerFS target; no Main fallback')
-    return workspaceCreate.execute(args, context)
-  } } : workspaceCreate
   const remoteFork = coordinator ? { ...workspaceFork, execute: async (args: Record<string, unknown>, context: import('../../tools/context.ts').ExecutionContext) => {
-    const source = selectFolder(folderRegistry.list(), String(args.source))
-    if (source.kind !== 'layerfs' || !source.location) throw new Error('Coordinator workspace_fork requires a registered remote LayerFS source; no Main fallback')
+    let source: ReturnType<typeof folderRegistry.list>[number] | undefined
+    try { source = selectFolder(folderRegistry.list(), String(args.source)) } catch { source = undefined }
+    if (source) {
+      if (source.kind !== 'layerfs' || !source.location) throw new Error('Coordinator workspace_fork requires a registered remote LayerFS source; no Main fallback')
+    } else if (args.backend !== 'layerfs' || !layerfsGateway.location({}, context)) {
+      throw new Error('Coordinator workspace_fork requires an explicitly selected remote LayerFS target; no Main fallback')
+    }
     return workspaceFork.execute(args, context)
   } } : workspaceFork
-  coordinator?.allow(remoteCreate); coordinator?.allow(remoteFork)
-  importTool.registerBuiltin('workspace_create', remoteCreate)
+  coordinator?.allow(remoteFork)
   importTool.registerBuiltin('workspace_fork', remoteFork)
   importTool.registerBuiltin('workspace_remove', new WorkspaceRemoveTool(dependencies.catalog, project.id, canAuthor))
   importTool.registerBuiltin('workspace_register', new WorkspaceRegisterTool(folderRegistry, project.id, canAuthor))
