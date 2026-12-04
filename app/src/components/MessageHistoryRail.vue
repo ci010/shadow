@@ -122,17 +122,16 @@ function updateCurrent() {
     return
   }
   const top = container.getBoundingClientRect().top + 32
-  let current = props.entries[0].index
+  let current: number | undefined
+  let firstVisible: number | undefined
   for (const entry of props.entries.flatMap(entry => entry.members ?? [entry])) {
     const element = container.querySelector<HTMLElement>(`[data-msg-idx="${entry.index}"]`)
-    // Do not unlock skipped content just to track the current marker. Keep
-    // exact positions for visible multi-message rows (e.g. a following decision).
-    const skipped = element?.checkVisibility?.({ contentVisibilityAuto: true }) === false
-    const anchor = skipped ? element?.closest<HTMLElement>('[data-history-row-key]') ?? element : element
-    if (anchor && anchor.getBoundingClientRect().top > top) break
+    if (!element) continue
+    if (firstVisible === undefined) firstVisible = entry.index
+    if (element.getBoundingClientRect().top > top) break
     current = entry.index
   }
-  currentIndex.value = current
+  currentIndex.value = current ?? firstVisible ?? props.entries[0].index
 }
 function scheduleUpdate() {
   if (active && frame === undefined) frame = requestAnimationFrame(updateCurrent)

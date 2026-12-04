@@ -110,6 +110,7 @@
           <ChannelGroupContext v-if="/^(qq:|feishu:|bot:)/.test(activeSessionId) && !viewingPhysicalId" :key="activeSessionId" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :group-key="activeSession?.channelAddress ? serviceGroupKey(activeSession.channelAddress) : undefined" :session-id="activeSessionId" :active="visible && chatRouteActive" />
           <ChannelInboxNotice v-if="activeSession?.channelSource" :source="activeSession.channelSource" />
           <div class="chat-message-list">
+          <div ref="historyStartHeader" class="chat-history-header">
           <div v-if="!viewingPhysicalId && (currentHistoryStart > 0 || oldestPhysicalId)" class="timeline-older">
             <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="prependOlderSegment">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
@@ -141,8 +142,20 @@
               :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)"
               :data-msg-idx="index" :can-manage="true" @updated="refreshDecisionRecords" @inspect="inspectExecution" @interact="clearSelection" />
           </div>
-          <template v-for="{ msg, idx } in mountedHistoryRows" :key="msg.timelineKey ?? `${activeSessionId}:${viewingPhysicalId ?? ''}:${msg.responseContext?.responseId ?? idx}`">
-          <div v-if="toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || yieldDecisions.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length || yieldDecisions.after.get(idx)?.length" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          </div>
+          <Virtualizer
+            v-if="historyRows.length"
+            ref="historyVirtualizer"
+            :key="`${props.apiBase}:${activeSessionId}:${viewingPhysicalId ?? ''}`"
+            :data="historyRows"
+            :scroll-ref="messagesContainer"
+            :shift="virtualShift"
+            :start-margin="virtualStartMargin"
+            :buffer-size="600"
+            :item-props="virtualItemProps"
+            v-slot="{ item: { msg, idx } }"
+          >
+          <div class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -237,7 +250,7 @@
               :data-msg-idx="index" :can-manage="true" @updated="refreshDecisionRecords" @inspect="inspectExecution" @interact="clearSelection" />
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
           </div>
-          </template>
+          </Virtualizer>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
           <p v-if="decisionRecordError" class="composer-error" role="alert">{{ decisionRecordError }}
             <button type="button" @click="refreshDecisionRecords">{{ t('Retry decision history') }}</button>
@@ -553,7 +566,8 @@ import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.t
 import { mergeInputDelivery } from '../chat-input-delivery.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
-import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
+import { Virtualizer, type VirtualizerHandle } from 'virtua/vue'
+import { historyPresentationRows, historyRevealRow } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
 import { createCommitBottomScroll, firstSessionIndex } from '../chat-render-hotspots'
 import { useRoute, useRouter } from 'vue-router'
@@ -1623,7 +1637,10 @@ function applyCurrentTimeline(items: ChatMsg[], records: YieldDecisionRecord[], 
   if (viewingPhysicalId.value) resetTimeline()
   const tagged = currentTimelinePhysicalId === physicalId ? reconcileTimelineKeys(items, current) : items
   const expandedKeys = new Set([...expandedThinking].map(index => messages.value[index]?.timelineKey).filter(Boolean))
+  const prepended = !viewingPhysicalId.value && currentTimelinePhysicalId === physicalId && start < currentHistoryStart.value
+  if (prepended) virtualShift.value = true
   messages.value = [...olderSegments.value.flatMap(segment => segment.messages), ...tagTimelineMessages(tagged)]
+  if (prepended) void nextTick(() => { virtualShift.value = false })
   expandedThinking.clear()
   messages.value.forEach((message, index) => { if (expandedKeys.has(message.timelineKey)) expandedThinking.add(index) })
   decisionRecords.value = [...new Map([...olderSegments.value.flatMap(segment => segment.decisions), ...records].map(record => [record.request.id, record])).values()]
@@ -1634,7 +1651,7 @@ function applyCurrentTimeline(items: ChatMsg[], records: YieldDecisionRecord[], 
   if (!historyBrowsing.value) pruneFollowingTimeline()
   const anchorContext = `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${route.fullPath}`
   const anchorVersion = historyScrollVersion
-  if (anchorKey && anchorTop !== undefined) void nextTick(() => {
+  if (!prepended && anchorKey && anchorTop !== undefined) void nextTick(() => {
     if (!progressiveActive() || anchorVersion !== historyScrollVersion
       || anchorContext !== `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${route.fullPath}`) return
     const retained = [...(container?.querySelectorAll<HTMLElement>('[data-timeline-key]') ?? [])].find(element => element.dataset.timelineKey === anchorKey)
@@ -1663,21 +1680,20 @@ async function prependOlderSegment(): Promise<void> {
     const data = await res.json()
     if (controller.signal.aborted) return
     const segment = { id, previousId: data.previousPhysicalId ?? null, messages: tagTimelineMessages(mergeCommandResults(collapseHistory(data.messages ?? []), data.commandResults)), decisions: parseDecisionRecords(data.decisionRecords ?? []) }
-    const restore = container ? captureHistoryScroll(container, false) : undefined
     olderSegments.value = [segment, ...olderSegments.value]
     const expanded = [...expandedThinking]
     expandedThinking.clear()
     expanded.forEach(index => expandedThinking.add(index + segment.messages.length))
+    virtualShift.value = true
     messages.value = [...segment.messages, ...tagTimelineMessages(messages.value)]
     decisionRecords.value = [...new Map([...segment.decisions, ...decisionRecords.value].map(record => [record.request.id, record])).values()]
     composerError.value = ''
     await nextTick()
-    // Retain the old row across any newly inserted boundary on this first
-    // commit. Later batches each retain their own CURRENT viewport; a final
-    // height-delta jump would overwrite user scrolling during the multi-frame load.
-    if (!controller.signal.aborted && progressiveActive() && restore) progressiveScrollTop = restore()
-    const first = historyRows.value[0]
-    if (first) await revealHistoryRow(historyRowKey(first), controller.signal)
+    virtualShift.value = false
+    if (!controller.signal.aborted && progressiveActive() && container) {
+      progressiveScrollTop = container.scrollTop
+      retainedHistoryScrollTop = progressiveScrollTop
+    }
   } catch (cause) {
     if (!controller.signal.aborted) composerError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
@@ -1823,6 +1839,31 @@ const historyRows = computed(() => historyPresentationRows(displayMessages.value
 function historyRowKey(row: { msg: ChatMsg; idx: number }): string {
   return row.msg.timelineKey ?? `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${row.msg.responseContext?.responseId ?? row.idx}`
 }
+const historyVirtualizer = ref<VirtualizerHandle>()
+const historyStartHeader = ref<HTMLElement>()
+const virtualStartMargin = ref(0)
+const virtualShift = ref(false)
+let headerResizeObserver: ResizeObserver | undefined
+function updateVirtualStartMargin(): void {
+  const container = messagesContainer.value
+  const header = historyStartHeader.value
+  if (!container || !header) { virtualStartMargin.value = 0; return }
+  const margin = header.offsetTop + header.offsetHeight
+  virtualStartMargin.value = Number.isFinite(margin) && margin > 0 ? margin : 0
+}
+watch([messagesContainer, historyStartHeader], ([container, header]) => {
+  headerResizeObserver?.disconnect()
+  headerResizeObserver = undefined
+  updateVirtualStartMargin()
+  if (container && header && typeof ResizeObserver !== 'undefined') {
+    headerResizeObserver = new ResizeObserver(updateVirtualStartMargin)
+    headerResizeObserver.observe(header)
+  }
+}, { immediate: true, flush: 'post' })
+onUnmounted(() => { headerResizeObserver?.disconnect(); headerResizeObserver = undefined })
+function virtualItemProps(options: { item: { msg: ChatMsg; idx: number }; index: number }) {
+  return { key: historyRowKey(options.item) }
+}
 let historyScrollVersion = 0
 let progressiveScrollTop: number | undefined
 let scrollCommit = 0
@@ -1830,32 +1871,25 @@ onUpdated(() => { scrollCommit++ })
 const followCommittedBottom = createCommitBottomScroll()
 const progressiveActive = () => paneActive.value && conversationDocumentVisible.value
   && chatRouteActive.value
-const { mountedRows: mountedHistoryRows, reveal: revealHistoryRow } = useProgressiveHistory({
-  rows: historyRows,
-  key: historyRowKey,
-  context: () => `${props.apiBase}:${activeSessionId.value}:${viewingPhysicalId.value ?? ''}`,
-  active: progressiveActive,
-  navigation: () => route.fullPath,
-  beforeBatch: () => {
-    const container = messagesContainer.value
-    if (!container) return
-    const version = historyScrollVersion
-    const following = !historyBrowsing.value && !searchOpen.value
-    // Browsing retains its pre-commit anchor; following needs no pre-commit read.
-    const restore = following ? undefined : captureHistoryScroll(container, false)
-    return () => {
-      if (version !== historyScrollVersion || following && (historyBrowsing.value || searchOpen.value)) return
-      progressiveScrollTop = following
-        ? followCommittedBottom(container, scrollCommit, version, bottomScrollGeneration)
-        : restore!()
-      retainedHistoryScrollTop = progressiveScrollTop
-    }
-  },
-})
 async function revealHistoryIndex(index: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || !progressiveActive()) return false
   const row = historyRevealRow(index, historyRows.value, toolActivity.value, yieldDecisions.value.after)
-  if (row) return await revealHistoryRow(historyRowKey(row), signal)
-  // Streaming output and unlinked decisions live outside the scheduled loop.
+  if (row) {
+    const rowIndex = historyRows.value.indexOf(row)
+    if (rowIndex < 0) return false
+    const selector = `[data-history-row-key="${CSS.escape(historyRowKey(row))}"]`
+    if (!messagesContainer.value?.querySelector(selector)) {
+      historyVirtualizer.value?.scrollToIndex(rowIndex, { align: 'center' })
+      await nextTick()
+      if (signal?.aborted || !progressiveActive()) return false
+      if (!messagesContainer.value?.querySelector(selector)) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        await nextTick()
+      }
+    }
+    return !signal?.aborted && progressiveActive() && !!messagesContainer.value?.querySelector(selector)
+  }
+  // Streaming output and unlinked decisions live outside the virtualized loop.
   return !signal?.aborted && progressiveActive() && !!messagesContainer.value?.querySelector(
     `[data-msg-idx="${index}"], [data-search-message-idx="${index}"]`,
   )
@@ -3840,22 +3874,13 @@ function resendLastMessage() {
 .draft-heading .draft-scratch { margin-top: 14px; }
 .draft-io { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 18px; }
 .chat-history { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
-/* Keep row state/searchable DOM, but do not lay out every retained Markdown
- * subtree when KeepAlive restores a long conversation. A real row box is needed
- * for containment and lets the rail measure anchors without unlocking children. */
 .chat-message-entry {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
-  flex-shrink: 0;
-  content-visibility: auto;
-  /* Paint containment must not cut off execution-card breathing/reveal halos.
-   * Keep the layout/visibility optimization, allowing the 22px glow on all sides. */
-  overflow-clip-margin: 24px;
-  contain-intrinsic-block-size: auto 160px;
+  padding-bottom: 0.5rem;
 }
-@media print { .chat-message-entry { content-visibility: visible; } }
 .conversation-find, .conversation-actions { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--c-text-secondary); cursor: pointer; }
 .conversation-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-basis: auto; width: auto; padding: 0 8px; margin-left: auto; font: inherit; font-size: 13px; }
 .conversation-find { margin-left: 0; }
