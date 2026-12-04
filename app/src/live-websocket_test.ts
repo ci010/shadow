@@ -438,3 +438,44 @@ test('an old in-flight open ACK cannot release a replacement conversation topolo
     await until(() => view.events.includes('live again'))
   } finally { finishOld.resolve(); finishNew.resolve(); sidebar.close(); client.dispose(); hub.close(); await server.shutdown(); await server.finished }
 })
+
+test('refreshConversation can reopen a draft chat after initial openConversation failed', { timeout: 5000 }, async () => {
+  const app = new Hono()
+  app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
+  const hub = new RealtimeHub({ heartbeatMs: 60_000 })
+  let persisted = false
+  const publisher = hub.registerProject('default', undefined, async sessionId => {
+    if (!persisted) return { error: 'conversation_unavailable' }
+    return { data: { sessionId, backgroundTasks: { sessionId, total: 1, tasks: [] } } }
+  })
+  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
+  const client = createLiveClient(`http://127.0.0.1:${server.addr.port}`, { socket(url, protocols) {
+    const socket = new WebSocket(url, protocols)
+    return { addEventListener(type, receive) { (socket as unknown as globalThis.WebSocket).addEventListener(type, receive) },
+      send(text) { socket.send(text) }, close() { socket.close() } }
+  } })
+  const view = observe()
+  const snapshots: unknown[] = []
+  const sidebar = client.subscribe({ kind: 'projects' }, observe().observer)
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 160; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)) }
+    assert.fail('Timed out waiting for draft conversation reopen')
+  }
+  try {
+    await sidebar.ready()
+    const sub = client.subscribe(chat('web:draft-1'), { ...view.observer, conversationSnapshot: value => snapshots.push(value) })
+    await sub.ready()
+    assert.deepEqual(snapshots, [])
+    assert.deepEqual(publisher.activeChatSessions?.(), [])
+
+    persisted = true
+    assert.equal(sub.refreshConversation?.(), true)
+    await until(() => snapshots.length === 1)
+    assert.deepEqual(publisher.activeChatSessions?.(), ['web:draft-1'])
+
+    publisher.chat('web:draft-1', { event: 'conversation_summary', data: { backgroundTasks: { sessionId: 'web:draft-1', total: 2, tasks: [] } } })
+    await until(() => view.events.some(event => (event as { event?: string })?.event === 'conversation_summary'))
+  } finally { sidebar.close(); client.dispose(); hub.close(); await server.shutdown(); await server.finished }
+})
+

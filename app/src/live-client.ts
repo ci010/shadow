@@ -470,7 +470,7 @@ export function createLiveClient(base: string, options: {
           continue
         }
         if (receivedSnapshots.has(subscriber) && subscriber.opened) subscriber.initialized = true
-        else if (openingSubscriber && subscriber.opened) {
+        else if (openingSubscriber && (subscriber.opened || subscriber.initialized)) {
           // A failed refresh is not a subscription reset. Remain live and
           // let the observer recover once without reissuing this WS request.
           subscriber.blocked = false; subscriber.initialized = true
@@ -694,7 +694,8 @@ export function createLiveClient(base: string, options: {
         subscriber.refreshRequested = true; changed(); return true
       },
       refreshConversation() {
-        if (subscriber.closed || !subscriber.opened || !supportsConversationOpen || !ready) return false
+        if (subscriber.closed || !subscriber.observer.conversationSnapshot || topic.kind !== 'chat'
+          || !supportsConversationOpen || !ready) return false
         // The current topic remains live while its replacement snapshot is read.
         subscriber.refreshRequested = true
         changed()
