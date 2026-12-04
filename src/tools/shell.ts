@@ -24,7 +24,6 @@ import { loadDotEnv } from '../utils/env.ts'
 import { resolveSessionLocations } from '../sessions/locality.ts'
 import { localExecSafegitEnv } from '../execution/git/safegit.ts'
 import { localExecSafegitAliasEnv } from '../execution/git/safegit-alias.ts'
-import { resolveAgentPath } from '../utils/paths.ts'
 import { decodeChunks } from '../utils/decode-chunks.ts'
 import type { LocalProcessExecutor } from '../execution/executor.ts'
 import { LocalExecutor } from '../execution/local-executor.ts'
@@ -135,10 +134,6 @@ export class ExecTool implements Tool<ToolResult> {
         type: 'array',
         description: 'Additional arguments passed to the script.',
         items: { type: 'string' },
-      },
-      cwd: {
-        type: 'string',
-        description: 'OS shells only: working directory (defaults to the resolved workspace)',
       },
       timeout_ms: {
         type: 'number',
@@ -264,6 +259,9 @@ export class ExecTool implements Tool<ToolResult> {
     }
     if (!shell) throw new ToolNoEffectError('Invalid `shell`. Use an OS shell or `javascript`; the old `node` entry was removed.')
     if (this.nodeOnly && shell !== 'javascript') throw new ToolNoEffectError('Only shell=javascript is enabled.')
+    if (!context.recoveringToolCall && args.cwd !== undefined) {
+      throw new ToolNoEffectError('`cwd` is not supported on exec; select the target with `workspace` (or change directory inside `script`).')
+    }
     const original = context
     if (shell === 'javascript') {
       if (original.scriptInvocation) throw new ToolNoEffectError('Recursive JavaScript orchestration is disabled.')
@@ -287,7 +285,6 @@ export class ExecTool implements Tool<ToolResult> {
           throw new ToolNoEffectError('JavaScript requires a registered LayerFS target in this Project; no Main fallback is allowed.')
         }
       }
-      if (args.cwd !== undefined) throw new ToolNoEffectError('JavaScript uses the resolved workspace; cwd is unsupported.')
       const script = typeof args.script === 'string' ? args.script : ''
       if (!script.trim()) throw new ToolNoEffectError('`script` is required')
       const timeout = args.timeout_ms ?? (context.tools?.executionMode === 'call' ? MAX_CALL_TIMEOUT_MS : this._defaultTimeoutMs)
@@ -403,7 +400,7 @@ export class ExecTool implements Tool<ToolResult> {
     const wireArgs = {
       script: args.script,
       ...(args.shell === undefined ? {} : { shell: parseExecShell(args.shell) }),
-      ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+      ...(context.recoveringToolCall && args.cwd !== undefined ? { cwd: args.cwd } : {}),
       ...(args.args === undefined ? {} : { args: args.args }),
     }
     try { parseWorkdirProcessArgs(wireArgs) } catch (error) { return `Error: ${errMsg(error)}` }
@@ -518,10 +515,7 @@ export class ExecTool implements Tool<ToolResult> {
     const { script, shell } = args
 
     const scriptArgs = parseStringArray(args.args)
-    const base = context.cwd ?? this.workspace
-    const cwd = args.cwd
-      ? resolveAgentPath(this.workspace, base, String(args.cwd))
-      : base
+    const cwd = context.cwd ?? this.workspace
     const timeoutMs = args.timeout_ms !== undefined
       ? Number(args.timeout_ms)
       : foreground ? MAX_CALL_TIMEOUT_MS : this._defaultTimeoutMs

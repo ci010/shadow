@@ -148,10 +148,6 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
               "type": "string"
             }
           },
-          "cwd": {
-            "type": "string",
-            "description": "OS shells only: working directory (defaults to the resolved workspace)"
-          },
           "timeout_ms": {
             "type": "number",
             "description": "Max wait time in milliseconds. 0 = run in background (fire-and-forget). Omit for default (120s). JavaScript requires 1–120000 and is terminated on timeout; OS-shell behavior depends on the target."

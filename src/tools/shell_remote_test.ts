@@ -55,19 +55,19 @@ test('JavaScript-only exec rejects OS shells and the removed Node entry without 
   assert.equal(requests.length, 0)
 })
 
-test('ExecTool remote path sends only resource-relative cwd and does not inherit Main shell or environment', async () => {
+test('ExecTool remote path uses resolved workspace without cwd and does not inherit Main shell or environment', async () => {
   const { tool, context, requests } = fixture()
   const previous = process.env.SHADOW_SAFEGIT_PATH
   try {
     process.env.SHADOW_SAFEGIT_PATH = 'C:\\Main\\safegit.exe'
-    assert.equal(await tool.execute({ script: 'pwd', cwd: 'nested', args: ['one'] }, context), '(no output, exit code 0)')
+    assert.equal(await tool.execute({ script: 'pwd', args: ['one'] }, context), '(no output, exit code 0)')
   } finally {
     if (previous === undefined) delete process.env.SHADOW_SAFEGIT_PATH
     else process.env.SHADOW_SAFEGIT_PATH = previous
   }
   assert.equal(requests[0]?.operation, 'workdir.process.execute-once')
   assert.equal(requests[0]?.nodeId, 'child'); assert.equal(requests[0]?.workdirId, 'opaque')
-  assert.deepEqual(requests[0]?.args, { script: 'pwd', cwd: 'nested', args: ['one'], lifetime: 'until-exit' })
+  assert.deepEqual(requests[0]?.args, { script: 'pwd', args: ['one'], lifetime: 'until-exit' })
   assert.equal(requests[0]?.turnId, 'turn')
   assert(!JSON.stringify(requests).includes('SHADOW_SESSION_DATA_DIR'))
   assert(!JSON.stringify(requests).includes('C:\\Main'))
@@ -79,8 +79,10 @@ test('ExecTool remote rejects unsupported execution modes and malformed inputs b
     { script: 'echo no', timeout_ms: -1 },
     { script: 'echo no', timeout_ms: '1' }, { script: 'echo no', timeout_ms: Infinity },
     { script: 'echo no', timeout_ms: 0.5 },
-    { script: 'echo no', cwd: '/display/path' }, { script: 'echo no', args: [7] },
+    { script: 'echo no', args: [7] },
   ]) assert.match(requireToolText(await tool.execute(args, context)), /^Error:/)
+  await assert.rejects(tool.execute({ script: 'echo no', cwd: 'nested' }, context), ToolNoEffectError)
+  await assert.rejects(tool.execute({ script: 'echo no', cwd: '/display/path' }, context), ToolNoEffectError)
   await assert.rejects(tool.execute({ script: 'echo no', shell: 'invalid' }, context), ToolNoEffectError)
   await assert.rejects(tool.execute({ shell: 'sh' }, context), ToolNoEffectError)
   const tools = new Tools(process.cwd())
@@ -201,10 +203,10 @@ test('explicit Child selection routes exec independently of committed session cw
       return { cwd: undefined, remoteWorkdir, fileChangeTarget: { nodeId: 'child', workdirId: 'opaque' } }
     },
   }
-  assert.equal(await tool.execute({ folder: 'child-folder', script: 'pwd', cwd: 'nested' }, local), '(no output, exit code 0)')
+  assert.equal(await tool.execute({ folder: 'child-folder', script: 'pwd' }, local), '(no output, exit code 0)')
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.nodeId, 'child')
-  assert.deepEqual(requests[0]?.args, { script: 'pwd', cwd: 'nested', lifetime: 'until-exit' })
+  assert.deepEqual(requests[0]?.args, { script: 'pwd', lifetime: 'until-exit' })
   await assert.rejects(tool.execute({ folder: 'child-folder', shell: 'node', script: '1' }, local), /old .*node.* removed/)
   assert.equal(requests.length, 1)
   assert.equal(local.remoteWorkdir, undefined)

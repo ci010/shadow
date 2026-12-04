@@ -73,7 +73,7 @@ test('owner device exec starts in the exact Child home without a Workspace or di
     if (result && tools.length >= 2) results.set(turn, typeof result.content === 'string' ? result.content : JSON.stringify(result.content))
     const workspace = turn === 'wrong' ? 'device:wrong' : 'device:child'
     const args = turn === 'home' ? { workspace, path: '~/first.txt' } : {
-      workspace, script: `echo ${turn} > ${turn}.txt`, ...(turn === 'reuse' ? { cwd: '~' } : {}),
+      workspace, script: `echo ${turn} > ${turn}.txt`,
     }
     const message = !result && turn === 'spawn' ? { content: null, tool_calls: [{
       id: 'spawn', type: 'function', function: { name: 'subagent', arguments: JSON.stringify({ title: 'Device task fixture', task: 'device-case:taskrun' }) },

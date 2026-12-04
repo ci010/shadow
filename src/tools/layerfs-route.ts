@@ -34,14 +34,14 @@ export async function layerfsRoute(kind: 'read' | 'write' | 'exec' | 'search', i
     if (a.args !== undefined && (!Array.isArray(a.args) || !a.args.every(x => typeof x === 'string' && !x.includes('\0')))) refuse('args must be strings without NUL')
     const timeout = a.timeout_ms ?? 120000
     if (!Number.isSafeInteger(timeout) || Number(timeout) < 0 || Number(timeout) > 2147483647) refuse('timeout_ms must be 0–2147483647')
-    const cwd = '.' + path(a.cwd, '/')
+    if (a.cwd !== undefined) refuse('cwd is unsupported; select the target with workspace or change directory inside script')
     const args = (a.args as string[] | undefined) ?? []
     if (!execLifecycle) refuse('exec lifecycle owner is required')
     return execLifecycle.run(async (signal, observe) => {
       let result: ToolResult
       try {
         result = await tool.execute({ action: 'exec', workspace,
-          command: `cd ${quote(cwd)} && ${shell} -c ${quote(a.script as string)} --${args.map(arg => ' ' + quote(arg)).join('')}`,
+          command: `${shell} -c ${quote(a.script as string)} --${args.map(arg => ' ' + quote(arg)).join('')}`,
           captureLimit: 65536 }, { ...context, signal }, { observe })
       } catch (error) {
         if (signal.aborted && error === signal.reason) return completedToolFailure({ isError: true, content: [{ type: 'text', text: 'LayerFS execution cancelled before SDK dispatch.' }] })

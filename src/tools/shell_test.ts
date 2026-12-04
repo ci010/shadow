@@ -290,17 +290,20 @@ test('ExecTool foreground LocalExecutor parity: stdout, stderr, cwd, shell, args
       script: 'printf test',
       shell: defaultManagedShell(),
       args: ['one', 'two'],
-      cwd: '.',
     }, context(sessionCwd))
 
     assertEquals(requireToolText(result), 'stdout-value\n[stderr]\nstderr-value')
     assertEquals(executor.calls, [{
       script: 'printf test',
-      cwd: resolveAgentPath(workspace, sessionCwd, '.'),
+      cwd: sessionCwd,
       env: { ...await localExecSafegitAliasEnv(await localExecSafegitEnv({ PARITY_VALUE: 'from-dotenv' }), resolveSessionLocations(workspace, { sessionId: 'session-1' }).sessionDataDir), SHADOW_SESSION_DATA_DIR: resolveSessionLocations(workspace, { sessionId: 'session-1' }).sessionDataDir },
       shell: defaultManagedShell(),
       args: ['one', 'two'],
     }])
+    await assert.rejects(
+      execTool(workspace, executor).execute({ script: 'printf test', cwd: '.' }, context(sessionCwd)),
+      error => error instanceof ToolNoEffectError && /cwd.*not supported/i.test(error.message),
+    )
   } finally {
     await rm(workspace, { recursive: true })
   }
