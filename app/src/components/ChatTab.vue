@@ -4166,8 +4166,8 @@ function resendLastMessage() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  margin-block: 0.6rem 0.25rem;
+  gap: 0.5rem;
+  margin-block: 0.9rem 0.35rem;
 }
 
 .ask-option {

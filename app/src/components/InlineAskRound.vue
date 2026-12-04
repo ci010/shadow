@@ -73,7 +73,7 @@ function answerMedia(answer: InlineAskAnswer) { return 'text' in answer ? answer
 .ask-round { display: grid; gap: .5rem; width: fit-content; max-width: var(--conversation-item-max-width, 80%); min-width: 0; }
 .ask-card { color: var(--c-text); font-size: .8rem; line-height: 1.5; background: var(--c-chat-assistant-bg); border: 1px solid var(--c-chat-border); border-radius: var(--radius-surface); padding: .5rem .75rem; min-width: 0; overflow-wrap: anywhere; }
 .ask-caption { color: var(--c-text-secondary); font-size: 12px; margin-block: 0 .4rem; }
-.ask-options, .ask-submit { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .6rem .25rem; }
+.ask-options, .ask-submit { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .9rem .35rem; }
 .ask-option { max-width: 100%; text-align: start; white-space: normal; }
 .ask-option[aria-pressed='true'] { background: var(--c-selection-bg); border-color: var(--c-selection-border); color: var(--c-primary); }
 .ask-submit > span { margin-inline-end: auto; margin-block: 0; }
