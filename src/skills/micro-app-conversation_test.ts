@@ -110,7 +110,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         identity: new IdentityManager(workspace), context, tools,
         getLlmRuntimeConfig: () => ({ model: 'fixture', temperature: 0, contextWindow: 100000 }),
       })
-      tools.register(new AskTool(sessions.yields, sessions.inputs))
+      tools.register(new AskTool(sessions.inputs))
       const tasks = new A2aStore(join(workspace, '.a2a'))
       tasks.init()
       const server = A2aConfigSchema.parse({ server: {
@@ -140,7 +140,6 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         const sessionId = tasks.inbound.get(waiting.id)!.sessionId
         assert.equal(tasks.inbound.get(next.id)!.sessionId, sessionId)
         assert.equal(sessions.inputs.get(sessionId), null)
-        assert.equal(sessions.yields.get(sessionId), null)
         const state = sessions.getSessionState(sessionId)!
         const records = []
         for await (const row of store.readSessionLog(SessionManager.currentPhysicalId(state))) {

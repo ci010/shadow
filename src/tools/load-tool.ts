@@ -31,7 +31,6 @@ import { chromeToolAllowed } from '../browser/chrome-contract.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { BrowserSetupTool } from './browser-setup.ts'
 import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
-import type { BrowserApprovalVerifier } from '../browser/migration-consent.ts'
 import type { VirtualEntry, VirtualListOptions } from '../vfs/virtual-fs.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
 import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js'
@@ -242,12 +241,11 @@ export class ImportTool implements Tool {
     private canLoad?: (entry: LoadableEntry) => boolean,
     private resolveFolder?: (id: string) => { id: string; path: string } | undefined,
     sharedChrome?: SharedChrome,
-    verifyBrowserApproval?: BrowserApprovalVerifier,
   ) {
     this.sharedChrome = sharedChrome ?? new SharedChrome(resolve(workspace, 'browser-profiles'))
     this.builtins = new Map(loadable)
     this.projectId = this.scope?.projectId ?? browserProjectId
-    this.browserMigration = new BrowserMigrationGateway(resolve(workspace, 'browser-migration'), this.sharedChrome, verifyBrowserApproval, undefined, this.projectId)
+    this.browserMigration = new BrowserMigrationGateway(resolve(workspace, 'browser-migration'), this.sharedChrome, undefined, this.projectId)
     if (this.scope && browserProjectId && browserProjectId !== this.projectId) {
       throw new Error('Import tool Chrome project binding mismatch')
     }
@@ -968,7 +966,7 @@ export class ImportTool implements Tool {
     const layerfs = this.loadable.get('layerfs')
     if (layerfs && layerfs === this.builtins.get('layerfs') && isFactoryLoadable(layerfs) && (toolName === 'layerfs' || layerfs.contracts?.some(tool => tool.name === toolName && tool.supportsRemoteWorkdir === true))) return true
     const workspace = this.loadable.get(toolName)
-    if (['workspace_use', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
+    if (['workspace_use', 'workspace_create', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
     const entry = this.loadable.get(toolName)
     return (toolName === 'session_create' || toolName === 'session' || isWorkTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
       !isMcpLoadable(entry) && !isFactoryLoadable(entry) && !isScriptLoadable(entry) && entry.supportsRemoteWorkdir === true

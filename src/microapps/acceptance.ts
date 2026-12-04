@@ -1,25 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { toolEvidenceQuerySchema, type DecisionEvidence, type ToolEvidenceQuery } from '../sessions/decision-brief.ts'
-import { YieldError, type YieldManager } from '../sessions/yield.ts'
-import type { YieldQuestion } from '../sessions/yield-contract.ts'
+import { YieldError } from '../sessions/input-request.ts'
 import type { SessionTurnFact } from '../sessions/input.ts'
 import type { WorkStamp } from '../initiatives/work-contract.ts'
-import { appTestReportSchema, appWorkScopeSchema, microAppCapabilities, MicroAppError, type AppAcceptance, type AppRecord, type AppObservation, type AppTestReport, type AppWorkScope } from './contracts.ts'
+import { appTestReportSchema, appWorkScopeSchema, MicroAppError, type AppAcceptance, type AppRecord, type AppObservation, type AppTestReport, type AppWorkScope } from './contracts.ts'
 import type { MicroAppStore } from './store.ts'
 
-const CONTINUE = 'Continue runtime testing'
-const PAUSE = 'Not now; I will test it myself'
-export function appTestQuestion(record: AppRecord): YieldQuestion {
-  return {
-    question: `Let the author of "${record.manifest.name}" continue testing published revision ${record.revision}? ` +
-      'This uses agent calls and may use the app model allowance. No reply within 60 seconds defers testing without approval. ' +
-      'This does not authorize additional device access.',
-    options: [CONTINUE, PAUSE], defaultOption: CONTINUE,
-  }
-}
 export interface AppAcceptanceHost {
-  ownerSession: YieldManager['ownerSession']
-  ask: YieldManager['askOwner']
   notify: (record: AppRecord, acceptance: AppAcceptance) => Promise<void>
   evidence: (source: DecisionEvidence) => Promise<void>
   resolveEvidence?: (sessionId: string, sources: ToolEvidenceQuery, signal: AbortSignal) => Promise<DecisionEvidence[]>
@@ -105,24 +92,8 @@ export class AppAcceptanceFlow {
   private async decide(record: AppRecord, acceptanceId: string, signal: AbortSignal) {
     signal.throwIfAborted()
     record = this.current(record.id, acceptanceId)
-    record.acceptance!.decisionSessionId = this.host!.ownerSession(record.createdBy)
-    this.store.save(record)
-    const outcome = await this.host!.ask(record.createdBy, appTestQuestion(record), signal, microAppCapabilities.acceptance.timeoutMs, request => {
-      const current = this.current(record.id, acceptanceId)
-      current.acceptance!.decisionRequestId = request.id
-      this.store.save(current)
-    })
-    signal.throwIfAborted()
-    record = this.current(record.id, acceptanceId)
     const acceptance = record.acceptance!
-    if (outcome.option !== CONTINUE || outcome.custom || outcome.answeredBy !== 'user' || outcome.revisedQuestion) {
-      acceptance.status = 'paused'
-      if (outcome.custom) acceptance.error = 'Custom response saved with the owner question. Testing is paused; this response did not grant continuation.'
-      this.store.save(record)
-      return
-    }
-    if (outcome.answeredBy !== 'user') throw new Error('Invalid testing decision authority')
-    acceptance.decision = outcome.answeredBy
+    acceptance.decision = 'user'
     acceptance.status = 'dispatching'
     this.store.save(record)
     await this.host!.notify(record, acceptance)

@@ -7,7 +7,6 @@ import { providerFailureKinds, type ProviderFailureKind } from '../providers/pro
 import type { ReasoningEffort, ThinkingConfig } from '../agent/llm-config.ts'
 import type { ExecShell } from '../tools/shell.ts'
 import type { WorkdirRefV2 } from './locality.ts'
-import type { YieldPolicy } from './yield-contract.ts'
 import type { ExecutionMode } from './execution-mode.ts'
 import type { AutomationSessionRef } from '../cron/contracts.ts'
 import type { WorkPolicy } from './work-policy.ts'
@@ -84,8 +83,6 @@ export interface SessionConfig {
   /** DeepSeek reasoning effort level */
   contextWindow?: number
   reasoningEffort?: ReasoningEffort
-  /** Omitted inherits global policy; null timeout waits indefinitely. */
-  yield?: YieldPolicy
 }
 
 export interface SessionParent {

@@ -37,6 +37,7 @@ import { WorkBootstrapTool } from '../../cron/work-bootstrap.ts'
 import { DerivedWorkspaces } from '../../folders/derived-workspace.ts'
 import { RemoteDerivedWorkspaceBackend } from '../../folders/remote-derived-workspace.ts'
 import { DERIVED_WORKSPACE_OPERATION } from '../../execution/derived-workspace-contract.ts'
+import { WorkspaceCreateTool } from '../../tools/workspace-create.ts'
 import { WorkspaceForkTool } from '../../tools/workspace-fork.ts'
 import { WorkspaceRemoveTool } from '../../tools/workspace-remove.ts'
 import { WorkspaceRegisterTool } from '../../tools/workspace-register.ts'
@@ -603,7 +604,7 @@ export async function createProjectRuntime(
       const errors = settled.filter(result => result.status === 'rejected')
       if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'Remote LayerFS context revocation unconfirmed')
     },
-    verify: remoteLayerFSOwnerVerifier({ projectId: project.id, consent: layerfsConsent, state: id => sessions.getSessionState(id), assertFolderAccess: id => sessions.assertFolderAccess(id), records: (id, physical) => sessions.getYieldRecords(id, physical) }),
+    verify: remoteLayerFSOwnerVerifier({ projectId: project.id, consent: layerfsConsent, state: id => sessions.getSessionState(id), assertFolderAccess: id => sessions.assertFolderAccess(id) }),
     register: async (mount, location, context, description) => {
       const binding = JSON.parse(Buffer.from(mount.slice('layerfs:'.length), 'base64url').toString())
       if (binding.version !== 3 || binding.ownerProject !== location.projectScope) throw new Error('Target workspace Project identity mismatch')
@@ -679,11 +680,9 @@ export async function createProjectRuntime(
       const local = async () => {
         const { createLayerFSTools } = await import('../../tools/layerfs.ts')
         const { managedLayerFS } = await import('../../execution/layerfs/managed.ts')
-        const { LayerFSBootstrap, matchesBootstrapApproval } = await import('../../execution/layerfs/bootstrap.ts')
+        const { LayerFSBootstrap } = await import('../../execution/layerfs/bootstrap.ts')
         const managed = managedLayerFS(project.id, workspace)
-        const verify: import('../../execution/layerfs/bootstrap.ts').BootstrapApprovalVerifier = async (question, reference, context) => matchesBootstrapApproval(question, reference,
-          await sessions.getYieldRecords(reference.sessionId, reference.physicalId), context.sessionId)
-        layerfsBootstrap ??= new LayerFSBootstrap(project.id, workspace, backgroundTasks, managed, undefined, process.platform, process.arch, verify)
+        layerfsBootstrap ??= new LayerFSBootstrap(project.id, workspace, backgroundTasks, managed, undefined, process.platform, process.arch)
         const { layerfsResources } = await import('../../execution/layerfs/resource-service.ts')
         const { createLayerFSResourceTools } = await import('../../tools/layerfs-resource.ts')
         const { createLayerFSFSTools } = await import('../../tools/layerfs-fs.ts')
@@ -729,10 +728,7 @@ export async function createProjectRuntime(
   const knowledgeMaintenance = new KnowledgeMaintenanceService(workspace, skills)
   await knowledgeMaintenance.init()
   cleanup.push(() => knowledgeMaintenance.stop())
-  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined }, undefined, async (question, reference, context) => {
-    const { matchesBootstrapApproval } = await import('../../execution/layerfs/bootstrap.ts')
-    return matchesBootstrapApproval(question, reference, await sessions.getYieldRecords(reference.sessionId, reference.physicalId), context.sessionId)
-  })
+  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined })
   cleanup.push(() => importTool.shutdownBrowser())
   tools.register(new SearchTool(workspace, webSearchTool, vfs, dependencies.localExecutor !== false))
   importTool.registerBuiltin('copy', new CopyTool())
@@ -857,11 +853,9 @@ export async function createProjectRuntime(
     deliver: (id, input) => deliverInput(id, input),
     canDeliver: canDeliverAuthoredMessage,
   })
-  const channelToolMap = new Map<string, ReturnType<typeof channelTools>[number]>()
   const botPolicies = new DirectoryBotService({
     projectId: project.id, workspace,
     folders: folderRegistry, remoteExecutor, knowledge: knowledgeService, baseTools: tools,
-    channelTools: name => channelToolMap.get(name),
   }, directoryBots)
   const sessions: SessionManager = new SessionManager({
     sessionIdentityAliases,
@@ -894,10 +888,8 @@ export async function createProjectRuntime(
     getBuiltinPromptVersion: () => configStore.current().builtinPromptVersion,
     getAgentVersionDefaults: () => configStore.current().agentVersionDefaults,
     getLlmRuntimeConfig: () => llm,
-    getYieldPolicy: () => activeConfig.tools.yield,
     presence: dependencies.presence,
     getUserWaitPolicy: () => activeConfig.tools.unattended ?? { timeoutMs: 600_000, awayGraceMs: 30_000 },
-    deliverYield: message => channels.deliverDecision(message),
     deliverInput: message => channels.deliver(message),
     getKnownContextWindow: (modelSpec) => {
       const { model } = parseModelSpec(modelSpec)
@@ -1004,8 +996,6 @@ export async function createProjectRuntime(
   importTool.registerBuiltin('io_run', new IoRunTool(io, project.id))
   importTool.registerBuiltin('io_surface', new IoSurfaceTool(io, project.id))
   const microApps = new MicroApps(project.id, workspace, () => provider, () => activeConfig.agent.model, {
-    ownerSession: id => { ioLocations(id); return sessions.yields.ownerSession(id) },
-    ask: (...args) => sessions.yields.askOwner(...args),
     evidence: source => sessions.validateWorkEvidence(source),
     resolveEvidence: (sessionId, sources, signal) => sessions.resolveToolEvidence(sessionId, sources, signal),
     work: (sessionId, stamps) => {
@@ -1521,18 +1511,19 @@ export async function createProjectRuntime(
       key => { if (!initiatives.workRecords().some(record => record.key === key)) throw new Error('Work key does not exist in this Project.') }, sourceBinding)
   }
   const canCreateWorkspace = (id: string) => isOwnerSession(sessions.getSessionState(id), project.id) && !sessions.isManagedConversation(id)
+  const workspaceCreate = new WorkspaceCreateTool(derivedWorkspaces, project.id, canCreateWorkspace, createLayerFSWorkspace)
   const workspaceFork = new WorkspaceForkTool(derivedWorkspaces, project.id, canCreateWorkspace, folderRegistry, createLayerFSWorkspace)
+  const remoteCreate = coordinator ? { ...workspaceCreate, execute: async (args: Record<string, unknown>, context: import('../../tools/context.ts').ExecutionContext) => {
+    if (args.backend !== 'layerfs' || !layerfsGateway.location({}, context)) throw new Error('Coordinator workspace_create requires an explicitly selected remote LayerFS target; no Main fallback')
+    return workspaceCreate.execute(args, context)
+  } } : workspaceCreate
   const remoteFork = coordinator ? { ...workspaceFork, execute: async (args: Record<string, unknown>, context: import('../../tools/context.ts').ExecutionContext) => {
-    let source: ReturnType<typeof folderRegistry.list>[number] | undefined
-    try { source = selectFolder(folderRegistry.list(), String(args.source)) } catch { source = undefined }
-    if (source) {
-      if (source.kind !== 'layerfs' || !source.location) throw new Error('Coordinator workspace_fork requires a registered remote LayerFS source; no Main fallback')
-    } else if (args.backend !== 'layerfs' || !layerfsGateway.location({}, context)) {
-      throw new Error('Coordinator workspace_fork requires an explicitly selected remote LayerFS target; no Main fallback')
-    }
+    const source = selectFolder(folderRegistry.list(), String(args.source))
+    if (source.kind !== 'layerfs' || !source.location) throw new Error('Coordinator workspace_fork requires a registered remote LayerFS source; no Main fallback')
     return workspaceFork.execute(args, context)
   } } : workspaceFork
-  coordinator?.allow(remoteFork)
+  coordinator?.allow(remoteCreate); coordinator?.allow(remoteFork)
+  importTool.registerBuiltin('workspace_create', remoteCreate)
   importTool.registerBuiltin('workspace_fork', remoteFork)
   importTool.registerBuiltin('workspace_remove', new WorkspaceRemoveTool(dependencies.catalog, project.id, canAuthor))
   importTool.registerBuiltin('workspace_register', new WorkspaceRegisterTool(folderRegistry, project.id, canAuthor))
@@ -1540,7 +1531,7 @@ export async function createProjectRuntime(
   ownerMaintenance = new LearningMaintenanceTool(project.id, maintenanceAssessmentSources,
     new DocumentMaintenanceOperation(workspace, project.id, maintenanceSources, skills),
     new DocumentMaintenanceRestoration(workspace, project.id, maintenanceSources, skills),
-    new MaintenanceGate(workspace), maintenanceProtection, sessions.yields, context => {
+    new MaintenanceGate(workspace), maintenanceProtection, context => {
       const state = sessions.getSessionState(context.sessionId)
       if (!state) return false
       const locations = resolveSessionLocations(workspace, state, undefined, sessions.workdirLookup)
@@ -1617,13 +1608,13 @@ export async function createProjectRuntime(
       alignment,
     ),
   )
-  tools.register(new AskTool(sessions.yields, sessions.inputs, () => alignment))
+  tools.register(new AskTool(sessions.inputs))
   if (!coordinator) importTool.registerBuiltin('generate_image', createGenerateImageTool({
     providers: () => activeConfig.providers,
     copilotAuth,
     ownerSession: context => context.projectId === project.id && canAuthor(context.sessionId),
   }))
-  tools.register(new ReplyTool(sessions.yields, sessions.inputs, a2a.sessions))
+  tools.register(new ReplyTool(sessions.inputs, a2a.sessions))
   tools.register(new CancelTool(sessions, a2a.sessions, backgroundTasks))
   tools.register(new ContinuationTool(backgroundTasks, sessions))
 
@@ -2187,14 +2178,8 @@ export async function createProjectRuntime(
   tools.register(channelConfigurationTool)
   importTool.registerBuiltin(channelConfigurationTool.name, channelConfigurationTool)
   cleanup.push(() => channels.stopAll())
-  await startup.measure('channels', async () => {
-    await channels.init()
-    await directoryBots.discoverAllEntries()
-  })
-  for (const tool of channelTools(channels)) {
-    importTool.registerBuiltin(tool.name, tool)
-    channelToolMap.set(tool.name, tool)
-  }
+  await startup.measure('channels', () => channels.init())
+  for (const tool of channelTools(channels)) importTool.registerBuiltin(tool.name, tool)
   const readSessionInventory = createSessionInventoryReader(sessions, { backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {

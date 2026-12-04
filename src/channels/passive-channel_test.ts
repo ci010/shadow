@@ -31,7 +31,6 @@ import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { HandoffManager } from '../sessions/handoff/manager.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import { AskTool } from '../tools/ask.ts'
-import { YieldManager } from '../sessions/yield.ts'
 import { ConfigSchema } from '../config/schema.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { LLMProvider } from '../providers/provider.ts'
@@ -71,8 +70,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
     }
     const inboxId = passiveChannelId({ projectId, connectionId: connection.id, platform: 'qq', conversationId: 'group:one' })
     let approve = false, asks = 0
-    const yields = new YieldManager({ getState: id => ({ sessionId: id, segmentIndex: 0 }), getPolicy: () => ({ timeoutMs: null }), notifyParent: async () => { throw new Error('Owner only') }, notifyUser: async request => { asks++; await yields.answerUser(request.sessionId, request.id, approve ? request.options[0]! : request.options[1]!) } })
-    const ask = new AskTool(yields, { get: () => null, ask: async () => { throw new Error('No ordinary input') } })
+    const ask = new AskTool({ get: () => null, ask: async () => { asks++; return { requestId: 'r', text: approve ? 'yes' : 'no', answeredBy: 'user', answeredAt: new Date().toISOString() } } })
     const sessionTools = new SessionTools(tools, workspace); sessionTools.setExecutionScope('session', [])
     const owner = { projectId, sessionId: 'web:owner', physicalSessionId: 'owner-physical', channel: 'web', senderId: 'owner', inputSource: 'user', admin: true, tools: sessionTools, signal: new AbortController().signal } as ExecutionContext
     const packageTool = botPackageTool({ projectId, deployments, folders: { acquireAccess: () => () => {}, requireAvailable: async () => ({ id: 'folder', name: 'Source', path: sourcePath, createdAt: new Date().toISOString() }), list: () => [] }, canAuthor: id => id === 'web:owner', pending: new Map(), changed: () => {}, validate: async files => { const candidate = parseBot(files); await validateServiceAssignments(projectId, bots, candidate, directory.definitions().filter(item => item.bot.id !== candidate.id).map(item => item.bot), async () => { throw new Error('No folder read grants') }) }, publish: async (_id, run) => publishBotChange(sessions, service, id => id === channelSessionId({ projectId, botInstanceId: connection.id, platform: 'qq', conversationId: 'group:one' }), false, run), channelSource: id => {

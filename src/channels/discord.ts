@@ -16,7 +16,6 @@ import { readMediaFile, saveToUploads } from '../utils/paths.ts'
 import { errMsg } from '../utils/truncate.ts'
 import { AbstractChannel, ChannelConnectionError } from './base.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
-import { parseYieldRequest, type YieldRequest } from '../sessions/yield-contract.ts'
 import { discordPermissions, discordRecord, DiscordPermission as Permission, isDiscordId } from './discord-permissions.ts'
 import { DISCORD_READ_OPERATIONS, discordAttachmentArguments, discordHistoryArguments, discordMessageArguments, type ChannelOperationRequest, type ChannelOperationTarget } from './operations.ts'
 import { DISCORD_CONTENT_NOTICE, discordReadHistory, discordReadMessage } from './discord-operations.ts'
@@ -831,41 +830,6 @@ export class DiscordChannel extends AbstractChannel {
     } catch {
       console.warn('[discord] Thread creation failed')
       return null
-    }
-  }
-
-  async presentDecision(chatId: string, request: YieldRequest, content: string): Promise<void> {
-    const controller = this.controller
-    request = parseYieldRequest(request, request.sessionId)
-    if (!REQUEST_ID.test(request.id) || request.recipient.kind !== 'user'
-      || (await this.capabilities(chatId, true)).decisions !== 'buttons') {
-      throw new Error('Discord decision buttons are unavailable')
-    }
-    const fullQuestion = `${request.question}\n${request.options.map((option, i) => `${i + 1}. ${option}`).join('\n')}`
-    const text = [request.question, ...request.options].every(value => content.includes(value))
-      ? content : [content, fullQuestion].filter(Boolean).join('\n\n')
-    const chunks = splitMessage(text, 2000)
-    const components = [{
-      type: 1,
-      components: [
-        ...request.options.map((option, i) => ({
-          type: 2, style: 1, label: `${i + 1}. ${option}`.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''),
-          custom_id: `yield:${request.id}:${i + 1}`,
-        })),
-        { type: 2, style: 2, label: 'Cancel', custom_id: `yield:${request.id}:cancel` },
-      ],
-    }]
-    for (let i = 0; i < chunks.length; i++) {
-      if (controller !== this.controller || controller.signal.aborted) throw new Error('Discord channel is disconnected')
-      const message = discordRecord(await this.api(`/channels/${chatId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({ content: chunks[i], allowed_mentions: NO_MENTIONS, ...(i === chunks.length - 1 ? { components } : {}) }),
-      }))
-      if (!isDiscordId(message.id)) throw new Error('Invalid Discord decision message')
-      if (i === chunks.length - 1) {
-        this.decisionMessages.set(request.id, { chatId, messageId: message.id })
-        if (this.decisionMessages.size > 500) this.decisionMessages.delete(this.decisionMessages.keys().next().value!)
-      }
     }
   }
 

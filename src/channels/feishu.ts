@@ -32,7 +32,6 @@ import { RingSet } from '../utils/ring-set.ts'
 import { AbstractChannel } from './base.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { resolveSessionLocations } from '../sessions/locality.ts'
-import type { YieldRequest } from '../sessions/yield-contract.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
 import { FeishuWorkerTransport, type FeishuTransport, type FeishuTransportOptions, type FeishuCardHandler, type FeishuCardResponse } from './feishu-transport.ts'
 import { FEISHU_READ_OPERATIONS, type ChannelOperationRequest, type ChannelOperationTarget } from './operations.ts'
@@ -545,38 +544,6 @@ export class FeishuChannel extends AbstractChannel {
     this.chatMetadata.set(chatId, { expiresAt: Date.now() + CHAT_CACHE_TTL_MS, result })
     if (this.chatMetadata.size > CHAT_CACHE_LIMIT) this.chatMetadata.delete(this.chatMetadata.keys().next().value!)
     return result
-  }
-
-  override async presentDecision(chatId: string, request: YieldRequest, content: string): Promise<void> {
-    this.assertConnection()
-    const client = this._client
-    if (!client) throw new Error('Feishu channel is disconnected')
-    const card: InteractiveCard = {
-      config: { wide_screen_mode: true },
-      elements: [
-        ...buildCardElements(content),
-        {
-          tag: 'action',
-          actions: [...request.options.map((label, index) => ({
-            tag: 'button', text: { tag: 'plain_text', content: label },
-            type: label === request.defaultOption ? 'primary' : 'default',
-            value: { kind: 'shadow_yield', requestId: request.id, chatId, option: index + 1 },
-          })), {
-            tag: 'button', text: { tag: 'plain_text', content: 'Cancel' }, type: 'default',
-            value: { kind: 'shadow_yield', requestId: request.id, chatId, option: 'cancel' },
-          }],
-        },
-      ] as InteractiveCard['elements'],
-    }
-    const data = { msg_type: 'interactive', content: JSON.stringify(card) }
-    const response = this._isThreadChatId(chatId)
-      ? await client.im.message.reply({ path: { message_id: chatId }, data: { ...data, reply_in_thread: true } })
-      : await client.im.message.create({
-        params: { receive_id_type: chatId.startsWith('oc_') ? 'chat_id' : 'open_id' },
-        data: { ...data, receive_id: chatId },
-      })
-    if (response.code !== 0 || !response.data?.message_id) throw new Error('Feishu decision delivery failed')
-    this._trackBotMessage(response.data.message_id)
   }
 
   private async _onCardAction(event: Record<string, unknown>): Promise<FeishuCardResponse> {

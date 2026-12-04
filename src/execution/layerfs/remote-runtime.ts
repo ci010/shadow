@@ -3,11 +3,10 @@ import { randomUUID } from 'node:crypto'
 import type { BackgroundTaskManager } from '../../agent/background-task.ts'
 import { LayerFSBootstrap } from './bootstrap.ts'
 import { managedLayerFS, closeManagedLayerFS, installationSchema, type LayerFSInstallation } from './managed.ts'
-import type { YieldQuestion, YieldReference } from '../../sessions/yield-contract.ts'
 import { layerfsResources, closeLayerFSResources, existingLayerFSResources, type LayerFSResources } from './resource-service.ts'
 import { LayerFSTool, validateLayerArgs } from '../../tools/layerfs.ts'
 import { validateFSInput } from '../../tools/layerfs-fs.ts'
-import { verifyLayerFSHostApproval } from './host-authority.ts'
+import { verifyLayerFSHostApproval, type LayerFSApprovalQuestion, type LayerFSApprovalReference } from './host-authority.ts'
 import { remoteLayerFSTargetQuestion, type RemoteLayerFSCall } from './remote-contract.ts'
 import type { ExecutionContext } from '../../tools/context.ts'
 import { ToolNoEffectError, toolResultText } from '../../tools/tool.ts'
@@ -18,9 +17,9 @@ import { inspectRemoteBootstrapTerminal } from './remote-bootstrap-journal.ts'
 /** A narrow target Project service. No provider, session loop or second HTTP gateway. */
 export class RemoteLayerFSRuntimes {
   private services = new Map<string, { home: string; bootstrap: LayerFSBootstrap }>()
-  private setupPlans = new Map<string, { project: string; session: string; actor: string; installation: LayerFSInstallation; question: YieldQuestion; expires: number }>()
+  private setupPlans = new Map<string, { project: string; session: string; actor: string; installation: LayerFSInstallation; question: LayerFSApprovalQuestion; expires: number }>()
   private contextEpochs = new Map<string, number>()
-  private bootstrapPlans = new Map<string, { question: YieldQuestion; actor: string; expires: number }>()
+  private bootstrapPlans = new Map<string, { question: LayerFSApprovalQuestion; actor: string; expires: number }>()
   private background = new Map<string, { project: string; promise: Promise<string>; cancel: Parameters<BackgroundTaskManager['runPromiseTask']>[0]['onCancel'] }>()
   constructor(private readonly root: string, private readonly nodeId: string, private readonly connection: () => { online: boolean; epoch: number; pairingId: string }, private readonly dependencies: { platform?: NodeJS.Platform; resources?: (project: string, home: string) => LayerFSResources; bootstrap?: (project: string, home: string, background: Pick<BackgroundTaskManager, 'runPromiseTask'>) => LayerFSBootstrap } = {}) {}
   private service(project: string) {
@@ -49,7 +48,7 @@ export class RemoteLayerFSRuntimes {
     const bootstrap = call.action === 'bootstrap' ? this.bootstrapPlans.get(`${a.projectScope}\0${a.ownerSessionId}\0${plan}`) : undefined
     const retained = setup ?? bootstrap
     const expected = setup ? { ...setup.question, question: remoteLayerFSTargetQuestion(this.nodeId, a.projectScope, plan, setup.question.question) } : bootstrap?.question
-    const approval = a.approval, reference = call.input.approval as YieldReference | undefined
+    const approval = a.approval, reference = call.input.approval as LayerFSApprovalReference | undefined
     if (!retained || !expected || retained.expires <= Date.now() || retained.actor !== a.actorId || setup && (setup.project !== a.projectScope || setup.session !== a.ownerSessionId)
       || !approval || !reference || reference.sessionId !== a.ownerSessionId || reference.sessionId !== approval.reference.sessionId || reference.physicalId !== approval.reference.physicalId || reference.requestId !== approval.reference.requestId
       || approval.question.question !== expected.question || JSON.stringify(approval.question.options) !== JSON.stringify(expected.options) || approval.question.defaultOption !== expected.defaultOption) throw new ToolNoEffectError('Target canonical installation plan/actor/decision mismatch or expiry; no provisioning admitted')
@@ -101,7 +100,7 @@ export class RemoteLayerFSRuntimes {
         exact(['installation'])
         const installation = installationSchema.parse(input.installation)
         const plan = randomUUID()
-        const question: YieldQuestion = { question: `May Shadow connect and reuse this trusted Windows LayerFS installation and run its root WSL worker? Installation ${JSON.stringify(installation)}.`,
+        const question: LayerFSApprovalQuestion = { question: `May Shadow connect and reuse this trusted Windows LayerFS installation and run its root WSL worker? Installation ${JSON.stringify(installation)}.`,
           options: ['Approve this target installation and root WSL worker.', 'Do not connect this installation.'], defaultOption: 'Approve this target installation and root WSL worker.' }
         this.setupPlans.set(plan, { project, session: context.sessionId, actor: call.authority.actorId, installation, question, expires: Date.now() + 900000 })
         return { ok: true, result: { plan, approvalRequest: { kind: 'decision', question: remoteLayerFSTargetQuestion(this.nodeId, project, plan, question.question), options: question.options, default_option: question.defaultOption } } }
@@ -110,7 +109,7 @@ export class RemoteLayerFSRuntimes {
         exact(['plan', 'approval', 'approved', 'allowRootWorker'])
         const plan = this.setupPlans.get(String(input.plan))
         if (!plan || plan.project !== project || plan.session !== context.sessionId || plan.expires <= Date.now() || input.approved !== true || input.allowRootWorker !== true
-          || !verifyLayerFSHostApproval(plan.question, input.approval as YieldReference, context)) throw new ToolNoEffectError('Exact target setup decision required')
+          || !verifyLayerFSHostApproval(plan.question, input.approval as LayerFSApprovalReference, context)) throw new ToolNoEffectError('Exact target setup decision required')
         this.setupPlans.delete(String(input.plan))
         return { ok: true, result: await managedLayerFS(project, home).setup(plan.installation, context.signal) }
       }

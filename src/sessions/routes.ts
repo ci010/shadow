@@ -22,13 +22,12 @@ import { delegationOwner } from './execution-scope.ts'
 import { parseSessionName, SessionNameError } from './session-name.ts'
 import type { SessionManager } from './session-manager.ts'
 import { isConfigObject, parseSessionConfigPatch } from './config-patch.ts'
-import { YieldError } from './yield.ts'
+import { YieldError } from './input-request.ts'
 import { answerMediaSchema } from './answer-media.ts'
 import { validateAnswerUploads } from './answer-attachments.ts'
 import { z } from 'zod'
 import { WorkConflict } from '../initiatives/work-contract.ts'
 import { applyHumanWorkAction, humanWorkActionSchema } from '../projects/work-routes.ts'
-import { parseYieldReference } from './yield-contract.ts'
 import { SessionResumeError } from './recovery.ts'
 import { sessionActivitySnapshot } from './activity-snapshot.ts'
 import { FolderError } from '../folders/registry.ts'
@@ -271,7 +270,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         waitingForCall: !!sessions.isWaitingForCall?.(session.sessionId),
         executionId: state?.executionId,
         parentToolCallId: state?.parentToolCallId,
-        executionStatus: sessions.isWaitingForCall?.(session.sessionId) || sessions.yields.get(session.sessionId) || sessions.inputs.get(session.sessionId)
+        executionStatus: sessions.isWaitingForCall?.(session.sessionId) || sessions.inputs.get(session.sessionId)
           ? 'waiting' : state?.executionStatus ?? (state?.lastActivityAt ? 'completed' : 'pending'),
       }
       const automation = state ? resolveAutomationSession(state) : undefined
@@ -423,15 +422,6 @@ export function sessionsApiPlugin(
   const summaryResponse = createSummaryResponder(undefined, undefined, true)
   const readInventory = sessions ? createSessionInventoryReader(sessions, options) : undefined
   return (app: Hono) => {
-    const authorizeOwnerQuestion: Parameters<Hono['use']>[1] = async (c, next) => {
-      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && sessions?.yields.get(c.req.param('key') ?? '')?.ownerOnly &&
-        !await options.authorizeOwnerDecision?.(c.req.raw)) {
-        return c.json({ error: 'unauthorized', message: 'Project owner access is required for this host confirmation.' }, 401)
-      }
-      await next()
-    }
-    app.use('/api/sessions/:key/ask', authorizeOwnerQuestion)
-    app.use('/api/sessions/:key/ask/*', authorizeOwnerQuestion)
     app.use('/api/sessions/:key/*', async (c, next) => {
       if (c.req.path.endsWith('/context')) {
         c.header('Cache-Control', 'no-store')
@@ -643,7 +633,7 @@ export function sessionsApiPlugin(
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')
       if (!await sessions.readSessionState(key)) return c.json({ error: 'session_not_found', key }, 404)
-      return c.json({ request: sessions.inputs.get(key) ?? sessions.yields.get(key) })
+      return c.json({ request: sessions.inputs.get(key) })
     })
 
     app.get('/api/sessions/:key/work', async c => {
@@ -679,107 +669,6 @@ export function sessionsApiPlugin(
       }
     })
 
-    app.get('/api/sessions/:key/decisions', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      try {
-        return c.json({ records: await sessions.getYieldRecords(c.req.param('key'), c.req.query('physicalId')) })
-      } catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'not_found' ? 404 : 503)
-      }
-    })
-
-    app.get('/api/sessions/:key/decisions/context', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      try { return c.json(await sessions.decisionContext(c.req.param('key'))) }
-      catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'not_found' ? 404 : 503)
-      }
-    })
-
-    app.get('/api/sessions/:key/decisions/owner', c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      try { return c.json(sessions.decisionOwners(c.req.param('key'))) }
-      catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, 404)
-      }
-    })
-
-    app.post('/api/sessions/:key/decisions/owner', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      const body: unknown = await c.req.json().catch(() => null)
-      if (!isConfigObject(body) || Object.keys(body).length !== 1 || typeof body.reportingSessionId !== 'string') return c.json({ error: 'invalid_request' }, 400)
-      try {
-        await sessions.setDecisionOwner(c.req.param('key'), body.reportingSessionId)
-        return c.json(sessions.decisionOwners(c.req.param('key')))
-      } catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'conflict' ? 409 : 400)
-      }
-    })
-
-    app.post('/api/sessions/:key/ask/follow-up', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      const body: unknown = await c.req.json().catch(() => null)
-      if (!isConfigObject(body) || Object.keys(body).some(key => !['requestId', 'kind', 'reason'].includes(key))
-        || typeof body.requestId !== 'string' || typeof body.reason !== 'string'
-        || (body.kind !== 'investigation' && body.kind !== 'deferred')) return c.json({ error: 'invalid_request' }, 400)
-      try {
-        return c.json({ continuation: await sessions.yields.continueUser(c.req.param('key'), body.requestId, body.kind, body.reason) })
-      } catch (error) {
-        if (error instanceof TypeError) return c.json({ error: 'invalid_request', message: error.message }, 400)
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'forbidden' ? 403 : error.code === 'not_found' ? 404 : 409)
-      }
-    })
-
-    app.post('/api/sessions/:key/decisions/invalidate', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      const body: unknown = await c.req.json().catch(() => null)
-      if (!isConfigObject(body) || Object.keys(body).some(key => !['reference', 'reason'].includes(key)) || typeof body.reason !== 'string') return c.json({ error: 'invalid_request' }, 400)
-      try {
-        const reference = parseYieldReference(body.reference)
-        if (reference.sessionId !== c.req.param('key')) return c.json({ error: 'forbidden' }, 403)
-        return c.json(await sessions.invalidateDecision(reference, body.reason))
-      } catch (error) {
-        if (error instanceof TypeError) return c.json({ error: 'invalid_request', message: error.message }, 400)
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'not_found' ? 404 : 409)
-      }
-    })
-
-    app.get('/api/sessions/:key/decisions/reviews', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      const physicalId = c.req.query('physicalId')
-      const requestId = c.req.query('requestId')
-      if (!physicalId || !requestId) return c.json({ error: 'invalid_request' }, 400)
-      try {
-        return c.json({ reviews: await sessions.yieldDiscussions.read({ sessionId: c.req.param('key'), physicalId, requestId }) })
-      } catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        return c.json({ error: error.code, message: error.message }, error.code === 'not_found' ? 404 : 503)
-      }
-    })
-
-    app.post('/api/sessions/:key/ask/reviews', async c => {
-      if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
-      let body: unknown
-      try { body = await c.req.json() } catch { return c.json({ error: 'invalid_json' }, 400) }
-      if (!isConfigObject(body) || Object.keys(body).some(key => !['requestId', 'id', 'kind', 'question'].includes(key))
-        || typeof body.requestId !== 'string' || typeof body.id !== 'string' || typeof body.question !== 'string'
-        || (body.kind !== 'clarify' && body.kind !== 'revise')) return c.json({ error: 'invalid_request' }, 400)
-      try {
-        return c.json({ review: await sessions.yieldDiscussions.start(c.req.param('key'), body.requestId, body.id, body.kind, body.question) }, 202)
-      } catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        const status = error.code === 'not_found' ? 404 : error.code === 'forbidden' ? 403 : error.code === 'conflict' ? 409
-          : error.code === 'invalid_request' ? 400 : 503
-        return c.json({ error: error.code, message: error.message }, status)
-      }
-    })
-
     app.on(['POST', 'DELETE'], '/api/sessions/:key/ask', async (c) => {
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')
@@ -787,16 +676,39 @@ export function sessionsApiPlugin(
       let body: unknown
       try { body = await c.req.json() } catch { return c.json({ error: 'invalid_json' }, 400) }
       const cancel = c.req.method === 'DELETE'
+      const validateUploads = async (media: string[]) => {
+        const state = sessions.getSessionState(key)
+        const workdir = state && resolveSessionLocations(sessions.workspace, state, undefined, sessions.workdirLookup).workdir
+        if (!key.startsWith('web:') || !state || !workdir?.available) {
+          throw new TypeError('Answer attachments require an available web conversation.')
+        }
+        await validateAnswerUploads(sessions.workspace, state.workspaceRoot ?? key, media, c.req.raw.signal, workdir.locality === 'remote')
+      }
+      if (isConfigObject(body) && Object.hasOwn(body, 'answers')) {
+        if (cancel || typeof body.requestId !== 'string' || !body.requestId
+          || Object.keys(body).some(key => key !== 'requestId' && key !== 'answers')) {
+          return c.json({ error: 'invalid_request', message: 'Supply only requestId and answers for an inline round.' }, 400)
+        }
+        try {
+          const answer = await sessions.inputs.replyUserRound(key, body.requestId, body.answers, async media => {
+            try { await validateUploads(media) }
+            catch (error) {
+              if (!(error instanceof TypeError)) throw error
+              throw new YieldError('invalid_request', error.message)
+            }
+          })
+          return c.json({ answer })
+        } catch (error) {
+          if (!(error instanceof YieldError)) throw error
+          return c.json({ error: error.code, message: error.message }, error.code === 'not_found' ? 404 : error.code === 'forbidden' ? 403
+            : error.code === 'conflict' ? 409 : error.code === 'invalid_request' ? 400 : 503)
+        }
+      }
       let answerMedia: string[] | undefined
       if (isConfigObject(body) && body.media !== undefined) {
         const parsed = answerMediaSchema.safeParse(body.media)
         if (cancel || !parsed.success || typeof body.option === 'string') return c.json({ error: 'invalid_request', message: 'Attachments require a custom answer.' }, 400)
-        const state = sessions.getSessionState(key)!
-        const { workdir } = resolveSessionLocations(sessions.workspace, state, undefined, sessions.workdirLookup)
-        if (!key.startsWith('web:') || !workdir.available) {
-          return c.json({ error: 'invalid_request', message: 'Answer attachments require an available web conversation.' }, 400)
-        }
-        try { await validateAnswerUploads(sessions.workspace, state.workspaceRoot ?? key, parsed.data, c.req.raw.signal, workdir.locality === 'remote') }
+        try { await validateUploads(parsed.data) }
         catch (error) {
           if (!(error instanceof TypeError)) throw error
           return c.json({ error: 'invalid_request', message: error.message }, 400)
@@ -821,30 +733,7 @@ export function sessionsApiPlugin(
             : error.code === 'forbidden' ? 403 : error.code === 'conflict' ? 409 : error.code === 'invalid_request' ? 400 : 503)
         }
       }
-      if (!isConfigObject(body) || Object.keys(body).some(key => key !== 'requestId' && (cancel || (key !== 'option' && key !== 'customText' && key !== 'media')))
-        || typeof body.requestId !== 'string' || !body.requestId
-        || (!cancel && (Object.hasOwn(body, 'option') === Object.hasOwn(body, 'customText')
-          || (Object.hasOwn(body, 'option') ? typeof body.option !== 'string' : typeof body.customText !== 'string')))) {
-        return c.json({ error: 'invalid_request', message: cancel ? 'Supply the current requestId.' : 'Supply requestId and exactly one of option or customText.' }, 400)
-      }
-      try {
-        if (cancel) {
-          const ownerOnly = sessions.yields.userRequestSnapshot(key, body.requestId).ownerOnly
-          await sessions.yields.cancelUser(key, body.requestId)
-          if (!ownerOnly) sessions.getActiveSession(key)?.cancel()
-          return c.json({ cancelled: true })
-        }
-        if (typeof body.customText === 'string') {
-          return c.json({ answer: await sessions.yields.answerUserText(key, body.requestId, body.customText, answerMedia) })
-        }
-        if (typeof body.option !== 'string') return c.json({ error: 'invalid_request' }, 400)
-        return c.json({ answer: await sessions.yields.answerUser(key, body.requestId, body.option) })
-      } catch (error) {
-        if (!(error instanceof YieldError)) throw error
-        const status = error.code === 'not_found' ? 404 : error.code === 'forbidden' ? 403
-          : error.code === 'conflict' ? 409 : error.code === 'unavailable' ? 503 : 400
-        return c.json({ error: error.code, message: error.message }, status)
-      }
+      return c.json({ error: 'not_found', message: 'Input request is no longer pending.' }, 404)
     })
 
     app.patch('/api/sessions/:key/name', async c => {
@@ -1230,7 +1119,7 @@ export function sessionsApiPlugin(
       }
       const key = c.req.param('key')
       if (sessions.isWaitingForCall?.(key)) return c.json({ stage: 'waiting', waitingForCall: true })
-      if (sessions.yields.get(key) || sessions.inputs.get(key)) return c.json({ stage: 'waiting' })
+      if (sessions.inputs.get(key)) return c.json({ stage: 'waiting' })
       const active = sessions.getActiveSession(key)
       if (active) {
         return c.json({ stage: active.rateLimitWait ? 'rate-limit' : active.phase, rateLimitWait: active.rateLimitWait })
@@ -1317,7 +1206,7 @@ export function sessionsApiPlugin(
           pageSize,
           messages: projectHistoryMessages(messages, url.searchParams.get('display') === 'true'),
           commandResults: await sessions.getCommandResults(key, key),
-          decisionRecords: owner ? await sessions.getYieldRecords(owner.sessionId, key) : [],
+          decisionRecords: [],
           previousPhysicalId,
         })
       } catch {

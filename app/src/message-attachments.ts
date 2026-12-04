@@ -1,4 +1,5 @@
 import { parseAttachmentReferences } from '../../src/utils/attachment-references.ts'
+import { parseFollowUpOptions } from '../../src/utils/followup-options.ts'
 import { t } from './i18n.ts'
 import { parseMediaFromContent } from '../../src/utils/media-parse.ts'
 import { conversationFilePath } from './conversation-file-link.ts'
@@ -47,7 +48,10 @@ export function attachmentKind(path: string): AttachmentKind {
 }
 
 /** Keep literal code examples intact; file markers outside code represent message attachments. */
-export function messageAttachments(content: string, media: readonly string[] = []): { text: string; paths: string[] } {
+export function messageAttachments(
+  content: string,
+  media: readonly string[] = [],
+): { text: string; paths: string[]; options?: string[] } {
   // Shield XML-looking references from the legacy MEDIA/[file:] grammars too.
   // Attribute text (including a forged path or code example) is never media input.
   let placeholder = '\u0000attachment-reference:'
@@ -84,5 +88,6 @@ export function messageAttachments(content: string, media: readonly string[] = [
       return ''
     },
   ).trim()
-  return { text: projected, paths: [...paths] }
+  const { text: cleanText, options } = parseFollowUpOptions(projected)
+  return options ? { text: cleanText, paths: [...paths], options } : { text: cleanText, paths: [...paths] }
 }

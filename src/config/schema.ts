@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { isBuiltinAgentVersion } from '../agent/types/versions.ts'
 import { parseMcpServerConfig } from '../mcp/config.ts'
-import { MAX_YIELD_TIMEOUT_MS } from '../sessions/yield-contract.ts'
 import { REASONING_EFFORTS } from '../agent/llm-config.ts'
+
+const MAX_INPUT_TIMEOUT_MS = 24 * 60 * 60 * 1000
 import { DEFAULT_AGENT_MODEL } from './defaults.ts'
 import { WebSearchSelectionSchema } from './web-search.ts'
 import { A2aConfigSchema } from '../a2a/config.ts'
@@ -220,12 +221,12 @@ export const ChromeToolSchema = z.object({}).strict()
 
 export const ToolsSchema = z.object({
   unattended: z.object({
-    timeoutMs: z.number().int().min(1).max(MAX_YIELD_TIMEOUT_MS).nullable().default(600_000),
-    awayGraceMs: z.number().int().min(1).max(MAX_YIELD_TIMEOUT_MS).default(30_000),
+    timeoutMs: z.number().int().min(1).max(MAX_INPUT_TIMEOUT_MS).nullable().default(600_000),
+    awayGraceMs: z.number().int().min(1).max(MAX_INPUT_TIMEOUT_MS).default(30_000),
   }).strict().optional(),
   exec: ExecToolSchema.optional(),
   yield: z.object({
-    timeoutMs: z.number().int().min(1).max(MAX_YIELD_TIMEOUT_MS).nullable().default(null),
+    timeoutMs: z.number().int().min(1).max(MAX_INPUT_TIMEOUT_MS).nullable().default(null),
   }).strict().optional(),
   restrictToWorkspace: z.boolean().default(false),
   braveApiKey: z.string().optional(),
