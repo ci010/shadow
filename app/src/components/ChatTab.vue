@@ -152,10 +152,9 @@
             :shift="virtualShift"
             :start-margin="virtualStartMargin"
             :buffer-size="600"
-            :item-props="virtualItemProps"
             v-slot="{ item: { msg, idx } }"
           >
-          <div class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -1861,9 +1860,6 @@ watch([messagesContainer, historyStartHeader], ([container, header]) => {
   }
 }, { immediate: true, flush: 'post' })
 onUnmounted(() => { headerResizeObserver?.disconnect(); headerResizeObserver = undefined })
-function virtualItemProps(options: { item: { msg: ChatMsg; idx: number }; index: number }) {
-  return { key: historyRowKey(options.item) }
-}
 let historyScrollVersion = 0
 let progressiveScrollTop: number | undefined
 let scrollCommit = 0
