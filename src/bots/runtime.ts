@@ -62,6 +62,15 @@ export class DirectoryBots {
   discoveredEntry(revision: string): DiscoveredBotEntry | undefined {
     return this.entryCache.get(revision)
   }
+  /** Warm entry discovery cache for all currently deployed BOTs with an entry module (e.g. on startup). */
+  async discoverAllEntries(signal?: AbortSignal): Promise<void> {
+    for (const { bot } of this.definitions()) {
+      if (!bot.entry) continue
+      try { await this.discoverEntry(bot.id, signal) } catch (error) {
+        console.warn(`[bot:${bot.id}] Entry discovery failed during warmup:`, error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }
   executionState(id: string) { return this.execution(id) }
@@ -169,13 +178,16 @@ export class DirectoryBots {
         ...(entry?.tools ?? []).filter(discovered => !bot.tools.some(declared => declared.name === discovered.name)),
       ]
       const toolsetTools = bot.toolsets?.length ? expandToolSets(bot.toolsets) : []
-      // When binding.tools is omitted/empty and entry tools exist, expose all discovered entry tools by default.
-      const effectiveTools = tools.length > 0
-        ? [...new Set([...toolsetTools, ...tools])]
-        : [...new Set([...toolsetTools, ...(entry?.tools.map(t => t.name) ?? [])])]
+      const customNames = declaredAndDiscovered.map(t => t.name)
+      // Explicit `tools: []` stays strictly empty; omitted `tools` inherits toolsets + custom tools.
+      const effectiveTools = tools === undefined
+        ? [...new Set([...toolsetTools, ...customNames])]
+        : tools.length === 0
+          ? []
+          : [...new Set([...toolsetTools, ...tools])]
       const agent = parseAgentFile(`---\n${stringify({
         ...botInferenceSettings(bot),
-        ...(bot.toolsets?.length ? { toolsets: bot.toolsets } : {}),
+        ...(bot.toolsets?.length && effectiveTools.length > 0 ? { toolsets: bot.toolsets } : {}),
         name: agentName(bot.id),
         defaultMode: 'session',
         allowedTools: effectiveTools,
@@ -200,14 +212,38 @@ export class DirectoryBots {
       const selected = bot.bindings.filter(binding => binding.platform === 'discord')
       if (!selected.length) continue
       const id = publishedBotIntegrationId(bot.id)
-      const tools = [...new Set(selected.flatMap(binding => binding.tools))]
-      agents.push({ id,name:agentName(bot.id),displayName:bot.id,markdown:`---\n${stringify({...botInferenceSettings(bot),name:agentName(bot.id),defaultMode:'session',allowedTools:tools})}---\n${bot.prompt}`,
+      const entry = this.entryCache.get(deployment.revision)
+      const toolsetTools = bot.toolsets?.length ? expandToolSets(bot.toolsets) : []
+      const customNames = [
+        ...bot.tools.map(t => t.name),
+        ...(entry?.tools ?? []).filter(d => !bot.tools.some(t => t.name === d.name)).map(t => t.name),
+      ]
+      const resolveBindingTools = (binding: typeof selected[number]): string[] => {
+        if (binding.observation) return []
+        if (binding.tools === undefined) return [...new Set([...toolsetTools, ...customNames])]
+        if (binding.tools.length === 0) return []
+        return [...new Set([...toolsetTools, ...binding.tools])]
+      }
+      const resolvedPerBinding = selected.map(binding => ({ binding, tools: resolveBindingTools(binding) }))
+      const tools = [...new Set(resolvedPerBinding.flatMap(item => item.tools))]
+      const entryPromptParts: string[] = []
+      if (entry?.instruction?.trim()) entryPromptParts.push(entry.instruction.trim())
+      for (const ts of entry?.toolsets ?? []) {
+        const lines: string[] = []
+        if (ts.instruction?.trim()) lines.push(ts.instruction.trim())
+        for (const t of ts.tools) {
+          if (t.guidance?.trim()) lines.push(`- \`${t.name}\`: ${t.guidance.trim()}`)
+        }
+        if (lines.length) entryPromptParts.push(lines.join('\n\n'))
+      }
+      const promptBody = entryPromptParts.length ? `${bot.prompt}\n\n${entryPromptParts.join('\n\n')}` : bot.prompt
+      agents.push({ id,name:agentName(bot.id),displayName:bot.id,markdown:`---\n${stringify({...botInferenceSettings(bot),...(bot.toolsets?.length ? { toolsets: bot.toolsets } : {}),name:agentName(bot.id),defaultMode:'session',allowedTools:tools})}---\n${promptBody}`,
         execution:'restricted',tools,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot),discordHistory:bot.discordHistory,skills:bot.skills ?? [],
         version:deployment.revision,publishedAt:new Date(0).toISOString() })
-      for (const binding of selected) {
-        const {platform: _platform,...data} = binding
+      for (const { binding, tools: effectiveTools } of resolvedPerBinding) {
+        const {platform: _platform, tools: _rawTools, ...data} = binding
         const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
-        bindings.push({...data,grants:[],readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
+        bindings.push({...data,tools:effectiveTools,discordHistory:data.discordHistory ?? bot.discordHistory,grants:[],readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
       }
     }
     if (new Set(bindings.map(binding => binding.id)).size !== bindings.length || new Set(bindings.map(binding => JSON.stringify([binding.botInstanceId,binding.target]))).size !== bindings.length) throw new Error('Discord conversation is owned by multiple BOT deployments.')

@@ -1,3 +1,4 @@
+import { expandToolSets } from '../tools/toolset.ts'
 import { discordHistoryArguments, discordMessageArguments, discordAttachmentArguments, feishuHistoryArguments, feishuMessageArguments } from '../channels/operations.ts'
 import { BotSensitiveCache } from './sensitive.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -23,9 +24,18 @@ export async function testBotTool(files: Record<string, string>, input: z.infer<
   const entry = bot.entry ? await inspectBotEntry(files, bot.entry, signal) : undefined
   const discovered = entry?.tools.find(value => value.name === input.tool)
   const tool = bot.tools.find(value => value.name === input.tool) ?? discovered
-  const allowedTools = binding
-    ? (binding.tools.length > 0 ? binding.tools : (entry?.tools.map(t => t.name) ?? []))
-    : []
+  const toolsetTools = bot.toolsets?.length ? expandToolSets(bot.toolsets) : []
+  const customNames = [
+    ...bot.tools.map(t => t.name),
+    ...(entry?.tools ?? []).filter(d => !bot.tools.some(t => t.name === d.name)).map(t => t.name),
+  ]
+  const allowedTools = !binding
+    ? []
+    : binding.tools === undefined
+      ? [...new Set([...toolsetTools, ...customNames])]
+      : binding.tools.length === 0
+        ? []
+        : [...new Set([...toolsetTools, ...binding.tools])]
   if (!binding || !tool || !allowedTools.includes(tool.name)) throw new Error('Test tool is not allowed by the selected frozen binding')
   if (Buffer.byteLength(JSON.stringify(input)) > 1024 * 1024) throw new Error('BOT test input exceeds 1 MiB')
   const results = []

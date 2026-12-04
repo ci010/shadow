@@ -23,10 +23,24 @@ const toolsetListSchema = z.array(z.string().refine(isBuiltinToolSet, 'Unknown b
 // Service receive policy is package-owned. Missing legacy fields narrow to the
 // platform's mention/reply/topic default; connection-level `all` is never imported.
 const binding = ConversationBindingSchema.omit({ agent: true, skills: true, readResources: true, grants: true }).extend({
-  platform: z.enum(['qq', 'feishu', 'wechat']), tools: names.default([]),
+  platform: z.enum(['qq', 'feishu', 'wechat']),
+  tools: names.optional(),
   trigger: z.enum(['mention', 'all']).default('mention'),
 }).strict()
-const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true, grants: true }).extend({ platform: z.literal('discord'), tools: names }).strict()
+const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true, grants: true }).extend({
+  platform: z.literal('discord'),
+  enabled: z.boolean().default(true),
+  trigger: z.enum(['mention', 'all']).default('mention'),
+  participants: z.object({
+    everyone: z.boolean(),
+    userIds: z.array(z.string().regex(/^[0-9]{1,20}$/)).max(1000),
+    roleIds: z.array(z.string().regex(/^[0-9]{1,20}$/)).max(250),
+  }).strict().default({ everyone: true, userIds: [], roleIds: [] }),
+  tools: names.optional(),
+  readDomains: z.array(z.string().uuid()).max(32).default([]),
+  inheritThreads: z.boolean().default(false),
+  manage: z.boolean().default(false),
+}).strict()
 export const BotBindingSchema = z.discriminatedUnion('platform', [binding, discord])
 /** Subscription references select existing authority; they never supply grants or filters. */
 export const BotSubscriptionSchema = z.discriminatedUnion('platform', [
@@ -89,7 +103,7 @@ const definition = baseDefinition.superRefine((bot, ctx) => {
     if (hasInference) ctx.addIssue({ code: 'custom', message: 'Legacy mode: personal inherits role inference settings; omit mode to override inference' })
     if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.trigger !== 'mention'))
       ctx.addIssue({ code: 'custom', message: 'WeChat only supports direct inboxes; omit trigger or use the default' })
-    if (bot.bindings.some(binding => binding.platform === 'discord' || binding.tools.length || binding.allowFrom !== undefined || Object.keys(binding.parameters).length) || bot.connectionPolicies || bot.tools.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
+    if (bot.bindings.some(binding => binding.platform === 'discord' || (binding.tools?.length ?? 0) > 0 || binding.allowFrom !== undefined || Object.keys(binding.parameters).length) || bot.connectionPolicies || bot.tools.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
       ctx.addIssue({ code: 'custom', message: 'Personal BOT supports exact QQ/Feishu inboxes or WeChat direct inboxes with ordinary role tools/context only' })
   }
   if (effectiveMode !== 'personal' && bot.bindings.some(binding => binding.platform === 'wechat'))

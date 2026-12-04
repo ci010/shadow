@@ -59,7 +59,7 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
     facts.push(`${target}: ${binding.enabled ? 'enabled' : 'disabled'}`)
     facts.push(`${target}: trigger ${binding.trigger}`)
     facts.push(...resourceFacts(`${target}: inherits BOT-wide read grant:`, botReadResources(bot)))
-    for(const name of binding.tools)facts.push(`${target}: tool ${name}`)
+    for(const name of binding.tools ?? [])facts.push(`${target}: tool ${name}`)
     if(binding.platform==='discord'){
       facts.push(`${target}: participants ${binding.participants.everyone ? 'everyone' : [...binding.participants.userIds.map(id=>'user '+id),...binding.participants.roleIds.map(id=>'role '+id)].join(', ')}`)
       for(const domain of binding.readDomains)facts.push(`${target}: domain ${domain}`)
@@ -142,7 +142,7 @@ export function botPackageTool(options: Options): Tool {
         frozen = options.deployments.freeze(snapshotBotDirectory(path))
         if (input.action === 'source') {
           const parsed = parseBotPackage(frozen.files)
-          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test requires this exact source revision and binding scope key. reload alone needs no revision preflight.' })
+          return JSON.stringify({ revision: frozen.revision, testBindings: parsed.bot.bindings.map(value => ({key:value.platform === 'discord' ? value.id : conversationBindingKey(value),tools:value.tools ?? []})), bot: parsed.bot.id, configPath: parsed.configPath, channelSource: target, addresses: target ? channelSourceAddresses(target, parsed.bot.bindings) : undefined, projectReadGrants: parsed.bot.mode === 'service' ? resourceFacts('Inherited BOT-wide read grant:', botReadResources(parsed.bot)) : undefined, note: 'Read-only origin evidence; choose permissions explicitly. test requires this exact source revision and binding scope key. reload alone needs no revision preflight.' })
         }
         gitSource = sourceUsesGit(path)
       } finally {release()}

@@ -857,9 +857,11 @@ export async function createProjectRuntime(
     deliver: (id, input) => deliverInput(id, input),
     canDeliver: canDeliverAuthoredMessage,
   })
+  const channelToolMap = new Map<string, ReturnType<typeof channelTools>[number]>()
   const botPolicies = new DirectoryBotService({
     projectId: project.id, workspace,
     folders: folderRegistry, remoteExecutor, knowledge: knowledgeService, baseTools: tools,
+    channelTools: name => channelToolMap.get(name),
   }, directoryBots)
   const sessions: SessionManager = new SessionManager({
     sessionIdentityAliases,
@@ -2185,8 +2187,14 @@ export async function createProjectRuntime(
   tools.register(channelConfigurationTool)
   importTool.registerBuiltin(channelConfigurationTool.name, channelConfigurationTool)
   cleanup.push(() => channels.stopAll())
-  await startup.measure('channels', () => channels.init())
-  for (const tool of channelTools(channels)) importTool.registerBuiltin(tool.name, tool)
+  await startup.measure('channels', async () => {
+    await channels.init()
+    await directoryBots.discoverAllEntries()
+  })
+  for (const tool of channelTools(channels)) {
+    importTool.registerBuiltin(tool.name, tool)
+    channelToolMap.set(tool.name, tool)
+  }
   const readSessionInventory = createSessionInventoryReader(sessions, { backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {

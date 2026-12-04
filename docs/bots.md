@@ -120,15 +120,23 @@ falls back to Main's filesystem.
   `index.js`/`index.ts`), optional `toolsets` (built-in ToolSet IDs such as
   `files`, `files.readonly`, `workspace`, `shell`, `delegation`, `interaction`,
   `sessions`, `sessions.readonly`, `work`, `work.readonly`, `knowledge`,
-  `extensions`, `planning`), optional `agent` (inherits an
+  `extensions`, `planning`, `discord`, `feishu`), optional `agent` (inherits an
   Agent role — the unified replacement for legacy `mode: personal`), optional
   inference settings (`model`, `temperature`, `maxTokens`, `thinking`,
   `reasoningEffort`), and optional legacy `mode: service | personal`; followed
   by the Agent prompt.
 - `bot.json` (optional when no bindings/custom config are needed, or the JSON
-  path in `config`): data-only `subscriptions`, `bindings`, optional `tools`,
+  path in `config`): data-only `bindings`, optional `subscriptions` (when
+  omitted, `binding.enabled` is the single source of truth), optional `tools`
+  (unnecessary when using `entry` + `defineTool`/`defineToolSet`),
   `skills`, and read scopes (`readResources`, and Discord’s `readDomains` and
-  `discordHistory`). Credentials never belong in either file.
+  `discordHistory`). Discord bindings default `enabled: true`,
+  `trigger: "mention"`, `participants: { everyone: true, userIds: [], roleIds: [] }`,
+  `readDomains: []`, `inheritThreads: false`, `manage: false`, and inherit
+  top-level `discordHistory` when omitted. On all platforms, omitting
+  `binding.tools` inherits expanded `toolsets` + entry/declared custom tools,
+  while explicit `tools: []` keeps a binding strictly locked down. Credentials
+  never belong in either file.
 - Single-file or multi-file JS/TS modules exporting `defineTool` and/or
   `defineToolSet` from `shadow/sdk`, loaded directly in a per-call Node VM
   subprocess using Node's native JS/TS support (no `esbuild` bundler). Tool code

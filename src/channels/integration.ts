@@ -16,6 +16,7 @@ import type { SessionManager } from '../sessions/session-manager.ts'
 import type { RuntimeBoundary } from '../sessions/runtime-boundary.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
+import { renderToolSetInstructions } from '../tools/toolset.ts'
 import type { Tool, ToolResult } from '../tools/tool.ts'
 import type { BotInstanceStore } from './bot-store.ts'
 import { IntegrationError, IntegrationStore } from './integration-store.ts'
@@ -502,8 +503,19 @@ export class DiscordIntegration implements ConversationPolicies {
     const { binding, profile, location } = this.resolved(policy)
     const access = this.access(policy, sessionId, state)
     try {
+      const toolsetSections = renderToolSetInstructions({
+        projectId: this.options.projectId,
+        channel: 'discord',
+        chatId: policy.binding.conversationId,
+        sessionId,
+        behavior: {},
+        agent: policy.agent,
+        mode: 'session',
+        offeredTools: new Set(binding.tools),
+      }).map(section => ({ name: `toolset:${section.id}`, content: section.content }))
       const parts = [
         { name: 'agent', content: policy.agent.prompt },
+        ...toolsetSections,
         ...profile.skills.map(skill => ({ name: `skill:${skill.name}`, content: skill.content })),
         { name: 'channel-boundary', content: [
           ...(this.serviceBinding(sessionId) ? [

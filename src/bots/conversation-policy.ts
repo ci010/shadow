@@ -68,6 +68,8 @@ export class DirectoryBotService implements ConversationPolicies {
     remoteExecutor?: Executor
     /** Project base tools available when a BOT explicitly enables built-in toolsets. */
     baseTools?: Tools
+    /** Optional resolver for built-in dynamic channel tools (e.g. feishu_history / feishu_message_get) when enabled via ToolSets. */
+    channelTools?: (name: string) => import('../tools/tool.ts').Tool | undefined
   }, private readonly bots: DirectoryBots) {}
 
   private get policyStore() { return this.bots }
@@ -180,9 +182,9 @@ export class DirectoryBotService implements ConversationPolicies {
       context.signal.throwIfAborted()
       this.assertCurrent(policy, sessionId)
     }
-    if (this.options.baseTools && policy.agent.toolsets?.length) {
+    if (policy.agent.toolsets?.length) {
       for (const name of policy.agent.allowedTools ?? []) {
-        const builtin = this.options.baseTools.get(name)
+        const builtin = this.options.baseTools?.get(name) ?? this.options.channelTools?.(name)
         if (!builtin || policy.tools.some(tool => tool.name === name)) continue
         base.register({ ...builtin, execute: async (args, context) => {
           contextCheck(context)

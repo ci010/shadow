@@ -259,3 +259,132 @@ test('first-class ToolSet capability modules isolate dynamic # Information facts
   assert.match(shellAndFiles.systemPrompt, /`v:project\/`/)
   assert.doesNotMatch(shellAndFiles.systemPrompt, /`v:tools\/`|`v:skills\/`|`v:bg\/`|`v:works\/`|available_skills|available_agent_types|Structured questions:/)
 })
+
+test('built-in discord and feishu ToolSets expand cleanly and render instructions', () => {
+  assert.deepEqual(expandToolSets(['discord']), ['discord_history', 'discord_message_get', 'discord_attachment_download'])
+  assert.deepEqual(expandToolSets(['feishu']), ['feishu_history', 'feishu_message_get'])
+  assert.ok(BUILTIN_TOOLSETS.discord)
+  assert.ok(BUILTIN_TOOLSETS.feishu)
+
+  const discordSections = renderToolSetInstructions({
+    channel: 'discord', chatId: 'c1', sessionId: 'discord:c1', behavior: {},
+    agent: { name: 'd', description: '', prompt: '', source: 'builtin', defaultMode: 'session', toolsets: ['discord'], allowedTools: ['discord_history', 'discord_message_get', 'discord_attachment_download'] },
+    offeredTools: new Set(['discord_history', 'discord_message_get', 'discord_attachment_download']),
+  })
+  assert.equal(discordSections.length, 1)
+  assert.equal(discordSections[0]!.id, 'discord')
+  assert.match(discordSections[0]!.content, /## Discord/)
+  assert.match(discordSections[0]!.content, /discord_attachment_download/)
+
+  const feishuSections = renderToolSetInstructions({
+    channel: 'feishu', chatId: 'oc_1', sessionId: 'feishu:oc_1', behavior: {},
+    agent: { name: 'f', description: '', prompt: '', source: 'builtin', defaultMode: 'session', toolsets: ['feishu'], allowedTools: ['feishu_history', 'feishu_message_get'] },
+    offeredTools: new Set(['feishu_history', 'feishu_message_get']),
+  })
+  assert.equal(feishuSections.length, 1)
+  assert.equal(feishuSections[0]!.id, 'feishu')
+  assert.match(feishuSections[0]!.content, /## Feishu/)
+  assert.match(feishuSections[0]!.content, /nextPageToken/)
+})
+
+test('simplified bot.json defaults, explicit empty tools vs omitted tools, and DirectoryBots.discord() entry/toolset resolution', async () => {
+  await withTempWorkspace(async workspace => {
+    const projectId = 'p'
+    const deployments = new BotDeployments({ directory: join(workspace, 'bots'), projectId, runGit: async () => { throw new Error('no git') } })
+    const bindingInheritId = '11111111-1111-4111-8111-111111111111'
+    const bindingLockedId = '22222222-2222-4222-8222-222222222222'
+    const files: Record<string, string> = {
+      'BOT.md': `---\nid: discord-helper\ntoolsets: [files.readonly, discord]\n---\nDiscord helper.\n`,
+      'bot.json': JSON.stringify({
+        discordHistory: { guildId: '100', channelIds: ['200'], threads: 'public-active', preEpoch: true },
+        bindings: [
+          // Minimal modern Discord binding: omits tools, readDomains, manage, inheritThreads, participants, trigger, enabled, discordHistory
+          { platform: 'discord', id: bindingInheritId, botInstanceId: 'conn-d', botUserId: '999', target: { kind: 'channel', guildId: '100', channelId: '200' } },
+          // Locked-down Discord binding: explicit tools: [] must stay strictly empty
+          { platform: 'discord', id: bindingLockedId, botInstanceId: 'conn-d', botUserId: '999', target: { kind: 'channel', guildId: '100', channelId: '201' }, tools: [] },
+          // Minimal QQ binding omitting tools + locked-down QQ binding with explicit tools: []
+          { platform: 'qq', botInstanceId: 'conn-q', conversationId: 'group:1', enabled: true },
+          { platform: 'qq', botInstanceId: 'conn-q', conversationId: 'group:2', enabled: true, tools: [] },
+        ],
+      }),
+      'bot.js': `
+        import { defineTool, defineToolSet } from 'shadow/sdk';
+        export const kit = defineToolSet({
+          name: 'support_kit',
+          instruction: 'Use lookup_faq before answering.',
+          tools: {
+            lookup_faq: defineTool({
+              description: 'Lookup FAQ',
+              guidance: 'Pass short keywords.',
+              parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'], additionalProperties: false },
+              execute: async () => ({ ok: true }),
+            }),
+          },
+        });
+      `,
+    }
+
+    const parsed = parseBot(files)
+    assert.equal(parsed.bindings.length, 4)
+    const d0 = parsed.bindings[0]!
+    assert.equal(d0.platform, 'discord')
+    assert.equal(d0.enabled, true)
+    assert.equal(d0.trigger, 'mention')
+    assert.equal(d0.manage, false)
+    assert.equal(d0.inheritThreads, false)
+    assert.deepEqual(d0.readDomains, [])
+    assert.deepEqual(d0.participants, { everyone: true, userIds: [], roleIds: [] })
+    assert.equal(d0.tools, undefined)
+
+    const frozen = deployments.freeze(files)
+    await deployments.deploy({ id: 'discord-helper', source: { folderId: 'f', directory: 'discord-helper' }, ...frozen, signal: new AbortController().signal })
+    const runtime = new DirectoryBots(deployments)
+    await runtime.discoverEntry('discord-helper')
+
+    // Discord resolution: omitted tools inherits toolsets + entry tools; explicit [] stays empty; discordHistory inherits top-level
+    const discordOut = runtime.discord()
+    assert.equal(discordOut.agents.length, 1)
+    assert.match(discordOut.agents[0]!.markdown, /toolsets:/)
+    assert.match(discordOut.agents[0]!.markdown, /Use lookup_faq before answering/)
+    assert.match(discordOut.agents[0]!.markdown, /Pass short keywords/)
+    const bInherit = discordOut.bindings.find(b => b.id === bindingInheritId)!
+    const bLocked = discordOut.bindings.find(b => b.id === bindingLockedId)!
+    assert.deepEqual(bInherit.tools, ['read', 'search', 'discord_history', 'discord_message_get', 'discord_attachment_download', 'lookup_faq'])
+    assert.deepEqual(bInherit.discordHistory, { guildId: '100', channelIds: ['200'], threads: 'public-active', preEpoch: true })
+    assert.deepEqual(bLocked.tools, [])
+
+    // QQ resolution: omitted tools inherits toolsets + entry tools; explicit [] stays empty
+    const qqInherit = runtime.resolve({ botInstanceId: 'conn-q', platform: 'qq', conversationId: 'group:1' })!
+    const qqLocked = runtime.resolve({ botInstanceId: 'conn-q', platform: 'qq', conversationId: 'group:2' })!
+    assert.deepEqual(qqInherit.agent.allowedTools, ['read', 'search', 'discord_history', 'discord_message_get', 'discord_attachment_download', 'lookup_faq'])
+    assert.deepEqual(qqLocked.agent.allowedTools, [])
+
+    // DirectoryBotService wires channelTools (e.g. feishu_history/feishu_message_get) when feishu ToolSet is declared
+    const feishuFiles: Record<string, string> = {
+      'BOT.md': `---\nid: feishu-helper\ntoolsets: [files.readonly, feishu]\n---\nFeishu helper.\n`,
+      'bot.json': JSON.stringify({
+        bindings: [{ platform: 'feishu', botInstanceId: 'conn-f', conversationId: 'oc_1', enabled: true }],
+      }),
+    }
+    await deployments.deploy({ id: 'feishu-helper', source: { folderId: 'f', directory: 'feishu-helper' }, ...deployments.freeze(feishuFiles), signal: new AbortController().signal })
+    const fakeFeishuTool = (name: string) => ({
+      name,
+      description: `Fake ${name}`,
+      parameters: { type: 'object' as const, properties: {} },
+      execute: async () => JSON.stringify({ ok: true, tool: name }),
+    })
+    const service = new DirectoryBotService({
+      projectId,
+      workspace,
+      folders: { get: () => undefined, requireAvailable: async () => { throw new Error('none') }, acquireAccess: () => () => {} },
+      channelTools: name => (name === 'feishu_history' || name === 'feishu_message_get') ? fakeFeishuTool(name) : undefined,
+    }, runtime)
+    const feishuSid = `channel-inbox:${projectId}:conn-f:feishu:oc_1`
+    const feishuPolicy = service.resolve(feishuSid)!
+    assert.deepEqual(feishuPolicy.agent.allowedTools, ['read', 'search', 'feishu_history', 'feishu_message_get'])
+    const feishuTools = service.tools(feishuPolicy, feishuSid)
+    assert.ok(feishuTools.get('feishu_history'))
+    assert.ok(feishuTools.get('feishu_message_get'))
+    assert.match(service.prompt(feishuPolicy, feishuSid).systemPrompt, /## Feishu/)
+  })
+})

@@ -51,21 +51,27 @@ resolution.
 
 Unified `BOT.md` (no `mode` field required; specify `agent: general` when
 inheriting a built-in/workspace role, or `toolsets: [...]` to mount built-in
-ToolSets):
+ToolSets such as `files.readonly`, `discord`, or `feishu`):
 
 ```md
 ---
 id: example
+toolsets: [files.readonly, discord]
 entry: bot.js
 ---
 Use the selected tools for this conversation.
 ```
 
-Optional `bot.json` (inert until an owner assigns a real binding and publishes):
+Optional `bot.json` (inert until an owner assigns a real binding and publishes).
+Modern `bot.json` can omit `tools` (when using `entry` + `defineTool`/`defineToolSet`),
+`subscriptions` (using `binding.enabled` directly), and per-binding boilerplate
+(`readDomains`, `manage`, `inheritThreads`, `participants`, `trigger`, `enabled`,
+and `tools` — omitted `binding.tools` inherits `toolsets` + entry/declared custom
+tools, while explicit `tools: []` keeps a binding strictly locked down; Discord
+bindings also inherit top-level `discordHistory` when omitted):
 ```json
 {
-  "bindings": [],
-  "subscriptions": []
+  "bindings": []
 }
 ```
 
