@@ -294,7 +294,10 @@ export class WorkflowRuntime {
     this.authorize(owner)
     const definition = action === 'pause' || action === 'resume'
       ? this.state.definitions.find(d => d.id === id) : this.state.runs.find(r => r.id === id)?.definition
-    if (definition?.owner !== owner) throw new Error('Workflow/run not owned by this session')
+    if (!definition) throw new Error('Unknown workflow or run')
+    // System-managed Project schedules have no per-session owner; any authorized durable Project owner may retry/cancel their blocked runs.
+    const isSystemRunControl = (action === 'retry' || action === 'cancel') && definition.owner === undefined && definition.source.kind === 'schedule'
+    if (definition.owner !== owner && !isSystemRunControl) throw new Error('Workflow/run not owned by this session')
     this.manage(id, action, acknowledgeReplay)
   }
   /** Host-only control entrypoint; never exported as an agent/script capability. */

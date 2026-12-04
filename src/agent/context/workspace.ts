@@ -40,7 +40,7 @@ export function workspaceProvider(
     async getPromptSection(ctx) {
       const concise = usesWebWorkspacePreview(ctx)
       const toolsetV2 = usesFirstClassToolSets({ ...ctx, promptVersion: ctx.promptVersion ?? resolvePrompt(ctx.agent).version })
-      const projectSection = project ? (await projectProvider(project, concise).getPromptSection(ctx) ?? '') : ''
+      const projectSection = project ? (await projectProvider(project, concise || toolsetV2).getPromptSection(ctx) ?? '') : ''
       const compactProjectSection = toolsetV2
         ? projectSection.replace(/\nUse `workspace_use`[^\n]*/g, '')
         : projectSection

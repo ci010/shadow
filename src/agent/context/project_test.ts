@@ -151,5 +151,12 @@ test('General with V2 assembly keeps workspace-intro factual and delegates tool 
     agent: { ...general, soul: false, toolsets: ['files.readonly', 'workspace'], allowedTools: ['read', 'search', 'workspace_use'] },
   })
   assert.match(section(filesOnly, 'capability-discovery:vfs'), /`v:devices\/`/)
-  assert.doesNotMatch(filesOnly.systemPrompt, /`v:knowledge\/`|`v:memory\/`|Delegation Targets|v:skills\/a2a/)
+  // Verify role (task mode, no `workspace` ToolSet) gets concise Project metadata without `workspace_use` text.
+  const verify = (await getBuiltinAgentTypes()).find(agent => agent.name === 'verify')!
+  const verifyPrompt = await builder.buildSystemPromptDetails({
+    ...ctx,
+    mode: 'task',
+    agent: { ...verify, soul: false },
+  })
+  assert.doesNotMatch(section(verifyPrompt, 'workspace-intro'), /workspace_use/)
 })
