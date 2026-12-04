@@ -968,9 +968,9 @@ export class ImportTool implements Tool {
     const layerfs = this.loadable.get('layerfs')
     if (layerfs && layerfs === this.builtins.get('layerfs') && isFactoryLoadable(layerfs) && (toolName === 'layerfs' || layerfs.contracts?.some(tool => tool.name === toolName && tool.supportsRemoteWorkdir === true))) return true
     const workspace = this.loadable.get(toolName)
-    if (['workspace_create', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
+    if (['workspace_use', 'workspace_create', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
     const entry = this.loadable.get(toolName)
-    return (toolName === 'session' || isWorkTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
+    return (toolName === 'session_create' || toolName === 'session' || isWorkTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
       !isMcpLoadable(entry) && !isFactoryLoadable(entry) && !isScriptLoadable(entry) && entry.supportsRemoteWorkdir === true
   }
 

@@ -24,14 +24,14 @@ function legacyCapabilityAvailable(name: string, offered: ReadonlySet<string> | 
   if (!offered) return true // Direct provider fixtures and classic metadata may have no inventory.
   if (offered.has(name)) return true
   if (name === 'work') return offered.has('read') || offered.has('search') || offered.has('invoke_tool')
-  if (name === 'session' || name === 'skill_save') return offered.has('invoke_tool')
+  if (name === 'session' || name === 'session_create' || name === 'skill_save') return offered.has('invoke_tool')
   return false
 }
 
 // These built-in workflows consist of coordination capabilities, rather than
 // ordinary task execution. Omit their discovery hints when that capability is absent.
 const WORKFLOW_TOOLS: Record<string, string> = {
-  orchestration: 'subagent', 'peer-sessions': 'session', 'work-coordination': 'work', cron: 'cron_add', 'signal-sources': 'signal_provider', 'work-notes': 'work', a2a: 'subagent',
+  orchestration: 'subagent', 'peer-sessions': 'session_create', 'work-coordination': 'work', cron: 'cron_add', 'signal-sources': 'signal_provider', 'work-notes': 'work', a2a: 'subagent',
 }
 
 export function capabilityDiscovery(text: string, ctx: SessionPromptContext): string {
@@ -41,6 +41,11 @@ export function capabilityDiscovery(text: string, ctx: SessionPromptContext): st
     if (!tool) return entry
     // Remote A2A delegation only implements task, which one-shot workers cannot create.
     if ((name === 'a2a' || name === 'peer-sessions') && mode !== 'session') return ''
+    if (name === 'peer-sessions') {
+      return (executionModeAllowsTool(mode, 'session_create') && isToolAllowed(ctx.agent, 'session_create'))
+        || (executionModeAllowsTool(mode, 'session') && isToolAllowed(ctx.agent, 'session'))
+        ? entry : ''
+    }
     return executionModeAllowsTool(mode, tool) && isToolAllowed(ctx.agent, tool) ? entry : ''
   })
 }

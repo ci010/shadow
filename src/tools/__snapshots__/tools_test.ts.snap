@@ -4,13 +4,13 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "read",
-      "description": "Read a file, list a directory, or fetch a URL. Auto-detects mode from the path. Text supports offset/limit, including URLs and virtual text. Local session paths default to /overview, which includes bounded collaboration previews and links exact /c/<message>.<call> details via short physical references (legacy /calls/<id> paths still work); /full retains payloads. Line ranges match grep on that path; omit ranges for the last 200 lines. PNG, JPEG, GIF and WebP files on local or approved Child workspaces return visual content (max 5 MiB, 25 million pixels); no line paging. Read images directly, not through exec/scripts.",
+      "description": "Read a file, list a directory, or fetch a URL. Auto-detects mode from the path. Local .otio/overview exposes read-only timeline, tracks, clips, media and diagnostics references; .otio itself stays raw text. Text supports offset/limit, including URLs and virtual text. Local session paths default to /overview, which includes bounded collaboration previews and links exact /c/<message>.<call> details via short physical references (legacy /calls/<id> paths still work); /full retains payloads. Line ranges match grep on that path; omit ranges for the last 200 lines. PNG, JPEG, GIF and WebP files on local or approved Child workspaces return visual content (max 5 MiB, 25 million pixels); no line paging. Read images directly, not through exec/scripts.",
       "parameters": {
         "type": "object",
         "properties": {
           "workspace": {
             "type": "string",
-            "description": "Registered Workspace in the current Project: unique short name, name-ID selector or full Workspace ID. Uses that workspace on its actual local, remote or LayerFS backend for this call only; omit to retain the selected workspace. Location is reported in workspace metadata. Unavailable targets fail without Main fallback or automatic device switching. LayerFS accepts versioned branch-backed layerfs: IDs (not legacy mounts): UTF-8 read/list, exact edit/overwrite and literal grep/glob via SDK; writes checkpoint automatically. No append/global edit, binary input or grep include. Exec mounts current branch, checkpoints even nonzero exit, then unmounts; independent branches run concurrently while overlapping branch operations are reserved. In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in."
+            "description": "Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, branch-backed layerfs:, and authorized owner device:<nodeId> (Child home) without fallback to Main."
           },
           "path": {
             "type": "string",
@@ -58,7 +58,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
         "properties": {
           "workspace": {
             "type": "string",
-            "description": "Registered Workspace in the current Project: unique short name, name-ID selector or full Workspace ID. Uses that workspace on its actual local, remote or LayerFS backend for this call only; omit to retain the selected workspace. Location is reported in workspace metadata. Unavailable targets fail without Main fallback or automatic device switching. LayerFS accepts versioned branch-backed layerfs: IDs (not legacy mounts): UTF-8 read/list, exact edit/overwrite and literal grep/glob via SDK; writes checkpoint automatically. No append/global edit, binary input or grep include. Exec mounts current branch, checkpoints even nonzero exit, then unmounts; independent branches run concurrently while overlapping branch operations are reserved. In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in."
+            "description": "Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, branch-backed layerfs:, and authorized owner device:<nodeId> (Child home) without fallback to Main."
           },
           "path": {
             "type": "string",
@@ -131,7 +131,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
         "properties": {
           "workspace": {
             "type": "string",
-            "description": "Registered Workspace in the current Project: unique short name, name-ID selector or full Workspace ID. Uses that workspace on its actual local, remote or LayerFS backend for this call only; omit to retain the selected workspace. Location is reported in workspace metadata. Unavailable targets fail without Main fallback or automatic device switching. LayerFS accepts versioned branch-backed layerfs: IDs (not legacy mounts): UTF-8 read/list, exact edit/overwrite and literal grep/glob via SDK; writes checkpoint automatically. No append/global edit, binary input or grep include. Exec mounts current branch, checkpoints even nonzero exit, then unmounts; independent branches run concurrently while overlapping branch operations are reserved. In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in."
+            "description": "Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, branch-backed layerfs:, and authorized owner device:<nodeId> (Child home) without fallback to Main."
           },
           "script": {
             "type": "string",
@@ -167,13 +167,13 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "search",
-      "description": "Search names with glob, content with grep, or the web. Virtual searches return read paths without activating skills, connecting services or launching browsers.",
+      "description": "Search names with glob, content with grep, or the web. Virtual searches return read paths without activating skills, connecting services or launching browsers. Local .otio file scopes search derived view references; OTIO grep is literal, not regex.",
       "parameters": {
         "type": "object",
         "properties": {
           "workspace": {
             "type": "string",
-            "description": "Registered Workspace in the current Project: unique short name, name-ID selector or full Workspace ID. Uses that workspace on its actual local, remote or LayerFS backend for this call only; omit to retain the selected workspace. Location is reported in workspace metadata. Unavailable targets fail without Main fallback or automatic device switching. LayerFS accepts versioned branch-backed layerfs: IDs (not legacy mounts): UTF-8 read/list, exact edit/overwrite and literal grep/glob via SDK; writes checkpoint automatically. No append/global edit, binary input or grep include. Exec mounts current branch, checkpoints even nonzero exit, then unmounts; independent branches run concurrently while overlapping branch operations are reserved. In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in."
+            "description": "Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, branch-backed layerfs:, and authorized owner device:<nodeId> (Child home) without fallback to Main."
           },
           "query": {
             "type": "string",
@@ -333,50 +333,34 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
   {
     "type": "function",
     "function": {
-      "name": "session",
-      "description": "Create durable peer conversations and register folders. Read/write v:sessions/self.json for your own metadata/completion. Optionally supply work:{key} for an existing unassigned note you coordinate; the host links and assigns it before initialMessage. Work is a shared notebook, not an execution requirement. Keep goals and rationale in the note, and give the peer only the local objective, constraints and stop condition.",
+      "name": "session_create",
+      "description": "Create a durable peer conversation. Read/write v:sessions/self.json for your own metadata/completion. Optionally supply work:{key} for an existing unassigned note you coordinate; the host links and assigns it before initialMessage. Work is a shared notebook, not an execution requirement. Keep goals and rationale in the note, and give the peer only the local objective, constraints and stop condition.",
       "parameters": {
         "type": "object",
         "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "create",
-              "update",
-              "register_folder"
-            ]
-          },
           "topic": {
             "type": "string",
-            "description": "Required for create/update: stable overarching conversation topic, max 120 characters."
+            "description": "Required: stable overarching conversation topic, max 120 characters."
           },
           "focus": {
             "type": "string",
             "description": "Optional current step, max 4000 characters. Display falls back to topic when empty."
           },
-          "description": {
-            "type": "string",
-            "description": "Folder contents description for register_folder only. Not instructions or permission."
-          },
-          "sessionId": {
-            "type": "string",
-            "description": "Update only: this session."
-          },
           "requestId": {
             "type": "string",
-            "description": "Create only: optional UUID; reuse exactly the same request on retry. Initial messages are never replayed."
+            "description": "Optional UUID; reuse exactly the same request on retry. Initial messages are never replayed."
           },
           "folderId": {
             "type": "string",
-            "description": "Create only: current Project folder shortName, name-ID selector or full UUID. Uses the registered folder and its node. Omit for a discussion-only session; never a path."
+            "description": "Current Project folder shortName, name-ID selector or full UUID. Uses the registered folder and its node. Omit for a discussion-only session; never a path."
           },
           "agentType": {
             "type": "string",
-            "description": "Create only: agent template name, default general."
+            "description": "Agent template name, default general."
           },
           "model": {
             "type": "string",
-            "description": "Create only: optional exact model ID from v:models; omission preserves agent/Project defaults."
+            "description": "Optional exact model ID from v:models; omission preserves agent/Project defaults."
           },
           "effort": {
             "type": "string",
@@ -387,31 +371,23 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
               "xhigh",
               "max"
             ],
-            "description": "Create only: optional reasoning effort supported by the selected model; omission preserves agent/Project defaults."
+            "description": "Optional reasoning effort supported by the selected model; omission preserves agent/Project defaults."
           },
           "workRoot": {
             "type": "string",
-            "description": "Create only: optional root Work key for shared context; not an assignment. Omit for ordinary conversations."
+            "description": "Optional root Work key for shared context; not an assignment. Omit for ordinary conversations."
           },
           "initialMessage": {
             "type": "string",
-            "description": "Create only: optional kickoff request, with the necessary context and source references."
+            "description": "Optional kickoff request, with the necessary context and source references."
           },
           "work": {
             "type": "object",
-            "description": "Create only: {key:string}, an unassigned note coordinated by this session. Link responsibility and contextual questions before kickoff; no adoption protocol."
-          },
-          "nodeId": {
-            "type": "string",
-            "description": "register_folder only: explicit runtime inventory device identity (Main or Child). Required from remote sessions; never inferred from a display path."
-          },
-          "path": {
-            "type": "string",
-            "description": "register_folder only: absolute existing directory on Main when nodeId is omitted; otherwise an opaque directory path on the explicitly selected device. This does not move data or change this chat workdir."
+            "description": "{key:string}, an unassigned note coordinated by this session. Link responsibility and contextual questions before kickoff; no adoption protocol."
           }
         },
         "required": [
-          "action"
+          "topic"
         ],
         "additionalProperties": false
       }
@@ -726,6 +702,10 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           "work": {
             "type": "object",
             "description": "Optional {key:string}: shared note assigned to the durable owner. Links this execution and its questions to that goal; does not require adoption or constrain tools. Omission inherits an unambiguous parent focus."
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Optional registered Workspace selector in the current Project (short name, name-ID or full UUID). Binds the child to that workspace and its AGENTS.md instead of inheriting the parent's workspace. Not supported for remote A2A."
           }
         },
         "required": [
@@ -816,7 +796,7 @@ exec
 search
 invoke_tool
 continuation
-session
+session_create
 message
 ask
 reply
@@ -853,7 +833,6 @@ exec
 search
 invoke_tool
 continuation
-session
 message
 ask
 reply

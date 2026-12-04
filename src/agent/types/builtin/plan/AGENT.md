@@ -1,6 +1,6 @@
 ---
 description: Planning agent for design and architecture work
-toolsets: [files.readonly, planning, interaction, project.readonly]
+toolsets: [files.readonly, planning, interaction, work.readonly, knowledge]
 ---
 # Plan Agent
 

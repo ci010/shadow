@@ -38,7 +38,10 @@ export function memoryProvider(
       if (!sections.length) return null
       for (const entry of recalledLogs) recall?.(entry, ctx)
       if ((ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && (ctx.mode ?? ctx.agent.defaultMode) === 'session') {
-        const canReadVfs = !ctx.agent.toolsets?.length || ctx.agent.toolsets.some(id => id === 'files' || id === 'files.readonly')
+        const canReadVfs = !ctx.agent.toolsets?.length || (
+          ctx.agent.toolsets.some(id => id === 'files' || id === 'files.readonly') &&
+          ctx.agent.toolsets.some(id => id === 'knowledge')
+        )
         const intro = canReadVfs
           ? 'Top-of-mind memory, not current state or authorization. When relevant, search `v:memory` for source records or browse `v:knowledge` for references and logs. Check current evidence before relying on a past decision.'
           : 'Top-of-mind memory, not current state or authorization. Check current evidence before relying on a past decision.'

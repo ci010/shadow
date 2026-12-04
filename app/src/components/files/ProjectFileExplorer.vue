@@ -50,15 +50,17 @@ const conversations = computed(() => {
 const livePool = useLiveClientPool()
 const folders = ref<FolderRecord[]>([]), error = ref('')
 const relatedFolders = computed(() => {
-  const bound = new Set(conversations.value.map(editor => editor.conversation?.folderId).filter(Boolean))
+  const bound = new Set(conversations.value.map(editor => editor.conversation?.folderId).filter((id): id is string => !!id))
+  const touched = new Set(conversations.value.flatMap(editor => editor.conversation?.touchedFolderIds ?? []).filter((id): id is string => !!id))
   const seen = new Set<string>()
-  return folders.value.filter(folder => {
-    if (!bound.has(folder.id)) return false
+  const pick = (ids: Set<string>) => folders.value.filter(folder => {
+    if (!ids.has(folder.id)) return false
     const identity = resourceIdentity(folder)
     if (seen.has(identity)) return false
     seen.add(identity)
     return true
   })
+  return [...pick(bound), ...pick(touched)]
 })
 // Local catalog IDs are canonical resource identities. Remote aliases may have
 // different catalog IDs but refer to the same physical root on the same node.

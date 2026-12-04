@@ -35,6 +35,7 @@ export interface SidebarSession {
   lastActivityAt?: string
   description?: string
   folderId?: string
+  touchedFolderIds?: string[]
   isDirectChat: boolean
   isCurrent: boolean
   parentSessionId: string | null
@@ -164,6 +165,12 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
     }
     sessionIds.add(session.sessionId)
     const direct = isDirectConversation(session.sessionId, session.mode as string | undefined)
+    let touchedFolderIds: string[] | undefined
+    if (session.touchedFolderIds !== undefined) {
+      if (!Array.isArray(session.touchedFolderIds) || !session.touchedFolderIds.every(id => typeof id === 'string' && id.trim().length > 0)) throw invalid()
+      const unique = [...new Set(session.touchedFolderIds)]
+      if (unique.length > 0) touchedFolderIds = unique
+    }
     const topic = parseConversationTopic(session.topic)
     const config = isRecord(session.config) ? session.config : undefined
     const defaults = session.inferenceDefaults
@@ -194,6 +201,7 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       lastActivityAt: typeof session.lastActivityAt === 'string' && Number.isFinite(Date.parse(session.lastActivityAt)) ? session.lastActivityAt : undefined,
       description: session.description as string | undefined,
       folderId: session.folderId as string | undefined,
+      ...(touchedFolderIds ? { touchedFolderIds } : {}),
       isDirectChat: direct,
       isCurrent: !!session.current,
       parentSessionId: session.parentSessionId !== undefined ? session.parentSessionId as string | null : parents.get(session.sessionId) ?? null,

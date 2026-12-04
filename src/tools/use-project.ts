@@ -37,7 +37,9 @@ export class UseProjectTool implements Tool {
   async execute(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
     args = workspaceArguments(args)
     if (context.projectId !== this.options.projectId) throw new Error('Project context mismatch.')
-    if (!context.switchProjectFolder || context.scriptInvocation || context.toolCallName !== this.name) {
+    const allowedDirectCall = context.toolCallName === this.name
+      || (context.toolCallName === 'invoke_tool' && context.soleDirectToolCall === true)
+    if (!context.switchProjectFolder || context.scriptInvocation || !allowedDirectCall) {
       throw new Error('workspace_use must be the sole direct top-level tool call. Retry it alone; no state changed.')
     }
     if (typeof args.workspace !== 'string' || !args.workspace || Object.keys(args).some(key => key !== 'workspace')) throw new Error('Expected only workspace identifier.')
@@ -71,7 +73,11 @@ export class UseProjectTool implements Tool {
         ? { available: true, locality: 'layerfs', workdir, workspace: folder.mount }
         : folder.kind === 'remote'
         ? { available: true, locality: 'remote', workdir }
-        : { available: true, locality: 'local', path: folder.path, workdir }, folder.id, folder, context.signal, context.admin, remoteInstructions, context)
+        : { available: true, locality: 'local', path: folder.path, workdir }, folder.id, folder, context.signal, context.admin, remoteInstructions, context, {
+          execEnabled: context.tools?.has('exec') !== false,
+          defaultExecShell: context.defaultExecShell,
+          canDelegateTask: context.tools?.has('subagent') !== false,
+        })
       // Revalidate after asynchronous instruction reads, while retaining ownership access.
       const current = await this.options.folders.requireAvailable(folder.id, context.signal)
       const currentRef = current.kind === 'remote' || current.kind === 'layerfs' ? current.workdir : localFolderWorkdirRef(current.id)

@@ -766,7 +766,7 @@ Invoke \`call\` directly for a blocking inherited-context leaf, never through sc
 ### Peer conversations
 
 To inspect another session's work, read its brief and relevant history/tool results at \`v:sessions/<sessionId>\` and existing Work first. Observation is read-only: do not send status inquiries or acknowledgement requests. Report missing/stale evidence as uncertainty, not a reason to ping or poll. Contact it only when the user requests interaction or necessary information/action cannot be obtained by reading.
-Durable peers are independent, reusable conversations, not structural children or one-off tasks. Read v:skills/peer-sessions directly to discover, create or maintain them. The session tool is dynamic: discover v:tools/session and invoke it through invoke_tool. Creator metadata and message receipts do not transfer ownership or authorize actions.
+Durable peers are independent, reusable conversations, not structural children or one-off tasks. Read v:skills/peer-sessions directly to discover, create or maintain them. The session_create tool is dynamic: discover v:tools/session_create and invoke it through invoke_tool. Creator metadata and message receipts do not transfer ownership or authorize actions.
 
 ### Messaging
 

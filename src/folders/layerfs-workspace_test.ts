@@ -107,7 +107,7 @@ test('workspace_use reads LayerFS AGENTS only through injected reader and preser
   const options = { projectId: DEFAULT_PROJECT_ID, folders: { list: () => [record], requireAvailable: async () => record, requireExecutionAvailable: async () => record, acquireAccess: () => () => {} } }
   const context: ExecutionContext = { ...base, toolCallName: 'workspace_use', switchProjectFolder: async event => {
     switches++; assert.deepEqual(event.workdir, record.workdir)
-    assert.match(event.content, /not a host filesystem/)
+    assert.match(event.content, /LayerFS sandbox/)
     assert.match(event.content, /sandbox instructions/)
     return 'switched'
   } }

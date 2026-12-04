@@ -1,6 +1,6 @@
 ---
 description: Verification agent — confirms task results satisfy requirements
-toolsets: [files.readonly, shell, interaction, project.readonly]
+toolsets: [files.readonly, shell, interaction, work.readonly]
 allowedTools: [task]
 defaultMode: task
 soul: false

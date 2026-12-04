@@ -13,7 +13,9 @@ import { runtimeContextEvent } from './runtime-context-event.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
-import { mkdir } from 'node:fs/promises'
+import { access, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { folderIdentifier } from '../folders/identifier.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { OutboundMessage } from '../bus/events.ts'
 import {
@@ -89,6 +91,8 @@ export abstract class BaseSession {
   private providerFailure?: ProviderFailureKind
   private providerWaiting?: RateLimitWait
   private readonly toolOutput: ToolOutputProjection
+  private readonly notifiedWorkspaceHints = new Set<string>()
+  onTouchedFolder?: (folderId: string) => Promise<void>
   get rateLimitWait(): RateLimitWait | undefined { return this.providerWaiting }
 
   constructor(
@@ -156,6 +160,7 @@ export abstract class BaseSession {
   protected clearReadCache(): void {
     const read = this.tools.get('read')
     if (read instanceof ReadTool) read.clearSession(this.physicalSessionId)
+    this.notifiedWorkspaceHints.clear()
   }
 
   // ── Protected persistence ───────────────────────────────────────────────
@@ -412,7 +417,11 @@ export abstract class BaseSession {
     if (this.state.workingContext === undefined) {
       const workdir = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup).workdir
       const folder = this.state.folderId ? this.tools.workingContextFolder(this.state.folderId) : undefined
-      const content = await prepareWorkingContext(workdir, this.state.folderId, folder, undefined, admin)
+      const content = await prepareWorkingContext(workdir, this.state.folderId, folder, undefined, admin, undefined, undefined, {
+        execEnabled: this.tools.has('exec'),
+        defaultExecShell: this.state.config?.defaultShell,
+        canDelegateTask: this.tools.has('subagent'),
+      })
       await this.store.saveState(this.id, { ...this.state, workingContext: content })
       this.state.workingContext = content
     }
@@ -814,10 +823,26 @@ export abstract class BaseSession {
           // This is recovery-only: the old name is not registered or model-visible.
           const executionName = executionContext.recoveringToolCall && tc.name === 'use_project'
             ? 'workspace_use' : tc.name
+          const isSoleWorkspaceUse = calls.length === 1 && (
+            executionName === 'workspace_use'
+            || (executionName === 'invoke_tool' && tc.arguments?.name === 'workspace_use')
+          )
+          let touchedLocalFolder: { id: string; name: string; path: string } | undefined
+          const baseResolveToolTarget = executionContext.resolveToolTarget
           const context: ExecutionContext = {
             ...executionContext, toolCallId: tc.id, toolCallName: executionName,
             soleDirectToolCall: calls.length === 1,
-            switchProjectFolder: calls.length === 1 && executionName === 'workspace_use' ? async prepared => {
+            resolveToolTarget: baseResolveToolTarget ? async (folder, operation) => {
+              const resolved = await baseResolveToolTarget(folder, operation)
+              if (resolved.fileChangeTarget?.folderId && resolved.fileChangeTarget.folderId !== this.state.folderId) {
+                const targetFolder = this.tools.workingContextFolder(resolved.fileChangeTarget.folderId)
+                if (targetFolder && (targetFolder.kind ?? 'local') === 'local' && targetFolder.path) {
+                  touchedLocalFolder = { id: targetFolder.id, name: targetFolder.name, path: targetFolder.path }
+                }
+              }
+              return resolved
+            } : undefined,
+            switchProjectFolder: isSoleWorkspaceUse ? async prepared => {
               signal.throwIfAborted()
               const automatic = this.state.automaticWork
               if (automatic) {
@@ -863,6 +888,20 @@ export abstract class BaseSession {
                 { attributes: { ...traceAttributes, 'tool.call_id': tc.id, 'tool.name': tc.name } },
                 span.context,
               )
+              if (
+                touchedLocalFolder
+                && !this.notifiedWorkspaceHints.has(touchedLocalFolder.id)
+                && typeof result === 'string'
+                && !result.startsWith('Error:')
+              ) {
+                try {
+                  await access(join(touchedLocalFolder.path, 'AGENTS.md'))
+                  this.notifiedWorkspaceHints.add(touchedLocalFolder.id)
+                  result += `\n[workspace ${folderIdentifier(touchedLocalFolder.id, touchedLocalFolder.name)}: AGENTS.md available — read it before making workspace-specific changes]`
+                } catch {
+                  // No AGENTS.md or inaccessible; no hint needed.
+                }
+              }
             } catch (error) {
               // Keep cancellation semantics. Typed missing-effect evidence crosses
               // nested tool/script wrappers, then becomes a durable result here.
@@ -1119,8 +1158,13 @@ export abstract class BaseSession {
             return { remoteWorkdir: { nodeId, workdirId: DEVICE_HOME_WORKDIR, executor: this.remoteExecutor },
               fileChangeTarget: { nodeId, workdirId: DEVICE_HOME_WORKDIR } }
           }
-          return resolveExplicitToolTarget(this.workspace, this.state, this.workdirLookup, this.remoteExecutor,
-            await this.tools.executionTargetFolder(folder, signal), operation)
+          const targetFolder = await this.tools.executionTargetFolder(folder, signal)
+          const resolved = resolveExplicitToolTarget(this.workspace, this.state, this.workdirLookup, this.remoteExecutor,
+            targetFolder, operation)
+          if (targetFolder.id) {
+            void this.onTouchedFolder?.(targetFolder.id).catch(() => {})
+          }
+          return resolved
         },
         remoteWorkdir,
         layerfsWorkdir: locations.workdir.locality === 'layerfs' ? { workspace: locations.workdir.workspace } : undefined,

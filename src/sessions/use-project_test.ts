@@ -107,8 +107,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.doesNotMatch(result('a'), /Instructions a/)
         assert(JSON.stringify(session.history).includes('Instructions a'))
         assert.doesNotMatch(result('a'), /Project instructions|Discoverable skills|available_skills|Unchanged system policy/)
-        assert.match(state.workingContext!, /Selected-folder skills/)
-        assert.match(state.workingContext!, /supersedes the old default/)
+        assert.match(state.workingContext!, /## Execution Environment/)
+        assert.match(state.workingContext!, /Instructions b/)
         assert.equal(result('read-a'), 'a')
         assert.equal(soleCalls.get('read-a'), true, 'host stamps a sole top-level call')
         assert.equal(soleCalls.get('parallel-read'), false, 'parallel batch cannot claim sole-call authority')
@@ -327,3 +327,218 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 }
+
+test('touchedFolderIds persists in both JsonlSessionStore and SqliteSessionStore', async () => {
+  await withTempWorkspace(async home => {
+    const jsonl = new JsonlSessionStore(join(home, 'jsonl'))
+    await jsonl.init()
+    const state: SessionState = {
+      sessionId: 'web:touched-1',
+      segmentIndex: 0,
+      folderId: 'folder-a',
+      touchedFolderIds: ['folder-b', 'folder-c'],
+    }
+    await jsonl.saveState(state.sessionId, state)
+    const jsonlLoaded = await jsonl.getState(state.sessionId)
+    assert.deepEqual(jsonlLoaded?.touchedFolderIds, ['folder-b', 'folder-c'])
+    const jsonlList = await jsonl.listSessions()
+    assert.deepEqual(jsonlList.find(s => s.sessionId === state.sessionId)?.touchedFolderIds, ['folder-b', 'folder-c'])
+
+    const sqlite = new SqliteSessionStore(join(home, 'sqlite'))
+    await sqlite.init()
+    try {
+      await sqlite.saveState(state.sessionId, state)
+      const sqliteLoaded = await sqlite.getState(state.sessionId)
+      assert.deepEqual(sqliteLoaded?.touchedFolderIds, ['folder-b', 'folder-c'])
+      const sqliteList = await sqlite.listSessions()
+      assert.deepEqual(sqliteList.find(s => s.sessionId === state.sessionId)?.touchedFolderIds, ['folder-b', 'folder-c'])
+    } finally {
+      sqlite.close()
+    }
+  })
+})
+
+test('workspace_use succeeds via sole invoke_tool call', async () => {
+  await withTempWorkspace(async home => {
+    const root = join(home, 'dyn-repo')
+    await mkdir(root)
+    const folders = new FolderRegistry(home)
+    await folders.init()
+    const folder = await folders.register(root)
+    const tool = new UseProjectTool({ projectId: 'p', folders })
+    let committedFolder = ''
+    const receipt = await tool.execute({ workspace: folder.id }, {
+      projectId: 'p',
+      toolCallName: 'invoke_tool',
+      soleDirectToolCall: true,
+      signal: new AbortController().signal,
+      switchProjectFolder: async (prepared: { folderId: string }) => {
+        committedFolder = prepared.folderId
+        return 'ok-via-invoke'
+      },
+    } as unknown as ExecutionContext)
+    assert.equal(receipt, 'ok-via-invoke')
+    assert.equal(committedFolder, folder.id)
+  })
+})
+
+test('first-touch AGENTS.md hint appends once per session on cross-workspace local tool calls', async () => {
+  const { localFolderWorkdirRef } = await import('./locality.ts')
+  await withTempWorkspace(async home => {
+    const dirA = join(home, 'ws-a')
+    const dirB = join(home, 'ws-b')
+    await mkdir(dirA)
+    await mkdir(dirB)
+    await writeFile(join(dirA, 'a.txt'), 'from-a')
+    await writeFile(join(dirB, 'b.txt'), 'from-b')
+    await writeFile(join(dirB, 'b2.txt'), 'from-b2')
+    await writeFile(join(dirB, 'AGENTS.md'), 'Workspace B rules')
+    const folders = new FolderRegistry(home)
+    await folders.init()
+    const a = await folders.register(dirA)
+    const b = await folders.register(dirB)
+    const store = new JsonlSessionStore(join(home, 'sessions'))
+    await store.init()
+    const bus = new Bus()
+    try {
+      const state: SessionState = {
+        projectId: 'test-project',
+        sessionId: 'web:hint',
+        segmentIndex: 0,
+        physicalIdVersion: 2,
+        mode: 'session',
+        folderId: a.id,
+        workdir: localFolderWorkdirRef(a.id),
+      }
+      await store.saveState(state.sessionId, state)
+      const base = new Tools(home)
+      const useProject = new UseProjectTool({ projectId: 'test-project', folders })
+      base.setFolderResolver(useProject)
+      base.register(new ReadTool(home))
+      const tools = new SessionTools(base, home)
+      const touched: string[] = []
+      const calls = [
+        [{ id: 'r1', name: 'read', arguments: { path: 'b.txt', workspace: b.id } }],
+        [{ id: 'r2', name: 'read', arguments: { path: 'b2.txt', workspace: b.id } }],
+        [],
+      ]
+      let turn = 0
+      const session = new SwitchingSession(
+        home,
+        state.sessionId,
+        state,
+        [{ role: 'system', content: 'Policy' }],
+        { name: 'mock', listModels: () => [], chat: async () => ({ content: turn === 2 ? 'done' : '', toolCalls: calls[turn++] ?? [] }) },
+        tools,
+        bus,
+        store,
+        ref => folders.lookupWorkdir(ref) ?? { node: 'missing' },
+      )
+      session.onTouchedFolder = async folderId => { touched.push(folderId) }
+      await (session as unknown as { processInput: (...args: unknown[]) => Promise<unknown> }).processInput(
+        {
+          kind: 'message',
+          id: 'hint-msg',
+          timestamp: new Date().toISOString(),
+          policy: 'queue',
+          source: { kind: 'user', sender: { channel: 'web', chatId: 'hint', senderId: 'u', senderName: 'User', content: 'Read b.txt twice' } },
+          content: 'Read b.txt twice',
+        },
+        { model: 'mock', temperature: 0, contextWindow: 100000 },
+        new AbortController().signal,
+      )
+      const r1 = session.history.find(m => m.tool_call_id === 'r1')?.content as string
+      const r2 = session.history.find(m => m.tool_call_id === 'r2')?.content as string
+      assert.match(r1, /from-b/)
+      assert.match(r1, /AGENTS\.md available — read it before making workspace-specific changes/)
+      assert.match(r2, /from-b2/)
+      assert.doesNotMatch(r2, /AGENTS\.md available/)
+      assert.deepEqual(touched, [b.id, b.id])
+    } finally {
+      bus.stopAll()
+    }
+  })
+})
+
+test('subagent(workspace) binds different same-project workspace while preserving workspaceRoot and bubbles touchedFolderIds', async () => {
+  const { SessionManager } = await import('./session-manager.ts')
+  const { SubagentTool } = await import('../tools/subagent.ts')
+  const { AgentTypesManager } = await import('../agent/types/manager.ts')
+  const { localFolderWorkdirRef } = await import('./locality.ts')
+  await withTempWorkspace(async home => {
+    const dirA = join(home, 'proj-a')
+    const dirB = join(home, 'proj-b')
+    await mkdir(dirA)
+    await mkdir(dirB)
+    const folders = new FolderRegistry(home)
+    await folders.init()
+    const a = await folders.register(dirA)
+    const b = await folders.register(dirB)
+    const store = new JsonlSessionStore(join(home, 'sessions'))
+    await store.init()
+    const bus = new Bus()
+    const changed: string[] = []
+    bus.on('session.changed', (e: { sessionId: string }) => { changed.push(e.sessionId) })
+    const agentTypes = new AgentTypesManager(home)
+    await agentTypes.load()
+    const baseTools = new Tools(home)
+    const useProject = new UseProjectTool({ projectId: 'p1', folders })
+    baseTools.setFolderResolver(useProject)
+    const manager = new SessionManager({
+      workspace: home,
+      projectId: 'p1',
+      provider: { name: 'mock', listModels: () => [], chat: async () => ({ content: 'ok', toolCalls: [] }) },
+      tools: baseTools,
+      bus,
+      store,
+      agentTypes,
+      handoffManager: {} as never,
+      identity: {} as never,
+      context: { buildSystemPrompt: async () => 'System' } as never,
+      backgroundTasks: { listTasks: () => [] } as never,
+      events: {} as never,
+      ownsFolder: id => id === a.id || id === b.id,
+      ownsWorkdir: () => true,
+      workdirLookup: ref => folders.lookupWorkdir(ref) ?? { node: 'missing' },
+    })
+    // Stub startChild so we test binding + bubbling deterministically without spawning a background LLM loop
+    manager.startChild = async () => ({ status: 'admitted' } as never)
+    try {
+      await manager.buildSession('web:root', undefined, {
+        folderId: a.id,
+        workdir: localFolderWorkdirRef(a.id),
+      })
+      const subagentTool = new SubagentTool(bus, manager, agentTypes, {} as never)
+      const tools = new SessionTools(baseTools, home)
+      const res = await subagentTool.execute(
+        { title: 'Inspect B', task: 'Check repo B', workspace: b.id },
+        {
+          projectId: 'p1',
+          sessionId: 'web:root',
+          physicalSessionId: 'web:root',
+          channel: 'web',
+          chatId: 'root',
+          tools,
+          signal: new AbortController().signal,
+          toolCallName: 'subagent',
+        } as unknown as ExecutionContext,
+      )
+      const parsed = JSON.parse(res) as { sessionId: string }
+      const childState = manager.getSessionState(parsed.sessionId)
+      assert.equal(childState?.folderId, b.id)
+      assert.equal(childState?.workspaceRoot, 'web:root')
+      const rootState = manager.getSessionState('web:root')
+      assert.deepEqual(rootState?.touchedFolderIds, [b.id])
+      assert.ok(changed.includes('web:root'))
+
+      // Deduplication + foreign folder rejection
+      const beforeCount = changed.filter(id => id === 'web:root').length
+      await manager.recordTouchedFolder('web:root', b.id)
+      await manager.recordTouchedFolder('web:root', 'foreign-folder')
+      assert.deepEqual(manager.getSessionState('web:root')?.touchedFolderIds, [b.id])
+      assert.equal(changed.filter(id => id === 'web:root').length, beforeCount)
+    } finally {
+      bus.stopAll()
+    }
+  })
+})

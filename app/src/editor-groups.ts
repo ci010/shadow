@@ -17,7 +17,7 @@ export interface EditorDescriptor {
   close(): void
   commands?: { toggleExplorer?: () => void }
   explorer?: { kind: 'knowledge'; entryId?: string; select(id: string): void }
-  conversation?: { sessionId: string; editable: boolean; folderId?: string }
+  conversation?: { sessionId: string; editable: boolean; folderId?: string; touchedFolderIds?: readonly string[] }
 }
 /** Resource identity/lifetime is deliberately independent of group placement. */
 export function createEditorGroups() {

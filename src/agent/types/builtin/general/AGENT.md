@@ -2,7 +2,7 @@
 description: General assistant for ordinary conversations
 root: true
 defaultMode: session
-toolsets: [files, shell, delegation, interaction, project, extensions]
+toolsets: [files, workspace, shell, delegation, interaction, sessions, work, knowledge, extensions]
 ---
 # Agent Guideline
 

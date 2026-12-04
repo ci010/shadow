@@ -198,7 +198,7 @@ test('scoped tool descriptions match the modes advertised to the model', () => {
     const modes = allowedSubagentModes(mode, parent)
     tools.setExecutionScope(mode, modes)
     const definitions = tools.getDefinitions()
-    assert.equal(definitions.some(def => def.function.name === 'session'), mode !== 'call')
+    assert.equal(definitions.some(def => def.function.name === 'session_create'), mode === 'session')
     const subagent = definitions.find(def => def.function.name === 'subagent')?.function
     const call = definitions.find(def => def.function.name === 'call')?.function
     assert.equal(!!subagent, modes.includes('task'))

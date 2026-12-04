@@ -1,6 +1,6 @@
 ---
 description: Read-only exploration agent for codebase, web, and general research
-toolsets: [files.readonly, shell, interaction, project.readonly]
+toolsets: [files.readonly, shell, interaction, sessions.readonly, work.readonly, knowledge]
 ---
 # Explore Agent
 

@@ -961,3 +961,36 @@ test('sidebar navigation excludes removed connections before enrichment but pres
   assert.deepEqual(await read('?scope=navigation&sessionIds=' + encodeURIComponent(JSON.stringify([removed]))), [removed])
   assert.equal(states.length, 3, 'Projection filtering never deletes persisted records')
 })
+
+test('navigation summary exposes touchedFolderIds and invalidates cache when touchedFolderIds changes', async () => {
+  let state: SessionState = {
+    sessionId: 'web:touched-summary',
+    segmentIndex: 0,
+    name: 'Touched Summary',
+    folderId: 'folder-a',
+  }
+  const manager = {
+    projectId: 'a',
+    listHistorySessions: async () => [state],
+    listSummaryStates: async () => [state],
+    historySessionSummary: (s: SessionState) => s,
+    readSessionState: async () => state,
+    getFirstUserMessage: async () => null,
+    getSessionInferenceDefaults: () => ({}),
+    yields: new Map(),
+    inputs: new Map(),
+  } as unknown as SessionManager
+  const app = new Hono()
+  sessionsApiPlugin(manager)(app)
+
+  const first = await app.request('/api/sessions/summary')
+  assert.equal(first.status, 200)
+  const firstBody = await first.json() as { sessions: Array<{ sessionId: string; touchedFolderIds?: string[] }> }
+  assert.equal(firstBody.sessions[0]?.touchedFolderIds, undefined)
+
+  state = { ...state, touchedFolderIds: ['folder-b'] }
+  const second = await app.request('/api/sessions/summary')
+  assert.equal(second.status, 200)
+  const secondBody = await second.json() as { sessions: Array<{ sessionId: string; touchedFolderIds?: string[] }> }
+  assert.deepEqual(secondBody.sessions[0]?.touchedFolderIds, ['folder-b'])
+})

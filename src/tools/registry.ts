@@ -1,6 +1,6 @@
 import { isWorkTool } from './work-names.ts'
 import { executionTargetParameters, workspaceArguments } from './execution-target.ts'
-import { UseProjectTool } from './use-project.ts'
+import type { FolderRecord } from '../folders/contracts.ts'
 import { trace } from '@opentelemetry/api'
 import { OUTPUT_PREVIEW_CHARS } from '../utils/output-preview.ts'
 import { spillOutputPreview } from '../utils/output-spill.ts'
@@ -34,6 +34,11 @@ export function toolInvocationContract(tools: Tool[]): string {
     })).join('\n')
 }
 
+export interface FolderResolver {
+  selectedFolder(id: string): FolderRecord | undefined
+  executionTargetFolder(identifier: string, signal: AbortSignal): Promise<FolderRecord>
+}
+
 /**
  * Central registry of all available tools.
  */
@@ -44,6 +49,8 @@ export class Tools {
   private workGuard?: WorkToolGuard
   setWorkGuard(guard: WorkToolGuard): void { this.workGuard = guard }
   getWorkGuard(): WorkToolGuard | undefined { return this.workGuard }
+  private folderResolver?: FolderResolver
+  setFolderResolver(resolver: FolderResolver): void { this.folderResolver = resolver }
   protected tools = new Map<string, Tool>()
   protected workspace: string
   private truncationThreshold: number
@@ -71,15 +78,19 @@ export class Tools {
 
   /** Host context preparation is independent of the model's tool allowlist. */
   workingContextFolder(id: string) {
-    const selector = this.tools.get('workspace_use')
-    return selector instanceof UseProjectTool ? selector.selectedFolder(id) : undefined
+    if (this.folderResolver) return this.folderResolver.selectedFolder(id)
+    const selector = this.tools.get('workspace_use') as unknown as Partial<FolderResolver> | undefined
+    return typeof selector?.selectedFolder === 'function' ? selector.selectedFolder(id) : undefined
   }
 
   /** Per-call selection does not commit a new working context or import Folder instructions. */
   async executionTargetFolder(identifier: string, signal: AbortSignal) {
-    const selector = this.tools.get('workspace_use')
-    if (!(selector instanceof UseProjectTool)) throw new Error('Project Workspace targeting is unavailable; no fallback is allowed.')
-    return selector.executionTargetFolder(identifier, signal)
+    if (this.folderResolver) return this.folderResolver.executionTargetFolder(identifier, signal)
+    const selector = this.tools.get('workspace_use') as unknown as Partial<FolderResolver> | undefined
+    if (typeof selector?.executionTargetFolder === 'function') {
+      return selector.executionTargetFolder(identifier, signal)
+    }
+    throw new Error('Project Workspace targeting is unavailable; no fallback is allowed.')
   }
 
   get(name: string): Tool | undefined {

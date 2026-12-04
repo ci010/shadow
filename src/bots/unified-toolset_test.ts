@@ -15,18 +15,22 @@ import { Tools } from '../tools/registry.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 
 test('ToolSet expands deterministically and builtin roles declare toolsets', async () => {
-  assert.deepEqual(expandToolSets(['files.readonly', 'interaction']), ['workspace_use', 'read', 'search', 'ask', 'reply'])
+  assert.deepEqual(expandToolSets(['files.readonly', 'interaction']), ['read', 'search', 'ask', 'reply'])
   assert.throws(() => expandToolSets(['nonexistent']), /Unknown toolset/)
   const roles = await getBuiltinAgentTypes()
   const general = roles.find(r => r.name === 'general')!
-  assert.deepEqual(general.toolsets, ['files', 'shell', 'delegation', 'interaction', 'project', 'extensions'])
+  assert.deepEqual(general.toolsets, ['files', 'workspace', 'shell', 'delegation', 'interaction', 'sessions', 'work', 'knowledge', 'extensions'])
   const explore = roles.find(r => r.name === 'explore')!
-  assert.deepEqual(explore.toolsets, ['files.readonly', 'shell', 'interaction', 'project.readonly'])
-  assert.deepEqual(explore.allowedTools, ['workspace_use', 'read', 'search', 'exec', 'ask', 'reply', 'work'])
+  assert.deepEqual(explore.toolsets, ['files.readonly', 'shell', 'interaction', 'sessions.readonly', 'work.readonly', 'knowledge'])
+  assert.deepEqual(explore.allowedTools, ['read', 'search', 'exec', 'ask', 'reply', 'work'])
 
   const customRole = parseAgentFile(`---\ndescription: Custom\ntoolsets: [files.readonly, planning]\n---\nPlan only.`, 'custom', '/tmp')
-  assert.deepEqual(customRole.allowedTools, ['workspace_use', 'read', 'search', 'plan_write'])
+  assert.deepEqual(customRole.allowedTools, ['read', 'search', 'plan_write'])
   assert.ok(BUILTIN_TOOLSETS.files)
+  assert.ok(BUILTIN_TOOLSETS.workspace)
+  assert.ok(BUILTIN_TOOLSETS.sessions)
+  assert.ok(BUILTIN_TOOLSETS.work)
+  assert.ok(BUILTIN_TOOLSETS.knowledge)
   assert.equal(defineToolSet({ name: 'demo', instruction: 'Use demo tools', tools: {} }).name, 'demo')
 })
 
@@ -242,14 +246,14 @@ test('first-class ToolSet capability modules isolate dynamic # Information facts
   assert.match(minimal.systemPrompt, /## Requests/)
   assert.match(minimal.systemPrompt, /Structured questions:/)
 
-  // Role with `files.readonly` + `shell` (no delegation, no extensions, no project):
+  // Role with `files.readonly` + `workspace` + `shell` (no delegation, no extensions, no sessions/work/knowledge):
   const shellAndFiles = await builder.buildSystemPromptDetails({
     behavior: {}, channel: 'web', chatId: 'sf', sessionId: 'web:sf', admin: true, promptVersion: 'v2',
-    agent: { name: 'sf-bot', description: '', prompt: '# ShellFiles Bot', source: 'builtin', defaultMode: 'session', toolsets: ['files.readonly', 'shell'], allowedTools: ['read', 'search', 'workspace_use', 'exec'] },
+    agent: { name: 'sf-bot', description: '', prompt: '# ShellFiles Bot', source: 'builtin', defaultMode: 'session', toolsets: ['files.readonly', 'workspace', 'shell'], allowedTools: ['read', 'search', 'workspace_use', 'exec'] },
     offeredTools: new Set(['read', 'search', 'workspace_use', 'exec']),
   })
-  assert.match(shellAndFiles.systemPrompt, /## Execution Environment/)
-  assert.match(shellAndFiles.systemPrompt, /Default Exec Shell/)
+  assert.doesNotMatch(shellAndFiles.systemPrompt, /## Execution Environment|Default Exec Shell/)
+  assert.match(shellAndFiles.systemPrompt, /## Shell/)
   assert.match(shellAndFiles.systemPrompt, /Device Inventory/)
   assert.match(shellAndFiles.systemPrompt, /## Attachments/)
   assert.match(shellAndFiles.systemPrompt, /`v:project\/`/)

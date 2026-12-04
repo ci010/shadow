@@ -145,10 +145,10 @@ test('General with V2 assembly keeps workspace-intro factual and delegates tool 
   assert.match(vfsSection, /`v:memory\/` — read original Project records and edit shared Wiki Markdown/)
   assert.match(section(legacy, 'workspace-intro'), /Virtual resources:/)
 
-  // A role with only `files.readonly` does not see `v:knowledge` / `v:memory` / delegation targets.
+  // A role with only `files.readonly` + `workspace` sees `v:devices` but not `v:knowledge` / `v:memory` / delegation targets.
   const filesOnly = await builder.buildSystemPromptDetails({
     ...ctx,
-    agent: { ...general, soul: false, toolsets: ['files.readonly'], allowedTools: ['read', 'search', 'workspace_use'] },
+    agent: { ...general, soul: false, toolsets: ['files.readonly', 'workspace'], allowedTools: ['read', 'search', 'workspace_use'] },
   })
   assert.match(section(filesOnly, 'capability-discovery:vfs'), /`v:devices\/`/)
   assert.doesNotMatch(filesOnly.systemPrompt, /`v:knowledge\/`|`v:memory\/`|Delegation Targets|v:skills\/a2a/)

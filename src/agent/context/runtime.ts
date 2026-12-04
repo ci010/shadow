@@ -174,7 +174,7 @@ export function runtimeIdentityProvider(
       const compactWebRuntime = (ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && ctx.channel === 'web' &&
         (ctx.mode ?? ctx.agent.defaultMode) === 'session' && ctx.isGroup !== true && !sharedAudience && !isGroup
       const activeToolSets = firstClassToolSets ? resolveActiveToolSets(ctx) : []
-      const hasWorkToolSet = !firstClassToolSets || activeToolSets.some(s => s.id === 'project' || s.id === 'project.readonly')
+      const hasWorkToolSet = !firstClassToolSets || activeToolSets.some(s => s.id === 'work' || s.id === 'work.readonly')
       const hasInteractionToolSet = !firstClassToolSets || activeToolSets.some(s => s.id === 'interaction')
 
       const lines: string[] = ['# Runtime']
@@ -388,7 +388,7 @@ export function runtimeDiscoveryProvider(deps: RuntimeProviderDeps, virtualFs?: 
       // Peer conversations can select expertise without granting delegation.
       const canSpawn = delegationModes.length > 0
       const canCreateTopic = (ctx.mode ?? ctx.agent.defaultMode) === 'session' &&
-        isToolAllowed(ctx.agent, 'session')
+        (isToolAllowed(ctx.agent, 'session_create') || isToolAllowed(ctx.agent, 'session'))
       if (canSpawn || canCreateTopic) {
         const agentTypesSummary = deps.getAgentTypesSummary()
         if (agentTypesSummary) lines.push(agentTypesSummary, '')

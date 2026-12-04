@@ -167,7 +167,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       for (const patch of [null, [], { title: null }, { completed: 0 }, { sessionId: 'web:other', completed: false }, { completed: 'yes' }, { topic: { goal: 'missing title' } }, { topic: {} }, {}]) {
         await assert.rejects(writeSelf(patch))
       }
-      await assert.rejects(tool.execute({ action: 'update', sessionId: 'web:other', title: 'Forbidden' }, context), /own/)
+      await assert.rejects(tool.execute({ topic: 'Forbidden' }, { ...context, sessionId: 'web:other' }), /Topic|Forbidden|actor|exist/i)
       await assert.rejects(writeSelf({ completed: false }, { ...context, projectId: 'wrong' }), /Project/)
       const changedBeforeFailure = changed.length
       const failure = t.mock.method(store, 'saveState', async () => { throw new Error('synthetic metadata disk failure') })

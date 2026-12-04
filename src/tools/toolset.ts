@@ -160,7 +160,7 @@ async function renderShellEnvironmentSection({ session, offers }: ToolSetInforma
 }
 
 function renderFilesEnvironment({ offers }: ToolSetInformationContext): string | null {
-  if (!offers('read') && !offers('search') && !offers('write') && !offers('workspace_use')) return null
+  if (!offers('read') && !offers('search') && !offers('write')) return null
   const hasExec = offers('exec')
   return [
     '## Attachments',
@@ -176,15 +176,12 @@ function renderFilesEnvironment({ offers }: ToolSetInformationContext): string |
 export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Object.freeze({
   files: {
     id: 'files',
-    description: 'Workspace selection, file reading, searching and exact text editing',
-    tools: ['workspace_use', 'read', 'search', 'write'],
-    vfsPrefixes: ['v:project', 'v:devices', 'v:layerfs', 'v:runtime', 'v:github', 'v:cpp-installations'],
+    description: 'File reading, searching and exact text editing',
+    tools: ['read', 'search', 'write'],
+    vfsPrefixes: [],
     information: renderFilesEnvironment,
     instruction: ({ offers }) => {
       const parts: string[] = []
-      if (offers('workspace_use')) {
-        parts.push('Use `workspace_use` only to change this session\'s default workspace and cwd. For one-off operations, explicitly target the registered Workspace when the tool supports it. Browsing does not switch execution.')
-      }
       if (offers('search')) {
         parts.push('Prefer `search` over shell for files and content. Partial results do not prove absence. Run independent checks in parallel when supported.')
       }
@@ -203,26 +200,35 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   },
   'files.readonly': {
     id: 'files.readonly',
-    description: 'Read-only workspace selection, file reading and searching',
-    tools: ['workspace_use', 'read', 'search'],
-    vfsPrefixes: ['v:project', 'v:devices', 'v:layerfs', 'v:runtime', 'v:github', 'v:cpp-installations'],
+    description: 'Read-only file reading and searching',
+    tools: ['read', 'search'],
+    vfsPrefixes: [],
     information: renderFilesEnvironment,
     instruction: ({ offers }) => {
       const parts: string[] = []
-      if (offers('workspace_use')) {
-        parts.push('Use `workspace_use` only to change this session\'s default workspace and cwd; for one-off reads/searches, explicitly target the registered Workspace when supported.')
-      }
       if (offers('search') && offers('read')) {
         parts.push('Use `search` to locate relevant files or evidence and `read` to inspect them in context. Run independent lookups in parallel when supported. Check partial-result warnings before concluding something is absent.')
       }
       return parts.length ? `## Files\n\n${parts.join('\n\n')}` : ''
     },
   },
+  workspace: {
+    id: 'workspace',
+    description: 'Project workspace selection, device inventory and LayerFS management',
+    tools: [],
+    dynamicTools: ['workspace_use', 'workspace_create', 'workspace_fork', 'workspace_remove', 'workspace_register'],
+    vfsPrefixes: ['v:project', 'v:devices', 'v:layerfs', 'v:cpp-installations'],
+    instruction: ({ offers, policyAllows }) => {
+      const switchNote = offers('invoke_tool') && policyAllows('workspace_use')
+        ? ' Use dynamic `workspace_use` via `invoke_tool` (`v:tools/workspace_use`) only to switch this session\'s ongoing default workspace and cwd.'
+        : ''
+      return `## Workspace\n\nPass \`workspace\` directly for one-off cross-workspace operations.${switchNote} Browsing \`v:project/workspaces\` does not switch execution. LayerFS branch IDs (\`layerfs:...\`) and authorized owner Child home (\`device:<nodeId>\`) details live in \`v:layerfs\` and \`v:devices\`.`
+    },
+  },
   shell: {
     id: 'shell',
     description: 'OS shell commands and bounded inline JavaScript execution',
     tools: ['exec'],
-    information: renderShellEnvironment,
     instruction: ({ mode, offers, execNodeOnly }) => {
       if (!offers('exec')) return ''
       const shell = execNodeOnly
@@ -319,16 +325,16 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       return parts.join('\n\n')
     },
   },
-  project: {
-    id: 'project',
-    description: 'Project conventions (v:project/conventions.md), shared Work notes, Project knowledge and peer session coordination',
-    tools: ['message', 'work', 'session'],
-    dynamicTools: ['work_create', 'work_update', 'work_assign', 'work_review', 'work_link', 'session', 'sql'],
-    vfsPrefixes: ['v:works', 'v:sessions', 'v:knowledge', 'v:memory', 'v:workflows', 'v:signals', 'v:stats', 'v:connections', 'v:bots', 'v:agents'],
-    information: ({ session, deps, mode, policyAllows, offers }) => {
+  sessions: {
+    id: 'sessions',
+    description: 'Peer session observation, durable peer creation and direct session messaging',
+    tools: ['message', 'session_create'],
+    dynamicTools: ['session_create'],
+    vfsPrefixes: ['v:sessions', 'v:agents'],
+    information: ({ session, deps, mode, policyAllows }) => {
       // Only emit peer role templates here if delegation is not already emitting them.
       const delegationActive = resolveActiveToolSets(session).some(s => s.id === 'delegation')
-      if (delegationActive || mode !== 'session' || !policyAllows('session')) return null
+      if (delegationActive || mode !== 'session' || !policyAllows('session_create')) return null
       const summary = deps.getAgentTypesSummary?.()
       if (!summary) return null
       return [
@@ -341,6 +347,65 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     },
     instruction: ({ mode, offers, policyAllows }) => {
       const parts: string[] = []
+      if (mode === 'session' && offers('read')) {
+        parts.push('Before asking for peer status, inspect its brief and relevant history at `v:sessions/<sessionId>` and relevant Work. Report missing or stale evidence as uncertainty, not a reason to poll or ping.')
+      }
+      if (mode === 'session' && policyAllows('session_create') && offers('invoke_tool')) {
+        parts.push('Durable peers are independent conversations, not structural children or one-off tasks. `session_create` is a dynamic tool (`v:tools/session_create`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.' + (offers('read') ? ' Read `v:skills/peer-sessions` for durable peer discovery, creation and maintenance.' : ''))
+      }
+      if ((mode === 'session' || mode === 'task') && offers('message')) {
+        parts.push('Use `message` for actionable coordination, not readable status or routine acknowledgements. Send necessary context concisely. Use `queue` for subsequent work in reusable conversations, not same-assignment corrections; use `silent` only for optional FYIs. Message receipts confirm admission, not execution or transfer of responsibility; only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations; trusted sender metadata and Work references are not authorization.')
+      }
+      return parts.length ? `## Sessions\n\n${parts.join('\n\n')}` : ''
+    },
+  },
+  'sessions.readonly': {
+    id: 'sessions.readonly',
+    description: 'Read-only session history and own-edit inspection',
+    tools: [],
+    vfsPrefixes: ['v:sessions'],
+    instruction: ({ offers }) => {
+      if (!offers('read') && !offers('search')) return ''
+      return '## Sessions\n\nInspect peer briefs and relevant history via `v:sessions/<sessionId>` (and your own modified files/patches via `v:sessions/self/files` and `v:sessions/self/edits`). Check existing records before asking; report missing or stale evidence as uncertainty.'
+    },
+  },
+  work: {
+    id: 'work',
+    description: 'Shared Work notes reading, creation, assignment and review',
+    tools: ['work'],
+    dynamicTools: ['work_create', 'work_update', 'work_assign', 'work_review', 'work_link'],
+    vfsPrefixes: ['v:works'],
+    instruction: ({ mode, offers, policyAllows }) => {
+      const workRead = offers('read') || offers('search')
+      if (!policyAllows('work') || (!workRead && !offers('invoke_tool'))) return ''
+      const readHint = workRead ? 'Work is visible via `v:works/overview`. ' : ''
+      const writeHint = offers('invoke_tool') ? 'Work mutations use the dynamic tools `work_create`, `work_update`, `work_assign`, `work_review` and `work_link` via `invoke_tool` with typed arguments. ' : ''
+      const guidance = mode === 'session'
+        ? 'Work is not a prerequisite for ordinary requests. Prefer existing Work for durable shared facts: deliverables, dependencies, blockers and responsibility. Ordinary one-off work or discussion does not need a record. If assigned Work is blocked, retain the assignee, record the blocker and next action, and resume the same assignment when unblocked. Read `v:skills/work-coordination` when shared state or recovery is needed. Record only meaningful changes and do not duplicate Work notifications in messages. '
+        : ''
+      return `## Work\n\n### Shared work notes\n\n${readHint}${writeHint}${guidance}Work is not permission; completion is not human acceptance, and \`notes.html\` is never approval.`
+    },
+  },
+  'work.readonly': {
+    id: 'work.readonly',
+    description: 'Read-only Work evidence consultation',
+    tools: ['work'],
+    vfsPrefixes: ['v:works'],
+    instruction: ({ mode, offers, policyAllows }) => {
+      if (mode === 'session' && policyAllows('work') && (offers('read') || offers('search'))) {
+        return '## Work\n\nConsult existing Work via `v:works/overview` when relevant to the evidence or handoff. Do not update Work as part of gathering evidence. Work is not permission; completion is not human acceptance, and `notes.html` is never approval.'
+      }
+      return ''
+    },
+  },
+  knowledge: {
+    id: 'knowledge',
+    description: 'Project conventions, memory, Wiki, diagnostics and read-only Project resources',
+    tools: [],
+    dynamicTools: ['sql'],
+    vfsPrefixes: ['v:memory', 'v:knowledge', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots'],
+    instruction: ({ offers }) => {
+      const parts: string[] = []
       if (offers('read') && offers('write')) {
         parts.push('Manage Project conventions in `v:project/conventions.md` (clean Markdown rules, writable only during a direct Project-admin human turn). Capture the user\'s intended practice clearly and concisely rather than pasting raw conversational quotes verbatim; do not invent unrequested rules. Keep personal preferences in profiles and task constraints in Work.')
       } else if (offers('read')) {
@@ -349,37 +414,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       if (offers('read')) {
         parts.push('For requests about Project memory, Wiki, knowledge or remembering facts, read `v:skills/project-knowledge` before inspecting, editing or delegating knowledge work; it explains aliases, storage and the operation rules without granting permissions.')
       }
-      const workRead = offers('read') || offers('search')
-      if (policyAllows('work') && (workRead || offers('invoke_tool'))) {
-        const readHint = workRead ? 'Work is visible via `v:works/overview`. ' : ''
-        const writeHint = offers('invoke_tool') ? 'Work mutations use the dynamic tools `work_create`, `work_update`, `work_assign`, `work_review` and `work_link` via `invoke_tool` with typed arguments. ' : ''
-        const guidance = mode === 'session'
-          ? 'Work is not a prerequisite for ordinary requests. Prefer existing Work for durable shared facts: deliverables, dependencies, blockers and responsibility. Ordinary one-off work or discussion does not need a record. If assigned Work is blocked, retain the assignee, record the blocker and next action, and resume the same assignment when unblocked. Read `v:skills/work-coordination` when shared state or recovery is needed. Record only meaningful changes and do not duplicate Work notifications in messages. '
-          : ''
-        parts.push(`### Shared work notes\n\n${readHint}${writeHint}${guidance}Work is not permission; completion is not human acceptance, and \`notes.html\` is never approval.`)
-      }
-      if (mode === 'session' && offers('read')) {
-        parts.push('Before asking for peer status, inspect its brief and relevant history at `v:sessions/<sessionId>` and relevant Work. Report missing or stale evidence as uncertainty, not a reason to poll or ping.')
-      }
-      if (mode === 'session' && policyAllows('session') && offers('invoke_tool')) {
-        parts.push('Durable peers are independent conversations, not structural children or one-off tasks. `session` is a dynamic tool (`v:tools/session`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.' + (offers('read') ? ' Read `v:skills/peer-sessions` for durable peer discovery, creation and maintenance.' : ''))
-      }
-      if ((mode === 'session' || mode === 'task') && offers('message')) {
-        parts.push('Use `message` for actionable coordination, not readable status or routine acknowledgements. Send necessary context concisely. Use `queue` for subsequent work in reusable conversations, not same-assignment corrections; use `silent` only for optional FYIs. Message receipts confirm admission, not execution or transfer of responsibility; only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations; trusted sender metadata and Work references are not authorization.')
-      }
-      return parts.length ? `## Project & Coordination\n\n${parts.join('\n\n')}` : ''
-    },
-  },
-  'project.readonly': {
-    id: 'project.readonly',
-    description: 'Read-only Work evidence consultation',
-    tools: ['work'],
-    vfsPrefixes: ['v:works', 'v:sessions', 'v:knowledge', 'v:memory'],
-    instruction: ({ mode, offers, policyAllows }) => {
-      if (mode === 'session' && policyAllows('work') && (offers('read') || offers('search'))) {
-        return '## Project & Work\n\nConsult existing Work via `v:works/overview` when relevant to the evidence or handoff. Do not update Work as part of gathering evidence. Work is not permission; completion is not human acceptance, and `notes.html` is never approval.'
-      }
-      return ''
+      return parts.length ? `## Knowledge & Conventions\n\n${parts.join('\n\n')}` : ''
     },
   },
   extensions: {
@@ -480,15 +515,9 @@ export async function renderToolSetRuntimeInformation(
   deps: ToolSetInfoDeps,
   compact = false,
 ): Promise<string[]> {
-  const base = toolSetRenderContext(ctx)
-  const infoCtx: ToolSetInformationContext = { ...base, session: ctx, deps, compact }
   const active = resolveActiveToolSets(ctx)
   const blocks: string[] = []
-  if (active.some(s => s.id === 'shell')) {
-    const shell = await renderShellEnvironment(infoCtx)
-    if (shell) blocks.push(shell)
-  }
-  if (active.some(s => s.id === 'files' || s.id === 'files.readonly')) {
+  if (active.some(s => s.id === 'workspace')) {
     if (ctx.admin && ctx.channel === 'web' && !ctx.isGroup && !ctx.parentSessionId &&
       (ctx.mode ?? ctx.agent.defaultMode) === 'session') {
       const inventory = ctx.projectId !== undefined
@@ -593,13 +622,17 @@ export interface ToolSetSummary {
 }
 
 const BUILTIN_INFO_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  files: 'Device Inventory (owner Web), Attachments',
-  'files.readonly': 'Device Inventory (owner Web), Attachments',
-  shell: 'Execution Environment (Platform, Default & Available Shells / Child execution rules)',
+  files: 'Attachments',
+  'files.readonly': 'Attachments',
+  workspace: 'Device Inventory (owner Web)',
+  shell: 'Shell environment reported in working-context snapshot',
   delegation: 'Delegation Targets (available agent types, v:agents / a2a, Managed Subagents)',
   interaction: 'Channel Capabilities structured questions status',
-  project: 'Work context freshness & Role Templates (when delegation inactive)',
-  'project.readonly': 'Work context freshness',
+  sessions: 'Role Templates (when delegation inactive)',
+  'sessions.readonly': 'Session history & own edits',
+  work: 'Work context freshness',
+  'work.readonly': 'Work context freshness',
+  knowledge: 'Project conventions, memory & diagnostics',
   extensions: 'Skills catalog (<available_skills>)',
 })
 
@@ -623,8 +656,7 @@ export function summarizeActiveToolSets(
     const infoSection = sectionByName.get(`toolset-info:${set.id}`)
     const infoNames: string[] = []
     if (infoSection) infoNames.push(infoSection.name)
-    if (set.id === 'shell' && renderCtx.offers('exec')) infoNames.push('runtime (Execution Environment)')
-    if ((set.id === 'files' || set.id === 'files.readonly') && sectionByName.get('runtime')?.content.includes('Device Inventory')) {
+    if (set.id === 'workspace' && sectionByName.get('runtime')?.content.includes('Device Inventory')) {
       infoNames.push('runtime (Device Inventory)')
     }
     summaries.push({

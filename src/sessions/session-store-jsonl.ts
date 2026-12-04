@@ -162,6 +162,7 @@ export class JsonlSessionStore implements SessionStore {
         segmentIndex: number
         lastActivityAt?: string
         folderId?: string
+        touchedFolderIds?: string[]
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
@@ -175,6 +176,7 @@ export class JsonlSessionStore implements SessionStore {
         segmentIndex: number
         lastActivityAt?: string
         folderId?: string
+        touchedFolderIds?: string[]
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
@@ -199,6 +201,9 @@ export class JsonlSessionStore implements SessionStore {
           segmentIndex: parsed.segmentIndex ?? 0,
           lastActivityAt: parsed.lastActivityAt,
           folderId: typeof parsed.folderId === 'string' ? parsed.folderId : undefined,
+          ...(Array.isArray(parsed.touchedFolderIds) && parsed.touchedFolderIds.length > 0
+            ? { touchedFolderIds: parsed.touchedFolderIds.filter((id): id is string => typeof id === 'string' && id.length > 0) }
+            : {}),
           ...parseTopicSessionFields(parsed),
         })
       }

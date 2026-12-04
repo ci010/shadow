@@ -96,7 +96,7 @@ import { KnowledgeService } from '../../knowledge/service.ts'
 import { TopicService } from '../../sessions/topics.ts'
 import { topicsPlugin } from '../../sessions/topic-routes.ts'
 import { UseProjectTool } from '../../tools/use-project.ts'
-import { SessionTool } from '../../tools/session.ts'
+import { SessionCreateTool } from '../../tools/session.ts'
 import { runtimeDiscoveryProvider, runtimeIdentityProvider, type RuntimeProviderDeps } from '../../agent/context/runtime.ts'
 import { workspaceProvider } from '../../agent/context/workspace.ts'
 import { IdentityManager } from '../../agent/identity.ts'
@@ -1096,7 +1096,7 @@ export async function createProjectRuntime(
     defaultWebAgentType: () => sessions.defaultBuiltinAgentType('general'),
     changed: id => { realtime.invalidateSessions(id); if (id) organizationTopicChanged?.(id) },
   })
-  importTool.registerBuiltin('session', new SessionTool(topics))
+  importTool.registerBuiltin('session_create', new SessionCreateTool(topics))
   tools.register(new TaskTool(sessions))
   importTool.registerBuiltin('watermark', new WatermarkTool(workspace, project.id))
   initiatives.recoverWorkEffects()
@@ -1254,7 +1254,7 @@ export async function createProjectRuntime(
     getNodeInventory: () => sessions.getNodeInventory(),
     workdirLookup,
   })
-  tools.register(new UseProjectTool({
+  const useProjectTool = new UseProjectTool({
     projectId: project.id, folders: folderRegistry,
     readLayerFSInstructions: async (folder, ctx) => {
       const { layerfsRoute, LayerFSFileNotFoundError } = await import('../../tools/layerfs-route.ts')
@@ -1283,7 +1283,9 @@ export async function createProjectRuntime(
       } else if (state.folderId !== folderId) throw new Error('Automatic Work must retain its isolated Workspace')
     },
     switched: ctx => { importTool.clearFolderSkillTools(ctx.tools); importTool.clearFolderMcpTools(ctx.tools) },
-  }))
+  })
+  tools.setFolderResolver(useProjectTool)
+  importTool.registerBuiltin('workspace_use', useProjectTool)
   context.register(initiativeProvider(initiatives))
   context.register({
     name: 'project-conventions',

@@ -300,8 +300,9 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       const discordChannel = state && sessions.projectId ? discordChannelNavigation(state, sessions.projectId) : undefined
       const navigationAutomation = graphAutomation(automation)
       const executionInference = execution.mode === 'session' ? undefined : state?.executionInference
+      const touchedFolderIds = state?.touchedFolderIds?.length ? state.touchedFolderIds : undefined
       const fingerprint = summary ? [state && stateIdentities.get(state), { ...session, automation: navigationAutomation }, execution, namedTitle,
-        discordChannel, inferenceOverrides, inferenceDefaults, executionInference,
+        discordChannel, inferenceOverrides, inferenceDefaults, executionInference, touchedFolderIds,
         cronTargets.has(session.sessionId), backgroundOwners.has(session.sessionId), contextParentSessionId] : undefined
       const cached = summary ? summaryRows.get(session.sessionId, fingerprint) : undefined
       if (cached) { enrichedSessions.push(cached); continue }
@@ -311,6 +312,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         sessionId: session.sessionId,
         channelSource: session.channelSource,
         folderId: session.folderId,
+        ...(touchedFolderIds ? { touchedFolderIds } : {}),
         mode: execution.mode,
         agentType: execution.agentType,
         subRevision: execution.subRevision,
@@ -354,6 +356,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         executionInference,
         lastActivityAt: state?.lastActivityAt ?? session.lastActivityAt ??
           null,
+        ...(touchedFolderIds ? { touchedFolderIds } : {}),
         ...(contextParentSessionId ? { contextParentSessionId } : {}),
       }
       // Detach nested focus/automation/defaults from mutable runtime metadata.

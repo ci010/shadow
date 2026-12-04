@@ -3,11 +3,11 @@ import { isVirtualPath } from '../vfs/virtual-fs.ts'
 import type { ExecutionContext } from './context.ts'
 import { ToolNoEffectError, ToolOutcomeUnknownError } from './tool.ts'
 
-const registeredWorkspace = { type: 'string' as const, description: 'Registered Workspace in the current Project: unique short name, name-ID selector or full Workspace ID. Uses that workspace on its actual local, remote or LayerFS backend for this call only; omit to retain the selected workspace. Location is reported in workspace metadata. Unavailable targets fail without Main fallback or automatic device switching. LayerFS accepts versioned branch-backed layerfs: IDs (not legacy mounts): UTF-8 read/list, exact edit/overwrite and literal grep/glob via SDK; writes checkpoint automatically. No append/global edit, binary input or grep include. Exec mounts current branch, checkpoints even nonzero exit, then unmounts; independent branches run concurrently while overlapping branch operations are reserved.' }
+const registeredWorkspace = { type: 'string' as const, description: 'Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, and branch-backed layerfs: workspaces without fallback to Main.' }
 
 export const registeredWorkspaceParameters = { workspace: registeredWorkspace }
 export const executionTargetParameters = {
-  workspace: { ...registeredWorkspace, description: `${registeredWorkspace.description} In authorized owner Web execution (including background continuations and controlled call/task children), device:<nodeId> runs OS-shell exec from the Child's home by default. Direct read/search access to Child home requires opt-in.` },
+  workspace: { ...registeredWorkspace, description: 'Registered Project Workspace selector (short name, name-ID, or UUID) for this call only; omit to use the selected workspace. Supports local, remote, branch-backed layerfs:, and authorized owner device:<nodeId> (Child home) without fallback to Main.' },
 }
 
 /** Hidden compatibility for saved calls; never normalize third-party tool arguments. */

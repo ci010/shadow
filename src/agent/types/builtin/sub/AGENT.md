@@ -1,7 +1,7 @@
 ---
 description: Focused sub-agent for delegated tasks
-blockedTools: [cron]
-toolsets: [files, shell, delegation, interaction, project, extensions]
+blockedTools: [cron, session_create, workspace_use]
+toolsets: [files, shell, delegation, interaction, sessions.readonly, work.readonly, knowledge, extensions]
 ---
 # Sub-Agent
 

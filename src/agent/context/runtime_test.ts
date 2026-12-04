@@ -207,11 +207,8 @@ test('JavaScript-only runtime and tool guidance agree without advertising detect
     identity: new IdentityManager('.'), getSkillsSummary: () => '', getAgentTypesSummary: () => '',
   })
   const prompt = (await runtime.getPromptSection(ctx))!
-  assert.match(prompt, /Default Exec Shell\*\*: javascript/)
-  assert.match(prompt, /javascript \| bounded inline JavaScript/)
-  assert.match(prompt, /Only JavaScript exec is enabled/)
-  assert.match(prompt, /not a security sandbox/)
-  assert.doesNotMatch(prompt, /  - (cmd|sh|bash|git-bash|powershell|pwsh)\b/)
+  // In first-class ToolSet v2 mode, Execution Environment is reported in working-context, not Runtime.
+  assert.doesNotMatch(prompt, /Available Exec Shells|Default Exec Shell|  - (cmd|sh|bash|git-bash|powershell|pwsh)\b/)
   const sections = guidelineProvider().getPromptSections!(ctx)
   const shellToolSet = sections.find(part => part.name === 'toolset:shell')!.content
   assert.match(shellToolSet, /inline JavaScript only/)
@@ -229,7 +226,6 @@ test('JavaScript-only runtime and tool guidance agree without advertising detect
   const remote = (await runtime.getPromptSection({
     ...ctx, workdir: { version: 2, nodeId: 'child', workdirId: 'opaque' },
   }))!
-  assert.match(remote, /JavaScript-only exec requires Main compute permission/)
   assert.doesNotMatch(remote, /Child chooses its default OS shell|Available Exec Shells/)
 })
 

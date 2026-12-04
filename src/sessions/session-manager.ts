@@ -2048,6 +2048,7 @@ ${JSON.stringify(request)}`,
       const frame = this.calls.get(sessionId)
       if (frame) frame.session = sess
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
+      sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
       this.sessions[sessionId] = sess
       return sess
     } else {
@@ -2070,6 +2071,7 @@ ${JSON.stringify(request)}`,
         this.deps.promptCaptures,
       )
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
+      sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
       if (ctx.state.automaticWork) sess.onIdle = () => this.wakeAutomaticWorkKickoffs()
       else if (this.canFollowUp(ctx.state)) {
         sess.onIdle = () => this.armSessionFollowUps()
@@ -2445,10 +2447,6 @@ ${JSON.stringify(request)}`,
       }
       if (stateFields?.folderId && !this.deps.ownsFolder?.(stateFields.folderId)) throw new Error('Folder does not belong to this project')
       if (stateFields?.workdir && !this.deps.ownsWorkdir?.(stateFields.workdir)) throw new Error('Workdir does not belong to this project')
-      const inherited = stateFields?.parentSessionId ? this.sessionStates[stateFields.parentSessionId] : undefined
-      if (inherited?.folderId && stateFields?.folderId && stateFields.folderId !== inherited.folderId) {
-        throw new Error('Child sessions cannot switch folders')
-      }
     }
     if (stateFields?.agentType === 'work-observer' || stateFields?.automation?.jobId === 'system:work-observer') throw new Error('Automatic work observation has been retired')
     const useWebDefault = this.isOrdinaryWebSession(sessionId) && !automation && !stateFields?.channelSource &&
@@ -2970,6 +2968,29 @@ ${JSON.stringify(request)}`,
       state.config = undefined
       this.deps.bus.emit('session.changed', { sessionId, metadataOnly: true })
     })
+  }
+
+  /**
+   * Record that a session (or one of its descendants) touched a registered Project folder
+   * outside its own bound folderId, bubbling up through parentSessionId to the root.
+   */
+  async recordTouchedFolder(sessionId: string, folderId: string): Promise<void> {
+    if (!folderId) return
+    if (this.deps.ownsFolder && !this.deps.ownsFolder(folderId)) return
+    const visited = new Set<string>()
+    let currentId: string | undefined = sessionId
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId)
+      const state: SessionState | undefined = this.sessionStates[currentId]
+      if (!state) break
+      if (state.folderId !== folderId && !state.touchedFolderIds?.includes(folderId)) {
+        const nextTouched = [...(state.touchedFolderIds ?? []), folderId]
+        await this.store.saveState(currentId, { ...state, touchedFolderIds: nextTouched })
+        state.touchedFolderIds = nextTouched
+        this.deps.bus.emit('session.changed', { sessionId: currentId, metadataOnly: true })
+      }
+      currentId = state.parentSessionId ?? undefined
+    }
   }
 
   // ── Deletion ──────────────────────────────────────────────────────

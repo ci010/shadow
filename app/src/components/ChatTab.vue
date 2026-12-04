@@ -28,6 +28,7 @@
     />
 
     <FileWorkbench ref="workbench" :api-base="apiBase" :session-id="activeSessionId" :conversation-title="activeSessionId ? conversationTitle : t('New conversation')" :folder-id="activeSessionId ? activeSession?.folderId : draft.folder?.id"
+      :touched-folder-ids="activeSessionId ? activeTouchedFolderIds : undefined"
       :project-id="projectId" :knowledge-request="knowledgeRequest" :knowledge-enabled="!embedded"
       :inspection="inspection" :project-navigation-enabled="!embedded" :primary-activity="conversationTabActivity"
       :context-key="fileContextKey" :explorer-enabled="!embedded && (!activeSessionId || !!currentWorkdir || expectedHome)" :remote="remoteConversation"
@@ -1053,6 +1054,38 @@ function handleYieldCancelled(sessionId: string): void {
 }
 const sessionsById = computed(() => firstSessionIndex(allSessions.value))
 const activeSession = computed(() => sessionsById.value.get(activeSessionId.value))
+const activeTouchedFolderIds = computed<string[]>(() => {
+  const rootId = activeSessionId.value
+  if (!rootId) return []
+  const primaryFolderId = activeSession.value?.folderId
+  const seen = new Set<string>(primaryFolderId ? [primaryFolderId] : [])
+  const result: string[] = []
+  const add = (folderId?: string) => {
+    if (!folderId || seen.has(folderId)) return
+    seen.add(folderId)
+    result.push(folderId)
+  }
+  for (const folderId of activeSession.value?.touchedFolderIds ?? []) add(folderId)
+  const childrenByParent = new Map<string, SidebarSession[]>()
+  for (const session of allSessions.value) {
+    if (!session.parentSessionId) continue
+    const list = childrenByParent.get(session.parentSessionId)
+    if (list) list.push(session)
+    else childrenByParent.set(session.parentSessionId, [session])
+  }
+  const visited = new Set<string>([rootId])
+  const queue = [rootId]
+  for (let i = 0; i < queue.length; i++) {
+    for (const child of childrenByParent.get(queue[i]!) ?? []) {
+      if (visited.has(child.sessionId)) continue
+      visited.add(child.sessionId)
+      queue.push(child.sessionId)
+      add(child.folderId)
+      for (const folderId of child.touchedFolderIds ?? []) add(folderId)
+    }
+  }
+  return result
+})
 const isExecution = computed(() => !!activeSessionId.value && isOneShot({ mode: activeSession.value?.mode ?? selectedMode.value }))
 const isCall = computed(() => !!activeSessionId.value && (activeSession.value?.mode ?? selectedMode.value) === 'call')
 const executionParent = computed(() => allSessions.value.find(session =>

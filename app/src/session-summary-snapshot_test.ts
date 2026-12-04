@@ -195,3 +195,17 @@ test('permuted full baselines and multi-row patches yield the identical final se
     assert.deepEqual(await loader.load(new AbortController().signal), expected)
   }
 })
+
+test('touchedFolderIds validates, deduplicates and roundtrips through summary parsing', () => {
+  const rows = parseSessionSummary({ sessions: [
+    { sessionId: 'web:one', folderId: 'primary', touchedFolderIds: ['a', 'b', 'a'] },
+    { sessionId: 'web:empty', touchedFolderIds: [] },
+    { sessionId: 'web:none' },
+  ] }, 'p')
+  assert.deepEqual(rows.find(r => r.sessionId === 'web:one')?.touchedFolderIds, ['a', 'b'])
+  assert.equal(rows.find(r => r.sessionId === 'web:empty')?.touchedFolderIds, undefined)
+  assert.equal(rows.find(r => r.sessionId === 'web:none')?.touchedFolderIds, undefined)
+  for (const invalid of ['not-an-array', [123], [''], ['   '], [null]]) {
+    assert.throws(() => parseSessionSummary({ sessions: [{ sessionId: 'web:bad', touchedFolderIds: invalid }] }, 'p'))
+  }
+})

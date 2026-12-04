@@ -13,7 +13,7 @@ import type { SessionState, SessionStore } from './session-store.ts'
 import type { SessionInput } from './input.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
-import { SessionTool } from '../tools/session.ts'
+import { SessionCreateTool } from '../tools/session.ts'
 import { SearchTool } from '../tools/search.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -190,15 +190,13 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       nodeId: 'remote', workdirId: 'opaque', get executor(): never { throw new Error('Must not access remote executor') },
     } }
     assert.match(await search.execute({ handler: 'grep', path: 'v:sessions', query: 'MCP' }, remoteContext), /\/brief/)
-    const tool = new SessionTool(service)
+    const tool = new SessionCreateTool(service)
     const describedPath = join(folderPath, 'described-folder')
     await mkdir(describedPath)
-    const registered = JSON.parse(await tool.execute({ action: 'register_folder', path: describedPath, description: 'Tool registration metadata' }, context))
+    const registered = await service.registerFolder(describedPath, context.signal, 'Tool registration metadata')
     assert.equal(registered.folder.description, 'Tool registration metadata')
-    await assert.rejects(tool.execute({ action: 'register_folder', path: describedPath, description: 42 }, context), /description must be a string/)
-    await assert.rejects(tool.execute({ action: 'register_folder', path: folderPath }, { ...context, sessionId: worker.sessionId }), /Temporary/)
-    await assert.rejects(tool.execute({ action: 'register_folder', path: folderPath, extra: 1 }, context), /only path/)
-    await assert.rejects(tool.execute({ action: 'create', topic: 'x', goal: 'y', scope: 'z', projectId: 'other' }, context))
+    await assert.rejects(service.registerFolder(describedPath, context.signal, 42 as never), /description must be a string/)
+    await assert.rejects(tool.execute({ topic: 'x', goal: 'y', scope: 'z', projectId: 'other' }, context))
 
     const app = new Hono()
     topicsPlugin(service, req => req.headers.get('authorization') === 'fixture')(app)
@@ -237,10 +235,10 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     t.after(() => bus.stopAll())
     const base = new Tools(home)
     base.register(new SearchTool(home, undefined, vfs))
-    base.register(new SessionTool(service))
+    base.register(new SessionCreateTool(service))
     base.register(new MessageTool(bus, () => true, () => undefined, () => [], sessions.deliver,
       (from, to) => states.has(from) && states.has(to)))
-    const adminTools = new SessionTools(base, home, ['search', 'session', 'message'])
+    const adminTools = new SessionTools(base, home, ['search', 'session_create', 'message'])
     let turn = 0
     let routedSessionId = ''
     const provider: LLMProvider = {
@@ -258,8 +256,8 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
           assert.equal(String(lastResult.content), 'No matches found')
           return {
             content: '', finishReason: 'tool_calls',
-            toolCalls: [{ id: 'create-topic', name: 'session', arguments: {
-              action: 'create', topic: 'LLM routing', focus: 'Routing investigation',
+            toolCalls: [{ id: 'create-topic', name: 'session_create', arguments: {
+              topic: 'LLM routing', focus: 'Routing investigation',
               folderId: folder.id, initialMessage: 'Investigate the routing contract and report here.',
             } }],
           }
@@ -377,13 +375,13 @@ test('session tool resolves Project selectors across nodes without fallback and 
     },
   }
   const service = new TopicService(options)
-  const tool = new SessionTool(service)
+  const tool = new SessionCreateTool(service)
   const context = {
     projectId: 'p', sessionId: 'web:actor', signal: new AbortController().signal,
     remoteWorkdir: { nodeId: 'caller-node', workdirId: 'caller-cap' },
   } as ExecutionContext
   const create = async (folderId?: string) => {
-    const result = JSON.parse(await tool.execute({ action: 'create', topic: 'Selector', ...(folderId ? { folderId } : {}) }, context))
+    const result = JSON.parse(await tool.execute({ topic: 'Selector', ...(folderId ? { folderId } : {}) }, context))
     return states.get(result.sessionId)!
   }
   for (const selector of ['code', folderIdentifier(local.id, local.name), local.id]) {

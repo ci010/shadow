@@ -203,7 +203,7 @@ import { canCloseAllDocuments, canHandleDocumentShortcut, closeAllFileTabs, clos
 import { isFileHistory, type KnowledgeEntry } from '../../knowledge.ts'
 import { useInstallationContext } from '../../composables/useInstallationContext.ts'
 
-const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
+const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; touchedFolderIds?: readonly string[]; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
 const groups = inject(EditorGroupsKey, undefined)
 const owner = inject(EditorOwnerKey, '')
 const router = useRouter()
@@ -283,9 +283,14 @@ function closeAllTabs() {
   return true
 }
 const descriptorCache = new Map<string, EditorDescriptor>()
+function sameStringList(a?: readonly string[], b?: readonly string[]) {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((item, index) => item === b[index])
+}
 function descriptor(key: string, label: string, icon: string): EditorDescriptor {
   const previous = descriptorCache.get(key)
-  if (previous && previous.id === editorId(key) && previous.label === label && previous.icon === icon && previous.activity === (key === '' ? props.primaryActivity : undefined) && previous.conversation?.sessionId === (key === '' ? props.sessionId : undefined) && previous.conversation?.editable === (key === '' ? !!props.editableConversation : undefined) && previous.conversation?.folderId === (key === '' ? props.folderId : undefined)) return previous
+  if (previous && previous.id === editorId(key) && previous.label === label && previous.icon === icon && previous.activity === (key === '' ? props.primaryActivity : undefined) && previous.conversation?.sessionId === (key === '' ? props.sessionId : undefined) && previous.conversation?.editable === (key === '' ? !!props.editableConversation : undefined) && previous.conversation?.folderId === (key === '' ? props.folderId : undefined) && sameStringList(previous.conversation?.touchedFolderIds, key === '' ? props.touchedFolderIds : undefined)) return previous
   const value: EditorDescriptor = { id: editorId(key), projectId: props.projectId ?? '', owner: owner || id, label, icon,
     ...(key === '' && props.primaryActivity ? { activity: props.primaryActivity } : {}),
     ...(key === KNOWLEDGE_TAB_KEY || knowledgeEntryId(key) ? { explorer: { kind: 'knowledge' as const, entryId: knowledgeEntryId(key), select: selectKnowledgeEntry } } : {}),
@@ -300,7 +305,7 @@ function descriptor(key: string, label: string, icon: string): EditorDescriptor 
       tabs.value = { ...remaining, ...(key === KNOWLEDGE_TAB_KEY ? { knowledgeEntries: tabs.value.knowledgeEntries } : {}), selected }
     },
     commands: { toggleExplorer: () => { if (groups || explorerAvailable.value) toggleExplorer() } },
-    ...(key === '' ? { conversation: { sessionId: props.sessionId, editable: !!props.editableConversation, folderId: props.folderId } } : {}),
+    ...(key === '' ? { conversation: { sessionId: props.sessionId, editable: !!props.editableConversation, folderId: props.folderId, touchedFolderIds: props.touchedFolderIds } } : {}),
   }
   descriptorCache.set(key, value)
   return value

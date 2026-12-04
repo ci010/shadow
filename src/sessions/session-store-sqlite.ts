@@ -79,6 +79,7 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'agentType',
   'initiativeId',
   'folderId',
+  'touchedFolderIds',
   'workingContext',
   'reportTo',
   'originUser',
@@ -191,6 +192,10 @@ function parseMetadata(value: unknown): SessionMetadata | null {
     value.children.every((child) => typeof child === 'string')
   ) {
     metadata.children = value.children
+  }
+  if (Array.isArray(value.touchedFolderIds)) {
+    const valid = value.touchedFolderIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    if (valid.length > 0) metadata.touchedFolderIds = [...new Set(valid)]
   }
   if (isPreloadTools(value.preloadTools)) {
     metadata.preloadTools = value.preloadTools
@@ -466,6 +471,7 @@ export class SqliteSessionStore implements SessionStore {
         agentType: state.agentType,
         initiativeId: parseInitiativeId({ ...state }),
         folderId: state.folderId,
+        ...(state.touchedFolderIds?.length ? { touchedFolderIds: [...new Set(state.touchedFolderIds)] } : {}),
         workingContext: state.workingContext,
         automation: parseAutomationSessionRef(state.automation),
         automationVersion: state.automationVersion,
@@ -508,6 +514,7 @@ export class SqliteSessionStore implements SessionStore {
         segmentIndex: number
         lastActivityAt?: string
         folderId?: string
+        touchedFolderIds?: string[]
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
@@ -529,6 +536,7 @@ export class SqliteSessionStore implements SessionStore {
         segmentIndex: r.segment_count ?? 0,
         lastActivityAt: r.last_activity_at ?? undefined,
         folderId: state.folderId,
+        ...(state.touchedFolderIds?.length ? { touchedFolderIds: state.touchedFolderIds } : {}),
         ...parseTopicSessionFields(state),
       }
     })

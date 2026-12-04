@@ -118,8 +118,9 @@ falls back to Main's filesystem.
 - `BOT.md`: strict YAML header with `id`, optional `config` (defaults to
   `bot.json` when present), optional `entry` (auto-detects `bot.js`/`bot.ts`/
   `index.js`/`index.ts`), optional `toolsets` (built-in ToolSet IDs such as
-  `files`, `files.readonly`, `shell`, `delegation`, `interaction`, `project`,
-  `project.readonly`, `extensions`, `planning`), optional `agent` (inherits an
+  `files`, `files.readonly`, `workspace`, `shell`, `delegation`, `interaction`,
+  `sessions`, `sessions.readonly`, `work`, `work.readonly`, `knowledge`,
+  `extensions`, `planning`), optional `agent` (inherits an
   Agent role — the unified replacement for legacy `mode: personal`), optional
   inference settings (`model`, `temperature`, `maxTokens`, `thinking`,
   `reasoningEffort`), and optional legacy `mode: service | personal`; followed

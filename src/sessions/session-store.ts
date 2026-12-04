@@ -256,6 +256,8 @@ export interface SessionState {
   initiativeId?: string
   /** Registered directory identity, independent of Work work context. */
   folderId?: string
+  /** Registered Project folder IDs touched via explicit cross-workspace calls or subagents. */
+  touchedFolderIds?: string[]
   /** Prepared committed folder context, replayed as append-only history after restart. */
   workingContext?: string
   /** Subagent callback target session key (e.g. "discord:123"). Set once at creation. */
@@ -341,6 +343,7 @@ export interface SessionStore {
         segmentIndex: number
         lastActivityAt?: string
         folderId?: string
+        touchedFolderIds?: string[]
         sessionKind?: SessionState['sessionKind']
         topic?: string
         createdBySessionId?: string

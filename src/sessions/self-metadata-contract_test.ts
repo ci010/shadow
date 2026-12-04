@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { SYSTEM_AUTOMATIONS, resolveAutomationSession } from '../cron/contracts.ts'
-import { SessionTool } from '../tools/session.ts'
+import { SessionCreateTool } from '../tools/session.ts'
 
 test('automatic metadata observer is retired while manual organization and historical receipts survive', async () => {
   assert.equal(Object.values(SYSTEM_AUTOMATIONS).some(job => String(job.id) === 'system:work-observer'), false)
@@ -17,8 +17,9 @@ test('automatic metadata observer is retired while manual organization and histo
 })
 
 test('tool and inline guidance expose explicit self metadata, completion and reopening, not routing', async () => {
-  const tool = new SessionTool({} as never)
-  assert.equal((tool.parameters.properties?.action as { enum: string[] }).enum.includes('update_self'), false)
+  const tool = new SessionCreateTool({} as never)
+  assert.equal(tool.name, 'session_create')
+  assert.equal('action' in (tool.parameters.properties ?? {}), false)
   const guidance = await readFile(new URL('../agent/context/tools-guideline.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(guidance, /update_self/)
   assert.match(guidance, /v:sessions\/self.json/)

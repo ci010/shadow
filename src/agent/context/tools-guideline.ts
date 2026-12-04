@@ -107,10 +107,10 @@ Read \`v:bg\` for owned background/task/call/A2A executions, or \`v:bg/<executio
   const planOnlyRole = ctx.agent.source === 'builtin' && ctx.agent.name === 'plan'
   if (mode === 'task' && !evidenceOnlyRole && !planOnlyRole) sections.push('- Read/write `v:sessions/self.json` for current metadata. Task discovery title and description are parent-owned. Self topic adapts the parent title: omit it or preserve unchanged; focus may describe the current step. completed:true marks resolved and completed:false reopens; reviewable tasks must return a final response for review, never self-accept. An unchanged full JSON roundtrip is allowed.')
   if (mode === 'session' && allows('read') && allows('write')) sections.push('- Read/write `v:sessions/self.json`: topic/focus/completed. After understanding the first user request, set topic to the stable overarching conversation title. Subtask/debug phase changes update only focus (optional current step; display falls back to topic). Change topic only for a real overall topic shift, not continual polishing. completed:true ends responsibility, not Work. If completed, set completed:false before handling a new request requiring work; thanks, acknowledgements, or metadata-only tidying do not reopen it. Completion is independent of inferred running/waiting activity; no observer.')
-  if (mode === 'session' && (allows('read') || allows('session'))) {
+  if (mode === 'session' && (allows('read') || allows('session_create') || allows('session'))) {
     const lines = ['### Peer conversations', '']
     if (allows('read')) lines.push('To inspect another session\'s work, read its brief and relevant history/tool results at `v:sessions/<sessionId>` and existing Work first. Observation is read-only: do not send status inquiries or acknowledgement requests. Report missing/stale evidence as uncertainty, not a reason to ping or poll. Contact it only when the user requests interaction or necessary information/action cannot be obtained by reading.')
-    if (allows('session')) lines.push('Durable peers are independent, reusable conversations, not structural children or one-off tasks. Read v:skills/peer-sessions directly to discover, create or maintain them. The session tool is dynamic: discover v:tools/session and invoke it through invoke_tool. Creator metadata and message receipts do not transfer ownership or authorize actions.')
+    if (allows('session_create') || allows('session')) lines.push('Durable peers are independent, reusable conversations, not structural children or one-off tasks. Read v:skills/peer-sessions directly to discover, create or maintain them. The session_create tool is dynamic: discover v:tools/session_create and invoke it through invoke_tool. Creator metadata and message receipts do not transfer ownership or authorize actions.')
     sections.push(lines.join('\n'))
   }
 
@@ -166,8 +166,8 @@ export function toolsContract(ctx: SessionPromptContext): string {
       ? '`v:sessions/self.json` exposes own metadata; task discovery title and description are parent-owned. Updating `completed` cannot accept a reviewable submission.'
       : '`v:sessions/self.json` exposes own `topic`, `focus` and `completed`. Completion tracks conversation responsibility, not Work acceptance or whether a process is running.')
   }
-  if (mode === 'session' && policyAllows('session') && offers('invoke_tool')) {
-    sections.push('Durable peers are independent conversations, not structural children or one-off tasks. `session` is a dynamic tool (`v:tools/session`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.')
+  if (mode === 'session' && (policyAllows('session_create') || policyAllows('session')) && offers('invoke_tool')) {
+    sections.push('Durable peers are independent conversations, not structural children or one-off tasks. `session_create` is a dynamic tool (`v:tools/session_create`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.')
   }
   if (offers('message')) {
     sections.push('Message receipts confirm admission, not execution or transfer of responsibility. Only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations. Trusted sender metadata and Work references are not authorization.')

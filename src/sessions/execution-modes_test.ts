@@ -465,7 +465,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const context = { sessionId: 'virtual:task', projectId: 'p', signal: new AbortController().signal } as ExecutionContext
         await assert.rejects(writeSelf({ topic: 'Bypass' }), /parent-owned/)
         await assert.rejects(writeSelf({ topic: {} }), /Topic must be text/)
-        await assert.rejects(sessionTool.execute({ action: 'update', sessionId: 'virtual:task', title: 'Bypass' }, context), /Temporary/)
+        await assert.rejects(sessionTool.execute({ topic: 'Bypass' }, context), /Temporary/)
         await assert.rejects(writeSelf({ sessionId: 'web:root', completed: true }), /Unknown/)
         await assert.rejects(writeSelf({ completed: true }), /review submission/)
         const unchanged = await self.read('self.json', context)
@@ -492,10 +492,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await assert.rejects(f.sessions.updateSelfMetadata('virtual:call', { completed: true }), /ordinary/)
         const taskTools = new SessionTools(new Tools(workspace), workspace)
         taskTools.setExecutionScope('task', ['call'])
-        assert.match(taskTools.executionDenial('session', { action: 'update_self', completed: true })!, /parent-owned/)
-        for (const args of [{ action: 'update_self', topic: {} }, { action: 'update', title: 'Bypass' }, { action: 'create' }]) {
-          assert.match(taskTools.executionDenial('session', args)!, /parent-owned/)
-        }
+        assert.match(taskTools.executionDenial('session_create', { topic: 'Bypass' })!, /unavailable in task mode/)
+        assert.match(taskTools.executionDenial('session', { action: 'create' })!, /unavailable in task mode/)
       } finally { await f.sessions.stop(); store.close?.() }
     })
   })

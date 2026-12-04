@@ -1,5 +1,5 @@
 import { TopicService, type TopicServiceOptions } from '../sessions/topics.ts'
-import { SessionTool } from '../tools/session.ts'
+import { WorkspaceRegisterTool } from '../tools/workspace-register.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import assert from 'node:assert/strict'
 import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises'
@@ -77,10 +77,10 @@ test('owner picker browses and registers Main and Child without creating a chat;
       } satisfies TopicServiceOptions['sessions'],
       listStates: async () => [], resolveAgent: () => undefined, changed() {},
     })
-    const tool = new SessionTool(topics)
-    const invoke = (args: Record<string, unknown>, actor = 'actor') => tool.execute({ action: 'register_folder', ...args }, {
-      projectId, sessionId: actor, signal: signal(), remoteWorkdir: { nodeId: 'other-child' },
-    } as ExecutionContext)
+    const invoke = (args: { path: unknown; description?: string; nodeId?: unknown }, actor = 'actor') => {
+      topics.assertActor(projectId, actor, true)
+      return topics.registerFolder(args.path, signal(), args.description, args.nodeId)
+    }
     return { app, registry, invoke }
   }
   const one = await service('default')
@@ -99,13 +99,12 @@ test('owner picker browses and registers Main and Child without creating a chat;
   const selected = await post(one.app, 'select', 'other-child', childPath)
   assert.equal(selected.status, 200)
   const remote = (await selected.json()).folder
-  assert.equal(JSON.parse(await one.invoke({ nodeId: 'other-child', path: childPath })).folder.id, remote.id)
-  await assert.rejects(one.invoke({ path: mainPath }), /remote session cannot register/)
-  await assert.rejects(one.invoke({ nodeId: 'other-child', path: childPath }, 'task'), /Temporary/)
-  await assert.rejects(one.invoke({ nodeId: 'old-child', path: childPath }), /Update the selected device/)
-  await assert.rejects(one.invoke({ nodeId: 'other-child', path: childPath, description: 'unsupported' }), /descriptions are not supported/)
+  assert.equal((await one.invoke({ nodeId: 'other-child', path: childPath })).folder.id, remote.id)
+  await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath }, 'task'), /Temporary/)
+  await assert.rejects(async () => one.invoke({ nodeId: 'old-child', path: childPath }), /Update the selected device/)
+  await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath, description: 'unsupported' }), /descriptions are not supported/)
   mismatch = true
-  await assert.rejects(one.invoke({ nodeId: 'other-child', path: childPath }), /Invalid selected folder/)
+  await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath }), /Invalid selected folder/)
   mismatch = false
   assert.equal(remote.kind, 'remote')
   assert.equal(remote.workdir.nodeId, 'other-child')

@@ -17,6 +17,7 @@ import { z } from 'zod'
 import { readAgentPromptDraft, type SubOverrideStore } from '../agent/context/sub-override.ts'
 import { isToolAllowed } from '../utils/tool-allow.ts'
 import { parseSessionName } from '../sessions/session-name.ts'
+import { localFolderWorkdirRef } from '../sessions/locality.ts'
 
 const callArgumentsSchema = z.object({ agent_type: z.never().optional() }).passthrough()
 
@@ -98,6 +99,7 @@ export class SubagentTool implements Tool {
           'Use empty array for no extra args: { "cron": [] }.',
       },
       work: { type: 'object', description: 'Optional {key:string}: shared note assigned to the durable owner. Links this execution and its questions to that goal; does not require adoption or constrain tools. Omission inherits an unambiguous parent focus.' },
+      workspace: { type: 'string', description: 'Optional registered Workspace selector in the current Project (short name, name-ID or full UUID). Binds the child to that workspace and its AGENTS.md instead of inheriting the parent\'s workspace. Not supported for remote A2A.' },
     },
     required: ['title', 'task'],
   }
@@ -272,6 +274,28 @@ export class SubagentTool implements Tool {
 
     const parentSessionId = ctx.sessionId
 
+    // Resolve optional explicit workspace binding for the child
+    let targetFolderId = parentState?.folderId
+    let targetWorkdir = parentState?.workdir
+    if (args.workspace !== undefined) {
+      if (typeof args.workspace !== 'string' || !args.workspace.trim()) {
+        return 'Error: workspace must be a nonempty registered Project Workspace selector.'
+      }
+      let targetFolder: Awaited<ReturnType<typeof ctx.tools.executionTargetFolder>>
+      try {
+        targetFolder = await ctx.tools.executionTargetFolder(args.workspace.trim(), ctx.signal)
+      } catch (error) {
+        return `Error: ${error instanceof Error ? error.message : String(error)}`
+      }
+      if (args.mode === 'call' && targetFolder.kind === 'remote') {
+        return 'Error: call mode is not supported on remote workdirs because remote exec cannot enforce a foreground process lifecycle. Use task mode for remote work; no subagent was started.'
+      }
+      targetFolderId = targetFolder.id
+      targetWorkdir = targetFolder.kind === 'remote' || targetFolder.kind === 'layerfs'
+        ? targetFolder.workdir
+        : localFolderWorkdirRef(targetFolder.id)
+    }
+
     // 2. Resolve parent lineage and create session prototype.
     const parentPhysicalId = parentState ? physicalSessionId(parentState) : undefined
     // Share the spawner's working directory: inherit its workspaceRoot if it is
@@ -296,11 +320,14 @@ export class SubagentTool implements Tool {
         ...(mode === 'task' ? { name: title } : {}),
         preloadTools,
         workspaceRoot,
-        workdir: parentState?.workdir,
-        folderId: parentState?.folderId,
+        workdir: targetWorkdir,
+        folderId: targetFolderId,
         initiativeId,
       },
     )
+    if (args.workspace !== undefined && targetFolderId) {
+      await this.sessions.recordTouchedFolder(ctx.sessionId, targetFolderId)
+    }
 
     if (review) await this.sessions.configureTaskReview(sessionId, task, { mode: review.mode, agentType: reviewerType, maxRounds: review.max_rounds, criteria: review.criteria })
     this.sessions.alignment?.linkExecution(sessionId, parentSessionId, work)

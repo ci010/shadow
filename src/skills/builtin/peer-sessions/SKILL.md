@@ -30,21 +30,22 @@ at a session is not by itself a request to contact it.
    necessary history before assuming its current scope.
 2. Reuse it when its role and active work fit the request. Discovery metadata and
    creator provenance are not evidence of ownership or availability.
-3. If a new peer is justified, read `v:tools/session` and invoke the dynamic
-   `session` tool through `invoke_tool` with `action: "create"`.
+3. If a new peer is justified, read `v:tools/session_create` and invoke the dynamic
+   `session_create` tool through `invoke_tool`.
 
 Choose a stable overarching `topic` and optional current-step `focus`. Put the assignment in
 `initialMessage`: objective, relevant sources, scope, constraints, expected result
 and stop condition. Do not use metadata as instructions.
 
-Use a registered Folder when file access is needed; omit it for discussion-only
+Use a registered Workspace when file access is needed; omit it for discussion-only
 work. Discover resources through `v:project/workspaces`, never by interpreting a
-remote display path on Main. To register a new directory, invoke `session` with `action: "register_folder"`,
-`nodeId` from the runtime device inventory, and the directory `path` on that device.
-Child paths stay opaque on Main and use the same picker selection and Project
-ownership checks as the UI. The device must be online and support folder selection.
-Omitting `nodeId` retains Main-local registration only from local sessions; remote
-sessions must explicitly select a device. Remote folder descriptions are not yet supported.
+remote display path on Main. To register a new directory, use `workspace_register`
+(see `v:tools/workspace_register`) with `nodeId` from the runtime device inventory
+and the directory `path` on that device. Child paths stay opaque on Main and use
+the same picker selection and Project ownership checks as the UI. The device must
+be online and support folder selection. Omitting `nodeId` retains Main-local
+registration only from local sessions; remote sessions must explicitly select a
+device. Remote folder descriptions are not yet supported.
 
 Optional `model` and `effort` settings follow the live tool contract. Omission
 preserves the peer's agent/Project defaults, not the creator's current overrides.
