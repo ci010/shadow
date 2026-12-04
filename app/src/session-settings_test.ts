@@ -127,7 +127,7 @@ test('GPT effort options include every requested level without changing non-GPT 
 
 
 test('context choices PATCH only the selected conversation and retain null inheritance', async () => {
-  for (const contextWindow of [256000, 400000, 1000000, null]) {
+  for (const contextWindow of [256000, 512000, 1000000, null]) {
     const settings = await updateSessionSettings('http://fixture', 'web:context-one', { contextWindow }, new AbortController().signal,
       async (url, options) => {
         assert.match(String(url), /web%3Acontext-one/)

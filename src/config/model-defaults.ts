@@ -9,7 +9,7 @@ export const ModelDefaultsPatchSchema = z.object({
   quickModel: model.nullish(),
   temperature: z.number().nullish(),
   thinking: z.object({ type: z.enum(['enabled', 'disabled']) }).strict().nullish(),
-  contextWindow: z.union([z.literal(256000), z.literal(400000), z.literal(1000000)]).nullish(),
+  contextWindow: z.union([z.literal(256000), z.literal(512000), z.literal(1000000)]).nullish(),
   reasoningEffort: z.enum(REASONING_EFFORTS).nullish(),
 }).strict()
 export type ModelDefaultsPatch = z.infer<typeof ModelDefaultsPatchSchema>

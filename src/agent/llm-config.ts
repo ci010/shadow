@@ -1,6 +1,6 @@
 import type { ModelInfo } from '../providers/provider.ts'
 
-export const CONTEXT_WINDOWS = [256000, 400000, 1000000] as const
+export const CONTEXT_WINDOWS = [256000, 512000, 1000000] as const
 export type ContextWindow = typeof CONTEXT_WINDOWS[number]
 export function isContextWindow(value: unknown): value is ContextWindow {
   return CONTEXT_WINDOWS.some(window => window === value)

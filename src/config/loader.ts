@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { env } from 'node:process'
+import { CONTEXT_WINDOWS } from '../agent/llm-config.ts'
 import { type Config, ConfigSchema } from './schema.ts'
 import { fileExists } from '../utils/paths.ts'
 
@@ -35,6 +36,11 @@ export function normalizePersistedConfig(value: unknown): Record<string, unknown
     throw new TypeError('Configuration must be an object.')
   }
   const raw: Record<string, unknown> = { ...value }
+  const agent = raw.agent
+  if (agent && typeof agent === 'object' && !Array.isArray(agent)
+    && 'contextWindow' in agent && agent.contextWindow === 400000) {
+    raw.agent = { ...agent, contextWindow: CONTEXT_WINDOWS[1] }
+  }
   // Read-only migration: preserve independent organizer preferences, discard retired observation settings.
   if (Object.hasOwn(raw, 'workObserver')) {
     const legacy = raw.workObserver as Record<string, unknown> | undefined

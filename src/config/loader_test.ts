@@ -3,7 +3,18 @@ import { test } from 'node:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withTempWorkspace } from '../testing/workspace.ts'
+import { CONTEXT_WINDOWS } from '../agent/llm-config.ts'
 import { loadConfig } from './loader.ts'
+
+test('loading a saved 400K context default uses the current middle tier without rewriting settings', async () => {
+  await withTempWorkspace(async root => {
+    const configPath = join(root, 'config.json')
+    const original = JSON.stringify({ agent: { contextWindow: 400000 } })
+    await writeFile(configPath, original)
+    assert.equal((await loadConfig(configPath)).agent.contextWindow, CONTEXT_WINDOWS[1])
+    assert.equal(await readFile(configPath, 'utf8'), original)
+  })
+})
 
 test('loading stored voice settings warns without enabling STT or rewriting the file', async t => {
   await withTempWorkspace(async root => {
