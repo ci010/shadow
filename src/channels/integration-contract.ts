@@ -9,7 +9,7 @@ const snowflake = z.string().regex(/^[0-9]{1,20}$/)
 const id = z.string().min(1).max(512)
 export const integrationToolNames = [
   'read', 'search', 'memory_save', ...DISCORD_READ_OPERATIONS,
-  'channel_config', 'subagent', 'learned_skill', 'exec',
+  'channel_config', 'subagent', 'learned_skill', 'exec', 'watermark',
 ] as const
 /** Owner-reviewed registered local source folders; no path, write or execution grants. */
 export const SourceFoldersSchema = RegisteredReadFoldersSchema

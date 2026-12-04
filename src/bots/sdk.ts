@@ -1,3 +1,4 @@
+import { BotWakeConfigSchema } from './host-contract.ts'
 import { ReadResourcesSchema, type ReadResources } from './read-scope.ts'
 import { BotConnectionPolicy } from '../channels/connection-config.ts'
 import { z } from 'zod'
@@ -26,6 +27,7 @@ const binding = ConversationBindingSchema.omit({ agent: true, skills: true, read
   platform: z.enum(['qq', 'feishu', 'wechat']),
   tools: names.optional(),
   trigger: z.enum(['mention', 'all']).default('mention'),
+  wake: BotWakeConfigSchema.optional(),
 }).strict()
 const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, readResources: true, sourceFolders: true, grants: true }).extend({
   platform: z.literal('discord'),
@@ -40,6 +42,7 @@ const discord = DiscordBindingSchema.omit({ agentId: true, epochRevision: true, 
   readDomains: z.array(z.string().uuid()).max(32).default([]),
   inheritThreads: z.boolean().default(false),
   manage: z.boolean().default(false),
+  wake: BotWakeConfigSchema.optional(),
 }).strict()
 export const BotBindingSchema = z.discriminatedUnion('platform', [binding, discord])
 /** Subscription references select existing authority; they never supply grants or filters. */
@@ -103,9 +106,13 @@ const definition = baseDefinition.superRefine((bot, ctx) => {
     if (hasInference) ctx.addIssue({ code: 'custom', message: 'Legacy mode: personal inherits role inference settings; omit mode to override inference' })
     if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.trigger !== 'mention'))
       ctx.addIssue({ code: 'custom', message: 'WeChat only supports direct inboxes; omit trigger or use the default' })
-    if (bot.bindings.some(binding => binding.platform === 'discord' || (binding.tools?.length ?? 0) > 0 || binding.allowFrom !== undefined || Object.keys(binding.parameters).length) || bot.connectionPolicies || bot.tools.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
+    if (bot.bindings.some(binding => binding.platform === 'discord' || (binding.tools?.length ?? 0) > 0 || binding.allowFrom !== undefined || Object.keys(binding.parameters).length || binding.wake !== undefined) || bot.connectionPolicies || bot.tools.length || bot.readDomains || bot.readResources || bot.discordHistory || bot.skills)
       ctx.addIssue({ code: 'custom', message: 'Personal BOT supports exact QQ/Feishu inboxes or WeChat direct inboxes with ordinary role tools/context only' })
   }
+  if (bot.bindings.some(binding => binding.platform === 'discord' && binding.observation && binding.wake))
+    ctx.addIssue({ code: 'custom', message: 'Observation bindings cannot configure periodic wake' })
+  if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.wake))
+    ctx.addIssue({ code: 'custom', message: 'WeChat bindings do not support periodic wake' })
   if (effectiveMode !== 'personal' && bot.bindings.some(binding => binding.platform === 'wechat'))
     ctx.addIssue({ code: 'custom', message: 'WeChat inboxes require a Personal BOT (specify agent)' })
   if (bot.bindings.some(binding => binding.platform === 'wechat' && binding.trigger !== 'mention'))

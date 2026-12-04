@@ -51,12 +51,12 @@ resolution.
 
 Unified `BOT.md` (no `mode` field required; specify `agent: general` when
 inheriting a built-in/workspace role, or `toolsets: [...]` to mount built-in
-ToolSets such as `files.readonly`, `discord`, or `feishu`):
+ToolSets such as `files.readonly`, `discord`, `feishu`, or `watermark`):
 
 ```md
 ---
 id: example
-toolsets: [files.readonly, discord]
+toolsets: [files.readonly, discord, watermark]
 entry: bot.js
 ---
 Use the selected tools for this conversation.
@@ -68,7 +68,10 @@ Modern `bot.json` can omit `tools` (when using `entry` + `defineTool`/`defineToo
 (`readDomains`, `manage`, `inheritThreads`, `participants`, `trigger`, `enabled`,
 and `tools` — omitted `binding.tools` inherits `toolsets` + entry/declared custom
 tools, while explicit `tools: []` keeps a binding strictly locked down; Discord
-bindings also inherit top-level `discordHistory` when omitted):
+bindings also inherit top-level `discordHistory` when omitted; any Discord/QQ/Feishu
+binding can add `wake: { "intervalMinutes": 30, "prompt": "..." }` for periodic
+host-enforced silent sweeps reconciled into `CronService`, with revision-stable
+watermark cursors):
 ```json
 {
   "bindings": []

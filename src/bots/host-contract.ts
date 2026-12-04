@@ -8,5 +8,15 @@ export const BotHostScopeSchema = z.object({
 }).strict()
 export type BotHostScope = z.infer<typeof BotHostScopeSchema>
 export type BotHostCapability = 'wake' | 'watermark' | 'messages' | 'work' | 'send'
-export const BotWakeSchema = BotHostScopeSchema.extend({ intervalMinutes: z.number().int().min(1).max(10080) }).strict()
+export const BotWakeConfigSchema = z.object({
+  intervalMinutes: z.number().int().min(1).max(10080),
+  prompt: z.string().trim().min(1).max(4000).optional(),
+}).strict()
+export type BotWakeConfig = z.infer<typeof BotWakeConfigSchema>
+
+export const BotWakeSchema = BotHostScopeSchema.extend({
+  intervalMinutes: z.number().int().min(1).max(10080),
+  prompt: z.string().trim().min(1).max(4000).optional(),
+  declarative: z.boolean().optional(),
+}).strict()
 export type BotWake = z.infer<typeof BotWakeSchema>

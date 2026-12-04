@@ -285,6 +285,17 @@ test('built-in discord and feishu ToolSets expand cleanly and render instruction
   assert.equal(feishuSections[0]!.id, 'feishu')
   assert.match(feishuSections[0]!.content, /## Feishu/)
   assert.match(feishuSections[0]!.content, /nextPageToken/)
+
+  assert.deepEqual(expandToolSets(['watermark']), ['watermark'])
+  const wmSections = renderToolSetInstructions({
+    channel: 'web', chatId: 'w1', sessionId: 'web:w1', behavior: {},
+    agent: { name: 'w', description: '', prompt: '', source: 'builtin', defaultMode: 'session', toolsets: ['watermark'], allowedTools: ['watermark'] },
+    offeredTools: new Set(['watermark']),
+  })
+  assert.equal(wmSections.length, 1)
+  assert.equal(wmSections[0]!.id, 'watermark')
+  assert.match(wmSections[0]!.content, /## Watermark/)
+  assert.match(wmSections[0]!.content, /Never `ack` before side effects succeed/)
 })
 
 test('simplified bot.json defaults, explicit empty tools vs omitted tools, and DirectoryBots.discord() entry/toolset resolution', async () => {

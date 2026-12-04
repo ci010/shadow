@@ -17,6 +17,7 @@ import type { RuntimeBoundary } from '../sessions/runtime-boundary.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
 import { renderToolSetInstructions } from '../tools/toolset.ts'
+import { WatermarkTool } from '../tools/watermark.ts'
 import type { Tool, ToolResult } from '../tools/tool.ts'
 import type { BotInstanceStore } from './bot-store.ts'
 import { IntegrationError, IntegrationStore } from './integration-store.ts'
@@ -821,6 +822,9 @@ export class DiscordIntegration implements ConversationPolicies {
       const exec = this.options.baseTools.get('exec')
       if (!exec) throw new IntegrationError('exec_unavailable', 'Host execution is unavailable.', 503)
       register(exec)
+    }
+    if (binding.tools.includes('watermark')) {
+      register(new WatermarkTool(this.options.workspace, this.options.projectId))
     }
     if (!child) register({
       name: 'subagent', description: 'Run a blocking leaf task under exactly this Agent, tools and memory audience. No independent background work, other Agent, destination or broader permission.',

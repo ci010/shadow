@@ -120,7 +120,7 @@ falls back to Main's filesystem.
   `index.js`/`index.ts`), optional `toolsets` (built-in ToolSet IDs such as
   `files`, `files.readonly`, `workspace`, `shell`, `delegation`, `interaction`,
   `sessions`, `sessions.readonly`, `work`, `work.readonly`, `knowledge`,
-  `extensions`, `planning`, `discord`, `feishu`), optional `agent` (inherits an
+  `extensions`, `planning`, `discord`, `feishu`, `watermark`), optional `agent` (inherits an
   Agent role — the unified replacement for legacy `mode: personal`), optional
   inference settings (`model`, `temperature`, `maxTokens`, `thinking`,
   `reasoningEffort`), and optional legacy `mode: service | personal`; followed
@@ -135,7 +135,12 @@ falls back to Main's filesystem.
   `readDomains: []`, `inheritThreads: false`, `manage: false`, and inherit
   top-level `discordHistory` when omitted. On all platforms, omitting
   `binding.tools` inherits expanded `toolsets` + entry/declared custom tools,
-  while explicit `tools: []` keeps a binding strictly locked down. Credentials
+  while explicit `tools: []` keeps a binding strictly locked down. Bindings on
+  Discord/QQ/Feishu may also declare optional `wake: { intervalMinutes, prompt? }`
+  to schedule host-enforced silent periodic sweeps (reconciled automatically into
+  the Project's durable `CronService` on startup/reload, paired with the
+  `watermark` ToolSet or `ctx.messages` / `ctx.watermark` whose cursors persist
+  across deployment revisions). Credentials
   never belong in either file.
 - Single-file or multi-file JS/TS modules exporting `defineTool` and/or
   `defineToolSet` from `shadow/sdk`, loaded directly in a per-call Node VM

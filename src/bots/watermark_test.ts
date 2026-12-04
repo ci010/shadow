@@ -30,7 +30,10 @@ test('BOT watermark persists range and pending attempts; failed/cancelled proces
     assert.equal(state.cursors.feed, 'page-1')
     await assert.rejects(call({ action: 'prepare', source: 'feed', from: null, to: 'page-1' }), /cursor|range/i)
     await assert.rejects(call({ action: 'inspect', consumer: 'other' }), /fixed/)
-    for (const other of [{ ...scope, bindingKey: 'two' }, { ...scope, botId: 'other' }, { ...scope, revision: 'r2' }]) {
+    // Same BOT+binding+session survives deployment revision reloads without resetting cursors.
+    const reloaded = await marks.execute({ ...scope, revision: 'r2' }, { action: 'inspect' }, context()) as any
+    assert.equal(reloaded.cursors.feed, 'page-1')
+    for (const other of [{ ...scope, bindingKey: 'two' }, { ...scope, botId: 'other' }]) {
       const isolated = await marks.execute(other, { action: 'inspect' }, context()) as any
       assert.deepEqual(isolated.cursors, {})
       await assert.rejects(marks.execute(other, { action: 'ack', id: batch.id, attempt: 'second' }, context()), /Unknown/)

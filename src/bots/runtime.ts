@@ -169,7 +169,7 @@ export class DirectoryBots {
     const matches = this.definitions().filter(({ bot }) => bot.mode === 'service').flatMap(({ bot, deployment }) => bot.bindings.flatMap(binding => {
       if (binding.platform === 'discord' || conversationBindingKey(binding) !== conversationBindingKey(address)) return []
       // Receive configuration belongs to the BOT handler, not Session tool grants.
-      const { tools, trigger: _trigger, ...rawData } = binding
+      const { tools, trigger: _trigger, wake: _wake, ...rawData } = binding
       const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
       const data = { ...rawData, ...(upper ? { allowFrom: binding.allowFrom ? binding.allowFrom.filter(id => upper.includes(id)) : upper } : {}) }
       const entry = this.entryCache.get(deployment.revision)
@@ -241,7 +241,7 @@ export class DirectoryBots {
         execution:'restricted',tools,readDomains:bot.readDomains ?? [],readResources:botReadResources(bot),discordHistory:bot.discordHistory,skills:bot.skills ?? [],
         version:deployment.revision,publishedAt:new Date(0).toISOString() })
       for (const { binding, tools: effectiveTools } of resolvedPerBinding) {
-        const {platform: _platform, tools: _rawTools, ...data} = binding
+        const {platform: _platform, tools: _rawTools, wake: _wake, ...data} = binding
         const upper = bot.connectionPolicies?.[binding.botInstanceId]?.allowFrom
         bindings.push({...data,tools:effectiveTools,discordHistory:data.discordHistory ?? bot.discordHistory,grants:[],readResources:botReadResources(bot),...(upper ? { allowFrom: data.allowFrom ? data.allowFrom.filter(id => upper.includes(id)) : upper } : {}),enabled:data.enabled && bindingSubscribed(bot,binding) && this.execution(bot.id).enabled,agentId:id,epochRevision:parseInt((deployment.generation ? digest([deployment.generation, this.execution(bot.id).generation]) : digest([deployment.revision, this.execution(bot.id).generation])).slice(0,12),16)})
       }

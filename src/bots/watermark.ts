@@ -21,7 +21,7 @@ export class BotWatermark {
     if (context.projectId !== this.projectId || scope.projectId !== this.projectId || context.sessionId !== scope.sessionId) throw new Error('BOT watermark scope mismatch.')
     if (Object.hasOwn(input, 'consumer')) throw new Error('BOT watermark consumer is fixed by the host; use source for independent incremental feeds.')
     input = request.parse(input)
-    const namespace = createHash('sha256').update(JSON.stringify([scope.projectId, scope.botId, scope.bindingKey, scope.sessionId, scope.revision])).digest('hex')
+    const namespace = createHash('sha256').update(JSON.stringify([scope.projectId, scope.botId, scope.bindingKey, scope.sessionId])).digest('hex')
     const scoped = { ...context, sessionId: `bot:${namespace}` }
     if (input.action === 'claim') {
       const state = JSON.parse(await this.tool.execute({ action: 'inspect', consumer: 'incremental' }, scoped))

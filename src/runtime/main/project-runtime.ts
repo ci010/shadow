@@ -603,7 +603,7 @@ export async function createProjectRuntime(
       const errors = settled.filter(result => result.status === 'rejected')
       if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'Remote LayerFS context revocation unconfirmed')
     },
-    verify: remoteLayerFSOwnerVerifier({ projectId: project.id, consent: layerfsConsent, state: id => sessions.getSessionState(id), assertFolderAccess: id => sessions.assertFolderAccess(id) }),
+    verify: remoteLayerFSOwnerVerifier({ projectId: project.id, consent: layerfsConsent, state: id => sessions.getSessionState(id), assertFolderAccess: id => sessions.assertFolderAccess(id), records: (id, physical) => sessions.getYieldRecords(id, physical) }),
     register: async (mount, location, context, description) => {
       const binding = JSON.parse(Buffer.from(mount.slice('layerfs:'.length), 'base64url').toString())
       if (binding.version !== 3 || binding.ownerProject !== location.projectScope) throw new Error('Target workspace Project identity mismatch')
@@ -679,9 +679,11 @@ export async function createProjectRuntime(
       const local = async () => {
         const { createLayerFSTools } = await import('../../tools/layerfs.ts')
         const { managedLayerFS } = await import('../../execution/layerfs/managed.ts')
-        const { LayerFSBootstrap } = await import('../../execution/layerfs/bootstrap.ts')
+        const { LayerFSBootstrap, matchesBootstrapApproval } = await import('../../execution/layerfs/bootstrap.ts')
         const managed = managedLayerFS(project.id, workspace)
-        layerfsBootstrap ??= new LayerFSBootstrap(project.id, workspace, backgroundTasks, managed, undefined, process.platform, process.arch)
+        const verify: import('../../execution/layerfs/bootstrap.ts').BootstrapApprovalVerifier = async (question, reference, context) => matchesBootstrapApproval(question, reference,
+          await sessions.getYieldRecords(reference.sessionId, reference.physicalId), context.sessionId)
+        layerfsBootstrap ??= new LayerFSBootstrap(project.id, workspace, backgroundTasks, managed, undefined, process.platform, process.arch, verify)
         const { layerfsResources } = await import('../../execution/layerfs/resource-service.ts')
         const { createLayerFSResourceTools } = await import('../../tools/layerfs-resource.ts')
         const { createLayerFSFSTools } = await import('../../tools/layerfs-fs.ts')
@@ -727,7 +729,10 @@ export async function createProjectRuntime(
   const knowledgeMaintenance = new KnowledgeMaintenanceService(workspace, skills)
   await knowledgeMaintenance.init()
   cleanup.push(() => knowledgeMaintenance.stop())
-  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined })
+  const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined }, undefined, async (question, reference, context) => {
+    const { matchesBootstrapApproval } = await import('../../execution/layerfs/bootstrap.ts')
+    return matchesBootstrapApproval(question, reference, await sessions.getYieldRecords(reference.sessionId, reference.physicalId), context.sessionId)
+  })
   cleanup.push(() => importTool.shutdownBrowser())
   tools.register(new SearchTool(workspace, webSearchTool, vfs, dependencies.localExecutor !== false))
   importTool.registerBuiltin('copy', new CopyTool())
@@ -852,7 +857,7 @@ export async function createProjectRuntime(
     deliver: (id, input) => deliverInput(id, input),
     canDeliver: canDeliverAuthoredMessage,
   })
-  const channelToolMap = new Map<string, ReturnType<typeof channelTools>[number]>()
+  const channelToolMap = new Map<string, import('../../tools/tool.ts').Tool>()
   const botPolicies = new DirectoryBotService({
     projectId: project.id, workspace,
     folders: folderRegistry, remoteExecutor, knowledge: knowledgeService, baseTools: tools,
@@ -889,8 +894,10 @@ export async function createProjectRuntime(
     getBuiltinPromptVersion: () => configStore.current().builtinPromptVersion,
     getAgentVersionDefaults: () => configStore.current().agentVersionDefaults,
     getLlmRuntimeConfig: () => llm,
+    getYieldPolicy: () => activeConfig.tools.yield,
     presence: dependencies.presence,
     getUserWaitPolicy: () => activeConfig.tools.unattended ?? { timeoutMs: 600_000, awayGraceMs: 30_000 },
+    deliverYield: message => channels.deliverDecision(message),
     deliverInput: message => channels.deliver(message),
     getKnownContextWindow: (modelSpec) => {
       const { model } = parseModelSpec(modelSpec)
@@ -997,6 +1004,8 @@ export async function createProjectRuntime(
   importTool.registerBuiltin('io_run', new IoRunTool(io, project.id))
   importTool.registerBuiltin('io_surface', new IoSurfaceTool(io, project.id))
   const microApps = new MicroApps(project.id, workspace, () => provider, () => activeConfig.agent.model, {
+    ownerSession: id => { ioLocations(id); return sessions.yields.ownerSession(id) },
+    ask: (...args) => sessions.yields.askOwner(...args),
     evidence: source => sessions.validateWorkEvidence(source),
     resolveEvidence: (sessionId, sources, signal) => sessions.resolveToolEvidence(sessionId, sources, signal),
     work: (sessionId, stamps) => {
@@ -1090,7 +1099,9 @@ export async function createProjectRuntime(
   })
   importTool.registerBuiltin('session_create', new SessionCreateTool(topics))
   tools.register(new TaskTool(sessions))
-  importTool.registerBuiltin('watermark', new WatermarkTool(workspace, project.id))
+  const watermarkTool = new WatermarkTool(workspace, project.id)
+  importTool.registerBuiltin('watermark', watermarkTool)
+  channelToolMap.set('watermark', watermarkTool)
   initiatives.recoverWorkEffects()
   const alignment: WorkAlignment = new WorkAlignment(initiatives, {
     projectId: project.id,
@@ -1531,7 +1542,7 @@ export async function createProjectRuntime(
   ownerMaintenance = new LearningMaintenanceTool(project.id, maintenanceAssessmentSources,
     new DocumentMaintenanceOperation(workspace, project.id, maintenanceSources, skills),
     new DocumentMaintenanceRestoration(workspace, project.id, maintenanceSources, skills),
-    new MaintenanceGate(workspace), maintenanceProtection, context => {
+    new MaintenanceGate(workspace), maintenanceProtection, sessions.yields, context => {
       const state = sessions.getSessionState(context.sessionId)
       if (!state) return false
       const locations = resolveSessionLocations(workspace, state, undefined, sessions.workdirLookup)
@@ -1608,13 +1619,13 @@ export async function createProjectRuntime(
       alignment,
     ),
   )
-  tools.register(new AskTool(sessions.inputs))
+  tools.register(new AskTool(sessions.yields, sessions.inputs, () => alignment))
   if (!coordinator) importTool.registerBuiltin('generate_image', createGenerateImageTool({
     providers: () => activeConfig.providers,
     copilotAuth,
     ownerSession: context => context.projectId === project.id && canAuthor(context.sessionId),
   }))
-  tools.register(new ReplyTool(sessions.inputs, a2a.sessions))
+  tools.register(new ReplyTool(sessions.yields, sessions.inputs, a2a.sessions))
   tools.register(new CancelTool(sessions, a2a.sessions, backgroundTasks))
   tools.register(new ContinuationTool(backgroundTasks, sessions))
 
@@ -1712,11 +1723,20 @@ export async function createProjectRuntime(
   const assertBotWake = (scope: BotHostScope) => {
     directoryBots.assertHostScope(scope, 'wake')
     channels.assertStreamAccess(scope.address.botInstanceId, scope.address.conversationId)
-    const state = sessions.getSessionState(scope.sessionId)
-    if (!state || state.mode !== 'session') throw new Error('BOT wake requires an existing durable binding session.')
     if (scope.address.platform === 'discord') {
-      if (state.channelBoundary?.bindingId !== scope.bindingKey || state.channelBoundary.conversationId !== scope.address.conversationId || state.channelBoundary.botInstanceId !== scope.address.botInstanceId) throw new Error('BOT wake binding context changed.')
+      const state = sessions.getSessionState(scope.sessionId)
+      if (state) {
+        if (state.mode !== 'session') throw new Error('BOT wake requires a durable binding session.')
+        if (state.channelBoundary && (state.channelBoundary.bindingId !== scope.bindingKey || state.channelBoundary.conversationId !== scope.address.conversationId || state.channelBoundary.botInstanceId !== scope.address.botInstanceId)) throw new Error('BOT wake binding context changed.')
+      }
     } else if (channelSessionId(scope.address) !== scope.sessionId) throw new Error('BOT wake session mismatch.')
+  }
+  const syncDeclaredBotWakes = async () => {
+    await botWakes.syncDeclared(project.id, directoryBots.definitions().map(({ bot, deployment }) => ({
+      bot,
+      revision: deployment.revision,
+      enabled: directoryBots.executionState(bot.id).enabled,
+    })))
   }
   const botWakes = new BotWakes(cronService, async (id, input) => {
     if (input.replyTo?.channelAddress?.platform === 'discord') discordIntegration.admitBotWake(id, input)
@@ -2171,7 +2191,11 @@ export async function createProjectRuntime(
       if (botDeployments.read(id)?.deployment.revision !== beforeRevision) realtime.invalidateResource?.('service-groups')
       return result
     },
-    changed:(ids:string[]) => {channelIntegrations.refreshBotDeployments(ids);realtime.invalidateIntegrations?.()},
+    changed:(ids:string[]) => {
+      channelIntegrations.refreshBotDeployments(ids)
+      realtime.invalidateIntegrations?.()
+      void syncDeclaredBotWakes().catch(error => console.warn('[bot-wake] Failed to reconcile declared wakes:', error))
+    },
   }
   importTool.registerBuiltin('bot_package', botPackageTool(botPackageOptions))
   const channelConfigurationTool = ownerChannelConfigurationTool(channelIntegrations, memoryDomains, channels.discordTransport(), canAuthor)
@@ -2181,6 +2205,7 @@ export async function createProjectRuntime(
   await startup.measure('channels', async () => {
     await channels.init()
     await directoryBots.discoverAllEntries()
+    await syncDeclaredBotWakes()
   })
   for (const tool of channelTools(channels)) {
     importTool.registerBuiltin(tool.name, tool)

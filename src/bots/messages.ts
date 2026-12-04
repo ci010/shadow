@@ -24,7 +24,7 @@ export class BotMessages {
     if (context.projectId !== this.projectId || scope.projectId !== this.projectId || context.sessionId !== scope.sessionId || scope.address.projectId !== this.projectId) throw new Error('BOT message scope mismatch.')
     this.authorize(scope)
     const args = request.parse(input)
-    const consumer = 'bot:' + createHash('sha256').update(JSON.stringify([scope.projectId, scope.botId, scope.bindingKey, scope.sessionId, scope.revision])).digest('hex')
+    const consumer = 'bot:' + createHash('sha256').update(JSON.stringify([scope.projectId, scope.botId, scope.bindingKey, scope.sessionId])).digest('hex')
     const state = new Watermarks(this.workspace, this.projectId, JSON.stringify(['channel-stream', consumer])).inspect()
     const pending = state.batches.find(batch => batch.state !== 'done')
     if (args.action === 'read') {

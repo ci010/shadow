@@ -71,3 +71,56 @@ test('wake rejects arbitrary targets, sub-minute cadence, malformed persistence 
     } finally { await cron.stop() }
   })
 })
+
+test('declarative binding.wake reconciles against CronService across reload, pause, prompt update, and removal', async () => {
+  await withTempWorkspace(async workspace => {
+    const { parseBot } = await import('./sdk.ts')
+    const cron = new CronService(workspace)
+    const inputs: SessionInput[] = []
+    try {
+      await cron.start()
+      const wakes = new BotWakes(cron, async (id, input) => {
+        inputs.push(input)
+        return { status: 'accepted' as const, sessionId: id, inputId: input.id }
+      }, () => {})
+      const botV1 = parseBot({
+        'BOT.md': '---\nid: support\ntoolsets: [files.readonly, discord, watermark]\n---\nSupport.\n',
+        'bot.json': JSON.stringify({
+          bindings: [
+            { platform: 'discord', id: '11111111-1111-4111-8111-111111111111', botInstanceId: 'conn-d', botUserId: '999', target: { kind: 'channel', guildId: '100', channelId: '200' }, wake: { intervalMinutes: 30, prompt: 'Check unanswered threads.' } },
+            { platform: 'qq', botInstanceId: 'conn-q', conversationId: 'group:1', enabled: true, wake: { intervalMinutes: 15 } },
+            { platform: 'qq', botInstanceId: 'conn-q', conversationId: 'group:2', enabled: false, wake: { intervalMinutes: 10 } },
+          ],
+        }),
+      })
+      await wakes.syncDeclared('p', [{ bot: botV1, revision: 'rev-1', enabled: true }])
+      assert.equal(cron.listJobs().length, 2)
+      const discordJob = cron.listJobs().find(j => j.botWake?.address.platform === 'discord')!
+      assert.equal(discordJob.schedule, 'every 30m')
+      assert.equal(discordJob.botWake?.declarative, true)
+      assert.equal(discordJob.botWake?.prompt, 'Check unanswered threads.')
+
+      await wakes.dispatch(discordJob, signal(), 1_800_000)
+      assert.equal(inputs.length, 1)
+      assert.match((inputs[0] as { content: string }).content, /Check unanswered threads\./)
+      assert.match((inputs[0] as { content: string }).content, /`watermark`/)
+
+      // Reload with updated interval removes old schedule and replaces cleanly; disabling BOT removes declarative jobs
+      const botV2 = parseBot({
+        'BOT.md': '---\nid: support\ntoolsets: [files.readonly, discord, watermark]\n---\nSupport v2.\n',
+        'bot.json': JSON.stringify({
+          bindings: [
+            { platform: 'discord', id: '11111111-1111-4111-8111-111111111111', botInstanceId: 'conn-d', botUserId: '999', target: { kind: 'channel', guildId: '100', channelId: '200' }, wake: { intervalMinutes: 60 } },
+          ],
+        }),
+      })
+      await wakes.syncDeclared('p', [{ bot: botV2, revision: 'rev-2', enabled: true }])
+      assert.equal(cron.listJobs().length, 1)
+      assert.equal(cron.listJobs()[0]!.schedule, 'every 60m')
+      assert.equal(cron.listJobs()[0]!.botWake?.revision, 'rev-2')
+
+      await wakes.syncDeclared('p', [{ bot: botV2, revision: 'rev-2', enabled: false }])
+      assert.equal(cron.listJobs().length, 0)
+    } finally { await cron.stop() }
+  })
+})

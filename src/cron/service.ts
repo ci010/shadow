@@ -450,6 +450,32 @@ export class CronService {
     this.workflows.define({ id, name: job.name ?? job.task?.slice(0, 160) ?? job.id, owner: job.originSessionId ?? job.target?.sessionId,
       revision: old ? old.revision + Number(changed) : 1, source: { kind: 'schedule', id: job.id }, enabled: old?.enabled ?? true, nodes: !changed && old ? old.nodes : [node] })
   }
+  /** Update or replace a host-owned BOT wake job in-place without triggering Workflow ID retirement. */
+  async upsertBotWakeJob(id: string, definition: CronJobDef): Promise<string> {
+    if (this.stopped) throw new Error('CronService is stopped')
+    if (!definition.botWake) throw new TypeError('BOT wake definition required')
+    const old = this.jobs.get(id)
+    if (!old) return this.addJob(definition, id)
+    if (!old.botWake) throw new TypeError('Existing cron job is not a BOT wake job')
+    const job: CronJob = {
+      ...structuredClone(definition),
+      id,
+      createdAt: old.createdAt,
+      enabled: true,
+    }
+    if (!isCronJob(job)) throw new TypeError('Invalid cron job')
+    const validation = new Cron(this.normalizeSchedule(job.schedule), { paused: true, timezone: this.timezone })
+    validation.stop()
+    this.jobs.set(id, job)
+    this.scheduledJobs.get(id)?.stop()
+    this.scheduledJobs.delete(id)
+    await this.saveJobs()
+    if (this.stopped || this.jobs.get(id) !== job) return id
+    this.syncWorkflow(job)
+    this.scheduleCron(job)
+    this.onChanged?.('inventory')
+    return id
+  }
   async updateJob(id: string, definition: CronJobDef): Promise<string> {
     const old = this.jobs.get(id)
     if (this.stopped || !old || old.program || old.botWake || old.source === 'learning') throw new Error('Only user schedule jobs can be revised')
