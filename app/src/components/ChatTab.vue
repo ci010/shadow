@@ -152,6 +152,7 @@
             :shift="virtualShift"
             :start-margin="virtualStartMargin"
             :buffer-size="600"
+            @resize="handleVirtualResize"
             v-slot="{ item: { msg, idx } }"
           >
           <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
@@ -3581,6 +3582,14 @@ watch(progressiveActive, active => {
     } else scrollToBottom()
   })
 }, { flush: 'sync' })
+function handleVirtualResize(): void {
+  if (disposed || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
+  const el = messagesContainer.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+  progressiveScrollTop = el.scrollTop
+  retainedHistoryScrollTop = progressiveScrollTop
+}
 function scrollToBottom(): void {
   bottomScrollRequest = { generation: bottomScrollGeneration, version: historyScrollVersion }
   if (bottomScrollQueued) return
@@ -3592,6 +3601,9 @@ function scrollToBottom(): void {
       || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
     const el = messagesContainer.value
     if (el) {
+      if (historyRows.value.length && historyVirtualizer.value) {
+        historyVirtualizer.value.scrollToIndex(historyRows.value.length - 1, { align: 'end' })
+      }
       progressiveScrollTop = followCommittedBottom(el, scrollCommit, version, generation)
       retainedHistoryScrollTop = progressiveScrollTop
     }
