@@ -12,7 +12,7 @@ import { RemoteLayerFSClient } from './remote-client.ts'
 import { remoteLayerFSLeaseFactory } from './remote-lease.ts'
 import { remoteLayerFSOwnerVerifier } from './remote-owner.ts'
 import { remoteLayerFSTargetQuestion } from './remote-contract.ts'
-import type { LayerFSApprovalQuestion } from './host-authority.ts'
+import type { YieldDecisionRecord, YieldQuestion } from '../../sessions/yield-contract.ts'
 import type { SessionState } from '../../sessions/session-store.ts'
 import { LocalExecutor } from '../local-executor.ts'
 import { ProcessManager } from '../processes/manager.ts'
@@ -123,14 +123,15 @@ test('launcher lease is separate, bounded and cannot survive disconnect/re-pair/
 test('Main requires actual non-invalidated human record and Child exact canonical target plan; flags do not authorize', async () => {
   const target = { nodeId: 'windows', pairingId: 'pairing-one', projectScope: managedProjectScope('main') }
   const reference = { sessionId: 'web:owner', physicalId: 'physical', requestId: 'decision' }
-  const question: LayerFSApprovalQuestion = { question: 'Install the pinned worker. Plan one.', options: ['Approve exact plan.', 'Do not install.'], defaultOption: 'Approve exact plan.' }
+  const question: YieldQuestion = { question: 'Install the pinned worker. Plan one.', options: ['Approve exact plan.', 'Do not install.'], defaultOption: 'Approve exact plan.' }
   const targetQuestion = { ...question, question: remoteLayerFSTargetQuestion(target.nodeId, target.projectScope, 'one', question.question) }
+  const records: YieldDecisionRecord[] = [{ request: { ...targetQuestion, id: reference.requestId, sessionId: reference.sessionId, recipient: { kind: 'user', sessionId: reference.sessionId }, createdAt: new Date().toISOString(), deadline: null, origin: { physicalId: reference.physicalId } }, answer: { requestId: reference.requestId, option: question.options[0], answeredBy: 'user', answeredAt: new Date().toISOString() } }]
   const tools: any = { executionMode: 'session' }; tools.dynamicOwner = tools
   const context = { projectId: 'main', sessionId: reference.sessionId, senderId: 'actual-human', channel: 'web', admin: true, isGroup: false, tools, signal: AbortSignal.timeout(10000) } as ExecutionContext
   const state = { projectId: 'main', sessionId: reference.sessionId } as SessionState
   const consent = new RemoteLayerFSConsentPlans('main')
   consent.remember(target, context, { ok: true, result: { plan: 'one', approvalRequest: { ...targetQuestion, default_option: targetQuestion.defaultOption } } })
-  const verify = remoteLayerFSOwnerVerifier({ projectId: 'main', consent, state: () => state, assertFolderAccess: () => {} })
+  const verify = remoteLayerFSOwnerVerifier({ projectId: 'main', consent, state: () => state, assertFolderAccess: () => {}, records: async () => records })
   const input = { plan: 'one', approval: reference, approved: true, allowRootWorker: true, allowDownloads: true }
   const owner = await verify(context, target, 'bootstrap', input)
   assert.equal(owner.actorId, 'actual-human')
@@ -142,6 +143,11 @@ test('Main requires actual non-invalidated human record and Child exact canonica
   })
   await assert.rejects(verify(context, { ...target, nodeId: 'other' }, 'bootstrap', input), /canonical target/)
   await assert.rejects(verify(context, target, 'bootstrap', { ...input, plan: 'two' }), /canonical target/)
+  records[0]!.answer!.answeredBy = 'parent'
+  await assert.rejects(verify(context, target, 'bootstrap', input), /Recorded human/)
+  records[0]!.answer!.answeredBy = 'user'
+  records[0]!.closed = { at: new Date().toISOString(), reason: 'invalidated', message: 'fixture invalidation' }
+  await assert.rejects(verify(context, target, 'bootstrap', input), /Recorded human/)
   await assert.rejects(verify({ ...context, projectId: 'foreign' }, target, 'runtime_start', {}), /current-Project/)
   await assert.rejects(verify({ ...context, tools: { ...tools, executionMode: 'task' } }, target, 'runtime_start', {}), /durable owner/)
 })

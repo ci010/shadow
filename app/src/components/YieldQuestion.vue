@@ -1,19 +1,37 @@
 <template>
-  <section v-if="enabled && !inlineRound && (request || error)" class="yield-question" :data-request-id="expectedRequestId ?? request?.id"
+  <section v-if="enabled && (request || error)" class="yield-question" :data-request-id="expectedRequestId ?? request?.id"
     :class="{ 'yield-question-custom': customMode, 'is-embedded': embedded }" :aria-label="t('Pending question')">
     <form v-if="request" @submit.prevent="submit" @keydown="handleKeydown">
       <header class="yield-heading">
-        <span>{{ t('Input') }} · {{ request.recipient.kind === 'user' ? t('Needs your reply') : request.recipient.kind === 'parent' ? t('Waiting for parent') : t('Waiting for caller') }}</span>
+        <span>{{ inputQuestion ? t('Input') : t('Decision') }} · {{ request.recipient.kind === 'user' ? t('Needs your reply') : request.recipient.kind === 'parent' ? t('Waiting for parent') : t('Waiting for caller') }}</span>
         <span class="i-lucide-signpost" aria-hidden="true" />
       </header>
       <div class="yield-body">
         <h2 :id="`${id}-question`" class="yield-prompt selectable-text">{{ request.question }}</h2>
-        <div v-if="request.workContext" class="yield-context">
-          <WorkContextPath :context="request.workContext" :navigable="workNavigable" @select="emit('work', $event)" />
+        <div v-if="request.workContext || decisionRequest?.brief || decisionRequest?.reportingSessionId" class="yield-context">
+          <WorkContextPath v-if="request.workContext" :context="request.workContext" :navigable="workNavigable" @select="emit('work', $event)" />
+          <DecisionBrief v-if="decisionRequest?.brief" :brief="decisionRequest.brief" @inspect="emit('inspect', $event)" />
+          <p v-if="decisionRequest?.reportingSessionId" class="yield-status">{{ t('Reporting responsibility:') }} {{ decisionRequest.reportingSessionId }}{{ t('. Answer authority is unchanged.') }}</p>
         </div>
         <fieldset :aria-labelledby="`${id}-question`" :disabled="!answerable || busy" :aria-describedby="`${id}-status${request.deadline ? ` ${id}-deadline` : ''}`">
           <legend class="yield-sr-only">{{ t('Your response') }}</legend>
-          <div v-if="!useComposer" :id="`${id}-custom`" class="yield-custom input-response">
+          <div v-if="decisionRequest" class="yield-options">
+            <label v-for="(option, index) in decisionRequest.options" :key="option" class="yield-option" :class="{ selected: !customMode && selected === option }">
+              <input class="yield-sr-only" type="radio" :name="id" :value="option" :aria-keyshortcuts="optionLetter(index)"
+                :checked="!customMode && selected === option" @change="selected = option; customMode = false">
+              <span class="yield-index" aria-hidden="true">{{ optionLetter(index) }}</span>
+              <span class="yield-option-text">{{ option }}</span>
+              <span v-if="option === decisionRequest.defaultOption" class="yield-default">{{ decisionRequest.recipient.kind === 'user' ? t('Suggested') : t('Default') }}</span>
+              <span class="yield-selected i-lucide-check" :class="{ visible: !customMode && selected === option }" aria-hidden="true" />
+            </label>
+            <button type="button" class="yield-option yield-custom-toggle" :class="{ selected: customMode }"
+              :aria-pressed="customMode" :aria-expanded="useComposer ? undefined : customMode" :aria-controls="useComposer ? composerId : `${id}-custom`" :aria-keyshortcuts="optionLetter(decisionRequest.options.length)" @click="openCustomResponse">
+              <span class="yield-index" aria-hidden="true">{{ optionLetter(decisionRequest.options.length) }}</span>
+              <span class="yield-option-text">{{ customMode || useComposer ? t('Your answer') : t('Or type your own answer...') }}</span>
+              <span class="yield-selected i-lucide-check" :class="{ visible: customMode }" aria-hidden="true" />
+            </button>
+          </div>
+          <div v-if="!useComposer && (customMode || inputQuestion)" :id="`${id}-custom`" class="yield-custom" :class="{ 'input-response': inputQuestion }">
             <label :for="`${id}-response`" class="yield-sr-only">{{ t('Your response') }}</label>
             <textarea :id="`${id}-response`" ref="customInput" v-model="customText" rows="3" required
               :placeholder="t('Type your answer...')" :maxlength="MAX_YIELD_CUSTOM_TEXT_LENGTH" />
@@ -21,14 +39,16 @@
         </fieldset>
         <p :id="`${id}-status`" class="yield-status" :class="{ 'yield-sr-only': answerable }">{{ request.recipient.kind === 'parent'
           ? t('Waiting for the parent session. Only that session can answer.') : request.recipient.kind === 'caller' ? t('Waiting for the authenticated A2A caller.')
-          : canAnswer ? t('Provide the requested information. This reply does not grant new permissions.') : t('Waiting for an authorized user. You have read-only access.') }}</p>
-        <p v-if="request.deadline" :id="`${id}-deadline`" class="yield-status">{{ yieldDeadlineText(request, now) }}</p>
+          : canAnswer ? inputQuestion ? t('Provide the requested information. This reply does not grant new permissions.') : t('Choose an option, then Continue, or write your own answer. Letter keys select options while this question is focused.') : t('Waiting for an authorized user. You have read-only access.') }}</p>
+        <p v-if="request.deadline || decisionRequest?.timeoutPaused" :id="`${id}-deadline`" class="yield-status">{{ yieldDeadlineText(request, now) }}</p>
+        <p v-if="decisionRequest?.supersedes" class="yield-status">{{ t('Revised in response to your feedback:') }} {{ decisionRequest.revisionReason }}{{ t('. This is a new unanswered version.') }}</p>
       </div>
       <div class="yield-actions">
         <button v-if="error" class="btn yield-reload" type="button" :disabled="loading || busy" @click="refresh">{{ loading ? t('Reloading…') : t('Reload question') }}</button>
-        <button v-if="answerable" class="btn yield-cancel" type="button" :disabled="busy" :title="t('Cancel this question and stop the current task without choosing an option')" @click="cancelQuestion">{{ cancelling ? t('Cancelling…') : t('Cancel task') }}</button>
-        <button v-if="answerable && !useComposer" class="btn yield-continue" type="submit" :disabled="busy || !customText.trim()">
-          <span>{{ submitting ? t('Submitting…') : t('Send response') }}</span>
+        <button v-if="answerable" class="btn yield-cancel" type="button" :disabled="busy" :title="decisionRequest?.ownerOnly ? t('Cancel only this confirmation without choosing an option') : t('Cancel this question and stop the current task without choosing an option')" @click="cancelQuestion">{{ cancelling ? t('Cancelling…') : decisionRequest?.ownerOnly ? t('Cancel confirmation') : t('Cancel task') }}</button>
+        <button v-if="answerable && !(useComposer && (inputQuestion || customMode))" class="btn yield-continue" type="submit" :disabled="busy || (customMode && !customText.trim())">
+          <span>{{ submitting ? t('Submitting…') : customMode ? t('Send response') : t('Continue') }}</span>
+          <span v-if="!customMode" class="i-lucide-corner-down-left yield-enter" aria-hidden="true" />
         </button>
       </div>
     </form>
@@ -39,43 +59,76 @@
 
 <script setup lang="ts">
 import { t } from '../i18n.ts'
-import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
-import { MAX_YIELD_CUSTOM_TEXT_LENGTH, useYieldRequest, yieldDeadlineText, type AskRequest } from '../yield-requests.ts'
-import { isInlineAskRequest } from '../inline-ask.ts'
-import type { InlineAskConfirmation } from '../inline-ask-history.ts'
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { MAX_YIELD_CUSTOM_TEXT_LENGTH, useYieldRequest, yieldDeadlineText, isInputRequest, type AskRequest } from '../yield-requests.ts'
+import DecisionBrief from './DecisionBrief.vue'
 import WorkContextPath from './WorkContextPath.vue'
 
 const props = defineProps<{ apiBase: string; sessionId: string; active: boolean; stage?: string | null; canAnswer: boolean; expectedRequestId?: string; useComposer?: boolean; composerId?: string; composerBusy?: boolean; embedded?: boolean; workNavigable?: boolean }>()
-const emit = defineEmits<{ cancelled: [sessionId: string]; request: [request: AskRequest | null]; confirmed: [confirmation: InlineAskConfirmation | null]; inspect: [sessionId: string]; custom: []; work: [key: string] }>()
+const emit = defineEmits<{ cancelled: [sessionId: string]; request: [request: AskRequest | null]; inspect: [sessionId: string]; custom: []; work: [key: string] }>()
 const id = `yield-${useId()}`
 const documentVisible = ref(typeof document === 'undefined' || document.visibilityState !== 'hidden')
 const enabled = computed(() => props.active && documentVisible.value)
 const customInput = ref<HTMLTextAreaElement>()
-const { request, roundConfirmation, customMode, customText, error, submitting, cancelling, busy: requestBusy, loading, now, answerable, refresh, submit, submitCustom, submitRound, cancelQuestion: cancelPendingQuestion } = useYieldRequest(
+const { request, selected, customMode, customText, error, submitting, cancelling, busy: requestBusy, loading, now, answerable, refresh, submit, submitCustom, cancelQuestion: cancelPendingQuestion } = useYieldRequest(
   () => ({ ...props, active: enabled.value }),
 )
 const busy = computed(() => requestBusy.value || props.composerBusy)
-const inlineRound = computed(() => isInlineAskRequest(request.value))
-const roundError = computed(() => inlineRound.value ? error.value : '')
-defineExpose({ submitCustom, submitRound, roundError, busy, loading, refresh })
-watch(roundConfirmation, value => emit('confirmed', value), { flush: 'sync' })
+defineExpose({ submitCustom, busy })
+const inputQuestion = computed(() => !!request.value && isInputRequest(request.value))
+const decisionRequest = computed(() => request.value && !isInputRequest(request.value) ? request.value : null)
 watch(request, (value, previous) => {
   if (value?.id !== previous?.id) emit('request', value)
 }, { immediate: true })
+function optionLetter(index: number) { return String.fromCharCode(65 + index) }
 function handleKeydown(event: KeyboardEvent) {
   if (event.target instanceof HTMLTextAreaElement && event.target === customInput.value
-    && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !event.repeat) {
     event.preventDefault()
-    void submit()
+    if (answerable.value && !busy.value) void submit()
+    return
+  }
+  if (!answerable.value || busy.value || event.defaultPrevented || event.isComposing || event.repeat
+    || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+    || event.target instanceof HTMLTextAreaElement) return
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'radio') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (props.useComposer && customMode.value) emit('custom')
+    else void submit()
+    return
+  }
+  if (!/^[a-z]$/i.test(event.key) || !decisionRequest.value) return
+  const index = event.key.toUpperCase().charCodeAt(0) - 65
+  if (index > decisionRequest.value.options.length) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (index === decisionRequest.value.options.length) {
+    void openCustomResponse()
+  } else {
+    selected.value = decisionRequest.value.options[index]!
+    customMode.value = false
+    if (event.currentTarget instanceof HTMLFormElement) {
+      event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]')[index]?.focus({ preventScroll: true })
+    }
   }
 }
-async function cancelQuestion() {
-  if (await cancelPendingQuestion()) emit('cancelled', props.sessionId)
+async function openCustomResponse() {
+  if (!answerable.value || busy.value) return
+  customMode.value = true
+  if (props.useComposer) { emit('custom'); return }
+  await nextTick()
+  customInput.value?.focus()
 }
-function onVisibilityChange() { documentVisible.value = document.visibilityState !== 'hidden' }
-onMounted(() => { document.addEventListener('visibilitychange', onVisibilityChange) })
+async function cancelQuestion() {
+  const sessionId = props.sessionId
+  const ownerOnly = decisionRequest.value?.ownerOnly
+  if (await cancelPendingQuestion() && !ownerOnly) emit('cancelled', sessionId)
+}
+function updateVisibility() { documentVisible.value = document.visibilityState !== 'hidden' }
+onMounted(() => document.addEventListener('visibilitychange', updateVisibility))
 onUnmounted(() => {
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('visibilitychange', updateVisibility)
   emit('request', null)
 })
 </script>

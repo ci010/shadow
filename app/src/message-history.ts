@@ -1,6 +1,7 @@
 import { i18n, t } from './i18n.ts'
 import { sessionMessageTitle, type SessionMessageSource } from './message-author.ts'
 import { eventPresentation, eventSourceSession, type ChatEventMeta } from './chat-events.ts'
+import { decisionStatusLabel, inlineYieldDecisions, type YieldDecision, type InlineYieldDecisions } from './yield-history.ts'
 import type { ToolActivityMessage } from './tool-activity.ts'
 
 export interface HistoryMessage extends ToolActivityMessage {
@@ -23,7 +24,7 @@ export interface MessageHistoryMarker {
   label: string
   source: string
   sourceId?: string
-  status?: string
+  status?: YieldDecision['status']
   groupable?: boolean
   members?: readonly MessageHistoryMarker[]
 }
@@ -62,6 +63,8 @@ function formatMessageFooterTime(date: Date, now: Date, locale: string): string 
 export function messageHistoryMarkers(
   messages: readonly HistoryMessage[],
   sessions: readonly { sessionId: string; label: string }[] = [],
+  decisions: ReadonlyMap<number, YieldDecision> = inlineYieldDecisions(messages).entries,
+  after: InlineYieldDecisions['after'] = new Map(),
 ): MessageHistoryMarker[] {
   const names = new Map(sessions.map(session => [session.sessionId, session.label]))
   const markers: MessageHistoryMarker[] = messages.flatMap((message, index) => {
@@ -93,7 +96,16 @@ export function messageHistoryMarkers(
       groupable: kind === 'session' && ['progress', 'acknowledgement'].includes(message.sessionSource?.intent ?? ''),
     }]
   })
-  return markers.sort((a, b) => a.index - b.index)
+  for (const [index, decision] of decisions) {
+    markers.push({
+      index, kind: 'decision', label: decisionStatusLabel(decision.status), source: t('Decision'),
+      status: decision.status, timestamp: decision.timestamp,
+      preview: [decision.question, decision.answer ? t('Response: {option}', { option: decision.answer.option }) : ''].filter(Boolean).join('\n'),
+    })
+  }
+  const positions = new Map([...after].flatMap(([anchor, decisions]) => decisions.map(([index]) => [index, anchor] as const)))
+  const position = (index: number) => positions.get(index) ?? (index >= messages.length ? -1 : index)
+  return markers.sort((a, b) => position(a.index) - position(b.index) || a.index - b.index)
 }
 
 /** Compress routine peer updates, never human turns, decisions, requests or completion events. */

@@ -10,11 +10,17 @@ import type { ExecutionContext } from '../../tools/context.ts'
 import { LayerFSTool } from '../../tools/layerfs.ts'
 import { ToolNoEffectError, ToolOutcomeUnknownError, toolResultText } from '../../tools/tool.ts'
 import { ManagedLayerFS, type ManagedDriver } from './managed.ts'
-import { LayerFSBootstrap, BootstrapCommandError, type BootstrapRun, type BootstrapReceipt, type BootstrapApprovalVerifier } from './bootstrap.ts'
+import { LayerFSBootstrap, matchesBootstrapApproval, BootstrapCommandError, type BootstrapRun, type BootstrapReceipt, type BootstrapApprovalVerifier } from './bootstrap.ts'
+import type { YieldQuestion, YieldDecisionRecord } from '../../sessions/yield-contract.ts'
 import { bootstrapPins, bootstrapScript } from './bootstrap-script.ts'
 
 const decisionReference = { sessionId: 'web:fresh', physicalId: 'fresh-0', requestId: 'test-owner-decision' }
-const testConsent: BootstrapApprovalVerifier = async (_question, reference, ctx) => reference.sessionId === ctx.sessionId && reference.requestId === decisionReference.requestId
+function decisionRecord(question: YieldQuestion): YieldDecisionRecord {
+  return { request: { ...question, id: decisionReference.requestId, sessionId: decisionReference.sessionId,
+    origin: { physicalId: decisionReference.physicalId }, recipient: { kind: 'user', sessionId: decisionReference.sessionId }, createdAt: new Date().toISOString(), deadline: null },
+    answer: { requestId: decisionReference.requestId, option: question.options[0], answeredBy: 'user', answeredAt: new Date().toISOString() } }
+}
+const testConsent: BootstrapApprovalVerifier = async (question, reference, ctx) => matchesBootstrapApproval(question, reference, [decisionRecord(question)], ctx.sessionId)
 const originalPrompt = 'I just update our app, and we added the layerfs, which can help us to develop multiple feature at the same time, we want to test out layerfs skill over OfficeAgent, as we are going to use it a lot and maybe write some feature in parallel. So go ahead to test it out'
 function context(home: string): ExecutionContext {
   const tools: any = { executionMode: 'session' }; tools.dynamicOwner = tools
@@ -198,6 +204,29 @@ test('real BackgroundTaskManager exposes unconfirmed WSL cleanup on cancellation
       assert.equal((await b.status(ctx)).phase, 'uncertain')
     } finally { await bg.stop(); await events.stop(); bus.stopAll(); scope.close(); await m.close() }
   })
+})
+
+test('host approval matches only the exact current recorded human choice, not flags or unrelated/deferred/custom answers', () => {
+  const question: YieldQuestion = { question: 'Approve exact plan 123?', options: ['Approve exact plan', 'Decline'], defaultOption: 'Approve exact plan' }
+  const record = decisionRecord(question)
+  const matches = (records: YieldDecisionRecord[]) => matchesBootstrapApproval(question, decisionReference, records, decisionReference.sessionId)
+  assert.equal(matches([record]), true)
+  assert.equal(matches([]), false)
+  assert.equal(matchesBootstrapApproval(question, decisionReference, [record], 'web:foreign'), false)
+  for (const change of [
+    (r: YieldDecisionRecord) => { r.answer = undefined },
+    (r: YieldDecisionRecord) => { r.answer!.answeredBy = 'timeout' },
+    (r: YieldDecisionRecord) => { r.answer!.answeredBy = 'parent' },
+    (r: YieldDecisionRecord) => { r.answer!.custom = true },
+    (r: YieldDecisionRecord) => { r.answer!.option = 'Decline' },
+    (r: YieldDecisionRecord) => { r.request.question = 'Approve a different operation?' },
+    (r: YieldDecisionRecord) => { r.request.options = ['Something else', 'Decline'] },
+    (r: YieldDecisionRecord) => { r.request.origin!.physicalId = 'different-history' },
+    (r: YieldDecisionRecord) => { r.closed = { at: new Date().toISOString(), reason: 'deferred', message: 'not approved' } },
+    (r: YieldDecisionRecord) => { r.invalidated = { reference: decisionReference, at: new Date().toISOString(), reason: 'premise changed' } },
+  ]) {
+    const changed = structuredClone(record); change(changed); assert.equal(matches([changed]), false)
+  }
 })
 
 test('private evidence-write failures never mask probe exit codes or trusted preflight refusals', async () => {

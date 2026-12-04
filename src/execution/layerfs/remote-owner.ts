@@ -1,7 +1,9 @@
 import type { ExecutionContext } from '../../tools/context.ts'
 import { isOwnerSession } from '../../sessions/owner-policy.ts'
 import type { SessionState } from '../../sessions/session-store.ts'
-import { parseLayerFSApprovalReference } from './host-authority.ts'
+import type { YieldDecisionRecord } from '../../sessions/yield-contract.ts'
+import { parseYieldReference } from '../../sessions/yield-contract.ts'
+import { matchesBootstrapApproval } from './bootstrap.ts'
 import { managedProjectScope } from '../managed-workdir.ts'
 import type { RemoteLayerFSConsentPlans } from './remote-consent.ts'
 import { remoteLayerFSBranchActions, remoteLayerFSProjectReadActions } from './remote-contract.ts'
@@ -16,6 +18,7 @@ export function remoteLayerFSOwnerVerifier(options: {
   consent?: RemoteLayerFSConsentPlans
   state: (session: string) => SessionState | null | undefined
   assertFolderAccess: (session: string) => void
+  records: (session: string, physical: string) => Promise<YieldDecisionRecord[]>
 }): VerifyRemoteLayerFSOwner {
   return async (context, target, action, input) => {
     if (context.projectId !== options.projectId || target.projectScope !== managedProjectScope(options.projectId) || context.recoveringToolCall || context.memoryAccess) throw new ToolNoEffectError('Direct current-Project LayerFS invocation required; no script or recovery replay')
@@ -29,10 +32,14 @@ export function remoteLayerFSOwnerVerifier(options: {
     } else if (ordinary.has(action) && typeof input.workspace !== 'string') throw new ToolNoEffectError('Remote LayerFS ordinary operation requires a registered workspace binding')
     if (!context.senderId) throw new ToolNoEffectError('LayerFS host actor identity missing')
     if (action !== 'bootstrap' && action !== 'setup') return { actorId: context.senderId, authorityKind: ordinary.has(action) || projectRead ? 'workspace-session' : 'direct-owner' }
-    const reference = parseLayerFSApprovalReference(input.approval)
+    const reference = parseYieldReference(input.approval)
     if (reference.sessionId !== context.sessionId || typeof input.plan !== 'string') throw new ToolNoEffectError('Exact current-owner installation decision required')
+    const records = await options.records(reference.sessionId, reference.physicalId)
+    const record = records.find(value => value.request.id === reference.requestId && value.request.origin?.physicalId === reference.physicalId)
+    const question = record && { question: record.request.question, options: record.request.options, defaultOption: record.request.defaultOption }
     const canonical = options.consent?.question(target, context, input.plan)
-    if (!canonical) throw new ToolNoEffectError('No canonical target/Project/plan; obtain a fresh target plan after restart or expiry')
-    return { actorId: context.senderId, authorityKind: 'direct-owner', approval: { reference, question: canonical, plan: input.plan } }
+    if (!canonical || !question || question.question !== canonical.question || JSON.stringify(question.options) !== JSON.stringify(canonical.options) || question.defaultOption !== canonical.defaultOption
+      || !matchesBootstrapApproval(canonical, reference, records, context.sessionId)) throw new ToolNoEffectError('Recorded human answer does not approve this exact canonical target/Project/plan; obtain a fresh target plan after restart or expiry')
+    return { actorId: context.senderId, authorityKind: 'direct-owner', approval: { reference, question, plan: input.plan } }
   }
 }

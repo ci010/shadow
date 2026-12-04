@@ -4,8 +4,9 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ExecutionContext } from '../../tools/context.ts'
 import type { SessionState } from '../../sessions/session-store.ts'
+import type { YieldDecisionRecord, YieldQuestion, YieldReference } from '../../sessions/yield-contract.ts'
 import type { LayerFSBootstrap } from './bootstrap.ts'
-import { verifyLayerFSHostApproval, type LayerFSApprovalQuestion, type LayerFSApprovalReference } from './host-authority.ts'
+import { verifyLayerFSHostApproval } from './host-authority.ts'
 import { RemoteLayerFSRuntimes } from './remote-runtime.ts'
 import { RemoteLayerFSService } from './remote-service.ts'
 import { RemoteLayerFSGateway } from './remote-gateway.ts'
@@ -25,8 +26,8 @@ import { RemoteLayerFSConsentPlans } from './remote-consent.ts'
 test('Main gateway checks recorded target consent before transport; target bootstrap jobs/status/cancel remain distinct and unknown is never replayed', async () => {
   const dir = await mkdtemp(join(process.cwd(), '.layerfs-remote-bootstrap-'))
   const projectId = 'bootstrap-project', target = { nodeId: 'windows', pairingId: 'pair', projectScope: managedProjectScope(projectId) }
-  const question: LayerFSApprovalQuestion = { question: 'Install pinned fixture revision in Fixture distro. Plan fixed-plan.', options: ['Approve pinned fixture plan.', 'Do not install.'], defaultOption: 'Approve pinned fixture plan.' }
-  const requests: ExecutionRequestV2[] = []
+  const question: YieldQuestion = { question: 'Install pinned fixture revision in Fixture distro. Plan fixed-plan.', options: ['Approve pinned fixture plan.', 'Do not install.'], defaultOption: 'Approve pinned fixture plan.' }
+  const records: YieldDecisionRecord[] = [], requests: ExecutionRequestV2[] = []
   let starts = 0, phase = 'not_started', taskId = ''
   let writeJournal: () => Promise<void> = async () => { throw Error('fixture journal not admitted') }
   const execution = Promise.withResolvers<string>()
@@ -36,7 +37,7 @@ test('Main gateway checks recorded target consent before transport; target boots
   const runtimes = new RemoteLayerFSRuntimes(join(dir, 'target'), target.nodeId, () => ({ online: true, epoch: 1, pairingId: target.pairingId }), { platform: 'win32', bootstrap: (_project, _home, background) => ({
     plan: async () => ({ plan: 'fixed-plan', approvalRequest: { kind: 'decision', question: question.question, options: question.options, default_option: question.defaultOption } }),
     start: async (args: Record<string, unknown>, ctx: ExecutionContext) => {
-      if (!verifyLayerFSHostApproval(question, args.approval as LayerFSApprovalReference, ctx)) throw new ToolNoEffectError('canonical target consent mismatch')
+      if (!verifyLayerFSHostApproval(question, args.approval as YieldReference, ctx)) throw new ToolNoEffectError('canonical target consent mismatch')
       if (starts) throw new ToolNoEffectError('bootstrap plan already consumed; no replay')
       starts++; phase = 'running'
       writeJournal = async () => {
@@ -55,13 +56,23 @@ test('Main gateway checks recorded target consent before transport; target boots
   const pending = new Set<string>()
   const jobs = new RemoteLayerFSJobReservations(projectId, { remoteJobIds: () => [...pending], recordRemoteJob: (_project, id, active) => { if (active) pending.add(id); else pending.delete(id) } }, id => executor.settleVerifiedRemoteOperation(id))
   const consent = new RemoteLayerFSConsentPlans(projectId)
-  const gateway = new RemoteLayerFSGateway({ projectId, jobs, consent, folders: () => [], executor, target: () => target, verify: remoteLayerFSOwnerVerifier({ projectId, consent, state: () => state, assertFolderAccess: () => {} }), register: async () => { throw Error('unused') }, validateWork: () => {} })
+  const gateway = new RemoteLayerFSGateway({ projectId, jobs, consent, folders: () => [], executor, target: () => target, verify: remoteLayerFSOwnerVerifier({ projectId, consent, state: () => state, assertFolderAccess: () => {}, records: async () => records }), register: async () => { throw Error('unused') }, validateWork: () => {} })
   try {
     const invoke = async (action: Parameters<typeof gateway.tryCall>[0], args: Record<string, unknown> = {}) => JSON.parse(toolResultText((await gateway.tryCall(action, args, context))!))
     const plan = (await invoke('bootstrap_plan')).result
     assert.match(plan.approvalRequest.question, /^Target Windows device windows;/)
     const reference = { sessionId: context.sessionId, physicalId: 'physical', requestId: 'human-decision' }
     const input = { plan: plan.plan, approval: reference, approved: true, allowRootWorker: true, allowDownloads: true }
+    const before = requests.length
+    await assert.rejects(invoke('bootstrap', input), /Recorded human/)
+    assert.equal(requests.length, before)
+    records.push({ request: { id: reference.requestId, sessionId: context.sessionId, origin: { physicalId: reference.physicalId }, recipient: { kind: 'user', sessionId: context.sessionId }, createdAt: new Date().toISOString(), deadline: null, question: plan.approvalRequest.question, options: plan.approvalRequest.options, defaultOption: plan.approvalRequest.default_option }, answer: { requestId: reference.requestId, answeredBy: 'user', answeredAt: new Date().toISOString(), option: question.options[0] } })
+    records[0]!.request.question += ' This is not the canonical target plan body.'
+    const beforeWrongQuestion = requests.length
+    await assert.rejects(invoke('bootstrap', input), /canonical target/)
+    assert.equal(requests.length, beforeWrongQuestion)
+    assert.equal(jobs.list().length, 0)
+    records[0]!.request.question = plan.approvalRequest.question
     const running = (await invoke('bootstrap', input)).result
     assert.equal(starts, 1)
     assert.equal(jobs.list().length, 1)

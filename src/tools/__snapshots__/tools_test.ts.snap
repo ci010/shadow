@@ -464,41 +464,99 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "ask",
-      "description": "Ask for user or parent input, then wait. Supply either questions (1–3 inline clarification items with two suggested options each, for direct Web general conversations) or question (plain text input). Roots ask humans; children ask their stored parent. Use reply for pending requests; messages do not answer them.",
+      "description": "Ask in the context of the goal, then wait. kind=input returns text, never permission. kind=decision needs question, two options and default_option; brief is optional. Set workKey for where the issue arose and decisionKey for the ancestor it changes; the host attaches the goal path automatically. Phrase the question as an outcome-level choice. Resolve local implementation choices yourself; a blocked approach may be replaced instead of escalated. Roots ask humans, children ask their stored parent. approved:false permits only investigation or authorized unaffected work. Use reply for pending requests; messages do not answer them.",
       "parameters": {
         "type": "object",
         "properties": {
-          "questions": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 3,
-            "description": "Inline clarification round of 1–3 questions (direct Web general conversations only). Each item has content and two distinct suggested options; the UI also provides a custom-response entry.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "content": {
-                  "type": "string"
-                },
-                "options": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "minItems": 2,
-                  "maxItems": 2,
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "content",
-                "options"
-              ],
-              "additionalProperties": false
-            }
+          "action": {
+            "type": "string",
+            "enum": [
+              "ask",
+              "context",
+              "invalidate"
+            ],
+            "default": "ask",
+            "description": "Ask for input, read the decision schema, or invalidate your own recorded premise."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "decision",
+              "input"
+            ],
+            "description": "Required for ask: decision preserves decision/authority constraints; input requests plain text without granting permission."
+          },
+          "workKey": {
+            "type": "string",
+            "description": "Optional originating work node. Defaults to your focused or only active assignment; never create a work item merely to ask."
+          },
+          "decisionKey": {
+            "type": "string",
+            "description": "Optional ancestor of workKey whose goal or approach this choice changes. The host attaches the complete goal path; explain the choice at this level, not as a raw implementation failure."
+          },
+          "brief": {
+            "type": "object",
+            "description": "Optional detailed evidence brief, only when useful. The goal path is attached automatically; do not repeat it here. action=context provides the schema."
+          },
+          "reconsiders": {
+            "type": "object",
+            "description": "Decision only: earlier reference {sessionId, physicalId, requestId} being revisited after investigation, deferral or invalidation. Historical link only; do not put invalidated premises in sources."
+          },
+          "reference": {
+            "type": "object",
+            "description": "For invalidate: own decision reference {sessionId, physicalId, requestId}."
+          },
+          "reason": {
+            "type": "string",
+            "description": "For invalidate: which premise changed and why dependent decisions need revalidation."
           },
           "question": {
             "type": "string",
-            "description": "Plain-text input question (for non-inline contexts, child-to-parent questions, or A2A callers)."
+            "description": "A clear question for missing input or a consequential decision."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "description": "Decision only: two distinct non-empty suggested choices. The UI automatically provides a third, custom-response entry; do not generate an Other or free-text option."
+          },
+          "default_option": {
+            "type": "string",
+            "description": "Decision only: exactly one of options; not human authorization. An unanswered human request is deferred without approval."
+          },
+          "independent": {
+            "type": "boolean",
+            "description": "Decision only: explicitly unrelated to waiting child decisions. Otherwise cite the live child in sources when escalating. Cannot combine with sources."
+          },
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "description": "Decision only: optional existing references. Copy an answer receipt’s reference, or sessionId, origin.physicalId and id (as requestId) from a received request. Links provide context, not permission. Citing a live direct child links its escalation: deferral/investigation resumes that child without approval. When a child waits, cite it or mark the question independent.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "physicalId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId",
+                "physicalId",
+                "requestId"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false
@@ -509,7 +567,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "reply",
-      "description": "Answer a specific pending input request using its returned request_id. Only the stored parent or remote task owner may reply. Does not send a general message or replace final responses.",
+      "description": "Answer a specific pending request using its returned request_id. For a child decision, text must exactly match an offered option. For ordinary local/remote input, text is the requested information, never new authorization. Only the stored parent or remote task owner may reply. Does not send a general message or replace final responses.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -519,7 +577,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           },
           "text": {
             "type": "string",
-            "description": "Requested answer text."
+            "description": "Requested answer, or exact decision option."
           }
         },
         "required": [

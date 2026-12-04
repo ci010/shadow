@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { createHash, randomUUID } from 'node:crypto'
 import { BrowserMigrationService, BROWSER_STATE_OPERATION, type MigrationRuntime } from './migration-service.ts'
-import { BrowserMigrationConsent, type BrowserMigrationScope } from './migration-consent.ts'
+import { BrowserMigrationConsent, type BrowserApprovalVerifier, type BrowserMigrationScope } from './migration-consent.ts'
 import { COPY_CHUNK, COPY_MANIFEST_BYTES, parseCopyManifest } from '../execution/filesystem-copy.ts'
 import { executionTargetContext } from '../tools/execution-target.ts'
 import { executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
@@ -21,9 +21,9 @@ export class BrowserMigrationGateway {
   private readonly local: BrowserMigrationService
   private readonly consent: BrowserMigrationConsent
   private busy = false
-  constructor(storage: string, browser: SharedChrome, localRuntime?: MigrationRuntime, private readonly projectId?: string) {
+  constructor(storage: string, browser: SharedChrome, verify?: BrowserApprovalVerifier, localRuntime?: MigrationRuntime, private readonly projectId?: string) {
     this.local = new BrowserMigrationService(join(storage, 'artifacts'), browser, localRuntime)
-    this.consent = new BrowserMigrationConsent(join(storage, 'consent.json'))
+    this.consent = new BrowserMigrationConsent(join(storage, 'consent.json'), verify)
   }
   async authorizeManaged(choice: import('./shared-chrome.ts').ManagedChromeChoice, approval: unknown, context: ExecutionContext, revoke = false): Promise<string | undefined> {
     if (this.projectId && context.projectId !== this.projectId) return 'Error: browser Project binding mismatch'
@@ -104,6 +104,6 @@ export class BrowserMigrationGateway {
       }
     } finally { this.busy = false }
   }
-  private async approval(scope: BrowserMigrationScope, cdp: boolean) { return { scope: this.consent.identity(scope), cdp } }
+  private async approval(scope: BrowserMigrationScope, cdp: boolean) { const question = await this.consent.question(scope, cdp); return { kind: 'decision', question: question.question, options: question.options, default_option: question.defaultOption } }
   async shutdown() { await this.local.reset() }
 }

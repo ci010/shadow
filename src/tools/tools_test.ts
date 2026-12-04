@@ -28,6 +28,7 @@ import { AskTool } from './ask.ts'
 import { ReplyTool } from './reply.ts'
 import type { InputRequests } from '../sessions/input-requests.ts'
 import { CancelTool } from './cancel.ts'
+import type { YieldManager } from '../sessions/yield.ts'
 import { SqlTool } from './sql.ts'
 import type { ProjectConventions } from '../projects/conventions.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
@@ -103,8 +104,8 @@ function buildBaseTools(loadable = new Map<string, LoadableEntry>()): Tools {
   tools.register(
     new MessageTool(bus, () => true, () => undefined, () => undefined, deliver),
   )
-  tools.register(new AskTool(stub<InputRequests>()))
-  tools.register(new ReplyTool(stub<InputRequests>()))
+  tools.register(new AskTool(stub<YieldManager>(), stub<InputRequests>()))
+  tools.register(new ReplyTool(stub<YieldManager>(), stub<InputRequests>()))
   tools.register(new CancelTool(stub<SessionManager>()))
   const subagent = new SubagentTool(bus, stub<SessionManager>(), stub<AgentTypesManager>(), stub<ChannelManager>())
   tools.register(subagent)

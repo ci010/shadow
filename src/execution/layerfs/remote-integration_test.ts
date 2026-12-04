@@ -67,7 +67,7 @@ test('typed remote production adapters route lifecycle, resource, workspace, ord
   const executor = new ProjectExecutor(projectId, local, request => { assert.equal(request.operation, LAYERFS_REMOTE_OPERATION); if (!online) throw Error('offline') })
   const gateway = new RemoteLayerFSGateway({ projectId, folders: () => folders, executor,
     target: node => { if (!online || node !== target.nodeId) throw Error('offline'); return target },
-    verify: remoteLayerFSOwnerVerifier({ projectId, state: id => id === context.sessionId ? state : undefined, assertFolderAccess: () => {} }),
+    verify: remoteLayerFSOwnerVerifier({ projectId, state: id => id === context.sessionId ? state : undefined, assertFolderAccess: () => {}, records: async () => [] }),
     register: async (mount, location) => { const folder: LayerFSFolderRecord = { id: randomUUID(), kind: 'layerfs', projectId, name: 'remote branch', mount, location, workdir: { version: 2, nodeId: 'layerfs', workdirId: mount }, path: 'layerfs-branch:fixture', createdAt: new Date().toISOString() }; folders.push(folder); return folder }, validateWork: () => {},
   })
   const unregister = registerRemoteLayerFSGateway(projectId, dir, gateway)

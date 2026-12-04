@@ -9,8 +9,9 @@ import { projectDataPaths } from '../../utils/data-paths.ts'
 import { writePrivateFile } from '../../utils/private-file.ts'
 import { ManagedLayerFS, installationSchema, type LayerFSInstallation } from './managed.ts'
 import { bootstrapPins, bootstrapScript } from './bootstrap-script.ts'
-import { hasLayerFSHostAuthority, parseLayerFSApprovalReference, type LayerFSApprovalQuestion, type LayerFSApprovalReference } from './host-authority.ts'
+import { hasLayerFSHostAuthority } from './host-authority.ts'
 import { bootstrapMacOSScript } from './bootstrap-macos.ts'
+import { parseYieldReference, type YieldReference, type YieldQuestion, type YieldDecisionRecord } from '../../sessions/yield-contract.ts'
 
 import { BootstrapCommandError, runBootstrapCommand, type BootstrapRun, type BootstrapCommand, type BootstrapReceipt } from './bootstrap-command.ts'
 export { BootstrapCommandError, runBootstrapCommand } from './bootstrap-command.ts'
@@ -34,8 +35,17 @@ const journalSchema = z.object({ version: z.literal(1), projectId: z.string(), s
 }).strict()
 type Journal = z.infer<typeof journalSchema>
 type Plan = { id: string; sessionId: string; distribution: string; createdAt: number; platform?: 'darwin'; docker?: string; architecture?: 'arm64' | 'amd64' }
-export type BootstrapApprovalVerifier = (question: LayerFSApprovalQuestion, reference: LayerFSApprovalReference, context: ExecutionContext) => Promise<boolean>
-function approvalQuestion(plan: Plan): LayerFSApprovalQuestion {
+export type BootstrapApprovalVerifier = (question: YieldQuestion, reference: YieldReference, context: ExecutionContext) => Promise<boolean>
+/** Match the recorded human decision, not model assertions or a linked unrelated approval. */
+export function matchesBootstrapApproval(question: YieldQuestion, reference: YieldReference, records: YieldDecisionRecord[], sessionId: string): boolean {
+  if (reference.sessionId !== sessionId) return false
+  const record = records.find(value => value.request.id === reference.requestId && value.request.sessionId === sessionId && value.request.origin?.physicalId === reference.physicalId)
+  return !!record && !record.closed && !record.invalidated && record.request.recipient.kind === 'user' && record.request.recipient.sessionId === sessionId
+    && record.answer?.requestId === reference.requestId && record.request.question === question.question && JSON.stringify(record.request.options) === JSON.stringify(question.options)
+    && record.request.defaultOption === question.defaultOption && record.answer?.answeredBy === 'user'
+    && !record.answer.custom && !record.answer.revisedQuestion && record.answer.option === question.options[0]
+}
+function approvalQuestion(plan: Plan): YieldQuestion {
   if (plan.platform === 'darwin') return {
     question: `May Shadow download/build pinned LayerFS ${bootstrapPins.revision} using the official rust/node images for Linux ${plan.architecture}, through the local Docker socket ${plan.docker}, run the official root Linux worker container on this Mac, retain private artifacts/volumes and reuse it across sessions? This can take a long time and several GiB. It will not install OS packages, reconfigure Docker, import your repository or restart Shadow. Plan ${plan.id}.`,
     options: ['Approve this macOS LayerFS bootstrap plan, downloads/build and root Linux worker container.', 'Do not provision LayerFS on this machine.'],
@@ -163,8 +173,8 @@ export class LayerFSBootstrap {
     if (args.approved !== true || args.allowRootWorker !== true || args.allowDownloads !== true) throw new ToolNoEffectError('Bootstrap requires explicit approval of the plan, downloads/build and root worker execution; no provisioning was started.')
     const plan = typeof args.plan === 'string' ? this.plans.get(args.plan) : undefined
     if (!plan || plan.sessionId !== context.sessionId || Date.now() - plan.createdAt > 15 * 60_000) throw new ToolNoEffectError('Bootstrap plan is missing, expired or belongs to another session. Obtain a fresh plan and approval.')
-    let reference: LayerFSApprovalReference
-    try { reference = parseLayerFSApprovalReference(args.approval) } catch { throw new ToolNoEffectError('Bootstrap requires the recorded owner decision reference from ask; flags alone do not authorize provisioning.') }
+    let reference: YieldReference
+    try { reference = parseYieldReference(args.approval) } catch { throw new ToolNoEffectError('Bootstrap requires the recorded owner decision reference from ask; flags alone do not authorize provisioning.') }
     if (!this.verifyApproval || reference.sessionId !== context.sessionId || !await this.verifyApproval(approvalQuestion(plan), reference, context)) throw new ToolNoEffectError('The recorded decision does not approve this exact bootstrap plan. Deferred, custom, foreign, invalidated or unrelated answers do not authorize provisioning.')
     context.signal.throwIfAborted()
     if (this.admitting) throw new ToolNoEffectError('A LayerFS bootstrap is already being admitted; inspect bootstrap_status instead of replaying.')

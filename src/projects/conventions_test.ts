@@ -10,6 +10,9 @@ import type { WorkRecord } from '../initiatives/work-contract.ts'
 const human = (quote: string): ConventionAuthority => ({
   source: { kind: 'user', sessionId: 'web:owner', physicalId: 'segment', id: 'input', quote }, quote,
 })
+const decision = (quote: string): ConventionAuthority => ({
+  source: { kind: 'decision', sessionId: 'web:owner', physicalId: 'segment', requestId: 'ask-1' }, quote,
+})
 
 test('Project SQL conventions persist with guarded revisions, immutable history and tombstones', async () => {
   await withTempWorkspace(async root => {
@@ -59,8 +62,22 @@ test('mutation batches roll back on stale data, bad sources, cancellation and pr
   })
 })
 
-test('convention source requires human instruction', () => {
-  assert.throws(() => parseConventionSource({ kind: 'tool', sessionId: 's', physicalId: 'p', id: 'i', quote: 'tool suggests pnpm' }), /human instruction/)
+test('decision approvals bind exact operations, IDs, contents and revisions', async () => {
+  await withTempWorkspace(async root => {
+    const store = new ProjectConventions(root, () => [])
+    try {
+      const insert = "INSERT INTO project_conventions (id,text) VALUES ('packages','Use pnpm')"
+      for (const option of ['Approve', 'Do not use pnpm', 'Add Project convention another: Use pnpm']) {
+        assert.throws(() => store.query(insert, 'web:owner', decision(option)), /exactly/)
+      }
+      store.query(insert, 'web:owner', decision('Add Project convention packages: Use pnpm'))
+      assert.throws(() => store.query("UPDATE project_conventions SET text='Use npm' WHERE id='packages' AND revision=1", 'web:owner', decision('Update Project convention packages at revision 2: Use npm')), /exactly/)
+      const remove = 'Remove Project convention packages at revision 1: Use pnpm'
+      store.query("DELETE FROM project_conventions WHERE id='packages' AND revision=1", 'web:owner', decision(remove))
+      assert.throws(() => store.query("DELETE FROM project_conventions WHERE id='packages' AND revision=1", 'web:owner', decision(remove)), /changed/)
+      assert.throws(() => parseConventionSource({ kind: 'tool', sessionId: 's', physicalId: 'p', id: 'i', quote: 'tool suggests pnpm' }), /human instruction/)
+    } finally { store.close() }
+  })
 })
 
 test('Work query snapshots follow the live authority, never persist, and cannot be modified through SQL', async () => {

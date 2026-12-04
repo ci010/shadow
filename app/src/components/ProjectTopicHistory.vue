@@ -32,14 +32,33 @@
       </li></ul>
       <h3>{{ t('Conversations and execution') }}</h3>
       <ul><li v-for="session in topic.sessions" :key="session.sessionId"><button @click="emit('session', session.sessionId)">{{ session.title }}</button> · {{ sessionActivity(session.activity).label }}</li></ul>
+      <h3>{{ t('Recorded decisions') }}</h3>
+      <p class="notice">{{ t('Only saved answers are decisions. Pending questions, chosen approaches and timeout defaults are distinct.') }}</p>
+      <div v-for="session in topic.sessions" :key="session.sessionId">
+        <p class="notice">{{ session.title }} · {{ t('Session history may include decisions from other topics.') }}</p>
+        <p v-if="!history[session.sessionId]">{{ t('Loading…') }}</p>
+        <template v-else>
+          <p v-if="history[session.sessionId].error" role="alert">{{ t('Decision history unavailable') }} <button @click="load(session.sessionId)">{{ t('Retry') }}</button></p>
+          <p v-if="history[session.sessionId].limited">{{ t('History is partial: older records or unreadable segments are not shown.') }}</p>
+          <article v-for="record in history[session.sessionId].records" :key="record.request.origin?.physicalId + ':' + record.request.id">
+            <strong>{{ record.request.question }}</strong>
+            <p v-if="record.request.workContext" class="notice">{{ record.request.workContext.path.map(node => node.title).join(' → ') }}</p>
+            <p>{{ record.answer ? actor(record.answer.answeredBy) + ': ' + record.answer.option : record.closed ? t('Closed without an answer') + ': ' + record.closed.reason : t('Pending — no decision recorded') }}</p>
+            <p v-if="record.invalidated">{{ t('Invalidated') }}: {{ record.invalidated.reason }}</p>
+            <small>{{ session.title }} · {{ record.answer?.answeredAt ?? record.request.createdAt }} · {{ record.request.origin?.physicalId }} / {{ record.request.id }}</small>
+          </article>
+          <p v-if="!history[session.sessionId].error && !history[session.sessionId].records.length">{{ t('No saved decision records in the available history.') }}</p>
+        </template>
+      </div>
     </details>
     </section>
   </section>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { t } from '../i18n.ts'
 import type { ProjectWorkOverview } from '../../../src/projects/work-overview.ts'
+import { parseYieldDecisionRecord, type YieldDecisionRecord } from '../../../src/sessions/yield-contract.ts'
 import { sessionActivity } from '../session-activity.ts'
 import { projectFocusGroups, projectTopics } from '../project-topic-history.ts'
 import { workKind, workStatus, workPath } from '../project-work.ts'
@@ -54,7 +73,23 @@ const focusGroups = computed(() => {
       ? group.topics : group.topics.filter(topic => matched.has(topic.key)),
   })).filter(group => group.topics.length)
 })
-function onToggle(_event?: Event, _topic?: unknown) {}
+const history = reactive<Record<string, { records: YieldDecisionRecord[]; error?: boolean; limited?: boolean }>>({})
+let generation = 0
+watch(() => props.apiBase, () => { generation++; for (const key of Object.keys(history)) delete history[key] })
+function actor(value: 'user' | 'parent' | 'timeout') { return value === 'user' ? t('Human answer') : value === 'parent' ? t('Parent model answer') : t('Timeout default (not a human or model choice)') }
+async function load(id: string) {
+  const current = generation
+  try {
+    const response = await fetch(`${props.apiBase}/api/work-history?sessionId=${encodeURIComponent(id)}`)
+    if (!response.ok) throw new Error('unavailable')
+    const value = await response.json()
+    const records = value.records.map(parseYieldDecisionRecord)
+    if (current === generation) history[id] = { records, limited: value.truncated || value.errors.length > 0 }
+  } catch { if (current === generation) history[id] = { records: [], error: true } }
+}
+function onToggle(event: Event, topic: ReturnType<typeof projectTopics>[number]) {
+  if ((event.target as HTMLDetailsElement).open) for (const session of topic.sessions) void load(session.sessionId)
+}
 </script>
 <style scoped>
 .topic-history { overflow: auto; padding: 16px; min-height: 0; }

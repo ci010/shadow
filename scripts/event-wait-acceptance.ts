@@ -270,8 +270,8 @@ export async function runEventWait(options: LiveOptions, liveProvider: LLMProvid
     registerCronTools(importer, cron, manager, name => agentTypes.resolve(name) !== null, scheduleAuthoring(cron.workflow, cron, manager, name => agentTypes.resolve(name) !== null))
     tools.register(new ContinuationTool(background, manager))
     tools.register(new CancelTool(manager, undefined, background))
-    tools.register(new AskTool(manager.inputs))
-    tools.register(new ReplyTool(manager.inputs))
+    tools.register(new AskTool(manager.yields, manager.inputs))
+    tools.register(new ReplyTool(manager.yields, manager.inputs))
     const channels = new ChannelManager(config,
       bus, manager, message => manager.deliver(sessionId, {
         kind: 'message', id: message.messageId, timestamp: message.timestamp, content: message.content, policy: 'queue',

@@ -102,6 +102,10 @@ test('cached chats release connections so Nodes and Settings remain responsive',
   await runFixture(t, 'chat-connections-smoke')
 })
 
+test('yield questions preserve drafts and route human answers and cancellation independently of chat sends', { timeout: 150_000 }, async (t) => {
+  await runFixture(t, 'yield-question-smoke')
+})
+
 test('private credential entry and publication approval preserve drafts without chat or answer submission', { timeout: 150_000 }, async (t) => {
   await runFixture(t, 'credential-request-smoke')
 })

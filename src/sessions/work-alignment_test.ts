@@ -11,6 +11,7 @@ import { requireToolText } from '../tools/tool.ts'
 import { InvokeTool } from '../tools/invoke-tool.ts'
 import type { SessionState } from './session-store.ts'
 import { WorkAlignment } from './work-alignment.ts'
+import type { YieldRequest } from './yield-contract.ts'
 
 const owner = 'web:owner', worker = 'web:worker', peer = 'web:peer'
 const actor = (sessionId: string) => ({ kind: 'session' as const, sessionId })
@@ -131,12 +132,13 @@ test('a goal correction retires obsolete decision bases, not routine progress, a
       ...childNotes })
     const context = f.alignment.decisionContext(worker, grader.key, root.key)!
     assert.deepEqual(context.path.map(node => node.key), [root.key, approach.key, grader.key])
+    const request: YieldRequest = { ...contextQuestion(), workContext: context }
     grader = await f.alignment.editNote(actor(worker), grader.key, grader.sequence, { summary: 'Grader unavailable' })
-    assert.equal(f.alignment.currentContext(context), true)
+    assert.equal(f.alignment.currentDecision(request), true)
     assert.equal(f.alignment.contextChanged(grader), false)
     await f.alignment.editNote({ kind: 'user' }, root.key, root.sequence,
       { definition: 'Release token metrics without a grader' })
-    assert.equal(f.alignment.currentContext(context), false)
+    assert.equal(f.alignment.currentDecision(request), false)
     assert.equal(f.alignment.contextChanged(grader), true)
     assert.equal(f.alignment.decisionContext(worker, grader.key, root.key)?.path.at(-1)?.contextNeedsReview, true)
     assert.match(f.alignment.prompt(worker), /without a grader/)
@@ -153,11 +155,17 @@ test('a goal correction retires obsolete decision bases, not routine progress, a
     assert.equal(assessed.assessment, 'The grader is not a prerequisite; collect token counts directly.')
     assert.match(f.alignment.prompt(worker), /The grader is not a prerequisite; collect token counts directly/,
       'The worker sees the assessment as well as the unchanged historical task title')
-    assert.equal(f.alignment.currentContext(context), false, 'Review cannot revive a question based on an old ancestor')
+    assert.equal(f.alignment.currentDecision(request), false, 'Review cannot revive a question based on an old ancestor')
     assert.equal(f.alignment.decisionContext(worker, grader.key, root.key)?.path[0].revision, 2)
     assert.throws(() => f.alignment.decisionContext(worker, grader.key, 'missing'), /goal path/)
   } finally { f.store.close() }
 }))
+
+function contextQuestion(): YieldRequest {
+  return { id: 'question', sessionId: worker, question: 'Delay for a grader or collect counts now?',
+    options: ['Collect counts', 'Delay'], defaultOption: 'Collect counts',
+    recipient: { kind: 'user', sessionId: worker }, createdAt: new Date().toISOString(), deadline: null }
+}
 
 test('many assignments remain discoverable and repeated progress does not grow inference context', async () => withTempWorkspace(async home => {
   const f = fixture(home)

@@ -7,9 +7,9 @@ import { IntegrationError } from './integration-store.ts'
 import { ChannelMessageStream } from './message-stream.ts'
 import { onBackendNetworkChanged } from '../execution/network/backend.ts'
 import { projectStoragePath } from '../utils/data-paths.ts'
-import { ChannelAdmissionError, ChannelConnectionError, type BaseChannel } from './base.ts'
+import { ChannelAdmissionError, ChannelConnectionError, type BaseChannel, type ChannelDecision } from './base.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
-import { YieldError } from '../sessions/input-request.ts'
+import { YieldError } from '../sessions/yield.ts'
 import { channelAddressFromSessionId, channelSessionId, type ChannelAddress, type OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { Config } from '../config/schema.ts'
@@ -558,6 +558,19 @@ export class ChannelManager {
         ...(bot ? { admin: false } : {}),
       })
     })
+    channel.setDecisionHandler?.(async decision => {
+      if (bot) {
+        if (!integration || bot.platform !== 'discord' || !decision.platformMessageId)
+          throw new ChannelAdmissionError('Native decision callbacks are unavailable; answer in the authenticated Web conversation', 403)
+        const verify = this.options!.instanceStore.accessGuard(bot.id)
+        const guard = channel.connectionGuard?.()
+        const proof = await integration.prepareIngress(bot.id, { chatId: decision.chatId, senderId: decision.senderId, messageId: decision.platformMessageId }, new AbortController().signal)
+        integration.discardAdmission(proof.admissionId)
+        verify(); guard?.()
+      }
+      if (this.closing || this.availableByKey(key) !== channel) throw new YieldError('unavailable', 'The channel connection has changed.')
+      return this.answerDecision(channel, decision, scope ? { ...scope, conversationId: decision.chatId } : undefined)
+    })
   }
 
   private inboxAssigned(address: ChannelAddress): boolean {
@@ -775,12 +788,64 @@ export class ChannelManager {
       return {
         ...capabilities,
         threads: channel.createThread ? capabilities.threads : 'none',
-        decisions: capabilities.decisions,
+        decisions: (!this.options || name === 'discord' || !isChannelId(name)) &&
+          (channel.presentDecision || capabilities.decisions === 'native') ? capabilities.decisions : 'text',
       }
     } catch {
       console.warn(`[channel-manager] Could not resolve capabilities for ${name}`)
       return unavailableCapabilities()
     }
+  }
+
+  private async answerDecision(channel: BaseChannel, decision: ChannelDecision, address?: ChannelAddress): Promise<string> {
+    if (!channel.isAllowed(decision.senderId)) throw new YieldError('forbidden', 'Sender is not authorized.')
+    const sessionId = address ? channelSessionId(address) : `${channel.name}:${decision.chatId}`
+    const request = this.sessionManager.yields.get(sessionId)
+    if (!request || request.id !== decision.requestId) throw new YieldError('not_found', 'This question is no longer pending.')
+    if (decision.option === 'cancel') {
+      await this.sessionManager.yields.cancelChannel(sessionId, request.id, channel.name, decision.senderId)
+      this.sessionManager.getActiveSession(sessionId)?.cancel()
+      return 'Question cancelled.'
+    }
+    if (![1, 2, 3].includes(decision.option)) throw new YieldError('invalid_request', 'Invalid choice.')
+    const answer = await this.sessionManager.yields.answerChannel(
+      sessionId, request.id, request.options[decision.option - 1]!, channel.name, decision.senderId,
+    )
+    return `Selected: ${answer.option}`
+  }
+
+  async deliverDecision(msg: OutboundMessage): Promise<void> {
+    if (this.options && isChannelId(msg.channel)) return this.deliver(msg)
+    const channel = this.availableChannel(msg.channel, msg.channelAddress)
+    if (!channel) throw new YieldError('unavailable', 'Channel decision delivery is unavailable.')
+    const verify = channel.connectionGuard?.()
+    await (channel.withConnection ? channel.withConnection(() => this.deliverDecisionInConnection(msg))
+      : this.deliverDecisionInConnection(msg))
+    verify?.()
+  }
+
+  private async deliverDecisionInConnection(msg: OutboundMessage): Promise<void> {
+    const request = msg.yieldRequest
+    if (!request || request.sessionId !== (msg.channelAddress ? channelSessionId(msg.channelAddress) : `${msg.channel}:${msg.chatId}`)
+      || (msg.channelAddress && msg.channelAddress.conversationId !== msg.chatId)) throw new YieldError('invalid_request', 'Invalid decision destination.')
+    const channel = this.availableChannel(msg.channel, msg.channelAddress)
+    if (!channel?.presentDecisionText) throw new YieldError('unavailable', 'Channel decision delivery is unavailable.')
+    const capabilities = await this.getCapabilities(msg.channel, msg.chatId, msg.channelAddress)
+    if (this.availableChannel(msg.channel, msg.channelAddress) !== channel) throw new YieldError('unavailable', 'The channel connection has changed.')
+    if (this.sessionManager.yields.get(request.sessionId)?.id !== request.id) return
+    // For scoped connectors only Discord has a verified platform button
+    // callback. Other platform text notifications point to Web.
+    if ((!this.options || msg.channel === 'discord') && capabilities.decisions === 'buttons' && channel.presentDecision) {
+      try {
+        await channel.presentDecision(msg.chatId, request, msg.content)
+        return
+      } catch {
+        console.warn(`[channel-manager] Native decision delivery failed on ${msg.channel}; using text choices`)
+      }
+    }
+    if (this.availableChannel(msg.channel, msg.channelAddress) !== channel) throw new YieldError('unavailable', 'The channel connection has changed.')
+    if (this.sessionManager.yields.get(request.sessionId)?.id !== request.id) return
+    await channel.presentDecisionText(msg.chatId, msg.content, msg.replyTo)
   }
 
   private createChannel(id: ChannelId, config = this.config, bot?: BotInstance): BaseChannel {
@@ -1065,6 +1130,7 @@ export class ChannelManager {
     const personal = !!address && this.inboxAssigned(address) && this.options?.personalInboxAssigned?.(address) === true
     const integration = scoped && msg.channel === 'discord' ? this.options?.discordIntegration : undefined
     if (scoped && !personal && msg.inferenceError) return // Web observers only.
+    if (scoped && msg.yieldRequest?.ownerOnly) return // Owner-only approvals stay in Web.
     const guard = async () => {
       if (!scoped) return
       verify?.()
@@ -1080,7 +1146,7 @@ export class ChannelManager {
       else throw new YieldError('unavailable', 'BOT assignment is no longer active')
       verify?.(); verifyAccess?.()
     }
-    const send = () => channel.onMessage(msg)
+    const send = () => msg.yieldRequest ? this.deliverDecisionInConnection(msg) : channel.onMessage(msg)
     const run = async () => {
       await guard()
       verify?.(); verifyAccess?.()
@@ -1139,7 +1205,8 @@ export class ChannelManager {
           continue
         }
 
-        await ch.onMessage(msg)
+        if (msg.yieldRequest) await this.deliverDecision(msg)
+        else await ch.onMessage(msg)
       } catch (err) {
         if (waiting && (
           (signal.aborted && err === signal.reason) ||

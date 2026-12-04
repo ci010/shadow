@@ -87,7 +87,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         identity: new IdentityManager(workspace), context, tools,
         getLlmRuntimeConfig: () => ({ model: 'fixture', temperature: 0, contextWindow: 100000 }),
       })
-      tools.register(new AskTool(sessions.inputs))
+      tools.register(new AskTool(sessions.yields, sessions.inputs))
       const taskStore = new A2aStore(join(workspace, '.a2a')); taskStore.init()
       const server = A2aConfigSchema.parse({ server: {
         url: 'http://127.0.0.1/projects/p/a2a', agentType: 'a2a-text', callers: { alice: 'TOKEN' },

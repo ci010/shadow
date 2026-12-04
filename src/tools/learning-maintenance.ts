@@ -4,6 +4,8 @@ import { isDirectOwnerTurn, isOwnerSession } from '../sessions/owner-policy.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 
+import type { YieldManager } from '../sessions/yield.ts'
+import { parseYieldAnswer, parseYieldRequest, type YieldRequest } from '../sessions/yield-contract.ts'
 import type { ExecutionContext } from './context.ts'
 import type { Tool, ToolParameters } from './tool.ts'
 import { canonical, checksum, revisionSchema, archivePathSchema } from '../agent/learning/maintenance-contracts.ts'
@@ -46,9 +48,12 @@ interface Entry {
   preimageAvailability?: Record<string, 'durable-verified' | 'source-only-missing-snapshot-requires-prepare'>
 }
 const digest = (value: unknown) => checksum(canonical(value))
+const decisionOptions = ['Approve this exact revision', 'Do not approve'] as [string, string]
 
 /** Host-owned ephemeral plans; neither tool arguments nor persisted decision IDs
- * can mint authority. Construction/read/status do not create a durable journal. */
+ * can mint authority. Construction/read/status do not create a durable journal.
+ * Broker is the existing ownerOnly YieldManager (authenticated owner HTTP UI),
+ * not the agent-facing Ask/Reply tools or historical decision lookup. */
 export class LearningMaintenanceTool implements Tool {
   readonly name = 'learning_maintenance'
   readonly description = 'Document-only Project maintenance. Owning local durable private Web admin USER turn, sole direct call only; no scripts, child tasks, Bot, remote/LayerFS or retry. inventory returns the full bounded supported-document classification domain and explicitly protected unsupported paths (never sensitive identities/log bodies). inspect returns native/text/snapshot hashes. preview binds the full inventory full explicit retain/protected/archive/seed classifications and complete replacementText; supply exact inspected hashes, never a text hash as native Skill revision. read returns complete host-registered plan. review asks the HUMAN for content/classification approval only, then CAS-persists the exact Project protection policy/audit (not execution). Unlisted/new/changed/unsupported sources stay protected and previous known-manual protection cannot be downgraded. execute independently asks the HUMAN for this exact plan/action before mutation. recovery_preview binds the exact durable receipts for explicit resume/rollback/post-archive restore/resume-restore, each needs a NEW execute confirmation. Status/read never recover. No history/epoch changes. No approval/ref/token arguments. Unknown results must be inspected, never blindly retried. Plans disappear on restart; old status is still readable. HTTP apply remains unavailable.'
@@ -65,7 +70,7 @@ export class LearningMaintenanceTool implements Tool {
   private busy = false
   constructor(private readonly projectId: string, private readonly sources: ReviewedDocumentSources & Pick<ProjectMaintenanceSources, 'documentInventory'>,
     private readonly operation: DocumentMaintenanceOperation, private readonly restoration: DocumentMaintenanceRestoration,
-    private readonly gate: MaintenanceGate, private readonly protection: DocumentMaintenanceProtection,
+    private readonly gate: MaintenanceGate, private readonly protection: DocumentMaintenanceProtection, private readonly broker: Pick<YieldManager, 'askOwner'>,
     private readonly canUse: (context: ExecutionContext) => boolean) {}
 
   private authorize(context: ExecutionContext) {
@@ -129,8 +134,27 @@ export class LearningMaintenanceTool implements Tool {
     }
   }
   private async human(entry: Entry, revision: string, phase: 'content' | 'execution', context: ExecutionContext) {
+    let opened: YieldRequest | undefined
+    const counts = ['archive', 'seed', 'retain', 'protected'].map(disposition => `${entry.documents.filter(item => item.disposition === disposition).length} ${disposition}`).join(', ')
+    const question = `${phase === 'content' ? 'Review CONTENT ONLY (not execution)' : 'Authorize EXECUTION'}: ${entry.direction}; Project ${this.projectId}; ${entry.documents.length} files (${counts}). Exact revision ${revision}. Read the COMPLETE plan including original text, retain/archive choices, full seed replacements, direct/indirect effects and restoration receipts before deciding: /projects/${encodeURIComponent(this.projectId)}/api/knowledge/learning-maintenance/owner-plans/${revision} . Selected paths become temporarily unavailable while fenced; unfinished learning batches block execution. History NONE; epoch UNCHANGED. Content approval CAS-persists only this Project's exact classification policy plus immutable audit, NOT archive execution. Inventory covers supported single documents only; all unlisted/unsupported/new/changed entries remain protected; existing known-manual protection cannot be downgraded. Classification does NOT attest authorship; provenance remains unknown. Restoration and recovery need separate fresh approval. Denial/default/timeout/cancel never authorize changes.`
+    const outcome = await this.broker.askOwner(context.sessionId, {
+      independent: true, question,
+      options: decisionOptions, defaultOption: decisionOptions[1],
+    }, context.signal, 10 * 60 * 1000, request => {
+      if (request.question !== question || request.independent !== true || !request.ownerOnly || request.sessionId !== context.sessionId || request.recipient.kind !== 'user' || request.recipient.sessionId !== context.sessionId ||
+        request.origin?.physicalId !== context.physicalSessionId || !request.id || !request.origin || !request.deadline ||
+        canonical(request.options) !== canonical(decisionOptions) || request.defaultOption !== decisionOptions[1]) throw new Error('Owner human broker identity/origin unavailable')
+      opened = parseYieldRequest(structuredClone(request), context.sessionId)
+    })
     this.recheck(entry, context)
-    return canonical({ phase, projectId: this.projectId, revision, sessionId: context.sessionId, physicalId: context.physicalSessionId, answeredAt: new Date().toISOString() })
+    if (!opened || !('answeredBy' in outcome)) throw new Error('No current explicit human approval for this exact host plan')
+    const answer = parseYieldAnswer(outcome, opened)
+    if (answer.answeredBy !== 'user' || answer.custom || answer.option !== decisionOptions[0] ||
+      answer.requestId !== opened.id || !answer.reference || answer.reference.requestId !== opened.id ||
+      answer.reference.sessionId !== context.sessionId || answer.reference.physicalId !== context.physicalSessionId ||
+      !Number.isFinite(Date.parse(answer.answeredAt)) || Date.parse(answer.answeredAt) > Date.parse(opened.deadline!) ||
+      Date.parse(answer.answeredAt) < Date.parse(opened.createdAt)) throw new Error('No current explicit human approval for this exact host plan')
+    return canonical({ phase, projectId: this.projectId, revision, request: answer.reference, answeredAt: answer.answeredAt })
   }
   async execute(raw: Record<string, unknown>, context: ExecutionContext): Promise<string> {
     this.authorize(context)

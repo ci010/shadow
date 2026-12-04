@@ -6,6 +6,7 @@ import { parseStoredWorkRecord, parseStoredWorkStamps, workRecordSchema, workSta
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { WorkAlignment } from './work-alignment.ts'
 import type { SessionState } from './session-store.ts'
+import { parseYieldQuestion } from './yield-contract.ts'
 
 const definition = 'Deliver both protocols\n\n- Inbound and outbound pass\n- No publication'
 const actor = (sessionId: string) => ({ kind: 'session' as const, sessionId })
@@ -108,6 +109,15 @@ test('synthetic v6 rows ignore named retired fields without rewriting storage, p
   finally { corrupt.close() }
   assert.throws(() => new InitiativeStore(home), /Unrecognized key/)
 }))
+
+test('historical Work decisions fail closed and cannot become ordinary approval questions', () => {
+  const question = { question: 'Apply?', options: ['Apply', 'Keep'], defaultOption: 'Keep' }
+  for (const workProposal of [undefined, null, {}, { status: 'pending' }, { status: 'applied' }]) {
+    assert.throws(() => parseYieldQuestion({ ...question, workProposal }), /Retired Work proposal/)
+  }
+  assert.deepEqual(parseYieldQuestion(question), question)
+})
+
 
 test('completion is atomic with unresolved effect checks for current and legacy writes', async () => withTempWorkspace(async home => {
   const f = setup(home)

@@ -25,7 +25,8 @@ export async function readConversationHistory(
     sessionId, recent ? { maxMessages: Number.MAX_SAFE_INTEGER } : undefined,
   )
   const commandResults = await sessions.getCommandResults(sessionId)
-  const decisionRecords: unknown[] = []
+  const decisionRecords = sessions.getSessionState(sessionId)
+    ? await sessions.getYieldRecords(sessionId) : []
   const state = sessions.getSessionState(sessionId)
   if (!state) return { error: 'session_not_found', status: 404 } as const
   const { segmentIndex } = state
@@ -67,7 +68,7 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
     ...(window ? { historyStart: window.start } : {}),
     messages: window?.messages ?? projectHistoryMessages(messages, query.get('display') === 'true'),
     commandResults: await sessions.getCommandResults(key),
-    decisionRecords: [],
+    decisionRecords: await sessions.getYieldRecords(key),
     segmentIndex,
     currentPhysicalId,
     previousPhysicalId,

@@ -45,6 +45,7 @@ const markdown = new Marked({ breaks: true })
 markdown.use(markdownHighlight())
 function outcomeMarkdown(text: string) { return DOMPurify.sanitize(markdown.parse(text, { async: false }) as string) }
 import type { ProjectWorkOverview } from '../../../src/projects/work-overview.ts'
+import { parseYieldDecisionRecord, type YieldDecisionRecord } from '../../../src/sessions/yield-contract.ts'
 import { overviewGraph, overviewLayout } from '../project-overview-graph.ts'
 import { projectTopics, projectFocusGroups } from '../project-topic-history.ts'
 const props = defineProps<{ data: ProjectWorkOverview; apiBase: string; query: string }>()
@@ -56,7 +57,7 @@ const canvas = ref<HTMLElement>()
 const helpOpen = ref(false)
 async function returnToRecent(zoom = 1) { await nextTick(); const first = layout.value.nodes[0]; const position = first && layout.value.positions.get(first.id); if (position) void setViewport({ x: 16 - position.x * zoom, y: 104 - position.y * zoom, zoom }) }
 function clearFilters() { focus.value = ''; emit('update:query', '') }
-const focus = ref(''), selectedId = ref(''), history = shallowRef<Record<string, unknown[]>>({}), loading = ref(false), historyError = ref(false), partial = ref(false)
+const focus = ref(''), selectedId = ref(''), history = shallowRef<Record<string, YieldDecisionRecord[]>>({}), loading = ref(false), historyError = ref(false), partial = ref(false)
 const expanded = ref(new Set<string>())
 const expansionZooms = new Map<string, number>()
 let generation = 0
@@ -117,7 +118,7 @@ async function loadContext(key?: string, retry = false) {
   const current = generation; loading.value = true; historyError.value = false
   for (const session of topic.sessions) {
     if (!retry && history.value[session.sessionId]) continue
-    try { const response = await fetch(`${props.apiBase}/api/work-history?sessionId=${encodeURIComponent(session.sessionId)}`); if (!response.ok) throw new Error('unavailable'); const body = await response.json(); const records = Array.isArray(body.records) ? body.records : []; if (generation === current) { history.value = { ...history.value, [session.sessionId]: records }; partial.value ||= !!body.truncated || body.errors.length > 0 } }
+    try { const response = await fetch(`${props.apiBase}/api/work-history?sessionId=${encodeURIComponent(session.sessionId)}`); if (!response.ok) throw new Error('unavailable'); const body = await response.json(); const records = body.records.map(parseYieldDecisionRecord); if (generation === current) { history.value = { ...history.value, [session.sessionId]: records }; partial.value ||= !!body.truncated || body.errors.length > 0 } }
     catch { if (generation === current) historyError.value = true }
   }
   if (generation === current) loading.value = false

@@ -72,19 +72,21 @@ export async function projectWorkOverview(sessions: SessionManager, github: Reco
         description: temporary ? state.description : undefined, completed: state.completed ?? false, topicSequence: sessionTopicSequence(state), workKeys,
         assignable: !temporary, parentSessionId: full?.parentSessionId ?? null, lastActivityAt: state.lastActivityAt,
         workKey: workKeys[0] ?? observed?.key,
-        activity: sessions.inputs.get(state.sessionId) ? 'waiting'
+        activity: sessions.inputs.get(state.sessionId) || sessions.yields.get(state.sessionId) ? 'waiting'
           : sessions.isWaitingForCall(state.sessionId) ? 'waiting-for-call'
           : temporary && full?.executionStatus && full.executionStatus !== 'running' ? full.executionStatus
           : sessions.getActiveSession(state.sessionId)?.phase ?? (temporary ? full?.executionStatus : undefined) ?? 'inactive',
       }
     }),
     requests: states.flatMap(state => {
-      const request = sessions.inputs.get(state.sessionId)
+      const input = sessions.inputs.get(state.sessionId)
+      const decision = sessions.yields.get(state.sessionId)
+      const request = input ?? decision
       return request ? [{
-        id: request.id, sessionId: state.sessionId, kind: 'input' as const,
+        id: request.id, sessionId: state.sessionId, kind: input ? 'input' as const : 'decision' as const,
         question: request.question, recipient: request.recipient.kind,
         context: request.workContext,
-        workKeys: request.workContext ? request.workContext.path.map(node => node.key) : [],
+        workKeys: request.workContext ? request.workContext.path.map(node => node.key) : decision?.workStamps?.map(stamp => stamp.key) ?? [],
       }] : []
     }),
     effects: alignment.store.workEffects().map(effect => ({
@@ -141,7 +143,15 @@ export function projectWorkPlugin(sessions: SessionManager, authorize: (request:
       const sessionId = c.req.query('sessionId')
       const state = sessionId ? sessions.getSessionState(sessionId) : null
       if (!state) return c.json({ error: 'session_not_found' }, 404)
-      return c.json({ records: [], errors: [], truncated: false })
+      const records = [], errors: string[] = []
+      let truncated = state.segmentIndex >= 20
+      for (let index = state.segmentIndex; index >= Math.max(0, state.segmentIndex - 19); index--) {
+        try { records.push(...await sessions.getYieldRecords(state.sessionId, physicalSessionId(state, index))) }
+        catch { errors.push(physicalSessionId(state, index)) }
+      }
+      records.sort((a, b) => b.request.createdAt.localeCompare(a.request.createdAt))
+      truncated ||= records.length > 100
+      return c.json({ records: records.slice(0, 100), errors, truncated })
     })
     app.post('/api/work/organize', async c => {
       const correlationId = diagnostics.get(c.req.raw)!

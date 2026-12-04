@@ -2,17 +2,7 @@ import { resolvePrompt } from './prompt-version.ts'
 import type { SessionPromptContext } from './builder.ts'
 import { allowedSubagentModes, executionModeAllowsTool } from '../../sessions/execution-mode.ts'
 import { isDelegationToolAllowed, isToolAllowed } from '../../utils/tool-allow.ts'
-import { channelSupportsAsk, CHAT_QUESTION_GUIDANCE, supportsInlineAskRound } from '../../tools/ask-policy.ts'
-
-function inlineAskGuidance(ctx: SessionPromptContext, mode: string): string {
-  if (ctx.isGroup || ctx.channelAddress || !supportsInlineAskRound({ agentName: ctx.agent.name, mode, channel: ctx.channel,
-    sessionId: ctx.sessionId, parentSessionId: ctx.parentSessionId })) return ''
-  return `### Clarification rounds with the user
-
-Before substantial work, inspect the conversation and available evidence. Gather material uncertainties before asking; look up facts and resolve routine choices yourself. On a direct user turn, prefer the inline form for clarification, including facts, design preferences and intended scope within authorized work. Use \`ask({questions:[{content, options}, ...]})\` for one round of up to three independent questions the user can answer now. Each question offers exactly two distinct choices; the user can also type a free reply. Give your recommendation and the tradeoff in the content. Do not scatter independent questions across separate waits or include questions that depend on answers still open. After the round, clarify misunderstandings and ask the next dependent round only if needed. When there is enough to proceed, briefly state material conclusions and get back to work. During execution, reopen clarification only if new evidence or a newly discovered material choice blocks progress; explain why it arose now. An Ask reply is not authorization for protected actions.
-
-Waiting for CI, a review, a build, or another external system is still your responsibility: use the appropriate follow-up mechanism rather than asking the user to watch it. Finish clarification without marking the session complete unless the work itself is complete and no follow-up remains.`
-}
+import { channelSupportsAsk, CHAT_QUESTION_GUIDANCE } from '../../tools/ask-policy.ts'
 
 /** Classic guideline renderer, kept for existing V1 prompt assembly. */
 export function toolsGuideline(ctx: SessionPromptContext): string {
@@ -54,17 +44,17 @@ ${mode === 'call'
     sections.push(`### Questions in chat\n\n${CHAT_QUESTION_GUIDANCE}`)
   }
   if (mode !== 'call' && channelSupportsAsk(ctx.channel, ctx.sessionId) && allows('ask')) {
-    sections.push(`### Questions
+    sections.push(`### Questions and decisions
 
-Resolve routine implementation choices yourself. Use \`ask({questions:[{content, options}, ...]})\` for inline clarification rounds (direct Web general conversations) or \`ask({question})\` for plain-text input.
+Resolve routine implementation choices yourself. Use ask(kind=input) for missing information, never permission; use ask(kind=decision) for unresolved outcome, scope, budget, permission, or material-risk choices.
 
-Verify the premise, explain the user-facing consequence, and recommend an option.
+Verify the premise, explain the user-facing consequence, and recommend an option. For decisions, offer two distinct choices and a matching default, then wait. A default is not permission to proceed early; approved:false allows only investigation and authorized unaffected work.
+
+Respect custom answers without treating them as approval of the original proposal. If a recorded premise becomes false, invalidate the decision and reassess dependent choices; use reconsiders when asking again.
 
 ${allows('reply')
-    ? 'Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer. Messages and final responses do not resolve pending requests.'
+    ? 'Use reply with the exact request_id to answer a pending request. Only its parent or owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.'
     : ''}`.trim())
-    const clarification = inlineAskGuidance(ctx, mode)
-    if (clarification) sections.push(clarification)
   }
 
   if ((ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && mode === 'session') {
@@ -158,14 +148,10 @@ export function toolsContract(ctx: SessionPromptContext): string {
     const supportsAsk = channelSupportsAsk(ctx.channel, ctx.sessionId) && channelSupportsAsk(ctx.channelAddress?.platform)
     if (!supportsAsk) sections.push('### Questions in chat\n\nThe ask tool is unavailable in QQ and Discord conversations. Protected changes still require the dedicated owner approval flow in Shadow.')
     if (supportsAsk && offers('ask')) {
-      sections.push('### Requests\n\nUse `ask({questions:[{content, options}, ...]}` for inline clarification rounds (1–3 items, direct Web general conversations) or `ask({question})` for plain-text input.')
-    }
-    if (supportsAsk && offers('ask')) {
-      const clarification = inlineAskGuidance(ctx, mode)
-      if (clarification) sections.push(clarification)
+      sections.push('### Requests\n\n`ask(kind=input)` returns information, never authorization. `ask(kind=decision)` requires two distinct choices and a default that exactly matches one; the UI adds a custom-response option. A default is not human approval. Unanswered decisions are deferred without approval; `approved: false` permits only investigation or authorized unaffected work.')
     }
     if (offers('reply')) {
-      sections.push('`reply` requires the exact `request_id`. Only the stored parent or remote task owner may answer. Messages and final responses do not resolve pending requests.')
+      sections.push('`reply` requires the exact `request_id`. Only the stored parent or remote task owner may answer; decision replies must match an offered option. Messages and final responses do not resolve pending requests.')
     }
   }
 

@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto'
 import type { SessionManager } from './session-manager.ts'
 import { parseSessionActivityReadModel, type SessionActivityReadModel } from './activity-read-model.ts'
 
-type ActivitySource = Pick<SessionManager, 'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'inputs'>
+type ActivitySource = Pick<SessionManager, 'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'yields' | 'inputs'>
 
 export function sessionActivityReadModel(sessions: ActivitySource, sessionId: string): SessionActivityReadModel {
   const active = sessions.getActiveSession(sessionId)
   const waitingForCall = !!sessions.isWaitingForCall?.(sessionId)
-  const stage = waitingForCall || sessions.inputs?.get(sessionId)
+  const stage = waitingForCall || sessions.yields.get(sessionId) || sessions.inputs?.get(sessionId)
     ? 'waiting' : active?.rateLimitWait ? 'rate-limit' : active ? active.phase : 'inactive'
   const activeRequestId = active && active.phase !== 'idle' && 'activeRequestId' in active && typeof active.activeRequestId === 'string'
     ? active.activeRequestId : null
@@ -21,9 +21,9 @@ export function sessionActivityReadModel(sessions: ActivitySource, sessionId: st
  * change while the stage remains waiting, so they must still notify /ask views.
  * Tool progress/internal wakeups need not trigger identical snapshot reads. */
 export function sessionActivityFingerprint(sessions: Pick<SessionManager,
-  'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'inputs'>, sessionId: string): string {
+  'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'yields' | 'inputs'>, sessionId: string): string {
   return createHash('sha256').update(JSON.stringify({ ...sessionActivityReadModel(sessions, sessionId),
-    input: sessions.inputs?.get(sessionId) })).digest('hex')
+    question: sessions.yields.get(sessionId), input: sessions.inputs?.get(sessionId) })).digest('hex')
 }
 
 /** Bounded, Project-local notification deduplication, never an authority/cache
