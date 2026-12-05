@@ -258,14 +258,41 @@ export class StatsIndex {
     const quantile = (q: number) => samples ? Number(this.db.prepare(`SELECT ${field} AS ms FROM model ${where} AND ${field} IS NOT NULL ORDER BY ${field} LIMIT 1 OFFSET ?`).get(...args, Math.ceil(samples * q) - 1)?.ms) : null
     return { samples, p50Ms: quantile(.50), p95Ms: quantile(.95) }
   }
+  recentRequests(session: string, limit = 50) {
+    const rows = this.db.prepare(`SELECT at, model, usage, duration, outcome FROM model WHERE session=? ORDER BY at DESC LIMIT ?`).all(session, limit)
+    return rows.reverse().map(row => {
+      const usage = row.usage ? JSON.parse(String(row.usage)) as { promptTokens?: number; completionTokens?: number; cachedTokens?: number; cacheWriteTokens?: number; cacheReportedPromptTokens?: number } : null
+      const inputTokens = usage?.promptTokens ?? null
+      const cachedTokens = usage?.cachedTokens ?? null
+      const cacheBase = usage?.cachedTokens !== undefined ? (usage.cacheReportedPromptTokens ?? usage.promptTokens ?? 0) : 0
+      const cacheHitRate = cachedTokens !== null && cacheBase > 0 ? Math.round((cachedTokens / cacheBase) * 1000) / 1000 : null
+      return {
+        at: typeof row.at === 'number' ? new Date(row.at).toISOString() : null,
+        model: typeof row.model === 'string' ? row.model : null,
+        inputTokens,
+        cachedTokens,
+        cacheWriteTokens: usage?.cacheWriteTokens ?? null,
+        cacheHitRate,
+        outputTokens: usage?.completionTokens ?? null,
+        durationMs: typeof row.duration === 'number' ? row.duration : null,
+        outcome: typeof row.outcome === 'string' ? row.outcome : null,
+      }
+    })
+  }
   profile(session: string, from: number, asOf: number) {
     // JS -Infinity means all dated events; min safe integer is below Date's supported range.
     const begin = from === -Infinity ? Number.MIN_SAFE_INTEGER : from
     const row = this.db.prepare(`SELECT count(*) AS calls, count(json_extract(usage,'$.totalTokens')) AS known,
       sum(json_extract(usage,'$.promptTokens')) AS input, sum(json_extract(usage,'$.completionTokens')) AS output,
-      sum(json_extract(usage,'$.totalTokens')) AS total FROM model WHERE session=? AND at>=? AND at<?`).get(session, begin, asOf)!
+      sum(json_extract(usage,'$.totalTokens')) AS total,
+      sum(json_extract(usage,'$.cachedTokens')) AS cached,
+      sum(json_extract(usage,'$.cacheWriteTokens')) AS cacheWrite,
+      sum(CASE WHEN json_extract(usage,'$.cachedTokens') IS NOT NULL THEN coalesce(json_extract(usage,'$.cacheReportedPromptTokens'), json_extract(usage,'$.promptTokens')) ELSE 0 END) AS cacheReportedInput
+      FROM model WHERE session=? AND at>=? AND at<?`).get(session, begin, asOf)!
     const tools = this.db.prepare('SELECT count(*) AS calls FROM tool WHERE session=? AND at>=? AND at<?').get(session, begin, asOf)!
     return { calls: Number(row.calls), known: Number(row.known), input: row.input as number | null,
+      cached: row.cached as number | null, cacheWrite: row.cacheWrite as number | null,
+      cacheReportedInput: Number(row.cacheReportedInput ?? 0),
       output: row.output as number | null, total: row.total as number | null, tools: Number(tools.calls),
       tracked: !!this.db.prepare('SELECT 1 FROM model WHERE session=? LIMIT 1').get(session) }
   }

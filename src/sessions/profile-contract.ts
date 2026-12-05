@@ -3,6 +3,9 @@ export interface UsageMetrics {
  knownUsageCalls: number
  unknownUsageCalls: number
  inputTokens: number | null
+ cachedTokens: number | null
+ cacheWriteTokens: number | null
+ cacheHitRate: number | null
  outputTokens: number | null
  totalTokens: number | null
  toolCalls: number

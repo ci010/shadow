@@ -85,6 +85,7 @@ import { InputRequests } from './input-requests.ts'
 import { YieldError, type InputRequest } from './input-request.ts'
 import { isNativeCallInvocation, allowedSubagentModes, isExecutionMode, type ExecutionMode } from './execution-mode.ts'
 import { delegationOwner } from './execution-scope.ts'
+import { statsIndex } from './stats-index.ts'
 import { addTokenUsage, parseTokenUsage, readTokenUsage } from './usage.ts'
 import { CallTools } from './call-tools.ts'
 import { prepareSessionRecovery, SessionResumeError } from './recovery.ts'
@@ -3729,6 +3730,43 @@ export class SessionManager {
   async getProjectUsage(signal?: AbortSignal) {
     if (!this.deps.projectId) throw new Error('Project scope required')
     return readProjectUsage(this.store, await this.listHistoryStates(), this.deps.projectId, Date.now(), signal)
+  }
+
+  async getRecentRequests(sessionId: string, limit = 50, signal?: AbortSignal) {
+    const state = await this.readSessionState(sessionId)
+    if (!state || state.projectId !== this.deps.projectId) return undefined
+    const stats = statsIndex(this.store)
+    if (stats) return stats.recentRequests(sessionId, limit)
+    const rows: Array<{
+      at: string | null; model: string | null; inputTokens: number | null; cachedTokens: number | null
+      cacheWriteTokens: number | null; cacheHitRate: number | null; outputTokens: number | null
+      durationMs: number | null; outcome: string | null
+    }> = []
+    const seen = new Set<string>()
+    for (let index = 0; index <= state.segmentIndex; index++) {
+      signal?.throwIfAborted()
+      for await (const record of this.store.readSessionLog(physicalSessionId(state, index))) {
+        signal?.throwIfAborted()
+        if (record.type !== 'model_usage' || record.sessionId !== state.sessionId || typeof record.id !== 'string') continue
+        if (seen.has(record.id)) continue
+        seen.add(record.id)
+        const usage = parseTokenUsage(record.usage)
+        const cachedTokens = usage?.cachedTokens ?? null
+        const cacheBase = usage?.cachedTokens !== undefined ? (usage.cacheReportedPromptTokens ?? usage.promptTokens) : 0
+        rows.push({
+          at: typeof record.timestamp === 'string' ? record.timestamp : null,
+          model: typeof record.model === 'string' ? record.model : null,
+          inputTokens: usage?.promptTokens ?? null,
+          cachedTokens,
+          cacheWriteTokens: usage?.cacheWriteTokens ?? null,
+          cacheHitRate: cachedTokens !== null && cacheBase > 0 ? Math.round((cachedTokens / cacheBase) * 1000) / 1000 : null,
+          outputTokens: usage?.completionTokens ?? null,
+          durationMs: typeof record.durationMs === 'number' ? record.durationMs : null,
+          outcome: typeof record.outcome === 'string' ? record.outcome : null,
+        })
+      }
+    }
+    return rows.slice(-limit)
   }
 
   async getProfileUsage(sessionIds: string[], from: number, asOf: number, signal?: AbortSignal, includeDescendants = true) {

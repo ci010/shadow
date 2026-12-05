@@ -35,7 +35,8 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
           '- `v:stats/project` — Current Project aggregate usage (rolling 24h and total).',
           ...(indexed ? ['- `v:stats/model-requests` — Measured logical model requests, attempts, latency and cache metrics.'] : []),
           ...(context.admin && indexed ? ['- `v:stats/memory-recall` — Top successful Memory reads, split by source (admin only).'] : []),
-          '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage (own and including descendants), e.g. `v:stats/sessions/web%3Aexample`.',
+          '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage summary (tokens, cache hit rate, tool calls), e.g. `v:stats/sessions/web%3Aexample`.',
+          '- `v:stats/sessions/<URL-encoded logical ID>/requests` — Recent per-request model call metrics (time, model, input/cached/output tokens, cacheHitRate, durationMs).',
           '- `v:stats/automations/<URL-encoded feature ID>` — Automation feature aggregate (rolling 24h), e.g. `v:stats/automations/system%3Awork-organizer`.',
         ]
         return lines.join('\n')
@@ -49,6 +50,15 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
       if (path === 'project') {
         const { limitations: _limitations, ...projectStats } = await profiles.project(context.signal)
         return JSON.stringify(projectStats, null, 2)
+      }
+      const reqMatch = /^sessions\/([^/]+)\/requests$/.exec(path)
+      if (reqMatch) {
+        let id: string
+        try { id = decodeURIComponent(reqMatch[1]!) } catch { throw new Error('Invalid encoded stats ID.') }
+        if (!id || /[\/\\\x00-\x1f]/.test(id) || id === '.' || id === '..') throw new Error('Invalid stats ID.')
+        const requests = await sessions.getRecentRequests(id, 50, context.signal)
+        if (!requests) throw new Error('Unknown current-Project statistics.')
+        return JSON.stringify({ sessionId: id, limit: 50, requests }, null, 2)
       }
       const match = /^(sessions|automations)\/([^/]+)$/.exec(path)
       if (!match) throw new Error('Invalid stats path.')
