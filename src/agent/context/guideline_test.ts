@@ -163,16 +163,17 @@ test('general retains evidence, delegation ownership and message conventions', a
   const general = (await getBuiltinAgentTypes()).find(agent => agent.name === 'general')!
   const ctx = {
     ...makeContext(general, false), promptVersion: 'v2' as const,
-    offeredTools: new Set(['read', 'write', 'ask', 'subagent', 'message']),
+    offeredTools: new Set(['read', 'write', 'ask', 'subagent', 'call', 'message']),
   }
   const prompt = (await guidelineProvider().getPromptSection(ctx))!.replace(/\s+/g, ' ')
   for (const rule of [
     /Do not turn a review into a change, or a draft into an applied change, unless asked/,
     /Verify the premise, explain the user-facing consequence, and recommend an option/,
-    /Explore → implement → verify is not a required pipeline/,
-    /prefer `call`.*inherited context matters.*evidence-backed result rather than the process/,
-    /Prefer an asynchronous task when you can continue independent work/,
-    /ongoing coordination, fresh context, or managed review/,
+    /Handle small, local lookups or single-file checks directly/,
+    /Use `call` to keep this conversation's context clean.*prefix cache.*evidence-backed result/,
+    /Do not force a rigid explore → implement → verify pipeline on trivial tasks/,
+    /Use `subagent` for multi-file implementation, independent parallel modules/,
+    /ongoing coordination, or managed review/,
     /Ordinary task or call delegation needs no preliminary skill/,
     /read `v:skills\/orchestration` only to design or restructure complex parallel work/,
     /Separate sessions do not isolate files or roll back side effects/,

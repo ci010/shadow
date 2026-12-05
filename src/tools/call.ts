@@ -7,7 +7,7 @@ export class CallTool implements Tool {
   readonly name = 'call'
   readonly supportsLayerFSWorkdir = true
   readonly preserveOutput = true
-  readonly description = 'Run a blocking leaf in a snapshot of your context and return its result here. Inherits your role and inference settings. Invoke directly, not via a script. The child cannot ask, message, or delegate. Remote device workdirs are not supported.'
+  readonly description = 'Run a blocking, prefix-cached leaf in a snapshot of your context and return only its concise result here—isolating noisy intermediate reads/searches/test logs from this conversation. Best for broad read-only codebase/log research or independent post-edit verification/review. Inherits your role and inference settings; invoke directly (never via scripts). Cannot ask, message, or delegate; unsupported on remote device workdirs.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {

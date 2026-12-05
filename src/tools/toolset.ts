@@ -283,15 +283,19 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     instruction: ({ mode, parentSessionId, offers }) => {
       const parts: string[] = []
       const modes = allowedSubagentModes(mode, !!parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'subagent'))
-      if (offers('subagent') && (mode === 'session' || mode === 'task')) {
-        parts.push('Explore → implement → verify is not a required pipeline. If bounded exploration or independent verification is worth delegating, prefer `call` when it is supported for the current workdir, inherited context matters, and you need the evidence-backed result rather than the process. Do not select a mode solely from the agent\'s role.')
+      if ((offers('subagent') || offers('call')) && (mode === 'session' || mode === 'task')) {
+        if (modes.includes('call')) {
+          parts.push('Handle small, local lookups or single-file checks directly. Use `call` to keep this conversation\'s context clean when you need broad read-only research (scanning many files, logs, or hypotheses) or independent verification/review after multi-file or high-risk edits—it reuses the current context via prefix cache and returns only the evidence-backed result. Do not force a rigid explore → implement → verify pipeline on trivial tasks, and do not pick a mode solely from the agent\'s role.')
+        } else {
+          parts.push('Explore → implement → verify is not a required pipeline. Do not select a mode solely from the agent\'s role.')
+        }
         parts.push('Give each assignment a clear outcome, sources, scope, constraints, expected evidence and a stop condition. Split only independent scopes and stabilize shared interfaces before parallel edits. Ordinary task or call delegation needs no preliminary skill; read `v:skills/orchestration` only to design or restructure complex parallel work.')
       }
       if (modes.includes('task')) {
-        parts.push('Prefer an asynchronous task when you can continue independent work or the assignment needs ongoing coordination, fresh context, or managed review.\n\n`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn rather than waiting. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.')
+        parts.push('Use `subagent` for multi-file implementation, independent parallel modules, cross-workspace or remote-node work, or tasks needing fresh context, ongoing coordination, or managed review.\n\n`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn rather than waiting. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.')
       }
       if (modes.includes('call')) {
-        parts.push('`call` is blocking; it inherits context and returns through the originating tool invocation, without a completion event. Invoke `call` directly, never through scripts, when your next step depends on the blocking result.')
+        parts.push('`call` is blocking; it inherits context (prefix-cache friendly) and returns only its final answer through the originating tool invocation, without a completion event. Invoke `call` directly, never through scripts, when your next step depends on the blocking result.')
       }
       if (offers('task')) {
         parts.push('Only the designated reviewer may use `task(action:review,sessionId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
