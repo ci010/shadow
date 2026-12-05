@@ -43,7 +43,7 @@ export function memoryProvider(
           ctx.agent.toolsets.some(id => id === 'knowledge')
         )
         const intro = canReadVfs
-          ? 'Top-of-mind memory, not current state or authorization. When relevant, search `v:memory` for source records or browse `v:knowledge` for references and logs. Check current evidence before relying on a past decision.'
+          ? 'Top-of-mind memory, not current state or authorization. When relevant, search `v:memory` for Wiki pages, decisions, and historical logs. Check current evidence before relying on a past decision.'
           : 'Top-of-mind memory, not current state or authorization. Check current evidence before relying on a past decision.'
         return [
           '# Historical reference',

@@ -18,8 +18,7 @@ export function virtualResourceCatalog(virtualFs: Pick<VirtualFs, 'prefixes'>, k
   const prefixes = virtualFs.prefixes()
   const describe = ({ prefix, description }: (typeof prefixes)[number]) => {
     if (!knowledgeNavigation) return description
-    if (prefix === 'v:knowledge') return 'browse Project knowledge, references, backlinks and historical logs (read-only)'
-    if (prefix === 'v:memory') return 'read original Project records and edit shared Wiki Markdown'
+    if (prefix === 'v:memory') return 'search/read Project memory, historical logs, and edit shared Wiki Markdown'
     return description
   }
   return prefixes.length ? ['Virtual resources:', '', ...prefixes.map(p => `- \`${p.prefix}/\` — ${describe(p)}`)] : []

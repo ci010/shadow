@@ -208,8 +208,8 @@ test('general-v2 Session shortens the memory introduction without changing the r
   assert.match(concise, /## Memory lookup index/)
   assert.equal(content(concise), content(legacy))
   assert.match(concise, /Top-of-mind memory, not current state or authorization/)
-  assert.match(concise, /search `v:memory`.*browse `v:knowledge`/)
-  assert.doesNotMatch(concise, /Source scope:|explicit supersession/)
+  assert.match(concise, /search `v:memory` for Wiki pages, decisions, and historical logs/)
+  assert.doesNotMatch(concise, /v:knowledge|Source scope:|explicit supersession/)
   assert.match(legacy, /Source scope: session "web:fixture"/)
 })
 

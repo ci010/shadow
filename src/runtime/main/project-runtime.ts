@@ -90,7 +90,6 @@ import { ContextBuilder } from '../../agent/context/builder.ts'
 import { executionContractProvider, guidelineProvider } from '../../agent/context/guideline.ts'
 import { initiativeProvider } from '../../agent/context/initiative.ts'
 import { memoryProvider } from '../../agent/context/memory-provider.ts'
-import { createKnowledgeHandler } from '../../vfs/knowledge.ts'
 import { KnowledgeService } from '../../knowledge/service.ts'
 import { TopicService } from '../../sessions/topics.ts'
 import { topicsPlugin } from '../../sessions/topic-routes.ts'
@@ -1445,10 +1444,6 @@ export async function createProjectRuntime(
     isReservedName: name => name === 'import_tool' || name === 'install_tool' || importTool.isBuiltinName(name) || tools.has(name),
   })
   vfs.mount('v:config', 'Project MCP configuration: mcp.json', mcpConfigVfs.read, undefined, mcpConfigVfs.write)
-
-  const knowledgeVfs = createKnowledgeHandler(knowledgeService, project.id,
-    context => topics.assertActor(context.projectId, context.sessionId))
-  vfs.mount('v:knowledge', 'read-only knowledge/log navigation; read v:knowledge/overview', knowledgeVfs.read, knowledgeVfs.list)
 
   const memoryVfs = createMemoryHandler(workspace, project.id, (entry, ctx) => stats.recallMemory(entry, 'active', recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId)))
   vfs.mount(

@@ -4372,9 +4372,6 @@ export class SessionManager {
       parentSessionId: delegationOwner(state),
       initiativeId: state.initiativeId,
       contextResetAt: state.contextResetAt,
-      ...((state.mode ?? 'session') === 'session' && !state.automation ? {
-        sessionMetadata: selfSessionMetadata(state),
-      } : {}),
       ...sessionPromptLocality(state),
     }
     // Execution must retain unfinished tool calls; display/fork sanitization

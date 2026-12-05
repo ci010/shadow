@@ -274,15 +274,7 @@ Agents can discover the same retained records through
 edit IDs, paths, recorded times and exact tool-call history links when available;
 it never opens the current file. Only the current session’s index includes a `patchPath`.
 
-For knowledge, `v:knowledge/overview` documents bounded catalog, entry and
-explicit-reference/backlink navigation over the existing Project store. Original
-Wiki text remains at `v:memory/`; Skills remain separate at `v:skills/`.
-`v:knowledge/logs` discovers dated semantic logs, also queryable by recorded
-session origin, with When/What/Why and source line locators. New `log` receipts
-link a stable record view; old records use content-derived keys without migration.
-Missing sources remain unknown, and history never grants permission. The default
-`v:memory/` read is a short layered overview; explicit list mode (`flag: 'l'`),
-subdirectory reads and glob/grep still expose raw files, including edit ledgers.
+For knowledge and Wiki files, agents use `v:memory/` directly (with a short layered overview on `read("v:memory/")`, or explicit list mode `flag: 'l'`, subdirectory reads, and `glob`/`grep` for exhaustive discovery); Skills remain separate at `v:skills/`. Historical logs live at `v:memory/events/` (JSONL), and `log` returns the original file path and record ID. Missing sources remain unknown, and history never grants permission.
 
 The model receives a short receipt such as `OK edit +2 -1 edit=<id>`, plus match
 counts and any no-op or unavailable-diff notices. Filesystem edits require a

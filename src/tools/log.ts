@@ -109,6 +109,6 @@ export class LogTool implements Tool {
     return `Recorded log: ${who} — ${what}` +
       (why ? ` (why: ${why})` : '') +
       (challenge ? ` [challenge: ${challenge}]` : '') +
-      `\nReceipt: v:knowledge/logs/record/${dateStr}/id-${encodeURIComponent(id)}~1\nOriginal: v:memory/events/${dateStr}.jsonl`
+      `\nOriginal: v:memory/events/${dateStr}.jsonl (id: ${id})`
   }
 }

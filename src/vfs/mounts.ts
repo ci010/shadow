@@ -481,7 +481,7 @@ export function createMemoryHandler(workspace: string, projectId?: string, recal
 
   const read: VirtualFsHandler = async (subpath, context, options) => {
     if (projectId !== undefined && context.projectId !== projectId) throw new Error('Memory belongs to a different Project.')
-    if (!subpath || subpath === 'overview') return 'Project memory\n- Knowledge navigation: v:knowledge/overview\n- Wiki originals: v:memory/topics/ (and concepts/, decisions/, identities/, tools/)\n- Semantic logs: v:knowledge/logs; raw JSONL: v:memory/events/\n- Session context/raw edit ledgers: v:memory/sessions/; edit index: v:sessions/<id>/edits\n- Skills remain separate: v:skills/\nUse flag l, explicit directory reads, or glob/grep at v:memory/ for exhaustive raw discovery. Wiki Markdown writes remain unchanged.'
+    if (!subpath || subpath === 'overview') return 'Project memory\n- Wiki originals: v:memory/topics/ (and concepts/, decisions/, identities/, tools/)\n- Historical logs (JSONL): v:memory/events/\n- Session context/raw edit ledgers: v:memory/sessions/; edit index: v:sessions/<id>/edits\n- Skills remain separate: v:skills/\nUse flag l, explicit directory reads, or glob/grep at v:memory/ for exhaustive discovery. Wiki Markdown writes remain unchanged.'
     if (subpath.includes('..')) return 'Invalid path.'
     maintenance.assertReadable(`memory/${subpath}`)
     const target = subpath ? join(memoryRoot, subpath) : memoryRoot

@@ -54,8 +54,6 @@ export interface SessionPromptContext {
   offeredTools?: ReadonlySet<string>
   /** Stable Work ID for shared work context (from SessionState). */
   initiativeId?: string
-  /** Explicit display/goal metadata for the acting durable session, never authority. */
-  sessionMetadata?: { topic: string; focus: string; completed: boolean }
   /** Fresh-context boundary for automatically injected transient memory. */
   contextResetAt?: string
   /** Selected registered folder, independent of the effective workdir capability. */

@@ -248,7 +248,7 @@ test('current session JSON guidance is injected into ordinary and task system pr
   builder.register(guidelineProvider())
   const ctx = { ...makeContext(general, false), promptVersion: 'v2' as const, offeredTools: new Set(['read', 'write']) }
   const ordinary = await builder.buildSystemPrompt(ctx)
-  assert.match(ordinary, /Before substantive work on a new request, update `v:sessions\/self\.json` if the topic is empty or the session is marked completed/)
+  assert.match(ordinary, /Before substantive work on a new request, write `v:sessions\/self\.json` directly \(no need to read it first on a new session\)/)
   assert.match(ordinary, /`completed: false`/)
   assert.match(ordinary, /Acknowledgements and routine notices do not reopen the session/)
   assert.match(ordinary, /Before the final response, set `completed: true` when no further follow-up is needed/)

@@ -284,7 +284,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const baselineRuntime = section(ui, 'runtime')
         const candidateRuntime = section(candidate, 'runtime')
         assert.match(baselineRuntime, /ask\(kind=decision\)|Advanced answering/)
-        assert.match(candidateRuntime, /Use the latest applicable Work facts/)
+        assert.doesNotMatch(candidateRuntime, /Use the latest applicable Work facts|Agent Role|Execution Mode|Self metadata/)
         assert.doesNotMatch(candidateRuntime, /ask\(kind=|Advanced answering|Allowed Delegation Modes|No new native thread|message tool communicates/)
         for (const runtime of [baselineRuntime, candidateRuntime]) {
           assert.match(runtime, /Output format: markdown; code blocks: supported[.;] tables: supported/i)

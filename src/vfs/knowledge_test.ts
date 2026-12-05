@@ -41,9 +41,8 @@ test('knowledge VFS uses canonical originals, explicit relations, visibility and
   await appendFile(file, '{"what":"new"}\n')
   assert.equal((await vfs.resolve(records[0].reference, context)), JSON.stringify(records[0], null, 2))
   const receipt = await new LogTool(root).execute({ who: 'worker', what: 'done' }, context)
-  const reference = /Receipt: (\S+)/.exec(receipt)![1]
-  assert.equal(JSON.parse((await vfs.resolve(reference, context))!).what, 'done')
-  assert.ok((await vfs.list('v:knowledge/logs', context))!.some(item => item.path === reference))
+  assert.match(receipt, /Original: v:memory\/events\/\d{4}-\d{2}-\d{2}\.jsonl \(id: .+\)/)
+  assert.doesNotMatch(receipt, /v:knowledge\//)
   assert.match((await vfs.list('v:knowledge/logs/session/web%3Aone', context))![0].content, /done/)
   for (const suffix of ['catalog?limit=101', 'catalog?limit=0', 'catalog?offset=-1', 'catalog?offset=1&offset=2', 'catalog?bad=1', 'entry/%zz', 'entry/../../other']) {
     assert.throws(() => handler.read(suffix, context))
@@ -54,8 +53,8 @@ test('knowledge VFS uses canonical originals, explicit relations, visibility and
   const remote = { ...context, remoteWorkdir: { get executor() { throw new Error('must not execute') } } } as unknown as ExecutionContext
   assert.equal(JSON.parse(String(handler.read('catalog', remote))).total, 4)
   const memory = createMemoryHandler(root, 'p')
-  assert.match(String(await memory.read('', context)), /v:knowledge/)
-  assert.doesNotMatch(String(await memory.read('', context)), /one.files/)
+  assert.match(String(await memory.read('', context)), /v:memory\/topics\//)
+  assert.doesNotMatch(String(await memory.read('', context)), /v:knowledge|one\.files/)
   assert.ok((await memory.list(context)).some(item => item.name.endsWith('.files.jsonl')))
   assert.ok((await memory.directory('', context))!.items.some(item => item.endsWith('.files.jsonl')))
   vfs.mount('v:memory', 'memory', memory.read, memory.list, memory.write, memory.directory)
@@ -106,12 +105,10 @@ test('session edit index preserves history authorization and current-session pat
   await assert.rejects(async () => denied.read('self/files', context), /history denied/)
 })
 
-test('runtime composition advertises only the short discovery mount and preserves raw memory list routing', async () => {
+test('runtime composition omits v:knowledge from model VFS and preserves raw memory list routing', async () => {
   const source = await readFile(new URL('../runtime/main/project-runtime.ts', import.meta.url), 'utf8')
-  assert.match(source, /createKnowledgeHandler\(new KnowledgeService\(workspace, skills\), project.id,/)
-  assert.match(source, /context => topics.assertActor\(context.projectId, context.sessionId\)/)
-  assert.match(source, /vfs.mount\('v:knowledge', 'read-only knowledge\/log navigation; read v:knowledge\/overview', knowledgeVfs.read, knowledgeVfs.list\)/)
-  assert.match(source, /memoryVfs.write,\s+memoryVfs.directory/)
+  assert.doesNotMatch(source, /vfs\.mount\('v:knowledge'/)
+  assert.match(source, /memoryVfs\.write,\s+memoryVfs\.directory/)
 })
 
 test('knowledge projection rejects oversized navigation, cancelled actors and excessive records', () => {

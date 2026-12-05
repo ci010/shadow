@@ -3,8 +3,6 @@ exports[`compact runtime metadata preserves destination topology and human ident
 
 - **Channel**: web
 - **Chat ID**: metadata
-- **Agent Role**: general
-- **Execution Mode**: session
 - **Allowed Delegation Modes**: task, call
 - **Current User ID**: alice
 - **Audience**: Direct conversation; normal assistant behavior.
