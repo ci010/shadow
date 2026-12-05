@@ -54,6 +54,8 @@ if(m.method==='tools/call')reply(m.id,{content:[{type:'text',text:'synthetic com
   assert.ok(cached)
   assert.equal(cached.conn.config.command, join(directory, 'agent-desktop'))
   assert.deepEqual(cached.conn.config.args?.slice(-1), ['mcp'])
+  const home = cached.conn.config.env?.AGENT_DESKTOP_HOME
+  assert.ok(home && home.startsWith(join(root, 'dmcp')) && home.length - root.length < 40, `Expected compact desktop home under root/dmcp, got ${home}`)
   const result = await new InvokeTool(importer).execute({ name: 'agent-desktop__desktop_snapshot', args: { scope: 'synthetic' } }, context)
   assert.match(JSON.stringify(result), /synthetic complete/)
   assert.match(JSON.stringify(result), /original/)

@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import type { McpServerConfig } from '../config/schema.ts'
@@ -44,12 +44,29 @@ export class DesktopDeviceGate {
 }
 export const desktopDeviceGate = new DesktopDeviceGate()
 
+function shortDesktopId(): string {
+  return randomBytes(6).toString('hex')
+}
+
+function desktopHomeDir(baseDir: string, scopeKey: string, id: string): string {
+  const scope = createHash('sha256').update(scopeKey).digest('hex').slice(0, 12)
+  return join(baseDir, 'dmcp', `${scope}-${id}`)
+}
+
 export class DesktopConnection extends McpConnection {
   private desktopTransport?: DesktopStdioTransport
   constructor(config: McpServerConfig, private gate: DesktopDeviceGate,
     private validate: (context: ExecutionContext) => void = () => {},
     private grace?: { eof: number; term: number }) { super(config) }
   override validateContext(context: ExecutionContext): void { this.validate(context) }
+  override async disconnect(): Promise<void> {
+    try {
+      await super.disconnect()
+    } finally {
+      const home = this.config.env?.AGENT_DESKTOP_HOME
+      if (home) await rm(home, { recursive: true, force: true }).catch(() => {})
+    }
+  }
   protected override async createTransport(config: McpServerConfig, signal: AbortSignal) {
     signal.throwIfAborted()
     // Do not load workspace dotenv or inherit desktop scope/preload injection.
@@ -115,11 +132,11 @@ export function managedDesktopSource(projectId: string, workspace: string,
     const existing = bindings.get(context.tools)
     if (existing && existing.sessionId !== context.sessionId) throw new ToolNoEffectError('Desktop MCP conversation binding mismatch')
     if (!existing) {
-      const scope = createHash('sha256').update(`${projectId}\0${context.sessionId}`).digest('hex')
-      const id = randomUUID()
+      const id = shortDesktopId()
       bindings.set(context.tools, { sessionId: context.sessionId, config: {
         name: 'agent-desktop', description: DESKTOP_DESCRIPTION, transport: 'stdio', command,
-        args: ['--session', id, 'mcp'], env: { AGENT_DESKTOP_HOME: join(workspace, 'desktop-mcp', scope, id), AGENT_DESKTOP_AGENT_ID: id },
+        args: ['--session', id, 'mcp'],
+        env: { AGENT_DESKTOP_HOME: desktopHomeDir(workspace, `${projectId}\0${context.sessionId}`, id), AGENT_DESKTOP_AGENT_ID: id },
       } })
     }
   }
@@ -145,12 +162,12 @@ export function managedDesktopSource(projectId: string, workspace: string,
 }
 
 /** Child-owned managed desktop launch; paired workdir admission is checked by the caller. */
-export async function createManagedDesktopConnection(root: string) {
+export async function createManagedDesktopConnection(baseDir: string, scopeKey: string = randomUUID()) {
   const assetsRoot = fileURLToPath(new URL('../../', import.meta.url))
   desktopDeviceGate.assertReady()
   await verifyAgentDesktopAssets(assetsRoot)
-  const id = randomUUID()
-  const home = join(root, 'desktop-mcp', id)
+  const id = shortDesktopId()
+  const home = desktopHomeDir(baseDir, scopeKey, id)
   await mkdir(home, { recursive: true, mode: 0o700 })
   const command = join(agentDesktopDirectory(assetsRoot, process.platform, process.arch), process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
   const config = { name: 'agent-desktop', transport: 'stdio' as const, command,

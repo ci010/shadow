@@ -126,10 +126,10 @@ export async function startProductionChildRuntime(
       }
     }
     if (source === 'agent-desktop') {
-      const root = browserRoot(request.projectScope!)
+      if (!/^[a-f0-9]{32}$/.test(request.projectScope ?? '')) throw new Error('Invalid desktop Project scope')
       return {
         config: { name: source, transport: 'stdio' as const },
-        managed: () => createManagedDesktopConnection(root),
+        managed: () => createManagedDesktopConnection(paths.dataDir, `${pairingScope}\0${request.projectScope!}`),
       }
     }
     if (source === 'chrome-devtools') {
