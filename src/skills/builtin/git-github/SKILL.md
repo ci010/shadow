@@ -1,7 +1,6 @@
 ---
 name: git-github
 description: "Use the pinned safegit CLI alias for commits/pushes; prefer gh for GitHub research."
-core: true
 metadata:
   category: tools
 ---

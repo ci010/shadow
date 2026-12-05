@@ -1,7 +1,6 @@
 ---
 name: layerfs
 description: "Thin LayerFS integration: ordinary workspace tools, immutable resource registration, and official SDK workflows through exec."
-core: true
 metadata:
   category: tools
 ---

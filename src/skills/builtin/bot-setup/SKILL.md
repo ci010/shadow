@@ -1,8 +1,6 @@
 ---
 name: bot-setup
 description: Set up current Project platform connections in Web Chat with private credential entry and WeChat QR login.
-metadata:
-  core: true
 ---
 
 # Bot connections in Chat

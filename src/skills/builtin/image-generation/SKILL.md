@@ -1,23 +1,27 @@
 ---
 name: image-generation
-description: "Generate an inline image in private Shadow Web chat using a saved OpenRouter provider. Use the on-demand generate_image tool for text-to-image with fresh owner confirmation; not for local Stable Diffusion, image editing, or saving workspace files."
+description: "Generate or edit images: remote text-to-image via OpenRouter (generate_image) in private Shadow Web, or local generation, editing and video via v:skills/diffusion-cpp."
+core: true
 metadata:
   category: tools
 ---
 
-# Generate an image in chat with OpenRouter
+# Image generation
 
-Use this workflow only when the owner explicitly asks to generate an image in a new message in a local, private Shadow Web conversation. This is a paid provider route, not a way to silently satisfy a request for local generation. For local generation or supported reference-image editing, see `v:skills/diffusion-cpp`.
+Choose the route first — do not silently substitute one for the other:
 
-1. Prepare the exact prompt to send (nonempty, up to 2,000 characters). Include only what the owner wants sent to OpenRouter; do not copy private conversation or workspace context into it by default.
-2. Call the built-in dynamic tool directly through the gateway:
+- **Remote (`generate_image`, OpenRouter)**: quick paid text-to-image in a local, private Shadow Web chat when the user wants an inline image and does not ask for local execution, reference-image editing, or workspace files.
+- **Local (`v:skills/diffusion-cpp`)**: read `v:skills/diffusion-cpp` when the user wants local/offline generation, privacy (no external upload), image editing or reference images, video/audio, local weights, workspace files, or when running in BOT, automation, delegated, remote-device, or LayerFS turns.
 
-   ```js
-   invoke_tool({ name: "generate_image", args: { prompt: "A watercolor fox in a snowy pine forest" } })
-   ```
+## Remote OpenRouter (`generate_image`)
 
-   Omit `provider` and `model` to use the saved `openrouter` connection and `bytedance-seed/seedream-4.5`. If the owner requests another saved OpenRouter connection or image model, pass the exact ID. The image model is independent of the chat model. The live contract is at `v:tools/generate_image`; no script or separate import is required.
-3. The tool opens its own confirmation with the exact prompt, provider and model. Wait for it. Do not separately ask for payment approval, infer approval from chat text, or send an OpenRouter request yourself. Decline, cancellation or expiry sends nothing. If the provider is missing, direct the owner to the saved provider settings; never request an API key in chat.
-4. On success, the image is already attached to the chat tool result; no workspace file is created. If the outcome is uncertain, charges may have occurred. Report the uncertainty and check the provider outcome before considering a new attempt; never retry automatically.
+Contract: `v:tools/generate_image`. Call directly without extra scripts or imports:
 
-This path generates one text-to-image raster attachment. It does not accept reference images, edit images, or run from BOT, automation, delegated, remote-device, or LayerFS turns. It does not fall back to another provider or a local model.
+```js
+invoke_tool({ name: "generate_image", args: { prompt: "A watercolor fox in a snowy pine forest" } })
+```
+
+- **Prompt**: nonempty, up to 2,000 chars; include only what the user wants sent to OpenRouter (no private context by default).
+- **Defaults**: omit `provider` and `model` for the saved `openrouter` connection and `bytedance-seed/seedream-4.5`; pass exact IDs only if requested.
+- **Confirmation**: the tool opens its own confirmation with the exact prompt, provider and model. Wait for it; do not ask separately or request an API key in chat.
+- **Result & errors**: returns one inline raster attachment (no workspace file). On uncertain outcome, charges may have occurred — report and check before another attempt; never retry automatically.

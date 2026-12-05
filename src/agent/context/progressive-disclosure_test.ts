@@ -28,6 +28,16 @@ test('explicit skill links deduplicate discovery regardless of provider order, w
   }
 })
 
+test('explicit skill links deduplicate discovery and drop empty catalog wrappers', async () => {
+  const catalog = '## Skills\n<available_skills>\n  <skill name="orchestration">Teams</skill>\n</available_skills>'
+  const builder = new ContextBuilder('/workspace')
+  builder.register({ name: 'catalog', getPromptSection: () => catalog })
+  builder.register({ name: 'guide', getPromptSection: () => 'For teams read `v:skills/orchestration`.' })
+  const result = await builder.buildSystemPromptDetails(ctx)
+  assert.doesNotMatch(result.systemPrompt, /<available_skills>/)
+  assert.match(result.systemPrompt, /## Skills/)
+})
+
 test('generic directories and resource links do not suppress a skill hint', async () => {
   const builder = new ContextBuilder('/workspace')
   builder.register({ name: 'fixture', getPromptSection: () => '`v:skills/` and `v:skills/other/reference.md`\n<available_skills>\n<skill name="other">Read v:skills/other</skill>\n</available_skills>' })

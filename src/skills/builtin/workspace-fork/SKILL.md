@@ -1,7 +1,6 @@
 ---
 name: workspace-fork
 description: "Work in workspace forks/Git worktrees: select the right workspace, reuse pnpm dependencies safely, verify and hand off without implicit integration or cleanup."
-core: true
 metadata:
   category: tools
 ---

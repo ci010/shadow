@@ -125,13 +125,17 @@ export async function startProductionChildRuntime(
         } }
       }
     }
-    if (source === 'chrome-devtools' || source === 'agent-desktop') {
-      const { grant, cwd } = resolveChildManagedMcpGrant(mcpConfig, reference.credentialId, request, source, registeredWorkdirs)
-      const root = join(paths.dataDir, 'managed-mcp-v1', pairingScope, request.projectScope!)
-      const config = { name: source, transport: 'stdio' as const }
-      if (source === 'agent-desktop') {
-        return { config, managed: () => createManagedDesktopConnection(root) }
+    if (source === 'agent-desktop') {
+      const root = browserRoot(request.projectScope!)
+      return {
+        config: { name: source, transport: 'stdio' as const },
+        managed: () => createManagedDesktopConnection(root),
       }
+    }
+    if (source === 'chrome-devtools') {
+      const { grant, cwd } = resolveChildManagedMcpGrant(mcpConfig, reference.credentialId, request, source, registeredWorkdirs)
+      const root = browserRoot(request.projectScope!)
+      const config = { name: source, transport: 'stdio' as const }
       if (grant.browser) {
         const choice = grant.browser
         return { config, managed: async () => {

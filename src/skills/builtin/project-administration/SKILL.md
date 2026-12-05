@@ -2,7 +2,6 @@
 name: project-administration
 description: Configure directory BOTs, direct binding permissions and private credentials from an authenticated owner Web conversation.
 admin: true
-core: true
 ---
 # Project administration
 

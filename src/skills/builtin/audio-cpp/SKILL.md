@@ -1,7 +1,6 @@
 ---
 name: audio-cpp
 description: "Set up, inspect and use optional local audio.cpp ASR/TTS; download verified binaries and GGUF models including a ModelScope route for China; diagnose model, backend and CLI option problems."
-core: true
 metadata:
   category: tools
 ---

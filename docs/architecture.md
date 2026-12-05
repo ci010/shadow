@@ -2131,11 +2131,12 @@ workspace skills can shadow them and are watched for changes. Metadata supports
 platform/architecture, category/core presentation, and admin visibility.
 These filters are not an execution sandbox for scripts referenced by a skill.
 `SkillDisclosure` limits the entire metadata summary to 1,200 estimated tokens:
-capped core hints, session LRU, then Project recency/cold fallback. Learned Skills
-participate; admin filtering happens before ranking. Successful exact reads and
-saves record use, not discovery or prompt rebuilding. Recency is memory-only,
-bounded per Project/session, and never removes files or active tools. Search
-continues to expose the complete permitted catalog.
+capped core hints, session LRU, then Project recency (without alphabetical cold
+fill). Learned Skills participate when recently used; admin filtering happens
+before ranking. Successful exact reads and saves record use, not discovery or
+prompt rebuilding. Recency is memory-only, bounded per Project/session, and
+never removes files or active tools. Search and `read("v:skills/")` continue to
+expose the complete permitted catalog.
 
 Separately, `read({ path: "v:skills/.stats" })` exposes Project-local Skill
 recall totals to administrators. The counter persists across restarts and counts

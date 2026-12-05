@@ -70,7 +70,7 @@ test('document safety chain snapshots all preimages, CAS seeds, durable retireme
   assert.equal(f.service.status()?.phase, 'prepared')
   assert.equal(new MaintenanceGate(home).status().operation?.phase, 'reserved')
   await peer.load() // Real watcher reload while selected entries are hidden.
-  assert.doesNotMatch(await new MemoryStore(home).readKeywords(), /archive —|seed —/)
+  assert.doesNotMatch(await new MemoryStore(home).readKeywords(), /\b(?:archive|seed)\b/)
   assert.equal(f.skills.getSkillBody('archive-fixture'), undefined)
   await assert.rejects(async () => vfs.read('topics/archive.md', ctx), /Retired document/)
   await assert.rejects(async () => vfs.write('topics/retain.md', { content: 'racing write' }, ctx), /fence active/)
@@ -92,7 +92,7 @@ test('document safety chain snapshots all preimages, CAS seeds, durable retireme
   const catalog = new KnowledgeService(home, f.skills).catalog()
   assert.ok(!catalog.entries.some(item => item.id === 'memory/topics/archive.md' || item.id === 'skills/archive-fixture/SKILL.md'))
   assert.ok(catalog.entries.some(item => item.id === 'memory/topics/retain.md'))
-  assert.doesNotMatch(await new MemoryStore(home).readKeywords(), /archive —/)
+  assert.doesNotMatch(await new MemoryStore(home).readKeywords(), /\barchive\b/)
   const inputs = await encapsulationInputs(home, ctx.signal)
   assert.ok(!inputs.some(item => item.path === 'memory/topics/archive.md'))
   assert.ok(inputs.some(item => item.path === 'memory/topics/seed.md'))

@@ -162,11 +162,14 @@ export class ContextBuilder {
       .map(match => match[1]))
     for (const section of sections) {
       section.content = section.content.replace(
-        /<available_skills>[\s\S]*?<\/available_skills>/g,
-        catalog => catalog.replace(
-          /^.*<skill name="([^"]+)">.*<\/skill>.*(?:\r?\n|$)/gm,
-          (entry, name: string) => disclosed.has(name) ? '' : entry,
-        ),
+        /\n?<available_skills>[\s\S]*?<\/available_skills>/g,
+        catalog => {
+          const filtered = catalog.replace(
+            /^.*<skill name="([^"]+)">.*<\/skill>.*(?:\r?\n|$)/gm,
+            (entry, name: string) => disclosed.has(name) ? '' : entry,
+          )
+          return /<skill name="/.test(filtered) ? filtered : ''
+        },
       )
       section.characters = section.content.length
     }

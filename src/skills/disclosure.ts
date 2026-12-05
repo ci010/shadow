@@ -14,7 +14,7 @@ const ENTRY_TOKEN_LIMIT = 120
 const GUIDANCE = [
   '## Skills',
   '',
-  'Skills describe reusable workflows. Below is a bounded selection, not the full catalog; omitted skills remain available.',
+  'Skills describe reusable workflows. Below is a bounded selection, not the full catalog; omitted skills remain available via `read("v:skills/")` or `search({ path: "v:skills", ... })`.',
   '- read("v:skills/<name>") loads instructions and registers that skill\'s frontmatter tools for this session only.',
   '- read("v:skills/<category>") lists skills in a category.',
   '- read("v:skills/folder") lists current selected-folder skills; read("v:skills/folder/<name>") loads that scoped skill and registers its tools. Switching folders supersedes the old folder scope, not Project/global skills.',
@@ -40,6 +40,7 @@ function escapeXml(text: string): string {
 }
 
 function render(lines: string[], guidance: string): string {
+  if (!lines.length) return guidance
   return `${guidance}\n<available_skills>\n${lines.join('\n')}\n</available_skills>`
 }
 
@@ -109,9 +110,6 @@ export class SkillDisclosure {
 
   summary(visibleSkills: Skill[], sessionId?: string): string {
     const visible = new Map(visibleSkills.map(skill => [skill.meta.name, skill]))
-    const guidance = visible.has('three-playground')
-      ? `${GUIDANCE}\n- For 3D modeling, orbitable dioramas and animated miniature scenes (微缩景观), read("v:skills/three-playground"). Default to its file-based Three.js project with a JSON marker; no UI or subtle motion alone does not mean HTML. Respect explicit formats.`
-      : GUIDANCE
     const sorted = [...visibleSkills].sort((a, b) =>
       a.meta.name < b.meta.name ? -1 : a.meta.name > b.meta.name ? 1 : 0)
     const recent = (session: boolean): Skill[] => {
@@ -126,7 +124,6 @@ export class SkillDisclosure {
       ...sorted.filter(skill => skill.meta.core).slice(0, SKILL_DISCLOSURE_CORE_LIMIT),
       ...(sessionId === undefined ? [] : recent(true)),
       ...recent(false),
-      ...sorted.filter(skill => !skill.meta.core),
     ]
     const selected = new Set<string>()
     const lines: string[] = []
@@ -134,10 +131,10 @@ export class SkillDisclosure {
       if (selected.has(skill.meta.name)) continue
       selected.add(skill.meta.name)
       const line = entry(skill)
-      if (!line || tokens(render([...lines, line], guidance)) > SKILL_DISCLOSURE_TOKEN_LIMIT) continue
+      if (!line || tokens(render([...lines, line], GUIDANCE)) > SKILL_DISCLOSURE_TOKEN_LIMIT) continue
       lines.push(line)
       if (lines.length === SKILL_DISCLOSURE_ENTRY_LIMIT) break
     }
-    return render(lines, guidance)
+    return render(lines, GUIDANCE)
   }
 }

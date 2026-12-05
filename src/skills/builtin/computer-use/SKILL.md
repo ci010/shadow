@@ -3,8 +3,7 @@ name: computer-use
 description: >
   Use the built-in official agent-desktop MCP for desktop applications, screenshots,
   accessibility, input, clipboard and application launch within host OS permissions.
-metadata:
-  core: true
+core: true
 ---
 
 # Official desktop MCP
@@ -27,10 +26,9 @@ do not promise transient/redacted observations. Avoid collecting unrelated
 private content. Do not copy secrets into logs, messages or artifacts.
 
 Host-device authorization and agent-role tool permissions still apply. The source
-requires its owning Web conversation. For a selected Child workdir, initialize
-`agent-desktop` the same way after the Child operator explicitly grants desktop
-access for that pairing, Project and workdir. It runs on Child, never Main.
-For Main-local use, local execution must be enabled.
+requires its owning Web conversation. For a selected Child workdir on an approved
+paired Child device, initialize `agent-desktop` the same way; it runs on that
+Child, never Main. For Main-local use, local execution must be enabled.
 Use existing ask/confirmation semantics before consequential operations. Source
 initialization, session selection and a successful screenshot are not approval
 for destructive actions, sending messages, purchases or other consequential work.

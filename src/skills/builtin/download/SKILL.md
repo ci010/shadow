@@ -1,7 +1,6 @@
 ---
 name: download
 description: "Use Shadow's pinned, bundled aria2c for user-approved, resumable HTTPS downloads; select trusted revisions, verify SHA-256 and reuse existing caches before downloading."
-core: true
 metadata:
   category: tools
 ---

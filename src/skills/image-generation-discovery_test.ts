@@ -10,6 +10,8 @@ test('the bundled image-generation skill documents the dynamic OpenRouter route 
       await skills.load()
       const skill = skills.availableSkills().find(entry => entry.meta.name === 'image-generation')
       assert.ok(skill)
+      assert.equal(skill.meta.core, true)
+      assert.match(skills.getMetadataSummary(), /<skill name="image-generation">.*diffusion-cpp/)
       assert.match(skill.meta.description, /OpenRouter/)
       assert.ok(!skill.meta.tools?.length)
       for (const detail of ['invoke_tool({ name: "generate_image"', 'v:tools/generate_image', 'its own confirmation',

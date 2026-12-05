@@ -1,7 +1,6 @@
 ---
 name: diffusion-cpp
 description: "Use optional local stable-diffusion.cpp for Qwen Image 2.1 images/edits, legacy Qwen-Image-Edit, Anima, Z-Image-Turbo on constrained hardware, MiniMax-H3 audio/video, and MOSS-Image SFT as an opt-in preset (Base via upstream CLI only). Reuse existing weights first; inspect hardware, licenses, ModelScope downloads and CLI failures."
-core: true
 metadata:
   category: tools
 ---

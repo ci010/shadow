@@ -76,7 +76,7 @@ test('committed archive restarts into separately confirmed restoration with all 
   for (const snapshot of snapshotsBefore) assert.ok(readdirSync(projectStoragePath(home, 'state/learning/document-maintenance-v1/snapshots')).includes(snapshot))
   assert.match(peer.getSkillBody('archive-fixture')!, /Original full archive skill/)
   assert.match(peer.getSkillBody('seed-fixture')!, /Original full seed skill/)
-  assert.match(await new MemoryStore(home).readKeywords(), /archive — Archive/)
+  assert.match(await new MemoryStore(home).readKeywords(), /\barchive\b/)
   assert.ok(new KnowledgeService(home, f.skills).catalog().entries.some(entry => entry.id === 'memory/topics/archive.md'))
   const vfs = createMemoryHandler(home, projectId)
   assert.equal(await vfs.read('topics/archive.md', f.context), f.originals.get('memory/topics/archive.md')!.toString('utf8'))

@@ -400,13 +400,15 @@ Current remote support is deliberately limited:
   binding and tool arguments, never launch options or MCP credentials. Session
   reset releases connections; disconnect or 30 minutes idle invalidates them.
   Reset the session tools before reinitializing a stale ordinary binding.
-- To authorize managed tools, put the optional fields on the **same unique
-  grant** for that pairing, Project and workdir (`sources` can be omitted):
-  - `desktop: true` enables the bundled official `agent-desktop` on Child.
-    Initialize it from an authorized owning Web conversation with
-    `invoke_tool` (`source: "agent-desktop", args: {}`). It accesses the Child’s
-    logged-in desktop, subject to OS permissions and the usual consequence
-    confirmations. See [desktop use](computer-use.md).
+- Built-in managed `agent-desktop` on an approved paired Child device works
+  without a manual `child-mcp.json` grant: initialize it from an authorized
+  owning Web conversation with `invoke_tool` (`source: "agent-desktop", args: {}`)
+  while a Child workdir is selected. It accesses the Child’s logged-in desktop,
+  subject to OS permissions and the usual consequence confirmations. See
+  [desktop use](computer-use.md).
+- To authorize a managed browser profile via `child-mcp.json`, put `browser` on
+  the **same unique grant** for that pairing, Project and workdir (`sources` can
+  be omitted):
   - `browser` selects an explicitly approved local profile. Fields are
     `browser` (`chrome`, `edge`, `brave`, or `chromium`), `executablePath` and
     `userDataDir` (absolute **Child** paths, with `userDataDir` the profile

@@ -4,8 +4,7 @@ description: >
   Browser automation: navigate pages, forms, screenshots, network, console,
   slow pages, memory, audits and emulate devices; browser_setup guides connection
   to Project-shared copied-profile Chrome/Edge/Brave/Chromium; explicit CDP attach for Electron and custom layouts.
-metadata:
-  core: true
+core: true
 ---
 
 # Chromium CDP automation — Project-shared copied profiles

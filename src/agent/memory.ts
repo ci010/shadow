@@ -1,6 +1,6 @@
 import { MaintenanceGate } from './learning/maintenance-gate.ts'
 import { dirname, join } from 'node:path'
-import { appendFile, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { readFileIfExists, workspacePath } from '../utils/paths.ts'
 import { streamJsonlLines, streamJsonlObjects } from '../utils/jsonl.ts'
 
@@ -48,41 +48,6 @@ function formatLogTime(value?: string, fileDate?: string): string {
 
 function sanitizeMarkdownInline(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
-}
-
-/** A deliberately small metadata subset, not a YAML evaluator. Never infer from body prose. */
-function keywordPurpose(prefix: string, truncated: boolean): string {
-  const lines = prefix.replace(/^\uFEFF/u, '').split(/\r?\n/u)
-  // The final line may have been cut by the byte limit; only use complete lines.
-  if (truncated) lines.pop()
-  let bodyStart = 0
-  let description = ''
-  if (lines[0] === '---') {
-    const end = lines.indexOf('---', 1)
-    if (end < 0) return '' // Incomplete metadata must not become a body/title.
-    bodyStart = end + 1
-    for (let i = 1; i < end; i++) {
-      const match = /^description:[ \t]*(.*)$/u.exec(lines[i]!)
-      if (!match) continue
-      let value = match[1]!.trim()
-      if (/^[|>][-+]?$/u.test(value)) {
-        const parts: string[] = []
-        while (i + 1 < end && /^[ \t]+\S/u.test(lines[i + 1]!)) parts.push(lines[++i]!.trim())
-        value = parts.join(' ')
-      } else if (value.startsWith('"')) {
-        try { value = JSON.parse(value) as string } catch { value = '' }
-      } else if (/^'.*'$/u.test(value)) {
-        value = value.slice(1, -1).replace(/''/gu, "'")
-      } else if (/^[!&*[{]/u.test(value)) {
-        value = '' // Tags, aliases, anchors and collections are not strings here.
-      }
-      description = value
-      break
-    }
-  }
-  const title = lines.slice(bodyStart).find(line => /^#{1,6}\s+\S/u.test(line))?.replace(/^#{1,6}\s+/u, '') ?? ''
-  // Strip markup delimiters/control characters and flatten authored multiline text.
-  return boundedInline((description || title).replace(/[\x00-\x1f\x7f`<>]/gu, ' '), 80)
 }
 
 /**
@@ -320,10 +285,10 @@ export class MemoryStore {
 
   /**
    * A compact keyword index derived from the wiki-item files the scribe
-   * produces, **grouped by source category** (topics / identities / concepts /
-   * tools). Only filenames and bounded authored descriptions/titles are injected; content is fetched on
-   * demand via VFS (`v:memory/<group>/<kw>.md`). See MEM.md long-term index
-   * (main-agent-only, lazy lookup, grouped by source).
+   * produces, **grouped by source category** (decisions / topics / identities /
+   * concepts / tools). Only filenames (kebab-case keywords) are injected;
+   * content is fetched on demand via VFS (`v:memory/<group>/<kw>.md`). See
+   * MEM.md long-term index (main-agent-only, lazy lookup, grouped by source).
    */
   async readKeywords(maxPerGroup = 40): Promise<string> {
     const visibility = this.maintenance.visibilityRevision()
@@ -333,9 +298,6 @@ export class MemoryStore {
     // Hard ceilings apply even when a caller requests an unbounded group size.
     const perGroup = Number.isFinite(maxPerGroup) ? Math.min(40, Math.max(0, Math.floor(maxPerGroup))) : 40
     let remainingEntries = 100
-    // 1 KiB header read covers frontmatter + title for up to 100 entries within 128 KiB.
-    const HEADER_READ_BYTES = 1024
-    let remainingReadBytes = 128 * 1024
     let remainingChars = 12000 - heading.length
     for (const d of dirs) {
       let names: string[]
@@ -356,8 +318,7 @@ export class MemoryStore {
       // Most recently updated first; deterministic alphabetical tie-breaker.
       ranked.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.name.localeCompare(b.name))
 
-      const described: string[] = []
-      const plain: string[] = []
+      const keywords: string[] = []
       let groupChars = 0
       const headerOverhead = (groups.length ? 2 : 1) + d.length + 5 // "\n### <d>\n"
       for (const { name } of ranked.slice(0, perGroup)) {
@@ -366,36 +327,16 @@ export class MemoryStore {
         // Unusual names remain readable via VFS, but must not break index syntax.
         const keyword = name.slice(0, -3)
         if (keyword.length > 120 || /[\x00-\x1f`<>]/u.test(keyword)) continue
-        let purpose = ''
-        if (remainingReadBytes > 0) {
-          try {
-            const file = await open(join(this.memoryDir, d, name), 'r')
-            try {
-              const info = await file.stat()
-              if (info.isFile()) {
-                const buffer = Buffer.alloc(Math.min(HEADER_READ_BYTES, remainingReadBytes))
-                // Charge the requested size: failed/short reads cannot amplify the budget.
-                remainingReadBytes -= buffer.length
-                const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-                purpose = keywordPurpose(buffer.subarray(0, bytesRead).toString('utf8'), info.size > bytesRead)
-              }
-            } finally { await file.close() }
-          } catch { /* Missing/unreadable content still has a filename entry. */ }
-        }
-        const entry = purpose ? `- ${keyword} — ${purpose}` : keyword
-        const firstInGroup = described.length === 0 && plain.length === 0
-        const entryCost = (firstInGroup ? headerOverhead : 0) + (purpose ? entry.length + 1 : entry.length + (plain.length ? 2 : 3))
+        const firstInGroup = keywords.length === 0
+        const entryCost = (firstInGroup ? headerOverhead : 0) + keyword.length + (firstInGroup ? 3 : 2)
         if (groupChars + entryCost > remainingChars) continue
         groupChars += entryCost
         remainingEntries--
-        if (purpose) described.push(entry)
-        else plain.push(entry)
+        keywords.push(keyword)
       }
-      if (described.length || plain.length) {
+      if (keywords.length) {
         remainingChars -= groupChars
-        const lines = [`### ${d}`, ...described]
-        if (plain.length) lines.push(`- ${plain.join(', ')}`)
-        groups.push(lines.join('\n'))
+        groups.push(`### ${d}\n- ${keywords.join(', ')}`)
       }
     }
     this.maintenance.assertView(visibility)

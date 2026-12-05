@@ -6,11 +6,14 @@ import { readFile } from 'node:fs/promises'
 import { initialTimeline } from '../video/index.ts'
 import { prepareOtioProfile } from '../shared/otio-effects.ts'
 
-test('video editing is discoverable and teaches stateless OTIO file views', async () => {
+test('video editing is discoverable on demand and teaches stateless OTIO file views', async () => {
   const skills = await getBuiltinSkills()
   const skill = skills.get('video-editing')
   assert.ok(skill)
-  assert.match(new SkillDisclosure().summary([skill]), /video-editing/)
+  const disclosure = new SkillDisclosure()
+  assert.doesNotMatch(disclosure.summary([skill]), /video-editing/)
+  disclosure.markSkillUsed(skill, 's')
+  assert.match(disclosure.summary([skill], 's'), /video-editing/)
   assert.match(skill.body, /edit\.otio\/overview/)
   assert.match(skill.body, /No mount/)
   assert.match(skill.body, /lossy view/)

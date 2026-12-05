@@ -3,12 +3,15 @@ import { test } from 'node:test'
 import { SkillsManager } from './loader.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 
-test('new sessions can discover the optional image/video skill and its reuse-first instructions', async () => {
+test('optional image/video skill is discoverable on demand with reuse-first instructions', async () => {
   await withTempWorkspace(async workspace => {
     const skills = new SkillsManager(workspace)
     try {
       await skills.load()
-      assert.match(skills.getMetadataSummary(), /<skill name="diffusion-cpp">.*MiniMax-H3/)
+      const skill = skills.getSkill('diffusion-cpp')
+      assert.ok(skill)
+      assert.match(skill.meta.description, /MiniMax-H3/)
+      assert.doesNotMatch(skills.getMetadataSummary(), /<skill name="diffusion-cpp">/)
       const body = skills.getSkillBody('diffusion-cpp')
       assert.ok(body)
       assert.doesNotMatch(body, /\b(?:audio_cpp|diffusion_cpp|invoke_tool)\b/)

@@ -17,10 +17,10 @@ on the removed transient-observation/redaction behavior.
 
 Host-device authorization, local-executor enablement and role permissions remain
 in force. The source requires an owning Web conversation. For a selected Child
-workdir, the Child operator must explicitly grant `desktop: true` for that
-pairing, Project, and workdir; the official binary runs on that Child. See
-[Child MCP grants](tools-and-automations.md). A remote folder cannot silently
-operate Main's desktop. Consequential actions still use the
+workdir on an approved paired Child device, the official binary runs on that
+Child after normal workdir and session authorization, matching Main behavior
+without requiring a manual `child-mcp.json` grant. A remote folder cannot
+silently operate Main's desktop. Consequential actions still use the
 existing user confirmation flow before execution. OS permission changes and
 system dependency installation are never automatic. Browser MCP behavior is
 unchanged and remains independently available.

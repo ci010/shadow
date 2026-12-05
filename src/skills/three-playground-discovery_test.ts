@@ -53,13 +53,13 @@ async function buildExample(files: Record<string, string>, jsonAssets: Record<st
   }
 }
 
-test('general modeling is discoverable in a cold prompt only when the skill is visible', async () => {
+test('general modeling is discoverable on demand without hardcoding into cold prompts', async () => {
   const skills = await getBuiltinSkills()
   const disclosure = new SkillDisclosure()
-  const hint = 'read("v:skills/three-playground")'
-  assert.ok(disclosure.summary([...skills.values()]).includes(hint))
-  skills.delete('three-playground')
-  assert.ok(!disclosure.summary([...skills.values()]).includes(hint))
+  assert.ok(skills.has('three-playground'))
+  assert.ok(!disclosure.summary([...skills.values()]).includes('three-playground'))
+  disclosure.markSkillUsed(skills.get('three-playground')!, 's')
+  assert.ok(disclosure.summary([...skills.values()], 's').includes('<skill name="three-playground">'))
 })
 
 test('the bundled getting-started files build a GLB with individually editable lamp parts', async () => {

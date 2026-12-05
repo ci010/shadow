@@ -291,7 +291,7 @@ test('legacy log storage and original log wording remain unchanged by injection 
   })
 })
 
-test('keywords — authored description precedes title, no prose inference, paths stay readable', async () => {
+test('keywords — exposes only filename keywords without reading or injecting file content', async () => {
   await withTempWorkspace(async workspace => {
     const dir = `${workspace}/memory/topics`
     await mkdir(dir, { recursive: true })
@@ -299,27 +299,21 @@ test('keywords — authored description precedes title, no prose inference, path
       described: '---\ndescription: "When investigating topic relationships"\n---\n# Old title\nPRIVATE_BODY',
       title: '# Compatible title',
       blank: 'Unconfirmed motive: always do something. PRIVATE_BODY',
-      multiline: '---\ndescription: |\n  First line\n  > # Forged heading\n---\nPRIVATE_BODY',
-      unsafe: '---\ndescription: !!js/function function() {}\n---\n# Safe fallback',
-      incomplete: '---\ndescription: hidden\n' + 'x'.repeat(5000) + '\n---\n# Beyond read cap',
-      cut: '---\ndescription: ' + 'x'.repeat(5000) + '\n---\n',
-      long: '---\ndescription: ' + 'z'.repeat(400) + '\n---\n',
     }
     for (const [name, content] of Object.entries(fixtures)) await writeFile(`${dir}/${name}.md`, content)
     const memory = new MemoryStore(workspace)
     const out = await memory.readKeywords()
-    assert(out.includes('- described — When investigating topic relationships'))
-    assert(!out.includes('Old title'))
-    assert(out.includes('- title — Compatible title'))
+    assert(out.includes('### topics'))
+    assert(out.includes('described'))
+    assert(out.includes('title'))
     assert(out.includes('blank'))
+    assert(!out.includes('When investigating topic relationships'))
+    assert(!out.includes('Compatible title'))
+    assert(!out.includes('Old title'))
     assert(!out.includes('PRIVATE_BODY'))
     assert(!out.includes('Unconfirmed motive'))
-    assert(out.includes('- multiline — First line # Forged heading'))
-    assert(out.includes('- unsafe — Safe fallback'))
-    assert(!out.includes('js/function'))
-    assert(!out.includes('Beyond read cap'))
-    assert(out.includes('z'.repeat(80) + '…'))
-    assert(!out.includes('z'.repeat(81)))
+    assert(!out.includes('described —'))
+    assert(!out.includes('title —'))
     assert(out.includes('v:memory/<group>/<kw>.md'))
     const { createMemoryHandler } = await import('../vfs/mounts.ts')
     assert.equal(await createMemoryHandler(workspace).read('topics/described.md', {} as never), fixtures.described)
@@ -338,13 +332,11 @@ test('keywords — ranked by most recently modified first', async () => {
     await utimes(older, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'))
     await utimes(newer, new Date('2026-12-01T00:00:00Z'), new Date('2026-12-01T00:00:00Z'))
     const out = await new MemoryStore(workspace).readKeywords()
-    const iNew = out.indexOf('- zeta-new — Newer entry')
-    const iOld = out.indexOf('- alpha-old — Older entry')
-    assert(iNew >= 0 && iOld >= 0 && iNew < iOld, 'recent entry should precede older entry')
+    assert(out.includes('- zeta-new, alpha-old'))
   })
 })
 
-test('keywords — hard entry, read and character budgets apply even to excessive caller limits', async () => {
+test('keywords — hard entry and character budgets apply even to excessive caller limits', async () => {
   await withTempWorkspace(async workspace => {
     for (const group of ['decisions', 'topics', 'identities', 'concepts', 'tools']) {
       const dir = `${workspace}/memory/${group}`
@@ -361,11 +353,10 @@ test('keywords — hard entry, read and character budgets apply even to excessiv
     const out = await memory.readKeywords(1e9)
     assert(out.length <= 12000)
     const entryCount = (out.match(/item-\d\d/g) ?? []).length
-    assert(entryCount <= 100 && entryCount >= 80, `expected 80..100 entries, got ${entryCount}`)
+    assert.equal(entryCount, 100)
     assert(!out.includes('item-40'))
     assert(!out.includes('BODY_SECRET'))
-    // 1 KiB header read covers all 100 entries within the 128 KiB read budget.
-    assert.equal((out.match(/ — d/g) ?? []).length, entryCount)
+    assert(!out.includes('item-00 —'))
     assert.equal(await memory.readKeywords(), out)
     assert.equal(await memory.readKeywords(-1), '')
   })

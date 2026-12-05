@@ -16,7 +16,8 @@ test('Git/GitHub CLI skill is bundled and discoverable without installing CLIs',
         assert.ok(skill.includes(detail), detail)
       }
       assert.doesNotMatch(skill, /v:tools\/safegit|invoke_tool/)
-      assert.ok(skills.getMetadataSummary().includes('git-github'))
+      assert.ok(skills.getSkill('git-github'))
+      assert.doesNotMatch(skills.getMetadataSummary(), /<skill name="git-github">/)
     } finally { await skills.stopWatching() }
   })
 })

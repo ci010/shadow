@@ -2,7 +2,6 @@
 name: signal-sources
 description: Author and reload programmable REST/HTML SignalSourceProviders with shared instances and per-session processors. Use for external changes such as a GitHub issue closing.
 metadata:
-  core: true
   category: scheduling
 ---
 

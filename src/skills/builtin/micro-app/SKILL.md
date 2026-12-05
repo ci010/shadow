@@ -1,7 +1,6 @@
 ---
 name: micro-app
 description: "Build, update and publish apps specifically for Shadow Apps, using its manifest, owner-reviewed runtime and optional SDK/backend. Use when the user requests a Shadow-hosted app or has chosen that delivery format. Not for ordinary websites, standalone HTML pages, UI prototypes, or existing Web projects; repeat use alone is not a trigger."
-core: true
 metadata:
   category: tools
 ---
