@@ -27,7 +27,18 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
     },
     read: async (path, context) => {
       authorize(context)
-      if (!path) return (indexed ? 'Calendar usage: v:stats/usage; measured request metrics: v:stats/model-requests.' + (context.admin ? ' Memory recall: v:stats/memory-recall.' : '') + '\n' : '') + 'On-demand aggregate statistics. Read v:stats/project, v:stats/sessions/<URL-encoded logical ID>, or v:stats/automations/<URL-encoded feature ID>. Search lists metadata only; read computes bounded statistics.\n' + (await entries()).map(entry => `v:stats/${entry.name}`).join('\n')
+      if (!path) {
+        const lines = [
+          'On-demand aggregate statistics for the current Project. Search (`search` glob on `v:stats`) lists available session/automation metadata; read computes bounded statistics.',
+          '- `v:stats/usage` — Calendar usage and first streamed answer text latency.',
+          '- `v:stats/project` — Current Project aggregate usage (rolling 24h and total).',
+          ...(indexed ? ['- `v:stats/model-requests` — Measured logical model requests, attempts, latency and cache metrics.'] : []),
+          ...(context.admin && indexed ? ['- `v:stats/memory-recall` — Top successful Memory reads, split by source (admin only).'] : []),
+          '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage (own and including descendants), e.g. `v:stats/sessions/web%3Aexample`.',
+          '- `v:stats/automations/<URL-encoded feature ID>` — Automation feature aggregate (rolling 24h), e.g. `v:stats/automations/system%3Awork-organizer`.',
+        ]
+        return lines.join('\n')
+      }
       if (path === 'model-requests' && indexed) return JSON.stringify(indexed.modelRequests(), null, 2)
       if (path === 'memory-recall') {
         if (!context.admin || !indexed) throw new Error('Memory recall statistics require administrator access.')
