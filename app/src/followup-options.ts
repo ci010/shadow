@@ -4,7 +4,18 @@ export interface FollowUpOptionMessage {
   isError?: boolean
   isSummary?: boolean
   sessionSource?: unknown
+  options?: readonly string[]
   attachmentBody?: { options?: readonly string[] }
+}
+
+/**
+ * Return parsed follow-up options on an assistant message regardless of whether
+ * they are currently interactive, so options remain visible after follow-up turns.
+ */
+export function followUpOptions(msg: FollowUpOptionMessage | undefined): readonly string[] | undefined {
+  if (!msg || msg.role !== 'assistant' || msg.event || msg.isError || msg.isSummary || msg.sessionSource) return undefined
+  const options = msg.options ?? msg.attachmentBody?.options
+  return options?.length ? options : undefined
 }
 
 /**
@@ -25,8 +36,5 @@ export function activeFollowUpOptions(
 ): readonly string[] | undefined {
   if (state.streaming || state.requestBusy || state.hasActiveAsk || state.viewingHistory || state.isExecution) return undefined
   if (index !== messages.length - 1) return undefined
-  const msg = messages[index]
-  if (!msg || msg.role !== 'assistant' || msg.event || msg.isError || msg.isSummary || msg.sessionSource) return undefined
-  const options = msg.attachmentBody?.options
-  return options?.length ? options : undefined
+  return followUpOptions(messages[index])
 }

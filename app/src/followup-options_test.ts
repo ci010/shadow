@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { activeFollowUpOptions } from './followup-options.ts'
+import { activeFollowUpOptions, followUpOptions } from './followup-options.ts'
 import { messageAttachments } from './message-attachments.ts'
 
 const idle = { streaming: false, requestBusy: false, hasActiveAsk: false, viewingHistory: false, isExecution: false }
@@ -14,6 +14,20 @@ test('activeFollowUpOptions returns options only for the latest idle assistant m
   assert.equal(activeFollowUpOptions([first, second], 0, idle), undefined)
   assert.equal(activeFollowUpOptions([first, second, third], 0, idle), undefined)
   assert.deepEqual(activeFollowUpOptions([first, second, third], 2, idle), ['Commit', 'Inspect diff'])
+})
+
+test('followUpOptions preserves parsed options after content stripping and across follow-up turns', () => {
+  const parsed = messageAttachments('Done.\n\nOPTION: Run tests\nOPTION: Ship it')
+  const persisted = {
+    role: 'assistant',
+    options: parsed.options,
+    attachmentBody: messageAttachments(parsed.text, parsed.paths),
+  }
+  const followUp = { role: 'user', attachmentBody: messageAttachments('Run tests') }
+
+  assert.deepEqual(followUpOptions(persisted), ['Run tests', 'Ship it'])
+  assert.deepEqual(activeFollowUpOptions([persisted], 0, idle), ['Run tests', 'Ship it'])
+  assert.equal(activeFollowUpOptions([persisted, followUp], 0, idle), undefined)
 })
 
 test('activeFollowUpOptions hides options while running, waiting on ask, browsing history, or in read-only executions', () => {

@@ -215,17 +215,17 @@
               </div>
               <MessageAttachments :paths="msg.attachmentBody.paths"               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               <div
-                v-if="followUpOptionsFor(idx)"
+                v-if="followUpOptions(msg)"
                 class="ask-options"
                 role="group"
                 :aria-label="t('Suggested follow-ups')"
               >
                 <button
-                  v-for="option in followUpOptionsFor(idx)"
+                  v-for="option in followUpOptions(msg)"
                   :key="option"
                   type="button"
                   class="btn btn-sm ask-option"
-                  :disabled="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0"
+                  :disabled="!followUpOptionsFor(idx) || submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0"
                   @click="chooseFollowUpOption(option)"
                 >{{ option }}</button>
               </div>
@@ -591,7 +591,7 @@ import MessageAttachments from './MessageAttachments.vue'
 import ImageViewer from './ImageViewer.vue'
 import { imagePreviewFromEvent, imagePreviewMarkup, type ImagePreview } from '../image-viewer.ts'
 import { messageAttachments } from '../message-attachments.ts'
-import { activeFollowUpOptions } from '../followup-options.ts'
+import { activeFollowUpOptions, followUpOptions } from '../followup-options.ts'
 import { conversationFileLink } from '../conversation-file-link.ts'
 import { discordReviewLink } from '../discord-integration.ts'
 import { composerDraftKey, useComposerDraft } from '../composables/useComposerDraft.ts'
@@ -1635,6 +1635,7 @@ interface ChatMsg {
   toolCall?: { name: string; arguments: Record<string, unknown> }
   usage?: CostUsage & { promptTokens: number; completionTokens: number; totalTokens: number }
   media?: string[]
+  options?: string[]
   /** Round-trippable reasoning (DeepSeek). */
   reasoningContent?: string
   /** Display-only reasoning narration (Copilot `reasoning_text`, OpenAI `reasoning`). */
@@ -2037,11 +2038,12 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
           const rawText = rawTextContent(cur)
           const rawMedia = rawMediaContent(cur)
           if (rawText) {
-            const { text, paths: media } = messageAttachments(rawText)
+            const { text, paths: media, options } = messageAttachments(rawText)
             const entry: ChatMsg = { role: 'assistant', content: text, timestamp: cur.timestamp,
               responseContext: parseResponseContext(cur.responseContext) }
             if (cur.usage) entry.usage = cur.usage
             if (media.length > 0 || rawMedia.length > 0) entry.media = [...media, ...rawMedia]
+            if (options?.length) entry.options = options
             if (cur.reasoning_content) entry.reasoningContent = cur.reasoning_content
             if (cur.reasoning_text) entry.reasoningText = cur.reasoning_text
             out.push(entry)
@@ -3350,9 +3352,9 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
 
 function flushStreamResponse(state: StreamState, usage?: ChatMsg['usage']) {
   if (state.accumulated || state.media?.length || usage) {
-    const { text, paths } = messageAttachments(state.accumulated, state.media)
+    const { text, paths, options } = messageAttachments(state.accumulated, state.media)
     messages.value.push({ role: 'assistant', content: text, timestamp: state.timestamp,
-      responseContext: state.responseContext, ...(usage ? { usage } : {}), ...(paths.length ? { media: paths } : {}) })
+      responseContext: state.responseContext, ...(usage ? { usage } : {}), ...(paths.length ? { media: paths } : {}), ...(options?.length ? { options } : {}) })
   }
   state.accumulated = ''
   state.timestamp = undefined
