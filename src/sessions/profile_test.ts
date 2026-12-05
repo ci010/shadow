@@ -80,6 +80,8 @@ test('existing read/search virtual APIs discover and page stats without a new to
   const listed = await new SearchTool('.', undefined, vfs).execute({ handler: 'glob', path: 'v:stats', query: '**' }, context)
   assert.match(String(listed), /v:stats\/sessions\/web%3Aroot/)
   assert.equal(f.reads(), 0)
+  const fullSession = requireToolText(await new ReadTool('.', vfs).execute({ path: 'v:stats/sessions/web%3Aroot' }, context))
+  assert.doesNotMatch(fullSession, /"limitations"/)
   const page = requireToolText(await new ReadTool('.', vfs).execute({ path: 'v:stats/sessions/web%3Aroot', offset: 2, limit: 1 }, context))
   assert.match(page, /sessionId/)
   assert.match(page, /truncated/)

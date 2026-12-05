@@ -30,6 +30,7 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
       if (!path) {
         const lines = [
           'On-demand aggregate statistics for the current Project. Search (`search` glob on `v:stats`) lists available session/automation metadata; read computes bounded statistics.',
+          'Scope notes: counts reflect completed persisted events (UTC rolling 24h `[asOf - 24h, asOf)` and total); missing telemetry is unknown, not zero; `own` and `inclusive` overlap and must not be added.',
           '- `v:stats/usage` — Calendar usage and first streamed answer text latency.',
           '- `v:stats/project` — Current Project aggregate usage (rolling 24h and total).',
           ...(indexed ? ['- `v:stats/model-requests` — Measured logical model requests, attempts, latency and cache metrics.'] : []),
@@ -45,7 +46,10 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
         return JSON.stringify({ limit: 100, rows: indexed.memoryRecall() }, null, 2)
       }
       if (path === 'usage') return JSON.stringify(await sessions.getProjectUsage(context.signal), null, 2)
-      if (path === 'project') return JSON.stringify(await profiles.project(context.signal), null, 2)
+      if (path === 'project') {
+        const { limitations: _limitations, ...projectStats } = await profiles.project(context.signal)
+        return JSON.stringify(projectStats, null, 2)
+      }
       const match = /^(sessions|automations)\/([^/]+)$/.exec(path)
       if (!match) throw new Error('Invalid stats path.')
       let id: string
@@ -53,7 +57,8 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
       if (!id || /[\/\\\x00-\x1f]/.test(id) || id === '.' || id === '..') throw new Error('Invalid stats ID.')
       const result = match[1] === 'sessions' ? await profiles.query(id, context.signal) : await automations.query(id, context.signal)
       if (!result) throw new Error('Unknown current-Project statistics.')
-      return JSON.stringify(result, null, 2)
+      const { limitations: _limitations, ...compactResult } = result
+      return JSON.stringify(compactResult, null, 2)
     },
   }
 }
