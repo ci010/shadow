@@ -65,10 +65,6 @@
           <summary>{{ t('Runs of deleted actions') }}</summary>
           <ActionRunLog v-for="run in runs.filter(run => !actions.some(action => action.id === run.actionId))" :key="run.id" :run="run" :can-write="canWrite" :busy="busy" @stop="stop" />
         </details>
-        <details v-if="!pinnedOnly && runs.length" class="run-history">
-          <summary>{{ t('Run history') }}</summary>
-          <ActionRunLog v-for="run in runs" :key="run.id" :run="run" :can-write="canWrite" :busy="busy" @stop="stop" />
-        </details>
       </div>
       <aside v-if="!pinnedOnly && canWrite" class="actions-side">
         <div class="creation-entries">
@@ -226,7 +222,7 @@ defineExpose({ focus: () => root.value?.querySelector<HTMLElement>('button')?.fo
 </script>
 <style scoped>
 .action-icon { display: inline-block; flex: 0 0 auto; }
-.quick-actions { padding: 14px 16px; color: var(--c-text); font-size: 13px; background: var(--c-bg-card); }
+.quick-actions { container-type: inline-size; container-name: quick-actions; padding: 14px 16px; color: var(--c-text); font-size: 13px; background: var(--c-bg-card); }
 .quick-actions.pinned { flex: 0 0 auto; max-height: 160px; overflow: auto; border-bottom: 1px solid var(--c-border); padding: 6px 16px; font-size: 12px; }
 header, .buttons, .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 header { align-items: flex-start; padding-bottom: 10px; border-bottom: 1px solid var(--c-border); gap: 10px; }
@@ -244,7 +240,7 @@ header h2 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; }
 .actions-side { border-left: 1px solid var(--c-border); padding-left: 16px; }
 .action-row { border-top: 1px solid var(--c-border); padding: 10px 0; margin: 0; }
 .actions-main > .action-row:first-child { border-top: 0; padding-top: 0; }
-.deleted-runs, .run-history { border-top: 1px solid var(--c-border); padding: 8px 0 0; margin-top: 8px; }
+.deleted-runs { border-top: 1px solid var(--c-border); padding: 8px 0 0; margin-top: 8px; }
 summary { cursor: pointer; overflow-wrap: anywhere; padding: 6px 0; font-size: 12px; color: var(--c-text-secondary); }
 summary span { margin-left: 8px; }
 code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; font-family: var(--font-mono, monospace); }
@@ -256,7 +252,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 input, textarea, select { min-width: 0; max-width: 100%; }
 [role=alert] { color: var(--c-error); }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.action-heading { display: flex; align-items: center; gap: 8px; }
+.action-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .action-heading strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
 .state { font-size: 12px; color: var(--c-text-secondary); }
 .run-button { flex: 0 0 auto; }
@@ -295,17 +291,21 @@ label { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 1
 .pinned .action-row > details { display: inline-block; vertical-align: top; }
 .pinned .action-row > details[open] { display: block; }
 .pinned .action-row > details > summary { padding: 6px 0; }
-@media (max-width: 820px) {
+@container quick-actions (max-width: 780px) {
   .actions-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .actions-side { border-left: 0; padding-left: 0; border-top: 1px solid var(--c-border); padding-top: 12px; }
+  .actions-side { order: -1; border-left: 0; padding-left: 0; border-bottom: 1px solid var(--c-border); padding-bottom: 12px; }
+}
+@container quick-actions (max-width: 520px) {
+  .quick-actions { padding: 12px; }
+  .form-row, .discovery-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .creation-entries button { flex: 1 1 auto; }
+  .script { grid-template-columns: minmax(0, 1fr) auto; }
+  .script code { grid-row: 2; grid-column: 1 / -1; }
+  .action-heading { row-gap: 6px; }
+  .state { max-width: 100%; overflow-wrap: anywhere; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   button, input, .icon-button, summary { min-height: 44px; }
   .icon-button { width: 44px; }
-  .quick-actions { padding: 12px; }
-  .form-row, .discovery-toolbar { grid-template-columns: minmax(0, 1fr); }
-  .script { grid-template-columns: minmax(0, 1fr) auto; }
-  .script code { grid-row: 2; grid-column: 1 / -1; }
-  .state { max-width: 90px; overflow-wrap: anywhere; }
 }
 </style>
