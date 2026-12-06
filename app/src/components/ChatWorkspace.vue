@@ -1,11 +1,11 @@
 <template>
   <div class="conversation-workspace">
     <div class="primary-conversation">
-      <FileWorkbench v-if="discordChannelKey(sessionId || '')" :api-base="apiBase" session-id="" :project-id="projectId" :context-key="sessionId || ''" :active="visible" :explorer-enabled="false" :project-navigation-enabled="!embedded" :knowledge-enabled="!embedded" :knowledge-request="knowledgeRequest"
+      <FileWorkbench v-if="discordChannelKey(sessionId || '')" :api-base="apiBase" session-id="" :route-session-id="sessionId || ''" :project-id="projectId" :context-key="sessionId || ''" :active="visible" :explorer-enabled="false" :project-navigation-enabled="!embedded" :knowledge-enabled="!embedded" :knowledge-request="knowledgeRequest"
         @knowledge-navigation="(active, entryId) => emit('knowledge-navigation', active, entryId)" @project-navigation="(tab, documentKey) => emit('project-navigation', tab, documentKey)" :conversation-title="t('Channel content')">
         <DiscordChannelIndex :api-base="apiBase" :project-id="projectId || ''" :channel-key="discordChannelKey(sessionId || '')!" :active="visible" @open="emit('navigate', $event)" />
       </FileWorkbench>
-      <FileWorkbench v-else-if="observedGroupKey(sessionId || '')" :api-base="apiBase" session-id="" :project-id="projectId" :context-key="sessionId || ''" :active="visible" :explorer-enabled="false" :project-navigation-enabled="!embedded" :knowledge-enabled="!embedded" :knowledge-request="knowledgeRequest"
+      <FileWorkbench v-else-if="observedGroupKey(sessionId || '')" :api-base="apiBase" session-id="" :route-session-id="sessionId || ''" :project-id="projectId" :context-key="sessionId || ''" :active="visible" :explorer-enabled="false" :project-navigation-enabled="!embedded" :knowledge-enabled="!embedded" :knowledge-request="knowledgeRequest"
         @knowledge-navigation="(active, entryId) => emit('knowledge-navigation', active, entryId)"
         @project-navigation="(tab, documentKey) => emit('project-navigation', tab, documentKey)" :conversation-title="t('Received messages')">
         <div class="observed-chat"><ChannelGroupContext :api-base="apiBase" :project-id="projectId || ''" :group-key="observedGroupKey(sessionId || '')!" :active="visible" discovery-only /></div>

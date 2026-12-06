@@ -47,3 +47,16 @@ test('channel workspaces forward session requests without a ChatTab; ordinary ch
   assert.deepEqual(delegated, ['child-inspection'])
   assert.deepEqual(navigated, ['web:ordinary', 'web:another'], 'ChatTab owns child/primary routing when present')
 })
+
+test('channel and observed-group workbenches bind routeSessionId so empty draft routes do not steal focus', async () => {
+  const workspaceSource = await readFile(resolve('app/src/components/ChatWorkspace.vue'), 'utf8')
+  const workbenchSource = await readFile(resolve('app/src/components/files/FileWorkbench.vue'), 'utf8')
+  const channelMatches = workspaceSource.match(/<FileWorkbench\b[^>]*session-id=""[^>]*>/g) ?? []
+  assert.equal(channelMatches.length, 2, 'expected Discord channel and observed group FileWorkbench instances')
+  for (const tag of channelMatches) {
+    assert.match(tag, /:route-session-id="sessionId \|\| ''"/, 'display-only channel workbenches must pass their route sessionId')
+  }
+  assert.match(workbenchSource, /const expectedSessionId = props\.routeSessionId \?\? props\.sessionId/)
+  assert.match(workbenchSource, /\(route\.params\.sessionId \|\| ''\) === expectedSessionId/)
+})
+

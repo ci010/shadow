@@ -203,7 +203,7 @@ import { canCloseAllDocuments, canHandleDocumentShortcut, closeAllFileTabs, clos
 import { isFileHistory, type KnowledgeEntry } from '../../knowledge.ts'
 import { useInstallationContext } from '../../composables/useInstallationContext.ts'
 
-const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; touchedFolderIds?: readonly string[]; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
+const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; routeSessionId?: string; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; touchedFolderIds?: readonly string[]; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
 const groups = inject(EditorGroupsKey, undefined)
 const owner = inject(EditorOwnerKey, '')
 const router = useRouter()
@@ -246,9 +246,10 @@ const tabs = computed<FileTabs>({
 })
 // An automation route without a session ID belongs to the pending editor, not a draft.
 const primarySelected = computed(() => {
-  const pendingAutomation = !props.sessionId && typeof route?.query.automation === 'string' && !!route.query.automation.trim()
+  const expectedSessionId = props.routeSessionId ?? props.sessionId
+  const pendingAutomation = !expectedSessionId && typeof route?.query.automation === 'string' && !!route.query.automation.trim()
   return tabs.value.selected === '' && (!groups || (route.name === 'chat' && !route.query.panel
-    && !pendingAutomation && (route.params.sessionId || '') === props.sessionId))
+    && !pendingAutomation && (route.params.sessionId || '') === expectedSessionId))
 })
 function editorId(key: string) {
   if (key === KNOWLEDGE_TAB_KEY || knowledgeEntryId(key)) return JSON.stringify([props.projectId, 'knowledge', key])
