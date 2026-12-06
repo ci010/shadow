@@ -106,6 +106,7 @@ const root = ref<HTMLElement>()
 const workspace = ref<HTMLElement>()
 function acceptsShortcut() {
   return props.active && !!workspace.value?.getClientRects().length && !menu.value
+    && !document.querySelector('[data-fly-mode="true"]')
     && ![...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], dialog[open], [popover]:popover-open, .composer-popover-backdrop')].some(element => element.getClientRects().length > 0 && (!element.classList.contains('hover-info-popup') || element.contains(document.activeElement)))
 }
 const explorerToggle = ref<HTMLButtonElement>()

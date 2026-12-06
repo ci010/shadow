@@ -23,7 +23,7 @@
           <GltfOutline :rows="shown.rows" :selected="selected" @select="selectFromOutline" />
         </section>
       </Teleport>
-      <div class="model-stage"><canvas ref="canvas" tabindex="0" :aria-label="t('3D model')" :aria-describedby="helpId" /></div>
+      <div class="model-stage"><canvas ref="canvas" tabindex="0" :data-fly-mode="player ? 'true' : undefined" :aria-label="t('3D model')" :aria-describedby="helpId" /></div>
     </div>
     <div class="model-status">
       <div class="selection" aria-live="polite">

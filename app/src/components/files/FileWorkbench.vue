@@ -483,10 +483,11 @@ function tabKey(event: KeyboardEvent, path: string) {
   })
 }
 function shortcutContext() {
-  const overlayOpen = Array.from(document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], dialog[open], [popover]:popover-open, .folder-dialog-backdrop, .folder-menu-backdrop, .composer-popover-backdrop',
-  )).some(element => element.getClientRects().length > 0
-    && (!element.classList.contains('hover-info-popup') || element.contains(document.activeElement)))
+  const overlayOpen = !!document.querySelector('[data-fly-mode="true"]')
+    || Array.from(document.querySelectorAll<HTMLElement>(
+      '[role="dialog"], [role="menu"], dialog[open], [popover]:popover-open, .folder-dialog-backdrop, .folder-menu-backdrop, .composer-popover-backdrop',
+    )).some(element => element.getClientRects().length > 0
+      && (!element.classList.contains('hover-info-popup') || element.contains(document.activeElement)))
   return {
     active: props.active,
     keyboardActive: props.keyboardActive,
