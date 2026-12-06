@@ -6,9 +6,9 @@
       <MarkdownContent class="prose selectable-text" :text="question.content" :render-content="renderContent" />
       <template v-if="editable">
         <div class="ask-options" role="group" :aria-label="questionLabel(index)">
-          <button v-for="option in question.options" :key="option" type="button" class="btn btn-sm ask-option" :disabled="busy"
+          <button v-for="option in question.options" :key="option" type="button" class="ask-option reveal-border" :disabled="busy"
             :aria-pressed="multiple ? optionSelected(index, option) : undefined" @click="emit('choose', index, option)">{{ option }}</button>
-          <button type="button" class="btn btn-sm btn-ghost ask-option" :disabled="busy" :aria-controls="composerId"
+          <button type="button" class="ask-option ask-option-ghost reveal-border" :disabled="busy" :aria-controls="composerId"
             :aria-pressed="target === index" @click="emit('custom', index)">{{ t('Or type your own answer...') }}</button>
         </div>
         <p v-if="drafts[index] && 'text' in drafts[index]!" class="ask-answer selectable-text">
@@ -74,7 +74,27 @@ function answerMedia(answer: InlineAskAnswer) { return 'text' in answer ? answer
 .ask-card { color: var(--c-text); font-size: .8rem; line-height: 1.5; background: var(--c-chat-assistant-bg); border: 1px solid var(--c-chat-border); border-radius: var(--radius-surface); padding: .5rem .75rem; min-width: 0; overflow-wrap: anywhere; }
 .ask-caption { color: var(--c-text-secondary); font-size: 12px; margin-block: 0 .4rem; }
 .ask-options, .ask-submit { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .9rem .35rem; }
-.ask-option { max-width: 100%; text-align: start; white-space: normal; }
+.ask-option {
+  max-width: 100%;
+  text-align: start;
+  white-space: normal;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--c-bg-card) 72%, transparent);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  color: var(--c-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ask-option-ghost { background: color-mix(in srgb, var(--c-bg-card) 42%, transparent); color: var(--c-text-secondary); }
+.ask-option:hover:not(:disabled) { background: color-mix(in srgb, var(--c-bg-hover) 82%, transparent); color: var(--c-text); }
+.ask-option:active:not(:disabled) { background: color-mix(in srgb, var(--c-bg-muted) 88%, transparent); }
+.ask-option:disabled { opacity: 0.5; cursor: not-allowed; }
 .ask-option[aria-pressed='true'] { background: var(--c-selection-bg); border-color: var(--c-selection-border); color: var(--c-primary); }
 .ask-submit > span { margin-inline-end: auto; margin-block: 0; }
 .ask-error { flex-basis: 100%; color: var(--c-error); margin: 0; }

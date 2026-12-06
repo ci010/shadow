@@ -224,7 +224,7 @@
                   v-for="option in followUpOptions(msg)"
                   :key="option"
                   type="button"
-                  class="btn btn-sm ask-option"
+                  class="ask-option reveal-border"
                   :disabled="!followUpOptionsFor(idx) || submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0"
                   @click="chooseFollowUpOption(option)"
                 >{{ option }}</button>
@@ -4226,6 +4226,32 @@ function resendLastMessage() {
   max-width: 100%;
   text-align: start;
   white-space: normal;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--c-bg-card) 72%, transparent);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  color: var(--c-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ask-option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-bg-hover) 82%, transparent);
+  border-color: var(--c-border-hover, var(--c-border));
+}
+
+.ask-option:active:not(:disabled) {
+  background: color-mix(in srgb, var(--c-bg-muted) 88%, transparent);
+}
+
+.ask-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .retry-btn {
