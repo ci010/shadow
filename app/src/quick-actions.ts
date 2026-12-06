@@ -79,3 +79,4 @@ export function createQuickActionsClient(base: string, projectId: string, reques
 
 /** Notify other surfaces without copying or persisting a second action catalog. */
 export function notifyQuickActionsChanged(projectId: string) { window.dispatchEvent(new CustomEvent('shadow:quick-actions-changed', { detail: projectId })) }
+export function notifyQuickActionRunsChanged(projectId: string, runningCount: number) { window.dispatchEvent(new CustomEvent('shadow:quick-action-runs-changed', { detail: { projectId, runningCount } })) }

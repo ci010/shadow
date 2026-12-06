@@ -41,7 +41,7 @@
       @image-context="handleImageContext" @image-busy="handleImageBusy">
     <template #actions><slot name="pane-actions" /></template>
     <template #mobile-actions="{ close, trigger }">
-      <button data-actions-trigger @click="close(); nextTick(toggleActions)"><span class="i-lucide-terminal w-4 h-4" aria-hidden="true" />{{ t('Actions') }}</button>
+      <button data-actions-trigger @click="close(); nextTick(toggleActions)"><span class="i-lucide-terminal w-4 h-4" aria-hidden="true" />{{ t('Actions') }}<span v-if="runningActionsCount > 0" class="actions-running-chip">{{ runningActionsCount }}</span></button>
       <template v-if="activeSessionId">
         <button v-if="conversationDocumentVisible" @click="close(); nextTick(() => conversationSearch?.show())">{{ t('Search conversation') }}</button>
         <button v-if="sessionReadable" aria-haspopup="dialog" @click="close(); nextTick(() => openDiagnosis(trigger))"><span class="i-lucide-activity w-4 h-4" aria-hidden="true" />{{ t('Diagnosis') }}</button>
@@ -82,7 +82,7 @@
             <ConversationHistoryMenu :api-base="apiBase" :session-id="activeSessionId" :physical-id="viewingPhysicalId" :automation="automationConversation" @select="selectHistorySegment" />
           </SegmentNavigation>
           <button v-if="sessionReadable" class="conversation-actions conversation-diagnosis" type="button" aria-haspopup="dialog" @click="openDiagnosis($event.currentTarget as HTMLElement)"><span class="i-lucide-activity w-4 h-4" aria-hidden="true" />{{ t('Diagnosis') }}</button>
-          <button ref="actionsTrigger" data-actions-trigger class="conversation-actions" type="button" :aria-expanded="actionsOpen" @click="toggleActions"><span class="i-lucide-terminal w-4 h-4" aria-hidden="true" />{{ t('Actions') }}</button>
+          <button ref="actionsTrigger" data-actions-trigger class="conversation-actions" type="button" :aria-expanded="actionsOpen" @click="toggleActions"><span class="i-lucide-terminal w-4 h-4" aria-hidden="true" />{{ t('Actions') }}<span v-if="runningActionsCount > 0" class="actions-running-chip">{{ runningActionsCount }}</span></button>
           <button class="conversation-find" type="button" :aria-label="t('Search conversation')" aria-keyshortcuts="Control+F Meta+F"
             :title="t('Search conversation (Ctrl+F / Cmd+F)')" @click="conversationSearch?.show()">
             <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
@@ -708,6 +708,7 @@ import { conversationLinkSession, conversationMicroAppLink, isDirectConversation
 import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import ConversationSearch from './ConversationSearch.vue'
 import QuickActionsOverlay from './QuickActionsOverlay.vue'
+import { actionRunning, createQuickActionsClient } from '../quick-actions.ts'
 import { isSearchHistoryMessage, type RawMessage, loadConversationSearchHistory, searchRange, searchTextBlocks, setConversationHighlights, textMatches, type ConversationSearchEntry, type ConversationSearchMatch } from '../conversation-search.ts'
 
 const route = useRoute()
@@ -2877,8 +2878,56 @@ async function goBackToCurrentSegment(): Promise<void> {
 
 const conversationSearch = ref<InstanceType<typeof ConversationSearch>>()
 const searchOpen = ref(false)
-const actionsOpen = ref(false), actionsTrigger = ref<HTMLButtonElement>()
+const actionsOpen = ref(false), actionsTrigger = ref<HTMLButtonElement>(), runningActionsCount = ref(0)
 let actionsReturnFocus: HTMLElement | undefined
+let runningActionsTimer: ReturnType<typeof setTimeout> | undefined
+let runningActionsController: AbortController | undefined
+function clearRunningActionsPoll() {
+  clearTimeout(runningActionsTimer)
+  runningActionsTimer = undefined
+  runningActionsController?.abort()
+  runningActionsController = undefined
+}
+async function pollRunningActionsCount() {
+  clearTimeout(runningActionsTimer)
+  runningActionsTimer = undefined
+  const pid = props.projectId || liveProjectId(props.apiBase)
+  if (!paneActive.value || !pid || actionsOpen.value) return
+  runningActionsController?.abort()
+  const current = new AbortController()
+  runningActionsController = current
+  try {
+    const runs = await createQuickActionsClient(props.apiBase, pid).runs(current.signal)
+    if (current.signal.aborted) return
+    runningActionsCount.value = runs.filter(actionRunning).length
+  } catch { /* silent background check */ }
+  finally {
+    if (runningActionsController === current) runningActionsController = undefined
+    if (!current.signal.aborted && paneActive.value && !actionsOpen.value && runningActionsCount.value > 0) {
+      runningActionsTimer = setTimeout(() => { void pollRunningActionsCount() }, 3000)
+    }
+  }
+}
+function onQuickActionRunsChanged(event: Event) {
+  const detail = (event as CustomEvent<{ projectId?: string; runningCount?: number }>).detail
+  const pid = props.projectId || liveProjectId(props.apiBase)
+  if (detail && detail.projectId === pid && typeof detail.runningCount === 'number') {
+    runningActionsCount.value = detail.runningCount
+    if (!actionsOpen.value && detail.runningCount > 0 && !runningActionsTimer) {
+      runningActionsTimer = setTimeout(() => { void pollRunningActionsCount() }, 3000)
+    }
+  }
+}
+window.addEventListener('shadow:quick-action-runs-changed', onQuickActionRunsChanged)
+watch(() => [paneActive.value, props.projectId || liveProjectId(props.apiBase), actionsOpen.value], ([active, pid, open]) => {
+  clearRunningActionsPoll()
+  if (!active || !pid) { runningActionsCount.value = 0; return }
+  if (!open) void pollRunningActionsCount()
+}, { immediate: true })
+onUnmounted(() => {
+  clearRunningActionsPoll()
+  window.removeEventListener('shadow:quick-action-runs-changed', onQuickActionRunsChanged)
+})
 function closeActions(restore = false) { actionsOpen.value = false; if (restore) nextTick(() => { const target = actionsReturnFocus?.isConnected ? actionsReturnFocus : actionsTrigger.value; target?.focus({ preventScroll: true }) }) }
 function toggleActions() {
   if (actionsOpen.value) { closeActions(true); return }
@@ -4036,6 +4085,7 @@ function resendLastMessage() {
 @media print { .chat-message-entry { content-visibility: visible; } }
 .conversation-find, .conversation-actions { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--c-text-secondary); cursor: pointer; }
 .conversation-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-basis: auto; width: auto; padding: 0 8px; margin-left: auto; font: inherit; font-size: 13px; }
+.actions-running-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--c-primary-bg); color: var(--c-text-on-primary); font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
 .conversation-find { margin-left: 0; }
 .conversation-find:hover, .conversation-actions:hover { background: var(--c-bg-muted); color: var(--c-text); }
 .conversation-find:focus-visible, .conversation-actions:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }

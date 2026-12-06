@@ -113,7 +113,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { t } from '../i18n.ts'
-import { actionRunning, createQuickActionsClient, notifyQuickActionsChanged, type QuickAction, type ActionRun, type ActionFolder, type ActionScript } from '../quick-actions.ts'
+import { actionRunning, createQuickActionsClient, notifyQuickActionsChanged, notifyQuickActionRunsChanged, type QuickAction, type ActionRun, type ActionFolder, type ActionScript } from '../quick-actions.ts'
 import ActionRunLog from './ActionRunLog.vue'
 import UiInput from './UiInput.vue'
 import UiSelect from './UiSelect.vue'
@@ -155,7 +155,11 @@ function onDiscoveryToggle(event: Event) {
   importOpen.value = open
   if (open) editing.value = false
 }
-function setRun(run: ActionRun) { runs.value = [run, ...runs.value.filter(item => item.id !== run.id)] }
+function syncRuns(next: ActionRun[]) {
+  runs.value = next
+  notifyQuickActionRunsChanged(props.projectId, next.filter(actionRunning).length)
+}
+function setRun(run: ActionRun) { syncRuns([run, ...runs.value.filter(item => item.id !== run.id)]) }
 function capture() {
   const epoch = generation, current = controller, api = client.value, projectId = props.projectId
   return { api, projectId, signal: current?.signal, valid: () => epoch === generation && !current?.signal.aborted && props.active }
@@ -176,12 +180,27 @@ function refresh() { return operate(async () => {
   const current = controller
   const result = await Promise.all([client.value.actions(controller?.signal), client.value.runs(controller?.signal), client.value.folders(controller?.signal)])
   if (current?.signal.aborted) return
-  ;[actions.value, runs.value, folders.value] = result
+  actions.value = result[0]
+  syncRuns(result[1])
+  folders.value = result[2]
 }) }
+let polling = false
 function schedulePoll() {
   clearTimeout(timer)
   if (!props.active || !runs.value.some(actionRunning)) return
-  timer = setTimeout(() => { const current = controller; void operate(async () => { const result = await client.value.runs(current?.signal); if (!current?.signal.aborted) runs.value = result }) }, 1000)
+  timer = setTimeout(async () => {
+    if (polling || busy.value || !props.active) { schedulePoll(); return }
+    const epoch = generation, current = controller
+    polling = true
+    try {
+      const result = await client.value.runs(current?.signal)
+      if (epoch === generation && !current?.signal.aborted && props.active) syncRuns(result)
+    } catch { /* silent background poll; keep existing state without flashing error/busy */ }
+    finally {
+      polling = false
+      if (epoch === generation && !current?.signal.aborted) schedulePoll()
+    }
+  }, 1500)
 }
 async function edit(action?: QuickAction) {
   importOpen.value = false
