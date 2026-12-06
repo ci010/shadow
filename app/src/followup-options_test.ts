@@ -5,7 +5,7 @@ import { messageAttachments } from './message-attachments.ts'
 
 const idle = { streaming: false, requestBusy: false, hasActiveAsk: false, viewingHistory: false, isExecution: false }
 
-test('activeFollowUpOptions returns options only for the latest idle assistant message', () => {
+test('activeFollowUpOptions disables options only after a real user reply', () => {
   const first = { role: 'assistant', attachmentBody: messageAttachments('Done.\n\nOPTION: Run tests\nOPTION: Ship it') }
   const second = { role: 'user', attachmentBody: messageAttachments('Run tests') }
   const third = { role: 'assistant', attachmentBody: messageAttachments('Tests passed.\n\nOPTION: Commit\nOPTION: Inspect diff') }
@@ -14,6 +14,16 @@ test('activeFollowUpOptions returns options only for the latest idle assistant m
   assert.equal(activeFollowUpOptions([first, second], 0, idle), undefined)
   assert.equal(activeFollowUpOptions([first, second, third], 0, idle), undefined)
   assert.deepEqual(activeFollowUpOptions([first, second, third], 2, idle), ['Commit', 'Inspect diff'])
+})
+
+test('activeFollowUpOptions stays interactive when non-user messages arrive after the options', () => {
+  const first = { role: 'assistant', attachmentBody: messageAttachments('Ready.\n\nOPTION: Continue\nOPTION: Stop') }
+  const backgroundEvent = { role: 'user', isSystemEvent: true, attachmentBody: messageAttachments('Background task finished') }
+  const peerMessage = { role: 'user', sessionSource: { id: 'sub:1' }, attachmentBody: messageAttachments('Subagent update') }
+  const assistantNotice = { role: 'assistant', attachmentBody: messageAttachments('Background task completed.') }
+
+  assert.deepEqual(activeFollowUpOptions([first, backgroundEvent], 0, idle), ['Continue', 'Stop'])
+  assert.deepEqual(activeFollowUpOptions([first, backgroundEvent, peerMessage, assistantNotice], 0, idle), ['Continue', 'Stop'])
 })
 
 test('followUpOptions preserves parsed options after content stripping and across follow-up turns', () => {

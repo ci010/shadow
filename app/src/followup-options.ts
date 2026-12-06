@@ -1,11 +1,16 @@
 export interface FollowUpOptionMessage {
   role: string
   event?: string
+  isSystemEvent?: boolean
   isError?: boolean
   isSummary?: boolean
   sessionSource?: unknown
   options?: readonly string[]
   attachmentBody?: { options?: readonly string[] }
+}
+
+function isUserReply(msg: FollowUpOptionMessage | undefined): boolean {
+  return !!msg && msg.role === 'user' && !msg.isSystemEvent && !msg.isSummary && !msg.event && !msg.sessionSource
 }
 
 /**
@@ -20,8 +25,8 @@ export function followUpOptions(msg: FollowUpOptionMessage | undefined): readonl
 
 /**
  * Determine whether the assistant message at `index` should show interactive
- * follow-up option buttons. Only the latest message in the conversation,
- * when idle and without a pending ask, exposes active options.
+ * follow-up option buttons. Options stay interactive until a subsequent real
+ * user reply appears, while still respecting busy, ask, history, and execution states.
  */
 export function activeFollowUpOptions(
   messages: readonly FollowUpOptionMessage[],
@@ -35,6 +40,8 @@ export function activeFollowUpOptions(
   },
 ): readonly string[] | undefined {
   if (state.streaming || state.requestBusy || state.hasActiveAsk || state.viewingHistory || state.isExecution) return undefined
-  if (index !== messages.length - 1) return undefined
+  for (let i = index + 1; i < messages.length; i++) {
+    if (isUserReply(messages[i])) return undefined
+  }
   return followUpOptions(messages[index])
 }
