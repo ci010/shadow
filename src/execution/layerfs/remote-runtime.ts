@@ -11,6 +11,7 @@ import { remoteLayerFSTargetQuestion, type RemoteLayerFSCall } from './remote-co
 import type { ExecutionContext } from '../../tools/context.ts'
 import { ToolNoEffectError, toolResultText } from '../../tools/tool.ts'
 import { z } from 'zod'
+import { parseBranchWorkspace } from './workspace-identity.ts'
 import { remoteLayerFSLeaseFactory } from './remote-lease.ts'
 import { inspectRemoteBootstrapTerminal } from './remote-bootstrap-journal.ts'
 
@@ -118,6 +119,7 @@ export class RemoteLayerFSRuntimes {
       case 'runtime_start': exact(['runtimeId']); return { ok: true, result: await resources().runtimeStart(z.string().parse(input.runtimeId), context) }
       case 'runtime_status': exact(['runtimeId']); return { ok: true, result: await resources().runtimeStatus(z.string().parse(input.runtimeId), context.signal) }
       case 'runtime_context': exact(['runtimeId'], ['sourceName']); return { ok: true, targetNodeId: this.nodeId, result: await resources().runtimeContext(z.string().parse(input.runtimeId), context, input.sourceName === undefined ? undefined : z.string().parse(input.sourceName), remoteLayerFSLeaseFactory(call, () => { const live = this.connection(); return { ...live, epoch: `${live.epoch}:${this.contextEpochs.get(project) ?? 0}` } })) }
+      case 'project_init': return { ok: true, result: await resources().projectInit(input, context) }
       case 'resource_register': return { ok: true, result: await resources().register(input, context) }
       case 'resource_list': exact([]); return { ok: true, result: resources().catalog.list() }
       case 'resource_inspect': exact(['resourceId']); return { ok: true, result: resources().catalog.get(z.string().uuid().parse(input.resourceId)) }
@@ -137,9 +139,30 @@ export class RemoteLayerFSRuntimes {
       }
       case 'ensure_ready':
         return JSON.parse(toolResultText(await resources().execute(call.action, input, context)))
-      case 'mkdir': case 'rm': case 'cp': case 'mv': case 'apply': case 'blame': case 'file_history': case 'commit_diff': case 'project_export':
-        validateFSInput(call.action, input)
-        return JSON.parse(toolResultText(await resources().execute(call.action, input, context)))
+      case 'mkdir': case 'rm': case 'cp': case 'mv': case 'apply': case 'blame': case 'file_history': case 'commit_diff': case 'merge': case 'publish': case 'project_export': {
+        const normalized = validateFSInput(call.action, input)
+        if (call.action === 'merge') {
+          const b = parseBranchWorkspace(String(normalized.workspace))
+          return JSON.parse(toolResultText(await resources().execute('merge', {
+            workspace: normalized.workspace,
+            branch: b.branch,
+            ref: normalized.from,
+            ...(normalized.into !== undefined ? { name: normalized.into } : {}),
+            ...(normalized.message !== undefined ? { message: normalized.message } : {}),
+            ...(normalized.expected !== undefined ? { expected: normalized.expected } : {}),
+          }, context)))
+        }
+        if (call.action === 'publish') {
+          const b = parseBranchWorkspace(String(normalized.workspace))
+          return JSON.parse(toolResultText(await resources().execute('publish', {
+            workspace: normalized.workspace,
+            branch: b.branch,
+            ...(normalized.at !== undefined ? { ref: normalized.at } : {}),
+            ...(normalized.expected !== undefined ? { expected: normalized.expected } : {}),
+          }, context)))
+        }
+        return JSON.parse(toolResultText(await resources().execute(call.action, normalized, context)))
+      }
       case 'read': case 'write': case 'search': case 'exec': case 'status':
         validateLayerArgs({ ...input, action: call.action }, project)
         return JSON.parse(toolResultText(await resources().execute(call.action, input, context, call.action === 'exec' ? { observe: observe ?? (() => {}) } : undefined)))

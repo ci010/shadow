@@ -30,21 +30,27 @@ test('LayerFS 2.x skills expose @layerfs/node path, v4 bindings, and accurate 2.
 
       assert.match(bodies.layerfs, /v:tools\/layerfs_resource_list/)
       assert.match(bodies.layerfs, /layerfs_commit_diff/)
+      assert.match(bodies.layerfs, /layerfs_project_init/)
+      assert.match(bodies.layerfs, /layerfs_branch_merge/)
+      assert.match(bodies.layerfs, /layerfs_branch_publish/)
       assert.match(bodies.layerfs, /layerfs_project_export/)
 
       assert.match(bodies['layerfs-worker'], /ordinary `read`, `write`,\s+`search`, `exec`/)
       assert.match(bodies['layerfs-worker'], /replace_all: true/)
       assert.match(bodies['layerfs-worker'], /regex `file\.grep`/)
-      assert.match(bodies['layerfs-worker'], /even on nonzero exit/)
+      assert.match(bodies['layerfs-worker'], /even on\s+nonzero exit/)
       assert.match(bodies['layerfs-worker'], /layerfs_fs_apply/)
       assert.match(bodies['layerfs-worker'], /workspace\.cancel/)
 
       assert.match(bodies['layerfs-manager'], /v:layerfs\/overview/)
       assert.match(bodies['layerfs-manager'], /source:"EXACT_RESOURCE_ID"/)
       assert.match(bodies['layerfs-manager'], /layerfs_v1_unsupported/)
+      assert.match(bodies['layerfs-manager'], /layerfs_branch_merge/)
+      assert.match(bodies['layerfs-manager'], /layerfs_branch_publish/)
       assert.match(bodies['layerfs-manager'], /Publish updates LayerFS `main` only/)
 
       for (const term of [
+        'layerfs_project_init',
         'layerfs_runtime_context',
         'layerfs_resource_register',
         'allowRootWorker',

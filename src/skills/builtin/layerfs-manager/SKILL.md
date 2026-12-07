@@ -1,6 +1,6 @@
 ---
 name: layerfs-manager
-description: "Create and assign LayerFS 2.x workspaces from registered immutable resources; integrate with explicit @layerfs/node scripts."
+description: "Create and assign LayerFS 2.x workspaces from registered immutable resources; inspect, merge, publish, and export via typed tools."
 metadata:
   category: tools
 ---
@@ -25,46 +25,25 @@ Legacy v2/v3 workspace bindings are rejected with `layerfs_v1_unsupported` and
 left untouched on disk; re-register resources under LayerFS 2.x and fork new
 workspaces.
 
-## Inspect and integrate
+## Inspect, merge, publish, and export
 
-Read `v:layerfs/overview` to discover registered workspaces, live branches,
-commit history, and immutable commit diffs using keyset cursors (`next_cursor`).
-These observations require an already-running runtime and never activate, mount,
-merge, or publish.
+- **Observe (read-only):** read `v:layerfs/overview` for registered workspaces,
+  live branches, commit history, and immutable commit diffs using keyset cursors
+  (`next_cursor`). Or invoke `layerfs_commit_diff` (supports branch names, `path`
+  filter, and `withPatch: true`) and `layerfs_fs_history`.
+- **Merge branches:** invoke `layerfs_branch_merge` on a registered workspace with
+  `{ workspace, from: "<other-branch>", into?: "integration-1", message?, expected? }`.
+  Returns a validated `detail: true` receipt (`merged` | `fast_forward` | `unchanged`).
+  Never merges directly into `main`; pass `into` when the selected workspace is `main`.
+- **Publish to `main` (owner-authorized):** invoke `layerfs_branch_publish` on the
+  selected non-main workspace with `{ workspace, at?, expected? }`. Returns a
+  validated `detail: true` receipt (`published` | `unchanged`). Do not replay
+  uncertain publication receipts.
+- **Export to host (owner-authorized):** invoke `layerfs_project_export` with
+  `{ workspace, destination, at? }` when explicitly exporting a committed tree to
+  a host directory.
 
-For merge/publication, use a same-Project direct authorized session's
-`layerfs_runtime_context` launcher (`{ layerfs, client, root, args }`) or the
-resource service's `merge`/`publish` actions with `detail: true` receipts:
-
-```js
-// Read-only history / diff (keep paging while next_cursor is present):
-console.log(JSON.stringify(await client.commit.list("default/demo", "feature-a", { limit: 100 })));
-console.log(JSON.stringify(await client.commit.diff("default/demo", "feature-a", { from: "main", with: ["patch"] })));
-```
-
-```js
-// Merge into a new integration branch when requested:
-const merged = await client.branch.merge("default/demo", "feature-a", "feature-b", {
-  into: "integration-1",
-  detail: true,
-  message: "Reviewed integration",
-});
-if (!["merged", "fast_forward", "unchanged"].includes(merged.outcome)) {
-  throw new Error("Merge not confirmed; inspect receipt");
-}
-console.log(JSON.stringify(merged));
-```
-
-```js
-// Separately authorized publication to main:
-const receipt = await client.branch.publish("default/demo", "integration-1", { detail: true });
-if (!["published", "unchanged"].includes(receipt.outcome)) {
-  throw new Error("Publication not confirmed; do not replay");
-}
-console.log(JSON.stringify(receipt));
-```
-
-Publish updates LayerFS `main` only, never host source files. Use
-owner-authorized `layerfs_project_export` (`project.export`) when explicitly
-exporting a committed tree to a host directory.
+Publish updates LayerFS `main` only, never host source files.
 Registration baselines remain fixed after publication. Report tests actually run.
+For advanced multi-call `@layerfs/node` automation beyond these tools, a direct
+authorized session may still obtain a launcher via `layerfs_runtime_context`.

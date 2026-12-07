@@ -8,12 +8,16 @@ const fields = {
     type: 'string',
     description: 'Optional single directory name beneath this runtime’s dedicated platform-native sourceRoot.',
   },
-  name: { type: 'string' },
+  sourceFolder: {
+    type: 'string',
+    description: 'Absolute directory path on the LayerFS runtime host to import via LayerFS 2.x project.init.',
+  },
+  name: { type: 'string', description: 'Human-readable resource name in this Project catalog.' },
   resourceId: { type: 'string', description: 'Immutable registered resource ID.' },
-  store: { type: 'string', description: 'LayerFS 2.x Store name (forms <store>/<layerfsProject>).' },
-  layerfsProject: { type: 'string', description: 'Existing LayerFS 2.x project name in the selected Store.' },
-  machine: { type: 'string', description: 'LayerFS 2.x machine name (e.g. linux-host, macos-host, docker).' },
-  sandboxMode: { type: 'string', enum: ['sandbox', 'host'], description: 'Mount mode: "sandbox" (default, requires image) or "host" (optional image).' },
+  store: { type: 'string', description: 'LayerFS 2.x Store name (defaults to "default"; forms <store>/<layerfsProject>).' },
+  layerfsProject: { type: 'string', description: 'LayerFS 2.x project name in the selected Store (defaults to `name` in project_init).' },
+  machine: { type: 'string', description: 'LayerFS 2.x machine name (e.g. linux-host, macos-host, docker). Defaults to the runtime installation defaultMachine.' },
+  sandboxMode: { type: 'string', enum: ['sandbox', 'host'], description: 'Mount mode: "host" (default in project_init, no image required) or "sandbox" (requires immutable sha256 image).' },
   image: { type: 'string', description: 'Immutable sha256 image reference (required for sandboxMode="sandbox", optional for "host").' },
   baselineRef: { type: 'string', description: 'Immutable LayerFS 2.x commit ID verified via commit.get.' },
   source: {
@@ -42,12 +46,17 @@ const intents: Record<string, { description: string; required: string[]; optiona
     required: ['runtimeId'],
   },
   runtime_context: {
-    description: 'Return a controlled ordinary-exec launcher for @layerfs/node using the existing runtime root.',
+    description: 'Return a controlled ordinary-exec launcher for @layerfs/node using the existing runtime root (advanced escape hatch).',
     required: ['runtimeId'],
     optional: ['sourceName'],
   },
+  project_init: {
+    description: 'Native LayerFS 2.x onboarding: ensure Store exists, run project.init on sourceFolder, and register the immutable resource baseline in one step.',
+    required: ['runtimeId', 'name', 'sourceFolder', 'source'],
+    optional: ['store', 'layerfsProject', 'machine', 'sandboxMode', 'image'],
+  },
   resource_register: {
-    description: 'Register an existing LayerFS 2.x <store>/<layerfsProject> and immutable baseline commit after commit.get verification.',
+    description: 'Register an already-imported LayerFS 2.x <store>/<layerfsProject> and immutable baseline commit after commit.get verification.',
     required: ['runtimeId', 'name', 'store', 'layerfsProject', 'machine', 'baselineRef', 'source'],
     optional: ['sandboxMode', 'image'],
   },
@@ -100,6 +109,7 @@ export function createLayerFSResourceTools(service: LayerFSResources): Tool<Tool
         case 'layerfs_runtime_recover': result = await service.runtimeRecover(String(input.runtimeId), context); break
         case 'layerfs_runtime_status': result = await service.runtimeStatus(String(input.runtimeId), context.signal); break
         case 'layerfs_runtime_context': result = await service.runtimeContext(String(input.runtimeId), context, typeof input.sourceName === 'string' ? input.sourceName : undefined); break
+        case 'layerfs_project_init': result = await service.projectInit(input, context); break
         case 'layerfs_resource_register': result = await service.register(input, context); break
         case 'layerfs_resource_list': result = service.catalog.list(); break
         case 'layerfs_resource_inspect': result = service.catalog.get(String(input.resourceId)); break

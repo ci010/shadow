@@ -43,18 +43,33 @@ grant installation or publication permission.
   exposing `{ layerfs, client, root, defaultStore, defaultMachine, args }` for
   `@layerfs/node` scripts and automatically calls `layerfs.close()` on exit.
 
-## 2. Project initialization & resource registration
+## 2. Project onboarding & resource registration
 
-Save `v:skills/layerfs/sdk-init.mjs` in local session storage and run it with the
-launcher returned by `layerfs_runtime_context`:
+### One-step native onboarding (recommended)
+Call `layerfs_project_init` directly on a ready runtime:
+```json
+{
+  "runtimeId": "repos-1",
+  "name": "my-repo",
+  "sourceFolder": "/abs/source/dir",
+  "source": { "repository": "https://github.com/org/repo", "commit": "<40-hex-commit>" }
+}
+```
+Optional fields: `store` (default `"default"`), `layerfsProject` (default `name`),
+`machine` (default installation `defaultMachine`), `sandboxMode` (`"host"` default,
+or `"sandbox"` with an immutable sha256 `image`). This ensures the Store exists,
+imports `sourceFolder` via `client.project.init("<store>/<layerfsProject>", sourceFolder, { detail: true })`,
+and registers the immutable resource baseline in one call.
+
+### Registering an existing project / custom SDK scripts (escape hatch)
+If you need to register an already-imported `<store>/<layerfsProject>`, call
+`layerfs_resource_register` (verifies `baselineRef` via `client.commit.get`).
+For custom `@layerfs/node` scripts (such as `v:skills/layerfs/sdk-init.mjs`),
+run with the launcher returned by `layerfs_runtime_context`:
 
 ```sh
 ELECTRON_RUN_AS_NODE=1 <executable> <launcher> /path/to/sdk-init.mjs default/my-repo /abs/source/dir sha256:<image-id-or-none> https://github.com/org/repo <40-hex-commit>
 ```
-
-Then register the returned metadata via `layerfs_resource_register`:
-`{ name, runtimeId, store, layerfsProject, machine, sandboxMode, baselineRef, image?, source: { repository, commit } }`.
-Registration verifies `baselineRef` against `client.commit.get("<store>/<layerfsProject>", baselineRef, { detail: true })`.
 
 ## 3. Remote Windows target (`layerfs-service-v2`)
 

@@ -6,10 +6,10 @@ export const LAYERFS_REMOTE_OPERATION = 'layerfs.service'
 export const LAYERFS_REMOTE_FEATURE = 'layerfs-service-v2'
 export interface RemoteLayerFSLocation { version: 1; nodeId: string; pairingId: string; projectScope: string }
 export const remoteLayerFSActions = ['doctor', 'setup_plan', 'setup', 'bootstrap_plan', 'bootstrap', 'bootstrap_status', 'bootstrap_cancel', 'bootstrap_reconcile',
-  'runtime_plan', 'runtime_start', 'runtime_recover', 'runtime_status', 'runtime_context', 'resource_register', 'resource_list',
+  'runtime_plan', 'runtime_start', 'runtime_recover', 'runtime_status', 'runtime_context', 'project_init', 'resource_register', 'resource_list',
   'resource_inspect', 'workspace_create', 'workspace_fork', 'ensure_ready', 'read', 'write', 'search', 'exec', 'status',
-  'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export', 'branches', 'history', 'diff_commits', 'reconcile', 'contexts_revoke'] as const
-export const remoteLayerFSBranchActions = new Set<RemoteLayerFSAction>(['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export', 'branches', 'history', 'diff_commits'])
+  'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'merge', 'publish', 'project_export', 'branches', 'history', 'diff_commits', 'reconcile', 'contexts_revoke'] as const
+export const remoteLayerFSBranchActions = new Set<RemoteLayerFSAction>(['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'merge', 'publish', 'project_export', 'branches', 'history', 'diff_commits'])
 export const remoteLayerFSProjectReadActions = new Set<RemoteLayerFSAction>(['doctor', 'bootstrap_status', 'runtime_status', 'resource_list', 'resource_inspect'])
 const id = z.string().min(1).max(512).regex(/^[^\x00-\x1f\x7f]+$/)
 const reference = z.object({ sessionId: id, physicalId: id, requestId: id }).strict()
@@ -42,7 +42,7 @@ function canonical(value: unknown): string {
 }
 export function layerFSPayloadHash(action: RemoteLayerFSAction, input: Record<string, unknown>): string {
   const text = canonical({ action, input })
-  if (Buffer.byteLength(text) > 262144) throw new TypeError('LayerFS request exceeds 256 KiB')
+  if (Buffer.byteLength(text) > 1048576) throw new TypeError('LayerFS request exceeds 1 MiB')
   return createHash('sha256').update(text).digest('hex')
 }
 export function validateRemoteLayerFSCall(value: unknown, target: { nodeId: string; pairingId: string; projectScope: string }, now = Date.now()): RemoteLayerFSCall {

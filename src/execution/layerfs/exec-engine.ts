@@ -264,8 +264,10 @@ export async function executeLayerFSCommand(
     }
 
     // Always commit workspace edits even when exit_code !== 0.
+    // Follow LayerFS 2.x official best practice: record the command and exit code in the commit message.
+    const summary = request.command.replace(/\s+/g, ' ').trim().slice(0, 120)
     const commitReceipt = await client.workspace.commit(mountedWorkspace, {
-      message: 'Shadow exec checkpoint',
+      message: `exec (exit ${execReceipt.exit_code}): ${summary}`,
     })
     if (commitReceipt && typeof commitReceipt === 'object' && commitReceipt.outcome !== 'unchanged') {
       const validated = validateV2MutationReceipt(commitReceipt, { branch: target.branch })

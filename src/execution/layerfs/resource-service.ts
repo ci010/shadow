@@ -116,6 +116,8 @@ const ACTIVE_WORKSPACE_ACTIONS = new Set([
   'blame',
   'commit_diff',
   'file_history',
+  'merge',
+  'publish',
   'project_export',
 ])
 
@@ -454,7 +456,8 @@ export class LayerFSResources {
   async register(input: unknown, context: ExecutionContext): Promise<LayerFSResource> {
     this.assertOwner(context)
     const value = resourceSchema.parse(input)
-    if ((await this.record(value.runtimeId)).phase !== 'ready') {
+    const record = await this.record(value.runtimeId)
+    if (record.phase !== 'ready') {
       throw new ToolNoEffectError('Runtime is not ready.')
     }
     const client = this.runtime(value.runtimeId).requireClient()
@@ -464,6 +467,73 @@ export class LayerFSResources {
       throw new ToolNoEffectError('Official LayerFS 2.x baseline commit is unavailable.')
     }
     return this.catalog.register(value)
+  }
+
+  /**
+   * Native LayerFS 2.x project onboarding: imports an existing host directory into
+   * `<store>/<layerfsProject>` via `client.project.init` (creating the Store if absent),
+   * resolves the machine and immutable baseline commit directly from the receipt, and
+   * registers the resource in the Project catalog in one call.
+   */
+  async projectInit(input: Record<string, unknown>, context: ExecutionContext): Promise<{
+    resource: LayerFSResource
+    initReceipt: Record<string, unknown>
+  }> {
+    this.assertOwner(context)
+    const runtimeId = idSchema.parse(input.runtimeId)
+    const record = await this.record(runtimeId)
+    if (record.phase !== 'ready') {
+      throw new ToolNoEffectError('Runtime is not ready; run layerfs_runtime_start first.')
+    }
+    const store = input.store !== undefined ? idSchema.parse(input.store) : 'default'
+    const layerfsProject = idSchema.parse(input.layerfsProject ?? input.name)
+    const name = idSchema.parse(input.name ?? layerfsProject)
+    const sourceFolder = String(input.sourceFolder ?? '')
+    if (!sourceFolder || sourceFolder.includes('\0')) {
+      throw new ToolNoEffectError('Valid absolute sourceFolder path on the LayerFS runtime host is required.')
+    }
+    const sandboxMode = input.sandboxMode === 'sandbox' ? 'sandbox' : 'host'
+    const image = typeof input.image === 'string' && input.image ? input.image : undefined
+    if (sandboxMode === 'sandbox' && !image) {
+      throw new ToolNoEffectError('An immutable sha256 image reference is required when sandboxMode is "sandbox".')
+    }
+
+    const client = this.runtime(runtimeId).requireClient()
+    // Ensure the target Store exists (idempotent: Exists is acceptable).
+    try {
+      await client.store.get(store, undefined, { signal: context.signal })
+    } catch {
+      await client.store.create(
+        store,
+        { machine: typeof input.machine === 'string' ? input.machine : record.installation.defaultMachine },
+        { signal: context.signal },
+      )
+    }
+
+    const projectRef = `${store}/${layerfsProject}`
+    const initReceipt = await client.project.init(projectRef, sourceFolder, { detail: true }, { signal: context.signal })
+    if (typeof initReceipt?.commit !== 'string' || !/^(?:[a-f0-9]{2})+$/.test(initReceipt.commit)) {
+      throw new ToolOutcomeUnknownError('LayerFS project.init returned without an immutable baseline commit ID.')
+    }
+    const machine =
+      typeof input.machine === 'string'
+        ? input.machine
+        : typeof initReceipt.machine === 'string'
+          ? initReceipt.machine
+          : record.installation.defaultMachine
+
+    const resource = this.catalog.register({
+      name,
+      runtimeId,
+      store,
+      layerfsProject,
+      machine,
+      sandboxMode,
+      baselineRef: initReceipt.commit,
+      ...(image ? { image } : {}),
+      source: input.source as { repository: string; commit: string },
+    })
+    return { resource, initReceipt }
   }
 
   private journalBase(value: LayerFSResource): string {
@@ -696,7 +766,11 @@ export class LayerFSResources {
           projectRef,
           targetBranch,
           fromRef,
-          into ? { into } : undefined,
+          {
+            ...(into ? { into } : {}),
+            ...(typeof args.message === 'string' ? { message: args.message } : {}),
+            ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+          },
           { signal },
         )
         return validateV2PublicationReceipt('merge', receipt, { branch: into ?? targetBranch })
@@ -706,7 +780,10 @@ export class LayerFSResources {
         const receipt = await client.branch.publish(
           projectRef,
           sourceBranch,
-          typeof args.ref === 'string' ? { at: args.ref } : undefined,
+          {
+            ...(typeof args.ref === 'string' ? { at: args.ref } : {}),
+            ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+          },
           { signal },
         )
         return validateV2PublicationReceipt('publish', receipt, { branch: sourceBranch })
@@ -831,7 +908,11 @@ export class LayerFSResources {
       }
       case 'mkdir': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')
-        const receipt = await client.file.mkdir(projectRef, branch, String(args.path), undefined, { signal })
+        const opts = {
+          ...(typeof args.message === 'string' ? { message: args.message } : {}),
+          ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+        }
+        const receipt = await client.file.mkdir(projectRef, branch, String(args.path), Object.keys(opts).length ? opts : undefined, { signal })
         return validateV2MutationReceipt(receipt, { branch })
       }
       case 'rm': {
@@ -840,29 +921,49 @@ export class LayerFSResources {
           projectRef,
           branch,
           String(args.path),
-          { ...(args.recursive === true ? { recursive: true } : {}) },
+          {
+            ...(args.recursive === true ? { recursive: true } : {}),
+            ...(typeof args.message === 'string' ? { message: args.message } : {}),
+            ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+          },
           { signal },
         )
         return validateV2MutationReceipt(receipt, { branch })
       }
       case 'cp': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')
-        const receipt = await client.file.cp(projectRef, branch, String(args.from), String(args.to), undefined, { signal })
+        const opts = {
+          ...(typeof args.message === 'string' ? { message: args.message } : {}),
+          ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+        }
+        const receipt = await client.file.cp(projectRef, branch, String(args.from), String(args.to), Object.keys(opts).length ? opts : undefined, { signal })
         return validateV2MutationReceipt(receipt, { branch })
       }
       case 'mv': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')
-        const receipt = await client.file.mv(projectRef, branch, String(args.from), String(args.to), undefined, { signal })
+        const opts = {
+          ...(typeof args.message === 'string' ? { message: args.message } : {}),
+          ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+        }
+        const receipt = await client.file.mv(projectRef, branch, String(args.from), String(args.to), Object.keys(opts).length ? opts : undefined, { signal })
         return validateV2MutationReceipt(receipt, { branch })
       }
       case 'apply': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')
-        const receipt = await client.file.apply(projectRef, branch, args.ops ?? args.changes, undefined, { signal })
+        const opts = {
+          ...(typeof args.message === 'string' ? { message: args.message } : {}),
+          ...(typeof args.expected === 'string' ? { expected: args.expected } : {}),
+        }
+        const receipt = await client.file.apply(projectRef, branch, args.ops ?? args.changes, Object.keys(opts).length ? opts : undefined, { signal })
         return validateV2MutationReceipt(receipt, { branch })
       }
       case 'blame': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')
-        return client.file.blame(projectRef, branch, String(args.path), undefined, { signal })
+        const opts = {
+          ...(typeof args.line === 'number' ? { line: args.line } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        }
+        return client.file.blame(projectRef, branch, String(args.path), Object.keys(opts).length ? opts : undefined, { signal })
       }
       case 'file_history': {
         if (!branch) throw new ToolNoEffectError('Missing branch.')

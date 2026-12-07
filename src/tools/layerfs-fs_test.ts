@@ -28,7 +28,7 @@ function ownerContext(projectId: string): ExecutionContext {
   } as unknown as ExecutionContext
 }
 
-test('LayerFS 2.x contracts expose fs_*, commit_diff, fs_history, and project_export without diff_files', () => {
+test('LayerFS 2.x contracts expose fs_*, commit_diff, fs_history, branch_merge/publish, project_init/export without diff_files', () => {
   const names = layerFSToolContracts().map((t) => t.name)
   for (const name of [
     'layerfs_fs_mkdir',
@@ -39,6 +39,9 @@ test('LayerFS 2.x contracts expose fs_*, commit_diff, fs_history, and project_ex
     'layerfs_fs_blame',
     'layerfs_fs_history',
     'layerfs_commit_diff',
+    'layerfs_branch_merge',
+    'layerfs_branch_publish',
+    'layerfs_project_init',
     'layerfs_project_export',
   ]) {
     assert.ok(names.includes(name), `missing ${name}`)
@@ -100,19 +103,22 @@ test('LayerFS 2.x FS/commit/export tools execute cleanly and enforce v4/readonly
     const run = (toolName: string, input: Record<string, unknown>, context = ctx) =>
       tools.find((t) => t.name === toolName)!.execute({ workspace: mount, ...input }, context)
 
-    const mkdirOut = JSON.parse(String(await run('layerfs_fs_mkdir', { path: '/sub' })))
+    const mkdirOut = JSON.parse(String(await run('layerfs_fs_mkdir', { path: 'sub', message: 'create sub' })))
     assert.equal(mkdirOut.ok, true)
     assert.equal(mkdirOut.result.outcome, 'committed')
 
     const rmOut = JSON.parse(String(await run('layerfs_fs_rm', { path: '/sub', recursive: true })))
     assert.equal(rmOut.ok, true)
 
+    // Relative paths inside apply + 512 KiB batch limit + optional message/expected
     const applyOut = JSON.parse(
       String(
         await run('layerfs_fs_apply', {
+          message: 'atomic batch',
+          expected: 'aabb',
           changes: [
-            { op: 'write', path: '/a.txt', content: 'hello' },
-            { op: 'edit', path: '/a.txt', old_string: 'hello', new_string: 'world', replace_all: true },
+            { op: 'write', path: 'a.txt', content: 'x'.repeat(80 * 1024) },
+            { op: 'edit', path: 'a.txt', old_string: 'xxxx', new_string: 'yyyy', replace_all: true },
             { op: 'chmod', path: '/a.txt', mode: '0644' },
           ],
         }),
@@ -120,17 +126,41 @@ test('LayerFS 2.x FS/commit/export tools execute cleanly and enforce v4/readonly
     )
     assert.equal(applyOut.ok, true)
 
-    const histOut = JSON.parse(String(await run('layerfs_fs_history', { path: '/README.md' })))
+    const histOut = JSON.parse(String(await run('layerfs_fs_history', { path: 'README.md' })))
     assert.equal(histOut.ok, true)
 
     const diffOut = JSON.parse(String(await run('layerfs_commit_diff', { ref: 'feature', from: 'main', withPatch: true })))
     assert.equal(diffOut.ok, true)
+
+    const mergeOut = JSON.parse(String(await run('layerfs_branch_merge', { from: 'main', into: 'integration-1', message: 'integrate' })))
+    assert.equal(mergeOut.ok, true)
+    assert.equal(mergeOut.result.outcome, 'merged')
+
+    const publishOut = JSON.parse(String(await run('layerfs_branch_publish', { expected: 'aabb' })))
+    assert.equal(publishOut.ok, true)
+    assert.equal(publishOut.result.outcome, 'published')
+
+    // One-step native project_init onboarding
+    const initRes = await service.projectInit(
+      {
+        runtimeId: 'rt-1',
+        name: 'onboarded',
+        sourceFolder: '/tmp/source-repo',
+        source: { repository: 'https://github.com/example/onboarded', commit: '0123456789abcdef0123456789abcdef01234567' },
+      },
+      ctx,
+    )
+    assert.equal(initRes.resource.store, 'default')
+    assert.equal(initRes.resource.layerfsProject, 'onboarded')
+    assert.equal(initRes.resource.sandboxMode, 'host')
+    assert.equal(initRes.resource.baselineRef, 'aabb')
 
     const exportOut = JSON.parse(String(await run('layerfs_project_export', { destination: '/tmp/out' })))
     assert.equal(exportOut.ok, true)
 
     // Validation & authority checks
     assert.throws(() => validateFSInput('rm', { path: '/../x' }))
+    assert.throws(() => validateFSInput('merge', { from: 'feature', into: 'main' }))
     assert.throws(() => validateFSInput('apply', { changes: [{ op: 'edit', path: '/a', oldText: 'x' }] }))
     await assert.rejects(run('layerfs_fs_mkdir', { path: '/x' }, { ...ctx, projectId: 'other' }))
     await assert.rejects(run('layerfs_fs_mkdir', { path: '/x' }, { ...ctx, recoveringToolCall: true }))

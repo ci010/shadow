@@ -37,6 +37,17 @@ const schemas: Partial<Record<RemoteLayerFSCall['action'], z.ZodTypeAny>> = {
   runtime_recover: z.object({ runtimeId: name }).strict(),
   runtime_status: z.object({ runtimeId: name }).strict(),
   runtime_context: z.object({ runtimeId: name, sourceName: name.optional() }).strict(),
+  project_init: z.object({
+    runtimeId: name,
+    name,
+    sourceFolder: text,
+    store: name.optional(),
+    layerfsProject: name.optional(),
+    machine: name.optional(),
+    sandboxMode: z.enum(['sandbox', 'host']).optional(),
+    image: text.optional(),
+    source: z.object({ repository: z.string().url(), commit: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
+  }).strict(),
   resource_register: resourceSchema,
   resource_inspect: z.object({ resourceId: z.string().uuid() }).strict(),
   workspace_create: z.object({ ...create, source: z.string().uuid() }).strict(),
@@ -87,7 +98,7 @@ const schemas: Partial<Record<RemoteLayerFSCall['action'], z.ZodTypeAny>> = {
   }).strict(),
 }
 
-const FS_ACTIONS = new Set(['mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export'])
+const FS_ACTIONS = new Set(['mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'merge', 'publish', 'project_export'])
 const BRANCH_ACTIONS = new Set([
   'ensure_ready',
   'read',
@@ -103,6 +114,8 @@ const BRANCH_ACTIONS = new Set([
   'blame',
   'file_history',
   'commit_diff',
+  'merge',
+  'publish',
   'project_export',
   'branches',
   'history',
