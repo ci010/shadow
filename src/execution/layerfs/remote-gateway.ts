@@ -64,7 +64,7 @@ export class RemoteLayerFSGateway {
   private async dispatchCall(action: RemoteLayerFSAction, input: Record<string, unknown>, context: ExecutionContext, sourceBinding?: string, observe?: (text: string) => void): Promise<ToolResult | undefined> {
     const selected = this.location(input, context, sourceBinding)
     if (!selected) return undefined
-    const branchAction = ['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'diff_files', 'blame', 'branches', 'history', 'diff_commits'].includes(action)
+    const branchAction = ['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export', 'branches', 'history', 'diff_commits'].includes(action)
     const args = { ...input, ...(branchAction && selected.workspace ? { workspace: selected.workspace } : {}) }
     if (sourceBinding) delete args.workspace
     let requestId: string | undefined
@@ -101,7 +101,8 @@ export class RemoteLayerFSGateway {
     return result && typeof result === 'object' && 'ok' in result && result.ok === false ? completedToolFailure({ isError: true, content: [{ type: 'text', text }] }) : text
   }
   wrap(tool: Tool<ToolResult>): Tool<ToolResult> {
-    const action = tool.name.replace(/^layerfs_(?:fs_)?/, '') as RemoteLayerFSAction
+    const raw = tool.name.replace(/^layerfs_/, '')
+    const action = (raw === 'fs_history' ? 'file_history' : raw.replace(/^fs_/, '')) as RemoteLayerFSAction
     if (!remoteLayerFSActions.includes(action)) return tool
     return { ...tool, supportsRemoteWorkdir: true, execute: async (input, context) => await this.tryCall(action, input, context) ?? await tool.execute(input, context) }
   }

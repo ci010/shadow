@@ -1,15 +1,15 @@
 ---
 name: layerfs
-description: "Thin LayerFS integration: ordinary workspace tools, immutable resource registration, and official SDK workflows through exec."
+description: "LayerFS 2.x integration: ordinary workspace tools, immutable resource registration, and @layerfs/node workflows through exec."
 metadata:
   category: tools
 ---
 
-# LayerFS: choose the scenario
+# LayerFS 2.x: choose the scenario
 
 - Assigned workspace: read `v:skills/layerfs-worker`.
 - Create/assign workspaces and integrate results: read `v:skills/layerfs-manager`.
-- Installation, official Git/Docker/SDK preparation and resource registration:
+- Installation, runtime lifecycle, and resource registration:
   read `v:skills/layerfs-setup`, then [setup.md](setup.md).
 
 These are workflow scenarios, not role-based tool visibility or permission gates.
@@ -18,22 +18,28 @@ initialization is required. Read exact flattened contracts at `v:tools/<name>`.
 For example read `v:tools/layerfs_resource_list`, then
 `invoke_tool {name:"layerfs_resource_list",args:{}}`.
 
-A registered resource binds a name, runtime, official LayerFS project, immutable
-baseline Layer, image ID and supplied repository/commit provenance. Multiple
-repositories/images coexist within one Shadow Project without an active namespace.
-Registration checks official identity/existence, not recipe smoke or source truth.
+A registered LayerFS 2.x resource binds a name, runtime, Store, LayerFS project
+(`<store>/<layerfsProject>`), machine (`linux-host`, `macos-host`, `docker`, etc.),
+`sandboxMode` (`sandbox` or `host`), immutable baseline commit ID (`baselineRef`),
+optional sha256 image ID (required for `sandbox` mode), and repository/commit
+provenance. Legacy v1.1 installations and v2/v3 workspace bindings are unsupported
+and left untouched on disk.
 
-Read `v:layerfs/overview` for bounded read-only branches/history/immutable diffs.
-Lazy `layerfs_fs_*` contracts expose mkdir/rm/cp/mv/apply/diff_files/blame on
-registered workspaces without extending ordinary tool schemas.
+Read `v:layerfs/overview` for bounded read-only branches/history/immutable diffs
+using keyset cursors. Lazy contracts expose `layerfs_fs_mkdir`, `layerfs_fs_rm`,
+`layerfs_fs_cp`, `layerfs_fs_mv`, `layerfs_fs_apply`, `layerfs_fs_blame`,
+`layerfs_fs_history`, `layerfs_commit_diff`, and owner-authorized
+`layerfs_project_export` on registered workspaces.
 
-Git fixed checkouts/LFS, Docker builds and standard LayerFS init/merge/publish
-are explicit ordinary exec scripts, not bundled business tools. Any direct authorized session in the same Project
-obtains a thin SDK launcher from `layerfs_runtime_context`; setup.md gives runnable
-scripts. Installation and approved runtime lifecycle remain host-owned. Workers
-use ordinary tools with registered workspace IDs, never host paths as LayerFS cwd.
+Any direct authorized session in the same Project obtains a thin `@layerfs/node`
+launcher from `layerfs_runtime_context`; `setup.md` gives runnable scripts.
+Installation and approved runtime lifecycle remain host-owned. Workers use
+ordinary tools with registered workspace IDs, never host paths as LayerFS cwd.
 
-No replay of unknown effects, manual lock clearing or deletion of old resources.
+No replay of unknown effects, manual lock clearing, or deletion of old resources.
 Current boundaries and verification: `docs/layerfs.md`.
 
-Selecting a registered LayerFS workspace and actual ordinary/`layerfs_fs_*` filesystem operations lazily ensure its previously-ready runtime. Selection failure retains the prior context; session history, listings, status and read-only VFS observation do not activate. Installation, first startup and Init still require their explicit approval paths.
+Selecting a registered LayerFS workspace and active ordinary/`layerfs_fs_*`
+operations lazily reactivate its previously-ready runtime. Selection failure
+retains the prior context; session history, listings, status, and read-only
+`v:layerfs/` observation never activate.

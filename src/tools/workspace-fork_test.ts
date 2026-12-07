@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WorkspaceForkTool } from './workspace-fork.ts'
-import { branchWorkspace } from '../execution/layerfs/workspace-identity.ts'
+import { branchWorkspaceV4 } from '../execution/layerfs/workspace-identity.ts'
 import type { ExecutionContext } from './context.ts'
 import type { FolderRegistry } from '../folders/registry.ts'
 
@@ -9,7 +9,15 @@ const context = { projectId: 'p', sessionId: 'owner', signal: new AbortControlle
 function fixture() {
   const calls: unknown[] = []
   let released = 0
-  const mount = branchWorkspace('namespace', 'feature/source')
+  const mount = branchWorkspaceV4({
+    store: 'default',
+    project: 'namespace',
+    branch: 'feature/source',
+    machine: 'linux-host',
+    ownerProject: 'p',
+    runtimeId: 'rt-1',
+    resourceId: '11111111-2222-4333-8444-555555555555',
+  })
   const records = [{ id: 'local', name: 'repo', kind: 'local' }, { id: 'layer', name: 'branch', kind: 'layerfs', mount }, { id: 'remote', kind: 'remote' }]
   const lineage: unknown[] = []
   const folders = { recordLineage: async (id: string, value: unknown) => { lineage.push([id, value]) }, list: () => records, acquireAccess: () => () => { released++ }, requireExecutionAvailable: async (id: string) => records.find(r => r.id === id)! } as unknown as FolderRegistry
@@ -55,7 +63,15 @@ test('workspace_fork accepts an immutable LayerFS resource UUID when backend="la
 })
 
 test('LayerFS backend failure is returned without trying Git', async () => {
-  const mount = branchWorkspace('namespace', 'main')
+  const mount = branchWorkspaceV4({
+    store: 'default',
+    project: 'namespace',
+    branch: 'main',
+    machine: 'linux-host',
+    ownerProject: 'p',
+    runtimeId: 'rt-1',
+    resourceId: '11111111-2222-4333-8444-555555555555',
+  })
   let gitCalls = 0
   const lineage: unknown[] = []
   const folders = { recordLineage: async (id: string, value: unknown) => { lineage.push([id, value]) }, list: () => [{ id: 'layer' }], acquireAccess: () => () => {}, requireExecutionAvailable: async () => ({ id: 'layer', kind: 'layerfs', mount }) } as unknown as FolderRegistry

@@ -19,7 +19,7 @@ import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { LayerFSFolderRecord } from './contracts.ts'
 import { managedProjectScope } from '../execution/managed-workdir.ts'
-import { branchWorkspace } from '../execution/layerfs/workspace-identity.ts'
+import { branchWorkspaceV4 } from '../execution/layerfs/workspace-identity.ts'
 
 const mount = 'layerfs:' + Buffer.from(JSON.stringify({ project: 'active', sandbox: '42', path: '/workspaces/42' })).toString('base64url')
 const signal = new AbortController().signal
@@ -158,9 +158,17 @@ test('unsupported UI file and Git routes reject LayerFS without using sandbox di
 
 
 test('versioned committed-branch identity survives catalog reload without host path binding', async () => {
-  const { branchWorkspace } = await import('../execution/layerfs/workspace-identity.ts')
   await withTempWorkspace(async root => {
-    const home = join(root, 'home'), id = branchWorkspace('active', 'feature/test')
+    const home = join(root, 'home')
+    const id = branchWorkspaceV4({
+      store: 'default',
+      project: 'active',
+      branch: 'feature/test',
+      machine: 'linux-host',
+      ownerProject: DEFAULT_PROJECT_ID,
+      runtimeId: 'rt-1',
+      resourceId: '11111111-1111-4111-8111-111111111111',
+    })
     const catalog = new ProjectCatalog(home); await catalog.init()
     const folder = await catalog.registerLayerFSFolder(DEFAULT_PROJECT_ID, id, { path: 'layerfs-branch:feature/test' }, signal)
     const reloaded = new ProjectCatalog(home); await reloaded.init()
@@ -173,7 +181,15 @@ test('versioned committed-branch identity survives catalog reload without host p
 test('remote LayerFS persists backend/location orthogonally and refuses changed Project/pairing without Main path resolution', async () => withTempWorkspace(async home => {
   const catalog = new ProjectCatalog(home); await catalog.init()
   const projectScope = managedProjectScope(DEFAULT_PROJECT_ID)
-  const bound = branchWorkspace('repo', 'remote-first', { ownerProject: projectScope, runtimeId: 'target-runtime', resourceId: '11111111-1111-4111-8111-111111111111' })
+  const bound = branchWorkspaceV4({
+    store: 'default',
+    project: 'repo',
+    branch: 'remote-first',
+    machine: 'linux-host',
+    ownerProject: projectScope,
+    runtimeId: 'target-runtime',
+    resourceId: '11111111-1111-4111-8111-111111111111',
+  })
   const location = { version: 1 as const, nodeId: 'windows', pairingId: 'paired-one', projectScope }
   const metadata = { path: 'layerfs-branch:remote-first', location }
   const folder = await catalog.registerLayerFSFolder(DEFAULT_PROJECT_ID, bound, metadata, signal)

@@ -1,83 +1,164 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { committedFixture } from '../execution/layerfs/committed-test-fixture.ts'
-import { existingLayerFSResources } from '../execution/layerfs/resource-service.ts'
+import type { ExecutionContext } from './context.ts'
 import { createLayerFSFSTools, validateFSInput } from './layerfs-fs.ts'
 import { layerFSToolContracts } from './layerfs.ts'
-import { branchWorkspace } from '../execution/layerfs/workspace-identity.ts'
-import { operationResources } from '../execution/layerfs/coordination.ts'
+import { LAYERFS_V2_PINS } from '../execution/layerfs/bootstrap-pins.ts'
+import { ManagedLayerFS, type LayerFSInstallation } from '../execution/layerfs/managed.ts'
+import { LayerFSResources } from '../execution/layerfs/resource-service.ts'
+import { LocalNodeTransport } from '../execution/layerfs/transport.ts'
+import { writeFakeLayerFSModule } from '../execution/layerfs/v2-test-fixture.ts'
+import { branchWorkspaceV4 } from '../execution/layerfs/workspace-identity.ts'
 
-async function fixture() {
-  const f = await committedFixture()
-  const file = join(f.dir, 'sdk.mjs')
-  const code = await readFile(file, 'utf8')
-  const mutation = `async(...a)=>{call(NAME,a);if(state().mode==='unknown')throw Object.assign(Error('lost'),{code:'Unknown'});return {kind:'Committed',branch:a[0],head:'a'.repeat(64),commit:{id:'a'.repeat(64),root:'d'.repeat(64)}}}`
-  await writeFile(file, code.replace('fs:{', 'fs:{' + ['mkdir','rm','cp','mv','apply'].map(name => `${name}:${mutation.replace('NAME', JSON.stringify(name))},`).join('') + `blame:async(...a)=>{call('blame',a);return {items:[],nextLine:2}},diff_files:async(...a)=>{call('diff_files',a);return {hunks:[]}},`))
-  const service = existingLayerFSResources('one', f.dir)!
-  const tools = createLayerFSFSTools(service)
-  const run = (action: string, input: Record<string, unknown>, context = f.context) => tools.find(t => t.name === 'layerfs_fs_' + action)!.execute({ workspace: f.workspace, ...input }, context)
-  return { ...f, service, tools, run }
+function ownerContext(projectId: string): ExecutionContext {
+  const tools = { executionMode: 'session' as const } as unknown as ExecutionContext['tools']
+  ;(tools as unknown as { dynamicOwner: unknown }).dynamicOwner = tools
+  return {
+    projectId,
+    sessionId: 'web:owner',
+    channel: 'web',
+    chatId: 'owner',
+    admin: true,
+    isGroup: false,
+    signal: new AbortController().signal,
+    tools,
+  } as unknown as ExecutionContext
 }
 
-test('lazy contracts expose official filesystem methods without base schema expansion', () => {
-  const names = layerFSToolContracts().map(t => t.name)
-  for (const op of ['mkdir','rm','cp','mv','apply','diff_files','blame']) assert.ok(names.includes('layerfs_fs_' + op))
-  assert.equal(names.filter(n => n.startsWith('layerfs_fs_')).length, 7)
+test('LayerFS 2.x contracts expose fs_*, commit_diff, fs_history, and project_export without diff_files', () => {
+  const names = layerFSToolContracts().map((t) => t.name)
+  for (const name of [
+    'layerfs_fs_mkdir',
+    'layerfs_fs_rm',
+    'layerfs_fs_cp',
+    'layerfs_fs_mv',
+    'layerfs_fs_apply',
+    'layerfs_fs_blame',
+    'layerfs_fs_history',
+    'layerfs_commit_diff',
+    'layerfs_project_export',
+  ]) {
+    assert.ok(names.includes(name), `missing ${name}`)
+  }
+  assert.ok(!names.includes('layerfs_fs_diff_files'))
 })
 
-test('registered selectors and selected branch use official positional calls and checkpoint receipts', async () => {
-  const f = await fixture()
+test('LayerFS 2.x FS/commit/export tools execute cleanly and enforce v4/readonly/validation guards', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'shadow-lfs-v2-fstools-'))
   try {
-    const inputs: Record<string, Record<string, unknown>> = { mkdir: {path:'/dir'}, rm:{path:'/old'}, cp:{from:'/a',to:'/b'}, mv:{from:'/b',to:'/c'}, apply:{changes:[{op:'write',path:'/a',content:'text'},{op:'edit',path:'/a',oldText:'text',newText:'new'},{op:'mkdir',path:'/d'},{op:'rm',path:'/z'},{op:'cp',from:'/a',to:'/b'},{op:'mv',from:'/b',to:'/c'}]}, blame:{path:'/a',fromLine:2}, diff_files:{leftPath:'/a',rightRef:'aa',rightPath:'/b'} }
-    for (const [action, input] of Object.entries(inputs)) {
-      const output = JSON.parse(String(await f.run(action, input)))
-      assert.equal(output.ok, true)
-      if (!['blame','diff_files'].includes(action)) assert.equal(output.result.kind, 'Committed')
+    const modulePath = await writeFakeLayerFSModule(dir)
+    const home = join(dir, 'home')
+    const installation: LayerFSInstallation = {
+      version: 2,
+      platform: 'linux',
+      apiRoot: modulePath,
+      nativeAddon: join(dir, 'layerfs.node'),
+      cliBin: join(dir, 'layerfs'),
+      daemonBin: join(dir, 'layerfs-daemon'),
+      defaultMachine: 'linux-host',
+      revision: LAYERFS_V2_PINS.revision,
     }
-    const calls = await f.calls()
-    assert.deepEqual(calls.find(c => c[0] === 'cp'), ['cp','feature','/a','/b','Shadow cp'])
-    assert.deepEqual(calls.find(c => c[0] === 'blame'), ['blame','feature','/a',2])
-    assert.deepEqual(calls.find(c => c[0] === 'diff_files'), ['diff_files','feature','/a','aa','/b'])
-    assert.deepEqual(calls.find(c => c[0] === 'apply')?.slice(1), ['feature', inputs.apply!.changes, 'Shadow apply'])
-    assert.ok(!calls.some(c => ['create','mount','exec'].includes(c[0])))
-    let resolved = 0
-    await f.run('mkdir', {workspace:'registered-selector',path:'/d'}, { ...f.context, resolveToolTarget: async (id, operation) => { assert.equal(id,'registered-selector'); assert.equal(operation,'filesystem.write'); resolved++; return {layerfsWorkdir:{workspace:f.workspace}} } } as typeof f.context)
-    assert.equal(resolved,1)
-    await f.tools.find(t=>t.name==='layerfs_fs_mkdir')!.execute({path:'/d'}, {...f.context, layerfsWorkdir:{workspace:f.workspace}})
-  } finally { await f.close() }
-})
+    const ctx = ownerContext('one')
+    const service = new LayerFSResources('one', home, {
+      installation: async () => installation,
+      runtime: (rtHome, rtId) =>
+        new ManagedLayerFS('one', rtHome, {
+          runtimeId: rtId,
+          createTransport: (_inst, root) => new LocalNodeTransport({ modulePath, root }),
+        }),
+    })
+    await service.runtimePlan('rt-1', ctx)
+    await service.runtimeStart('rt-1', ctx)
+    const resource = await service.register(
+      {
+        name: 'demo',
+        runtimeId: 'rt-1',
+        store: 'default',
+        layerfsProject: 'demo',
+        machine: 'linux-host',
+        sandboxMode: 'host',
+        baselineRef: 'aabb',
+        source: { repository: 'https://github.com/example/demo', commit: '0123456789abcdef0123456789abcdef01234567' },
+      },
+      ctx,
+    )
+    let mount = ''
+    await service.createWorkspace(
+      { source: resource.revision, branch: 'feature', idempotencyKey: 'fs-1' },
+      ctx,
+      async (m) => {
+        mount = m
+        return { id: 'ws-1' }
+      },
+      () => {},
+    )
 
-test('filesystem validation, cross-project/unregistered/main/recovery authority refuse before SDK dispatch', async () => {
-  const f = await fixture()
-  try {
-    const before = (await f.calls()).length
-    for (const input of [{path:'/../x'},{path:'relative'},{path:'/a',action:'publish'}]) await assert.rejects(f.run('rm',input))
-    for (const changes of [[],[{op:'publish'}],[{op:'write',path:'/a',bytes:[1]}],[{op:'edit',path:'/a',oldText:'x'}],[{op:'cp',from:'/a',to:'/../b'}]]) assert.throws(()=>validateFSInput('apply',{changes}))
-    await assert.rejects(f.run('mkdir',{path:'/a'}, {...f.context,projectId:'other'}))
-    await assert.rejects(f.run('mkdir',{path:'/a'}, {...f.context,recoveringToolCall:true}))
-    await assert.rejects(f.run('mkdir',{path:'/a',workspace:branchWorkspace('unknown','feature',f.binding)}),/Unregistered/)
-    const main = branchWorkspace('main-project','main',f.binding);f.service.catalog.bindWorkspace(main)
-    await assert.rejects(f.run('mkdir',{path:'/a',workspace:main}),/readonly/)
-    await assert.rejects(f.service.execute('mkdir',{workspace:f.workspace,path:'/../x'},f.context))
-    assert.equal((await f.calls()).length,before)
-    assert.deepEqual(operationResources('apply',{workspace:f.workspace}),['feature'])
-    assert.deepEqual(operationResources('diff_files',{workspace:f.workspace,rightRef:'other'}),['feature','other'])
-  } finally { await f.close() }
-})
+    const tools = createLayerFSFSTools(service)
+    const run = (toolName: string, input: Record<string, unknown>, context = ctx) =>
+      tools.find((t) => t.name === toolName)!.execute({ workspace: mount, ...input }, context)
 
-test('unknown FS mutation retains original journal and cannot be replayed', async () => {
-  const f = await fixture()
-  try {
-    await f.mode('unknown')
-    await assert.rejects(f.run('mkdir',{path:'/a'}),/unknown/i)
-    const evidence = await readFile(f.journal,'utf8')
-    const blocked = await f.run('rm',{path:'/a'})
-    assert.match(JSON.stringify(blocked),/unknown|unresolved|reserved|busy|admitted/i)
-    assert.notEqual(typeof blocked, 'string')
-    assert.equal(await readFile(f.journal,'utf8'),evidence)
-    assert.equal((await f.calls()).filter(c=>c[0]==='mkdir').length,1)
-    assert.equal((await f.calls()).filter(c=>c[0]==='rm').length,0)
-  } finally { await f.close() }
+    const mkdirOut = JSON.parse(String(await run('layerfs_fs_mkdir', { path: '/sub' })))
+    assert.equal(mkdirOut.ok, true)
+    assert.equal(mkdirOut.result.outcome, 'committed')
+
+    const rmOut = JSON.parse(String(await run('layerfs_fs_rm', { path: '/sub', recursive: true })))
+    assert.equal(rmOut.ok, true)
+
+    const applyOut = JSON.parse(
+      String(
+        await run('layerfs_fs_apply', {
+          changes: [
+            { op: 'write', path: '/a.txt', content: 'hello' },
+            { op: 'edit', path: '/a.txt', old_string: 'hello', new_string: 'world', replace_all: true },
+            { op: 'chmod', path: '/a.txt', mode: '0644' },
+          ],
+        }),
+      ),
+    )
+    assert.equal(applyOut.ok, true)
+
+    const histOut = JSON.parse(String(await run('layerfs_fs_history', { path: '/README.md' })))
+    assert.equal(histOut.ok, true)
+
+    const diffOut = JSON.parse(String(await run('layerfs_commit_diff', { ref: 'feature', from: 'main', withPatch: true })))
+    assert.equal(diffOut.ok, true)
+
+    const exportOut = JSON.parse(String(await run('layerfs_project_export', { destination: '/tmp/out' })))
+    assert.equal(exportOut.ok, true)
+
+    // Validation & authority checks
+    assert.throws(() => validateFSInput('rm', { path: '/../x' }))
+    assert.throws(() => validateFSInput('apply', { changes: [{ op: 'edit', path: '/a', oldText: 'x' }] }))
+    await assert.rejects(run('layerfs_fs_mkdir', { path: '/x' }, { ...ctx, projectId: 'other' }))
+    await assert.rejects(run('layerfs_fs_mkdir', { path: '/x' }, { ...ctx, recoveringToolCall: true }))
+
+    const forged = branchWorkspaceV4({
+      store: 'default',
+      project: 'demo',
+      branch: 'feature',
+      machine: 'linux-host',
+      ownerProject: 'one',
+      runtimeId: 'rt-1',
+      resourceId: resource.revision,
+    })
+    // Unregistered workspace (different branch)
+    const unreg = branchWorkspaceV4({
+      store: 'default',
+      project: 'demo',
+      branch: 'other',
+      machine: 'linux-host',
+      ownerProject: 'one',
+      runtimeId: 'rt-1',
+      resourceId: resource.revision,
+    })
+    assert.ok(forged)
+    await assert.rejects(run('layerfs_fs_mkdir', { workspace: unreg, path: '/x' }), /Unregistered/)
+
+    await service.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

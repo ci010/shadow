@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto'
 
 /** A node service, not a native workdir operation or arbitrary script dispatcher. */
 export const LAYERFS_REMOTE_OPERATION = 'layerfs.service'
-export const LAYERFS_REMOTE_FEATURE = 'layerfs-service-v1'
+export const LAYERFS_REMOTE_FEATURE = 'layerfs-service-v2'
 export interface RemoteLayerFSLocation { version: 1; nodeId: string; pairingId: string; projectScope: string }
 export const remoteLayerFSActions = ['doctor', 'setup_plan', 'setup', 'bootstrap_plan', 'bootstrap', 'bootstrap_status', 'bootstrap_cancel', 'bootstrap_reconcile',
   'runtime_plan', 'runtime_start', 'runtime_recover', 'runtime_status', 'runtime_context', 'resource_register', 'resource_list',
   'resource_inspect', 'workspace_create', 'workspace_fork', 'ensure_ready', 'read', 'write', 'search', 'exec', 'status',
-  'mkdir', 'rm', 'cp', 'mv', 'apply', 'diff_files', 'blame', 'branches', 'history', 'diff_commits', 'reconcile', 'contexts_revoke'] as const
-export const remoteLayerFSBranchActions = new Set<RemoteLayerFSAction>(['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'diff_files', 'blame', 'branches', 'history', 'diff_commits'])
+  'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export', 'branches', 'history', 'diff_commits', 'reconcile', 'contexts_revoke'] as const
+export const remoteLayerFSBranchActions = new Set<RemoteLayerFSAction>(['ensure_ready', 'read', 'write', 'search', 'exec', 'status', 'mkdir', 'rm', 'cp', 'mv', 'apply', 'blame', 'file_history', 'commit_diff', 'project_export', 'branches', 'history', 'diff_commits'])
 export const remoteLayerFSProjectReadActions = new Set<RemoteLayerFSAction>(['doctor', 'bootstrap_status', 'runtime_status', 'resource_list', 'resource_inspect'])
 const id = z.string().min(1).max(512).regex(/^[^\x00-\x1f\x7f]+$/)
 const reference = z.object({ sessionId: id, physicalId: id, requestId: id }).strict()
@@ -29,7 +29,7 @@ export const remoteLayerFSCallSchema = z.object({
 }).strict()
 export type RemoteLayerFSCall = z.infer<typeof remoteLayerFSCallSchema>
 export type RemoteLayerFSAction = RemoteLayerFSCall['action']
-export const remoteLayerFSReadActions = new Set<RemoteLayerFSAction>(['doctor', 'bootstrap_status', 'bootstrap_reconcile', 'runtime_status', 'resource_list', 'resource_inspect', 'read', 'search', 'status', 'diff_files', 'blame', 'branches', 'history', 'diff_commits', 'reconcile'])
+export const remoteLayerFSReadActions = new Set<RemoteLayerFSAction>(['doctor', 'bootstrap_status', 'bootstrap_reconcile', 'runtime_status', 'resource_list', 'resource_inspect', 'read', 'search', 'status', 'blame', 'file_history', 'commit_diff', 'branches', 'history', 'diff_commits', 'reconcile'])
 function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     const result = JSON.stringify(value)

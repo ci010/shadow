@@ -137,7 +137,7 @@ export class RemoteLayerFSRuntimes {
       }
       case 'ensure_ready':
         return JSON.parse(toolResultText(await resources().execute(call.action, input, context)))
-      case 'mkdir': case 'rm': case 'cp': case 'mv': case 'apply': case 'diff_files': case 'blame':
+      case 'mkdir': case 'rm': case 'cp': case 'mv': case 'apply': case 'blame': case 'file_history': case 'commit_diff': case 'project_export':
         validateFSInput(call.action, input)
         return JSON.parse(toolResultText(await resources().execute(call.action, input, context)))
       case 'read': case 'write': case 'search': case 'exec': case 'status':

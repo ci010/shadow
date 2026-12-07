@@ -68,7 +68,7 @@ function validateLayerFSFolder(folder: LayerFSFolderRecord): void {
   }
   if (location) {
     const binding = parseBranchWorkspace(folder.mount)
-    if (binding.version !== 3 || binding.ownerProject !== location.projectScope) throw new Error('Remote LayerFS workspace Project binding mismatch')
+    if (binding.version !== 4 || binding.ownerProject !== location.projectScope) throw new Error('Remote LayerFS workspace Project binding mismatch')
   }
   if (folder.path.startsWith('layerfs-branch:')) {
     if (folder.path !== `layerfs-branch:${parseBranchWorkspace(folder.mount).branch}`) throw new Error('LayerFS branch display metadata mismatch')
