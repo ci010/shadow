@@ -8,7 +8,7 @@ import { ProcessManager } from '../execution/processes/manager.ts'
 import type { Executor } from '../execution/executor.ts'
 import { executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
 import type { ExecutionReceiptV1 } from '../execution/contracts.ts'
-import { isUnknownShellReceipt } from '../execution/shell-journal.ts'
+import { DURABLE_SHELL_OPERATION, isUnknownShellReceipt, RECONCILE_SHELL_OPERATION } from '../execution/shell-journal.ts'
 
 const fields = {
   name: z.string().trim().min(1).max(120),
@@ -208,7 +208,7 @@ export class ProjectActions {
     const id = randomUUID(), now = new Date()
     const request = {
       version: 2 as const, jobId: id, idempotencyKey: id, sessionId: `folder:${action.folderId}`, turnId: id,
-      nodeId: workdir.nodeId, workdirId: workdir.workdirId, operation: 'workdir.process.execute-once',
+      nodeId: workdir.nodeId, workdirId: workdir.workdirId, operation: DURABLE_SHELL_OPERATION,
       args: { script: action.command, lifetime: 'until-exit' }, createdAt: now.toISOString(),
       deadlineAt: new Date(now.getTime() + 120_000).toISOString(),
     }
@@ -216,8 +216,8 @@ export class ProjectActions {
     await executor.assertCanExecute?.(request, signal)
     const run: ActionRun = { id, actionId: action.id, name: action.name, command: action.command, folderId: action.folderId,
       state: 'running', startedAt: now.toISOString(), stdout: '', stderr: '' }
-    const finish = (receipt: ExecutionReceiptV1) => {
-      if (receipt.jobId !== id || receipt.nodeId !== workdir.nodeId) throw new Error('Uncorrelated Child receipt')
+    const finish = (receipt: ExecutionReceiptV1, expectedJobId = id) => {
+      if (receipt.jobId !== expectedJobId || receipt.nodeId !== workdir.nodeId) throw new Error('Uncorrelated Child receipt')
       if (isUnknownShellReceipt(receipt)) throw new Error(receipt.reason?.message ?? 'Child execution outcome unknown')
       if (run.finishedAt) return
       run.state = receipt.state === 'cancelled' ? 'stopped' : receipt.state === 'completed' ? 'succeeded' : 'failed'
@@ -230,17 +230,42 @@ export class ProjectActions {
         this.#runs.delete(completed[0])
       }
     }
+    const reconcile = async () => {
+      const reconcileId = randomUUID(), reconcileNow = new Date()
+      const reconcileRequest = {
+        ...request,
+        jobId: reconcileId,
+        operation: RECONCILE_SHELL_OPERATION,
+        createdAt: reconcileNow.toISOString(),
+        deadlineAt: new Date(reconcileNow.getTime() + 30_000).toISOString(),
+      }
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 10_000)
+      try {
+        for await (const event of executor.execute(reconcileRequest, controller.signal)) {
+          if (event.jobId !== reconcileId) throw new Error('Uncorrelated Child reconciliation event')
+          if ('receipt' in event && !isUnknownShellReceipt(event.receipt) && event.receipt.reconciledJobId) {
+            finish(event.receipt, reconcileId)
+          }
+        }
+      } catch {
+        // Reconciliation failure leaves outcome unknown; stop() will report remote_stop_unconfirmed.
+      } finally {
+        clearTimeout(timer)
+      }
+    }
     let streamDone!: () => void, admissionDone!: () => void
     const done = new Promise<void>(resolve => { streamDone = resolve })
     const admitted = new Promise<void>(resolve => { admissionDone = resolve })
     this.#runs.set(id, { run, stop: async () => {
       const result = await executor.cancel(id)
-      if (result.status?.receipt) finish(result.status.receipt)
+      if (result.status?.receipt && !isUnknownShellReceipt(result.status.receipt)) finish(result.status.receipt)
       if (result.outcome === 'requested' && !run.finishedAt) {
         let timer: ReturnType<typeof setTimeout> | undefined
         try { await Promise.race([done, new Promise<void>(resolve => { timer = setTimeout(resolve, 10_000) })]) }
         finally { clearTimeout(timer) }
       }
+      if (!run.finishedAt) await reconcile()
       if (!run.finishedAt) throw new FolderError('remote_stop_unconfirmed', 'Child process stop is not confirmed. Restore the Child connection and retry Stop; no fallback.', 503)
     } })
     // Do not abort transport on HTTP response completion: the Project owns this run.

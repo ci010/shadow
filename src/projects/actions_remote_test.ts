@@ -84,7 +84,10 @@ test('remote cancellation awaits terminal cleanup, including shutdown', async t 
 test('transport loss retains ownership and partial logs until a correlated cancellation receipt', async t => {
   let request!: ExecutionRequestV2, recover = false
   const f = await fixture({
-    async *execute(r) { request = r; yield event(r, { type: 'stdout', chunk: 'partial' }); throw new Error('disconnected') },
+    async *execute(r) {
+      if (r.operation === 'workdir.process.reconcile') throw new Error('disconnected')
+      request = r; yield event(r, { type: 'stdout', chunk: 'partial' }); throw new Error('disconnected')
+    },
     getStatus: async () => null,
     async cancel(id) { return { version: 1, jobId: id, outcome: recover ? 'already-terminal' : 'not-found', timestamp: new Date().toISOString(), status: recover ? { version: 1, jobId: id, state: 'cancelled', lastSequence: 1, updatedAt: new Date().toISOString(), receipt: receipt(request, 'cancelled') } : null } },
   })
@@ -97,6 +100,69 @@ test('transport loss retains ownership and partial logs until a correlated cance
     assert.equal(f.actions.getRun(r.id).state, 'running')
     recover = true
     assert.equal((await f.actions.stop(r.id)).state, 'stopped'); assert.equal(f.leases(), 0)
+  } finally { await f.close() }
+})
+
+test('transport loss reconciles via shell journal on retry Stop after Child reconnects', async t => {
+  let request!: ExecutionRequestV2, online = false
+  const f = await fixture({
+    async *execute(r) {
+      if (r.operation === 'workdir.process.reconcile') {
+        if (!online) throw new Error('Child offline')
+        assert.equal(r.idempotencyKey, request.idempotencyKey)
+        assert.equal(r.sessionId, request.sessionId)
+        assert.equal(r.turnId, request.turnId)
+        yield event(r, {
+          type: 'failed',
+          receipt: {
+            ...receipt(r, 'failed'),
+            reconciledJobId: request.jobId,
+            reason: { code: 'execution-interrupted', message: 'The supervising process exited.', retryable: false },
+          },
+        })
+        return
+      }
+      request = r
+      yield event(r, { type: 'stdout', chunk: 'partial' })
+      yield event(r, {
+        type: 'failed',
+        receipt: {
+          version: 1, jobId: r.jobId, nodeId: r.nodeId, state: 'failed',
+          finishedAt: new Date().toISOString(),
+          reason: { code: 'remote-node-unavailable', message: 'Remote node connection closed before the job completed', retryable: true },
+        },
+      })
+    },
+    getStatus: async () => null,
+    async cancel(id) {
+      return {
+        version: 1, jobId: id, outcome: 'already-terminal', timestamp: new Date().toISOString(),
+        status: {
+          version: 1, jobId: id, state: 'failed', lastSequence: 1, updatedAt: new Date().toISOString(),
+          receipt: {
+            version: 1, jobId: id, nodeId: request.nodeId, state: 'failed',
+            finishedAt: new Date().toISOString(),
+            reason: { code: 'remote-node-unavailable', message: 'Remote node connection closed before the job completed', retryable: true },
+          },
+        },
+      }
+    },
+  })
+  try {
+    const a = await f.actions.create({ name: 'service', command: 'serve', folderId: f.folder.id })
+    const r = await f.actions.run(a.id)
+    await t.waitFor(() => assert.match(f.actions.getRun(r.id).stderr, /outcome unknown/))
+    assert.equal(f.actions.getRun(r.id).finishedAt, undefined)
+    assert.equal(f.leases(), 1)
+    // While Child is still offline, Stop returns 503 remote_stop_unconfirmed (not 500 action_request_failed)
+    await assert.rejects(f.actions.stop(r.id), { code: 'remote_stop_unconfirmed' })
+    assert.equal(f.actions.getRun(r.id).state, 'running')
+    // Once Child reconnects, Stop reconciles against the durable shell journal and settles the run
+    online = true
+    const stopped = await f.actions.stop(r.id)
+    assert.equal(stopped.state, 'failed')
+    assert.ok(stopped.finishedAt)
+    assert.equal(f.leases(), 0)
   } finally { await f.close() }
 })
 
