@@ -133,7 +133,7 @@ test('manual disabled Work automation dispatches fresh model rounds into exact i
           const result = JSON.parse(text(toolMessages.at(-1)!.content)) as WorkRecord
           assert(result.automaticExecution?.folderId, JSON.stringify(result))
           assert.notEqual(result.status, 'blocked', JSON.stringify(result))
-          assert(result.assignee?.startsWith('work-executor:'))
+          assert(result.assignee?.startsWith('web:chat-work-'))
           message = { content: 'PRIOR_ROUND_SENTINEL: admitted exactly one independent Child executor.' }
         }
       } else if (body.model === 'fixture') {

@@ -184,7 +184,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const locations = resolveSessionLocations(home, state, undefined, manager.workdirLookup)
       assert.ok(locations.workdir.available && locations.workdir.locality === 'local')
       assert.equal(locations.workdir.path, isolated)
-      assert.match(alignment.prompt(id), /retain responsibility/i)
+      assert.ok(id.startsWith('web:chat-work-'))
+      assert.doesNotMatch(alignment.prompt(id), /retain responsibility/i)
       hold = true
       const second = await alignment.execute({ kind: 'user' }, 'create', undefined, undefined,
         { title: 'Synthetic capacity occupant', definition: 'Hold the one execution slot', assignee: null }) as WorkRecord

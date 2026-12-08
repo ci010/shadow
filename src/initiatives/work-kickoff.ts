@@ -1,10 +1,18 @@
 import { z } from 'zod'
 import { workKeySchema } from './work-key.ts'
 
+const WORK_EXECUTOR_TARGET_PATTERN = /^(?:work-executor:[a-f0-9]{40}|web:chat-work-[a-f0-9]{40})$/
+
+function kickoffTargetToken(target: string): string {
+  if (target.startsWith('work-executor:')) return target.slice('work-executor:'.length)
+  if (target.startsWith('web:chat-work-')) return target.slice('web:chat-work-'.length)
+  return ''
+}
+
 /** Internal Project inbox wire format. No caller-supplied reply, media, or authority. */
 export const workKickoffSchema = z.strictObject({
   key: workKeySchema,
-  target: z.string().regex(/^work-executor:[a-f0-9]{40}$/),
+  target: z.string().regex(WORK_EXECUTOR_TARGET_PATTERN),
   revision: z.number().int().positive(),
   input: z.strictObject({
     id: z.string().regex(/^work-start:[a-f0-9]{40}$/),
@@ -14,7 +22,7 @@ export const workKickoffSchema = z.strictObject({
     source: z.strictObject({ kind: z.literal('event'), eventId: z.string(), type: z.literal('work-assignment'), source: z.literal('system') }),
     content: z.string().min(1).refine(text => Buffer.byteLength(text) <= 128 * 1024, 'Kickoff exceeds 128 KiB'),
   }),
-}).refine(row => row.input.id === row.input.source.eventId && row.input.id.slice('work-start:'.length) === row.target.slice('work-executor:'.length), 'Invalid kickoff identity')
+}).refine(row => row.input.id === row.input.source.eventId && row.input.id.slice('work-start:'.length) === kickoffTargetToken(row.target), 'Invalid kickoff identity')
 
 export type WorkKickoff = z.infer<typeof workKickoffSchema>
 export type WorkKickoffReceipt = WorkKickoff & { physicalId?: string; state: 'pending' | 'recorded' | 'inspect' | 'invalid'; inspectReason?: string }

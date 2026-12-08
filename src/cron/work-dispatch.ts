@@ -152,6 +152,7 @@ export class WorkDispatcher {
 
   private async admit(sessionId: string, input: SessionInput, admit: (beforeDispatch?: () => void, verifyKickoff?: (signal: AbortSignal) => Promise<void>) => Promise<DeliveryReceipt>): Promise<DeliveryReceipt> {
     if (input.kind === 'control' && input.command.type === 'cancel') return admit()
+    if (input.source.kind === 'user') return admit()
     const run = async () => {
       const signal = this.admissionContext.getStore()?.signal ?? new AbortController().signal
       signal.throwIfAborted()
@@ -363,7 +364,7 @@ export class WorkDispatcher {
     signal.throwIfAborted()
     const assignmentRevision = candidate.assignmentRevision + 1
     const token = createHash('sha256').update(`${this.deps.projectId}\0${candidate.key}\0${assignmentRevision}`).digest('hex').slice(0, 40)
-    const sessionId = `work-executor:${token}`
+    const sessionId = `web:chat-work-${token}`
     const prepared = config.folderId ? await this.deps.prepare(config, sessionId, signal) : undefined
     if (config.folderId && (!prepared || prepared.folderId === config.folderId)) throw new WorkConflict('Isolation preparation did not return a separate Workspace.')
     const workdir = prepared ? prepared.workdir ?? localFolderWorkdirRef(prepared.folderId) : undefined

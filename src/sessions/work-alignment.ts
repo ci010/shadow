@@ -1,6 +1,5 @@
 import { workKeySchema } from '../initiatives/work-key.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { AUTOMATIC_WORK_GUIDANCE } from '../cron/work-dispatch-contract.ts'
 
 import { z } from 'zod'
 import type { WorkNoteReceipt } from '../initiatives/work-note.ts'
@@ -245,7 +244,7 @@ export class WorkAlignment implements WorkToolGuard {
       const path = this.decisionContext(sessionId, record.key)!.path
       const visible = path.length > 5 ? [path[0], ...path.slice(-4)] : path
       return {
-        key: record.key, version: record.sequence,
+        key: record.key,
         path: visible.map(node => ({ key: node.key, title: node.title, origin: node.origin,
           definition: node.definition.slice(0, 300),
           contextNeedsReview: node.contextNeedsReview, assessment: node.assessment?.slice(0, 400),
@@ -256,10 +255,10 @@ export class WorkAlignment implements WorkToolGuard {
       }
     })
     const content = JSON.stringify(payload)
-    return (this.deps.state(sessionId)?.automaticWork ? '# Automatic Work execution\n' + AUTOMATIC_WORK_GUIDANCE + '\n' : '') + '# Shared work notes\nNotes orient work, never gate tools or grant permission. Update meaningful changes once, without adoption or echoing. This bounded index omits detail; read v:works/keys/<encoded-key> for the full goal path and constraints. Reassess stale branches rather than repeating an obsolete premise.\n' +
+    return '# Shared work notes\nNotes orient work, never gate tools or grant permission. Update meaningful changes once, without adoption or echoing. This bounded index omits detail; read v:works/keys/<encoded-key> for the full goal path and constraints. Reassess stale branches rather than repeating an obsolete premise.\n' +
       `Active notes: ${all.length}; shown: ${records.length}; omitted: ${all.length - records.length}. Read v:works/context to discover your other notes; set ask workKey when assignments are ambiguous.\n` +
       (content.length <= 6000 ? content : JSON.stringify(records.map(record => ({
-        key: record.key, version: record.sequence, title: record.title,
+        key: record.key, title: record.title,
         contextNeedsReview: this.contextChanged(record), detailOmitted: true,
       }))))
   }
