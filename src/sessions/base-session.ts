@@ -57,6 +57,7 @@ import { pendingToolCalls } from './recovery.ts'
 import { isToolUncertaintyResult, toolInvocationKey, toolUncertaintyResult, uncertainInvocations } from './tool-uncertainty.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
 import { saveToolImages } from './tool-images.ts'
+import { normalizeAssistantMediaContent } from './media-archive.ts'
 import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
@@ -650,6 +651,11 @@ export abstract class BaseSession {
       const staleInference = workChanged()
       if (staleInference && !response.toolCalls.length) {
         response.content = `[Historical response from a superseded work agreement; not completion of current work.]\n${response.content ?? ''}`
+      }
+
+      if (response.content) {
+        const locations = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+        response.content = await normalizeAssistantMediaContent(response.content, locations, signal)
       }
 
       if (response.usage) {
