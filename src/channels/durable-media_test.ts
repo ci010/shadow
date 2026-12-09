@@ -9,6 +9,7 @@ import { createTempWorkspace } from '../testing/workspace.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
 import type { ChatMessage } from '../providers/provider.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
+import { physicalSessionId } from '../sessions/session-identity.ts'
 import { resolveDurableMedia } from './durable-media.ts'
 import { WebChannel } from './web.ts'
 
@@ -93,6 +94,46 @@ test('media route serves historical durable Chinese attachments with GET/HEAD/ra
     assert.equal(await range.text(), 'synth')
     for (const chat of ['other', 'missing']) assert.equal((await app.request(url(chat))).status, 404)
     assert.equal((await app.request(`/api/media?sessionId=web%3Aowner&path=${encodeURIComponent(file)}`)).status, 404)
+  } finally {
+    await channel.stop()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('media route serves durable attachments from compacted prior segments of the same session only', async () => {
+  const workspace = await createTempWorkspace()
+  const root = join(workspace, 'Videos', 'Shadow')
+  const file = join(root, 'demo.mp4')
+  await mkdir(root, { recursive: true })
+  await writeFile(file, 'synthetic video')
+  await mkdir(sessionWorkspacePath(workspace, 'web:owner'), { recursive: true })
+  await mkdir(sessionWorkspacePath(workspace, 'web:other'), { recursive: true })
+  const ownerState = { sessionId: 'web:owner', segmentIndex: 2, physicalIdVersion: 2 as const }
+  const otherState = { sessionId: 'web:other', segmentIndex: 2, physicalIdVersion: 2 as const }
+  const segment0 = physicalSessionId(ownerState, 0)
+  const segment1 = physicalSessionId(ownerState, 1)
+  const queries: Array<string | undefined> = []
+  const manager = {
+    getSessionState: (id: string) => id === 'web:owner' ? ownerState : id === 'web:other' ? otherState : null,
+    getHistory: async (id: string, query?: { physicalId?: string }) => {
+      if (id === 'web:owner') queries.push(query?.physicalId)
+      if (id === 'web:owner' && query?.physicalId === segment1) {
+        return { messages: [{ role: 'assistant', content: `MEDIA:${file}` }] }
+      }
+      return { messages: [{ role: 'user', content: 'Compaction summary', name: '__compaction_summary__' }] }
+    },
+  } as unknown as SessionManager
+  const channel = new WebChannel(new Bus(), { authorize: () => true, workspace, sessionManager: manager, durableMediaRoots: async () => [root] })
+  const app = new Hono()
+  await channel.start(app)
+  try {
+    const owner = await app.request(`/api/media?chatId=owner&path=${encodeURIComponent(file)}`)
+    assert.equal(owner.status, 200)
+    assert.equal(await owner.text(), 'synthetic video')
+    assert.deepEqual(queries, [undefined, segment1])
+    assert.equal(queries.includes(segment0), false)
+    const other = await app.request(`/api/media?chatId=other&path=${encodeURIComponent(file)}`)
+    assert.equal(other.status, 404)
   } finally {
     await channel.stop()
     await rm(workspace, { recursive: true, force: true })

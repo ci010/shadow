@@ -23,6 +23,7 @@ import type { RealtimeTurnFinishedPayload } from '../realtime/protocol.ts'
 import { isCommandReceipt } from '../slash-commands/receipt.ts'
 import { signMediaReveal } from '../utils/media-reveal.ts'
 import { isMissingMediaFile, mediaFileResponse } from './media-response.ts'
+import { physicalSessionId } from '../sessions/session-identity.ts'
 import { durableMediaRoots, isDurableMediaCandidate, resolveDurableMedia } from './durable-media.ts'
 import { executeRemoteFilesystemImage, RemoteFilesystemError } from '../execution/remote-filesystem-client.ts'
 
@@ -689,6 +690,14 @@ export class WebChannel extends AbstractChannel {
         if (isDurableMediaCandidate(rawPath, allowedRoots)) {
           const { messages } = await this.sessionManager.getHistory(sessionId, { maxMessages: Number.MAX_SAFE_INTEGER })
           resolved = await resolveDurableMedia(rawPath, messages, allowedRoots)
+          const segmentIndex = existingState.segmentIndex ?? 0
+          for (let segment = segmentIndex - 1; !resolved && segment >= 0; segment--) {
+            const { messages: prior } = await this.sessionManager.getHistory(sessionId, {
+              physicalId: physicalSessionId(existingState, segment),
+              maxMessages: Number.MAX_SAFE_INTEGER,
+            })
+            resolved = await resolveDurableMedia(rawPath, prior, allowedRoots)
+          }
         }
       }
       if (!resolved) return c.json({ error: 'Media unavailable' }, 404)
