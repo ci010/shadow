@@ -75,7 +75,7 @@ for (const protocol of ['chat', 'responses'] as const) {
     assert.match(received[1]!, /data:image\/png;base64,AQID/)
   })
 
-  for (const status of [400, 408, 413, 415, 500]) test(`${protocol}: HTTP ${status} never causes an automatic identity replay`, async t => {
+  for (const status of [400, 413, 415]) test(`${protocol}: HTTP ${status} never causes an automatic identity replay`, async t => {
     let calls = 0
     t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
       calls++
@@ -84,6 +84,19 @@ for (const protocol of ['chat', 'responses'] as const) {
     })
     await assert.rejects(invoke(params), e => e instanceof ProviderHttpError && e.status === status)
     assert.equal(calls, 1)
+  })
+
+  for (const status of [408, 500]) test(`${protocol}: HTTP ${status} retries reuse identical prepared gzip bytes without identity fallback`, async t => {
+    const bodies: BodyInit[] = []
+    t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+      bodies.push(init.body!)
+      assert.equal(new Headers(init.headers).get('content-encoding'), 'gzip')
+      return bodies.length === 1 ? new Response('{}', { status }) : reply()
+    })
+    assert.equal((await invoke(params)).content, 'ACK')
+    assert.equal(bodies.length, 2)
+    assert.strictEqual(bodies[0], bodies[1])
+    assert(Buffer.isBuffer(bodies[0]))
   })
 
   test(`${protocol}: existing 429 retry reuses identical prepared gzip bytes`, async t => {

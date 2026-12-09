@@ -410,9 +410,9 @@ test('error recovery explains bounded retries and ambiguous-outcome safety in bo
     assert.match(rules[1]!, /up to 5.*exponential backoff/)
     assert.match(rules[2]!, /429.*Retry-After.*2-minute/)
     assert.match(rules[2]!, /Quota or billing.*not automatically retried/)
-    assert.match(rules[3]!, /408.*up to 3.*not apply to every timeout/)
-    assert.match(rules[4]!, /unsupported models or invalid parameters/)
-    assert.match(rules[5]!, /not automatically replayed.*billed.*side effects/)
+    assert.match(rules[3]!, /408.*5xx.*interrupted.*up to 3.*exponential backoff/)
+    assert.match(rules[4]!, /408.*up to 3.*independent short backoff/)
+    assert.match(rules[5]!, /Unsupported models, invalid parameters.*4xx/)
     i18n.global.locale.value = 'zh-CN'
     const translated = providerRetryGuidance()
     assert.equal(translated.length, rules.length)

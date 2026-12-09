@@ -53,6 +53,7 @@ export interface ProviderRetryOptions {
   random?: () => number
 }
 const MAX_RETRIES = 5
+const TRANSIENT_MAX_RETRIES = 3
 const MAX_WAIT_MS = 120_000
 const TRANSPORT_BASE_MS = 500
 const TRANSPORT_MAX_MS = 8_000
@@ -62,7 +63,7 @@ const TRANSPORT_MAX_MS = 8_000
 export function transportBackoffMs(attempt: number, random: () => number = Math.random): number {
   return Math.round(Math.min(TRANSPORT_MAX_MS, TRANSPORT_BASE_MS * 2 ** attempt) * (0.75 + random() * 0.5))
 }
-/** Bounded replay of preconnection failures, rejected 429s and large Copilot image 408s. */
+/** Bounded replay of transient transport/stream failures, 408/5xx HTTP errors, rejected 429s and large Copilot image 408s. */
 export async function withProviderRetry<T>(request: () => Promise<T>, signal?: AbortSignal, options: ProviderRetryOptions = {}): Promise<T> {
   const now = options.clock ?? Date.now
   const sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }))
@@ -101,6 +102,7 @@ export async function withProviderRetry<T>(request: () => Promise<T>, signal?: A
     finally { if (rateLimit) waiting.getStore()?.(undefined) }
   }
   let attempt = 0
+  let transientRetries = 0
   for (let httpAttempt = 0; httpAttempt < MAX_RETRIES + 3; httpAttempt++) {
     signal?.throwIfAborted()
     // Expired entries are removed on every request, bounding inactive credential retention.
@@ -150,15 +152,33 @@ export async function withProviderRetry<T>(request: () => Promise<T>, signal?: A
       }
       const rateLimit = error instanceof ProviderHttpError && error.status === 429
         && error.rejectedRequest === true && !quotaCodes.has(error.code?.toLowerCase() ?? '')
-      const transport = error instanceof ProviderTransportError && !error.mayHaveBeenProcessed
-      if (!rateLimit && (!transport || attempt === MAX_RETRIES)) throw error
-      if (!rateLimit) {
+      const preconnect = error instanceof ProviderTransportError && !error.mayHaveBeenProcessed
+      const transientTransport = error instanceof ProviderTransportError && error.mayHaveBeenProcessed
+      const transientHttp = error instanceof ProviderHttpError
+        && (error.status === 408 || (error.status >= 500 && error.status <= 599))
+      if (!rateLimit && !preconnect && !transientTransport && !transientHttp) throw error
+      if (preconnect) {
+        if (attempt === MAX_RETRIES) throw error
         const backoff = transportBackoffMs(attempt, options.random ?? Math.random)
         console.warn(`LLM fetch attempt ${attempt + 2} after ${backoff}ms (preconnection failure)`)
         await wait(backoff, attempt + 2, false)
         attempt++
         continue
       }
+      if (transientTransport || transientHttp) {
+        if (transientRetries >= TRANSIENT_MAX_RETRIES || attempt === MAX_RETRIES) throw error
+        const retryAfter = error instanceof ProviderHttpError ? retryAfterMs(error.retryAfter, now()) : undefined
+        const backoff = retryAfter ?? transportBackoffMs(transientRetries, options.random ?? Math.random)
+        const reason = error instanceof ProviderHttpError
+          ? `HTTP ${error.status}`
+          : `transport ${error.phase}${error.code ? ` ${error.code}` : ''}`
+        console.warn(`LLM fetch attempt ${attempt + 2} after ${backoff}ms (${reason})`)
+        await wait(backoff, attempt + 2, false)
+        transientRetries++
+        attempt++
+        continue
+      }
+      if (!(error instanceof ProviderHttpError)) throw error
       const ms = retryAfterMs(error.retryAfter, now())
         ?? Math.round(Math.min(30_000, 2000 * 2 ** attempt) * (0.75 + (options.random ?? Math.random)() * 0.5))
       if (options.scope) {

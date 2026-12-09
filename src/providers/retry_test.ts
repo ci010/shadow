@@ -45,13 +45,26 @@ test('total wait budget never truncates Retry-After or permits premature retry',
   await assert.rejects(withProviderRetry(async () => { calls++; throw rejected('121') }, undefined, d))
   assert.equal(calls, 1); assert.deepEqual(d.waits, [])
 })
-test('quota, non-429 HTTP, uncertain transport and non-rejected stream errors never replay', async () => {
+test('quota, non-transient 4xx HTTP, and non-rejected 429 stream errors never replay', async () => {
   for (const error of [rejected('0', 'insufficient_quota'), rejected('0', 'billing_hard_limit_reached'),
-    new ProviderHttpError(429, 'stream error'), new ProviderHttpError(503, 'error', undefined, { rejectedRequest: true }),
-    new ProviderTransportError('response', 'ECONNRESET'), new TypeError('fetch failed')]) {
+    new ProviderHttpError(429, 'stream error'), new ProviderHttpError(400, 'bad request', undefined, { rejectedRequest: true }),
+    new ProviderHttpError(401, 'unauthorized', undefined, { rejectedRequest: true }),
+    new TypeError('fetch failed')]) {
     const c = clock(); let calls = 0
     await assert.rejects(withProviderRetry(async () => { calls++; throw error }, undefined, c), e => e === error)
     assert.equal(calls, 1); assert.deepEqual(c.waits, [])
+  }
+})
+test('transient 408, 5xx and stream/transport interruptions retry up to 3 times with exponential backoff', async () => {
+  for (const error of [
+    new ProviderHttpError(408, 'timeout', undefined, { rejectedRequest: true }),
+    new ProviderHttpError(503, 'unavailable', undefined, { rejectedRequest: true }),
+    new ProviderTransportError('response', 'ECONNRESET'),
+  ]) {
+    const c = clock(); let calls = 0
+    await assert.rejects(withProviderRetry(async () => { calls++; throw error }, undefined, c), e => e === error)
+    assert.equal(calls, 4)
+    assert.deepEqual(c.waits, [500, 1000, 2000])
   }
 })
 test('waiting is abortable, clears status and never replays', async () => {
@@ -119,13 +132,14 @@ test('large image timeouts: independent short waits even with 61 second HTTP att
     assert.deepEqual(errors.map(e => e.timeoutAttempts), success ? [1, 2] : [1, 2, 3])
   }
 })
-test('image timeout classification excludes small bodies, other providers and uncertain SSE failures', async () => {
+test('image timeout classification excludes small bodies, other providers and uncertain SSE failures from image-timeout telemetry', async () => {
   for (const error of [imageTimeout({ provider: 'other' }), imageTimeout({ rejectedRequest: false }),
     imageTimeout({ requestStats: { wireBodyBytes: 1024 * 1024 - 1, imageCount: 1 } }),
     imageTimeout({ requestStats: { wireBodyBytes: 2_000_000, imageCount: 0 } })]) {
     let calls = 0
     await assert.rejects(withProviderRetry(async () => { calls++; throw error }, undefined, clock()), e => e === error)
-    assert.equal(calls, 1)
+    assert.equal(calls, 4)
+    assert.equal(error.timeoutRetryExhausted, undefined)
   }
 })
 test('timeout backoff cancellation does not replay; mixed budgets allow at most eight attempts', async () => {
@@ -192,7 +206,7 @@ test('HTTP attempt counter includes final non-timeout failures', async t => {
   }) as never)
   for (const withTimeout of [false, true]) {
     let calls = 0
-    const finalError = new ProviderHttpError(withTimeout ? 500 : 400, 'rejected')
+    const finalError = new ProviderHttpError(withTimeout ? 403 : 400, 'rejected')
     await assert.rejects(withProviderRetry(async () => {
       calls++
       if (withTimeout && calls === 1) throw imageTimeout()

@@ -79,9 +79,9 @@ export function providerRetryGuidance(): string[] {
     t('Copilot 401: refresh the cached API key and retry once. Persistent authentication or access errors require checking the account and permissions.'),
     t('Connection failure before the request could be processed: retry up to 5 times with exponential backoff and jitter.'),
     t('Temporary 429 rate limit: honor Retry-After when available, with up to 5 retries and a 2-minute waiting budget. Quota or billing limits are not automatically retried.'),
-    t('Recognized Copilot large-image 408 timeout: try up to 3 times. This special rule does not apply to every timeout.'),
-    t('Other server errors, unsupported models or invalid parameters: stop for inspection rather than retrying every error code.'),
-    t('If a request may already have been processed or its response was interrupted, it is not automatically replayed. It may have been billed. Inspect existing work before continuing; unfinished tools may repeat side effects.'),
+    t('Transient HTTP 408 timeouts, 5xx server errors and interrupted connections/streams: retry up to 3 times with exponential backoff and jitter (honoring Retry-After when present).'),
+    t('Recognized Copilot large-image 408 timeout: try up to 3 times with an independent short backoff.'),
+    t('Unsupported models, invalid parameters or non-transient 4xx errors: stop for inspection rather than retrying.'),
   ]
 }
 

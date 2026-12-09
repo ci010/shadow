@@ -10,40 +10,46 @@ const options = { url: 'https://synthetic.invalid/model', apiKey: 'synthetic', m
 const reset = () => new TypeError('terminated', { cause: Object.assign(new Error('private socket details'), { code: 'UND_ERR_SOCKET' }) })
 
 for (const [name, chat] of [['chat', openaiChat], ['responses', openaiResponses], ['anthropic', (params: typeof options & { signal?: AbortSignal }) => new AnthropicProvider({ apiKey: params.apiKey, baseUrl: params.url }).chat(params.messages, params.tools, { model: params.model, signal: params.signal })]] as const) {
-  test(`${name}: response interruption never replays a paid POST or returns partial tool calls`, async t => {
-    let pulls = 0
-    const body = new ReadableStream({
-      pull(controller) {
-        if (pulls++ === 0) {
-          controller.enqueue(new TextEncoder().encode(name === 'responses'
-            ? 'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"partial","name":"exec","arguments":"{}"}}\n\n'
-            : '{"choices":[{"message":{"tool_calls":[{"id":"partial"'))
-        } else controller.error(reset())
-      },
+  test(`${name}: response interruption retries with bounded backoff and never returns partial tool calls`, async t => {
+    const controller = new AbortController()
+    const makeBody = () => {
+      let pulls = 0
+      return new ReadableStream({
+        pull(streamController) {
+          if (pulls++ === 0) {
+            streamController.enqueue(new TextEncoder().encode(name === 'responses'
+              ? 'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"partial","name":"exec","arguments":"{}"}}\n\n'
+              : '{"choices":[{"message":{"tool_calls":[{"id":"partial"'))
+          } else streamController.error(reset())
+        },
+      })
+    }
+    let firstBody: ReadableStream | undefined
+    const fetch = t.mock.method(globalThis, 'fetch', async () => {
+      const body = makeBody()
+      if (!firstBody) firstBody = body
+      return new Response(body, {
+        headers: { 'content-type': name === 'responses' ? 'text/event-stream' : 'application/json' },
+      })
     })
-    const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(body, {
-      headers: { 'content-type': name === 'responses' ? 'text/event-stream' : 'application/json' },
-    }))
-    await assert.rejects(chat(options), error => {
-      assert.ok(error instanceof ProviderTransportError)
-      assert.equal(error.phase, 'response')
-      assert.equal(error.code, 'UND_ERR_SOCKET')
-      assert.equal(error.mayHaveBeenProcessed, true)
-      assert.match(error.message, /not automatically replayed/)
-      assert.doesNotMatch(error.message, /private socket|synthetic.invalid/)
-      return true
-    })
+    t.mock.method(console, 'warn', () => controller.abort(new Error('stop retry')))
+    await assert.rejects(chat({ ...options, signal: controller.signal }), /aborted|stop retry/i)
     assert.equal(fetch.mock.callCount(), 1)
-    if (name === 'responses') assert.equal(body.locked, false)
+    if (name === 'responses') assert.equal(firstBody!.locked, false)
   })
 
-  test(`${name}: ambiguous connection resets and programmer TypeErrors are not retried`, async t => {
+  test(`${name}: programmer TypeErrors are not retried while socket resets enter retry`, async t => {
     const programmerError = new TypeError('fixture programmer error')
-    const errors = [reset(), programmerError]
-    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw errors.shift() })
-    await assert.rejects(chat(options), error => error instanceof ProviderTransportError && error.mayHaveBeenProcessed)
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw programmerError })
     await assert.rejects(chat(options), error => error === programmerError)
-    assert.equal(fetch.mock.callCount(), 2)
+    assert.equal(fetch.mock.callCount(), 1)
+    fetch.mock.restore()
+
+    const controller = new AbortController()
+    const resetFetch = t.mock.method(globalThis, 'fetch', async () => { throw reset() })
+    t.mock.method(console, 'warn', () => controller.abort(new Error('stop retry')))
+    await assert.rejects(chat({ ...options, signal: controller.signal }), /aborted|stop retry/i)
+    assert.equal(resetFetch.mock.callCount(), 1)
   })
 
   test(`${name}: known pre-connection failures share retry and cancellation`, async t => {
@@ -56,8 +62,8 @@ for (const [name, chat] of [['chat', openaiChat], ['responses', openaiResponses]
     assert.equal(fetch.mock.callCount(), 1)
   })
 
-  test(`${name}: non-rate-limit HTTP failures never retry`, async t => {
-    for (const status of [401, 413, 500, 503]) {
+  test(`${name}: non-transient 4xx HTTP failures never retry`, async t => {
+    for (const status of [400, 401, 403, 413]) {
       const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status }))
       await assert.rejects(chat(options))
       assert.equal(fetch.mock.callCount(), 1)
