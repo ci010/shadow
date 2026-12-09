@@ -27,6 +27,14 @@ export interface ParsedContent {
   media: string[] | undefined
 }
 
+const MEDIA_DIRECTIVE_PATTERN = /(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\1[^\n]*(?=\n|$)|$)|(`+)[^\n]*?\2|(?<![\p{L}\p{N}_])MEDIA:[ \t]*([^\r\n]+)/gu
+
+function extractMediaPath(value: string): string {
+  let path = value.trim()
+  if (/^(["'`]).*\1$/.test(path)) path = path.slice(1, -1).trim()
+  return path
+}
+
 /**
  * Parse `MEDIA:` directives out of `raw` content.
  * A directive consumes the rest of its line; code examples are never attachments.
@@ -34,15 +42,32 @@ export interface ParsedContent {
 export function parseMediaFromContent(raw: string): ParsedContent {
   const media = new Set<string>()
   const text = raw.replace(
-    /(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\1[^\n]*(?=\n|$)|$)|(`+)[^\n]*?\2|(?<![\p{L}\p{N}_])MEDIA:[ \t]*([^\r\n]+)/gu,
+    MEDIA_DIRECTIVE_PATTERN,
     (match, _fence: string | undefined, _ticks: string | undefined, value: string | undefined) => {
       if (value === undefined) return match
-      let path = value.trim()
-      if (/^(["'`]).*\1$/.test(path)) path = path.slice(1, -1).trim()
+      const path = extractMediaPath(value)
       if (!path) return match
       media.add(path)
       return ''
     },
   ).replace(/^\s*\n|\n\s*$/g, '')
   return { text, media: media.size ? [...media] : undefined }
+}
+
+/**
+ * Rewrite `MEDIA:` directive targets outside code spans/fences using `rewrite`.
+ * Directives whose target is unchanged or maps to undefined remain untouched.
+ */
+export function rewriteMediaInContent(raw: string, rewrite: (path: string) => string | undefined): string {
+  return raw.replace(
+    MEDIA_DIRECTIVE_PATTERN,
+    (match, _fence: string | undefined, _ticks: string | undefined, value: string | undefined) => {
+      if (value === undefined) return match
+      const path = extractMediaPath(value)
+      if (!path) return match
+      const next = rewrite(path)
+      if (!next || next === path) return match
+      return `MEDIA:${next}`
+    },
+  )
 }
