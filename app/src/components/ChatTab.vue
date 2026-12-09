@@ -1434,11 +1434,12 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       if (eventStream !== subscription || activeSessionId.value !== sessionId || viewingPhysicalId.value) return
       const payload = envelope.payload
       if (isRecord(payload) && payload.event === 'conversation_summary') {
-        const state = conversationStart.value
-        if (state?.phase === 'socket' && isRecord(payload.data)) {
-          const updated = startData(payload.data, state.sessionId)
+        if (isRecord(payload.data)) {
+          const state = conversationStart.value
+          const baseData = state?.phase === 'socket' && state.apiBase === props.apiBase && state.sessionId === sessionId ? state.data : {}
+          const updated = startData(payload.data, sessionId)
           if (updated.details?.workdir) currentWorkdir.value = updated.details.workdir
-          conversationStart.value = { ...state, data: { ...state.data, ...updated } }
+          conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'socket', data: { ...baseData, ...updated } }
         }
         return
       }
@@ -2682,7 +2683,7 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     const socketSnapshot = takeSocketHistory(from)
     const initial = socketSnapshot && canUseConversationHistory(socketSnapshot.chat, currentTimelinePhysicalId, currentHistoryStart.value, from)
       ? socketSnapshot : undefined
-    if (!initial && !background && from === undefined && conversationStart.value?.phase !== 'socket') {
+    if (!initial && from === undefined && conversationStart.value?.phase !== 'socket') {
       conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
     }
     const res = initial ? { ok: true, status: 200, data: initial.chat }
@@ -2786,7 +2787,7 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     const socketSnapshot = takeSocketHistory(from)
     const initial = socketSnapshot && canUseConversationHistory(socketSnapshot.chat, currentTimelinePhysicalId, currentHistoryStart.value, from)
       ? socketSnapshot : undefined
-    if (!initial && !background && from === undefined && conversationStart.value?.phase !== 'socket') {
+    if (!initial && from === undefined && conversationStart.value?.phase !== 'socket') {
       conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
     }
     const histRes = initial ? undefined : await chatResources.readReadonly(buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}`, { shallow: 'true', ...historyWindowQuery(from) }), chatReadScope(), AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
@@ -3617,6 +3618,12 @@ async function sendMessage(overrideContent?: string, opts?: {
       throw new Error(t('Main returned an invalid command result. Refresh the conversation before retrying.'))
     }
     accepted = true
+    if (startingDraft) {
+      unpersistedDrafts.value.delete(sessionId)
+      if (eventStream?.refreshConversation?.() !== true && conversationStart.value?.phase !== 'socket') {
+        conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
+      }
+    }
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
     if (!retry) referenceDraft.admitted(referenceDraftKey, references)
