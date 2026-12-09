@@ -436,7 +436,8 @@ export class CronService {
     if (this.stopped || !this.workflows.available) return
     const id = `schedule:${job.id}`
     const old = this.workflows.inspect().definitions.find(d => d.id === id)
-    const node = { kind: 'schedule-action' as const, action: job.program || job.source === 'learning' ? 'program' as const : scheduleDelivery(job)?.kind === 'automation' ? 'agent' as const : 'session' as const, job: JSON.parse(JSON.stringify(job)), delivery: scheduleDelivery(job)! }
+    const replay = (job.program || job.source === 'learning' || this.managed.has(job.id) || job.id.startsWith('default:')) ? 'safe' as const : undefined
+    const node = { kind: 'schedule-action' as const, action: job.program || job.source === 'learning' ? 'program' as const : scheduleDelivery(job)?.kind === 'automation' ? 'agent' as const : 'session' as const, job: JSON.parse(JSON.stringify(job)), delivery: scheduleDelivery(job)!, ...(replay ? { replay } : {}) }
     // Do not rewrite equivalent legacy definitions on startup. Saved run snapshots remain untouched.
     const comparable = (nodes: unknown[]) => nodes.map(raw => {
       const { delivery: _delivery, ...rest } = raw as Record<string, unknown>

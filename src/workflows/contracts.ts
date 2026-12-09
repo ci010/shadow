@@ -35,7 +35,7 @@ export const Node = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('transform'), code: z.string().min(1).max(64000) }).strict(),
   z.object({ kind: z.literal('inbox') }).strict(),
   z.object({ kind: z.literal('record'), revisionField: Field.optional() }).strict(), WorkMap,
-  z.object({ kind: z.literal('schedule-action'), action: z.enum(['agent', 'session', 'program']), job: z.unknown(), delivery: z.unknown().optional() }).strict(),
+  z.object({ kind: z.literal('schedule-action'), action: z.enum(['agent', 'session', 'program']), job: z.unknown(), delivery: z.unknown().optional(), replay: z.enum(['safe', 'confirm']).optional() }).strict(),
   z.object({ kind: z.literal('github-notify'), subscription: githubSubscriptionSchema }).strict(),
   z.object({ kind: z.literal('host-action'), handler: WorkflowId, replay: z.enum(['safe', 'confirm']) }).strict(),
 ])

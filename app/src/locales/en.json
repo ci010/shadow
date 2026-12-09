@@ -4557,6 +4557,7 @@
   "Workflow definitions": "Workflow definitions",
   "Workflow execution": "Workflow execution",
   "Workflow persistence or execution needs attention. Check Main before retrying effects.": "Workflow persistence or execution needs attention. Check Main before retrying effects.",
+  "{count} workflow run(s) are blocked and waiting for review. Inspect each blocked workflow to retry or cancel.": "{count} workflow run(s) are blocked and waiting for review. Inspect each blocked workflow to retry or cancel.",
   "Workflow state is invalid. Refresh or check Main.": "Workflow state is invalid. Refresh or check Main.",
   "Workflows": "Workflows",
   "Workflows are unavailable. Refresh to retry.": "Workflows are unavailable. Refresh to retry.",

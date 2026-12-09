@@ -1153,7 +1153,7 @@ export async function createProjectRuntime(
     } finally { workOrganizer.end(); await sessions.updateAutomationOrganization(sessionId,workOrganizer.status(),problem); await sessions.finalizeAutomation(sessionId) }
   }
   const organizationController = new OrganizationController({
-    scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'confirm', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), organizationStatus: () => workOrganizer.status(),
+    scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'safe', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), organizationStatus: () => workOrganizer.status(),
     changed: () => realtime.invalidateResource?.('organization'),
   }, config.organization.enabled)
   cleanup.push(() => organizationController.stop())

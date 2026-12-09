@@ -4557,6 +4557,7 @@
   "Workflow definitions": "工作流 定义",
   "Workflow execution": "工作流 执行",
   "Workflow persistence or execution needs attention. Check Main before retrying effects.": "工作流 持久化或执行需要处理。重试副作用前请检查 Main。",
+  "{count} workflow run(s) are blocked and waiting for review. Inspect each blocked workflow to retry or cancel.": "有 {count} 个工作流运行处于阻塞状态并等待确认。请检查受阻工作流以重试或取消。",
   "Workflow state is invalid. Refresh or check Main.": "工作流 状态无效。请刷新或检查 Main。",
   "Workflows": "工作流",
   "Workflows are unavailable. Refresh to retry.": "工作流 暂不可用。请刷新重试。",

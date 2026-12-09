@@ -11,7 +11,14 @@ import { AggregateResult, AuthorDefinition, MappingConflict, revisionTime, Draft
 class WorkflowAuthorityError extends Error {}
 
 const terminal = (run: Run) => run.status === 'completed' || run.status === 'cancelled'
-const safe = (run: Run) => { const node = run.definition.nodes[run.cursor]; return node?.kind !== 'github-notify' && node?.kind !== 'schedule-action' && !(node?.kind === 'host-action' && node.replay === 'confirm') }
+const safe = (run: Run) => {
+  const node = run.definition.nodes[run.cursor]
+  if (!node) return true
+  if (node.kind === 'github-notify') return false
+  if (node.kind === 'host-action') return node.replay !== 'confirm'
+  if (node.kind === 'schedule-action') return node.replay === 'safe'
+  return true
+}
 
 /** One host per Project; sync atomic commits serialize admission, per-flow lanes serialize effects. */
 export class WorkflowRuntime {
@@ -97,6 +104,16 @@ export class WorkflowRuntime {
         run.status = run.started && !safe(run) ? 'blocked' : 'retry'
         run.error = run.status === 'blocked' ? 'interrupted_effect' : 'action_failed'
       }
+      // Auto-unblock legacy interrupted_effect runs whose current workflow definition is now marked replay:'safe'.
+      for (const run of state.runs.filter(r => r.status === 'blocked' && r.error === 'interrupted_effect')) {
+        const current = state.definitions.find(d => d.id === run.workflow)
+        const node = current?.nodes[run.cursor]
+        if (node && ((node.kind === 'schedule-action' && node.replay === 'safe') || (node.kind === 'host-action' && node.replay === 'safe'))) {
+          run.status = 'retry'
+          run.error = 'action_failed'
+          run.nextAt = 0
+        }
+      }
     })
     this.stopped = false
     this.executionReady = !deferExecution
@@ -132,7 +149,7 @@ export class WorkflowRuntime {
   }
   snapshot(owner: string) { this.authorize(owner); return this.inspect() }
   /** Host management only; caller supplies Project router authorization. */
-  inspect(overview = false) { return { ...(overview ? { ...this.state, definitions: structuredClone(this.state.definitions), runs: [], records: {}, mappings: {}, dedupe: {}, admitted: {}, latest: {} } : structuredClone(this.state)), runtimeError: this.runtimeError, sources: [
+  inspect(overview = false) { return { ...(overview ? { ...this.state, definitions: structuredClone(this.state.definitions), runs: [], records: {}, mappings: {}, dedupe: {}, admitted: {}, latest: {} } : structuredClone(this.state)), runtimeError: this.runtimeError, blockedCount: this.state.runs.filter(r => r.status === 'blocked').length, sources: [
     ...this.sourceStatus?.() ?? [],
     ...this.state.definitions.filter(d => d.source.kind !== 'external').map(d => {
       const node = d.nodes[0]
@@ -169,6 +186,15 @@ export class WorkflowRuntime {
       state.definitions = state.definitions.filter(d => d.id !== definition.id); state.definitions.push(definition)
       // Clear only an active definition's obsolete window. remove() still creates a retirement tombstone.
       if (old && !definition.gate) delete state.dedupe[definition.id]
+      // If a workflow was upgraded to replay:'safe', unstick any legacy interrupted_effect run automatically.
+      for (const run of state.runs.filter(r => r.workflow === definition.id && r.status === 'blocked' && r.error === 'interrupted_effect')) {
+        const node = definition.nodes[run.cursor]
+        if (node && ((node.kind === 'schedule-action' && node.replay === 'safe') || (node.kind === 'host-action' && node.replay === 'safe'))) {
+          run.status = 'retry'
+          run.error = 'action_failed'
+          run.nextAt = 0
+        }
+      }
     })
   }
   /** Direct-user authoring only; binding authorization is supplied by the source runtime. */

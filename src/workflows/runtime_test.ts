@@ -251,3 +251,69 @@ test('failure to persist an unsafe outcome cannot replay it when storage recover
     assert.equal(effects, 1); assert.equal(runtime.inspect().runs[0].status, 'blocked')
   } finally { failWrites = false; await runtime.stop() }
 }))
+test('safe system/learning schedule failure and crash recovery auto-retry without blocking', async () => withTempWorkspace(async directory => {
+  let now = 1, calls = 0, fail = true
+  const options = { canUse: host.canUse, deliver: host.deliver, now: () => now }
+  const runtime = new WorkflowRuntime(directory, 'p', options); runtime.start()
+  const cron = new CronService(directory, runtime)
+  const definition = { schedule: 'every 1800000ms', session: 'fresh' as const, source: 'learning' as const, task: 'idempotent reflector scan' }
+  cron.registerManagedJob('learning:reflector', definition, 1800000, async () => { calls++; if (fail) throw Error('transient failure') })
+  await cron.start()
+  await cron.runNow('learning:reflector')
+  let run = runtime.inspect().runs[0]
+  const node = run.definition.nodes[0]
+  assert(node.kind === 'schedule-action'); assert.equal(node.replay, 'safe')
+  assert.equal(calls, 1); assert.equal(run.status, 'retry'); assert.equal(run.error, 'action_failed')
+  await runtime.stop(); await cron.stop()
+  // Simulate crash mid-flight while running: safe schedule should recover to retry, not blocked/interrupted_effect.
+  const path = projectStoragePath(directory, '.workflows', 'state.json')
+  const stored = JSON.parse(await readFile(path, 'utf8')); stored.runs[0].status = 'running'; stored.runs[0].started = true; stored.runs[0].nextAt = 0
+  await writeFile(path, JSON.stringify(stored))
+  fail = false; now = 120000
+  const recovered = new WorkflowRuntime(directory, 'p', options)
+  recovered.start()
+  const recoveredCron = new CronService(directory, recovered)
+  recoveredCron.registerManagedJob('learning:reflector', definition, 1800000, async () => { calls++; if (fail) throw Error('transient failure') })
+  await recoveredCron.start()
+  try {
+    run = recovered.inspect().runs[0]
+    assert.equal(run.status, 'retry'); assert.equal(run.error, 'action_failed')
+    await recovered.drain()
+    assert.equal(calls, 2); assert.equal(recovered.inspect().runs[0].status, 'completed')
+  } finally { await recovered.stop(); await recoveredCron.stop() }
+}))
+
+test('upgrading a workflow to replay:safe automatically unblocks legacy interrupted_effect runs', async () => withTempWorkspace(async directory => {
+  let calls = 0
+  const runtime = new WorkflowRuntime(directory, 'p', host); runtime.start()
+  const cron = new CronService(directory, runtime)
+  const definition = { schedule: 'every 1800000ms', session: 'fresh' as const, source: 'learning' as const, task: 'idempotent reflector scan' }
+  cron.registerManagedJob('learning:reflector', definition, 1800000, async () => { calls++ })
+  await cron.start()
+  await runtime.stop(); await cron.stop()
+  // Seed a legacy blocked interrupted_effect run (snapshot without replay:'safe').
+  const path = projectStoragePath(directory, '.workflows', 'state.json')
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  const legacyDef = structuredClone(stored.definitions.find((d: { id: string }) => d.id === 'schedule:learning:reflector'))
+  delete legacyDef.nodes[0].replay
+  stored.definitions = stored.definitions.map((d: { id: string }) => d.id === 'schedule:learning:reflector' ? legacyDef : d)
+  stored.runs.push({
+    id: 'legacy-blocked-run', workflow: 'schedule:learning:reflector', definition: legacyDef,
+    observation: { id: 'obs-1', data: { scheduledAt: '2026-12-01T19:05:26.883Z' } },
+    timestamp: '2026-12-01T19:05:27.319Z', status: 'blocked', cursor: 0, attempts: 0, nextAt: 0, started: true, delivered: 0, error: 'interrupted_effect',
+  })
+  await writeFile(path, JSON.stringify(stored))
+  const recovered = new WorkflowRuntime(directory, 'p', host)
+  recovered.start()
+  assert.equal(recovered.inspect().blockedCount, 1)
+  const recoveredCron = new CronService(directory, recovered)
+  recoveredCron.registerManagedJob('learning:reflector', definition, 1800000, async () => { calls++ })
+  await recoveredCron.start()
+  try {
+    assert.equal(recovered.inspect().blockedCount, 0)
+    assert.equal(recovered.inspect().runs[0].status, 'retry')
+    await recovered.drain()
+    assert.equal(calls, 1)
+    assert.equal(recovered.inspect().runs[0].status, 'completed')
+  } finally { await recovered.stop(); await recoveredCron.stop() }
+}))

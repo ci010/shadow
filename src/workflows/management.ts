@@ -115,7 +115,7 @@ export function registerWorkflowRoutes(app: Hono, runtime: WorkflowRuntime, auth
     // Legacy callers keep their full snapshot contract.
     return c.json(sync ? reconcile({ projectId: snapshot.projectId,
       definitions: snapshot.definitions, runs: overview ? [] : snapshot.runs, sources: snapshot.sources,
-      runtimeError: snapshot.runtimeError, ...projection }, since) : state)
+      runtimeError: snapshot.runtimeError, blockedCount: snapshot.blockedCount, ...projection }, since) : state)
   })
   app.post('/api/workflows/control', async c => {
     if (!await authorize(c.req.raw)) return c.json({ error: 'unauthorized' }, 403)
