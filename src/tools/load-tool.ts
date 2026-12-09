@@ -35,6 +35,7 @@ import type { VirtualEntry, VirtualListOptions } from '../vfs/virtual-fs.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
 import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js'
 import { toolResultText } from './tool.ts'
+import { isResourcePoolTool } from './resource-pool.ts'
 
 /**
  * Describes an MCP server that can be connected on-demand and whose tools
@@ -968,7 +969,7 @@ export class ImportTool implements Tool {
     const workspace = this.loadable.get(toolName)
     if (['workspace_use', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
     const entry = this.loadable.get(toolName)
-    return (toolName === 'session_create' || toolName === 'session' || isWorkTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
+    return (toolName === 'session_create' || toolName === 'session' || isWorkTool(toolName) || isResourcePoolTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
       !isMcpLoadable(entry) && !isFactoryLoadable(entry) && !isScriptLoadable(entry) && entry.supportsRemoteWorkdir === true
   }
 

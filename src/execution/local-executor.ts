@@ -3,6 +3,7 @@ import type {
   ManagedProcess,
   ManagedProcessStatus,
   ProcessManager,
+  ProcessOwnershipMetadata,
 } from './processes/manager.ts'
 import { terminateProcessTree } from './processes/manager.ts'
 import type { ProcessSupervision } from './processes/guardian.ts'
@@ -144,7 +145,7 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
     private processResultPath?: (request: ExecutionRequestV2) => string | undefined,
   ) {}
 
-  async startProcess(args: ProcessExecuteArgsV1, options?: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision }): Promise<ManagedProcess> {
+  async startProcess(args: ProcessExecuteArgsV1, options?: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision; ownership?: ProcessOwnershipMetadata }): Promise<ManagedProcess> {
     const parsed = parseProcessArgs(args)
     if (!parsed) {
       throw new TypeError('Invalid ProcessExecuteArgsV1')
@@ -389,7 +390,13 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
     }
 
     try {
-      const process = await this.startProcess(args)
+      const process = await this.startProcess(args, {
+        ownership: {
+          ...(request.projectScope ? { projectId: request.projectScope } : {}),
+          sessionId: request.sessionId,
+          execId: request.jobId,
+        },
+      })
       record.process = process
       this.setState(record, record.cancelRequested ? 'cancelling' : 'running')
       this.push(record, { type: 'started', pid: process.pid })
@@ -453,6 +460,11 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
         isolated: true, signal: controller.signal, supervision: {
           deadlineAt: untilExit ? null : Math.min(Date.parse(record.request.deadlineAt), Date.now() + remainingMs),
           resultPath: this.processResultPath?.(record.request),
+        },
+        ownership: {
+          ...(record.request.projectScope ? { projectId: record.request.projectScope } : {}),
+          sessionId: record.request.sessionId,
+          execId: record.request.jobId,
         },
       })
       record.process = process

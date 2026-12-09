@@ -42,7 +42,7 @@ export function mainLocalNodeInventory(options: {
     connection: 'connected',
     implementationVersion: options.implementationVersion,
     executionProtocol: 'compatible',
-    support: { operations: options.shellAvailable ? ['process.execute'] : [] },
+    support: { operations: options.shellAvailable ? ['process.execute', 'node.process.probe'] : ['node.process.probe'] },
     workdirs: options.folders.list().filter(folder => folder.kind !== 'remote' && folder.kind !== 'layerfs').map(folder => {
       const ref = localFolderWorkdirRef(folder.id)
       return { version: 2, nodeId: options.localNodeId, workdirId: ref.workdirId, displayName: folder.name,

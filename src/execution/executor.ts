@@ -4,7 +4,7 @@ import type {
   ExecutionRequestV2,
   JobStatusV1,
 } from './contracts.ts'
-import type { ManagedProcess } from './processes/manager.ts'
+import type { ManagedProcess, ProcessOwnershipMetadata } from './processes/manager.ts'
 import type { ManagedShell } from './processes/shells.ts'
 import type { ProcessSupervision } from './processes/guardian.ts'
 
@@ -17,7 +17,7 @@ export interface ProcessExecuteArgsV1 {
 }
 
 export interface LocalProcessExecutor {
-  startProcess(args: ProcessExecuteArgsV1, options?: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision }): Promise<ManagedProcess>
+  startProcess(args: ProcessExecuteArgsV1, options?: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision; ownership?: ProcessOwnershipMetadata }): Promise<ManagedProcess>
 }
 
 export interface Executor {

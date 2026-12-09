@@ -24,9 +24,9 @@ export const IMPLEMENTED_OPERATIONS = [
   'process.execute', 'filesystem.read', 'filesystem.write', 'filesystem.copy.read', 'filesystem.copy.write', 'workdir.git.status',
   'browser.state', 'workdir.mcp', 'workdir.git.diff', 'workdir.identity', 'workdir.process.execute',
   'workdir.process.execute-once', 'workdir.process.reconcile', 'workdir.git.derive',
-  'workdir.session.allocate', 'owner.folder.browse', 'owner.folder.select', 'layerfs.service',
+  'workdir.session.allocate', 'owner.folder.browse', 'owner.folder.select', 'layerfs.service', 'node.process.probe',
 ] as const
-export const NODE_OPERATIONS = new Set(['process.execute', 'workdir.session.allocate', 'owner.folder.browse', 'owner.folder.select', 'layerfs.service'])
+export const NODE_OPERATIONS = new Set(['process.execute', 'workdir.session.allocate', 'owner.folder.browse', 'owner.folder.select', 'layerfs.service', 'node.process.probe'])
 const SHELL_OPERATIONS = new Set(['process.execute', 'workdir.process.execute', 'workdir.process.execute-once', 'workdir.process.reconcile'])
 const SHELLS = ['cmd', 'sh', 'bash', 'git-bash', 'powershell', 'pwsh']
 const PLATFORMS = ['aix', 'android', 'darwin', 'freebsd', 'haiku', 'linux', 'openbsd', 'sunos', 'win32', 'cygwin', 'netbsd']

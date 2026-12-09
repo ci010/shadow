@@ -763,6 +763,7 @@ export class Session extends BaseSession {
 
       this.tools.resetDynamic()
       this.clearReadCache()
+      this.bus.emit('session.slept', { sessionId: this.id })
       await cleanupTempFiles(this.workspace, 15 * 60_000)
     } catch (err) {
       console.error(

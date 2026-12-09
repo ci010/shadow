@@ -13,6 +13,11 @@ import { RemoteLayerFSRuntimes } from '../execution/layerfs/remote-runtime.ts'
 import { LAYERFS_REMOTE_OPERATION, LAYERFS_REMOTE_FEATURE } from '../execution/layerfs/remote-contract.ts'
 import { DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE } from '../cluster/direct-device-ui.ts'
 import { ProcessManager } from '../execution/processes/manager.ts'
+import {
+  createNodeProcessProbeHandler,
+  NODE_PROCESS_PROBE_OPERATION,
+  ProcessLedger,
+} from '../execution/process-ledger.ts'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ManagedChildWorkdirs } from '../execution/managed-child-workdirs.ts'
@@ -73,7 +78,24 @@ export async function startProductionChildRuntime(
   const credentialProvider = new ProtectedEd25519DeviceCredentialProvider(
     keyStore,
   )
-  const processManager = options.processManager ?? new ProcessManager()
+  const processLedger = new ProcessLedger(join(paths.dataDir, 'process-ledger.v1.json'), config.localNodeId)
+  await processLedger.init()
+  const processManager = options.processManager ?? new ProcessManager({
+    onSpawn: (managed, ownership) => {
+      processLedger.recordStart({
+        pid: managed.pid,
+        projectId: ownership?.projectId,
+        sessionId: ownership?.sessionId,
+        execId: ownership?.execId,
+        command: managed.command,
+        cwd: managed.cwd,
+        startedAt: managed.startedAt,
+      })
+    },
+    onExit: (managed, status) => {
+      processLedger.recordExit(managed.pid, status.code)
+    },
+  })
   // Re-pairing must not advertise a previous Main's managed workdirs.
   const pairingScope = createHash('sha256').update(JSON.stringify([
     new URL(config.mainEndpoint).href, reference.credentialId,
@@ -162,17 +184,21 @@ export async function startProductionChildRuntime(
       if (process.platform !== 'win32' || request.projectScope !== call.authority.projectScope) throw new Error('Target LayerFS service unavailable or Project mismatch')
     }, preflight: call => layerfsRuntimes.preflight(call), dispatch: (call, context, observe) => layerfsRuntimes.dispatch(call, context, observe),
   })
-  const support = (): ExecutionSupport => ({ operations: ['process.execute', ...workdirs.support.operations, ...(process.platform === 'win32' ? [LAYERFS_REMOTE_OPERATION] : [])] })
+  const processProbeHandler = createNodeProcessProbeHandler(
+    processLedger,
+    () => new Set(processManager.list().filter(proc => proc.exitedAt === undefined).map(proc => proc.pid)),
+  )
+  const support = (): ExecutionSupport => ({ operations: ['process.execute', NODE_PROCESS_PROBE_OPERATION, ...workdirs.support.operations, ...(process.platform === 'win32' ? [LAYERFS_REMOTE_OPERATION] : [])] })
   const journal = new ShellJournal(join(paths.dataDir, 'shell-executions-v1', pairingScope))
   const executor = new JournaledShellExecutor(new LocalExecutor(
     processManager,
     config.localNodeId,
-    [...workdirs.operationHandlers, layerfsService, mcp, migration],
+    [...workdirs.operationHandlers, layerfsService, processProbeHandler, mcp, migration],
     async (request, signal) => {
       if (request.operation === LAYERFS_REMOTE_OPERATION) {
         assertExecutionSupported(request, workdirs.workdirs, support())
         await layerfsService.admit(request, signal)
-      } else if (request.workdirId === undefined && request.operation === 'process.execute') assertExecutionSupported(request, workdirs.workdirs, support())
+      } else if (request.workdirId === undefined && (request.operation === 'process.execute' || request.operation === NODE_PROCESS_PROBE_OPERATION)) assertExecutionSupported(request, workdirs.workdirs, support())
       else await workdirs.assertCanExecute(request, signal)
     },
     request => journal.processResultPath(request),

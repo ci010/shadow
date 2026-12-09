@@ -214,10 +214,10 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   },
   workspace: {
     id: 'workspace',
-    description: 'Project workspace selection, device inventory and LayerFS management',
+    description: 'Project workspace selection, device inventory, resource pools and LayerFS management',
     tools: [],
-    dynamicTools: ['workspace_use', 'workspace_fork', 'workspace_remove', 'workspace_register'],
-    vfsPrefixes: ['v:project', 'v:devices', 'v:layerfs', 'v:cpp-installations'],
+    dynamicTools: ['workspace_use', 'workspace_fork', 'workspace_remove', 'workspace_register', 'resource_claim', 'resource_release'],
+    vfsPrefixes: ['v:project', 'v:devices', 'v:resources', 'v:layerfs', 'v:cpp-installations'],
     instruction: ({ offers, policyAllows }) => {
       const switchNote = offers('invoke_tool') && policyAllows('workspace_use')
         ? ' Use dynamic `workspace_use` via `invoke_tool` (`v:tools/workspace_use`) only to switch this session\'s ongoing default workspace and cwd.'

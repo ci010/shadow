@@ -57,12 +57,25 @@ export interface ManagedProcess {
   terminate?: () => Promise<ManagedProcessStatus>
 }
 
+export interface ProcessOwnershipMetadata {
+  projectId?: string
+  sessionId?: string
+  execId?: string
+}
+
+export interface ProcessManagerLifecycleHooks {
+  onSpawn?: (managed: ManagedProcess, ownership?: ProcessOwnershipMetadata) => void
+  onExit?: (managed: ManagedProcess, status: ManagedProcessStatus) => void
+}
+
 /**
  * Global store of all spawned managed processes, shared by `ExecTool`
  * and the background-task tracking flow.
  */
 export class ProcessManager {
   private processes = new Map<number, ManagedProcess>()
+
+  constructor(private readonly hooks?: ProcessManagerLifecycleHooks) {}
 
   /**
    * Spawn a shell command, register it as a managed process, and start
@@ -77,7 +90,7 @@ export class ProcessManager {
     env?: Record<string, string>,
     shell: ManagedShell = defaultManagedShell(),
     args: string[] = [],
-    options: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision } = {},
+    options: { isolated?: boolean; signal?: AbortSignal; supervision?: ProcessSupervision; ownership?: ProcessOwnershipMetadata } = {},
   ): Promise<ManagedProcess> {
     options.signal?.throwIfAborted()
     // Auto-escalate from cmd to sh when MSYS2 tools are detected.
@@ -124,9 +137,11 @@ export class ProcessManager {
       managed.exitPromise = guarded.exitPromise.then(status => {
         managed.exitedAt = new Date()
         managed.exitCode = status.code
+        this.hooks?.onExit?.(managed, status)
         return status
       })
       this.processes.set(managed.pid, managed)
+      this.hooks?.onSpawn?.(managed, options.ownership)
       return managed
     }
 
@@ -170,6 +185,7 @@ export class ProcessManager {
           }
           managed.exitedAt = new Date()
           managed.exitCode = exitCode
+          this.hooks?.onExit?.(managed, status)
           resolve(status)
         })
       })
@@ -189,6 +205,7 @@ export class ProcessManager {
     }
 
     this.processes.set(proc.pid, managed)
+    this.hooks?.onSpawn?.(managed, options.ownership)
     return managed
   }
 

@@ -66,6 +66,7 @@ export const PROJECT_STORAGE_ENTRIES: Readonly<Record<string, readonly string[]>
   'uploads': ['workdirs', 'legacy-uploads'],
   'github-integration.json': ['config', 'github-integration.json'],
   'user-actions.v1.json': ['config', 'user-actions.v1.json'],
+  'resources.v1.json': ['config', 'resources.v1.json'],
   '.audio-cpp.json': ['config', 'audio-cpp.json'],
   '.chrome-devtools.json': ['config', 'chrome-devtools.json'],
   '.env': ['config', '.env'],

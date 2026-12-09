@@ -21,6 +21,17 @@ import { InputRouter } from '../../input/router.ts'
 import { createBotsHandler } from '../../vfs/bots.ts'
 import { createConnectionsHandler } from '../../vfs/connections.ts'
 import { createDevicesHandler } from '../../vfs/devices.ts'
+import { createResourceConfigVfsHandler, createResourcesVfsHandler } from '../../vfs/resources.ts'
+import {
+  NODE_PROCESS_PROBE_OPERATION,
+  ProcessLedger,
+} from '../../execution/process-ledger.ts'
+import {
+  createNodeProbeDispatcher,
+  ResourcePoolConfigStore,
+  ResourcePoolManager,
+} from '../../execution/resource-pools.ts'
+import { ResourceClaimTool, ResourceReleaseTool } from '../../tools/resource-pool.ts'
 import { connectionSinkProjection } from '../../channels/sink-projection.ts'
 import { channelMessageEnvelope, observationEnvelope, requireChannelReceipt, requirePolicyReceipt, type ChannelInputPayload, type ChannelInputResult } from '../../channels/input.ts'
 import { handleSessionInput } from '../../sessions/input-listeners.ts'
@@ -536,7 +547,26 @@ export async function createProjectRuntime(
   const execConfig = config.tools.exec
 
   const commandHandler = new CommandHandlerManager()
-  const processManager = new ProcessManager()
+  const localMainNodeId = () => mainCluster.getNodeInventory().nodes.find(node => node.role === 'main')?.nodeId ?? 'local'
+  const processLedger = new ProcessLedger(projectStoragePath(workspace, 'state', 'process-ledger.v1.json'), localMainNodeId())
+  await processLedger.init()
+  const processManager = new ProcessManager({
+    onSpawn: (managed, ownership) => {
+      processLedger.recordStart({
+        pid: managed.pid,
+        projectId: ownership?.projectId ?? project.id,
+        sessionId: ownership?.sessionId,
+        execId: ownership?.execId,
+        command: managed.command,
+        cwd: managed.cwd,
+        startedAt: managed.startedAt,
+      })
+    },
+    onExit: (managed, status) => {
+      processLedger.recordExit(managed.pid, status.code)
+    },
+  })
+  cleanup.push(() => processLedger.flush())
   const userActions = new ProjectActions(workspace, folderRegistry, processManager, dependencies.localExecutor !== false, remoteExecutor)
   await userActions.init()
   cleanup.push(() => userActions.shutdown())
@@ -1310,6 +1340,42 @@ export async function createProjectRuntime(
   )
   vfs.mount('v:runtime', 'read-only current Project logs and session prompt/tool diagnostics; projects is development-only, Default Project cross-Project diagnostics; read v:runtime for paths, provenance and capture limits', runtimeDiagnostics.read, runtimeDiagnostics.list)
 
+  const nodeProbeExecutor = new ProjectExecutor(project.id, mainCluster.remoteExecutor, request => {
+    if (request.workdirId !== undefined || request.operation !== NODE_PROCESS_PROBE_OPERATION) denyAccess()
+  }, recordRemoteJob)
+  const nodeProbeDispatcher = createNodeProbeDispatcher({
+    localNodeId: localMainNodeId,
+    probeLocal: (ports, targetProjectId, signal) => processLedger.probe({
+      ports,
+      projectId: targetProjectId ?? project.id,
+      liveManagedPids: new Set(processManager.list().filter(proc => proc.exitedAt === undefined).map(proc => proc.pid)),
+      signal,
+    }),
+    remoteExecutor: nodeProbeExecutor,
+    projectId: project.id,
+  })
+  const resourceConfigStore = new ResourcePoolConfigStore(projectStoragePath(workspace, 'config', 'resources.v1.json'))
+  const resourcePools = new ResourcePoolManager({
+    projectId: project.id,
+    configStore: resourceConfigStore,
+    inventory: () => sessions.getNodeInventory(),
+    probeDispatcher: nodeProbeDispatcher,
+  })
+  importTool.registerBuiltin('resource_claim', new ResourceClaimTool(resourcePools))
+  importTool.registerBuiltin('resource_release', new ResourceReleaseTool(resourcePools))
+  const resourceLeaseSubscriptions = [
+    bus.on('session.ended', fact => { resourcePools.releaseSession(fact.sessionId) }),
+    bus.on('session.slept', fact => { resourcePools.releaseSession(fact.sessionId) }),
+    bus.on('session.changed', fact => {
+      const state = sessions.getSessionState(fact.sessionId)
+      if (!state || state.completed) resourcePools.releaseSession(fact.sessionId)
+    }),
+  ]
+  cleanup.push(() => {
+    for (const sub of resourceLeaseSubscriptions) bus.off(sub)
+    resourcePools.clearAll()
+  })
+
   const devicesVfs = createDevicesHandler({
     projectId: project.id,
     assertSession: context => {
@@ -1321,8 +1387,20 @@ export async function createProjectRuntime(
     inventory: () => sessions.getNodeInventory(),
     homeAvailable: nodeId => deviceHomeAvailable(nodeId, 'filesystem.read'),
     execAvailable: nodeId => deviceHomeAvailable(nodeId, 'workdir.process.execute-once'),
+    probeNode: (nodeId, context) => nodeProbeDispatcher.probeNode(nodeId, {
+      ports: [],
+      projectId: project.id,
+      sessionId: context.sessionId,
+      signal: context.signal,
+    }),
   })
-  vfs.mount('v:devices', 'read-only live device inventory for owner Web execution and controlled call/task children; connection, protocol and directory-picker support, no filesystem browsing or latency probes', devicesVfs.read, devicesVfs.list)
+  vfs.mount('v:devices', 'read-only live device inventory for owner Web execution and controlled call/task children; connection, protocol, directory-picker support and per-device Shadow process ownership (active vs orphaned) on detail reads', devicesVfs.read, devicesVfs.list)
+
+  const resourcesVfs = createResourcesVfsHandler({
+    projectId: project.id,
+    manager: resourcePools,
+  })
+  vfs.mount('v:resources', 'read-only Project declarative Resource Pools (configured in v:config/resources.json): live slot availability across Main and Child devices, process ownership, and active leases', resourcesVfs.read, resourcesVfs.list)
 
   mountCppInstallations(vfs, workspace, project.id,
     mainCluster.getNodeInventory().nodes.find(node => node.role === 'main')?.nodeId ?? 'local')
@@ -1443,7 +1521,31 @@ export async function createProjectRuntime(
     configStore,
     isReservedName: name => name === 'import_tool' || name === 'install_tool' || importTool.isBuiltinName(name) || tools.has(name),
   })
-  vfs.mount('v:config', 'Project MCP configuration: mcp.json', mcpConfigVfs.read, undefined, mcpConfigVfs.write)
+  const resourceConfigVfs = createResourceConfigVfsHandler({
+    projectId: project.id,
+    configStore: resourceConfigStore,
+    canWrite: context => isDirectOwnerTurn(context) && isOwnerSession(sessions.getSessionState(context.sessionId), project.id),
+  })
+  vfs.mount(
+    'v:config',
+    'Project configuration: mcp.json (MCP servers) and resources.json (declarative Resource Pools)',
+    async (subpath, context, options) => {
+      if (subpath === 'resources.json') return resourceConfigVfs.read(subpath, context, options)
+      if (!subpath) return 'Project configuration files:\n- v:config/mcp.json (MCP server configuration)\n- v:config/resources.json (declarative Resource Pools)'
+      return mcpConfigVfs.read(subpath, context, options)
+    },
+    async (_context, options) => {
+      const entries = [
+        { name: 'mcp.json', content: '' },
+        { name: 'resources.json', content: '' },
+      ]
+      return options?.subpath ? entries.filter(entry => entry.name === options.subpath) : entries
+    },
+    async (subpath, request, context) => {
+      if (subpath === 'resources.json') return resourceConfigVfs.write(subpath, request, context)
+      return mcpConfigVfs.write(subpath, request, context)
+    },
+  )
 
   const memoryVfs = createMemoryHandler(workspace, project.id, (entry, ctx) => stats.recallMemory(entry, 'active', recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId)))
   vfs.mount(

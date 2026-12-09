@@ -545,6 +545,10 @@ export class ExecTool implements Tool<ToolResult> {
 
     // Spawn
     let managed
+    const ownership = {
+      projectId: context.projectId,
+      sessionId: context.sessionId,
+    }
     try {
       managed = timeoutMs === 0
         ? await this.processManager.spawn(
@@ -553,7 +557,7 @@ export class ExecTool implements Tool<ToolResult> {
           dotEnv,
           shell,
           scriptArgs,
-          { isolated: true },
+          { isolated: true, ownership },
         )
         : await this.localExecutor.startProcess({
           script,
@@ -561,7 +565,7 @@ export class ExecTool implements Tool<ToolResult> {
           env: dotEnv,
           shell,
           args: scriptArgs,
-        }, { isolated: true, ...(foreground ? { signal: context.signal } : {}) })
+        }, { isolated: true, ownership, ...(foreground ? { signal: context.signal } : {}) })
     } catch (err) {
       return `Error: ${err instanceof Error ? err.message : String(err)}`
     }
