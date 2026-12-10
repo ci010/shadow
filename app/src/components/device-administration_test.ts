@@ -21,10 +21,12 @@ const pending: PendingDevice = {
   deviceIdentityFingerprint: 'a'.repeat(64), displayName: 'Test Child', requestedAt: '2026-09-20T12:00:00Z',
 }
 
-test('only local Main exposes device administration controls', () => {
+test('Main and connected Child expose device administration controls while offline Child and mobile client do not', () => {
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
   assert.equal(canAdministerDevices(main), true)
-  assert.equal(canAdministerDevices({ ...main, mode: 'child' }), false)
+  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainConnection: 'connected' }), true)
+  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainWorkspace: true, mainConnection: 'offline' }), true)
+  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainConnection: 'offline' }), false)
   assert.equal(canAdministerDevices({ ...main, mode: 'client' }), false)
 })
 

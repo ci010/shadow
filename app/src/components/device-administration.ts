@@ -49,8 +49,8 @@ export class DeviceAdministrationAccessError extends Error {
   }
 }
 
-export function canAdministerDevices(context: { mode: InstallationContextV1['mode'] }): boolean {
-  return context.mode === 'main'
+export function canAdministerDevices(context: { mode: InstallationContextV1['mode']; mainWorkspace?: boolean; mainConnection?: InstallationContextV1['mainConnection'] }): boolean {
+  return context.mode === 'main' || (context.mode === 'child' && (context.mainWorkspace === true || context.mainConnection === 'connected'))
 }
 
 export function isLocalDeviceAddress(address: string): boolean {

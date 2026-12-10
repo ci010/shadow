@@ -130,6 +130,7 @@ export async function startProjectHost(
     configPath: resolve(appPaths.devices, 'mobile-network.v1.json'),
     launchCredential: launchCredential ?? '', clientAddresses, main: app,
     environment: mobileGatewayConfig(process.env),
+    authorizeDeviceAdmin: request => !!directUi?.authorize(request),
   })
   cleanup.push(() => mobileAccess.shutdown())
   let directUi: DirectDeviceUi | undefined
@@ -177,7 +178,7 @@ export async function startProjectHost(
     }),
     snapshotAdapter: new AtomicFileRegistrySnapshotAdapter(options.clusterSnapshotPath ?? resolve(appPaths.devices, 'registry.v1.json')),
     localHello: { protocolMajor: 1, protocolMinor: 0, implementationVersion: '0.1.0', features: ['workdir-execution-v2'] },
-    authorizeOfferCreation: request => launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false,
+    authorizeOfferCreation: request => !!directUi?.authorize(request) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
     clientKey: request => clientAddresses.resolve(request),
   }))
   cleanup.push(() => mainCluster.closeNodeConnections())
@@ -192,7 +193,7 @@ export async function startProjectHost(
     configPath: resolve(options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices, 'device-network.v1.json'),
     cluster: mainCluster,
     clientAddresses,
-    authorize: request => launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false,
+    authorize: request => !!directUi?.authorize(request) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
   })
   directUi = new DirectDeviceUi(mainCluster, () => network.enabled)
   cleanup.push(() => directUi?.close())

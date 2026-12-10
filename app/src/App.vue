@@ -171,7 +171,7 @@ const providerStatus = ref<ProviderSetupStatus | null>(null)
 const checkingProvider = ref(true)
 const providerError = ref('')
 provideProviderReadiness({ status: providerStatus, checking: checkingProvider, error: providerError, enabled: isMain,
-  canConfigure: computed(() => isMain.value && installationContext.value.mode !== 'child'),
+  canConfigure: isMain,
   retry: () => { void refreshProvider(true) },
 })
 const providerViewProps = computed(() => ({
@@ -179,7 +179,7 @@ const providerViewProps = computed(() => ({
   status: providerStatus.value,
   error: providerError.value,
   checking: checkingProvider.value,
-  available: isMain.value && installationContext.value.mode !== 'child',
+  available: isMain.value,
 }))
 let providerGeneration = 0
 let providerRequest: AbortController | undefined

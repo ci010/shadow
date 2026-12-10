@@ -3,7 +3,6 @@
     <header class="settings-heading"><h1>{{ t('App settings') }}</h1><p>{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p></header>
     <p v-if="!sections.length" role="status">{{ t('Settings are managed by Main administrators.') }}</p>
     <div v-else class="settings-layout">
-      <p v-if="context.mode === 'child' && section !== 'live-connection'" class="settings-owner-hint">{{ t('Settings are managed by Main administrators.') }}</p>
       <nav class="settings-navigation" :aria-label="t('Settings sections')">
         <RouterLink v-for="item in sections" :key="item.id" :to="{ name: 'settings', params: { section: item.id } }"
           :aria-current="section === item.id ? 'page' : undefined" :class="{ selected: section === item.id }">

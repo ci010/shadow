@@ -12,6 +12,8 @@ import { requestDeviceChallengeProtocol } from './device-challenge-client.ts'
 import { DeviceCredentialProof } from './device-credentials.ts'
 import { DirectDeviceUi, DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE, DIRECT_DEVICE_UI_ROUTES, directDeviceUiPath, directDeviceCapturePath } from './direct-device-ui.ts'
 import { join } from 'node:path'
+import { readFile, writeFile } from 'node:fs/promises'
+import { serveEditableText } from '../gateway/edit-text.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { CredentialStore } from '../credentials/store.ts'
 import { CredentialRequests } from '../credentials/requests.ts'
@@ -21,17 +23,30 @@ import { createProjectSecretsClient } from '../../app/src/project-secrets.ts'
 import type { MainCluster } from './main-cluster.ts'
 import { InMemoryPairingNodeRegistry } from './registry.ts'
 
-test('device UI grants allow only pending credential workflow methods and reject ambiguous paths', () => {
+test('device UI grants allow Main API and Nodes routes while rejecting malformed and local-only paths', () => {
   for (const prefix of ['', '/projects/capture']) {
-    for (const [suffix, method] of [['', 'GET'], ['/request-id', 'POST'], ['/request-id', 'DELETE']]) {
-      assert.equal(directDeviceUiPath(`${prefix}/api/credential-requests${suffix}`, method!), true)
+    for (const [path, method] of [
+      [`${prefix}/api/credential-requests`, 'GET'],
+      [`${prefix}/api/credential-requests/request-id`, 'POST'],
+      [`${prefix}/api/credential-requests/request-id`, 'DELETE'],
+      [`${prefix}/api/app/model-defaults`, 'PATCH'],
+      [`${prefix}/api/providers`, 'POST'],
+      [`${prefix}/api/config/web-search`, 'PUT'],
+      ['/nodes/v1', 'GET'],
+      ['/nodes/v1/network', 'PUT'],
+      ['/nodes/v1/mobile/settings', 'PUT'],
+      ['/pair/v1/offers', 'POST'],
+    ]) {
+      assert.equal(directDeviceUiPath(path!, method!), true, `${method} ${path}`)
     }
-    for (const [suffix, method] of [['', 'POST'], ['', 'DELETE'], ['/request-id', 'GET'], ['/request-id', 'PUT'], ['/request-id/extra', 'POST'], ['/%2e%2e', 'POST'], ['/a%2fb', 'DELETE']]) {
-      assert.equal(directDeviceUiPath(`${prefix}/api/credential-requests${suffix}`, method!), false)
-    }
-    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
-      assert.equal(directDeviceUiPath(`${prefix}/api/credentials`, method), false)
-      assert.equal(directDeviceUiPath(`${prefix}/api/credentials/name`, method), false)
+    for (const [path, method] of [
+      [`${prefix}/api/credential-requests/%2e%2e`, 'POST'],
+      [`${prefix}/api/credential-requests/a%2fb`, 'DELETE'],
+      ['/local/v1/readiness', 'GET'],
+      ['/local/v1/shutdown', 'POST'],
+      ['//evil/api/config', 'GET'],
+    ]) {
+      assert.equal(directDeviceUiPath(path!, method!), false, `${method} ${path}`)
     }
   }
 })
@@ -113,6 +128,28 @@ test('direct paired workspace grants bind only a single device to its Viewer acr
     const cache = new BotSensitiveCache()
     credentialsPlugin(store, ui.authorize, requests, cache)(project)
     try {
+      if (process.platform !== 'win32') {
+        const sourcePath = '/api/folders/source-fixture/files/source'
+        const sourceUrl = `${endpoint}/projects/capture${sourcePath}?path=note.txt`
+        await writeFile(join(workspace, 'note.txt'), 'original\n')
+        project.on(['GET', 'PUT'], sourcePath, c => serveEditableText(c, async () => workspace))
+        const sourceRequest = (authorization?: string, edit?: { content: string; version: string }) => main.request(sourceUrl, {
+          ...(edit ? { method: 'PUT', body: JSON.stringify(edit) } : {}),
+          headers: { ...(authorization ? { authorization } : {}), 'content-type': 'application/json' },
+        })
+        const asMain = 'Bearer main-token'
+        const asChild = `ShadowDevice ${a.token()}`
+        const original = await sourceRequest(asMain)
+        assert.equal(original.status, 200)
+        const snapshot = await original.json()
+        assert.deepEqual(await (await sourceRequest(asChild)).json(), snapshot)
+        const edit = { content: 'updated\n', version: snapshot.version }
+        assert.equal((await sourceRequest()).status, 401)
+        assert.equal((await sourceRequest(undefined, edit)).status, 401)
+        assert.equal((await sourceRequest(asChild, edit)).status, 200)
+        assert.equal(await readFile(join(workspace, 'note.txt'), 'utf8'), edit.content)
+        assert.equal((await sourceRequest(asMain, edit)).status, 409)
+      }
       const pending = requests.request({ name: 'child-key', purpose: 'Approved private entry' }, new AbortController().signal, scope.sessionId)
       const id = requests.pending()!.id
       // a.post traverses the actual gateway and the stripped Project dispatch.
@@ -150,17 +187,10 @@ test('direct paired workspace grants bind only a single device to its Viewer acr
       assert.equal(listed.entries.length, 1)
       for (const resource of ['keys', 'cache']) {
         assert.equal((await main.request(endpoint + `/projects/capture/api/project-secrets/${resource}`)).status, 401)
-        for (const method of ['POST', 'PUT', 'PATCH']) assert.equal((await call(`/projects/capture/api/project-secrets/${resource}`, method)).status, 401)
       }
-      assert.equal((await call('/projects/capture/api/project-secrets/keys/child-key', 'GET')).status, 401)
       await client.remove('secret', 'child-key', signal)
       await client.remove('cache', listed.entries[0]!.id, signal)
       assert.deepEqual(await client.list(signal), { names: [], entries: [] })
-      for (const [path, method] of [
-        ['/projects/capture/api/credentials', 'GET'], ['/projects/capture/api/credentials/child-key', 'PUT'],
-        ['/projects/capture/api/credentials/child-key', 'DELETE'], ['/api/app/model-defaults', 'PATCH'],
-        ['/projects/capture/api/credential-requests', 'POST'],
-      ]) assert.equal((await call(path!, method)).status, 401, path)
       assert.equal((await main.request(endpoint + '/projects/capture/api/credential-requests')).status, 401)
     } finally { requests.stop(); cache.close() }
   })

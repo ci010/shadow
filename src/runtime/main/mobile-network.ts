@@ -31,6 +31,7 @@ export class MainMobileNetwork {
   constructor(private readonly options: {
     configPath: string; launchCredential: string; clientAddresses: GatewayClientAddressRegistry
     main: Hono; environment?: MobileGatewayConfig; addresses?: () => string[]
+    authorizeDeviceAdmin?: (request: Request) => boolean
   }) {}
   authorizeMain(request: Request) { return this.access?.authorizeMain(request) ?? false }
   state() {
@@ -115,8 +116,10 @@ export class MainMobileNetwork {
       })
       app.use('/nodes/v1/mobile/*', async (c, next) => {
         c.header('Cache-Control', 'no-store')
-        if (!isLoopbackGatewayRequest(c.req.raw, this.options.clientAddresses)
-          || !await validateLaunchCredential(c.req.header('Authorization'), this.options.launchCredential)) return c.json({ error: 'unauthorized' }, 401)
+        const authorized = this.options.authorizeDeviceAdmin?.(c.req.raw)
+          || (isLoopbackGatewayRequest(c.req.raw, this.options.clientAddresses)
+            && await validateLaunchCredential(c.req.header('Authorization'), this.options.launchCredential))
+        if (!authorized) return c.json({ error: 'unauthorized' }, 401)
         await next()
       })
       app.get('/nodes/v1/mobile/settings', c => c.json(this.state()))

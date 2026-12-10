@@ -25,37 +25,16 @@ function sessionAudience(value: string) {
   return url.href
 }
 
-// A paired workspace is not an owner/admin principal. Keep sensitive host
-// configuration and device enrollment off this credential even inside Projects.
+// Approved paired devices have full parity with Main for settings and device
+// administration. Only malformed paths and local-only host control routes are blocked.
 export function directDeviceUiPath(path: string, method: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /%2f|%5c|%2e/i.test(path)) return false
   const bare = path.replace(/^\/projects\/[^/]+(?=\/)/, '')
-  if (bare === '/nodes/v1') return method === 'GET'
   if (bare === '/api/live/ws') return method === 'POST' // Device upgrades require the one-use ticket.
-  if (/^\/api\/agent-types(?:\/|$)/.test(bare)) {
-    return ['GET', 'HEAD'].includes(method) && /^\/api\/agent-types(?:\/[^/]+\/context)?\/?$/.test(bare)
-  }
-  if (!/^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(bare)) return false
-  // Only the pending-request workflow, never arbitrary credential CRUD. Project
-  // dispatch strips /projects/:id before the route rechecks this same grant;
-  // the unprefixed form is also the gateway's default-Project alias.
-  if (/^\/api\/credential-requests(?:\/|$)/.test(bare)) {
-    return (bare === '/api/credential-requests' && method === 'GET')
-      || (/^\/api\/credential-requests\/[^/]+$/.test(bare) && ['POST', 'DELETE'].includes(method))
-  }
-  // Approved devices may manage Project key metadata, never arbitrary credential CRUD.
-  // Match exact resources/methods rather than admitting future subroutes by default.
-  if (/^\/api\/project-secrets(?:\/|$)/.test(bare)) {
-    return (method === 'GET' && /^\/api\/project-secrets\/(?:keys|cache)$/.test(bare))
-      || (method === 'DELETE' && /^\/api\/project-secrets\/(?:keys|cache)\/[^/]+$/.test(bare))
-  }
-  if (/^\/api\/(?:auth|deepseek-account|credentials|sensitive-cache|web-auth|mobile)(?:\/|$)/.test(bare)) return false
-  // The strictly validated project model-defaults patch does not change host or credential settings.
-  if (bare === '/api/config/model-defaults' && path.startsWith('/projects/') && method === 'PATCH') return true
-  if (/^\/api\/(?:config|app|providers?|provider-setup|settings)(?:\/|$)/.test(bare)) {
-    return ['GET', 'HEAD'].includes(method)
-  }
-  return true
+  if (bare === '/pair/v1/offers') return method === 'POST'
+  if (/^\/nodes\/v1(?:\/|$)/.test(bare)) return true
+  if (/^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(bare)) return true
+  return false
 }
 
 export function directDeviceCapturePath(request: Request) {
