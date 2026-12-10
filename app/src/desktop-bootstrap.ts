@@ -78,6 +78,7 @@ export interface ShadowDesktopApi {
 	readonly chatContext?: {
 		readonly selectFiles: () => Promise<string[]>
 		readonly selectFolders: () => Promise<string[]>
+		readonly getPathForFile?: (file: File) => string | undefined
 	}
 	readonly bootstrap: {
 		switchRole?(role: 'main' | 'child', executionConsent: boolean): Promise<{ restart: boolean }>

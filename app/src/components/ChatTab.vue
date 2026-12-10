@@ -676,7 +676,7 @@ import { createExecutionLocationDraft, type ExecutionLocation } from '../executi
 import AutomationPayload from './AutomationPayload.vue'
 import { dedicatedRunTitle, isDedicatedRun } from '../conversation-title.ts'
 import type { SessionDetails } from '../session-details.ts'
-import { imageAttachmentReference, insertAttachmentReference, namePastedChatImages, longPastedTextFile, assertRemoteChatImages, appendChatAttachments, canSendChatMessage, clipboardChatFiles, nativeClipboardChatFiles, droppedChatFiles, composeImageReferenceMessage, revokeChatAttachmentPreviews, replaceDraftImageAttachment, updateImageAttachment, uploadChatAttachments, type PendingChatAttachment } from '../chat-attachments.ts'
+import { imageAttachmentReference, insertAttachmentReference, isImageAttachment, namePastedChatImages, longPastedTextFile, assertRemoteChatImages, appendChatAttachments, canSendChatMessage, clipboardChatFiles, nativeClipboardChatFiles, droppedChatFiles, composeImageReferenceMessage, revokeChatAttachmentPreviews, replaceDraftImageAttachment, updateImageAttachment, uploadChatAttachments, type PendingChatAttachment } from '../chat-attachments.ts'
 import { hasFileReference, readFileReference } from '../file-reference-drag.ts'
 import { hasImageReference, readImageReference, type ImageContextBusy, type ImageContextUpdate } from '../image-context.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
@@ -849,6 +849,11 @@ const draft = shallowRef<ReturnType<typeof createFolderChatDraft> | ReturnType<t
 const draftRemote = computed(() => 'remote' in draft.value ? draft.value.remote : undefined)
 const currentWorkdir = ref<SessionDetails['workdir']>()
 const remoteConversation = computed(() => !activeSessionId.value ? !!draftRemote.value : currentWorkdir.value?.kind === 'remote')
+const conversationNodeId = computed(() => !activeSessionId.value ? draftRemote.value?.nodeId : currentWorkdir.value?.nodeId)
+const isSameMachineAsExecution = computed(() =>
+  remoteConversation.value
+    ? installation.value.mode === 'child' && !!conversationNodeId.value && conversationNodeId.value === installation.value.localNodeId
+    : installation.value.mode === 'main')
 const contextItems = ref<ChatContextItem[]>([])
 const messageAttachmentsDraft = ref<PendingChatAttachment[]>([])
 const pendingAttachments = computed({
@@ -878,7 +883,7 @@ const pickingContext = ref(false)
 const pastingFiles = ref(false)
 const attachmentInput = ref<HTMLInputElement>()
 const canAttachFiles = computed(() => (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
-const canPickContext = computed(() => !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && !remoteConversation.value && installation.value.mode === 'main' && !!window.shadowDesktop?.chatContext)
+const canPickContext = computed(() => !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && isSameMachineAsExecution.value && !!window.shadowDesktop?.chatContext)
 const canOpenComposerPopover = computed(() => canAttachFiles.value || canPickContext.value)
 const composerPopoverTitle = computed(() =>
   remoteConversation.value ? t('Add images for model vision (not copied to the selected device)')
@@ -2245,7 +2250,13 @@ function createNewWebChat(folder?: FolderRecord, syncRoute = true, openRemotePic
 
 function selectExecutionLocation(target: ExecutionLocation | undefined): void {
   if (preparingSend.value || activeSessionId.value) return
-  if ((target?.kind === 'node' || target?.kind === 'folder' && target.folder.kind === 'remote') && (contextItems.value.length || pendingAttachments.value.some(item => item.kind !== 'image'))) {
+  const targetRemote = target?.kind === 'node' || target?.kind === 'folder' && target.folder.kind === 'remote'
+  const targetNodeId = target?.kind === 'node' ? target.node.nodeId : target?.kind === 'folder' && target.folder.kind === 'remote' ? target.folder.workdir.nodeId : undefined
+  const sameMachineTarget = targetRemote
+    ? installation.value.mode === 'child' && !!targetNodeId && targetNodeId === installation.value.localNodeId
+    : installation.value.mode === 'main'
+  const switchingMachine = (targetRemote !== remoteConversation.value) || (targetRemote && targetNodeId !== conversationNodeId.value)
+  if ((targetRemote && pendingAttachments.value.some(item => item.kind !== 'image')) || (contextItems.value.length && (!sameMachineTarget || switchingMachine))) {
     composerError.value = t('Remove non-image attachments and file or folder context before selecting a remote workspace. Files are not transferred between devices.')
     return
   }
@@ -2344,8 +2355,19 @@ function handleAttachmentDrop(event: DragEvent): void {
     } else {
       const files = droppedChatFiles(event.dataTransfer)
       if (!files.length) throw new Error(t('No files were found in this drop. Drop files or use Add file.'))
-      if (remoteConversation.value) assertRemoteChatImages(files)
-      pendingAttachments.value = appendChatAttachments(pendingAttachments.value, files)
+      const getPathForFile = window.shadowDesktop?.chatContext?.getPathForFile
+      const localContextPaths: string[] = []
+      const uploadFiles: File[] = []
+      for (const file of files) {
+        const localPath = !inlineAsk.value && isSameMachineAsExecution.value && !isImageAttachment(file)
+          ? getPathForFile?.(file)
+          : undefined
+        if (localPath) localContextPaths.push(localPath)
+        else uploadFiles.push(file)
+      }
+      if (remoteConversation.value && uploadFiles.length) assertRemoteChatImages(uploadFiles)
+      if (localContextPaths.length) contextItems.value = addChatContext(contextItems.value, 'file', localContextPaths)
+      if (uploadFiles.length) pendingAttachments.value = appendChatAttachments(pendingAttachments.value, uploadFiles)
     }
     composerError.value = ''
   } catch (cause) {
@@ -3466,7 +3488,7 @@ async function sendMessage(overrideContent?: string, opts?: {
   const attachments = retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
   const model = explicitModel.value
   const savedDraftKey = pendingDraftSettings.value ? draftSettingsKey.value : undefined
-  if (remoteConversation.value && (attachments.some(item => item.kind !== 'image') || contextItems.value.length)) {
+  if (remoteConversation.value && (attachments.some(item => item.kind !== 'image') || (contextItems.value.length && !isSameMachineAsExecution.value))) {
     composerError.value = t('Remove non-image attachments and file or folder context before sending to a remote workspace.')
     return
   }

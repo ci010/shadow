@@ -27,10 +27,21 @@ function parsePaths(value: unknown): string[] {
 
 export function createChatContextApi(
   ipc: { invoke(channel: string): Promise<unknown> },
+  getPathForFile?: (file: File) => string,
 ): ShadowDesktopApi['chatContext'] {
   return Object.freeze({
     selectFiles: async () => parsePaths(await ipc.invoke(IPC_CHANNELS.selectChatContextFiles)),
     selectFolders: async () => parsePaths(await ipc.invoke(IPC_CHANNELS.selectChatContextFolders)),
+    ...(getPathForFile ? {
+      getPathForFile: (file: File) => {
+        try {
+          const path = getPathForFile(file)
+          return typeof path === 'string' && path.length > 0 ? path : undefined
+        } catch {
+          return undefined
+        }
+      },
+    } : {}),
   })
 }
 

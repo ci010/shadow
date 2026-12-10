@@ -1,5 +1,5 @@
 import { PRESENCE_CHANNEL } from './presence.js'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type LaunchMainOptions,
@@ -42,7 +42,7 @@ const api: ShadowDesktopApi = Object.freeze({
   mediaCapture: createMediaCaptureApi(ipcRenderer, () => navigator.userActivation.isActive, observeComposerMicrophoneGesture(window, document).consume),
   windowControls: createWindowControlsApi(ipcRenderer),
   folders: createFolderDirectoriesApi(ipcRenderer),
-  chatContext: createChatContextApi(ipcRenderer),
+  chatContext: createChatContextApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
   bootstrap: Object.freeze({
     switchRole: (role: 'main' | 'child', executionConsent: boolean) => ipcRenderer.invoke(IPC_CHANNELS.switchRole, role, executionConsent),
     load: () =>
