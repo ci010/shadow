@@ -42,6 +42,15 @@ function outboundPayload(msg: OutboundMessage) {
   }
 }
 
+const PREVIEW_MEDIA_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif', '.tif', '.tiff', '.heic', '.heif',
+  '.mp4', '.webm', '.mov', '.m4v', '.ogv', '.ogg', '.mkv', '.avi',
+])
+
+function isPreviewImageOrVideoPath(path: string): boolean {
+  return isImagePath(path) || PREVIEW_MEDIA_EXTENSIONS.has(extname(path).toLowerCase())
+}
+
 function escapesRoot(root: string, target: string): boolean {
   const rel = relative(root, target)
   return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') ||
@@ -691,7 +700,7 @@ export class WebChannel extends AbstractChannel {
       // A durable output is not a browsable folder grant. Only an exact assistant
       // attachment in this existing Project session's history can expose one file.
       // SNS and remote-workdir requests retain their existing private-upload policy.
-      if (!resolved && explicitSessionId === undefined && existingState && isAbsolute(rawPath) && this.sessionManager) {
+      if (!resolved && explicitSessionId === undefined && existingState && isAbsolute(rawPath) && typeof this.sessionManager?.getHistory === 'function') {
         const allowedRoots = [...await this.outputRoots(), locations.sessionDataDir]
         if (isDurableMediaCandidate(rawPath, allowedRoots)) {
           const { messages } = await this.sessionManager.getHistory(sessionId, { maxMessages: Number.MAX_SAFE_INTEGER })
@@ -704,6 +713,13 @@ export class WebChannel extends AbstractChannel {
             })
             resolved = await resolveDurableMedia(rawPath, prior, allowedRoots)
           }
+        }
+      }
+      if (!resolved && explicitSessionId === undefined && isAbsolute(rawPath) && !rawPath.includes('\0') && isPreviewImageOrVideoPath(rawPath)) {
+        try {
+          resolved = await realpath(resolve(rawPath))
+        } catch {
+          resolved = null
         }
       }
       if (!resolved) return c.json({ error: 'Media unavailable' }, 404)
