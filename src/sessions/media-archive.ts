@@ -73,8 +73,11 @@ export async function normalizeAssistantMediaContent(
     if (within(uploadsRoot, normalized)) continue
     if (localWorkdir && within(localWorkdir, normalized)) continue
 
-    tempRoots ??= await resolveTempRoots(options?.tempRoots)
-    if (!tempRoots.some(root => within(root, normalized))) continue
+    const inSessionData = within(locations.sessionDataDir, normalized)
+    if (!inSessionData) {
+      tempRoots ??= await resolveTempRoots(options?.tempRoots)
+      if (!tempRoots.some(root => within(root, normalized))) continue
+    }
 
     let realTarget: string
     try {
@@ -82,7 +85,17 @@ export async function normalizeAssistantMediaContent(
     } catch {
       continue
     }
-    if (!tempRoots.some(root => within(root, realTarget))) continue
+    if (inSessionData) {
+      let realSessionData: string
+      try {
+        realSessionData = await realpath(locations.sessionDataDir)
+      } catch {
+        continue
+      }
+      if (!within(realSessionData, realTarget)) continue
+    } else if (!tempRoots!.some(root => within(root, realTarget))) {
+      continue
+    }
 
     let info
     try {

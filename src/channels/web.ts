@@ -692,7 +692,7 @@ export class WebChannel extends AbstractChannel {
       // attachment in this existing Project session's history can expose one file.
       // SNS and remote-workdir requests retain their existing private-upload policy.
       if (!resolved && explicitSessionId === undefined && existingState && isAbsolute(rawPath) && this.sessionManager) {
-        const allowedRoots = await this.outputRoots()
+        const allowedRoots = [...await this.outputRoots(), locations.sessionDataDir]
         if (isDurableMediaCandidate(rawPath, allowedRoots)) {
           const { messages } = await this.sessionManager.getHistory(sessionId, { maxMessages: Number.MAX_SAFE_INTEGER })
           resolved = await resolveDurableMedia(rawPath, messages, allowedRoots)
