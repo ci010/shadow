@@ -13,6 +13,7 @@
         <NodesView v-if="active && section === 'nodes'" :api-base="apiBase" embedded />
         <template v-if="section === 'models'">
           <ModelDefaultsForm :api-base="apiBase" scope="app" />
+          <ProviderAvailabilityForm :api-base="apiBase" />
           <AgentVersionDefaultsForm :api-base="apiBase" />
           <CompactionSettingsForm :api-base="apiBase" />
         </template>
@@ -40,6 +41,7 @@ import { useInstallationContext } from '../composables/useInstallationContext.ts
 import NodesView from './NodesView.vue'
 import ProvidersView from './ProvidersView.vue'
 import ModelDefaultsForm from './ModelDefaultsForm.vue'
+import ProviderAvailabilityForm from './ProviderAvailabilityForm.vue'
 import AgentVersionDefaultsForm from './AgentVersionDefaultsForm.vue'
 import CompactionSettingsForm from './CompactionSettingsForm.vue'
 import WebSearchSettings from './WebSearchSettings.vue'

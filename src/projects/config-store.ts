@@ -74,6 +74,32 @@ export class AppProviderConfigStore extends ConfigStore {
     return super.update(raw => ({ ...raw, agent: patchModelDefaults(record(raw.agent) ? raw.agent : {}, patch) }), signal)
   }
 
+  async providerAvailability() {
+    const raw = await this.read()
+    const parsed = ConfigSchema.parse(raw)
+    const providers = Object.entries(parsed.providers).map(([id, pc]) => ({
+      id,
+      type: pc.type ?? id,
+      ...(pc.name ? { name: pc.name } : {}),
+      disabled: pc.disabled === true,
+    })).sort((a, b) => a.id.localeCompare(b.id))
+    return { providers }
+  }
+
+  updateProviderDisabled(id: string, disabled: boolean, signal?: AbortSignal): Promise<Config> {
+    if (typeof disabled !== 'boolean') throw new TypeError('Invalid provider disabled state')
+    return super.update(raw => {
+      const providers = record(raw.providers) ? { ...raw.providers } : {}
+      const existing = providers[id]
+      if (!record(existing)) throw new Error('provider_not_found')
+      const next = { ...existing }
+      if (disabled) next.disabled = true
+      else delete next.disabled
+      providers[id] = next
+      return { ...raw, providers }
+    }, signal)
+  }
+
   override update(mutate: (raw: Raw) => unknown, signal?: AbortSignal): Promise<Config> {
     return super.update(raw => {
       const next = mutate(structuredClone(raw))

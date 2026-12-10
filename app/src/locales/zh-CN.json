@@ -2652,7 +2652,7 @@
   "Reload defaults": "重新加载默认设置",
   "Reload image source": "重新加载图片源",
   "Reload integration": "重新加载集成",
-  "Reload preview": "重新加载预览",
+  "Reload preview": "重新读取预览",
   "Reload question": "重新加载问题",
   "Reload request": "重新加载请求",
   "Reload settings": "重新加载设置",
@@ -4781,7 +4781,6 @@
   "Unverified assumption": "未经验证的假设",
   "No system prompt.": "没有系统提示词。",
   "Composite preview": "合成预览",
-  "Reload preview": "重新读取预览",
   "Generate a composite preview for this timeline, then reload preview.": "请为此时间线生成合成预览，然后重新读取预览。",
   "Storyboard, source solo and per-track controls are unavailable for composited timelines.": "合成时间线不提供原片分镜、独奏或单轨控制。",
   "Composite audio": "合成音频",
@@ -4798,5 +4797,13 @@
   "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.": "保存在内存中的临时机器人凭据。过期条目会自动消失，机器人可能重新创建已删除条目。作用域标识隔离的机器人执行上下文。",
   "No sensitive cache entries.": "暂无敏感缓存条目。",
   "Confirm key deletion": "确认删除键",
-  "Delete key {key}? This cannot be undone.": "删除键 {key}？此操作无法撤销。"
+  "Delete key {key}? This cannot be undone.": "删除键 {key}？此操作无法撤销。",
+  "Disable a configured provider to hide its models and stop routing requests to it across projects. Saved credentials are kept.": "禁用已配置的提供商后，将在所有项目中隐藏其模型并停止向其路由请求。已保存的凭据会保留。",
+  "Loading providers...": "正在加载提供商...",
+  "Reload providers": "重新加载提供商",
+  "No providers configured yet.": "尚未配置任何提供商。",
+  "Could not load providers.": "无法加载提供商列表。",
+  "Provider {name} disabled.": "已禁用提供商 {name}。",
+  "Provider {name} enabled.": "已启用提供商 {name}。",
+  "Could not update provider state. Retry.": "无法更新提供商状态，请重试。"
 }

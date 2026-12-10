@@ -92,3 +92,58 @@ test('App and Project context APIs accept only three choices and null inheritanc
     }
   })
 })
+test('App provider availability disables and re-enables configured providers while preserving credentials and excluding disabled providers from aggregation', async () => {
+  const { createAggregatedProvider } = await import('../providers/factory.ts')
+  await withTempWorkspace(async root => {
+    const configPath = join(root, 'app-providers.json')
+    await writeFile(configPath, JSON.stringify({
+      agent: { model: 'gpt-4o@openai' },
+      providers: {
+        openai: { apiKey: 'synthetic-openai-key', name: 'OpenAI Main' },
+        deepseek: { apiKey: 'synthetic-deepseek-key' },
+      },
+    }))
+    const store = new AppProviderConfigStore({ configPath })
+    const app = new Hono()
+    appModelDefaultsPlugin(store)(app)
+
+    const initial = await (await app.request('/api/app/providers-availability')).json()
+    assert.deepEqual(initial, {
+      providers: [
+        { id: 'deepseek', type: 'deepseek', disabled: false },
+        { id: 'openai', type: 'openai', name: 'OpenAI Main', disabled: false },
+      ],
+    })
+
+    const disableRes = await app.request('/api/app/providers-availability/deepseek', {
+      method: 'PATCH', body: JSON.stringify({ disabled: true }),
+    })
+    assert.equal(disableRes.status, 200)
+    assert.deepEqual(await disableRes.json(), {
+      providers: [
+        { id: 'deepseek', type: 'deepseek', disabled: true },
+        { id: 'openai', type: 'openai', name: 'OpenAI Main', disabled: false },
+      ],
+    })
+    assert.equal(JSON.parse(await readFile(configPath, 'utf8')).providers.deepseek.apiKey, 'synthetic-deepseek-key')
+
+    const parsedDisabled = ConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')))
+    const aggregatedDisabled = createAggregatedProvider(parsedDisabled)
+    assert.deepEqual(aggregatedDisabled.providerNames, ['openai'])
+
+    const enableRes = await app.request('/api/app/providers-availability/deepseek', {
+      method: 'PATCH', body: JSON.stringify({ disabled: false }),
+    })
+    assert.equal(enableRes.status, 200)
+    const parsedEnabled = ConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')))
+    const aggregatedEnabled = createAggregatedProvider(parsedEnabled)
+    assert.deepEqual(aggregatedEnabled.providerNames.sort(), ['deepseek', 'openai'])
+
+    assert.equal((await app.request('/api/app/providers-availability/missing', {
+      method: 'PATCH', body: JSON.stringify({ disabled: true }),
+    })).status, 404)
+    assert.equal((await app.request('/api/app/providers-availability/deepseek', {
+      method: 'PATCH', body: JSON.stringify({ disabled: 'yes' }),
+    })).status, 400)
+  })
+})

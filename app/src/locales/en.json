@@ -4781,7 +4781,6 @@
   "Unverified assumption": "Unverified assumption",
   "No system prompt.": "No system prompt.",
   "Composite preview": "Composite preview",
-  "Reload preview": "Reload preview",
   "Generate a composite preview for this timeline, then reload preview.": "Generate a composite preview for this timeline, then reload preview.",
   "Storyboard, source solo and per-track controls are unavailable for composited timelines.": "Storyboard, source solo and per-track controls are unavailable for composited timelines.",
   "Composite audio": "Composite audio",
@@ -4798,5 +4797,13 @@
   "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.": "Temporary bot credentials held in memory. Expired entries disappear automatically; bots may recreate deleted entries. Scope identifies an isolated bot execution context.",
   "No sensitive cache entries.": "No sensitive cache entries.",
   "Confirm key deletion": "Confirm key deletion",
-  "Delete key {key}? This cannot be undone.": "Delete key {key}? This cannot be undone."
+  "Delete key {key}? This cannot be undone.": "Delete key {key}? This cannot be undone.",
+  "Disable a configured provider to hide its models and stop routing requests to it across projects. Saved credentials are kept.": "Disable a configured provider to hide its models and stop routing requests to it across projects. Saved credentials are kept.",
+  "Loading providers...": "Loading providers...",
+  "Reload providers": "Reload providers",
+  "No providers configured yet.": "No providers configured yet.",
+  "Could not load providers.": "Could not load providers.",
+  "Provider {name} disabled.": "Provider {name} disabled.",
+  "Provider {name} enabled.": "Provider {name} enabled.",
+  "Could not update provider state. Retry.": "Could not update provider state. Retry."
 }

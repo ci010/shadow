@@ -220,17 +220,19 @@ export function createAggregatedProvider(config: Config, copilotAuth?: CopilotAu
   const primaryName = explicitProvider ?? detectProvider(bareModel)
 
   // Collect provider names to instantiate
-  const names = new Set<string>([primaryName])
+  const names = new Set<string>()
+  if (!config.providers[primaryName]?.disabled) names.add(primaryName)
 
   // Providers referenced via model@provider in quickModel
   if (config.agent.quickModel) {
     const { provider } = parseModelSpec(config.agent.quickModel)
-    if (provider) names.add(provider)
+    if (provider && !config.providers[provider]?.disabled) names.add(provider)
   }
 
   // Providers with explicit config entries. Copilot authenticates via OAuth
   // (no apiKey/baseUrl), so an empty `providers.copilot: {}` entry enables it.
   for (const [name, pc] of Object.entries(config.providers)) {
+    if (pc.disabled) continue
     if (providerType(config, name) === 'deepseek-account' || providerType(config, name) === 'copilot-v1' || isCopilotProviderType(providerType(config, name)) || pc.apiKey || pc.baseUrl) names.add(name)
   }
 
@@ -252,7 +254,7 @@ export function createAggregatedProvider(config: Config, copilotAuth?: CopilotAu
     }
   }
 
-  if (!providers.has(primaryName)) {
+  if (!providers.has(primaryName) && !config.providers[primaryName]?.disabled) {
     throw new Error(
       `Primary provider "${primaryName}" could not be created`,
     )
