@@ -1,3 +1,36 @@
+export const FOLLOW_UP_OPTION_MIME = 'application/x-shadow-followup-option'
+
+export function startFollowUpOptionDrag(
+  data: Pick<DataTransfer, 'setData' | 'effectAllowed'> | null,
+  option: string,
+): boolean {
+  if (!data || !option) return false
+  data.setData(FOLLOW_UP_OPTION_MIME, option)
+  data.setData('text/plain', option)
+  data.effectAllowed = 'copy'
+  return true
+}
+
+export function hasFollowUpOptionDrag(data: Pick<DataTransfer, 'types'> | null): boolean {
+  return !!data && Array.from(data.types).includes(FOLLOW_UP_OPTION_MIME)
+}
+
+export function readFollowUpOptionDrag(data: Pick<DataTransfer, 'types' | 'getData'> | null): string | undefined {
+  if (!data || !hasFollowUpOptionDrag(data)) return undefined
+  const text = data.getData(FOLLOW_UP_OPTION_MIME) || data.getData('text/plain')
+  return text || undefined
+}
+
+export function insertFollowUpOptionText(
+  current: string,
+  option: string,
+): { text: string; caret: number } {
+  if (!current) return { text: option, caret: option.length }
+  const separator = /\s$/.test(current) ? '' : '\n'
+  const text = `${current}${separator}${option}`
+  return { text, caret: text.length }
+}
+
 export interface FollowUpOptionMessage {
   role: string
   event?: string

@@ -225,7 +225,9 @@
                   :key="option"
                   type="button"
                   class="ask-option reveal-border"
+                  draggable="true"
                   :disabled="!followUpOptionsFor(idx) || submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0"
+                  @dragstart="handleFollowUpOptionDragStart($event, option)"
                   @click="chooseFollowUpOption(option)"
                 >{{ option }}</button>
               </div>
@@ -591,7 +593,14 @@ import MessageAttachments from './MessageAttachments.vue'
 import ImageViewer from './ImageViewer.vue'
 import { imagePreviewFromEvent, imagePreviewMarkup, type ImagePreview } from '../image-viewer.ts'
 import { messageAttachments } from '../message-attachments.ts'
-import { activeFollowUpOptions, followUpOptions } from '../followup-options.ts'
+import {
+  activeFollowUpOptions,
+  followUpOptions,
+  hasFollowUpOptionDrag,
+  insertFollowUpOptionText,
+  readFollowUpOptionDrag,
+  startFollowUpOptionDrag,
+} from '../followup-options.ts'
 import { conversationFileLink } from '../conversation-file-link.ts'
 import { discordReviewLink } from '../discord-integration.ts'
 import { composerDraftKey, useComposerDraft } from '../composables/useComposerDraft.ts'
@@ -1820,6 +1829,9 @@ function followUpOptionsFor(index: number): readonly string[] | undefined {
 function chooseFollowUpOption(option: string): void {
   void sendMessage(option)
 }
+function handleFollowUpOptionDragStart(event: DragEvent, option: string): void {
+  startFollowUpOptionDrag(event.dataTransfer, option)
+}
 function handleYieldRequest(value: AskRequest | null) {
   if (disposed) return
   activeAsk.value = value
@@ -2311,13 +2323,16 @@ function handleImageContext(update: ImageContextUpdate): void {
 }
 
 function isAttachmentDrop(data: DataTransfer | null): boolean {
-  return hasFileReference(data) || hasImageReference(data) || !!data && Array.from(data.types).includes('Files')
+  return hasFollowUpOptionDrag(data) || hasFileReference(data) || hasImageReference(data) || !!data && Array.from(data.types).includes('Files')
 }
 
 function handleAttachmentDragOver(event: DragEvent): void {
   if (!isAttachmentDrop(event.dataTransfer)) return
   event.preventDefault()
-  const allowed = canQuoteSelection.value && canAttachFiles.value
+  const isOption = hasFollowUpOptionDrag(event.dataTransfer)
+  const allowed = isOption
+    ? canQuoteSelection.value && !(inlineAsk.value && inlineTarget.value < 0)
+    : canQuoteSelection.value && canAttachFiles.value
   if (event.dataTransfer) event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
   attachmentDropTarget.value = allowed
 }
@@ -2332,6 +2347,21 @@ function handleAttachmentDrop(event: DragEvent): void {
   event.preventDefault()
   event.stopPropagation()
   attachmentDropTarget.value = false
+  if (hasFollowUpOptionDrag(event.dataTransfer)) {
+    const option = readFollowUpOptionDrag(event.dataTransfer)
+    const input = chatInput.value
+    if (!option || !canQuoteSelection.value || !input || input.disabled || input.readOnly) return
+    const next = insertFollowUpOptionText(inputText.value, option)
+    inputText.value = next.text
+    composerError.value = ''
+    void nextTick(() => {
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(next.caret, next.caret)
+      updateComposerSelection()
+      autoResize()
+    })
+    return
+  }
   if (!canQuoteSelection.value || !canAttachFiles.value) {
     composerError.value = remoteConversation.value
       ? t('Local attachments are not transferred to remote workspaces.')

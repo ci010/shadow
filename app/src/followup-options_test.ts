@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { activeFollowUpOptions, followUpOptions } from './followup-options.ts'
+import {
+  FOLLOW_UP_OPTION_MIME,
+  activeFollowUpOptions,
+  followUpOptions,
+  hasFollowUpOptionDrag,
+  insertFollowUpOptionText,
+  readFollowUpOptionDrag,
+  startFollowUpOptionDrag,
+} from './followup-options.ts'
 import { messageAttachments } from './message-attachments.ts'
 
 const idle = { streaming: false, requestBusy: false, hasActiveAsk: false, viewingHistory: false, isExecution: false }
@@ -47,4 +55,24 @@ test('activeFollowUpOptions hides options while running, waiting on ask, browsin
   assert.equal(activeFollowUpOptions(latest, 0, { ...idle, hasActiveAsk: true }), undefined)
   assert.equal(activeFollowUpOptions(latest, 0, { ...idle, viewingHistory: true }), undefined)
   assert.equal(activeFollowUpOptions(latest, 0, { ...idle, isExecution: true }), undefined)
+})
+
+test('follow-up option drag helpers round-trip option text and append cleanly into composer input', () => {
+  const store = new Map<string, string>()
+  const data = {
+    effectAllowed: 'none' as DataTransfer['effectAllowed'],
+    get types() { return Array.from(store.keys()) },
+    setData(type: string, value: string) { store.set(type, value) },
+    getData(type: string) { return store.get(type) ?? '' },
+  }
+
+  assert.equal(startFollowUpOptionDrag(data, '检查 git diff'), true)
+  assert.equal(data.effectAllowed, 'copy')
+  assert.equal(hasFollowUpOptionDrag(data), true)
+  assert.equal(store.get(FOLLOW_UP_OPTION_MIME), '检查 git diff')
+  assert.equal(readFollowUpOptionDrag(data), '检查 git diff')
+
+  assert.deepEqual(insertFollowUpOptionText('', '检查 git diff'), { text: '检查 git diff', caret: '检查 git diff'.length })
+  assert.deepEqual(insertFollowUpOptionText('先做这个', '检查 git diff'), { text: '先做这个\n检查 git diff', caret: '先做这个\n检查 git diff'.length })
+  assert.deepEqual(insertFollowUpOptionText('先做这个 ', '检查 git diff'), { text: '先做这个 检查 git diff', caret: '先做这个 检查 git diff'.length })
 })
