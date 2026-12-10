@@ -43,17 +43,23 @@ function middleClose(event: MouseEvent, id: string, closable: boolean) {
 .project-editor-tab { height: 36px; box-sizing: border-box; border-top: 2px solid transparent; border-inline-end: 1px solid var(--c-border-soft); }
 .project-editor-tab button { display: flex; align-items: center; gap: 5px; padding: 0 6px; border: 0; background: transparent; color: var(--c-text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
 .project-editor-tab button:hover { background: var(--project-tab-tint-hover, var(--c-bg-muted)); color: var(--c-text); }
-.project-editor-tab button:focus-visible { outline: 2px solid var(--c-primary); outline-offset: -2px; }
+.project-editor-tab button:focus-visible { outline: 2px solid var(--project-tab-tint-accent, var(--c-primary)); outline-offset: -2px; }
 .project-editor-label > span:last-child { max-width: 12rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 
 <style>
 /* Calm per-project tab group tints aligned with Quiet Workbench graph/surface tokens. */
-.project-tab-tint-0 { --project-tab-tint-bg: var(--c-graph-connection-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-connection-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-connection-bg) 88%, var(--c-text)); }
-.project-tab-tint-1 { --project-tab-tint-bg: var(--c-graph-source-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-source-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-source-bg) 88%, var(--c-text)); }
-.project-tab-tint-2 { --project-tab-tint-bg: var(--c-graph-gate-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-gate-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-gate-bg) 88%, var(--c-text)); }
-.project-tab-tint-3 { --project-tab-tint-bg: var(--c-graph-binding-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-binding-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-binding-bg) 88%, var(--c-text)); }
-.project-tab-tint-4 { --project-tab-tint-bg: var(--c-graph-deployment-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-deployment-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-deployment-bg) 88%, var(--c-text)); }
-.project-tab-tint-5 { --project-tab-tint-bg: var(--c-graph-action-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-action-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-action-bg) 88%, var(--c-text)); }
+.project-tab-tint-0 { --project-tab-tint-bg: var(--c-graph-connection-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-connection-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-connection-bg) 88%, var(--c-text)); --project-tab-tint-accent: #2b6cb0; }
+.project-tab-tint-1 { --project-tab-tint-bg: var(--c-graph-source-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-source-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-source-bg) 88%, var(--c-text)); --project-tab-tint-accent: #26705c; }
+.project-tab-tint-2 { --project-tab-tint-bg: var(--c-graph-gate-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-gate-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-gate-bg) 88%, var(--c-text)); --project-tab-tint-accent: #8a6d24; }
+.project-tab-tint-3 { --project-tab-tint-bg: var(--c-graph-binding-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-binding-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-binding-bg) 88%, var(--c-text)); --project-tab-tint-accent: #6d4aa3; }
+.project-tab-tint-4 { --project-tab-tint-bg: var(--c-graph-deployment-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-deployment-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-deployment-bg) 88%, var(--c-text)); --project-tab-tint-accent: #9e446b; }
+.project-tab-tint-5 { --project-tab-tint-bg: var(--c-graph-action-bg); --project-tab-tint-hover: color-mix(in srgb, var(--c-graph-action-bg) 82%, var(--c-text)); --project-tab-tint-marker: color-mix(in srgb, var(--c-graph-action-bg) 88%, var(--c-text)); --project-tab-tint-accent: #504ea3; }
+.dark .project-tab-tint-0 { --project-tab-tint-accent: #7cb8e8; }
+.dark .project-tab-tint-1 { --project-tab-tint-accent: #78c9b0; }
+.dark .project-tab-tint-2 { --project-tab-tint-accent: #d9be72; }
+.dark .project-tab-tint-3 { --project-tab-tint-accent: #b89ce6; }
+.dark .project-tab-tint-4 { --project-tab-tint-accent: #e08eb0; }
+.dark .project-tab-tint-5 { --project-tab-tint-accent: #9d9be6; }
 .editor-project-marker { align-self: center; flex: none; max-width: 8rem; margin-inline: 5px; padding: 2px 6px; border-radius: var(--radius-control); background: var(--project-tab-tint-marker, var(--c-bg-muted)); color: var(--c-text-secondary); font-size: 0.65rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

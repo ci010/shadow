@@ -221,7 +221,7 @@ function shortcut(event: KeyboardEvent) {
 .editor-tab [draggable="true"] { cursor: grab; }
 .editor-tab { height: 36px; box-sizing: border-box; display: flex; flex-shrink: 0; min-width: 0; max-width: 240px; border-right: 1px solid var(--c-border-soft); border-top: 2px solid transparent; }
 .editor-tab.selected { background: var(--c-bg-card); }
-.active-group .editor-tab.selected { border-top-color: var(--c-primary); }
+.active-group .editor-tab.selected { border-top-color: var(--project-tab-tint-accent, var(--c-primary)); }
 .editor-tab button { display: flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 6px 10px; color: var(--c-text-secondary); font: inherit; font-size: 12px; white-space: nowrap; }
 .editor-tab [role="tab"] { min-width: 0; }
 .editor-tab button > span:not(.editor-tab-label) { width: 14px; height: 14px; flex-shrink: 0; }
@@ -229,7 +229,7 @@ function shortcut(event: KeyboardEvent) {
 .editor-tab button:not([role="tab"]) { flex-shrink: 0; }
 .editor-tab.selected button { color: var(--c-text); }
 .editor-tab button:hover { background: var(--project-tab-tint-hover, var(--c-bg-muted)); }
-.editor-tab button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
+.editor-tab button:focus-visible { outline: 2px solid var(--project-tab-tint-accent, var(--c-blue)); outline-offset: -2px; }
 .editor-group-content { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .editor-menu-backdrop { position: fixed; inset: 0; z-index: 1000; }
 .editor-menu { position: absolute; display: grid; min-width: 200px; padding: 4px; background: var(--c-bg-card); border: 1px solid var(--c-border); box-shadow: 0 4px 16px var(--c-shadow); }
