@@ -682,6 +682,12 @@ export class WebChannel extends AbstractChannel {
         ? relative(mediaRoot, isAbsolute(rawPath) ? rawPath : resolve(locations.sessionDataDir, rawPath))
         : isAbsolute(rawPath) ? relative(mediaRoot, rawPath) : rawPath
       let resolved = await resolveSessionMediaPath(mediaRoot, mediaPath)
+      if (!resolved && !privateUpload && !isAbsolute(rawPath)) {
+        const candidate = resolve(locations.sessionDataDir, rawPath)
+        if (!escapesRoot(uploadsRoot, candidate) && await resolveSessionMediaPath(locations.sessionDataDir, 'uploads')) {
+          resolved = await resolveSessionMediaPath(uploadsRoot, relative(uploadsRoot, candidate))
+        }
+      }
       // A durable output is not a browsable folder grant. Only an exact assistant
       // attachment in this existing Project session's history can expose one file.
       // SNS and remote-workdir requests retain their existing private-upload policy.

@@ -1,5 +1,6 @@
 <template>
-  <div class="file-modal-backdrop" :class="{ fullscreen, inline }" @click.self="closePreview" @keydown.esc.stop="closePreview">
+  <Teleport to="body" :disabled="inline">
+    <div v-bind="$attrs" class="file-modal-backdrop" :class="{ fullscreen, inline }" @click.self="closePreview" @keydown.esc.stop="closePreview">
     <div class="file-modal" :class="{ fullscreen, inline, 'source-editor-open': editorOpen }" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : true" :aria-label="t('Preview {name}', { name: entry.name })">
       <div class="file-modal-header">
         <HoverInfo :text="path" v-slot="{ triggerProps }"><span v-bind="triggerProps" class="file-modal-title" tabindex="0">{{ inline ? path : entry.name }}</span></HoverInfo>
@@ -128,10 +129,12 @@
         <SelectionMenu v-if="selectionEnabled" :key="selectionKey" :container="selectionRoot" :active="selectionEnabled" :can-quote="canQuote" @quote="quoteSelection" />
       </div>
     </div>
-  </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
+defineOptions({ inheritAttrs: false })
 import { vMarkdownLinkHints } from '../../markdown-link-hints'
 import { readAttachmentBytes } from '../../attachment-preview.ts'
 import UiSelect from '../UiSelect.vue'

@@ -292,6 +292,13 @@ test('folder media uses capability cwd while uploads stay in inherited private s
       assertEquals(served.status, 200)
       assertEquals(await served.text(), 'folder file with same name')
     }
+    const archivedDir = join(sessionWorkspacePath(workspace, 'web:owner'), 'uploads', 'archived')
+    await mkdir(archivedDir, { recursive: true })
+    await writeFile(join(archivedDir, 'abc123def456-shot.png'), 'archived screenshot')
+    const archivedServed = await app.request('/api/media?chatId=child&path=uploads%2Farchived%2Fabc123def456-shot.png')
+    assertEquals(archivedServed.status, 200)
+    assertEquals(await archivedServed.text(), 'archived screenshot')
+    assertEquals((await app.request('/api/media?chatId=other&path=uploads%2Farchived%2Fabc123def456-shot.png')).status, 404)
     const otherUpload = await app.request(`/api/media?chatId=other&path=${encodeURIComponent(upload.path)}`)
     assertEquals(otherUpload.status, 404)
     assertEquals(await (await app.request('/api/media?chatId=child&path=image.txt')).text(), 'folder image')
