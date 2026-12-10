@@ -7,6 +7,7 @@
       <div class="editor-header-groups">
         <div v-for="side in sides" :key="side" :data-editor-header-group="side" class="editor-header-group" :class="{ 'active-group': state.active === side, 'empty-group': !state[side].length, 'drag-target': dragging, 'drag-over': dragOver === side }" :style="side === 'right' && hasHeaderTabs('left') && hasHeaderTabs('right') ? { flexBasis: `${rightWidth}px`, flexGrow: 0 } : undefined">
           <ProjectEditorTabs v-if="active && surroundingTabs[side].before.length" class="other-project-tabs" :groups="surroundingTabs[side].before" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
+          <div class="editor-local-project-group" :class="showProjectMarker(side) ? `project-tab-tint-${projectTint}` : undefined" :data-project-tint="showProjectMarker(side) ? projectTint : undefined">
           <span v-if="showProjectMarker(side)" class="editor-project-marker" :id="`${hostId}-project-${side}`">{{ projectName }}</span>
           <div class="editor-tabs" @pointerdown.capture="($event.button !== 1) && groups.focus(projectId, side)" @focusin="groups.focus(projectId, side)" @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" @dragenter="drag.enter($event, side)" @dragover="drag.enter($event, side)" @dragleave="leaveDrop($event, side)" @drop="dropTab($event, side)" role="tablist" :aria-describedby="showProjectMarker(side) ? `${hostId}-project-${side}` : undefined" :aria-label="t(side === 'left' ? 'Left editor group' : 'Right editor group')">
             <div v-for="editor in entries(side)" :key="editor.id" class="editor-tab" :class="{ selected: state.selected[side] === editor.id }" @mousedown="preventMiddleScroll" @auxclick="middleClickTab($event, editor.id)" @contextmenu.prevent="openMenu($event, editor.id)">
@@ -14,6 +15,7 @@
               <HoverInfo v-if="editor.closable" :text="t('Close')" v-slot="{ triggerProps }"><button v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: editor.label })" @click="groups.close(editor.id)"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo>
             </div>
             <span v-if="dragging && !state[side].length" class="editor-drop-label">{{ t(side === 'left' ? 'Move to main area' : 'Move to right') }}</span>
+          </div>
           </div>
           <ProjectEditorTabs v-if="active && surroundingTabs[side].after.length" class="other-project-tabs" :groups="surroundingTabs[side].after" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
         </div>
@@ -53,6 +55,7 @@ import HoverInfo from './HoverInfo.vue'
 import MobileSheet from './MobileSheet.vue'
 import MobileEditorChrome from './MobileEditorChrome.vue'
 import type { ProjectTopTabGroup } from '../project-top-tabs.ts'
+import { projectTabTintIndex } from '../project-tab-tint.ts'
 import { surroundingProjectTabGroupsForSide } from '../project-tab-placement.ts'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import SessionActivity from './SessionActivity.vue'
@@ -67,6 +70,7 @@ const mobile = useMobileChrome()
 const mobileExplorerTarget = ref<HTMLElement>()
 const sides: EditorSide[] = ['left', 'right']
 const state = computed(() => groups.state(props.projectId))
+const projectTint = computed(() => projectTabTintIndex(props.projectId))
 const surroundingTabs = computed(() => {
   const order = [...groups.projects.keys()].filter(id => id !== APP_EDITOR_SCOPE).concat(APP_EDITOR_SCOPE)
   const other = props.active ? props.otherProjectTabs ?? [] : []
@@ -190,7 +194,10 @@ function shortcut(event: KeyboardEvent) {
 .other-project-tabs { flex: 0 1 auto; border-inline-start: 1px solid var(--c-border); }
 .editor-header-groups { display: flex; flex: 1; min-width: 0; }
 .editor-header-group { display: flex; flex: 1; min-width: 0; }
+.editor-local-project-group { display: flex; flex: 1; min-width: 0; background: var(--project-tab-tint-bg, transparent); }
+.editor-local-project-group[data-project-tint] { border-inline-start: 1px solid var(--c-border); }
 .editor-header-group .editor-tabs { flex: 1; min-width: 0; border-bottom: 0; }
+.editor-header-group:has(.other-project-tabs) .editor-local-project-group { flex: 0 1 auto; }
 .editor-header-group:has(.other-project-tabs) .editor-tabs { flex: 0 1 auto; }
 .editor-workspace-header { display: flex; height: 40px; min-height: 40px; box-sizing: border-box; flex-shrink: 0; background: var(--c-bg-soft); border-bottom: 1px solid var(--c-border); }
 .project-explorer-toggle { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border: 0; background: transparent; color: var(--c-text-secondary); }
@@ -202,7 +209,7 @@ function shortcut(event: KeyboardEvent) {
 .editor-group { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .editor-group + .editor-group { border-left: 1px solid var(--c-border); }
 /* A reserved 3px rail keeps native classic and overlay scrollbars inside the same header. */
-.editor-tabs { display: flex; flex-wrap: nowrap; align-items: flex-start; height: 39px; min-height: 39px; box-sizing: border-box; overflow-x: scroll; overflow-y: hidden; flex-shrink: 0; background: var(--c-bg-soft); scrollbar-width: auto; }
+.editor-tabs { display: flex; flex-wrap: nowrap; align-items: flex-start; height: 39px; min-height: 39px; box-sizing: border-box; overflow-x: scroll; overflow-y: hidden; flex-shrink: 0; background: var(--project-tab-tint-bg, var(--c-bg-soft)); scrollbar-width: auto; }
 .editor-tabs::-webkit-scrollbar { height: 3px; }
 .editor-tabs::-webkit-scrollbar-thumb { background: var(--c-scrollbar-thumb); border-radius: 0; }
 .editor-tabs::-webkit-scrollbar-thumb:hover { background: var(--c-scrollbar-thumb-hover); }
@@ -221,7 +228,7 @@ function shortcut(event: KeyboardEvent) {
 .editor-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-tab button:not([role="tab"]) { flex-shrink: 0; }
 .editor-tab.selected button { color: var(--c-text); }
-.editor-tab button:hover { background: var(--c-bg-muted); }
+.editor-tab button:hover { background: var(--project-tab-tint-hover, var(--c-bg-muted)); }
 .editor-tab button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 .editor-group-content { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .editor-menu-backdrop { position: fixed; inset: 0; z-index: 1000; }
