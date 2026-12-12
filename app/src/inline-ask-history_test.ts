@@ -50,6 +50,14 @@ test('confirmation bridges the wait to history; a stored paired receipt wins and
   assert.equal(restored.unlinked.length, 0)
 })
 
+test('stale confirmed round does not stick as unlinked after physical rollover', () => {
+  const confirmed = { request, receipt }
+  const rolledOver = inlineAskRounds([call('other')], null, confirmed, () => 'newer-physical')
+  assert.deepEqual(rolledOver.unlinked, [])
+  const sameSegment = inlineAskRounds([call('other')], null, confirmed, () => 'p')
+  assert.equal(sameSegment.unlinked[0]?.requestId, request.id)
+})
+
 test('malformed calls stay in tools and malformed or terminal outcomes do not show active controls', () => {
   assert.equal(inlineAskRounds([call('a', { ...first, kind: 'input' })], null).excluded.size, 0)
   assert.equal(inlineAskRounds([call('a'), result('a', { ...receipt, answers: [{ option: 'Fake' }] })], request).entries.get(0)?.status, 'unknown')

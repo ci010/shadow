@@ -56,7 +56,12 @@ export function inlineAskRounds(
       status: receipt ? 'user' : `waiting-${request.recipient.kind}`,
     }
     if (match) entries.set(match[0], { ...round, timestamp: match[1].timestamp ?? round.timestamp })
-    else unlinked.push(round)
+    else if (!receipt || !messages.length || currentSegmentMatches(request.origin.physicalId)) unlinked.push(round)
+  }
+  function currentSegmentMatches(physicalId: string): boolean {
+    if (!physicalIdAt) return true
+    const latestPhysicalId = physicalIdAt(messages.length - 1)
+    return !latestPhysicalId || latestPhysicalId === physicalId
   }
   if (confirmed) link(confirmed.request, confirmed.receipt)
   if (pending && pending.id !== confirmed?.request.id) link(pending)

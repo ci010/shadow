@@ -1837,6 +1837,24 @@ function handleYieldRequest(value: AskRequest | null) {
   activeAsk.value = value
 }
 
+// Clear a confirmed inline ask bridge once the conversation has moved past it:
+// either its persisted receipt appeared in messages, or the physical segment rolled over.
+watch(
+  [() => askRounds.value.entries, () => messages.value.length, () => currentHistoryStart.value],
+  () => {
+    const confirmed = inlineConfirmation.value
+    if (!confirmed) return
+    const requestId = confirmed.request.id
+    if ([...askRounds.value.entries.values()].some(entry => entry.receipt?.requestId === requestId)) {
+      inlineConfirmation.value = null
+      return
+    }
+    if (currentTimelinePhysicalId && confirmed.request.origin.physicalId !== currentTimelinePhysicalId) {
+      inlineConfirmation.value = null
+    }
+  },
+)
+
 const toolActivity = computed(() => groupToolActivity(displayMessages.value, new Set([
   ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...inputQuestions.value.excluded, ...askRounds.value.excluded,
 ]), new Set([...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
