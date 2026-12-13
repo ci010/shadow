@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { estimateUsageCost } from './cost.ts'
+import { COPILOT_IMAGE_RATES, estimateUsageCost } from './cost.ts'
 import { addTokenUsage, parseTokenUsage, readTokenUsage } from '../sessions/usage.ts'
 import { JsonlSessionStore } from '../sessions/session-store-jsonl.ts'
 import { SqliteSessionStore } from '../sessions/session-store-sqlite.ts'
@@ -136,6 +136,24 @@ for (const [model, threshold, standard, long] of addedCopilotRates) {
     }
   })
 }
+test('Gemini 4 Neon pricing uses official Copilot rates without cache-write surcharge', () => {
+  const result = estimateUsageCost('copilot', 'gemini-4-neon', usage)
+  // (600K * 3 + 400K * 0.15 + 1M * 15) / 1M * 100 = 1686 AI_CREDITS
+  assert.equal(result.costs![0].currency, 'AI_CREDITS')
+  assert.ok(Math.abs(result.costs![0].amount - 1686) < 1e-10)
+  assert.equal(result.costIncomplete, undefined)
+})
+
+test('Copilot image generation pricing table includes gpt-image-2.5-flare', () => {
+  assert.deepEqual(COPILOT_IMAGE_RATES['gpt-image-2.5-flare'], {
+    textInput: 5,
+    cachedTextInput: 1.25,
+    imageInput: 8,
+    cachedImageInput: 2,
+    imageOutput: 30,
+  })
+})
+
 test('unverified GPT-5.6 Sol fast pricing is never borrowed from regular Sol', () => {
   assert.equal(estimateUsageCost('copilot', 'gpt-5.6-sol-fast', usage).costs, undefined)
   assert.equal(estimateUsageCost('copilot', 'gpt-5.6-sol-fast', usage).costIncomplete, true)

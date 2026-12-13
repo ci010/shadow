@@ -14,6 +14,7 @@ const COPILOT: Record<string, Rates> = {
   'claude-opus-4.8': [5, 0.5, 25, 6.25],
   'claude-opus-5': [5, 0.5, 25, 6.25],
   'claude-opus-5.5': [4, 0.2, 20, 5],
+  'gemini-4-neon': [3, 0.15, 15],
   'gpt-6-astra': [10, 1, 50, 12.5],
   'gpt-6.1-sol': [2, 0.1, 10, 2.5],
   'gpt-6.2-astra': [8, 0.4, 40, 10],
@@ -32,6 +33,23 @@ const COPILOT: Record<string, Rates> = {
   'gpt-5.4-mini': [0.75, 0.075, 4.5],
   'gpt-5.4-nano': [0.2, 0.02, 1.25],
   'gpt-5.5': [5, 0.5, 30],
+}
+export interface CopilotImageRates {
+  textInput: number
+  cachedTextInput: number
+  imageInput: number
+  cachedImageInput: number
+  imageOutput: number
+}
+/** USD per million tokens for Copilot image generation models. See docs/provider-cost.md. */
+export const COPILOT_IMAGE_RATES: Record<string, CopilotImageRates> = {
+  'gpt-image-2.5-flare': {
+    textInput: 5,
+    cachedTextInput: 1.25,
+    imageInput: 8,
+    cachedImageInput: 2,
+    imageOutput: 30,
+  },
 }
 // Thresholds apply to total input (including cached input), strictly greater than.
 const COPILOT_LONG_CONTEXT: Record<string, { threshold: number; rates: Rates }> = {

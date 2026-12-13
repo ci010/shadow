@@ -39,6 +39,11 @@ Official Copilot pricing also covers the following exact IDs. Rates below are US
 
 `gpt-6.1-sol` (including selection as `gpt-6.1-sol@copilot`) is supported. USD per million tokens, in input / cached input / cache-write / output order: **2 / 0.10 / 2.50 / 10** up to and including 272,000 input tokens; **4 / 0.20 / 5 / 15** above that threshold. Reasoning effort (`low`, etc.) changes token consumption, not these unit prices. With cache reads reported but writes unknown, the existing conservative lower-bound rule applies and the UI displays an incomplete subtotal rather than an exact charge.
 
+### Gemini 4 Neon and Copilot image generation
+
+- `gemini-4-neon`: USD per million tokens, in input / cached input / output order: **3.00 / 0.15 / 15.00** (no separate cache-write charge, no long-context tier).
+- `gpt-image-2.5-flare` (Copilot image generation, `COPILOT_IMAGE_RATES` in `src/providers/cost.ts`): USD per million tokens — **text input $5.00**, **cached text input $1.25**, **image input $8.00**, **cached image input $2.00**, **image output $30.00**.
+
 A newly added price applies to new provider responses after the backend reloads. Existing historical usage without recorded amounts is not retroactively priced; refreshing the browser alone cannot update the running backend's price table.
 
 ## Persistence and compatibility
