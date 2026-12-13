@@ -4805,5 +4805,7 @@
   "Could not load providers.": "无法加载提供商列表。",
   "Provider {name} disabled.": "已禁用提供商 {name}。",
   "Provider {name} enabled.": "已启用提供商 {name}。",
-  "Could not update provider state. Retry.": "无法更新提供商状态，请重试。"
+  "Could not update provider state. Retry.": "无法更新提供商状态，请重试。",
+  "Mention trigger": "仅 {'@'}提及触发",
+  "Any message trigger": "任意消息触发"
 }

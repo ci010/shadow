@@ -29,7 +29,7 @@ export function botObservation(projectId: string, source: BotWorkflowProjection)
     bindings: source.bindings.map(binding => ({ ...observationLocator(projectId, 'binding', binding.id), deploymentId: observationLocator(projectId, 'deployment', binding.deploymentId).id,
       deploymentPath: observationLocator(projectId, 'deployment', binding.deploymentId).path,
       connectionId: observationLocator(projectId, 'connection', binding.connectionId).id, connectionPath: observationLocator(projectId, 'connection', binding.connectionId).path, enabled: binding.enabled, subscribed: binding.subscribed,
-      listener: binding.listener, kind: binding.kind, sessionCount: binding.sessionIds.length,
+      listener: binding.listener, kind: binding.kind, ...(binding.trigger ? { trigger: binding.trigger } : {}), sessionCount: binding.sessionIds.length,
       admission: 'unknown' as const, executed: 'unknown' as const })),
     routing: 'not-probed' as const, processingSuccess: 'unknown' as const,
     incomplete: source.warnings.length > 0,

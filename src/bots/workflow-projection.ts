@@ -12,7 +12,7 @@ export interface BotWorkflowProjection {
   sinks: ConnectionSinkProjection[]
   connections: Array<{ id: string; displayName: string; platform: string; enabled: boolean; health: string }>
   deployments: Array<{ id: string; state: 'valid' | 'quarantined' | 'unavailable'; mode?: 'service' | 'personal'; agent?: string; revision?: string }>
-  bindings: Array<{ id: string; deploymentId: string; connectionId: string; platform: string; topic?: string; enabled: boolean; subscribed: boolean; listener: boolean; kind: string; sessionIds: string[]; receiverIds?: string[] }>
+  bindings: Array<{ id: string; deploymentId: string; connectionId: string; platform: string; topic?: string; enabled: boolean; subscribed: boolean; listener: boolean; kind: string; trigger?: 'mention' | 'all'; sessionIds: string[]; receiverIds?: string[] }>
   warnings: string[]
   routing: 'not-probed'
   processingSuccess: 'unknown'
@@ -80,7 +80,7 @@ export function botWorkflowProjection(options: {
           .filter(receiver => receiver.address.platform === binding.platform && receiver.address.conversationId === binding.conversationId)
           .map(receiver => receiver.id)
       result.bindings.push({ id: createHash('sha256').update(JSON.stringify([id, binding.platform, binding.botInstanceId, topic])).digest('hex'), deploymentId: id, connectionId: safe(binding.botInstanceId),
-        platform: binding.platform, topic: safe(topic), enabled: binding.enabled, subscribed: bindingSubscribed(bot, binding), listener, kind, sessionIds, ...(receiverIds?.length ? { receiverIds } : {}) })
+        platform: binding.platform, topic: safe(topic), enabled: binding.enabled, subscribed: bindingSubscribed(bot, binding), listener, kind, trigger: binding.trigger, sessionIds, ...(receiverIds?.length ? { receiverIds } : {}) })
     }
   }
   return result

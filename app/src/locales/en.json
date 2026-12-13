@@ -4805,5 +4805,7 @@
   "Could not load providers.": "Could not load providers.",
   "Provider {name} disabled.": "Provider {name} disabled.",
   "Provider {name} enabled.": "Provider {name} enabled.",
-  "Could not update provider state. Retry.": "Could not update provider state. Retry."
+  "Could not update provider state. Retry.": "Could not update provider state. Retry.",
+  "Mention trigger": "{'@'}mention only",
+  "Any message trigger": "Any message"
 }
