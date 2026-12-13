@@ -1838,8 +1838,21 @@ function handleYieldRequest(value: AskRequest | null) {
   activeAsk.value = value
 }
 
-// Clear a confirmed inline ask bridge once the conversation has moved past it:
-// either its persisted receipt appeared in messages, or the physical segment rolled over.
+const toolActivity = computed(() => groupToolActivity(displayMessages.value, new Set([
+  ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...inputQuestions.value.excluded, ...askRounds.value.excluded,
+]), new Set([...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
+const allSessions = ref<SidebarSession[]>([])
+const sessionsLoading = ref(false)
+const sessionsError = ref('')
+const collapsedSessions = reactive(new Set<string>())
+const expandedThinking = reactive(new Set<number>())
+
+// ── Segment navigation state ─────────────────────────────────────────────────
+const previousPhysicalId = ref<string | null>(null)
+const viewingPhysicalId = ref<string | null>(null)
+
+// watch() evaluates askRounds during setup, so register it after the session and segment refs.
+// Clear the confirmation bridge once the saved receipt appears or the segment rolls over.
 watch(
   [() => askRounds.value.entries, () => messages.value.length, () => currentHistoryStart.value],
   () => {
@@ -1856,18 +1869,6 @@ watch(
   },
 )
 
-const toolActivity = computed(() => groupToolActivity(displayMessages.value, new Set([
-  ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...inputQuestions.value.excluded, ...askRounds.value.excluded,
-]), new Set([...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
-const allSessions = ref<SidebarSession[]>([])
-const sessionsLoading = ref(false)
-const sessionsError = ref('')
-const collapsedSessions = reactive(new Set<string>())
-const expandedThinking = reactive(new Set<number>())
-
-// ── Segment navigation state ─────────────────────────────────────────────────
-const previousPhysicalId = ref<string | null>(null)
-const viewingPhysicalId = ref<string | null>(null)
 const imagePreview = shallowRef<ImagePreview>()
 const attachmentContextKey = computed(() => inlineAsk.value ? JSON.stringify([fileContextKey.value, inlineDraftKey.value]) : fileContextKey.value)
 watch(inputText, () => { void nextTick(autoResize) })
