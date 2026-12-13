@@ -203,13 +203,13 @@ import { canCloseAllDocuments, canHandleDocumentShortcut, closeAllFileTabs, clos
 import { isFileHistory, type KnowledgeEntry } from '../../knowledge.ts'
 import { useInstallationContext } from '../../composables/useInstallationContext.ts'
 
-const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; routeSessionId?: string; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; touchedFolderIds?: readonly string[]; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
+const props = withDefaults(defineProps<{ apiBase: string; sessionId: string; routeSessionId?: string; primarySelectedOwner?: boolean; composerHeight?: number; conversationTitle?: string; primaryLabel?: string; primaryIcon?: string; primaryActivity?: import('../../session-activity.ts').ConversationActivity; inspection?: boolean; initialExplorerOpen?: boolean; projectNavigationEnabled?: boolean; folderId?: string; touchedFolderIds?: readonly string[]; contextKey: string; active: boolean; keyboardActive?: boolean; explorerEnabled?: boolean; draft?: boolean; canQuote?: boolean; remote?: boolean; projectId?: string; knowledgeEnabled?: boolean; knowledgeRequest?: KnowledgeTabRequest; editableConversation?: boolean }>(), { primaryIcon: 'i-lucide-messages-square', primarySelectedOwner: true, initialExplorerOpen: undefined, projectNavigationEnabled: true, keyboardActive: true, explorerEnabled: true, draft: false, canQuote: false, remote: false, knowledgeEnabled: false })
 const groups = inject(EditorGroupsKey, undefined)
 const owner = inject(EditorOwnerKey, '')
 const router = useRouter()
 const route = useRoute()
 const installation = useInstallationContext()
-const emit = defineEmits<{ 'conversation-visible': [visible: boolean]; 'knowledge-navigation': [active: boolean, entryId?: string]; 'project-navigation': [tab?: ProjectTab, documentKey?: string]; quote: [text: string]; 'image-context': [update: ImageContextUpdate]; 'image-busy': [update: ImageContextBusy] }>()
+const emit = defineEmits<{ 'conversation-visible': [visible: boolean]; 'conversation-closed': []; 'knowledge-navigation': [active: boolean, entryId?: string]; 'project-navigation': [tab?: ProjectTab, documentKey?: string]; quote: [text: string]; 'image-context': [update: ImageContextUpdate]; 'image-busy': [update: ImageContextBusy] }>()
 const id = `documents-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 const root = ref<HTMLElement>()
 const viewRoot = ref<HTMLElement>()
@@ -245,10 +245,11 @@ const tabs = computed<FileTabs>({
   },
 })
 // An automation route without a session ID belongs to the pending editor, not a draft.
+// Only the authoritative selected owner may claim an empty-session draft route.
 const primarySelected = computed(() => {
   const expectedSessionId = props.routeSessionId ?? props.sessionId
   const pendingAutomation = !expectedSessionId && typeof route?.query.automation === 'string' && !!route.query.automation.trim()
-  return tabs.value.selected === '' && (!groups || (route.name === 'chat' && !route.query.panel
+  return tabs.value.selected === '' && (!groups || (props.primarySelectedOwner && route.name === 'chat' && !route.query.panel
     && !pendingAutomation && (route.params.sessionId || '') === expectedSessionId))
 })
 function editorId(key: string) {
@@ -299,6 +300,10 @@ function descriptor(key: string, label: string, icon: string): EditorDescriptor 
     select: () => { if (tabs.value.selected !== key) tabs.value = { ...tabs.value, selected: key } },
     close: () => {
       if (!groups) { closeFile(key, false); return }
+      if (key === '') {
+        emit('conversation-closed')
+        return
+      }
       // The group chooses its survivor. The source owner's fallback order may
       // belong to a different split; publishing it would steal focus on close.
       const selected = tabs.value.selected

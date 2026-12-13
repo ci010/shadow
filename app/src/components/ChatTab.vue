@@ -27,7 +27,7 @@
       @draft="createNewWebChat"
     />
 
-    <FileWorkbench ref="workbench" :api-base="apiBase" :session-id="activeSessionId" :conversation-title="activeSessionId ? conversationTitle : t('New conversation')" :folder-id="activeSessionId ? activeSession?.folderId : draft.folder?.id"
+    <FileWorkbench ref="workbench" :api-base="apiBase" :session-id="activeSessionId" :primary-selected-owner="selectedOwner" :conversation-title="activeSessionId ? conversationTitle : t('New conversation')" :folder-id="activeSessionId ? activeSession?.folderId : draft.folder?.id"
       :touched-folder-ids="activeSessionId ? activeTouchedFolderIds : undefined"
       :project-id="projectId" :knowledge-request="knowledgeRequest" :knowledge-enabled="!embedded"
       :inspection="inspection" :project-navigation-enabled="!embedded" :primary-activity="conversationTabActivity"
@@ -36,6 +36,7 @@
       :editable-conversation="!isExecution && (!activeSessionId || isDirectChat) && !viewingPhysicalId"
       :composer-height="composerVisible ? dockHeight : 0" :can-quote="canQuoteSelection" :style="{ '--composer-height': `${composerVisible ? dockHeight : 0}px` }"
       @quote="quoteSelection" @conversation-visible="conversationDocumentVisible = $event"
+      @conversation-closed="emit('closed')"
       @knowledge-navigation="knowledgeNavigation"
       @project-navigation="(tab, documentKey) => emit('project-navigation', tab, documentKey)"
       @image-context="handleImageContext" @image-busy="handleImageBusy">
@@ -702,7 +703,7 @@ import { groupSenderNames, parseSessionMessage, sessionMessageTitle, sessionMess
 import SessionHeading from './SessionHeading.vue'
 import IoRequestCard from './io/IoRequestCard.vue'
 import { useIoConversation } from '../io/conversation.ts'
-import { isChannelConversation, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
+import { isChannelConversation, reasoningSettingsForEffort, stepEffortChoice, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
 import { canReplaceIdleConversation } from '../sidebar-conversation-tabs.ts'
 import { draftSettingsKey as createDraftSettingsKey, loadDraftSettings, saveDraftSettings } from '../draft-settings.ts'
 import { useConversationNavigation } from '../composables/useConversationNavigation.ts'
@@ -783,9 +784,11 @@ const props = withDefaults(defineProps<{
   projectId?: string
   projectName?: string
   managed?: boolean
+  selectedOwner?: boolean
   takeOtioReference?: () => OtioDraftReference | undefined
   initialFolder?: FolderRecord
   openRemote?: boolean
+  draftRevision?: number
   inspection?: boolean
   embedded?: boolean
   sessionId?: string
@@ -795,7 +798,7 @@ const props = withDefaults(defineProps<{
   visible?: boolean
   knowledgeRequest?: KnowledgeTabRequest
   automationRun?: boolean
-}>(), { embedded: false, enableChildPane: false, keyboardActive: true, visible: true })
+}>(), { selectedOwner: true, embedded: false, enableChildPane: false, keyboardActive: true, visible: true })
 const activated = ref(true)
 const editorGroups = inject(EditorGroupsKey, undefined)
 const editorOwner = inject(EditorOwnerKey, '')
@@ -814,6 +817,7 @@ const emit = defineEmits<{
   'close-child': []
   'primary-change': [id: string]
   'child-navigation': [id: string]
+  closed: []
   deleted: [id: string]
   navigate: [id: string]
   prepared: [id: string]
@@ -956,8 +960,10 @@ const streamTimestamp = ref<string>()
 const streamResponseContext = shallowRef<ResponseContext>()
 const streamMedia = ref<string[]>([])
 const streamingToolCallData = ref<{ name: string; arguments: Record<string, unknown> } | null>(null)
-// A review-created draft must not load or overwrite another scratch composer's text.
-const scratchComposerKey = computed(() => composerDraftKey(props.apiBase, props.projectId ?? '', props.takeOtioReference ? `draft:${editorOwner}` : ''))
+// Drafts isolate their composer storage by draft owner key so two unsent drafts
+// in the same Project (e.g. a dirty draft and a fresh empty draft or an OTIO review)
+// never overwrite or clear each other's text.
+const scratchComposerKey = computed(() => composerDraftKey(props.apiBase, props.projectId ?? '', props.managed && editorOwner ? `draft:${editorOwner}` : (props.takeOtioReference ? `draft:${editorOwner}` : '')))
 const composerKey = computed(() => activeSessionId.value
   ? composerDraftKey(props.apiBase, props.projectId ?? '', activeSessionId.value) : scratchComposerKey.value)
 const composerDraft = useComposerDraft(composerKey, () => window.localStorage)
@@ -1008,6 +1014,13 @@ const inlineDraft = ref<{
   requestId: string; focused?: number; answers: (InlineAskAnswer | undefined)[];
   composers: { text: string; attachments: PendingChatAttachment[] }[];
 }>()
+const previousPhysicalId = ref<string | null>(null)
+const viewingPhysicalId = ref<string | null>(null)
+const allSessions = ref<SidebarSession[]>([])
+const sessionsLoading = ref(false)
+const sessionsError = ref('')
+const collapsedSessions = reactive(new Set<string>())
+const expandedThinking = reactive(new Set<number>())
 const inlineAsk = computed(() => answeringQuestion.value && isInlineAskRequest(activeAsk.value) ? activeAsk.value : null)
 const inlineTarget = computed(() => inlineDraft.value ? inlineAnswerTarget(inlineDraft.value.answers, inlineDraft.value.focused) : -1)
 const inlineDraftKey = computed(() => inlineAsk.value ? `${composerKey.value}:ask:${inlineAsk.value.id}:${inlineTarget.value}` : composerKey.value)
@@ -1873,15 +1886,8 @@ watch(
 const toolActivity = computed(() => groupToolActivity(displayMessages.value, new Set([
   ...inlineExecutions.value.excluded, ...messageActions.value.excluded, ...inputQuestions.value.excluded, ...askRounds.value.excluded,
 ]), new Set([...ioAfter.value.keys(), ...[...timelineBoundaries.value.keys()].map(index => index - 1)])))
-const allSessions = ref<SidebarSession[]>([])
-const sessionsLoading = ref(false)
-const sessionsError = ref('')
-const collapsedSessions = reactive(new Set<string>())
-const expandedThinking = reactive(new Set<number>())
 
 // ── Segment navigation state ─────────────────────────────────────────────────
-const previousPhysicalId = ref<string | null>(null)
-const viewingPhysicalId = ref<string | null>(null)
 const imagePreview = shallowRef<ImagePreview>()
 const attachmentContextKey = computed(() => inlineAsk.value ? JSON.stringify([fileContextKey.value, inlineDraftKey.value]) : fileContextKey.value)
 watch(inputText, () => { void nextTick(autoResize) })
@@ -2719,20 +2725,54 @@ async function openProjectWork(key: string) {
     composerError.value = cause instanceof Error ? cause.message : t('Could not open Project work. Retry from the Project entry.')
   }
 }
+function isReusableEmptyDraft(): boolean {
+  return !activeSessionId.value
+    && !props.takeOtioReference
+    && !requestBusy.value
+    && !submissionBusy.value
+    && !composerError.value
+    && !inputText.value.trim()
+    && pendingAttachments.value.length === 0
+    && otioReferences.value.length === 0
+    && gltfReferences.value.length === 0
+    && contextItems.value.length === 0
+    && inputReferences.value.length === 0
+    && !pastingFiles.value
+    && !pickingContext.value
+    && !savingSettings.value
+    && imageEditsBusy.value.size === 0
+}
+function hasInFlightRequest(): boolean {
+  return requestBusy.value || submissionBusy.value || streaming.value
+}
+function hasLiveWork(): boolean {
+  return hasInFlightRequest()
+    || !!activeAsk.value || activeSubagents.value.length > 0
+    || !!activeSession.value?.hasBackgroundTasks
+    || !!inputText.value.trim()
+    || pendingAttachments.value.length > 0
+    || otioReferences.value.length > 0
+    || gltfReferences.value.length > 0
+    || contextItems.value.length > 0
+    || inputReferences.value.length > 0
+    || pastingFiles.value || pickingContext.value || savingSettings.value || imageEditsBusy.value.size > 0
+}
 // Sidebar replacement is deliberately stricter than the composer busy indicator:
-// only a known idle/inactive, loaded and empty conversation may lose its tab.
+// only a known idle/inactive, loaded and empty conversation — or an empty
+// unsent draft — may lose its tab.
 function canReplaceSidebarTab(): boolean {
+  if (!activeSessionId.value) return isReusableEmptyDraft()
   const activity = projectLease?.activity.state
   const activityKnown = !!activity?.value && !activity.loading && !activity.error
   return canReplaceIdleConversation(sessionStage.value, !activityKnown || !activeSession.value
     || loadingHistory.value || sessionsLoading.value || !!sessionsError.value || !!composerError.value
-    || !activeSessionId.value || requestBusy.value
+    || requestBusy.value
     || submissionBusy.value || !!activeAsk.value || activeSubagents.value.length > 0
     || !!activeSession.value?.hasBackgroundTasks || !!inputText.value || pendingAttachments.value.length > 0 || otioReferences.value.length > 0 || gltfReferences.value.length > 0
     || contextItems.value.length > 0 || inputReferences.value.length > 0 || pastingFiles.value
     || pickingContext.value || savingSettings.value || imageEditsBusy.value.size > 0, activityKnown)
 }
-defineExpose({ canReplaceSidebarTab, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
+defineExpose({ canReplaceSidebarTab, isReusableEmptyDraft, hasLiveWork, hasInFlightRequest, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
 
 // ── History ───────────────────────────────────────────────────────────────────
 
@@ -4052,6 +4092,21 @@ async function loadEmbeddedSession(id: string): Promise<void> {
 }
 watch(() => props.sessionId, id => {
   if (mounted && props.embedded && id && id !== activeSessionId.value) void loadEmbeddedSession(id)
+})
+// When the Project's single empty draft slot is reused with a different target
+// folder or remote picker request, update the unsent draft location in place.
+watch(() => [props.draftRevision, props.initialFolder, props.openRemote] as const, async ([revision, folder, openRemote], previous) => {
+  if (!mounted || !props.managed || activeSessionId.value || revision === previous?.[0]) return
+  if (draftFolder.value?.id !== folder?.id || draftFolder.value !== folder || draftRemote.value) {
+    draftFolder.value = folder
+    draft.value = createFolderChatDraft(foldersClient, folder)
+    composerError.value = ''
+    restoreDraftSettings()
+  }
+  if (openRemote) {
+    await nextTick()
+    if (!disposed && props.visible && !activeSessionId.value) await chooseRemoteExecution()
+  }
 })
 watch(paneActive, visible => {
   if (!mounted) return

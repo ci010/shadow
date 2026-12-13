@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { mkdir, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import UnoCSS from 'unocss/vite'
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
+const { build } = desktopRequire('esbuild') as typeof import('esbuild')
+
+test('Option A draft lifecycle: single reusable empty draft per Project, sidebar replacement, close disposal, and isolated composer text', {
+  timeout: 120_000,
+  skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
+}, async t => {
+  const directory = resolve(root, '.test-artifacts', `draft-tabs-${randomUUID()}`)
+  await mkdir(directory, { recursive: true })
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
+  const projects = [{ id: 'a', name: 'Project A', createdAt: '2026-01-01' }]
+  const folders = [
+    { id: 'folder-1', name: 'Alpha', path: '/synthetic/alpha', createdAt: '2026-01-01', projectId: 'a' },
+    { id: 'folder-2', name: 'Beta', path: '/synthetic/beta', createdAt: '2026-01-01', projectId: 'a' },
+  ]
+  const sessions = [
+    { sessionId: 'web:chat-existing', title: 'Existing chat', mode: 'session' },
+  ]
+  const server = await createServer({
+    configFile: false,
+    envDir: false,
+    root: resolve(root, 'app'),
+    logLevel: 'error',
+    cacheDir: resolve(directory, 'cache'),
+    optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-router', '@vue-flow/core'] },
+    plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
+      name: 'draft-tabs-fixture',
+      resolveId: id => id === '/fixture.ts' ? '\0draft-tabs-fixture' : undefined,
+      load(id) {
+        if (id !== '\0draft-tabs-fixture') return
+        return `import {createResourceApp as createApp} from '/src/stores/app.ts';
+          import {h} from 'vue';
+          import {createRouter,createMemoryHistory} from 'vue-router';
+          import Workspace from '/src/components/ProjectsWorkspace.vue';
+          import {setLocalePreference} from '/src/i18n.ts';
+          import '/src/styles.css';
+          import 'virtual:uno.css';
+          setLocalePreference('en');
+          const router=createRouter({history:createMemoryHistory(),routes:[
+            {path:'/projects/:projectId/board',name:'project-board',component:{render:()=>null}},
+            {path:'/projects/:projectId/chat/:sessionId?',name:'chat',component:{render:()=>null}},
+            {path:'/projects/:projectId/workflows',name:'project-workflows',component:{render:()=>null}},
+            {path:'/projects/:projectId/settings/:section?',name:'project-settings',component:{render:()=>null}},
+            {path:'/projects',name:'projects',component:{render:()=>null}},
+            {path:'/settings/:section?',name:'settings',component:{render:()=>null}},
+          ]});
+          window.fixture={router};
+          const app=createApp({render:()=>h(Workspace,{apiBase:location.origin,visible:true})});
+          app.provide(Symbol.for('shadow.live-client-pool'),{
+            onDispose:()=>()=>{},
+            observeHost:(_base,callback)=>{callback({phase:'live'});return()=>{}},
+            client:()=>({subscribe:()=>({close(){},ready:async()=>{}})}),
+          });
+          app.use(router);
+          router.push({name:'chat',params:{projectId:'a'}});
+          router.isReady().then(()=>app.mount('#app'));`
+      },
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          const path = new URL(req.url!, 'http://fixture').pathname
+          const json = (body: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
+          if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
+          if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) return next()
+          if (path === '/api/projects') return json({ projects })
+          if (/\/status$/.test(path)) return json({ state: 'ready' })
+          if (path.endsWith('/api/folders')) return json({ folders })
+          if (path.endsWith('/api/sessions/summary')) return json({ sessions, nodes: [] })
+          if (path.endsWith('/api/sessions/stages')) return json({ activity: {} })
+          if (path.endsWith('/api/config')) return json({ agent: { model: 'fixture', workspace: '/synthetic/home', temperature: 0.5 } })
+          if (path.endsWith('/api/models')) return json({ models: ['fixture'], providers: [] })
+          if (path.endsWith('/api/service-groups')) return json({ revision: 'r1', agents: [], groups: [] })
+          if (path.endsWith('/api/chat/session')) return json({
+            revision: 'a'.repeat(64), historyRevision: 'a'.repeat(64),
+            data: { chatId: 'chat-existing', currentPhysicalId: 'p0', previousPhysicalId: null, segmentIndex: 0, history: [], tools: [], commandResults: [], decisionRecords: [] },
+          })
+          json({ projects, sessions: [], nodes: [], activity: {}, jobs: [], requests: [], messages: [], tools: [], providers: [] })
+        })
+      },
+    }],
+    server: { host: '127.0.0.1', port: 0, hmr: false, watch: { ignored: ['**/*'] } },
+  })
+  await server.listen()
+  t.after(() => { server.httpServer?.closeAllConnections(); return server.close() })
+  const url = server.resolvedUrls!.local[0]!
+  const script = `const assert=require('node:assert/strict');const {app,BrowserWindow}=require('electron');const {setTimeout:delay}=require('node:timers/promises');app.setPath('userData',require('node:path').join(process.cwd(),'profile'));app.on('window-all-closed',()=>{});
+    (async()=>{
+      await app.whenReady();
+      const win=new BrowserWindow({show:false,width:1300,height:850,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+      win.webContents.on('console-message',d=>console.error('Renderer:',d.message));
+      const run=s=>win.webContents.executeJavaScript(s);
+      const wait=async s=>{for(let i=0;i<240;i++){if(await run('Boolean('+s+')'))return;await delay(50)}throw Error('Timeout '+s+' '+await run('document.body.innerText'))};
+      const draftTabs=()=>run('[...document.querySelectorAll(".editor-tab [role=tab]")].filter(e=>e.getBoundingClientRect().width && e.textContent.trim()==="New conversation").length');
+      const allTabs=()=>run('[...document.querySelectorAll(".editor-tab [role=tab]")].filter(e=>e.getBoundingClientRect().width).map(e=>e.textContent.trim())');
+      await win.loadURL(${JSON.stringify(url)});
+      await wait('document.querySelector(".editor-tab [role=tab]")?.textContent.trim()==="New conversation"');
+      await run(\`window.ws=document.querySelector('.projects-workspace').__vueParentComponent;while(window.ws.type.__name!=='ProjectsWorkspace')window.ws=window.ws.parent;window.groups=window.ws.setupState.editorGroups;undefined;\`);
+
+      // 1. Promote the initial draft (simulating first send) and then repeatedly trigger New conversation
+      //    across scratch and different folders: only ONE empty draft tab should exist.
+      const initialKey = await run('window.ws.setupState.selected.key');
+      await run('window.ws.setupState.prepared('+JSON.stringify(initialKey)+', "web:chat-sent-1")');
+      await delay(100);
+      await run('window.ws.setupState.startDraft("a")');
+      await wait('[...document.querySelectorAll(".editor-tab [role=tab]")].filter(e=>e.textContent.trim()==="New conversation").length===1');
+      const secondDraftKey = await run('window.ws.setupState.selected.key');
+      assert.notEqual(secondDraftKey, initialKey);
+      // Repeated scratch/folder draft opens must reuse the exact same empty draft tab (no UUID proliferation).
+      await run('window.ws.setupState.startDraft("a")');
+      await run('window.ws.setupState.startDraft("a", {id:"folder-1",name:"Alpha",path:"/synthetic/alpha",createdAt:"2026-01-01"})');
+      await run('window.ws.setupState.startDraft("a", {id:"folder-2",name:"Beta",path:"/synthetic/beta",createdAt:"2026-01-01"})');
+      await run('window.ws.setupState.startDraft("a")');
+      await delay(150);
+      assert.equal(await draftTabs(), 1, 'repeated new-draft actions reuse the single empty draft tab');
+      assert.equal(await run('window.ws.setupState.selected.key'), secondDraftKey);
+
+      // 2. Selecting an existing session from the sidebar replaces the empty draft tab instead of leaving it behind.
+      await wait('[...document.querySelectorAll(".session-select")].some(e=>e.textContent.includes("Existing chat"))');
+      await run('[...document.querySelectorAll(".session-select")].find(e=>e.textContent.includes("Existing chat")).click()');
+      await wait('window.fixture.router.currentRoute.value.params.sessionId==="web:chat-existing"');
+      await delay(150);
+      assert.equal(await draftTabs(), 0, 'empty draft tab is replaced on sidebar session switch');
+      assert.equal(await run('window.ws.setupState.resources.some(r=>r.key==='+JSON.stringify(secondDraftKey)+')'), false, 'replaced empty draft resource is disposed');
+
+      // 3. A dirty draft is preserved when starting another new draft, and the two drafts keep isolated composer text.
+      await run('window.ws.setupState.startDraft("a")');
+      await wait('[...document.querySelectorAll(".editor-tab [role=tab]")].filter(e=>e.textContent.trim()==="New conversation").length===1');
+      await wait('[...document.querySelectorAll(".reference-composer")].some(e=>e.getBoundingClientRect().width)');
+      await run(\`(()=>{
+        const input=[...document.querySelectorAll('.reference-composer')].find(e=>e.getBoundingClientRect().width);
+        input.textContent='Dirty draft A';
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      })()\`);
+      await delay(100);
+      const dirtyKey = await run('window.ws.setupState.selected.key');
+      await run('window.ws.setupState.startDraft("a")');
+      await delay(150);
+      assert.equal(await draftTabs(), 2, 'starting a new draft while an existing draft has unsent input opens a fresh empty draft');
+      const freshKey = await run('window.ws.setupState.selected.key');
+      assert.notEqual(freshKey, dirtyKey);
+      const freshText = await run(\`[...document.querySelectorAll('.reference-composer')].find(e=>e.getBoundingClientRect().width)?.textContent ?? ''\`);
+      assert.equal(freshText, '', 'fresh draft does not inherit dirty draft composer text');
+
+      // Calling startDraft again still reuses the single empty draft (never grows to 3).
+      await run('window.ws.setupState.startDraft("a")');
+      await delay(100);
+      assert.equal(await draftTabs(), 2, 'single empty draft slot caps growth even alongside a dirty draft');
+
+      // 4. Closing a draft tab disposes its ConversationResource instead of keeping hidden owners mounted.
+      await run('window.groups.close('+JSON.stringify(freshKey + ':')+')');
+      await delay(100);
+      assert.equal(await draftTabs(), 1);
+      assert.equal(await run('window.ws.setupState.resources.some(r=>r.key==='+JSON.stringify(freshKey)+')'), false);
+
+      win.close();console.log('DRAFT_TABS_OPTION_A_OK');app.exit(0);
+    })().catch(e=>{console.error(e);app.exit(1)});`
+  const entry = resolve(directory, 'main.cjs')
+  await build({ stdin: { contents: script, resolveDir: root, sourcefile: 'draft-tabs.cjs', loader: 'js' }, outfile: entry, bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
+  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
+  const child = spawn(desktopRequire('electron') as string, [entry], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk })
+  const timer = setTimeout(() => child.kill(), 80_000)
+  t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0, output)
+  assert.match(output, /DRAFT_TABS_OPTION_A_OK/)
+})

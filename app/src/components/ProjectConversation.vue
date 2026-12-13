@@ -1,10 +1,10 @@
 <template>
   <div class="project-conversation">
-    <ChatWorkspace ref="workspace" :api-base="apiBase" managed :project-id="projectId" :project-name="projectName"
+    <ChatWorkspace ref="workspace" :api-base="apiBase" managed :selected-owner="selectedOwner" :project-id="projectId" :project-name="projectName"
       :knowledge-request="knowledgeRequest" @knowledge-navigation="(active, entryId) => $emit('knowledge-navigation', active, entryId)"
       @project-navigation="(tab, documentKey) => $emit('project-navigation', tab, documentKey)"
-      :inspection="inspection" :keyboard-active="keyboardActive" :session-id="sessionId" :initial-folder="initialFolder" :take-otio-reference="takeOtioReference" :open-remote="openRemote" :visible="visible" :child-session-id="childSessionId" :automation-run="automationRun"
-      @navigate="(id, child) => $emit('navigate', id, child)" @prepared="$emit('prepared', $event)" @deleted="$emit('deleted', $event)">
+      :inspection="inspection" :keyboard-active="keyboardActive" :session-id="sessionId" :initial-folder="initialFolder" :take-otio-reference="takeOtioReference" :open-remote="openRemote" :draft-revision="draftRevision" :visible="visible" :child-session-id="childSessionId" :automation-run="automationRun"
+      @closed="$emit('closed')" @navigate="(id, child) => $emit('navigate', id, child)" @prepared="$emit('prepared', $event)" @deleted="$emit('deleted', $event)">
       <template #notice>
         <div v-if="error" class="project-model-error" role="alert">
           {{ error }}
@@ -35,11 +35,12 @@ import type { KnowledgeTabRequest, ProjectTab } from '../file-workbench.ts'
 const livePool = useLiveClientPool()
 const props = defineProps<{
   resourceKey?: string; apiBase: string; projectId: string; projectName: string; sessionId: string
-  initialFolder?: FolderRecord; takeOtioReference?: () => import('../otio-draft.ts').OtioDraftReference | undefined; openRemote?: boolean; visible: boolean; childSessionId?: string
+  selectedOwner?: boolean
+  initialFolder?: FolderRecord; takeOtioReference?: () => import('../otio-draft.ts').OtioDraftReference | undefined; openRemote?: boolean; draftRevision?: number; visible: boolean; childSessionId?: string
   knowledgeRequest?: KnowledgeTabRequest
   automationRun?: boolean; inspection?: boolean; keyboardActive?: boolean
 }>()
-const emit = defineEmits<{ navigate: [id: string, child?: string]; prepared: [id: string]; deleted: [id: string]; 'knowledge-navigation': [active: boolean, entryId?: string]; 'project-navigation': [tab?: ProjectTab, documentKey?: string]; 'dashboard-visible': [visible: boolean] }>()
+const emit = defineEmits<{ closed: []; navigate: [id: string, child?: string]; prepared: [id: string]; deleted: [id: string]; 'knowledge-navigation': [active: boolean, entryId?: string]; 'project-navigation': [tab?: ProjectTab, documentKey?: string]; 'dashboard-visible': [visible: boolean] }>()
 provide(EditorOwnerKey, props.resourceKey ?? `${props.projectId}:${props.sessionId}`)
 const workspace = ref<InstanceType<typeof ChatWorkspace>>()
 const current = ref('')
@@ -131,7 +132,7 @@ onActivated(activate)
 onDeactivated(deactivate)
 watch(() => [props.visible, props.apiBase], bind)
 onUnmounted(() => { deactivate(); window.removeEventListener('shadow:config-changed', defaultsChanged) })
-defineExpose({ canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
+defineExpose({ canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, isReusableEmptyDraft: () => workspace.value?.isReusableEmptyDraft() ?? false, hasLiveWork: () => workspace.value?.hasLiveWork() ?? false, hasInFlightRequest: () => workspace.value?.hasInFlightRequest() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
 </script>
 
 <style scoped>

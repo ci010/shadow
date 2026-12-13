@@ -81,13 +81,15 @@
       <div v-show="false" class="editor-resource-owners">
         <ProjectConversation v-for="resource in resources" :key="resource.key" :resource-key="resource.key"
           :ref="component => setConversation(resource.key, component)"
+          :selected-owner="selected?.key === resource.key"
           :inspection="!!resource.inspection" :keyboard-active="ownerFocused(resource.key)"
           :visible="visible && !appTab && selectedProjectId === resource.projectId"
           :api-base="projectBase(apiBase, resource.projectId)" :project-id="resource.projectId"
           :project-name="projects.find(item => item.id === resource.projectId)?.name ?? resource.projectId"
-          :session-id="resource.sessionId" :initial-folder="resource.folder" :take-otio-reference="resource.takeOtioReference" :open-remote="resource.openRemote"
+          :session-id="resource.sessionId" :initial-folder="resource.folder" :take-otio-reference="resource.takeOtioReference" :open-remote="resource.openRemote" :draft-revision="resource.draftRevision"
           :automation-run="!!automation && selected?.key === resource.key"
           :knowledge-request="resource.knowledgeRequest"
+          @closed="conversationClosed(resource.key)"
           @project-navigation="tab => projectNavigation(resource, tab)"
           @navigate="(id, child) => navigate(resource.projectId, id, child)" @prepared="prepared(resource.key, $event)" @deleted="deleted(resource.projectId, $event)" />
       </div>
@@ -326,7 +328,8 @@ function openPendingAutomation(projectId: string, automationId: string) {
   }
 }
 const workflowProjectId = computed(() => route.name === 'project-workflows' && typeof route.params.projectId === 'string' ? route.params.projectId : '')
-const selectedProjectId = computed(() => workflowProjectId.value || (automation.value?.projectId ?? selected.value?.projectId ?? ''))
+const routeProjectId = computed(() => ['chat', 'project-board', 'project-workflows', 'project-settings'].includes(String(route.name)) && typeof route.params.projectId === 'string' && projects.value.some(project => project.id === route.params.projectId) ? route.params.projectId : '')
+const selectedProjectId = computed(() => workflowProjectId.value || (automation.value?.projectId ?? selected.value?.projectId ?? routeProjectId.value))
 const selectedProjectName = computed(() => appTab.value ? '' : projects.value.find(project => project.id === selectedProjectId.value)?.name ?? '')
 const instances = new Map<string, InstanceType<typeof ProjectConversation>>()
 
@@ -379,16 +382,20 @@ async function activateTopTab(id: string) {
     }
   }
   else {
-    // File descriptors do not own a route. Restore the source workbench first,
-    // then focus the retained document without reopening or moving its view.
-    const resource = projectWorkbench(projectId)
-    const location = { ...projectChatLocation(resource), query: conversationQueries.get(resource.key) ?? {} }
+    // File descriptors do not own a route. Restore the source Project first
+    // (reusing an open conversation if present, without spawning an extra draft
+    // tab when only file/document tabs are open), then focus the retained document.
+    const existing = registry.resources.findLast(item => item.projectId === projectId && isConversationTabOpen(item))
+    const location = existing
+      ? { ...projectChatLocation(existing), query: conversationQueries.get(existing.key) ?? {} }
+      : projectChatLocation({ projectId, sessionId: '' })
     const path = router.resolve(location).fullPath
-    const selection = { resource, path, editorId: id }
+    const selection = existing ? { resource: existing, path, editorId: id } : undefined
     pendingTopTab = selection
     try {
-      if (path === route.fullPath) publish(resource, false)
-      else if (await router.push(location)) return
+      if (path === route.fullPath) {
+        if (existing) publish(existing, false)
+      } else if (await router.push(location)) return
       await nextTick()
     } finally {
       if (pendingTopTab === selection) pendingTopTab = undefined
@@ -533,9 +540,46 @@ function setConversation(key: string, component: Element | ComponentPublicInstan
   if (component) instances.set(key, component as InstanceType<typeof ProjectConversation>)
   else instances.delete(key)
 }
+function isConversationTabOpen(resource: ConversationResource): boolean {
+  return !!editorGroups.side(`${resource.key}:`)
+}
+function isConversationDraftEmpty(resource: ConversationResource): boolean {
+  const instance = instances.get(resource.key)
+  return instance ? instance.isReusableEmptyDraft() : !resource.sessionId && !resource.takeOtioReference
+}
+function draftOptions() {
+  return { isOpen: isConversationTabOpen, isEmpty: isConversationDraftEmpty }
+}
+function hasOpenNonConversationEditor(projectId: string): boolean {
+  const state = editorGroups.state(projectId)
+  return [...state.left, ...state.right].some(id => {
+    const descriptor = editorGroups.descriptors.get(id)
+    return !!descriptor && !descriptor.conversation
+  })
+}
 function projectWorkbench(projectId: string): ConversationResource {
-  return projectWorkbenches.get(projectId)
-    ?? registry.resources.findLast(item => item.projectId === projectId) ?? registry.draft(projectId)
+  const cached = projectWorkbenches.get(projectId)
+  if (cached && registry.get(cached.key) === cached && (isConversationTabOpen(cached) || !registry.resources.some(item => item.projectId === projectId && isConversationTabOpen(item)))) {
+    return cached
+  }
+  return registry.workbenchFallback(projectId, isConversationTabOpen)
+}
+function conversationClosed(key: string) {
+  const resource = registry.get(key)
+  if (!resource) return
+  const instance = instances.get(key)
+  const retain = resource.sessionId
+    ? (instance?.hasLiveWork() ?? true)
+    : (instance?.hasInFlightRequest() ?? false)
+  if (retain) return
+  if (projectWorkbenches.get(resource.projectId)?.key === key) projectWorkbenches.delete(resource.projectId)
+  conversationQueries.delete(key)
+  registry.removeKey(key)
+  resources.value = [...registry.resources]
+  if (selected.value?.key === key) {
+    const survivor = editorGroups.active(resource.projectId)
+    selected.value = survivor?.conversation ? registry.get(survivor.owner) : undefined
+  }
 }
 function publish(resource: ConversationResource, focusConversation = true) {
   projectWorkbenches.set(resource.projectId, resource)
@@ -590,7 +634,19 @@ function syncRoute(focusConversation = true) {
     return
   }
   else if (route.name !== 'chat') resource = projectWorkbench(projectId)
-  else resource = selected.value?.projectId === projectId && !selected.value.sessionId ? selected.value : registry.draft(projectId)
+  else if (selected.value?.projectId === projectId && !selected.value.sessionId
+    && registry.get(selected.value.key) === selected.value
+    && (!editorGroups.descriptors.has(`${selected.value.key}:`) || isConversationTabOpen(selected.value))) {
+    resource = selected.value
+  } else if (!route.query.panel && !registry.resources.some(item => item.projectId === projectId && isConversationTabOpen(item)) && hasOpenNonConversationEditor(projectId)) {
+    // Returning to a Project that currently has open file/document tabs and no
+    // open conversation tab must not silently spawn a new "New conversation" tab.
+    incomingDocument = undefined
+    pendingAutomationEditor.value = undefined
+    selected.value = undefined
+    closeSidebar()
+    return
+  } else resource = registry.draft(projectId, undefined, false, draftOptions())
   resource.knowledgeRequest = route.query.panel === 'knowledge'
     ? { entryId: typeof route.query.entry === 'string' ? route.query.entry : undefined } : undefined
   if (route.name === 'chat') {
@@ -662,7 +718,7 @@ async function composeFromWorkbench(projectId: string, text: string) {
 }
 function startDraft(projectId: string, folder?: FolderRecord, remote = false) {
   automation.value = undefined
-  const resource = registry.draft(projectId, folder, remote)
+  const resource = registry.draft(projectId, folder, remote, draftOptions())
   publish(resource)
   return router.push(projectChatLocation(resource))
 }
@@ -775,14 +831,25 @@ function selectSession(projectId: string, sessionId: string) {
   const previous = selectedProjectId.value ? editorGroups.active(selectedProjectId.value) : undefined
   const current = (previous?.conversation && resources.value.find(resource => resource.key === previous.owner)) || selected.value
   const instance = current && instances.get(current.key)
+  const canReplace = previous?.owner === current?.key && (instance?.canReplaceSidebarTab() ?? false)
   if (current?.projectId === projectId && current.sessionId !== sessionId && instance) {
     instance.requestSession(sessionId)
     closeSidebar()
   } else navigate(projectId, sessionId)
   // requestSession resolves child inspections synchronously. Keeping the same
   // owner (e.g. opening a child of this conversation) must not close its tab.
-  closePreviousSidebarConversation(editorGroups, previous?.id, selected.value?.key,
-    () => previous?.owner === current?.key && (instance?.canReplaceSidebarTab() ?? false))
+  // Delay replacement until the new tab is mounted/selected so closing the old
+  // active tab does not activate a different survivor and overwrite the route.
+  const targetOwner = selected.value?.key
+  const replace = () => closePreviousSidebarConversation(editorGroups, previous?.id, targetOwner, () => canReplace)
+  if (!previous?.id || !canReplace) return
+  if (targetOwner && editorGroups.side(`${targetOwner}:`)) replace()
+  else void nextTick(() => {
+    if (selected.value?.key !== targetOwner) return
+    const targetDescriptor = targetOwner ? editorGroups.descriptors.get(`${targetOwner}:`) : undefined
+    if (targetDescriptor) editorGroups.open(targetDescriptor)
+    replace()
+  })
 }
 // Group activation (including close fallback and cross-group focus) is the
 // navigation authority; hidden source workbenches must not publish their tabs.
@@ -810,6 +877,10 @@ watch(() => editorGroups.active(selectedProjectId.value), descriptor => {
     && (incomingDocument || documentRoute !== `${String(route.name)}:${String(route.params.projectId)}`)) return
   const resource = resources.value.find(item => item.key === descriptor.owner)
   if (!resource) return
+  if (selected.value?.key !== resource.key) {
+    selected.value = resource
+    projectWorkbenches.set(resource.projectId, resource)
+  }
   const entry = descriptor.explorer?.entryId
   const panel = descriptor.explorer ? 'knowledge' : route.query.panel === 'diagnosis' && route.params.sessionId === resource.sessionId ? 'diagnosis' : undefined
   if (route.name === 'chat' && route.params.projectId === descriptor.projectId
