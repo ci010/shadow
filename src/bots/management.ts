@@ -282,7 +282,26 @@ export function botPackagePlugin(options: Pick<Options,'projectId'|'deployments'
         })
         return context.json({ projectId: options.projectId, documents, partial })
       }
-      try { return context.json({projectId:options.projectId,deployments:options.deployments.list(),pending:[...options.pending].map(([revision,facts])=>({revision,facts}))}) }
+      try {
+        const deployments = options.deployments.list().map(deployment => {
+          let bindings: Array<{ connectionId: string; platform: string; enabled: boolean }> = []
+          let botMode: BotDefinition['mode'] | undefined
+          try {
+            const snapshot = options.deployments.read(deployment.id)
+            if (snapshot) {
+              const bot = parseBot(snapshot.files)
+              botMode = bot.mode
+              bindings = bot.bindings.map(binding => ({
+                connectionId: binding.botInstanceId,
+                platform: binding.platform,
+                enabled: binding.enabled,
+              }))
+            }
+          } catch { /* Keep deployment visible even if its package fails to parse. */ }
+          return { ...deployment, ...(botMode ? { botMode } : {}), bindings }
+        })
+        return context.json({projectId:options.projectId,deployments,pending:[...options.pending].map(([revision,facts])=>({revision,facts}))})
+      }
       catch { return context.json({error:'BOT deployment unavailable; active content was not replaced.'},409) }
     })
   }
