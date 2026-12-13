@@ -188,18 +188,27 @@ test('enterprise picker blocks invalid input, preserves it on retry, and sign-ou
   assert.match(view.text(), /Signed out of Copilot instance .* on github.com/)
 })
 
-test('provider cards show a credit meter, a balance without a meter, and unavailable usage independently', async t => {
+test('provider cards show a credit meter, a balance without a meter, unavailable usage and per-provider readiness independently', async t => {
   let finishCredits!: (response: Response) => void
   const credits = new Promise<Response>(resolve => { finishCredits = resolve })
+  let finishOtherStatus!: (response: Response) => void
+  const otherStatus = new Promise<Response>(resolve => { finishOtherStatus = resolve })
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async input => {
-    const path = new URL(String(input)).pathname
-    paths.push(path)
+    const url = new URL(String(input))
+    const path = url.pathname
+    paths.push(path + url.search)
+    if (path === '/api/provider/setup') {
+      const provider = url.searchParams.get('provider')
+      if (provider === 'copilot') return Response.json({ provider: 'copilot', authMode: 'copilot', host: 'github.com', model: 'claude-sonnet-4.6', ready: true, hasApiKey: false })
+      if (provider === 'ds') return Response.json({ provider: 'ds', type: 'deepseek', authMode: 'api-key', model: '', ready: false, hasApiKey: true, reason: 'invalid_credentials' })
+      if (provider === 'other') return otherStatus
+    }
     switch (path) {
       case '/api/provider/configured': return Response.json({ providers: [
-        { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false, selected: true },
-        { provider: 'ds', type: 'deepseek', authMode: 'api-key', hasApiKey: true, selected: false },
-        { provider: 'other', type: 'copilot-v2', authMode: 'copilot', host: 'github.com', hasApiKey: false, selected: false },
+        { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false },
+        { provider: 'ds', type: 'deepseek', authMode: 'api-key', hasApiKey: true },
+        { provider: 'other', type: 'copilot-v2', authMode: 'copilot', host: 'github.com', hasApiKey: false },
       ] })
       case '/api/provider/usage/copilot': return credits
       case '/api/provider/usage/ds': return Response.json({ kind: 'deepseek-balance', sufficient: false, balances: [{ currency: 'USD', total: '0.00' }] })
@@ -211,19 +220,27 @@ test('provider cards show a credit meter, a balance without a meter, and unavail
     undefined, loadComponent(new URL('./components/ProvidersView.vue', import.meta.url)))
   for (let i = 0; i < 10 && !view.text().includes('AI credit allowance unavailable'); i++) await flush()
   assert.ok(paths.includes('/api/provider/usage/copilot'), `${paths.join(', ')}: ${view.text()}`)
+  assert.ok(paths.includes('/api/provider/setup?provider=copilot'))
+  assert.ok(paths.includes('/api/provider/setup?provider=ds'))
+  assert.ok(paths.includes('/api/provider/setup?provider=other'))
   assert.match(view.text(), /Checking account usage…/)
   assert.match(view.text(), /API balance: 0\.00 USD/)
   assert.match(view.text(), /Balance is insufficient for API calls/)
   assert.match(view.text(), /AI credit allowance unavailable/)
   assert.doesNotMatch(view.text(), /synthetic sensitive upstream error/)
   assert.equal(view.nodes().filter(node => node.tag === 'progress').length, 0)
+  const states = () => view.nodes().filter(node => node.tag === 'span' && String(node.props.class ?? '').includes('provider-state')).map(node => node.text)
+  assert.deepEqual(states(), ['Ready', 'Needs attention', 'Checking'])
   finishCredits(Response.json({ kind: 'copilot-credits', used: 5475, allowance: 1_000_000 }))
+  finishOtherStatus(new Response('upstream failure', { status: 500 }))
   await flush()
   const meters = view.nodes().filter(node => node.tag === 'progress')
   assert.equal(meters.length, 1)
   assert.equal(meters[0]?.props.value, 5475 / 1_000_000)
   assert.equal(meters[0]?.props['aria-label'], '5,475 / 1,000,000 AI credits')
   assert.match(view.text(), /5,475 \/ 1,000,000 AI credits/)
+  assert.deepEqual(states(), ['Ready', 'Needs attention', 'Configured'])
+  assert.doesNotMatch(view.text(), /\bSelected\b/)
 })
 
 test('provider edit mapping retains host when Copilot is not the selected provider', () => {

@@ -42,12 +42,11 @@ test('explicit login requests reauthentication and sign-out validates local remo
 })
 
 test('configured inventory validates records, drops extra secrets, and forwards cancellation', async () => {
-  const provider = { provider: 'local', authMode: 'none', hasApiKey: false, selected: true, model: 'qwen@local', baseUrl: 'http://127.0.0.1:11434/v1' }
+  const provider = { provider: 'local', authMode: 'none', hasApiKey: false, model: 'qwen@local', baseUrl: 'http://127.0.0.1:11434/v1' }
   assert.deepEqual(parseConfiguredProviders({ providers: [{ ...provider, apiKey: 'synthetic-private-key' }] }), [provider])
   for (const value of [
-    {}, { providers: {} }, { providers: [null] }, { providers: [{ ...provider, selected: 'true' }] },
+    {}, { providers: {} }, { providers: [null] }, { providers: [{ ...provider, hasApiKey: 'true' }] },
     { providers: [{ ...provider, authMode: 'unknown' }] }, { providers: [provider, provider] },
-    { providers: [provider, { ...provider, provider: 'another' }] },
     { providers: [{ ...provider, baseUrl: 5 }] },
   ]) assert.throws(() => parseConfiguredProviders(value), /invalid provider list/)
   const controller = new AbortController()
@@ -243,7 +242,7 @@ test('setup client sends keys only in POST body; cancellation is keepalive and s
 
 test('Copilot setup and inventory preserve validated host and reject invalid hosts', () => {
   const status = { provider: 'copilot', authMode: 'copilot', model: 'model', ready: true, hasApiKey: false }
-  const item = { ...status, selected: false }
+  const item = { ...status }
   for (const host of ['github.com', 'octocat.ghe.com']) {
     assert.equal(parseProviderSetup({ ...status, host }).host, host)
     assert.equal(parseConfiguredProviders({ providers: [{ ...item, host }] })[0]?.host, host)
@@ -335,8 +334,8 @@ test('instance-scoped client sends login, polling, cancel and logout to the same
   await client.signOut()
   assert.equal(paths.length, 4)
   const parsed = parseConfiguredProviders({ providers: [
-    { provider: 'a', type: 'deepseek', name: 'Work', authMode: 'api-key', hasApiKey: true, selected: true },
-    { provider: 'b', type: 'deepseek', name: 'Home', authMode: 'api-key', hasApiKey: true, selected: false },
+    { provider: 'a', type: 'deepseek', name: 'Work', authMode: 'api-key', hasApiKey: true },
+    { provider: 'b', type: 'deepseek', name: 'Home', authMode: 'api-key', hasApiKey: true },
   ] })
   assert.deepEqual(parsed.map(item => [item.provider, item.type, item.name]), [['a', 'deepseek', 'Work'], ['b', 'deepseek', 'Home']])
 })

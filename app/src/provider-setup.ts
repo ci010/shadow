@@ -35,7 +35,6 @@ export interface ConfiguredProvider {
   name?: string
   authMode: ProviderSetupStatus['authMode']
   hasApiKey: boolean
-  selected: boolean
   baseUrl?: string
   model?: string
   reason?: string
@@ -109,14 +108,12 @@ export function parseConfiguredProviders(value: unknown): ConfiguredProvider[] {
     throw new Error(t('The backend returned an invalid provider list. Restart Main and retry.'))
   }
   const names = new Set<string>()
-  let selected = false
   return value.providers.map((item: unknown) => {
     if (!isRecord(item) || typeof item.provider !== 'string' || !item.provider
       || (item.reason !== undefined && typeof item.reason !== 'string')
       || (item.type !== undefined && typeof item.type !== 'string')
       || (item.name !== undefined && typeof item.name !== 'string')
-      || names.has(item.provider) || typeof item.selected !== 'boolean'
-      || (item.selected && selected) || typeof item.hasApiKey !== 'boolean'
+      || names.has(item.provider) || typeof item.hasApiKey !== 'boolean'
       || !['api-key', 'copilot', 'deepseek-account', 'none'].includes(String(item.authMode))
       || (item.host !== undefined && (item.authMode !== 'copilot' || !isCopilotHost(item.host)))
       || (item.model !== undefined && typeof item.model !== 'string')
@@ -124,14 +121,12 @@ export function parseConfiguredProviders(value: unknown): ConfiguredProvider[] {
       throw new Error(t('The backend returned an invalid provider list. Restart Main and retry.'))
     }
     names.add(item.provider)
-    selected ||= item.selected
     return {
       provider: item.provider,
       ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
       ...(typeof item.type === 'string' ? { type: item.type } : {}),
       ...(typeof item.name === 'string' ? { name: item.name } : {}),
       ...(item.host !== undefined ? { host: normalizeCopilotHost(item.host) } : {}),
-      selected: item.selected,
       hasApiKey: item.hasApiKey,
       authMode: item.authMode as ConfiguredProvider['authMode'],
       ...(typeof item.model === 'string' ? { model: item.model } : {}),
@@ -260,8 +255,12 @@ export function createProviderSetupClient(apiBase: string, request: typeof fetch
     async usage(provider: string, signal?: AbortSignal) {
       return parseProviderUsage(await json(`/api/provider/usage/${encodeURIComponent(provider)}`, { signal }))
     },
-    async status(signal?: AbortSignal, refresh = false) {
-      return parseProviderSetup(await json(`/api/provider/setup${refresh ? '?refresh=true' : ''}`, { signal }))
+    async status(signal?: AbortSignal, refresh = false, provider?: string) {
+      const params = new URLSearchParams()
+      if (refresh) params.set('refresh', 'true')
+      if (provider) params.set('provider', provider)
+      const query = params.toString()
+      return parseProviderSetup(await json(`/api/provider/setup${query ? `?${query}` : ''}`, { signal }))
     },
     async save(input: ProviderSetupInput) {
       return parseProviderSetup(await json('/api/provider/setup', {

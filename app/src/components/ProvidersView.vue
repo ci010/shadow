@@ -12,7 +12,7 @@
       <p v-if="loading" role="status">{{ t('Loading configured providers...') }}</p>
       <div v-else-if="inventoryError" class="inventory-error" role="alert">
         <p>{{ inventoryError }}</p>
-        <button @click="loadProviders">{{ t('Retry provider list') }}</button>
+        <button @click="loadProviders(false)">{{ t('Retry provider list') }}</button>
       </div>
       <template v-else>
         <div v-if="providers.length" class="provider-cards" :aria-label="t('Configured providers')">
@@ -20,7 +20,6 @@
             <div class="provider-card-heading">
               <span :class="item.authMode === 'copilot' ? 'i-lucide-github' : item.authMode === 'none' ? 'i-lucide-server' : 'i-lucide-key-round'" class="provider-icon" aria-hidden="true" />
               <h2>{{ item.name || providerDisplayName(item.type ?? item.provider) }}</h2>
-              <span v-if="item.selected" class="provider-selected">{{ t('Selected') }}</span>
             </div>
             <p class="provider-endpoint">{{ item.provider }}</p>
             <p class="provider-auth">{{ authLabels[item.authMode] }}</p>
@@ -44,8 +43,8 @@
               <p v-else>{{ t('Checking account usage…') }}</p>
             </div>
             <div class="provider-card-footer">
-              <span class="provider-state" :class="{ 'needs-attention': item.reason || (item.selected && !status?.ready) }">
-                {{ item.reason ? t('Needs attention') : item.selected ? status?.ready ? t('Ready') : t('Needs attention') : t('Configured') }}
+              <span class="provider-state" :class="{ 'needs-attention': stateNeedsAttention(item), ready: stateReady(item) }">
+                {{ stateLabel(item) }}
               </span>
               <button :aria-label="t('Configure {value1}', { value1: item.name || providerDisplayName(item.type ?? item.provider) })" :aria-pressed="editing === item.provider" :disabled="saving" @click="editProvider(item.provider)">
                 <span class="i-lucide-settings-2" aria-hidden="true" /> {{ t('Configure') }}
@@ -65,7 +64,7 @@
           :excluded-providers="[]"
           :can-close="status?.ready"
           @configured="configured"
-          @retry="$emit('retry')"
+          @retry="retryConfiguration"
           @close="$emit('close')"
           @cancel="finishEditing"
           @saving="saving = $event"
@@ -114,14 +113,33 @@ const formMode = computed(() => editing.value ? 'edit' : props.status?.ready || 
 const formStatus = computed<ProviderSetupStatus | null>(() => {
   const item = providers.value.find(item => item.provider === editing.value)
   if (!item) return formMode.value === 'setup' ? props.status : null
-  if (item.selected && props.status?.provider === item.provider) return { ...props.status, type: item.type, name: item.name }
+  const probed = statuses.value.get(item.provider)
+  if (probed && probed !== 'unavailable') return { ...probed, type: item.type ?? probed.type, name: item.name ?? probed.name, host: item.host ?? probed.host }
   return {
     provider: item.provider, type: item.type, name: item.name, authMode: item.authMode, hasApiKey: item.hasApiKey,
     baseUrl: item.baseUrl, host: item.host, reason: item.reason, ready: false,
     model: item.model ?? providerPresets.find(preset => preset.id === (item.type ?? item.provider))?.model ?? '',
   }
 })
+const statuses = ref(new Map<string, ProviderSetupStatus | 'unavailable'>())
 const usage = ref(new Map<string, ProviderUsage>())
+function stateReady(item: ConfiguredProvider) {
+  if (item.reason) return false
+  const entry = statuses.value.get(item.provider)
+  return !!entry && entry !== 'unavailable' && entry.ready
+}
+function stateNeedsAttention(item: ConfiguredProvider) {
+  if (item.reason) return true
+  const entry = statuses.value.get(item.provider)
+  return !!entry && entry !== 'unavailable' && !entry.ready
+}
+function stateLabel(item: ConfiguredProvider) {
+  if (item.reason) return t('Needs attention')
+  const entry = statuses.value.get(item.provider)
+  if (!entry) return t('Checking')
+  if (entry === 'unavailable') return t('Configured')
+  return entry.ready ? t('Ready') : t('Needs attention')
+}
 function supportsUsage(item: ConfiguredProvider) {
   return item.authMode === 'copilot' || (item.type ?? item.provider) === 'deepseek'
 }
@@ -144,8 +162,9 @@ function insufficient(id: string) {
   return entry?.kind === 'deepseek-balance' && !entry.sufficient
 }
 let request: AbortController | undefined
-async function loadProviders() {
+async function loadProviders(refreshStatuses = false) {
   request?.abort()
+  statuses.value.clear()
   usage.value.clear()
   if (!props.available || props.checking || props.active === false) return
   const controller = new AbortController()
@@ -157,6 +176,12 @@ async function loadProviders() {
     const result = await client.configured(controller.signal)
     if (controller.signal.aborted) return
     providers.value = result
+    for (const item of result) {
+      if (item.reason) continue
+      void client.status(controller.signal, refreshStatuses, item.provider).catch(() => 'unavailable' as const).then(entry => {
+        if (!controller.signal.aborted) statuses.value.set(item.provider, entry)
+      })
+    }
     for (const item of result.filter(supportsUsage)) {
       void client.usage(item.provider, controller.signal).catch(() => ({ kind: 'unavailable' } as const)).then(entry => {
         if (!controller.signal.aborted) usage.value.set(item.provider, entry)
@@ -171,6 +196,10 @@ async function loadProviders() {
     if (!controller.signal.aborted) loading.value = false
   }
 }
+function retryConfiguration() {
+  void loadProviders(true)
+  emit('retry')
+}
 async function editProvider(provider: string) {
   editing.value = provider
   await nextTick()
@@ -183,7 +212,7 @@ async function finishEditing() {
   const cards = view.value?.querySelectorAll<HTMLElement>('.provider-card')
   Array.from(cards ?? []).find(card => card.dataset.provider === provider)?.querySelector('button')?.focus()
 }
-watch(() => [props.apiBase, props.available, props.checking, props.status, props.active, formGeneration.value], loadProviders, { immediate: true })
+watch(() => [props.apiBase, props.available, props.checking, props.status, props.active, formGeneration.value], () => { void loadProviders(false) }, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 </script>
 
@@ -201,7 +230,6 @@ onBeforeUnmount(() => request?.abort())
 .provider-card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .provider-icon { width: 20px; height: 20px; flex-shrink: 0; }
 .provider-card h2 { flex: 1; margin: 0; min-width: 100px; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
-.provider-selected { color: var(--c-blue); font-size: 12px; }
 .provider-auth { margin: 16px 0 6px; font-size: 13px; color: var(--c-text-secondary); }
 .provider-endpoint { margin: 0 0 24px; font-size: 12px; line-height: 1.6; color: var(--c-text-secondary); overflow-wrap: anywhere; }
 .provider-usage { margin: 0 0 16px; padding-top: 10px; border-top: 1px solid var(--c-border); color: var(--c-text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -232,6 +260,7 @@ onBeforeUnmount(() => request?.abort())
 }
 .provider-card-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: auto; }
 .provider-state { font-size: 12px; color: var(--c-text-secondary); }
+.provider-state.ready { color: var(--c-success); }
 .needs-attention, .inventory-error { color: var(--c-error); }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 8px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-soft); color: var(--c-text); font: inherit; font-size: 13px; cursor: pointer; }
 button span { width: 14px; height: 14px; }

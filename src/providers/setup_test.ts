@@ -178,7 +178,7 @@ function inventoryEnvironment(t: TestContext): void {
   })
 }
 
-test('configured inventory lists meaningful providers, selected model and safe fields without probes or writes', async (t) => {
+test('configured inventory lists meaningful providers and safe fields in stable order without probes or writes', async (t) => {
   inventoryEnvironment(t)
   const f = fixture(t, {
     agent: { model: 'gpt-4o@openai', quickModel: 'unused@unconfigured', temperature: 0.2 },
@@ -204,12 +204,12 @@ test('configured inventory lists meaningful providers, selected model and safe f
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const body = await response.json()
   assert.deepEqual(body, { providers: [
-    { provider: 'openai', authMode: 'api-key', hasApiKey: true, selected: true, model: 'gpt-4o@openai', baseUrl: 'https://api.openai.com/v1' },
-    { provider: 'anthropic', authMode: 'api-key', hasApiKey: true, selected: false, baseUrl: 'https://api.anthropic.com/v1' },
-    { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false, selected: false },
-    { provider: 'local', authMode: 'none', hasApiKey: false, selected: false, baseUrl: 'http://127.0.0.1:11434/v1' },
-    { provider: 'quick', authMode: 'api-key', hasApiKey: false, selected: false },
-    { provider: 'windows', authMode: 'api-key', hasApiKey: false, selected: false },
+    { provider: 'anthropic', authMode: 'api-key', hasApiKey: true, baseUrl: 'https://api.anthropic.com/v1' },
+    { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false },
+    { provider: 'local', authMode: 'none', hasApiKey: false, baseUrl: 'http://127.0.0.1:11434/v1' },
+    { provider: 'openai', authMode: 'api-key', hasApiKey: true, model: 'gpt-4o@openai', baseUrl: 'https://api.openai.com/v1' },
+    { provider: 'quick', authMode: 'api-key', hasApiKey: false },
+    { provider: 'windows', authMode: 'api-key', hasApiKey: false },
   ] })
   assert.doesNotMatch(JSON.stringify(body), /synthetic-|ready|quickModel|modelContextWindows|temperature/)
   assert.deepEqual(await (await f.app.request('/api/provider/configured')).json(), body)
@@ -275,26 +275,26 @@ test('configured inventory excludes default selections and blank placeholders bu
   }
   const f = fixture(t, { providers: { copilot: {} } })
   assert.deepEqual(await (await f.app.request('/api/provider/configured')).json(), { providers: [
-    { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false, selected: true, model: f.active().agent.model },
+    { provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false, model: f.active().agent.model },
   ] })
 })
 
-test('configured inventory includes environment credentials, respects explicit empty keys and infers selection', async (t) => {
+test('configured inventory includes environment credentials and respects explicit empty keys', async (t) => {
   inventoryEnvironment(t)
   process.env.OPENAI_API_KEY = 'synthetic-env-openai'
   process.env.GEMINI_API_KEY = 'synthetic-env-gemini'
   process.env.DEEPSEEK_API_KEY = 'synthetic-env-overridden'
   const f = fixture(t, { agent: { model: 'gpt-4o' }, providers: { deepseek: { apiKey: '' } } })
   assert.deepEqual(await (await f.app.request('/api/provider/configured')).json(), { providers: [
-    { provider: 'openai', authMode: 'api-key', hasApiKey: true, selected: true, model: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
-    { provider: 'gemini', authMode: 'api-key', hasApiKey: true, selected: false, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+    { provider: 'gemini', authMode: 'api-key', hasApiKey: true, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+    { provider: 'openai', authMode: 'api-key', hasApiKey: true, model: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
   ] })
   assert.deepEqual(f.active().providers, { deepseek: { apiKey: '' } })
   assert.equal(f.applyCount(), 0)
   assert.deepEqual(f.auth.calls, [])
 })
 
-test('configured inventory includes nonselected cached Copilot without getting or refreshing credentials', async (t) => {
+test('configured inventory includes cached Copilot without getting or refreshing credentials', async (t) => {
   inventoryEnvironment(t)
   for (const cache of ['access', 'valid-key', 'expired-key', 'empty'] as const) {
     const auth = authHarness({ existing: cache === 'valid-key' })
@@ -304,10 +304,10 @@ test('configured inventory includes nonselected cached Copilot without getting o
     t.mock.method(auth.auth, 'getApiKey', () => { assert.fail('Inventory must not get an API key') })
     const before = [...auth.files]
     const { providers } = await (await f.app.request('/api/provider/configured')).json()
-    assert.deepEqual(providers[0], { provider: 'local', authMode: 'none', hasApiKey: false, selected: true, model: 'small@local', baseUrl: 'http://localhost:11434/v1' })
-    assert.deepEqual(providers.slice(1), cache === 'valid-key'
-      ? [{ provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false, selected: false }]
-      : [])
+    const local = { provider: 'local', authMode: 'none', hasApiKey: false, model: 'small@local', baseUrl: 'http://localhost:11434/v1' }
+    assert.deepEqual(providers, cache === 'valid-key'
+      ? [{ provider: 'copilot', authMode: 'copilot', host: 'github.com', hasApiKey: false }, local]
+      : [local])
     assert.deepEqual([...auth.files], before)
     assert.deepEqual(auth.calls, [])
     assert.equal(f.applyCount(), 0)
@@ -328,7 +328,7 @@ test('configured inventory omits malformed or credential-bearing base URLs witho
       providers: { custom: { baseUrl, apiKey: 'synthetic-api-secret', quickModel: 'private-model', modelContextWindows: { private: 1000 } } },
     })
     assert.deepEqual(await (await f.app.request('/api/provider/configured')).json(), { providers: [
-      { provider: 'custom', authMode: 'api-key', hasApiKey: true, selected: true, model: 'small@custom' },
+      { provider: 'custom', authMode: 'api-key', hasApiKey: true, model: 'small@custom' },
     ] })
     assert.deepEqual(f.auth.calls, [])
   }
@@ -796,7 +796,7 @@ test('Agnes setup saves both documented Flash IDs using the built-in endpoint an
     assert.equal(f.active().providers.agnes.apiKey, 'synthetic-agnes-key')
     assert.doesNotMatch(JSON.stringify(status), /synthetic-agnes-key/)
     const inventory = await (await f.app.request('/api/provider/configured')).json()
-    assert.ok(inventory.providers.some((item: any) => item.provider === 'agnes' && item.selected))
+    assert.ok(inventory.providers.some((item: any) => item.provider === 'agnes' && item.model === `${model}@agnes`))
     assert.doesNotMatch(JSON.stringify(inventory), /synthetic-agnes-key/)
   }
   assert.equal(requests, 2)
@@ -1003,4 +1003,54 @@ test('OpenRouter saves a key without a model and exposes account-qualified catal
   assert.equal(calls, 1, 'model IDs and metadata share the cache')
   reachable = false
   assert.deepEqual(await createAggregatedProvider(f.active(), f.auth.auth).getProvider('named-router')!.listModels(), [], 'outages do not advertise a different provider’s model')
+})
+
+test('provider status probes and caches each configured provider independently when requested by ID', async t => {
+  const requests: string[] = []
+  const f = fixture(t, {
+    agent: { model: 'gpt-4o@openai' },
+    providers: {
+      openai: { apiKey: 'synthetic-openai-key' },
+      deepseek: { apiKey: 'synthetic-deepseek-key' },
+      retired: { type: 'copilot-v1', name: 'Old Copilot' },
+    },
+  }, authHarness(), (async (url) => {
+    const target = String(url)
+    requests.push(target)
+    if (target.includes('deepseek')) return new Response('unauthorized', { status: 401 })
+    return Response.json({ data: [] })
+  }) as typeof fetch)
+
+  const [openaiOne, openaiTwo, deepseekOne, deepseekTwo, retired, invalid] = await Promise.all([
+    f.app.request('/api/provider/setup?provider=openai'),
+    f.app.request('/api/provider/setup?provider=openai'),
+    f.app.request('/api/provider/setup?provider=deepseek'),
+    f.app.request('/api/provider/setup?provider=deepseek'),
+    f.app.request('/api/provider/setup?provider=retired'),
+    f.app.request('/api/provider/setup?provider=INVALID'),
+  ])
+  assert.equal(openaiOne.status, 200)
+  assert.equal(deepseekOne.status, 200)
+  assert.equal(retired.status, 200)
+  assert.equal(invalid.status, 400)
+  const openaiBody = await openaiOne.json()
+  assert.deepEqual(openaiBody, await openaiTwo.json())
+  assert.equal(openaiBody.provider, 'openai')
+  assert.equal(openaiBody.ready, true)
+  const deepseekBody = await deepseekOne.json()
+  assert.deepEqual(deepseekBody, await deepseekTwo.json())
+  assert.equal(deepseekBody.provider, 'deepseek')
+  assert.equal(deepseekBody.ready, false)
+  assert.equal(deepseekBody.reason, 'invalid_credentials')
+  const retiredBody = await retired.json()
+  assert.equal(retiredBody.provider, 'retired')
+  assert.equal(retiredBody.name, 'Old Copilot')
+  assert.equal(retiredBody.ready, false)
+  assert.equal(retiredBody.reason, 'retired_copilot')
+  assert.equal(requests.filter(url => url.includes('openai')).length, 1)
+  assert.equal(requests.filter(url => url.includes('deepseek')).length, 1)
+
+  const refreshed = await f.app.request('/api/provider/setup?provider=deepseek&refresh=true')
+  assert.equal(refreshed.status, 200)
+  assert.equal(requests.filter(url => url.includes('deepseek')).length, 2)
 })

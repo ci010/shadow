@@ -41,7 +41,6 @@ export interface ConfiguredProvider {
   name?: string
   authMode: 'api-key' | 'copilot' | 'deepseek-account' | 'none'
   hasApiKey: boolean
-  selected: boolean
   baseUrl?: string
   host?: string
   model?: string
@@ -174,7 +173,7 @@ export class ProviderSetup {
   private active?: Flow
   private readonly shutdown = new AbortController()
   private readonly cleanupTimer: ReturnType<typeof setInterval>
-  private readiness?: { revision: number; host: string; config: Config; until: number; value: Promise<ProviderSetupStatus> }
+  private readonly readiness = new Map<string, { revision: number; host: string; config: Config; until: number; value: Promise<ProviderSetupStatus> }>()
 
   constructor(private readonly options: SetupOptions) {
     this.rootAuth = options.auth ?? new CopilotAuthenticatorV2()
@@ -186,7 +185,7 @@ export class ProviderSetup {
   }
 
   invalidate(): void {
-    this.readiness = undefined
+    this.readiness.clear()
     for (const child of this.children.values()) child.invalidate()
   }
 
@@ -197,14 +196,14 @@ export class ProviderSetup {
   configured(): ConfiguredProvider[] {
     const config = this.options.getConfig()
     const spec = parseModelSpec(config.agent.model)
-    const selected = spec.provider ?? detectProvider(spec.model)
-    const names = new Set([...Object.keys(config.providers), ...knownProviderNames(), selected])
+    const defaultProvider = spec.provider ?? detectProvider(spec.model)
+    const names = new Set([...Object.keys(config.providers), ...knownProviderNames(), defaultProvider])
     const providers: ConfiguredProvider[] = []
     for (const provider of names) {
       const entry = config.providers[provider]
       const type = providerType(config, provider)
       if (type === 'copilot-v1') {
-        providers.push({ provider, type, name: entry?.name, authMode: 'api-key', hasApiKey: false, selected: provider === selected, reason: 'retired_copilot' })
+        providers.push({ provider, type, name: entry?.name, authMode: 'api-key', hasApiKey: false, reason: 'retired_copilot' })
         continue
       }
       const auth = isCopilotProviderType(type) ? copilotAuthForInstance(config, provider, this.rootAuth) : undefined
@@ -227,12 +226,11 @@ export class ProviderSetup {
         ...(credentialStorageError ? { reason: 'storage_error' } : {}),
         ...(isCopilotProviderType(type) ? { host: auth!.getHost() } : {}),
         hasApiKey: !!settings.apiKey,
-        selected: provider === selected,
         ...(baseUrl ? { baseUrl } : {}),
-        ...(provider === selected ? { model: config.agent.model } : {}),
+        ...(provider === defaultProvider ? { model: config.agent.model } : {}),
       })
     }
-    return providers.sort((a, b) => Number(b.selected) - Number(a.selected) || a.provider.localeCompare(b.provider))
+    return providers.sort((a, b) => a.provider.localeCompare(b.provider))
   }
 
   private async accountUsage(id: string, requestSignal: AbortSignal): Promise<ProviderUsage> {
@@ -262,19 +260,24 @@ export class ProviderSetup {
     return unavailableUsage
   }
 
-  async status(refresh = false): Promise<ProviderSetupStatus> {
+  async status(refresh = false, provider?: string): Promise<ProviderSetupStatus> {
     const config = this.options.getConfig()
     const selected = parseModelSpec(config.agent.model)
-    const selectedId = selected.provider ?? detectProvider(selected.model)
-    if (providerType(config, selectedId) === 'copilot-v1') return {
-      provider: selectedId, type: 'copilot-v1', model: config.agent.model,
+    const primaryId = selected.provider ?? detectProvider(selected.model)
+    const targetId = provider ?? primaryId
+    const type = providerType(config, targetId)
+    if (type === 'copilot-v1') return {
+      provider: targetId, type: 'copilot-v1',
+      ...(config.providers[targetId]?.name ? { name: config.providers[targetId].name } : {}),
+      model: targetId === primaryId ? config.agent.model : '',
       authMode: 'api-key', hasApiKey: false, ready: false, reason: 'retired_copilot',
     }
-    if (providerType(config, selectedId) === 'deepseek-account') return this.check(config)
-    const auth = copilotAuthForInstance(config, isCopilotProviderType(providerType(config, selectedId)) ? selectedId : 'copilot', this.rootAuth)
-    if (!refresh && this.readiness?.revision === auth.getRevision() && this.readiness?.host === auth.getHost() && this.readiness.config === config && this.readiness.until > this.now()) return this.readiness.value
-    const value = this.check(config, this.shutdown.signal, refresh)
-    this.readiness = { revision: auth.getRevision(), host: auth.getHost(), config, until: this.now() + 30_000, value }
+    if (type === 'deepseek-account') return this.check(config, this.shutdown.signal, refresh, targetId)
+    const auth = copilotAuthForInstance(config, isCopilotProviderType(type) ? targetId : 'copilot', this.rootAuth)
+    const cached = this.readiness.get(targetId)
+    if (!refresh && cached?.revision === auth.getRevision() && cached.host === auth.getHost() && cached.config === config && cached.until > this.now()) return cached.value
+    const value = this.check(config, this.shutdown.signal, refresh, targetId)
+    this.readiness.set(targetId, { revision: auth.getRevision(), host: auth.getHost(), config, until: this.now() + 30_000, value })
     return value
   }
 
@@ -598,7 +601,15 @@ export class ProviderSetup {
         const id = ProviderName.safeParse(c.req.param('id'))
         return c.json(id.success ? await this.accountUsage(id.data, c.req.raw.signal) : unavailableUsage)
       })
-      app.get('/api/provider/setup', async (c) => c.json(await this.status(c.req.query('refresh') === 'true')))
+      app.get('/api/provider/setup', async (c) => {
+        const providerParam = c.req.query('provider')
+        if (providerParam !== undefined) {
+          const parsed = ProviderName.safeParse(providerParam)
+          if (!parsed.success) return c.json({ error: 'Invalid provider identifier.' }, 400)
+          return c.json(await this.status(c.req.query('refresh') === 'true', parsed.data))
+        }
+        return c.json(await this.status(c.req.query('refresh') === 'true'))
+      })
       app.post('/api/provider/setup', async (c) => {
         const input = SetupInput.safeParse(await c.req.json().catch(() => null))
         if (!input.success || (!input.data.model && !this.canSaveWithoutModel(input.data))) return c.json({ error: 'Invalid provider settings.' }, 400)
