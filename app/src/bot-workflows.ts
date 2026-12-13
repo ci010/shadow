@@ -13,7 +13,7 @@ const deploymentLabel = (state: 'valid' | 'quarantined' | 'unavailable') => stat
 const projection = z.object({
   connections: z.array(z.object({ id: text, displayName: text, platform: text, enabled: z.boolean(), health }).strict()).max(1000),
   deployments: z.array(z.object({ id: text, state: z.enum(['valid', 'quarantined', 'unavailable']), mode: z.enum(['personal', 'service']).optional(), agent: text.optional(), revision: text.optional() }).strict()).max(1024),
-  bindings: z.array(z.object({ id: text, deploymentId: text, connectionId: text, platform: text, topic: text.optional(), enabled: z.boolean(), subscribed: z.boolean(), listener: z.boolean(), kind: text, sessionIds: z.array(text).max(1000), receiverIds: z.array(text).max(1000).optional() }).strict()).max(5000),
+  bindings: z.array(z.object({ id: text, deploymentId: text, connectionId: text, platform: text, topic: text.optional(), enabled: z.boolean(), subscribed: z.boolean(), listener: z.boolean(), kind: text, trigger: z.enum(['mention', 'all']).optional(), sessionIds: z.array(text).max(1000), receiverIds: z.array(text).max(1000).optional() }).strict()).max(5000),
   sinks: z.array(connectionSinkProjectionSchema).max(1000).optional(),
   warnings: z.array(text), routing: z.literal('not-probed'), processingSuccess: z.literal('unknown'),
 }).strict()

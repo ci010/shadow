@@ -26,72 +26,220 @@
       </aside>
       <aside v-if="inspectorOpen && !selectedBot && definition && displayed" :id="inspectorId" ref="inspector" tabindex="-1" class="workflow-inspector" :aria-label="t('Workflow details')" @keydown.esc="closeInspector">
         <SidebarResizer edge="left" v-model="inspectorWidth" :bounds="{ min: 300, max: 560 }" :label="t('Resize details')" :controls="inspectorId" />
-        <div class="inspector-toolbar"><span>{{ t('Workflow details') }}</span><button class="btn btn-sm" @click="closeInspector">{{ t('Close') }}</button></div>
-        <header class="workflow-title">
-          <div><h2>{{ definition.name || definition.id }}</h2><p>{{ t('Workflow ID') }} <code>{{ definition.id }}</code></p></div>
-          <button class="btn btn-sm" :disabled="selectedControl?.disabled ?? true" @click="operate(selectedControl?.enabled ? 'pause' : 'resume', definition.id)">{{ selectedControl?.busy ? t('Saving…') : selectedControl?.enabled ? t('Pause') : t('Resume') }}</button>
-        </header>
-        <p v-if="sourceStatus" class="workflow-explanation">{{ t('Signal source') }}: {{ sourceStatus.enabled ? t('Enabled') : t('Paused') }}<span v-if="sourceStatus.nextAt"> · {{ t('Next collection check') }}: {{ formatDateTime(sourceStatus.nextAt) }}</span></p>
-        <p v-if="sourceStatus?.error" class="workflow-run-hint failure" role="alert">{{ t('Source collection failed. Inspect its authorized binding and source status in chat; no collector checkpoint was advanced for this failure.') }} <code>{{ sourceStatus.error }}</code></p>
-        <p v-if="runSnapshot && !runError && documentQuery.run && !selectedRun" class="workflow-message" role="status">{{ t('This run is no longer retained. The current definition is shown instead.') }}</p>
-        <p class="workflow-explanation">{{ t('A workflow run is not a model session. Deterministic actions can finish without starting a conversation.') }}</p>
-        <p v-if="notice" class="workflow-message" role="status">{{ notice }}</p>
-        <p v-if="operationError" class="workflow-message failure" role="alert">{{ operationError }}</p>
-        <WorkflowAutomationProfile :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :workflow-id="definition.id" :active="enabled" />
-        <div class="workflow-map-heading">
-          <h3>{{ selectedRun ? t('This run configuration') : t('Current configuration') }}</h3>
-          <button v-if="selectedRun" class="btn btn-sm" @click="selectRun()">{{ t('Current configuration') }}</button>
+        <div class="workflow-inspection">
+          <div class="inspector-toolbar">
+            <div class="workflow-title">
+              <div class="workflow-title-main">
+                <div class="workflow-title-row">
+                  <span :class="selectedControl?.enabled ? 'i-lucide-workflow' : 'i-lucide-circle-pause'" class="workflow-heading-icon" aria-hidden="true" />
+                  <h2>{{ definition.name || definition.id }}</h2>
+                </div>
+                <p class="workflow-title-id">{{ t('Workflow ID') }} <code>{{ definition.id }}</code></p>
+              </div>
+              <HoverInfo :text="t('Close')" v-slot="{ triggerProps }">
+                <button v-bind="triggerProps" class="btn btn-ghost btn-sm inspector-close" :aria-label="t('Close')" @click="closeInspector">
+                  <span class="i-lucide-x" aria-hidden="true" />
+                </button>
+              </HoverInfo>
+            </div>
+          </div>
+
+          <div class="inspector-body">
+            <section class="workflow-overview-card">
+              <dl class="workflow-summary-grid">
+                <div class="summary-cell">
+                  <dt>{{ t('Configuration') }}</dt>
+                  <dd>
+                    <span class="status-inline" :data-tone="selectedControl?.enabled ? 'success' : 'neutral'">
+                      <span class="status-mark" aria-hidden="true" />
+                      <span>{{ selectedControl?.enabled ? t('Enabled') : t('Paused') }}</span>
+                    </span>
+                  </dd>
+                </div>
+                <div v-if="sourceStatus" class="summary-cell">
+                  <dt>{{ t('Signal source') }}</dt>
+                  <dd :data-muted="!sourceStatus.enabled || undefined">{{ sourceStatus.enabled ? t('Enabled') : t('Paused') }}</dd>
+                </div>
+                <div v-if="sourceStatus?.nextAt" class="summary-cell summary-cell-wide">
+                  <dt>{{ t('Next collection check') }}</dt>
+                  <dd>{{ formatDateTime(sourceStatus.nextAt) }}</dd>
+                </div>
+              </dl>
+              <div class="workflow-primary-control">
+                <button class="btn btn-sm workflow-toggle-btn" :disabled="selectedControl?.disabled ?? true" @click="operate(selectedControl?.enabled ? 'pause' : 'resume', definition.id)">
+                  <span :class="selectedControl?.enabled ? 'i-lucide-pause' : 'i-lucide-play'" class="btn-icon" aria-hidden="true" />
+                  <span>{{ selectedControl?.busy ? t('Saving…') : selectedControl?.enabled ? t('Pause') : t('Resume') }}</span>
+                </button>
+              </div>
+            </section>
+
+            <p v-if="sourceStatus?.error" class="workflow-notice failure" role="alert">
+              <span class="i-lucide-circle-alert notice-icon" aria-hidden="true" />
+              <span>{{ t('Source collection failed. Inspect its authorized binding and source status in chat; no collector checkpoint was advanced for this failure.') }} <code>{{ sourceStatus.error }}</code></span>
+            </p>
+            <p v-if="runSnapshot && !runError && documentQuery.run && !selectedRun" class="workflow-notice" role="status">
+              <span class="i-lucide-info notice-icon" aria-hidden="true" />
+              <span>{{ t('This run is no longer retained. The current definition is shown instead.') }}</span>
+            </p>
+            <p v-if="notice" class="workflow-notice" role="status">
+              <span class="i-lucide-check notice-icon" aria-hidden="true" />
+              <span>{{ notice }}</span>
+            </p>
+            <p v-if="operationError" class="workflow-notice failure" role="alert">
+              <span class="i-lucide-circle-alert notice-icon" aria-hidden="true" />
+              <span>{{ operationError }}</span>
+            </p>
+
+            <p class="workflow-explanation">{{ t('A workflow run is not a model session. Deterministic actions can finish without starting a conversation.') }}</p>
+
+            <WorkflowAutomationProfile :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :workflow-id="definition.id" :active="enabled" />
+
+            <section class="inspector-section">
+              <div class="workflow-map-heading">
+                <h3>{{ selectedRun ? t('This run configuration') : t('Current configuration') }}</h3>
+                <button v-if="selectedRun" class="btn btn-sm" @click="selectRun()">{{ t('Current configuration') }}</button>
+              </div>
+              <p v-if="selectedRun && selectedRun.definition.revision !== definition.revision" class="workflow-explanation">{{ t('This run retains its admitted definition. Later edits apply to future runs.') }}</p>
+              <p v-if="!selectedRun && runSnapshot && !runError" class="workflow-explanation">{{ t('Latest retained run state') }}</p>
+
+              <details class="graph-text" :open="!!inspectedNode">
+                <summary>
+                  <span class="trace-chevron i-lucide-chevron-right" aria-hidden="true" />
+                  <span>{{ t('Node details') }}</span>
+                  <span class="section-count">{{ graph.length }}</span>
+                </summary>
+                <ol class="node-detail-list">
+                  <li v-for="node in graph" :key="node.id">
+                    <details class="workflow-node" :data-state="node.status" :open="inspectedNode === node.id">
+                      <summary>
+                        <span class="trace-chevron i-lucide-chevron-right" aria-hidden="true" />
+                        <span class="node-summary-copy">
+                          <strong>{{ node.label }}</strong>
+                          <span class="node-summary-detail">{{ node.detail }}</span>
+                        </span>
+                        <span class="workflow-state" :data-state="node.status">{{ workflowStatus(node.status) }}</span>
+                      </summary>
+                      <div class="node-detail-body">
+                        <p v-if="node.targetSessionId" class="node-target-line">
+                          <RouterLink class="inspector-link" :to="{ name: 'chat', params: { projectId, sessionId: node.targetSessionId } }">
+                            <span>{{ t('Target session') }}: {{ node.targetSessionId }}</span>
+                            <span class="i-lucide-arrow-up-right" aria-hidden="true" />
+                          </RouterLink>
+                        </p>
+                        <p v-if="node.description" class="workflow-explanation">{{ node.description }}</p>
+                        <pre>{{ JSON.stringify(node.config, null, 2) }}</pre>
+                      </div>
+                    </details>
+                  </li>
+                </ol>
+              </details>
+
+              <div v-if="githubTarget" class="workflow-target-card">
+                <div class="target-links">
+                  <RouterLink class="inspector-link" :to="{ name: 'chat', params: { projectId, sessionId: githubTarget.sessionId } }">
+                    <span>{{ t('Target session') }}: {{ githubTarget.sessionId }}</span>
+                    <span class="i-lucide-arrow-up-right" aria-hidden="true" />
+                  </RouterLink>
+                  <RouterLink class="inspector-link" :to="{ name: 'project-board', params: { projectId }, query: { work: githubTarget.workKey } }">
+                    <span>{{ t('Open Work') }}: {{ githubTarget.workKey }}</span>
+                    <span class="i-lucide-arrow-up-right" aria-hidden="true" />
+                  </RouterLink>
+                </div>
+                <p class="workflow-explanation">{{ t('Inbox acceptance is not user visibility or completed Work.') }}</p>
+              </div>
+
+              <p v-if="displayed.gate" class="workflow-explanation">{{ displayed.gate.first === 'baseline' ? t('First successful collection establishes a baseline without actions.') : t('First successful collection acts on observations not seen before.') }}</p>
+
+              <details class="workflow-definition">
+                <summary>
+                  <span class="trace-chevron i-lucide-chevron-right" aria-hidden="true" />
+                  <span>{{ t('Source and definition details') }}</span>
+                </summary>
+                <div class="definition-body">
+                  <dl class="meta-rows">
+                    <div class="meta-row meta-row-stacked"><dt>{{ t('Source ID') }}</dt><dd><code>{{ displayed.source.id }}</code></dd></div>
+                    <div class="meta-row meta-row-stacked"><dt>{{ t('Owner session') }}</dt><dd><code>{{ displayed.owner || t('Host managed') }}</code></dd></div>
+                    <div class="meta-row meta-row-stacked"><dt>{{ t('Agent resource') }}</dt><dd><code>{{ `v:workflows/definitions/${encodeURIComponent(definition.id)}.json` }}</code></dd></div>
+                  </dl>
+                  <pre>{{ JSON.stringify(displayed, null, 2) }}</pre>
+                </div>
+              </details>
+            </section>
+
+            <section v-if="selectedRun" class="workflow-run-detail" :aria-label="t('Selected run')">
+              <header class="run-detail-header">
+                <h3>{{ t('Selected run') }}</h3>
+                <span class="workflow-state" :data-state="selectedRun.status">
+                  <span class="status-mark" aria-hidden="true" />
+                  <span>{{ workflowStatus(selectedRun.status) }}</span>
+                </span>
+              </header>
+              <dl class="meta-rows">
+                <div class="meta-row meta-row-stacked"><dt>{{ t('Run ID') }}</dt><dd><code>{{ selectedRun.id }}</code></dd></div>
+                <div class="meta-row"><dt>{{ t('Admitted') }}</dt><dd>{{ formatDateTime(selectedRun.timestamp) }}</dd></div>
+                <div class="meta-row"><dt>{{ t('Current node attempts') }}</dt><dd class="tabular-num">{{ selectedRun.attempts }}</dd></div>
+                <div v-if="selectedRun.output?.sessionId" class="meta-row meta-row-stacked"><dt>{{ t('Session ID') }}</dt><dd><code>{{ selectedRun.output.sessionId }}</code></dd></div>
+              </dl>
+              <p v-if="selectedRun.error" class="workflow-run-hint" :data-state="selectedRun.status">{{ workflowHint(selectedRun.error) }}</p>
+              <p v-if="selectedRun.status === 'retry' && selectedRun.nextAt" class="workflow-explanation">{{ t('Next eligible retry') }}: {{ formatDateTime(selectedRun.nextAt) }}</p>
+              <p v-if="selectedRun.output?.stale" class="workflow-explanation">{{ t('An older observation was ignored; the stored data is retained.') }}</p>
+              <div class="workflow-actions">
+                <RouterLink v-if="selectedRun.output?.sessionId" class="btn btn-sm" :to="{ name: 'chat', params: { projectId, sessionId: selectedRun.output.sessionId } }">{{ t('Open model session') }}</RouterLink>
+                <RouterLink v-if="selectedRun.output?.workKey" class="btn btn-sm" :to="{ name: 'project-board', params: { projectId }, query: { work: selectedRun.output.workKey } }">{{ t('Open Work') }}</RouterLink>
+                <button v-if="['blocked', 'retry'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="requestRetry(selectedRun)">{{ t('Retry run') }}</button>
+                <button v-if="['queued', 'retry', 'blocked'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="operate('cancel', selectedRun.id)">{{ t('Cancel run') }}</button>
+              </div>
+              <div v-if="confirmation === selectedRun.id" class="workflow-confirm" role="alert">
+                <p>{{ t('Confirm only after inspecting the destination. Retrying may duplicate an effect that already happened. Cancellation does not undo accepted effects.') }}</p>
+                <div class="workflow-confirm-actions">
+                  <button class="btn btn-sm" :disabled="busy" @click="operate('retry', selectedRun.id, true)">{{ t('I inspected effects — retry') }}</button>
+                  <button class="btn btn-sm" :disabled="busy" @click="confirmation = ''">{{ t('Keep blocked') }}</button>
+                </div>
+              </div>
+              <p v-if="!selectedRun.output?.sessionId" class="workflow-explanation">{{ t('No model session was recorded for this run.') }}</p>
+            </section>
+
+            <section class="workflow-runs" :aria-label="t('Recent workflow runs')">
+              <header class="runs-header">
+                <h3>{{ t('Recent workflow runs') }} <span v-if="runs.length" class="section-count">{{ runs.length }}</span></h3>
+                <small>{{ t('Latest 30 retained runs') }}</small>
+              </header>
+              <p v-if="runError" role="alert" class="workflow-notice failure">
+                <span class="i-lucide-circle-alert notice-icon" aria-hidden="true" />
+                <span>{{ runError }}</span>
+                <button class="btn btn-sm" @click="runLease?.refresh()">{{ t('Retry') }}</button>
+              </p>
+              <p v-else-if="!runSnapshot" class="workflow-explanation" role="status">{{ t('Loading workflow runs…') }}</p>
+              <p v-else-if="!runs.length" class="workflow-explanation">{{ t('No runs have been admitted yet. A baseline or idle source may produce no run.') }}</p>
+              <ol v-else class="runs-list">
+                <li v-for="run in runs" :key="run.id" class="run-item" :data-selected="selectedRun?.id === run.id">
+                  <button class="workflow-run-choice" :class="{ selected: selectedRun?.id === run.id }" :aria-pressed="selectedRun?.id === run.id" @click="selectRun(run.id)">
+                    <time :datetime="run.timestamp">{{ formatDateTime(run.timestamp) }}</time>
+                    <span class="workflow-state" :data-state="run.status">{{ workflowStatus(run.status) }}</span>
+                    <code>{{ run.id }}</code>
+                  </button>
+                  <div class="run-item-meta">
+                    <RouterLink v-if="run.output?.sessionId" class="run-session-link" :to="{ name: 'chat', params: { projectId, sessionId: run.output.sessionId } }">
+                      <span class="i-lucide-message-square session-icon" aria-hidden="true" />
+                      <span>{{ t('Open model session') }}: {{ run.output.sessionId }}</span>
+                      <span class="i-lucide-arrow-up-right" aria-hidden="true" />
+                    </RouterLink>
+                    <p v-else class="workflow-explanation">{{ t('No model session was recorded for this run.') }}</p>
+                  </div>
+                </li>
+              </ol>
+            </section>
+
+            <footer class="workflow-footer">
+              <RouterLink class="inspector-link" :to="chatLocation">
+                <span class="i-lucide-message-square-plus" aria-hidden="true" />
+                <span>{{ t('Create or edit in chat') }}</span>
+                <span class="i-lucide-arrow-up-right" aria-hidden="true" />
+              </RouterLink>
+              <p>{{ t('Pause, resume, retry and cancel are operational controls, not configuration edits. Pausing does not roll back accepted effects.') }}</p>
+            </footer>
+          </div>
         </div>
-        <p v-if="selectedRun && selectedRun.definition.revision !== definition.revision" class="workflow-explanation">{{ t('This run retains its admitted definition. Later edits apply to future runs.') }}</p>
-        <p v-if="!selectedRun && runSnapshot && !runError" class="workflow-explanation">{{ t('Latest retained run state') }}</p>
-        <details class="graph-text" :open="!!inspectedNode"><summary>{{ t('Node details') }}</summary>
-          <ol><li v-for="node in graph" :key="node.id"><details class="workflow-node" :data-state="node.status" :open="inspectedNode === node.id">
-            <summary>{{ node.label }} · {{ node.detail }} · {{ workflowStatus(node.status) }}</summary>
-            <p v-if="node.targetSessionId"><RouterLink :to="{ name: 'chat', params: { projectId, sessionId: node.targetSessionId } }">{{ t('Target session') }}: {{ node.targetSessionId }}</RouterLink></p>
-            <p v-if="node.description">{{ node.description }}</p><pre>{{ JSON.stringify(node.config, null, 2) }}</pre>
-          </details></li></ol>
-        </details>
-        <p v-if="githubTarget" class="workflow-explanation">
-          <RouterLink :to="{ name: 'chat', params: { projectId, sessionId: githubTarget.sessionId } }">{{ t('Target session') }}: {{ githubTarget.sessionId }}</RouterLink>
-          · <RouterLink :to="{ name: 'project-board', params: { projectId }, query: { work: githubTarget.workKey } }">{{ t('Open Work') }}: {{ githubTarget.workKey }}</RouterLink>
-          · {{ t('Inbox acceptance is not user visibility or completed Work.') }}
-        </p>
-        <p v-if="displayed.gate" class="workflow-explanation">{{ displayed.gate.first === 'baseline' ? t('First successful collection establishes a baseline without actions.') : t('First successful collection acts on observations not seen before.') }}</p>
-        <details class="workflow-definition">
-          <summary>{{ t('Source and definition details') }}</summary>
-          <dl><dt>{{ t('Source ID') }}</dt><dd><code>{{ displayed.source.id }}</code></dd><dt>{{ t('Owner session') }}</dt><dd><code>{{ displayed.owner || t('Host managed') }}</code></dd></dl>
-          <pre>{{ JSON.stringify(displayed, null, 2) }}</pre>
-          <p>{{ t('Agent resource') }} <code>{{ `v:workflows/definitions/${encodeURIComponent(definition.id)}.json` }}</code></p>
-        </details>
-        <section v-if="selectedRun" class="workflow-run-detail" :aria-label="t('Selected run')">
-          <h3>{{ t('Selected run') }} <span class="workflow-state" :data-state="selectedRun.status">{{ workflowStatus(selectedRun.status) }}</span></h3>
-          <dl><dt>{{ t('Run ID') }}</dt><dd><code>{{ selectedRun.id }}</code></dd><dt>{{ t('Admitted') }}</dt><dd>{{ formatDateTime(selectedRun.timestamp) }}</dd><dt>{{ t('Current node attempts') }}</dt><dd>{{ selectedRun.attempts }}</dd><template v-if="selectedRun.output?.sessionId"><dt>{{ t('Session ID') }}</dt><dd><code>{{ selectedRun.output.sessionId }}</code></dd></template></dl>
-          <p v-if="selectedRun.error" class="workflow-run-hint" :data-state="selectedRun.status">{{ workflowHint(selectedRun.error) }}</p>
-          <p v-if="selectedRun.status === 'retry' && selectedRun.nextAt">{{ t('Next eligible retry') }}: {{ formatDateTime(selectedRun.nextAt) }}</p>
-          <p v-if="selectedRun.output?.stale">{{ t('An older observation was ignored; the stored data is retained.') }}</p>
-          <div class="workflow-actions">
-            <RouterLink v-if="selectedRun.output?.sessionId" class="btn btn-sm" :to="{ name: 'chat', params: { projectId, sessionId: selectedRun.output.sessionId } }">{{ t('Open model session') }}</RouterLink>
-            <RouterLink v-if="selectedRun.output?.workKey" class="btn btn-sm" :to="{ name: 'project-board', params: { projectId }, query: { work: selectedRun.output.workKey } }">{{ t('Open Work') }}</RouterLink>
-            <button v-if="['blocked', 'retry'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="requestRetry(selectedRun)">{{ t('Retry run') }}</button>
-            <button v-if="['queued', 'retry', 'blocked'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="operate('cancel', selectedRun.id)">{{ t('Cancel run') }}</button>
-          </div>
-          <div v-if="confirmation === selectedRun.id" class="workflow-confirm" role="alert">
-            <p>{{ t('Confirm only after inspecting the destination. Retrying may duplicate an effect that already happened. Cancellation does not undo accepted effects.') }}</p>
-            <button class="btn btn-sm" :disabled="busy" @click="operate('retry', selectedRun.id, true)">{{ t('I inspected effects — retry') }}</button>
-            <button class="btn btn-sm" :disabled="busy" @click="confirmation = ''">{{ t('Keep blocked') }}</button>
-          </div>
-          <p v-if="!selectedRun.output?.sessionId" class="workflow-explanation">{{ t('No model session was recorded for this run.') }}</p>
-        </section>
-        <section class="workflow-runs" :aria-label="t('Recent workflow runs')">
-          <h3>{{ t('Recent workflow runs') }} <small>{{ t('Latest 30 retained runs') }}</small></h3>
-          <p v-if="runError" role="alert" class="workflow-message failure">{{ runError }} <button class="btn btn-sm" @click="runLease?.refresh()">{{ t('Retry') }}</button></p>
-          <p v-else-if="!runSnapshot" role="status">{{ t('Loading workflow runs…') }}</p>
-          <p v-else-if="!runs.length">{{ t('No runs have been admitted yet. A baseline or idle source may produce no run.') }}</p>
-          <ol v-else><li v-for="run in runs" :key="run.id"><button class="workflow-run-choice" :class="{ selected: selectedRun?.id === run.id }" :aria-pressed="selectedRun?.id === run.id" @click="selectRun(run.id)">
-            <time :datetime="run.timestamp">{{ formatDateTime(run.timestamp) }}</time><span class="workflow-state" :data-state="run.status">{{ workflowStatus(run.status) }}</span><code>{{ run.id }}</code>
-          </button><RouterLink v-if="run.output?.sessionId" class="run-session-link" :to="{ name: 'chat', params: { projectId, sessionId: run.output.sessionId } }">{{ t('Open model session') }}: {{ run.output.sessionId }}</RouterLink><p v-else class="workflow-explanation">{{ t('No model session was recorded for this run.') }}</p></li></ol>
-        </section>
-        <footer class="workflow-footer"><RouterLink :to="chatLocation">{{ t('Create or edit in chat') }}</RouterLink><p>{{ t('Pause, resume, retry and cancel are operational controls, not configuration edits. Pausing does not roll back accepted effects.') }}</p></footer>
       </aside>
     </div>
   </section>
@@ -106,6 +254,7 @@ import BotWorkflowInspector from './BotWorkflowInspector.vue'
 import { botCanvas } from '../bot-workflows.ts'
 import WorkflowAutomationProfile from './WorkflowAutomationProfile.vue'
 import SidebarResizer from './SidebarResizer.vue'
+import HoverInfo from './HoverInfo.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAutomationCatalog } from '../composables/useAutomationCatalog.ts'
 import { workflowAutomation } from '../workflow-automation.ts'
@@ -265,27 +414,374 @@ onUnmounted(() => { activated.value = false; mutation?.abort(); if (typeof docum
 <style scoped>
 .workflow-manager { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; color: var(--c-text); font-size: 13px; container-type: inline-size; }
 .workflow-heading { display: flex; justify-content: flex-end; padding: 8px 20px; border-bottom: 1px solid var(--c-border); }
-h2, h3, p { margin: 0; } h2 { font-size: 16px; font-weight: 600; } h3 { font-size: 14px; font-weight: 600; }
-.workflow-explanation, .workflow-footer p { margin-top: 6px; color: var(--c-text-secondary); line-height: 1.6; max-width: 75ch; }
+h2, h3, p { margin: 0; }
 .workflow-refresh { margin-inline-start: auto; }
 .workflow-layout { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; flex: 1; overflow: hidden; }
 .workflow-layout.has-inspector { grid-template-columns: minmax(0, 1fr) var(--workflow-inspector-width); }
 .workflow-inspector { position: relative; min-width: 0; overflow: auto; padding: 16px; border-left: 1px solid var(--c-border); background: var(--c-bg-card); }
-.inspector-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; color: var(--c-text-secondary); }
-.workflow-inspector:focus { outline: none; }.workflow-inspector:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-.graph-text { margin-top: 12px; border-bottom: 1px solid var(--c-border); }.graph-text summary { padding: 10px 0; cursor: pointer; overflow-wrap: anywhere; }
-.workflow-title { display: flex; justify-content: space-between; gap: 12px; align-items: start; }.workflow-title>div { min-width: 0; flex: 1; }.workflow-title h2 { overflow-wrap: anywhere; }.workflow-title>.btn, .workflow-refresh { flex-shrink: 0; white-space: nowrap; }.workflow-title p { margin-top: 8px; font-size: 12px; color: var(--c-text-secondary); overflow-wrap: anywhere; }
-.workflow-map-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 24px 0 12px; }.workflow-map-heading>span { color: var(--c-text-secondary); font-size: 12px; }
-.workflow-state { font-size: 12px; color: var(--c-text-secondary); font-weight: 400; }.workflow-state[data-state=completed] { color: var(--c-success); }.workflow-state[data-state=blocked], .workflow-run-hint[data-state=blocked], .workflow-message.warning { color: var(--c-warn); }.workflow-state[data-state=retry], .failure { color: var(--c-error); }.workflow-state[data-state=running] { color: var(--c-info); }
-.workflow-definition { margin-top: 18px; border-top: 1px solid var(--c-border); border-bottom: 1px solid var(--c-border); }.workflow-definition summary { padding: 12px 0; cursor: pointer; }.workflow-definition>p { margin: 10px 0; overflow-wrap: anywhere; }
-pre { margin: 0; padding: 12px; max-height: 280px; overflow: auto; background: var(--c-bg-soft); color: var(--c-text-body); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; } code { font-size: 12px; overflow-wrap: anywhere; }
-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 12px 0; }dt { color: var(--c-text-secondary); }dd { margin: 0; overflow-wrap: anywhere; }
-.workflow-run-detail { padding: 20px 0; border-bottom: 1px solid var(--c-border); }.workflow-run-detail h3 { display: flex; gap: 12px; }.workflow-run-detail p { margin-top: 12px; line-height: 1.6; }.workflow-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.workflow-confirm { margin-top: 16px; border: 1px solid var(--c-warn); padding: 12px; }.workflow-confirm p { margin: 0 0 12px; }.workflow-confirm button { margin: 0 8px 4px 0; }
-.workflow-runs { margin-top: 22px; }.workflow-runs h3 { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; margin-bottom: 12px; }.workflow-runs small { font-weight: 400; color: var(--c-text-secondary); }.workflow-runs ol { list-style: none; margin: 0; padding: 0; }
-.workflow-run-choice { width: 100%; padding: 12px 0; background: transparent; border: 0; border-bottom: 1px solid var(--c-border-soft); color: var(--c-text); display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: start; gap: 6px 16px; cursor: pointer; }.workflow-run-choice>span:last-child { font-size: 12px; color: var(--c-text-secondary); }.workflow-run-choice code { color: var(--c-text-secondary); }
-.workflow-message { padding: 12px 20px; }.workflow-message p { margin-bottom: 8px; }.workflow-empty { padding: 40px 24px; }.workflow-empty p { margin: 12px 0 20px; max-width: 65ch; line-height: 1.6; color: var(--c-text-secondary); }.workflow-footer { padding: 24px 0 8px; }.workflow-footer a { color: var(--c-primary); }.workflow-footer p { font-size: 12px; }
+.workflow-inspector:focus { outline: none; }
+.workflow-inspector:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
+
+.workflow-inspection { min-width: 0; color: var(--c-text); font-size: 13px; line-height: 1.5; }
+.inspector-toolbar {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  margin: -16px -16px 0;
+  padding: 12px 16px;
+  background: var(--c-bg-card);
+  border-bottom: 1px solid var(--c-border);
+}
+.workflow-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.workflow-title-main { min-width: 0; flex: 1; }
+.workflow-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.workflow-heading-icon { flex: 0 0 15px; width: 15px; height: 15px; color: var(--c-text-secondary); }
+.workflow-title h2 { font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.workflow-title-id { margin-top: 3px; font-size: 11.5px; line-height: 16px; color: var(--c-text-muted); overflow-wrap: anywhere; }
+.workflow-title-id code { font-family: var(--font-mono); font-size: 11.5px; color: var(--c-text-secondary); }
+.inspector-close { flex-shrink: 0; padding: 6px; min-width: 32px; border-color: transparent; background: transparent; color: var(--c-text-secondary); }
+.inspector-close:hover { border-color: transparent; background: var(--c-bg-muted); color: var(--c-text); }
+
+.inspector-body { display: flex; flex-direction: column; gap: 16px; padding-top: 14px; }
+
+.workflow-overview-card { border: 1px solid var(--c-border); background: var(--c-bg-soft); }
+.workflow-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--c-border-soft);
+  border-bottom: 1px solid var(--c-border-soft);
+}
+.workflow-summary-grid:has(> .summary-cell:only-child) { grid-template-columns: minmax(0, 1fr); }
+.summary-cell { min-width: 0; padding: 9px 10px; background: var(--c-bg-soft); }
+.summary-cell-wide { grid-column: 1 / -1; }
+.summary-cell dt { font-size: 11px; line-height: 15px; color: var(--c-text-muted); margin-bottom: 3px; }
+.summary-cell dd { margin: 0; font-size: 12.5px; font-weight: 500; line-height: 18px; color: var(--c-text); overflow-wrap: anywhere; }
+.summary-cell dd[data-muted="true"] { color: var(--c-text-muted); font-weight: 400; }
+
+.workflow-primary-control { display: flex; }
+.workflow-toggle-btn {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.workflow-toggle-btn:hover:not(:disabled) { background: var(--c-bg-muted); color: var(--c-primary); }
+.btn-icon { flex: 0 0 14px; width: 14px; height: 14px; color: var(--c-text-secondary); }
+.workflow-toggle-btn:hover:not(:disabled) .btn-icon { color: var(--c-primary); }
+
+.status-inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--c-text); }
+.status-mark { flex: 0 0 6px; width: 6px; height: 6px; background: var(--c-text-muted); }
+.status-inline[data-tone="success"] { color: var(--c-success); }
+.status-inline[data-tone="success"] .status-mark { background: var(--c-success); }
+
+.workflow-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text-secondary);
+  overflow-wrap: anywhere;
+}
+.workflow-notice.failure {
+  border-color: color-mix(in srgb, var(--c-error) 40%, var(--c-border));
+  background: var(--c-error-bg);
+  color: var(--c-error);
+}
+.notice-icon { flex: 0 0 14px; width: 14px; height: 14px; margin-top: 2px; }
+
+.workflow-explanation { font-size: 12px; color: var(--c-text-muted); line-height: 1.55; max-width: 75ch; overflow-wrap: anywhere; }
+
+.inspector-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.workflow-map-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.workflow-map-heading h3,
+.workflow-run-detail h3,
+.workflow-runs h3 {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--c-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-secondary);
+  background: var(--c-bg-muted);
+}
+
+.workflow-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text-secondary);
+  flex-shrink: 0;
+}
+.workflow-state[data-state="completed"] { color: var(--c-success); }
+.workflow-state[data-state="completed"] .status-mark { background: var(--c-success); }
+.workflow-state[data-state="blocked"],
+.workflow-run-hint[data-state="blocked"],
+.workflow-message.warning { color: var(--c-warn); }
+.workflow-state[data-state="blocked"] .status-mark { background: var(--c-warn); }
+.workflow-state[data-state="retry"],
+.workflow-state[data-state="failed"],
+.failure { color: var(--c-error); }
+.workflow-state[data-state="retry"] .status-mark,
+.workflow-state[data-state="failed"] .status-mark { background: var(--c-error); }
+.workflow-state[data-state="running"] { color: var(--c-info); }
+.workflow-state[data-state="running"] .status-mark { background: var(--c-info); }
+
+.graph-text,
+.workflow-definition {
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-soft);
+}
+.graph-text > summary,
+.workflow-definition > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  min-height: 36px;
+  padding: 8px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.graph-text > summary::-webkit-details-marker,
+.workflow-definition > summary::-webkit-details-marker,
+.workflow-node > summary::-webkit-details-marker { display: none; }
+.graph-text > summary:hover,
+.workflow-definition > summary:hover,
+.workflow-node > summary:hover { background: var(--c-bg-muted); color: var(--c-text); }
+.graph-text[open] > summary,
+.workflow-definition[open] > summary { border-bottom: 1px solid var(--c-border-soft); }
+.graph-text[open] > summary > .trace-chevron,
+.workflow-definition[open] > summary > .trace-chevron,
+.workflow-node[open] > summary > .trace-chevron { transform: rotate(90deg); }
+
+.node-detail-list { list-style: none; margin: 0; padding: 0; }
+.node-detail-list > li { border-top: 1px solid var(--c-border-soft); }
+.node-detail-list > li:first-child { border-top: 0; }
+
+.workflow-node > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  list-style: none;
+  min-height: 36px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--c-text);
+  transition: background-color 140ms ease-out;
+}
+.workflow-node > summary > .trace-chevron { margin-top: 2px; color: var(--c-text-muted); }
+.node-summary-copy { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.node-summary-copy strong { font-size: 12.5px; font-weight: 500; color: var(--c-text); overflow-wrap: anywhere; }
+.node-summary-detail { font-size: 11.5px; color: var(--c-text-muted); overflow-wrap: anywhere; }
+.node-detail-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; background: var(--c-bg-card); border-top: 1px solid var(--c-border-soft); }
+.node-target-line { font-size: 12px; }
+
+.workflow-target-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-bg-soft);
+}
+.target-links { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+
+.inspector-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-primary);
+  text-decoration: none;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.inspector-link:hover { color: var(--c-primary-hover); text-decoration: underline; }
+
+.definition-body { display: flex; flex-direction: column; gap: 10px; padding: 10px; background: var(--c-bg-card); }
+
+.meta-rows { display: flex; flex-direction: column; margin: 0; }
+.meta-row {
+  display: grid;
+  grid-template-columns: minmax(0, 110px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--c-border-soft);
+}
+.meta-row:first-child { padding-top: 0; }
+.meta-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.meta-row-stacked { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.meta-row dt { font-size: 12px; color: var(--c-text-muted); }
+.meta-row dd { margin: 0; font-size: 12.5px; color: var(--c-text); overflow-wrap: anywhere; }
+.tabular-num { font-variant-numeric: tabular-nums; }
+
+pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-bg-soft);
+  color: var(--c-text-body);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+code { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+
+.workflow-run-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--c-selection-border);
+  background: var(--c-bg-soft);
+}
+.run-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--c-border-soft);
+}
+.workflow-run-hint { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.workflow-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.workflow-actions .btn { background: var(--c-bg-card); }
+.workflow-actions .btn:hover:not(:disabled) { background: var(--c-bg-muted); }
+
+.workflow-confirm {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--c-warn) 50%, var(--c-border));
+  background: var(--c-warn-bg);
+}
+.workflow-confirm p { margin: 0 0 10px; font-size: 12px; line-height: 1.5; color: var(--c-warn); }
+.workflow-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.workflow-runs { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.runs-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.runs-header small { font-size: 11px; font-weight: 400; color: var(--c-text-muted); }
+.runs-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--c-border); background: var(--c-bg-soft); }
+.run-item { border-top: 1px solid var(--c-border-soft); }
+.run-item:first-child { border-top: 0; }
+.run-item[data-selected="true"] { background: color-mix(in srgb, var(--c-selection-bg) 40%, var(--c-bg-soft)); }
+
+.workflow-run-choice {
+  width: 100%;
+  padding: 8px 10px 6px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  color: var(--c-text);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  text-align: start;
+  gap: 3px 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.workflow-run-choice:hover { background: var(--c-bg-muted); }
+.workflow-run-choice.selected {
+  background: var(--c-selection-bg);
+  border-bottom-color: var(--c-selection-border);
+}
+.workflow-run-choice time { font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.workflow-run-choice.selected time { color: var(--c-primary); }
+.workflow-run-choice code { grid-column: 1 / -1; font-size: 11.5px; color: var(--c-text-muted); }
+
+.run-item-meta { padding: 4px 10px 8px; }
+.run-session-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-primary);
+  text-decoration: none;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.run-session-link:hover { color: var(--c-primary-hover); text-decoration: underline; }
+.session-icon { flex: 0 0 13px; width: 13px; height: 13px; color: var(--c-text-muted); }
+
+.workflow-message { padding: 12px 20px; }
+.workflow-message p { margin-bottom: 8px; }
+.workflow-empty { padding: 40px 24px; }
+.workflow-empty p { margin: 12px 0 20px; max-width: 65ch; line-height: 1.6; color: var(--c-text-secondary); }
+.workflow-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--c-border);
+}
+.workflow-footer p { font-size: 11.5px; color: var(--c-text-muted); line-height: 1.5; }
+
 button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-@container (max-width: 900px) { .workflow-layout.has-inspector { grid-template-columns: minmax(0, 1fr); }.workflow-inspector { position: absolute; inset: 0 0 0 auto; width: min(380px, 100%); box-sizing: border-box; z-index: 5; box-shadow: -8px 0 24px var(--c-shadow-soft); }.workflow-inspector :deep(.sidebar-resizer) { display: none; }.workflow-heading { padding-inline: 16px; } }
-@media (max-width: 700px), (pointer: coarse) { .workflow-run-choice, summary, .btn { min-height: 44px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-toggle-btn,
+  .graph-text > summary,
+  .workflow-definition > summary,
+  .workflow-node > summary,
+  .workflow-run-choice {
+    transition: none;
+  }
+}
+
+@container (max-width: 900px) {
+  .workflow-layout.has-inspector { grid-template-columns: minmax(0, 1fr); }
+  .workflow-inspector { position: absolute; inset: 0 0 0 auto; width: min(380px, 100%); box-sizing: border-box; z-index: 5; box-shadow: -8px 0 24px var(--c-shadow-soft); }
+  .workflow-inspector :deep(.sidebar-resizer) { display: none; }
+  .workflow-heading { padding-inline: 16px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .workflow-run-choice,
+  .inspector-close,
+  .workflow-toggle-btn,
+  .inspector-link,
+  .run-session-link,
+  summary,
+  .btn { min-height: 44px; }
+  .inspector-close { min-width: 44px; }
+}
 </style>

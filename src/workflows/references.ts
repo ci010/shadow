@@ -31,7 +31,7 @@ export function workflowReferenceResolver(projectId: string, runtime: Pick<Workf
           observationPolicy: 'Path is current redacted state, not historical bytes; compare published revision with this frozen snapshot.',
           state: bot.state, mode: bot.mode, agent: bot.agent,
           ...(binding ? { binding: { id: binding.id, connectionId: binding.connectionId, platform: binding.platform,
-            kind: binding.kind, topic: binding.topic, enabled: binding.enabled, subscribed: binding.subscribed, listener: binding.listener } } : {}) }
+            kind: binding.kind, ...(binding.trigger ? { trigger: binding.trigger } : {}), topic: binding.topic, enabled: binding.enabled, subscribed: binding.subscribed, listener: binding.listener } } : {}) }
       }
       if (ref.kind === 'connection-sink') {
         if (!sinkLookup) throw new TypeError('reference_sink_unavailable')
