@@ -19,8 +19,13 @@ export interface EditorDescriptor {
   explorer?: { kind: 'knowledge'; entryId?: string; select(id: string): void }
   conversation?: { sessionId: string; editable: boolean; folderId?: string; touchedFolderIds?: readonly string[] }
 }
+export interface EditorGroupsOptions {
+  /** Optional handler when closing the last active tab in a project falls back to a tab in another project. */
+  onCrossProjectActivate?: (id: string) => void
+}
 /** Resource identity/lifetime is deliberately independent of group placement. */
-export function createEditorGroups() {
+export function createEditorGroups(options?: EditorGroupsOptions) {
+  const onCrossProjectActivate = options?.onCrossProjectActivate
   // File visibility belongs to the workbench, not to the selected Project or tab.
   const filesOpen = ref(false)
   const explorerOpen = (_projectId: string) => filesOpen.value
@@ -78,16 +83,48 @@ export function createEditorGroups() {
     state(descriptor.projectId)[placement].push(id)
     activate(id)
   }
+  function nextCrossProjectTab(closedProjectId: string, preferredSide: EditorSide): string {
+    const order = [...projects.keys()].filter(key => key !== APP_EDITOR_SCOPE)
+    if (projects.has(APP_EDITOR_SCOPE)) order.push(APP_EDITOR_SCOPE)
+    const closedIndex = order.indexOf(closedProjectId)
+    const candidates = closedIndex >= 0
+      ? [...order.slice(closedIndex + 1), ...order.slice(0, closedIndex).reverse()]
+      : order
+    const fallbackSide: EditorSide = preferredSide === 'left' ? 'right' : 'left'
+    for (const candidateProjectId of candidates) {
+      if (candidateProjectId === closedProjectId) continue
+      const candidate = projects.get(candidateProjectId)
+      if (!candidate) continue
+      const activeId = candidate.selected[candidate.active]
+      if (activeId && descriptors.has(activeId) && side(activeId)) return activeId
+      const preferredId = candidate.selected[preferredSide] || candidate[preferredSide][0]
+      if (preferredId && descriptors.has(preferredId) && side(preferredId)) return preferredId
+      const fallbackId = candidate.selected[fallbackSide] || candidate[fallbackSide][0]
+      if (fallbackId && descriptors.has(fallbackId) && side(fallbackId)) return fallbackId
+    }
+    return ''
+  }
   function close(id: string) {
     const descriptor = descriptors.get(id)
     if (!descriptor?.closable || descriptor.confirmClose?.() === false) return
     const project = state(descriptor.projectId)
     const wasActive = project.selected[project.active] === id
+    const closedSide = side(id) ?? project.active
     remove(id)
     descriptor.close()
     // Selection belongs to the group, not the closing owner's local tab order.
     // Notify the surviving owner so routes and reference context follow it too.
-    if (wasActive) activate(project.selected[project.active])
+    if (wasActive) {
+      const nextId = project.selected[project.active]
+      if (nextId) activate(nextId)
+      else {
+        const crossProjectId = nextCrossProjectTab(descriptor.projectId, closedSide)
+        if (crossProjectId) {
+          if (onCrossProjectActivate) onCrossProjectActivate(crossProjectId)
+          else activate(crossProjectId)
+        }
+      }
+    }
   }
   function visible(id: string) {
     const descriptor = descriptors.get(id), placement = side(id)

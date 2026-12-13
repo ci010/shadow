@@ -175,7 +175,9 @@ defineOptions({ name: 'ProjectsWorkspace' })
 const props = withDefaults(defineProps<{ apiBase: string; visible?: boolean; projectsToggleTarget?: HTMLElement }>(), { visible: true })
 const projectDocuments = createProjectDocuments()
 provide(ProjectDocumentsKey, projectDocuments)
-const editorGroups = createEditorGroups()
+const editorGroups = createEditorGroups({
+  onCrossProjectActivate: id => { void activateTopTab(id) },
+})
 provide(EditorGroupsKey, editorGroups)
 const promptDocuments = ref<Array<{ document: PromptDocumentData; descriptor: EditorDescriptor }>>([])
 provide(PromptDocumentsKey, {
@@ -855,9 +857,15 @@ function selectSession(projectId: string, sessionId: string) {
 // navigation authority; hidden source workbenches must not publish their tabs.
 watch(() => editorGroups.active(selectedProjectId.value), descriptor => {
   if (!props.visible || !descriptor) return
-  // Project documents, including close fallback, share the same route authority
-  // as conversation/explorer tabs. Hidden owners must not publish navigation.
-  if (incomingDocument || documentRoute !== `${String(route.name)}:${String(route.params.projectId)}`) return
+    // Project documents, including close fallback, share the same route authority
+    // as conversation/explorer tabs. Hidden owners must not publish navigation.
+    // Also guard against cross-project navigation before router.push resolves:
+    // `selected.value` switches to the target project synchronously, exposing
+    // that project's previously active tab while the route still points to the
+    // old project or before the new conversation tab is mounted and opened.
+    if (incomingDocument
+      || documentRoute !== `${String(route.name)}:${String(route.params.projectId)}`
+      || descriptor.projectId !== route.params.projectId) return
   if (descriptor.id === projectEditorId(descriptor.projectId, 'board')) {
     if (route.name !== 'project-board') void router.replace({ name: 'project-board', params: { projectId: descriptor.projectId } })
     return

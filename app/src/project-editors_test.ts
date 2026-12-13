@@ -81,3 +81,35 @@ test('closing activates the actual group survivor and closing the last tab never
   assert.deepEqual(closed, ['one'])
   assert(groups.descriptors.has(one.id), 'closing a view is not deleting its conversation resource')
 })
+
+test('closing the last active tab in a project activates a surviving tab in another project', () => {
+  const selected: string[] = []
+  const crossActivated: string[] = []
+  const groups = createEditorGroups({
+    onCrossProjectActivate: id => {
+      crossActivated.push(id)
+      groups.activate(id)
+    },
+  })
+  const a1 = { ...resource('a1', 'a'), select: () => selected.push('a1') }
+  const b1 = { ...resource('b1', 'b'), select: () => selected.push('b1') }
+  const c1 = { ...resource('c1', 'c'), select: () => selected.push('c1') }
+  groups.open(a1)
+  groups.open(b1)
+  groups.open(c1)
+
+  // Closing the only tab in 'b' prefers the next project ('c') in order.
+  groups.close(b1.id)
+  assert.deepEqual(crossActivated, [c1.id])
+  assert.equal(selected.at(-1), 'c1')
+
+  // Closing the only tab in 'c' falls back to the preceding project ('a').
+  groups.close(c1.id)
+  assert.deepEqual(crossActivated, [c1.id, a1.id])
+  assert.equal(selected.at(-1), 'a1')
+
+  // Closing the last remaining tab across all projects does not error or activate anything.
+  groups.close(a1.id)
+  assert.deepEqual(crossActivated, [c1.id, a1.id])
+  assert.equal(groups.active('a'), undefined)
+})
