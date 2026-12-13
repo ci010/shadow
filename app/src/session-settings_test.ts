@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentEffort, effortOptions, effortOptionsForModel, isChannelConversation, reasoningSettingsForEffort, updateSessionSettings } from './session-settings.ts'
+import { currentEffort, effortOptions, effortOptionsForModel, isChannelConversation, reasoningSettingsForEffort, stepEffortChoice, updateSessionSettings } from './session-settings.ts'
 import { parseSessionGraph } from './folders-sidebar.ts'
 import { readFile } from 'node:fs/promises'
 import { compileScript, compileStyle, compileTemplate, parse } from 'vue/compiler-sfc'
@@ -136,4 +136,13 @@ test('context choices PATCH only the selected conversation and retain null inher
       })
     assert.equal(settings.contextWindow, contextWindow ?? undefined)
   }
+})
+test('stepEffortChoice steps up and down through model effort options using effective inherited effort', () => {
+  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'up'), 'high')
+  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'down'), 'low')
+  assert.equal(stepEffortChoice('gpt-5.4@openai', { thinking: { type: 'enabled' }, reasoningEffort: 'max' }, {}, 'up'), undefined)
+  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, {}, 'down'), undefined)
+  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, {}, 'up'), 'none')
+  assert.equal(stepEffortChoice('claude-opus', { thinking: { type: 'enabled' }, reasoningEffort: 'low' }, {}, 'up'), 'high')
+  assert.equal(stepEffortChoice('claude-opus', { thinking: { type: 'enabled' }, reasoningEffort: 'high' }, {}, 'down'), 'low')
 })

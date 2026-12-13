@@ -51,6 +51,25 @@ export function reasoningSettingsForEffort(effort: EffortChoice): ReasoningSetti
   return { thinking: { type: 'enabled' }, reasoningEffort: effort }
 }
 
+export function stepEffortChoice(
+  model: string,
+  settings: ReasoningSettings,
+  inherited: ReasoningSettings,
+  direction: 'up' | 'down',
+): EffortChoice | undefined {
+  const options = effortOptionsForModel(model)
+  const explicit = currentEffort(settings)
+  const effective = explicit === 'default' ? currentEffort(inherited) : explicit
+  const currentIndex = options.findIndex(option => option.value === effective)
+  const fallbackIndex = currentIndex >= 0 ? currentIndex : options.findIndex(option => option.value === explicit)
+  if (fallbackIndex < 0) return options[0]?.value
+  const nextIndex = direction === 'up'
+    ? Math.min(options.length - 1, fallbackIndex + 1)
+    : Math.max(0, fallbackIndex - 1)
+  const next = options[nextIndex]?.value
+  return next && next !== explicit ? next : undefined
+}
+
 export async function updateSessionSettings(
   apiBase: string,
   sessionId: string,

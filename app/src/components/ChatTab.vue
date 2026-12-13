@@ -481,6 +481,7 @@
               @compositionstart="composerComposing = true"
               @compositionend="composerComposing = false; updateComposerSelection()"
               @paste.capture="handleComposerPaste"
+              @wheel="handleComposerWheel"
             />
           </div>
           <div class="composer-toolbar">
@@ -719,6 +720,7 @@ import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import ConversationSearch from './ConversationSearch.vue'
 import QuickActionsOverlay from './QuickActionsOverlay.vue'
 import { actionRunning, createQuickActionsClient } from '../quick-actions.ts'
+import { isCompactionSummary } from '../message-author.ts'
 import { isSearchHistoryMessage, type RawMessage, loadConversationSearchHistory, searchRange, searchTextBlocks, setConversationHighlights, textMatches, type ConversationSearchEntry, type ConversationSearchMatch } from '../conversation-search.ts'
 
 const route = useRoute()
@@ -1183,6 +1185,18 @@ onMounted(restoreDraftSettings)
 
 async function changeReasoningSettings(patch: ReasoningSettings): Promise<void> {
   await changeConversationSettings(patch)
+}
+
+function handleComposerWheel(event: WheelEvent): void {
+  if (!event.ctrlKey || !composerFocused.value || event.deltaY === 0) return
+  event.preventDefault()
+  const next = stepEffortChoice(
+    conversationModel.value,
+    reasoningSettings.value,
+    inheritedReasoning.value,
+    event.deltaY < 0 ? 'up' : 'down',
+  )
+  if (next) void changeReasoningSettings(reasoningSettingsForEffort(next))
 }
 
 async function changeConversationSettings(patch: ConversationSettings): Promise<void> {
