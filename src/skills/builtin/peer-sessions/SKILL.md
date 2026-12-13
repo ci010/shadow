@@ -45,7 +45,7 @@ and the directory `path` on that device. Child paths stay opaque on Main and use
 the same picker selection and Project ownership checks as the UI. The device must
 be online and support folder selection. Omitting `nodeId` retains Main-local
 registration only from local sessions; remote sessions must explicitly select a
-device. Remote folder descriptions are not yet supported.
+device.
 
 Optional `model` and `effort` settings follow the live tool contract. Omission
 preserves the peer's agent/Project defaults, not the creator's current overrides.

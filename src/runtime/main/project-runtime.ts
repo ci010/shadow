@@ -1627,7 +1627,7 @@ export async function createProjectRuntime(
   coordinator?.allow(remoteFork)
   importTool.registerBuiltin('workspace_fork', remoteFork)
   importTool.registerBuiltin('workspace_remove', new WorkspaceRemoveTool(dependencies.catalog, project.id, canAuthor))
-  importTool.registerBuiltin('workspace_register', new WorkspaceRegisterTool(folderRegistry, project.id, canAuthor))
+  importTool.registerBuiltin('workspace_register', new WorkspaceRegisterTool(folderRegistry, project.id, canCreateWorkspace, folderPicker))
   importTool.registerBuiltin('project_action', new ProjectActionTool(userActions, project.id, canAuthor))
   ownerMaintenance = new LearningMaintenanceTool(project.id, maintenanceAssessmentSources,
     new DocumentMaintenanceOperation(workspace, project.id, maintenanceSources, skills),

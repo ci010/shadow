@@ -102,7 +102,7 @@ test('owner picker browses and registers Main and Child without creating a chat;
   assert.equal((await one.invoke({ nodeId: 'other-child', path: childPath })).folder.id, remote.id)
   await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath }, 'task'), /Temporary/)
   await assert.rejects(async () => one.invoke({ nodeId: 'old-child', path: childPath }), /Update the selected device/)
-  await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath, description: 'unsupported' }), /descriptions are not supported/)
+  assert.equal((await one.invoke({ nodeId: 'other-child', path: childPath, description: 'ignored on existing' })).folder.id, remote.id)
   mismatch = true
   await assert.rejects(async () => one.invoke({ nodeId: 'other-child', path: childPath }), /Invalid selected folder/)
   mismatch = false

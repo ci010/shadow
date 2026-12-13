@@ -277,11 +277,11 @@ export class FolderRegistry {
     return this.scope?.catalog.isRetiredWorkdir(this.scope.projectId, ref) ?? false
   }
 
-  registerRemote(ref: WorkdirRefV2, signal: AbortSignal): Promise<RemoteFolderRecord> {
+  registerRemote(ref: WorkdirRefV2, signal: AbortSignal, description?: string): Promise<RemoteFolderRecord> {
     this.#assertReady()
     if (isManagedWorkdir(ref.workdirId)) throw new FolderError('managed_workdir_not_folder', 'Managed session workdirs cannot be registered as project folders.')
     if (!this.#remoteOwnership) throw new FolderError('remote_folders_unavailable', 'Remote folder ownership is not configured.', 503)
-    return this.#remoteOwnership.register(ref, signal)
+    return this.#remoteOwnership.register(ref, signal, folderDescription(description))
   }
 
   ownsRemoteWorkdir(ref: WorkdirRefV2): boolean {

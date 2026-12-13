@@ -65,7 +65,7 @@ export class RemoteFolderOwnership {
     }
   }
 
-  async register(ref: WorkdirRefV2, signal: AbortSignal): Promise<RemoteFolderRecord> {
+  async register(ref: WorkdirRefV2, signal: AbortSignal, description?: string): Promise<RemoteFolderRecord> {
     await this.#refreshOwnership(ref.nodeId, signal)
     const identity = await this.#identity(ref, signal)
     const resource = this.options.workdir(ref)
@@ -74,7 +74,7 @@ export class RemoteFolderOwnership {
     }
     return this.options.catalog.registerRemoteFolder(this.options.projectId, {
       ...ref, displayName: resource.displayName, displayPathSnapshot: resource.displayPath,
-    }, identity, signal)
+    }, identity, signal, description)
   }
 
   /** Verify an existing exact target without making unrelated resources a liveness dependency. */

@@ -667,7 +667,7 @@ export class ProjectCatalog {
     }
   }
 
-  registerRemoteFolder(projectId: string, value: WorkdirRefV2, identity: WorkdirIdentityV1, signal?: AbortSignal): Promise<RemoteFolderRecord> {
+  registerRemoteFolder(projectId: string, value: WorkdirRefV2, identity: WorkdirIdentityV1, signal?: AbortSignal, description?: string): Promise<RemoteFolderRecord> {
     return this.#transaction(() => {
       signal?.throwIfAborted()
       const workdir = remoteRef(value)
@@ -683,7 +683,9 @@ export class ProjectCatalog {
       }
       const folder: RemoteFolderRecord & { projectId: string } = {
         kind: 'remote', projectId, id: randomUUID(), name: workdir.displayName || workdir.workdirId,
-        path: workdir.displayPathSnapshot ?? '', workdir, identity: verified, createdAt: new Date().toISOString(),
+        path: workdir.displayPathSnapshot ?? '', workdir, identity: verified,
+        ...(description ? { description } : {}),
+        createdAt: new Date().toISOString(),
       }
       this.#commit({ ...this.#current(), folders: [...this.#current().folders, folder] })
       return structuredClone(folder)

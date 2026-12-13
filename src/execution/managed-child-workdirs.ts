@@ -7,7 +7,7 @@ import { workdirIdOf } from './workdir-contracts.ts'
 import { browseDirectories, pickerPath, LEGACY_FOLDER_PICKER_ID, FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from '../folders/picker.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, stat } from 'node:fs/promises'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { isClusterIdentifier } from '../cluster/contracts.ts'
 import { assertExecutionSupported, type ExecutionSupport, type WorkdirAdvertisement } from './workdir-contracts.ts'
 import type { ExecutionRequestV2 } from './contracts.ts'
@@ -353,12 +353,42 @@ export class ManagedChildWorkdirs {
 
   async #pick(request: ExecutionRequestV2, signal: AbortSignal): Promise<string> {
     if (request.workdirId !== undefined || request.nodeId !== this.nodeId ||
-      !request.args || typeof request.args !== 'object' || Array.isArray(request.args) ||
-      Object.keys(request.args).join(',') !== 'path') throw new TypeError('Invalid owner picker request')
-    const path = (request.args as { path: unknown }).path
-    if (request.operation === FOLDER_BROWSE_OPERATION) return JSON.stringify(await browseDirectories(path, signal))
-    const descriptor = await this.#registerPickedPath(pickerPath(path), signal)
-    return JSON.stringify({ version: 2, nodeId: this.nodeId, workdirId: descriptor.workdirId, displayName: descriptor.displayName, displayPathSnapshot: descriptor.displayPath })
+      !request.args || typeof request.args !== 'object' || Array.isArray(request.args)) throw new TypeError('Invalid owner picker request')
+    const keys = Object.keys(request.args).sort().join(',')
+    const args = request.args as { path: unknown; mode?: unknown }
+    if (request.operation === FOLDER_BROWSE_OPERATION) {
+      if (keys !== 'path') throw new TypeError('Invalid owner picker request')
+      return JSON.stringify(await browseDirectories(args.path, signal))
+    }
+    const createEmpty = keys === 'mode,path' && args.mode === 'create_empty'
+    if (keys !== 'path' && !createEmpty) throw new TypeError('Invalid owner picker request')
+    const validPath = pickerPath(args.path)
+    let created = false
+    if (createEmpty) {
+      if (validPath.split(/[\\/]/).includes('..') || validPath.startsWith('\\\\') || validPath.startsWith('//')) {
+        throw new Error('Expected a local absolute path without traversal or network prefixes.')
+      }
+      const normalized = resolve(validPath)
+      if (normalized === parse(normalized).root || (process.platform === 'win32' && normalized.slice(2).includes(':'))) {
+        throw new Error('A filesystem root or alternate stream cannot be a Workspace.')
+      }
+      const parent = await realpath(dirname(normalized))
+      if (!(await stat(parent)).isDirectory() || contains(this.#ready(), parent)) {
+        throw new Error('Selected folder must not overlap managed session storage')
+      }
+      const candidate = join(parent, basename(normalized))
+      if (contains(candidate, this.#ready()) || contains(this.#ready(), candidate)) {
+        throw new Error('Selected folder must not overlap managed session storage')
+      }
+      signal.throwIfAborted()
+      try { await mkdir(normalized); created = true }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+      const rootPath = await realpath(normalized)
+      if (!(await stat(rootPath)).isDirectory()) throw new Error('Selected path is not a directory.')
+      if ((await readdir(rootPath)).length) throw new Error('create_empty requires an empty directory; contents were not changed. Use existing only if registration of those contents is authorized.')
+    }
+    const descriptor = await this.#registerPickedPath(validPath, signal)
+    return JSON.stringify({ version: 2, nodeId: this.nodeId, workdirId: descriptor.workdirId, displayName: descriptor.displayName, displayPathSnapshot: descriptor.displayPath, ...(createEmpty ? { created } : {}) })
   }
 
   async #registerPickedPath(path: string, signal: AbortSignal): Promise<WorkdirAdvertisement> {
