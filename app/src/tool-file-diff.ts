@@ -1,11 +1,31 @@
 import { t } from './i18n.ts'
 import { fileChangesPageSchema, parseFilePatch, type RecordedFileChange, type FileChangeHunk } from '../../src/sessions/file-change-contract.ts'
 import { apiUrl } from './api-url.ts'
+import { conversationFilePath } from './conversation-file-link.ts'
+import type { OpenFile } from './file-workbench.ts'
 import { diffLines, type GitHunk } from './git-files.ts'
 import { highlightFile, type FileHighlightToken } from './file-highlighting.ts'
 import { splitHighlightLines } from './git-diff-selection.ts'
+import { attachmentFile } from './message-attachments.ts'
+import type { SessionDetails } from './session-details.ts'
 
 export type ToolFileChange = RecordedFileChange & { hunks: FileChangeHunk[] }
+
+export function toolFileDiffTarget(
+  change: Pick<ToolFileChange, 'path' | 'folderId' | 'target'>,
+  displayPath?: string,
+  workdir?: SessionDetails['workdir'],
+): OpenFile | undefined {
+  const candidates = [change.path, displayPath].filter((value): value is string => !!value)
+  let file: OpenFile | undefined
+  for (const candidate of candidates) {
+    file = conversationFilePath(candidate) ?? attachmentFile(candidate, workdir)
+    if (file) break
+  }
+  if (!file) return undefined
+  const folderId = change.folderId ?? (change.target && 'folderId' in change.target ? change.target.folderId : undefined)
+  return folderId ? { ...file, source: { folderId } } : file
+}
 
 export async function loadToolFileChanges(
   apiBase: string, sessionId: string, toolCallId: string, signal: AbortSignal, request: typeof fetch = fetch,

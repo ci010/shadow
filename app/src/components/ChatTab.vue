@@ -167,9 +167,10 @@
               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" :data-msg-idx="idx"
               @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" @interact="clearSelection" />
             <ToolActivityGroup v-else-if="toolActivity.has(idx)" :batch="toolActivity.get(idx)!" :render-content="renderMarkdown" :preview-image="openImagePreview"
-              :api-base="apiBase" :session-id="activeSessionId"
+              :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir"
               :default-open="streaming && !viewingPhysicalId && !streamContent && toolActivity.get(idx)!.end === displayMessages.length"
               :running="streaming && !streamContent && toolActivity.get(idx)!.end === displayMessages.length"
+              @open="workbench?.openLinkedFile($event)"
               @interact="clearSelection" />
             <template v-else-if="msg.event === 'tool_call' || msg.event === 'tool_result' || (msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !msg.isError && !msg.isSummary && !msg.sessionSource)" />
             <!-- System event (not a user message) -->

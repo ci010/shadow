@@ -30,7 +30,8 @@
         </summary>
         <div v-if="groupOpen && expanded.has(entry.index)" class="tool-entry-content">
           <ToolFileDiffPreview v-if="entry.file && entry.toolCallId && apiBase !== undefined && sessionId"
-            :api-base="apiBase" :session-id="sessionId" :tool-call-id="entry.toolCallId" :path="entry.path" />
+            :api-base="apiBase" :session-id="sessionId" :tool-call-id="entry.toolCallId" :path="entry.path" :workdir="workdir"
+            @open="emit('open', $event)" />
           <p v-else-if="entry.file" class="activity-status">{{ t('No historical file diff is available for this tool call.') }}</p>
           <component :is="entry.file ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
             <summary v-if="entry.file" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
@@ -61,9 +62,11 @@ import { vDisclosureMotion } from '../disclosure-motion.ts'
 import LineChangeCounts from './LineChangeCounts.vue'
 import ReasoningItem from './ReasoningItem.vue'
 import ToolPayload from './ToolPayload.vue'
+import type { OpenFile } from '../file-workbench.ts'
+import type { SessionDetails } from '../session-details.ts'
 import ToolFileDiffPreview from './ToolFileDiffPreview.vue'
-const props = defineProps<{ batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; previewImage?: (image: ImagePreview) => void }>()
-const emit = defineEmits<{ interact: [] }>()
+const props = defineProps<{ batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
+const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
 const summaryTitle = computed(() => {
   const count = props.batch.entries.filter(entry => entry.reasoning === undefined).length
   return count ? t('Execution process · {count} tool calls', { count }) : t('Execution process')

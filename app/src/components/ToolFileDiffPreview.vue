@@ -6,7 +6,10 @@
     <section v-for="change in changes" :key="change.id" class="tool-file-diff" :aria-label="t('File diff: {path}', { path: path || change.path })">
       <header class="diff-file-header" :title="change.path">
         <span class="diff-file-icon" :class="fileIcon(path || change.path)" aria-hidden="true" />
-        <span class="diff-file-path">{{ path || change.path }}</span>
+        <button v-if="openTarget(change)" type="button" class="diff-file-path diff-file-link"
+          :aria-label="t('Open {name} in tab', { name: path || change.path })"
+          @click="openFile(change)">{{ path || change.path }}</button>
+        <span v-else class="diff-file-path">{{ path || change.path }}</span>
       </header>
       <p v-if="change.unavailable" class="preview-notice">{{ change.unavailable }}</p>
       <p v-if="highlightErrors[change.id]" class="preview-notice preview-error" role="status">{{ highlightErrors[change.id] }} <button type="button" @click="highlight(change)">{{ t('Retry highlighting') }}</button></p>
@@ -38,9 +41,12 @@ import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { diffLines } from '../git-files.ts'
 import { fileIcon } from '../file-icons.ts'
 import { highlightFile, type FileHighlightToken } from '../file-highlighting.ts'
-import { highlightDiffHunks, loadToolFileChanges, type ToolFileChange } from '../tool-file-diff.ts'
+import type { OpenFile } from '../file-workbench.ts'
+import type { SessionDetails } from '../session-details.ts'
+import { highlightDiffHunks, loadToolFileChanges, toolFileDiffTarget, type ToolFileChange } from '../tool-file-diff.ts'
 
-const props = defineProps<{ apiBase: string; sessionId: string; toolCallId: string; path?: string }>()
+const props = defineProps<{ apiBase: string; sessionId: string; toolCallId: string; path?: string; workdir?: SessionDetails['workdir'] }>()
+const emit = defineEmits<{ open: [file: OpenFile] }>()
 const root = ref<HTMLElement>()
 const changes = shallowRef<ToolFileChange[]>([])
 const highlighted = ref<Record<string, FileHighlightToken[][][]>>({})
@@ -51,6 +57,14 @@ let controller: AbortController | undefined
 let ownerDocument: Document | undefined
 const dragging = ref(false)
 const pending = new Map<string, FileHighlightToken[][][]>()
+
+function openTarget(change: ToolFileChange): OpenFile | undefined {
+  return toolFileDiffTarget(change, props.path, props.workdir)
+}
+function openFile(change: ToolFileChange): void {
+  const file = openTarget(change)
+  if (file) emit('open', file)
+}
 
 function applyPending(): void {
   const selection = root.value?.ownerDocument.getSelection()
@@ -123,6 +137,8 @@ onUnmounted(() => {
 .diff-file-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px; border-bottom: 1px solid var(--c-border); color: var(--c-text-secondary); }
 .diff-file-icon { flex: 0 0 16px; width: 16px; height: 16px; }
 .diff-file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.diff-file-link { padding: 0; color: inherit; text-align: left; }
+.diff-file-link:hover { background: transparent; color: var(--c-text); text-decoration: underline; }
 .diff-scroll { max-height: 560px; overflow: auto; overscroll-behavior: contain; }
 .diff-scroll:focus-visible, button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 .diff-content { width: max-content; min-width: 100%; }

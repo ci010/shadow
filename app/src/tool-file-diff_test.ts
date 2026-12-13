@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { recordedFileChange } from '../../src/tools/file-change.ts'
 import { parseFilePatch } from '../../src/sessions/file-change-contract.ts'
 import { diffLines } from './git-files.ts'
-import { highlightDiffHunks, loadToolFileChanges } from './tool-file-diff.ts'
+import { highlightDiffHunks, loadToolFileChanges, toolFileDiffTarget } from './tool-file-diff.ts'
 
 const signal = new AbortController().signal
 const change = recordedFileChange({
@@ -112,4 +112,39 @@ test('historical file-change provenance retains its original V1 or resource targ
     assert.deepEqual(result.target, target)
     if (!target) assert.equal(Object.hasOwn(result, 'target'), false)
   }
+})
+
+test('toolFileDiffTarget resolves relative and local absolute paths into file tab targets', () => {
+  assert.deepEqual(toolFileDiffTarget({ path: 'src/servicePort.ts' }), {
+    path: 'src/servicePort.ts',
+    entry: { name: 'servicePort.ts', type: 'file', ext: '.ts', size: 0, mtime: null },
+  })
+  assert.deepEqual(
+    toolFileDiffTarget(
+      { path: '/Users/honx/Workspaces/demo/src/servicePort.ts', folderId: 'folder-1' },
+      undefined,
+      { kind: 'local', displayPath: '/Users/honx/Workspaces/demo' },
+    ),
+    {
+      path: 'src/servicePort.ts',
+      entry: { name: 'servicePort.ts', type: 'file', ext: '.ts', size: 0, mtime: null },
+      source: { folderId: 'folder-1' },
+    },
+  )
+  assert.equal(
+    toolFileDiffTarget(
+      { path: '/other/root/file.ts' },
+      undefined,
+      { kind: 'local', displayPath: '/Users/honx/Workspaces/demo' },
+    ),
+    undefined,
+  )
+  assert.equal(
+    toolFileDiffTarget(
+      { path: '/Users/honx/Workspaces/demo/src/servicePort.ts' },
+      undefined,
+      { kind: 'remote', displayPath: '/Users/honx/Workspaces/demo' },
+    ),
+    undefined,
+  )
 })
