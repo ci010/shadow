@@ -193,3 +193,42 @@ test('shutdown waits for admitted stream writes and transport stop gaps', async 
  assert.ok(rows.some(row=>row.content==='queued before shutdown'))
  assert.equal(rows.at(-1)?.kind,'gap')
 })
+
+test('consecutive connecting states are deduplicated and multi-conversation gaps are written in one batch', async t => {
+  const root = mkdtempSync(join(process.cwd(), '.stream-manager-batch-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const store = new BotInstanceStore({ projectId: 'p', path: join(root, 'bots.json') })
+  const bot = store.create('qq', 'synthetic', { appId: 'synthetic-batch-' + root, secret: 'synthetic', enabled: true })
+  class DoubleConnectingAdapter extends AbstractChannel {
+    readonly name = 'qq'; update = undefined
+    async start() { this.reportState('connecting'); this.reportState('connecting'); this.reportState('connected') }
+    async stop() { this.reportState('disconnected'); this.setAccepting(false) }
+    async send() { return null }
+  }
+  const adapter = new DoubleConnectingAdapter(new Bus())
+  const stream = new ChannelMessageStream(root, 'p')
+  await stream.appendMany([
+    { connection: bot.id, conversation: 'c1', platform: 'qq', kind: 'created', message: '1', content: 'hi' },
+    { connection: bot.id, conversation: 'c2', platform: 'qq', kind: 'created', message: '2', content: 'hi' },
+    { connection: bot.id, conversation: 'c3', platform: 'qq', kind: 'created', message: '3', content: 'hi' },
+  ])
+  let appendCalls = 0
+  let appendManyCalls = 0
+  const origAppend = stream.append.bind(stream)
+  const origAppendMany = stream.appendMany.bind(stream)
+  t.mock.method(stream, 'append', (input: StreamInput) => { appendCalls++; return origAppend(input) })
+  t.mock.method(stream, 'appendMany', (inputs: readonly StreamInput[]) => { appendManyCalls++; return origAppendMany(inputs) })
+  const sessions = { getSessionState: () => undefined, listSessions: () => [], retireIdleConversationContexts: async () => {}, recordPassiveChannel: async () => ({ disposition: 'recorded' }) } as unknown as SessionManager
+  const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace: root } }), new Bus(), sessions, async m => ({ status: 'accepted', sessionId: 'mock', inputId: m.messageId }), { projectId: 'p', instanceStore: store, factory: () => adapter, messageStream: stream })
+  await manager.init()
+  await manager.startAll(new Hono())
+  await stream.drain()
+  assert.equal(appendCalls, 0)
+  assert.equal(appendManyCalls, 1, 'duplicate connecting must emit one batched gap write, not two per-conversation storms')
+  const startGaps = stream.snapshot().events.filter(e => e.kind === 'gap')
+  assert.equal(startGaps.length, 3)
+  await manager.stopAll()
+  await stream.drain()
+  assert.equal(appendManyCalls, 2)
+  assert.equal(stream.snapshot().events.filter(e => e.kind === 'gap').length, 6)
+})

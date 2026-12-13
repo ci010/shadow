@@ -8,6 +8,7 @@ const event = z.object({ position:z.number().int().positive(), connection:text, 
 const schema=z.object({version:z.literal(1),project:text,next:z.number().int().positive(),floor:z.number().int().nonnegative(),events:z.array(event)})
 export type ChannelStreamEvent=z.infer<typeof event>
 export type StreamInput=Omit<ChannelStreamEvent,'position'|'time'|'fingerprint'>
+const MAX_STREAM_BYTES = 16 * 1024 * 1024
 /** Bounded Project-owned append log. Local positions, never platform timestamps, are consumption cursors. */
 export class ChannelMessageStream {
   constructor(private home:string,readonly project:string,private maxEvents=10000) {}
@@ -17,27 +18,46 @@ export class ChannelMessageStream {
   append(input:StreamInput):Promise<ChannelStreamEvent>{
     // Capture caller-owned input now; reload and dedupe inside the FIFO job.
     const captured=structuredClone(input)
-    return enqueueStreamWrite(this.file(),()=>this.appendNow(captured))
+    return enqueueStreamWrite(this.file(),()=>this.appendBatchNow([captured])[0]!)
   }
-  private appendNow(input:StreamInput){
+  appendMany(inputs:readonly StreamInput[]):Promise<ChannelStreamEvent[]>{
+    if(inputs.length===0)return Promise.resolve([])
+    const captured=inputs.map(input=>structuredClone(input))
+    return enqueueStreamWrite(this.file(),()=>this.appendBatchNow(captured))
+  }
+  private appendBatchNow(inputs:readonly StreamInput[]):ChannelStreamEvent[]{
     const {journal,state}=this.load()
-    const fingerprint=createHash('sha256').update(JSON.stringify([input.connection,input.conversation,input.kind,input.message,input.kind==='created'?null:input.content,input.kind==='created'?null:input.parent,input.kind==='gap'?randomUUID():input.detail])).digest('hex')
-    const related = state.events.filter(e => e.connection === input.connection &&
-      e.conversation === input.conversation && e.message === input.message)
-    const latest = related.at(-1)
-    // A reliable adapter event/revision identity can dedupe non-adjacent replays.
-    // Without one, equal content from an earlier state is NOT evidence of replay:
-    // updates (and delete/recreate cycles) may legitimately return to that state.
-    const existing = input.revision
-      ? related.find(e => e.kind === input.kind && e.revision === input.revision)
-      : input.kind === 'created'
-        ? (input.historical || latest?.kind !== 'deleted' ? latest : undefined)
-        : latest?.fingerprint === fingerprint ? latest : undefined
-    if(existing)return existing
-    const row=event.parse({...input,position:state.next++,time:new Date().toISOString(),fingerprint})
-    state.events.push(row)
-    while(state.events.length>this.maxEvents || Buffer.byteLength(JSON.stringify(state))>16*1024*1024){state.floor=state.events.shift()!.position}
-    journal.save(state);return row
+    const results:ChannelStreamEvent[]=[]
+    let mutated=false
+    for(const input of inputs){
+      const fingerprint=createHash('sha256').update(JSON.stringify([input.connection,input.conversation,input.kind,input.message,input.kind==='created'?null:input.content,input.kind==='created'?null:input.parent,input.kind==='gap'?randomUUID():input.detail])).digest('hex')
+      const related = state.events.filter(e => e.connection === input.connection &&
+        e.conversation === input.conversation && e.message === input.message)
+      const latest = related.at(-1)
+      // A reliable adapter event/revision identity can dedupe non-adjacent replays.
+      // Without one, equal content from an earlier state is NOT evidence of replay:
+      // updates (and delete/recreate cycles) may legitimately return to that state.
+      const existing = input.revision
+        ? related.find(e => e.kind === input.kind && e.revision === input.revision)
+        : input.kind === 'created'
+          ? (input.historical || latest?.kind !== 'deleted' ? latest : undefined)
+          : latest?.fingerprint === fingerprint ? latest : undefined
+      if(existing){results.push(existing);continue}
+      const row=event.parse({...input,position:state.next++,time:new Date().toISOString(),fingerprint})
+      state.events.push(row)
+      mutated=true
+      results.push(row)
+    }
+    if(mutated){
+      while(state.events.length>this.maxEvents){state.floor=state.events.shift()!.position}
+      let serialized=JSON.stringify(state)
+      while(state.events.length>0 && Buffer.byteLength(serialized)>MAX_STREAM_BYTES){
+        state.floor=state.events.shift()!.position
+        serialized=JSON.stringify(state)
+      }
+      journal.save(state, serialized)
+    }
+    return results
   }
   snapshot(){return structuredClone(this.load().state)}
   latest(connection:string,conversation:string,message:string){return this.snapshot().events.filter(e=>e.connection===connection&&e.conversation===conversation&&e.message===message).at(-1)}

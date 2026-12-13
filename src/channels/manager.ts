@@ -218,21 +218,40 @@ export class ChannelManager {
       }
     })
     let streamDegraded = false
+    let lastGapState: ChannelState | undefined
     channel.setStatusListener?.(state => {
-      if (this.options?.messageStream && this.channels.get(bot.id) === channel && ['connecting','disconnected','error'].includes(state)) {
+      const gapEligible = ['connecting', 'disconnected', 'error'].includes(state)
+      // Suppress back-to-back duplicate 'connecting' transitions (e.g. start() -> connect())
+      // while preserving explicit disconnected/error events such as stop() after lost().
+      const duplicateGapState = state === 'connecting' && lastGapState === 'connecting'
+      lastGapState = gapEligible ? state : undefined
+      if (this.options?.messageStream && this.channels.get(bot.id) === channel && gapEligible && !duplicateGapState) {
         // Gap logging is diagnostic only: storage failures must not escape into
         // transport callbacks or prevent health updates and lifecycle cleanup.
         try {
           const stream = this.options.messageStream
-          for (const entry of stream.directory().filter(e=>e.connection===bot.id)) void stream.append({connection:bot.id,conversation:entry.conversation,platform:bot.platform,kind:'gap',detail:`Transport ${state}; messages may be missing. Offline edits/deletes are not recoverable.`,...(entry.parent?{parent:entry.parent}:{})}).catch(error => {
-            streamDegraded = true
-            this.logLifecycleFailure(bot.id, 'stream-gap', error)
-            if (this.channels.get(bot.id) === channel) {
-              const health = this.health.get(bot.id)
-              if (health) this.health.set(bot.id, { ...health, message: 'Channel event stream degraded: transport gap could not be recorded; messages may be missing.' })
-              this.options?.realtime?.invalidateResource?.('channels')
-            }
-          })
+          const gaps = stream.directory()
+            .filter(e => e.connection === bot.id)
+            .map(entry => ({
+              connection: bot.id,
+              conversation: entry.conversation,
+              platform: bot.platform,
+              kind: 'gap' as const,
+              detail: `Transport ${state}; messages may be missing. Offline edits/deletes are not recoverable.`,
+              ...(entry.parent ? { parent: entry.parent } : {}),
+            }))
+          if (gaps.length > 0) {
+            const write = gaps.length === 1 ? stream.append(gaps[0]!) : stream.appendMany(gaps)
+            void write.catch(error => {
+              streamDegraded = true
+              this.logLifecycleFailure(bot.id, 'stream-gap', error)
+              if (this.channels.get(bot.id) === channel) {
+                const health = this.health.get(bot.id)
+                if (health) this.health.set(bot.id, { ...health, message: 'Channel event stream degraded: transport gap could not be recorded; messages may be missing.' })
+                this.options?.realtime?.invalidateResource?.('channels')
+              }
+            })
+          }
         } catch (error) {
           streamDegraded = true
           this.logLifecycleFailure(bot.id, 'stream-gap', error)

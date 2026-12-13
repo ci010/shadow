@@ -92,3 +92,23 @@ test('legacy lock directories are ignored and left untouched by the queued event
   assert.equal(readFileSync(join(lock, 'owner.json'), 'utf8'), 'synthetic legacy owner')
   assert.equal(existsSync(`${lock}.recovery`), false)
 })
+test('appendMany persists a batch with one save and preserves dedupe and retention', async t => {
+  const f = fixture(t)
+  let saves = 0
+  const save = StreamDocument.prototype.save
+  t.mock.method(StreamDocument.prototype, 'save', function(this: StreamDocument<unknown>, state: unknown, serialized?: string) {
+    saves++
+    return save.call(this, state, serialized)
+  })
+  const batch = await f.stream.appendMany([
+    { connection: 'bot', conversation: '10', platform: 'synthetic', kind: 'gap', detail: 'gap-1' },
+    { connection: 'bot', conversation: '11', platform: 'synthetic', kind: 'gap', detail: 'gap-2' },
+    { connection: 'bot', conversation: '10', platform: 'synthetic', kind: 'created', message: 'm1', content: 'A' },
+    { connection: 'bot', conversation: '10', platform: 'synthetic', kind: 'created', message: 'm1', content: 'A', historical: true },
+  ])
+  assert.equal(saves, 1)
+  assert.equal(batch.length, 4)
+  assert.equal(batch[2]!.position, batch[3]!.position)
+  assert.equal(f.stream.snapshot().events.length, 3)
+  assert.equal(f.stream.snapshot().next, 4)
+})

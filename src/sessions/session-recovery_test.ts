@@ -639,3 +639,34 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 }
+
+test('prepareSessionRecovery skips reading transcripts for settled completed sessions without stale recovery', async () => {
+  await withTempWorkspace(async workspace => {
+    const store = new JsonlSessionStore(join(workspace, 'sessions'))
+    await store.init()
+    const id = 'web:chat-settled-completed'
+    await seed(store, id, { mode: 'session', executionStatus: 'completed' }, [
+      { role: 'user', content: 'Done' },
+      { role: 'assistant', content: 'Finished' },
+    ])
+    let reads = 0
+    const spyStore: SessionStore = new Proxy(store, {
+      get(target, prop) {
+        if (prop === 'readSessionLog') {
+          return (...args: Parameters<SessionStore['readSessionLog']>) => {
+            reads++
+            return target.readSessionLog(...args)
+          }
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const f = fixture(workspace, spyStore)
+    try {
+      await f.sessions.start()
+      assert.equal(reads, 0, 'Completed sessions without recovery metadata must not trigger full log scans at startup')
+      assert.equal(f.sessions.getSessionRecovery(id), undefined)
+    } finally { await f.sessions.stop() }
+  })
+})

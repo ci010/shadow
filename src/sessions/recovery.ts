@@ -27,6 +27,8 @@ export function pendingToolCalls(messages: ChatMessage[]): NonNullable<ChatMessa
 export async function prepareSessionRecovery(store: SessionStore, state: SessionState): Promise<void> {
   if (state.mode !== 'session') return
   const prior = parseSessionRecovery(state.recovery)
+  // A settled completed session without stale recovery metadata cannot become interrupted on restart.
+  if (state.executionStatus === 'completed' && !prior) return
   const physicalId = physicalSessionId(state)
   let lastRole: string | undefined
   let finalResponse = false

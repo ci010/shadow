@@ -2527,10 +2527,11 @@ export async function createProjectRuntime(
   cleanup.push(() => cronService.stop())
 
   // Recover sessions interrupted by the previous process exit.
+  // SessionManager.start() already ran recoverIncompleteSessions() during startAgent;
+  // do not rescan all session transcripts a second time here.
   const ready = Promise.all([startAgent, startCron]).then(async () => {
     channelIntegrations.restoreAgents()
-    await startup.measure('recovery', () => sessions.recoverIncompleteSessions())
-    await learningRuntime.recover()
+    await startup.measure('recovery', () => learningRuntime.recover())
     learning.start()
     organizationController.start()
   })
@@ -2548,7 +2549,9 @@ export async function createProjectRuntime(
   signalProviders.start()
   workflows.activate()
   const workJob = cronService.listJobs().find(job => job.program && job.enabled !== false)
-  if (workJob) await cronService.runNow(workJob.id)
+  // Run initial work-dispatch check asynchronously so remote model catalog fetches
+  // or provider network latency never block local Project readiness.
+  if (workJob) void cronService.runNow(workJob.id).catch(error => console.error('[cron] Initial work-dispatch run failed', error))
   events.registerManagedSource({ source: 'github', kind: 'custom', description: 'Explicit Project GitHub resource subscriptions' })
   github.start()
   a2a.validate()

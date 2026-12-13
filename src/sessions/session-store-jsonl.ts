@@ -18,7 +18,7 @@ import type {
   SessionStore,
   StoredMessage,
 } from './session-store.ts'
-import { streamJsonlObjects } from '../utils/jsonl.ts'
+import { streamJsonlLines, streamJsonlObjects } from '../utils/jsonl.ts'
 import { safeSessionId } from '../utils/paths.ts'
 import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { validateOwnership, OwnershipValidationError } from '../projects/ownership.ts'
@@ -305,7 +305,7 @@ export class JsonlSessionStore implements SessionStore {
 
   async countSessionLog(sessionId: string): Promise<number> {
     let count = 0
-    for await (const _ of streamJsonlObjects<Record<string, unknown>>(this.logPath(sessionId))) {
+    for await (const _ of streamJsonlLines(this.logPath(sessionId))) {
       count++
     }
     return count
