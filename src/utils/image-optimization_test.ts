@@ -132,10 +132,17 @@ test('explicit optimization preserves source files; user ingress defers to the s
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('animated, high-bit-depth and color/orientation-sensitive PNGs are preserved', async () => {
-  for (const type of ['acTL', 'iCCP', 'eXIf', 'cHRM']) {
-    const source = Buffer.concat([large.subarray(0, 33), chunk(type, Buffer.alloc(8)), large.subarray(33)])
-    assert.equal((await imageFromDataUrlForModel(url(source))).image_url.url, url(source))
+test('animated and high-bit-depth PNGs are preserved; eXIf/iCCP/cHRM PNGs are converted', async () => {
+  const apng = Buffer.concat([large.subarray(0, 33), chunk('acTL', Buffer.alloc(8)), large.subarray(33)])
+  assert.equal((await imageFromDataUrlForModel(url(apng))).image_url.url, url(apng))
+  const metadataChunks: [string, Buffer][] = [
+    ['iCCP', Buffer.concat([Buffer.from('sRGB\0\0'), deflateSync(Buffer.alloc(16))])],
+    ['eXIf', Buffer.from('49492a0008000000', 'hex')],
+    ['cHRM', Buffer.alloc(32)],
+  ]
+  for (const [type, data] of metadataChunks) {
+    const source = Buffer.concat([large.subarray(0, 33), chunk(type, data), large.subarray(33)])
+    assert.match((await imageFromDataUrlForModel(url(source))).image_url.url, /^data:image\/webp/)
   }
   const deep = Buffer.from(large); deep[24] = 16
   assert.equal((await imageFromDataUrlForModel(url(deep))).image_url.url, url(deep))

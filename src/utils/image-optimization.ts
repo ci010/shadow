@@ -11,7 +11,7 @@ export async function optimizePngForModel(
 ): Promise<Uint8Array | undefined> {
   signal?.throwIfAborted()
   if (bytes.length < MIN_OPTIMIZE_IMAGE_BYTES) return
-  // Don't reduce high-bit-depth images, flatten APNG, or discard color/orientation metadata.
+  // Don't reduce high-bit-depth images, flatten APNG, or discard non-standard gamma.
   if (bytes[24] !== 8 || hasUnsupportedChunks(bytes)) return
   // Serialize codec work instead of skipping eligible images when another
   // session/tool is busy. A queued cancellation never starts another worker.
@@ -70,7 +70,7 @@ function hasUnsupportedChunks(bytes: Uint8Array): boolean {
     const size = view.getUint32(offset)
     if (size > bytes.length - offset - 12) return true // malformed: don't decode
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8))
-    if (['acTL', 'iCCP', 'eXIf', 'cHRM'].includes(type)) return true
+    if (type === 'acTL') return true
     if (type === 'gAMA' && (size !== 4 || view.getUint32(offset + 8) !== 45455)) return true
     offset += size + 12
   }
