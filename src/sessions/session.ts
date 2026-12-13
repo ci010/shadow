@@ -982,7 +982,7 @@ export class Session extends BaseSession {
     const newMessages: ChatMessage[] = []
     const existing = this.messages.find((m) => m.role === 'system')
     if (existing) newMessages.push(existing)
-    newMessages.push({ role: 'user', content: handoff.prompt })
+    newMessages.push({ role: 'user', name: '__compaction_summary__', content: handoff.prompt })
     this.messages = newMessages
     // Previous usage describes the old segment, not the continuation prompt.
     this.lastInference = undefined

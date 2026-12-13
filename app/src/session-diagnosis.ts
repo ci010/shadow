@@ -1,6 +1,6 @@
 import { t } from './i18n.ts'
 import type { SessionTraceResponse, SessionTraceSpan } from '../../src/otel/session-trace.ts'
-import { messageEnvelope, parseSessionMessage, sessionMessageTitle, type SessionMessageSource } from './message-author.ts'
+import { isCompactionSummary, messageEnvelope, parseSessionMessage, sessionMessageTitle, type SessionMessageSource } from './message-author.ts'
 import { eventPresentation, parseChatEvent } from './chat-events.ts'
 import { toolImages } from './tool-images.ts'
 
@@ -163,7 +163,7 @@ export function parseDiagnosisHistory(value: unknown): { events: DiagnosisEvent[
     const event = parseChatEvent(message)
     const timestamp = typeof message.timestamp === 'string' ? Date.parse(message.timestamp) : NaN
     const time = Number.isFinite(timestamp) ? timestamp : undefined
-    const isContext = message.name === '__compaction_summary__' || (message.role === 'user' && /^<event\s[^>]*\/>/.test(firstText))
+    const isContext = isCompactionSummary(message) || (message.role === 'user' && /^<event\s[^>]*\/>/.test(firstText))
     if (message.role === 'user' && !isContext) turn++
     if (message.role === 'tool') {
       const callId = typeof message.tool_call_id === 'string' ? message.tool_call_id : undefined
@@ -192,7 +192,7 @@ export function parseDiagnosisHistory(value: unknown): { events: DiagnosisEvent[
       ...batch,
       id: `message-${index}`, kind, turn,
       title: sessionMessage ? sessionMessageTitle(sessionMessage.sessionSource)
-        : kind === 'CONTEXT' ? (message.name === '__compaction_summary__' ? t('Compaction context')
+        : kind === 'CONTEXT' ? (isCompactionSummary(message) ? t('Compaction context')
           : event ? eventPresentation(event.eventMeta).title : t('Session event')) : kind.toLowerCase(),
       content: envelope ? (parts ? [
         detailText(parts[0].text).replace(/^<(?:sender|event)\s[^>]*\/>\s*/, ''),

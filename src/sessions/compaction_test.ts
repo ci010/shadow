@@ -250,6 +250,8 @@ for (const [name, createStore] of stores) {
         const active = runtime.sessions.getActiveSession(id)!
         const start = await runtime.store.readFirstRecord(active.physicalSessionId)
         assert.equal(start?.summary_context, active.history[1].content)
+        assert.equal(active.history[1].name, '__compaction_summary__')
+        assert.equal((await runtime.sessions.getHistory(id)).messages[1].name, '__compaction_summary__')
         const summaryPath = join(workspace, 'memory', 'sessions', 'web_compaction-summary.md')
         const saved = await readFile(summaryPath, 'utf8')
         assert.match(saved, /UNIQUE_COMPACT_PROGRESS/)
@@ -354,6 +356,7 @@ for (const [name, createStore] of stores) {
       await session.append({ role: 'user', content: 'x'.repeat(888) })
       assert.equal(handoff.calls, 1)
       assert.equal(session.getState().segmentIndex, 5)
+      assert.equal(session.history[0].name, '__compaction_summary__')
       await session.append({ role: 'user', content: 'x'.repeat(112) })
       assert.equal(handoff.calls, 1)
       assert.equal(session.history.filter(message => message.name !== 'runtime-context').length, 3)
@@ -364,6 +367,7 @@ for (const [name, createStore] of stores) {
       session.seedUsage(oldUsage)
       await session.append({ role: 'user', content: 'x'.repeat(112) })
       assert.equal(handoff.calls, 2)
+      assert.equal(session.history[0].name, '__compaction_summary__')
     })
   })
 

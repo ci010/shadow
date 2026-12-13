@@ -2064,7 +2064,7 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
       const ev = parseChatEvent(msg)
       const content = rawTextContent(msg, true)
       const media = rawMediaContent(msg)
-      if (msg.name === '__compaction_summary__') {
+      if (isCompactionSummary(msg)) {
         out.push({ role: 'user', content, isSummary: true })
       } else if (ev) {
         out.push({

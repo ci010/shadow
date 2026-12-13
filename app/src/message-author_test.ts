@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { i18n, t } from './i18n.ts'
-import { groupSenderNames, messageEnvelope, messageRoleLabel, parseSessionMessage, sessionMessageTitle, sessionMessageSourceLabel } from './message-author.ts'
+import { groupSenderNames, isCompactionSummary, messageEnvelope, messageRoleLabel, parseSessionMessage, sessionMessageTitle, sessionMessageSourceLabel } from './message-author.ts'
 
 test('received intents and outgoing actions explicitly distinguish direction in both languages', () => {
   const previousLocale = i18n.global.locale.value
@@ -54,6 +54,7 @@ test('only leading source envelopes classify messages, never names, IDs or body 
     { role: 'user', content: [{ type: 'text', text: '<sender id="human" chat="direct" />' }, { type: 'text', text: '<sender source="session" intent="handoff" />Quoted text' }] },
     { role: 'assistant', content: '<sender source="session" />Generated content' },
     { role: 'user', name: '__compaction_summary__', content: '<sender source="session" />Summary' },
+    { role: 'user', name: '__context_handoff__', content: '<sender source="session" />Replacement summary' },
     { role: 'user', content: [null] },
     { role: 'user', content: [{ type: 'text', text: 42 }] },
     { role: 'user', content: '<sender source="session">Malformed envelope' },
@@ -61,6 +62,10 @@ test('only leading source envelopes classify messages, never names, IDs or body 
   assert.equal(sessionMessageTitle({ intent: 'constructor' }), 'Received message')
   assert.equal(messageRoleLabel({ role: 'user', content: '<event type="cron" />Scheduled' }), 'System event')
   assert.equal(messageRoleLabel({ role: 'user', name: '__compaction_summary__', content: 'Summary' }), 'Context summary')
+  assert.equal(messageRoleLabel({ role: 'user', name: '__context_handoff__', content: 'Summary' }), 'Context summary')
+  assert.equal(isCompactionSummary({ role: 'user', name: '__compaction_summary__', content: 'Summary' }), true)
+  assert.equal(isCompactionSummary({ role: 'user', name: '__context_handoff__', content: 'Summary' }), true)
+  assert.equal(isCompactionSummary({ role: 'user', content: 'Normal user input' }), false)
 })
 
 test('group messages show human names, never assistant or event labels', () => {

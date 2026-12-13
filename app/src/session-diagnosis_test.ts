@@ -39,17 +39,20 @@ test('history preserves genuine turns and distinguishes system and compaction co
   const { events, physicalId } = parseDiagnosisHistory({ currentPhysicalId: 'physical-a', messages: [
     { role: 'system', content: 'Historical system prompt' },
     { role: 'user', name: '__compaction_summary__', content: 'Summary' },
+    { role: 'user', name: '__context_handoff__', content: 'Replacement summary' },
     { role: 'user', content: [{ type: 'text', text: '<event type="cron"/>Wake up' }] },
     { role: 'user', content: [{ type: 'text', text: 'Inspect the code' }], timestamp: '2026-04-21T12:00:00.000Z' },
     { role: 'assistant', content: 'Answer', reasoning_text: 'Reasoning', usage: { totalTokens: 12 } },
   ] })
   assert.equal(physicalId, 'physical-a')
-  assert.deepEqual(events.map(event => [event.kind, event.turn]), [['SYSTEM', 0], ['CONTEXT', 0], ['CONTEXT', 0], ['USER', 1], ['ASSISTANT', 1]])
-  assert.equal(events[3].content, 'Inspect the code')
-  assert.equal(events[3].timestamp, Date.parse('2026-04-21T12:00:00.000Z'))
-  assert.equal(events[4].timestamp, undefined)
-  assert.equal(events[4].reasoning, 'Reasoning')
-  assert.match(events[4].usage!, /12/)
+  assert.deepEqual(events.map(event => [event.kind, event.turn]), [['SYSTEM', 0], ['CONTEXT', 0], ['CONTEXT', 0], ['CONTEXT', 0], ['USER', 1], ['ASSISTANT', 1]])
+  assert.equal(events[1].title, 'Compaction context')
+  assert.equal(events[2].title, 'Compaction context')
+  assert.equal(events[4].content, 'Inspect the code')
+  assert.equal(events[4].timestamp, Date.parse('2026-04-21T12:00:00.000Z'))
+  assert.equal(events[5].timestamp, undefined)
+  assert.equal(events[5].reasoning, 'Reasoning')
+  assert.match(events[5].usage!, /12/)
 })
 
 test('trace pairs visual tool results without dumping encoded image bytes into text', () => {
