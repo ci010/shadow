@@ -668,6 +668,16 @@ export class Session extends BaseSession {
     return true
   }
 
+  protected override async handleRequestedContextHandoff(
+    llm: LlmRuntimeConfig,
+    signal: AbortSignal,
+    reason?: string,
+  ): Promise<boolean> {
+    console.info(`[${this.id}] Model requested context handoff${reason ? ` (${reason})` : ''}`)
+    await this.compact(llm, { signal })
+    return true
+  }
+
   protected override async handleImageRequestTimeout(llm: LlmRuntimeConfig, signal: AbortSignal): Promise<boolean> {
     // Do not turn a hard-bounded evaluation/automation into extra model work.
     if (this.tools.inferenceRequestLimit !== undefined) return false

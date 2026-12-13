@@ -46,3 +46,23 @@ export async function runtimeContextEvent(
   const message = await buildUserChatMessage(input, workspace, workspace)
   return { ...message, name: 'runtime-context' }
 }
+
+/** Build an append-only provider failure diagnostic event (not deduplicated). */
+export async function providerFailureEvent(
+  summary: string,
+  workspace: string,
+): Promise<ChatMessage> {
+  const eventId = randomUUID()
+  const type = 'runtime-context-provider-failure'
+  const payload = `Runtime context event (provider-failure): diagnostic record of the previous failed LLM request, not a new human request or permission.\n\n${summary}`
+  const input: SessionMessageInput = {
+    kind: 'message',
+    id: eventId,
+    timestamp: new Date().toISOString(),
+    policy: 'queue',
+    source: { kind: 'event', type, source: 'runtime-context', eventId },
+    content: payload,
+  }
+  const message = await buildUserChatMessage(input, workspace, workspace)
+  return { ...message, name: 'runtime-context' }
+}

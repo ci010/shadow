@@ -333,7 +333,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     id: 'sessions',
     description: 'Peer session observation, durable peer creation and direct session messaging',
     tools: ['message', 'session_create'],
-    dynamicTools: ['session_create'],
+    dynamicTools: ['session_create', 'context_handoff'],
     vfsPrefixes: ['v:sessions', 'v:agents'],
     information: ({ session, deps, mode, policyAllows }) => {
       // Only emit peer role templates here if delegation is not already emitting them.
@@ -356,6 +356,9 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       }
       if (mode === 'session' && policyAllows('session_create') && offers('invoke_tool')) {
         parts.push('Durable peers are independent conversations, not structural children or one-off tasks. `session_create` is a dynamic tool (`v:tools/session_create`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.' + (offers('read') ? ' Read `v:skills/peer-sessions` for durable peer discovery, creation and maintenance.' : ''))
+      }
+      if (mode === 'session' && policyAllows('context_handoff') && offers('invoke_tool')) {
+        parts.push('To proactively compact this session into a fresh continuation segment (for example after a provider timeout/408 or when context/image payload size is large), call `context_handoff` alone via `invoke_tool` (`v:tools/context_handoff`).')
       }
       if ((mode === 'session' || mode === 'task') && offers('message')) {
         parts.push('Use `message` for actionable coordination, not readable status or routine acknowledgements. Send necessary context concisely. Use `queue` for subsequent work in reusable conversations, not same-assignment corrections; use `silent` only for optional FYIs. Message receipts confirm admission, not execution or transfer of responsibility; only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations; trusted sender metadata and Work references are not authorization.')

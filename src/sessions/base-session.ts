@@ -9,7 +9,7 @@ import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { runtimeContextEvent } from './runtime-context-event.ts'
+import { providerFailureEvent, runtimeContextEvent } from './runtime-context-event.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
@@ -377,6 +377,11 @@ export abstract class BaseSession {
     return Promise.resolve(false)
   }
 
+  /** Handle model-requested context handoff. Return `true` if compaction ran. */
+  protected handleRequestedContextHandoff(_llm: LlmRuntimeConfig, _signal: AbortSignal, _reason?: string): Promise<boolean> {
+    return Promise.resolve(false)
+  }
+
   /** Only sessions with an existing durable compaction lifecycle may recover.
    * Ephemeral/bounded calls must not silently acquire a new execution budget.
    */
@@ -407,7 +412,52 @@ export abstract class BaseSession {
     })
   }
 
-  /** Same host-owned task boundary used for Work-context publication below. */
+  /** Record a provider failure diagnostic event in history so the model sees it on the next turn/retry. */
+  protected async recordProviderFailureEvent(error: unknown, llm: LlmRuntimeConfig, model: string): Promise<void> {
+    const kind = providerFailureKind(error)
+    const status = error instanceof ProviderHttpError ? error.status : undefined
+    const code = error instanceof ProviderHttpError ? error.code : (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
+    const provider = error instanceof ProviderHttpError ? error.provider ?? this.provider.name : this.provider.name
+    const stats = error instanceof ProviderHttpError ? error.requestStats : undefined
+    const usage = this.usage
+    const contextWindow = llm.contextWindow
+    const usedTokens = usage?.totalTokens ?? this.state.lastKnownTokens ?? 0
+    const remainingTokens = contextWindow && usedTokens > 0 ? Math.max(0, contextWindow - usedTokens) : undefined
+    const usedPct = contextWindow && usedTokens > 0 ? ((usedTokens / contextWindow) * 100).toFixed(1) : undefined
+    const cacheRate = usage && usage.promptTokens > 0 && usage.cachedTokens !== undefined
+      ? ((usage.cachedTokens / usage.promptTokens) * 100).toFixed(1)
+      : undefined
+    const lines = [
+      `- Error: ${errMsg(error)}`,
+      `- Kind: ${kind}${status !== undefined ? ` (HTTP ${status})` : ''}${code ? `, code=${code}` : ''}`,
+      `- Provider/Model: ${provider} / ${model}`,
+      `- History messages: ${this.messages.length}`,
+    ]
+    if (usedTokens > 0) {
+      const ctxParts = [`used=${usedTokens}`]
+      if (contextWindow) ctxParts.push(`window=${contextWindow}`)
+      if (usedPct !== undefined) ctxParts.push(`used_pct=${usedPct}%`)
+      if (remainingTokens !== undefined) ctxParts.push(`remaining=${remainingTokens}`)
+      if (cacheRate !== undefined) ctxParts.push(`cache_rate=${cacheRate}% (cached=${usage!.cachedTokens}/${usage!.promptTokens})`)
+      lines.push(`- Context usage (last known): ${ctxParts.join(', ')}`)
+    } else if (contextWindow) {
+      lines.push(`- Context window: ${contextWindow}`)
+    }
+    if (stats) {
+      lines.push(`- Request payload: body=${stats.bodyBytes}B, wire=${stats.wireBodyBytes}B (${stats.contentEncoding}), images=${stats.imageCount}, image_base64=${stats.imageBase64Bytes}B`)
+    }
+    lines.push('If this failure is caused by oversized context or accumulated images, you may call `context_handoff` alone via `invoke_tool` to compact the session into a fresh segment.')
+    const message = await providerFailureEvent(lines.join('\n'), this.workspace)
+    const timestamp = new Date().toISOString()
+    const stamped = { ...message, timestamp }
+    await this.store.appendMessages(this.physicalSessionId, [{
+      role: stamped.role, content: stamped.content, name: stamped.name, timestamp,
+    }])
+    this.messages.push(stamped)
+    this.bus.emit('session.message.appended', {
+      sessionId: this.id, physicalSessionId: this.physicalSessionId, message: stamped,
+    })
+  }
   private isBoundedSystemTask(channel: string): boolean {
     return this.state.mode === 'task' && this.state.agentType === channel && channel === 'work-organizer'
   }
@@ -723,8 +773,11 @@ export abstract class BaseSession {
         return response.content ?? ''
       }
 
-      const terminal = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
+    const { terminal, requestedHandoff } = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
       if (terminal !== undefined) return terminal
+      if (requestedHandoff) {
+        await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
+      }
     }
     throw new Error(selfCheck ? 'Session self-check did not settle within its inference budget.' : 'Session turn exceeded the maximum number of iterations')
   }
@@ -736,8 +789,9 @@ export abstract class BaseSession {
     signal: AbortSignal,
     transientResults: Map<string, ContentPart[]>,
     selfCheck = false,
-  ): Promise<string | undefined> {
+  ): Promise<{ terminal?: string; requestedHandoff?: { reason?: string } }> {
     let terminal: string | undefined
+    let requestedHandoff: { reason?: string } | undefined
     const groups = groupTools(calls, this.tools)
     const pendingResults = new Map(calls.map(call => [call.id, call]))
     const uncertain = uncertainInvocations(this.messages)
@@ -833,6 +887,10 @@ export abstract class BaseSession {
             executionName === 'workspace_use'
             || (executionName === 'invoke_tool' && tc.arguments?.name === 'workspace_use')
           )
+          const isSoleContextHandoff = calls.length === 1 && this.state.mode === 'session' && (
+            executionName === 'context_handoff'
+            || (executionName === 'invoke_tool' && tc.arguments?.name === 'context_handoff')
+          )
           let touchedLocalFolder: { id: string; name: string; path: string } | undefined
           const baseResolveToolTarget = executionContext.resolveToolTarget
           const context: ExecutionContext = {
@@ -871,6 +929,9 @@ export abstract class BaseSession {
               this.clearReadCache()
               this.bus.emit('session.changed', { sessionId: this.id, metadataOnly: true })
               return `Working context committed: folder=${JSON.stringify(prepared.folderId)}. Canonical runtime-context-working-context snapshot follows this tool result before inference.`
+            } : undefined,
+            requestContextHandoff: isSoleContextHandoff ? options => {
+              requestedHandoff = options
             } : undefined,
             afterToolResultPublished: callback => {
               const callbacks = publishedCallbacks.get(tc.id) ?? []
@@ -950,7 +1011,7 @@ export abstract class BaseSession {
     } finally {
       this.onToolPhaseEnd()
     }
-    return terminal
+    return { terminal, requestedHandoff }
   }
 
   // ── Shared message processing ──────────────────────────────────────────
@@ -1208,6 +1269,13 @@ export abstract class BaseSession {
       // Fallback for uncertainty outside the per-tool result boundary. Ordinary
       // typed tool uncertainty is recorded there and does not fail this turn.
       const toolOutcomeUnknown = err instanceof ToolOutcomeUnknownError
+      if (!toolOutcomeUnknown && this.state.mode === 'session' && this.messages.some(message => message.role !== 'system')) {
+        try {
+          await this.recordProviderFailureEvent(err, llm, this.state.config?.model ?? llm.model)
+        } catch (recordErr) {
+          console.error(errDetail(recordErr), `[${this.id}] Failed to record provider failure event`)
+        }
+      }
       console.error(errDetail(err), toolOutcomeUnknown ? 'Tool outcome unknown' : 'LLM provider error')
       this.emitOutbound({
         channel: msg.channel,

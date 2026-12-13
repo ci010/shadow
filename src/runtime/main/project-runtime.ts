@@ -105,6 +105,7 @@ import { KnowledgeService } from '../../knowledge/service.ts'
 import { TopicService } from '../../sessions/topics.ts'
 import { topicsPlugin } from '../../sessions/topic-routes.ts'
 import { UseProjectTool } from '../../tools/use-project.ts'
+import { ContextHandoffTool } from '../../tools/context-handoff.ts'
 import { SessionCreateTool } from '../../tools/session.ts'
 import { runtimeDiscoveryProvider, runtimeIdentityProvider, type RuntimeProviderDeps } from '../../agent/context/runtime.ts'
 import { workspaceProvider } from '../../agent/context/workspace.ts'
@@ -1118,6 +1119,7 @@ export async function createProjectRuntime(
     changed: id => { realtime.invalidateSessions(id); if (id) organizationTopicChanged?.(id) },
   })
   importTool.registerBuiltin('session_create', new SessionCreateTool(topics))
+  importTool.registerBuiltin('context_handoff', new ContextHandoffTool())
   tools.register(new TaskTool(sessions))
   const watermarkTool = new WatermarkTool(workspace, project.id)
   importTool.registerBuiltin('watermark', watermarkTool)

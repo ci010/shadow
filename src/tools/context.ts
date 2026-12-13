@@ -44,6 +44,8 @@ export interface ExecutionContext extends MessageContext {
   soleDirectToolCall?: boolean
   /** Host-only sole-call boundary; never available to nested scripts or parallel batches. */
   switchProjectFolder?: (prepared: { folderId: string; workdir: import('../sessions/locality.ts').WorkdirRefV2; content: string }) => Promise<string>
+  /** Host-only sole-call boundary to schedule a session context handoff after the tool result is persisted. */
+  requestContextHandoff?: (options: { reason?: string }) => void
   /** Resolved resource identity for explicit-target file-change provenance. */
   fileChangeTarget?: { nodeId: string; workdirId: string; folderId?: string }
   /** Host-only, Project-authorized Folder target lookup. Never interprets display paths. */
