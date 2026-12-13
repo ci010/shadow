@@ -3,8 +3,11 @@
     <div v-for="item in items" :key="item.path" class="message-attachment" :class="`attachment-${item.kind}`">
       <button v-if="item.kind === 'image' && item.url && !failed.has(item.path)" type="button" class="attachment-image-link"
         aria-haspopup="dialog" :aria-label="t('View image: {name}', { name: item.name })"
+        draggable="true"
+        @dragstart="startImageDrag($event, item)" @dragend="endImageDrag"
+        @contextmenu.prevent.stop="openImageMenu($event, item)"
         @click="$emit('preview', { src: item.url, name: item.name, downloadUrl: item.downloadUrl ?? undefined, trigger: $event.currentTarget as HTMLButtonElement })">
-        <img :src="item.url" :alt="item.name" loading="lazy" class="attachment-image" referrerpolicy="no-referrer" @error="failed.add(item.path)">
+        <img :src="item.url" :alt="item.name" loading="lazy" class="attachment-image" referrerpolicy="no-referrer" draggable="false" @error="failed.add(item.path)">
       </button>
       <MediaPlayer v-else-if="(item.kind === 'video' || item.kind === 'audio') && item.url && !failed.has(item.path)"
         :kind="item.kind" :src="item.url" :label="item.name" preload="none"
@@ -37,12 +40,18 @@
     </div>
     <p v-if="revealState.error" class="attachment-error" role="alert">{{ t('Could not show this path in file explorer. It may have moved or been deleted.') }}</p>
     <FilePreviewModal v-if="preview" :api-base="apiBase" :session-id="sessionId" :entry="preview.entry" dir="" :attachment-url="preview.url" @close="preview = undefined" />
+    <ImageContextMenu v-if="imageMenu" :request="imageMenu"
+      :save="downloads.download"
+      :saving="downloads.pending.has(imageMenu.downloadUrl || imageMenu.url)"
+      :save-error="downloads.errors.get(imageMenu.downloadUrl || imageMenu.url)"
+      @close="imageMenu = undefined" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { t } from '../i18n.ts'
 import HoverInfo from './HoverInfo.vue'
+import ImageContextMenu, { type ImageContextMenuRequest } from './ImageContextMenu.vue'
 import MediaPlayer from './MediaPlayer.vue'
 import FilePreviewModal from './files/FilePreviewModal.vue'
 import type { FileEntry } from '../composables/useSessionFiles.ts'
@@ -50,6 +59,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useFileDownload } from '../composables/useFileDownload.ts'
 import { canRevealAttachment, createAttachmentReveal } from '../attachment-reveal.ts'
 import { buildMediaUrl } from '../media-url.ts'
+import { imageFileFromElement, startMediaImageDrag } from '../media-image-actions.ts'
 import { useMobileResources } from '../mobile-resources.ts'
 import { attachmentExtension, attachmentKind, attachmentName } from '../message-attachments.ts'
 import type { ImagePreview } from '../image-viewer.ts'
@@ -68,7 +78,32 @@ const items = computed(() => props.paths.map(path => ({
   downloadUrl: resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path, true)),
 })))
 const preview = ref<{ url: string; entry: FileEntry }>()
+const imageMenu = ref<ImageContextMenuRequest>()
+let releaseImageDrag: (() => void) | undefined
 type Item = typeof items.value[number]
+function openImageMenu(event: MouseEvent, item: Item) {
+  if (!item.url) return
+  imageMenu.value = { event, url: item.url, downloadUrl: item.downloadUrl ?? undefined, name: item.name }
+}
+function endImageDrag() {
+  releaseImageDrag?.()
+  releaseImageDrag = undefined
+}
+function startImageDrag(event: DragEvent, item: Item) {
+  if (!event.dataTransfer || !item.url) {
+    event.preventDefault()
+    return
+  }
+  const container = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  const img = container?.querySelector<HTMLImageElement>('img.attachment-image')
+  const file = img ? imageFileFromElement(img, item.name) : undefined
+  if (!file) {
+    event.preventDefault()
+    return
+  }
+  endImageDrag()
+  releaseImageDrag = startMediaImageDrag(event.dataTransfer, `media:${props.sessionId}:${item.path}`, file)
+}
 function openAttachment(item: Item) {
   if (!item.url) return
   preview.value = { url: item.url, entry: { name: item.name, ext: item.extension ? `.${item.extension}` : '', type: 'file', size: 0, mtime: null } }
@@ -87,9 +122,14 @@ function canReveal(item: Item) {
 }
 watch(() => JSON.stringify([props.apiBase, props.sessionId, props.paths, props.workdir]), () => {
   preview.value = undefined
+  imageMenu.value = undefined
+  endImageDrag()
   revealAction.reset()
 }, { flush: 'sync' })
-onBeforeUnmount(() => revealAction.reset())
+onBeforeUnmount(() => {
+  endImageDrag()
+  revealAction.reset()
+})
 async function reveal(item: Item) {
   if (canReveal(item) && item.url) await revealAction.run(item.path, item.url)
 }

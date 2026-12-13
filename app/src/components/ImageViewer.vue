@@ -28,6 +28,7 @@
           @image-context="emit('image-context', $event)" @image-busy="emit('image-busy', $event)" />
         <div v-else-if="status !== 'error'" class="image-viewer-canvas">
           <img :key="attempt" :src="resources.resolve(image.src)" :alt="image.name" :class="{ loading: status === 'loading' }" referrerpolicy="no-referrer"
+            @contextmenu.prevent.stop="openImageMenu($event)"
             @load="status = 'ready'" @error="status = 'error'">
         </div>
         <p v-if="!image.localFile && status === 'loading'" class="image-viewer-status" role="status">{{ t('Loading image...') }}</p>
@@ -37,6 +38,11 @@
         </div>
       </div>
     </dialog>
+    <ImageContextMenu v-if="imageMenu" :request="imageMenu"
+      :save="downloads.download"
+      :saving="downloads.pending.has(imageMenu.downloadUrl || imageMenu.url)"
+      :save-error="downloads.errors.get(imageMenu.downloadUrl || imageMenu.url)"
+      @close="imageMenu = undefined" />
   </Teleport>
 </template>
 
@@ -48,6 +54,7 @@ import type { ImagePreview } from '../image-viewer.ts'
 import { useMobileResources } from '../mobile-resources.ts'
 
 import ImageAnnotationPreview from './files/ImageAnnotationPreview.vue'
+import ImageContextMenu, { type ImageContextMenuRequest } from './ImageContextMenu.vue'
 import type { ImageContextUpdate, ImageContextBusy } from '../image-context.ts'
 
 const props = defineProps<{ image: ImagePreview; contextKey?: string; editable?: boolean }>()
@@ -62,6 +69,12 @@ const titleId = useId()
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const actualSize = ref(false)
 const attempt = ref(0)
+const imageMenu = ref<ImageContextMenuRequest>()
+function openImageMenu(event: MouseEvent) {
+  const url = resources.resolve(props.image.src)
+  if (!url) return
+  imageMenu.value = { event, url, downloadUrl: downloadUrl.value ?? undefined, name: props.image.name }
+}
 let trigger: HTMLElement | undefined
 let outsideStart = false
 let closing = false
