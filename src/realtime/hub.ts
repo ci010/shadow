@@ -1,3 +1,4 @@
+import type { GenerationEvent, GenerationPreview } from '../shared/generation-preview.ts'
 import { projectionKinds, projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 import { presenceReportSchema, type PresenceReport } from '../sessions/presence.ts'
 import { randomUUID } from 'node:crypto'
@@ -26,7 +27,12 @@ export interface RealtimePublisher {
   invalidateResource?(resource: RealtimeResource): void
   close(): void
 }
+interface GenerationPublisher {
+  generation(sessionId: string, payload: GenerationEvent): void
+}
 interface Project {
+  /** null means access denied; undefined means no active preview. */
+  generation?: (sessionId: string) => GenerationPreview | null | undefined
   presence?: (report: PresenceReport) => void
   projection?: ProjectionReader
   conversation?: (sessionId: string) => Promise<{ data?: unknown; error?: string }>
@@ -34,6 +40,7 @@ interface Project {
   tails: Map<TelemetryKind, { startedAt: number; count: number; timer: ReturnType<typeof setInterval> }>
 }
 interface Client {
+  authorizeGeneration?: (topic: RealtimeTopic) => boolean
   topics: RealtimeTopic[]
   conversationTopics?: Set<string>
   keys: Set<string>
@@ -101,11 +108,11 @@ export class RealtimeHub {
     }
   }
 
-  registerProject(projectId: string, telemetry?: RealtimeTelemetry, conversation?: Project['conversation'], presence?: Project['presence'], projection?: ProjectionReader): RealtimePublisher {
+  registerProject(projectId: string, telemetry?: RealtimeTelemetry, conversation?: Project['conversation'], presence?: Project['presence'], projection?: ProjectionReader, generation?: Project['generation']): RealtimePublisher & GenerationPublisher {
     if (this.closed || !isRealtimeTopic({ kind: 'sessions', projectId }) || this.projects.has(projectId)) {
       throw new TypeError('Invalid or duplicate realtime project')
     }
-    const project: Project = { telemetry, conversation, presence, projection, tails: new Map() }
+    const project: Project = { telemetry, conversation, presence, projection, generation, tails: new Map() }
     this.mutation++
     this.projects.set(projectId, project)
     for (const client of this.clients) {
@@ -116,6 +123,27 @@ export class RealtimeHub {
       activeChatSessions: () => active() ? [...new Set([...this.clients].flatMap(client =>
         client.topics.flatMap(topic => topic.kind === 'chat' && topic.projectId === projectId &&
           client.conversationTopics?.has(realtimeTopicKey(topic)) ? [topic.sessionId] : [])))] : [],
+      generation: (sessionId, payload) => {
+        if (!active() || !generation) return
+        const topic = { kind: 'chat', projectId, sessionId } as const
+        if (!isRealtimeTopic(topic)) return
+        const key = realtimeTopicKey(topic)
+        let frame: Uint8Array | undefined
+        for (const client of this.clients) {
+          if (!client.keys.has(key) || client.authorizeGeneration?.(topic) === false) continue
+          if (!frame) {
+            // Check current ownership/access once, only for observed streams.
+            const current = generation(sessionId)
+            if (current === null) return
+            if (payload.kind === 'snapshot' || payload.kind === 'delta') {
+              const { responseId, attemptId, sequence } = payload.preview
+              if (!current || current.responseId !== responseId || current.attemptId !== attemptId || current.sequence !== sequence) return
+            }
+            frame = this.generationFrame(topic, payload)
+          }
+          client.send(frame)
+        }
+      },
       chat: (sessionId, payload, requestId) => {
         if (active()) this.publish({ kind: 'chat', projectId, sessionId }, payload, requestId)
       },
@@ -163,6 +191,22 @@ export class RealtimeHub {
 
   private frame(envelope: RealtimeEnvelope): Uint8Array {
     return this.encoder.encode(`${envelope.type === 'event' ? `id: ${envelope.cursor}\n` : ''}event: realtime\ndata: ${JSON.stringify(envelope)}\n\n`)
+  }
+
+  // Advance the transport cursor for deduplication, not the mutation fence or
+  // journal: reconnects reconcile ephemeral state after ordinary history replay.
+  private generationFrame(topic: RealtimeTopic, payload: GenerationEvent) {
+    return this.frame({ type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload })
+  }
+
+  private syncGeneration(client: Client, topic: RealtimeTopic) {
+    if (topic.kind !== 'chat') return
+    const read = this.projects.get(topic.projectId)?.generation
+    if (!read || client.authorizeGeneration?.(topic) === false) return
+    const preview = read(topic.sessionId)
+    client.send(this.generationFrame(topic, preview
+      ? { event: 'generation', kind: 'snapshot', preview }
+      : { event: 'generation', kind: 'reset' }))
   }
 
   private publish(topic: RealtimeTopic, payload: unknown, requestId?: string): void {
@@ -390,7 +434,7 @@ export class RealtimeHub {
       for (const key of active.keys()) remove(key)
     }
     const client: Client = {
-      topics: [], keys: new Set(), conversationTopics: new Set(),
+      topics: [], keys: new Set(), conversationTopics: new Set(), authorizeGeneration: authorizeTopic,
       // Clients share the journal's serialized events; unwrap the SSE framing.
       send: frame => {
         const text = decoder.decode(frame)
@@ -581,8 +625,28 @@ export class RealtimeHub {
           ack.projections ??= []
           ack.projections.push({ topic, snapshot: { event: 'snapshot', ...value } })
         }
+        // Last synchronous read, after *all* async projections and immediately
+        // before the ACK. Deltas during opening never require a history retry.
+        for (const entry of ack.conversations ?? []) {
+          const { topic, data } = entry
+          if (topic.kind !== 'chat' || !data || typeof data !== 'object') continue
+          const read = this.projects.get(topic.projectId)?.generation
+          if (!read) continue
+          if (!authorizeTopic(topic)) {
+            delete entry.data
+            entry.error = 'conversation_unavailable'
+          } else entry.data = { ...data, generation: read(topic.sessionId) ?? null }
+        }
         ack.cursor = this.cursor
-        send(JSON.stringify(ack))
+        if (!send(JSON.stringify(ack))) return
+        // Include failed opens even on previously added topics: a capability
+        // discovery ACK can precede observer initialization.
+        const reconcile = new Set(ack.added.map(({ topic }) => realtimeTopicKey(topic)))
+        for (const { topic, error } of ack.conversations ?? []) if (error) reconcile.add(realtimeTopicKey(topic))
+        for (const key of reconcile) {
+          const topic = desired.get(key)?.topic
+          if (topic && !opening.has(key)) this.syncGeneration(client, topic)
+        }
         if (unstableBatch) for (const topic of projectionTopics) if (desired.has(realtimeTopicKey(topic)) && this.projects.has(topic.projectId)) {
           retryProjection(topic)
         }
@@ -609,7 +673,7 @@ export class RealtimeHub {
     })
   }
 
-  connect(topics: RealtimeTopic[], signal: AbortSignal, cursor?: string): Response {
+  connect(topics: RealtimeTopic[], signal: AbortSignal, cursor?: string, authorizeGeneration?: Client['authorizeGeneration']): Response {
     if (this.closed) return Response.json({ error: 'realtime_stopping' }, { status: 503 })
     // Also validate direct callers; the HTTP route is not the trust boundary.
     topics = parseRealtimeTopics(JSON.stringify(topics))
@@ -635,9 +699,10 @@ export class RealtimeHub {
           const unavailable = topics.filter(topic => topic.kind !== 'projects' && !this.projects.has(topic.projectId))
           if (unavailable.length) client.send(this.frame({ type: 'unavailable', cursor: this.cursor, topics: unavailable }))
           client.send(this.frame({ type: 'ready', cursor: this.cursor }))
+          for (const topic of topics) this.syncGeneration(client, topic)
         }
         client = {
-          topics, keys: new Set(topics.map(realtimeTopicKey)),
+          topics, keys: new Set(topics.map(realtimeTopicKey)), authorizeGeneration,
           close: error => {
             if (ended) return
             ended = true
@@ -746,6 +811,12 @@ export function registerRealtimeRoute(
     let topics: RealtimeTopic[]
     try { topics = parseRealtimeTopics(c.req.query('topics')) }
     catch { return c.json({ error: 'Invalid realtime topics' }, 400) }
-    return hub.connect(topics, c.req.raw.signal, c.req.query('cursor') ?? c.req.header('Last-Event-ID'))
+    // Bind the already authenticated SSE request to the same topic checks
+    // as WS (including its request-scoped owner identity). Mobile SSE owners
+    // may be authorized by authorizeTopic without a socket upgrade grant.
+    const request = c.req.raw
+    if (socketAccess && topics.some(topic => topic.kind === 'chat')) await socketAccess.authorize(request)
+    return hub.connect(topics, request.signal, c.req.query('cursor') ?? c.req.header('Last-Event-ID'),
+      socketAccess && (topic => socketAccess.authorizeTopic(request, topic)))
   })
 }

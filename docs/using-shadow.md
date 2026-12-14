@@ -552,6 +552,21 @@ conversation. Owned task/call executions open in the child pane; independent
 sessions open as the selected conversation. Expanding message or tool details
 does not navigate.
 
+During a Web chat, **Live preview** shows incoming text before the answer is
+complete. A supported model can also show a collapsible public reasoning summary
+and tool argument progress. Expand **Write preview (read-only)** to inspect the
+beginning of a proposed file edit. Neither the preview nor an arguments-ready
+indicator means a tool has run. Links, options and attachments become interactive
+only in the confirmed message. Stop or a retry removes the interrupted preview;
+reopening the chat can restore an active one. When a provider returns only a
+complete reply, it appears normally without an incremental preview.
+
+In usage diagnostics, request latency can also show time to response headers,
+first tool delta, longest visible text gap and generation duration. The gap is
+between received text chunks, not individual model tokens. Absent observations
+are not zero. Speed uses the final successful attempt's output token count and
+elapsed time after first visible text, not a sum across earlier video rounds.
+
 Text selection is opt-in across the web and desktop UI. Message bodies
 (including streaming responses and expanded reasoning), tool arguments/results,
 source and diff previews, knowledge/document content, and diagnostic details

@@ -555,9 +555,28 @@ and session cron keep their existing directed/EventService paths.
 mailbox inputs and reply addresses. These are in-memory contracts, not a new
 storage format, public producer API, durable queue or deduplication guarantee.
 
-This is an iterative conversation loop, not a durable workflow DAG. A frontend
-SSE activity stream does not mean every provider is token-streaming to the UI:
-the common loop works with completed `chat` responses and tool events.
+This is an iterative conversation loop, not a durable workflow DAG. The common
+loop still consumes completed `chat` responses. During interactive Web and
+Web-owned task inference, `GenerationDraft` observes public text, explicit
+reasoning summaries and tool progress. Responses and DeepSeek Account already
+receive SSE; Chat Completions and Anthropic request SSE for these previews and
+can consume a JSON reply to the same request. The preview does not execute tools,
+feed prompts, update history, produce ordinary channel messages or issue requests.
+HTTP retries and native media continuations start distinct attempts. Only a
+validated completed response goes through the existing normalization, tool,
+usage, persistence and outbound paths. Non-Web channels, calls, automatic work,
+self-checks, compaction and internal inference do not publish drafts.
+
+The live chat topic carries `generation` snapshots, sequenced deltas and
+clear/reset events. Preview traffic is outside the replay journal and projection
+invalidation fence. Authorized conversation opens and reconnects synchronize
+from the current session's in-memory snapshot. Clients ignore stale attempts
+and do not splice text across a sequence gap. The first chunk is immediate;
+later batches are coalesced over 80 ms, with periodic full snapshots. Preview
+limits (UTF-16 units) are 65,536 for text, 8,192 for summaries, and 4,096 for
+`write.content` per tool, with up to 16 tools. The final answer is independent
+of these display limits. Provider timing observations are stored as optional
+fields on the existing model usage attempts, never as per-token records.
 
 The renderer uses an application-owned, per-Main connection pool
 (`app/src/live-client.ts`, `app/src/composables/useLiveClient.ts`). Its

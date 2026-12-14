@@ -32,7 +32,7 @@
             </div>
             <div class="scroll" tabindex="0" :aria-label="t('Request latency')">
               <table><caption>{{ t('Request latency') }}</caption><thead><tr><th scope="col">{{ t('Measurement') }}</th><th scope="col">P50</th><th scope="col">P95</th><th scope="col">{{ t('Samples') }}</th></tr></thead>
-                <tbody><tr v-for="entry in latency" :key="entry.key"><th scope="row">{{ t(entry.label) }}</th><td>{{ milliseconds(project.quality[entry.key].p50Ms) }}</td><td>{{ milliseconds(project.quality[entry.key].p95Ms) }}</td><td>{{ number(project.quality[entry.key].samples) }}</td></tr></tbody>
+                <tbody><tr v-for="entry in detailLatency" :key="entry.key"><th scope="row">{{ t(entry.label) }}</th><td>{{ milliseconds(entry.p50Ms) }}</td><td>{{ milliseconds(entry.p95Ms) }}</td><td>{{ number(entry.samples) }}</td></tr></tbody>
               </table>
             </div>
             <div class="scroll" tabindex="0" :aria-label="t('Token telemetry')">
@@ -66,7 +66,19 @@ type Dimension = typeof dimensions[number]['key']
 type Quality = NonNullable<ProjectUsage['requestQuality']>
 type QualityRow = { id: string; name: string; calls?: number; rate?: Quality['outputRate'] }
 const groups = reactive<Record<Chart, Dimension>>({ outcomes: 'model', latency: 'model', speed: 'model' })
-const latency = [{ key: 'firstText', label: 'First streamed text' }, { key: 'queue', label: 'Queue latency' }, { key: 'duration', label: 'Request duration' }] as const
+const latency = [
+  { key: 'firstText', label: 'First streamed text' },
+  { key: 'queue', label: 'Queue latency' },
+  { key: 'duration', label: 'Request duration' },
+  { key: 'headers', label: 'Time to response headers' },
+  { key: 'firstTool', label: 'Time to first tool delta' },
+  { key: 'maxTextGap', label: 'Longest text gap' },
+  { key: 'generation', label: 'Text generation duration' },
+] as const
+const detailLatency = computed(() => latency.flatMap(entry => {
+  const data = project.value?.quality?.[entry.key]
+  return data ? [{ ...entry, ...data }] : []
+}))
 const latencyOptions = latency.flatMap(item => (['p50Ms', 'p95Ms'] as const).map(field => ({ ...item, field, percentile: field === 'p50Ms' ? 'P50' : 'P95' })))
   .map(item => ({ ...item, measurement: item.key, key: `${item.key}:${item.field}` }))
 const latencyMetric = ref('firstText:p50Ms')
@@ -84,7 +96,7 @@ function chartRows(chart: Chart) {
       const name = splitByProject && scopedProjects.value.length > 1 ? `${row.name} · ${projectName}` : row.name
       const id = splitByProject ? JSON.stringify([project.id, row.id]) : row.id
       if (chart === 'outcomes') return row.quality.outcomes.map(entry => ({ id: `${id}:${entry.outcome}`, name: `${name} · ${outcome(entry.outcome)}`, calls: entry.requests }))
-      const value = chart === 'speed' ? row.quality.outputRate?.tokensPerSecond : row.quality[measurement.measurement][measurement.field]
+      const value = chart === 'speed' ? row.quality.outputRate?.tokensPerSecond : row.quality[measurement.measurement]?.[measurement.field]
       return [{ id, name, calls: value ?? undefined, rate: row.quality.outputRate }]
     })
   })

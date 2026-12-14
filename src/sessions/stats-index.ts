@@ -27,6 +27,13 @@ export const statsIndex = (store: SessionStore) => indexes.get(store)
 const time = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null
 const ms = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
 const text = (v: unknown) => typeof v === 'string' ? v : null
+
+function latencySummary(values: number[]) {
+  values.sort((a, b) => a - b)
+  const quantile = (q: number) => values[Math.ceil(values.length * q) - 1] ?? null
+  return { samples: values.length, p50Ms: quantile(.50), p95Ms: quantile(.95) }
+}
+
 export class StatsIndex {
   readonly db: DatabaseSync
   readonly recall: RecallIndex
@@ -145,7 +152,11 @@ export class StatsIndex {
             Array.isArray(row.attempts) ? JSON.stringify(row.attempts.flatMap(attempt => {
               const durationMs = ms(attempt?.durationMs)
               return durationMs === null || !['success', 'failure', 'cancelled'].includes(attempt?.outcome) ? []
-                : [{ outcome: attempt.outcome, durationMs, firstTextMs: ms(attempt.firstTextMs), mode: ['stream', 'nonstream'].includes(attempt.mode) ? attempt.mode : null }]
+                : [{ outcome: attempt.outcome, durationMs, firstTextMs: ms(attempt.firstTextMs),
+                    mode: ['stream', 'nonstream'].includes(attempt.mode) ? attempt.mode : null,
+                    headersMs: ms(attempt.headersMs) ?? undefined, firstToolMs: ms(attempt.firstToolMs) ?? undefined,
+                    maxTextGapMs: ms(attempt.maxTextGapMs) ?? undefined, generationMs: ms(attempt.generationMs) ?? undefined,
+                    outputTokens: ms(attempt.outputTokens) ?? undefined }]
             })) : null, text(row.textObservation), provider, parsed?.provider && parsed.provider === provider ? parsed.model : model)
         } else if (row.role === 'assistant' && Array.isArray(row.tool_calls)) {
           for (const call of row.tool_calls) if (typeof call?.id === 'string') {
@@ -296,20 +307,39 @@ export class StatsIndex {
       output: row.output as number | null, total: row.total as number | null, tools: Number(tools.calls),
       tracked: !!this.db.prepare('SELECT 1 FROM model WHERE session=? LIMIT 1').get(session) }
   }
-  private outputRate(asOf: number, from: number, scope?: QualityScope) {
+  private attemptQuality(asOf: number, from: number, scope?: QualityScope) {
     const { where, args } = qualityFilter(asOf, from, scope)
-    // Use the successful attempt's own clock, not the logical duration (which can include retries).
-    const row = this.db.prepare(`WITH streams AS (
-      SELECT json_extract(usage,'$.completionTokens') AS tokens,
-        json_extract(attempts,'$[#-1].durationMs') - json_extract(attempts,'$[#-1].firstTextMs') AS generationMs
-      FROM model ${where} AND outcome='success' AND text_observation='stream_text'
-        AND json_extract(attempts,'$[#-1].outcome')='success'
-    ) SELECT count(*) AS samples, total(tokens) AS tokens, total(generationMs) AS generationMs
-      FROM streams WHERE tokens > 0 AND generationMs > 0`).get(...args)!
-    const samples = Number(row.samples)
-    const outputTokens = Number(row.tokens), activeDurationMs = Number(row.generationMs)
+    // Share the throughput scan across all attempt timings, including tool-only responses.
+    const fields = { headersMs: [] as number[], firstToolMs: [] as number[], maxTextGapMs: [] as number[], generationMs: [] as number[] }
+    const timings = Object.entries(fields)
+    let samples = 0, outputTokens = 0, activeDurationMs = 0
+    const rows = this.db.prepare(`SELECT attempts, text_observation, json_extract(usage,'$.completionTokens') AS tokens
+      FROM model ${where} AND outcome='success' AND attempts IS NOT NULL`).iterate(...args)
+    for (const row of rows) {
+      const attempts = JSON.parse(String(row.attempts)) as Row[]
+      const last = attempts.findLastIndex(attempt => attempt.outcome === 'success')
+      const attempt = attempts[last]
+      if (!attempt) continue
+      for (const [key, values] of timings) {
+        const value = ms(attempt[key])
+        if (value !== null) values.push(value)
+      }
+      if (row.text_observation !== 'stream_text' || last !== attempts.length - 1) continue
+      // Older single-success requests can use logical usage. For multi-step calls
+      // like native video, that total may include other successful responses.
+      const tokens = ms(attempt.outputTokens) ?? (attempts.some((a, i) => i < last && a.outcome === 'success') ? null : ms(row.tokens))
+      const first = ms(attempt.firstTextMs), duration = ms(attempt.durationMs)
+      if (!tokens || first === null || duration === null || duration <= first) continue
+      samples++
+      outputTokens += tokens
+      activeDurationMs += duration - first
+    }
     const rate = outputTokens / (activeDurationMs / 1000)
-    return { samples, outputTokens, activeDurationMs, tokensPerSecond: samples && Number.isFinite(rate) ? rate : null }
+    return {
+      headers: latencySummary(fields.headersMs), firstTool: latencySummary(fields.firstToolMs),
+      maxTextGap: latencySummary(fields.maxTextGapMs), generation: latencySummary(fields.generationMs),
+      outputRate: { samples, outputTokens, activeDurationMs, tokensPerSecond: samples && Number.isFinite(rate) ? rate : null },
+    }
   }
   requestSummary(asOf: number, from = MIN_AT, scope?: QualityScope): RequestQuality {
     const { where, args } = qualityFilter(asOf, from, scope)
@@ -331,7 +361,7 @@ export class StatsIndex {
       requestsWithInputTokens: Number(cacheRow.requestsWithInputTokens), requestsWithOutputTokens: Number(cacheRow.requestsWithOutputTokens) }
     return { asOf: new Date(asOf).toISOString(), coverage: this.complete ? 'complete' : 'partial', outcomes, textObservations, cache,
       firstText: this.latency(asOf, 'first_text', from, scope), queue: this.latency(asOf, 'queue', from, scope),
-      duration: this.latency(asOf, 'duration', from, scope), outputRate: this.outputRate(asOf, from, scope) }
+      duration: this.latency(asOf, 'duration', from, scope), ...this.attemptQuality(asOf, from, scope) }
   }
   requestProjections(asOf: number, today: number, past7Days: number, month: number, signal?: AbortSignal): RequestQualityByPeriod {
     const period = (from: number) => {

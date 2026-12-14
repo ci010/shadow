@@ -13,6 +13,8 @@ import type {
   ToolCall,
 } from './provider.ts'
 import { providerTransportFailure } from './provider.ts'
+import { chatCompletionStream, chatToolIndex, streamedToolCall } from './chat-completion-stream.ts'
+import { boundedJson, emitDelta, streamRequested } from './streaming.ts'
 import { chatCompletionImages } from './tool-images.ts'
 
 // ---------------------------------------------------------------------------
@@ -68,7 +70,9 @@ export async function openaiChat(params: {
     'llm.input_tools': params.tools.length,
   })
 
+  const stream = streamRequested()
   const body: Record<string, unknown> = {
+    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
     model: params.model,
     messages: sanitizeOutboundMessages(params.providerName === 'agnes'
       // Agnes documents thinking requests, but no Chat reasoning replay contract.
@@ -123,8 +127,14 @@ export async function openaiChat(params: {
 
       if (!res.ok) throw await httpFailure(res, params.providerName ?? 'LLM', params.model, params.signal, prepared.stats)
 
-      observeResponseMode('nonstream')
-      const json = (await res.json()) as any
+      const sse = stream && /^text\/event-stream(?:;|$)/i.test(res.headers.get('content-type') ?? '')
+      observeResponseMode(sse ? 'stream' : 'nonstream')
+      const json = (sse ? await chatCompletionStream(res, params.signal)
+        : stream ? await boundedJson(res, params.signal) : await res.json()) as any
+      if (stream && (json?.error != null || !Array.isArray(json?.choices) || !json.choices.length)) {
+        throw new Error('Invalid Chat Completions response')
+      }
+      const ids = new Set<string>()
 
       const contentParts: string[] = []
       const allToolCalls: ToolCall[] = []
@@ -132,6 +142,11 @@ export async function openaiChat(params: {
       let reasoningText: string | null = null
 
       for (const choice of json.choices ?? []) {
+        if (stream && (!choice?.message || choice.error != null ||
+          (choice.finish_reason != null && !['stop', 'tool_calls'].includes(choice.finish_reason)) ||
+          (choice.finish_reason === 'tool_calls' && !choice.message.tool_calls?.length))) {
+          throw new Error('Incomplete Chat Completions response')
+        }
         if (choice.message?.content) {
           contentParts.push(choice.message.content)
         }
@@ -151,7 +166,7 @@ export async function openaiChat(params: {
         }
         if (choice.message?.tool_calls) {
           for (const tc of choice.message.tool_calls as any[]) {
-            allToolCalls.push({
+            allToolCalls.push(stream ? streamedToolCall(tc, ids) : {
               id: tc.id,
               name: tc.function.name,
               arguments: JSON.parse(tc.function.arguments || '{}'),
@@ -160,6 +175,15 @@ export async function openaiChat(params: {
         }
       }
 
+      if (sse) {
+        // Publish completion only once every call and the full stream validated.
+        for (const [i, choice] of json.choices.entries()) {
+          for (const [j, call] of choice.message.tool_calls.entries()) {
+            emitDelta({ type: 'tool', index: chatToolIndex(i, j), name: call.function.name, done: true })
+          }
+        }
+      }
+      params.signal?.throwIfAborted()
       return {
         content: contentParts.length > 0 ? contentParts.join('\n') : null,
         reasoningContent,
@@ -177,6 +201,8 @@ export async function openaiChat(params: {
           : undefined,
       }
     } catch (err) {
+      // Preserve the shared bounded transport policy. Parser failures are not
+      // transport failures, and each retried attempt starts a fresh preview.
       throw providerTransportFailure(err, phase, params.signal)
     }
   }, params.signal, { scope: providerRetryScope(params.url, params.apiKey), provider: params.providerName, model: params.model })

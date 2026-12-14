@@ -1000,6 +1000,45 @@ test('sidebar tab replacement uses live idle state and preserves unsent composer
 })
 
 
+for (const sessionId of [root, task]) test(`generation stays out of ${sessionId} history and request state`, async t => {
+  const f = fixture(t, false, true)
+  const state = f.mount('a', sessionId).state()
+  const load = sessionId === root ? state.loadDirectChat() : state.loadReadonlySession()
+  const sub = f.subscriptions.find(item => item.kind === 'chat' && !item.closed)!
+  const preview = { turnId: 'turn', responseId: 'turn:0', attemptId: 'first', sequence: 1, startedAt: 1000, text: 'Partial', summary: '', tools: [] }
+  const topic = { kind: 'chat', projectId: 'a', sessionId } as const
+  const snapshot = { chat: { chatId: sessionId.slice(4), currentPhysicalId: 'segment', history: [{ role: 'user', content: 'Prompt' }] }, inputDelivery: [], generation: preview }
+  sub.observer.conversationSnapshot!(snapshot)
+  await load
+  const before = state.currentRequest
+  const refreshes = f.refreshRequests()
+  const event = (payload: Record<string, unknown>) => sub.observer.event({ type: 'event', version: 1, cursor: 'fixture:1', topic, payload })
+  const container = { scrollTop: 100, scrollHeight: 2400, clientHeight: 500 }
+  state.messagesContainer = container
+  state.browseHistory()
+  event({ event: 'generation', kind: 'reset' })
+  assert.equal(state.generationFeed.current.value, null)
+  event({ event: 'generation', kind: 'snapshot', preview })
+  event({ event: 'generation', kind: 'delta', preview: { ...preview, sequence: 2, text: ' draft' } })
+  sub.observer.conversationSnapshot!({ ...snapshot, generation: null }, -1)
+  await Vue.nextTick()
+  await Vue.nextTick()
+  assert.equal(container.scrollTop, 100)
+  assert.equal(state.generationFeed.current.value.text, 'Partial draft')
+  assert.equal(f.refreshRequests(), refreshes)
+  assert.equal(state.currentRequest, before)
+  assert.equal(state.streamContent, '')
+  assert.equal(state.inputText, 'Keep this exact unsent draft')
+  assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt'])
+  event({ event: 'response', content: 'Authoritative', done: true })
+  assert.equal(state.generationFeed.current.value, null)
+  if (sessionId === root) assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt', 'Authoritative'])
+  state.disconnectEventStream()
+  sub.observer.conversationSnapshot!(snapshot)
+  event({ event: 'generation', kind: 'snapshot', preview })
+  assert.equal(state.generationFeed.current.value, null)
+})
+
 test('terminal event replaces transient output with persisted socket history without a resend', async t => {
   const f = fixture(t, false, true)
   const state = f.mount('a').state()

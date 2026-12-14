@@ -8,6 +8,7 @@ import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { DeferredCalls } from './deferred-calls.ts'
+import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
 import { providerFailureEvent, runtimeContextEvent } from './runtime-context-event.ts'
@@ -89,6 +90,16 @@ export abstract class BaseSession {
   protected responseContext: ResponseContext | undefined
   /** Wake output is persisted as history but must never enter platform outbound routing. */
   private suppressWakeOutput = false
+  private generating?: GenerationDraft
+  get generationPreview() { return this.generating?.snapshot }
+
+  private beginPreview(turnId: string, responseId: string, signal: AbortSignal) {
+    const draft = new GenerationDraft(turnId, responseId, payload => {
+      if (draft === this.generating) this.bus.emit('session.generation', { sessionId: this.id, payload })
+    }, signal)
+    this.generating = draft
+    return draft
+  }
   protected messagePersistenceFailed = false
   private boundedSystemTask = false
   private trustedLearningTask = false
@@ -283,6 +294,12 @@ export abstract class BaseSession {
       stampedMessages.push({ ...message, timestamp: now })
     }
     if (!stampedMessages.length) return
+    // Retire the ephemeral copy at the same synchronous boundary at which
+    // history becomes authoritative. Never show both on a reconnect snapshot.
+    if (this.generating && stampedMessages.some(message => message.role === 'assistant')) {
+      this.generating.close()
+      this.generating = undefined
+    }
     this.messages.push(...stampedMessages)
     let savedCount = 0
     try {
@@ -626,6 +643,11 @@ export abstract class BaseSession {
         attributes: traceAttributes,
       })
 
+      // Preview is not an outbound message. Only the validated complete response
+      // below can mutate history, settle the turn or start a tool.
+      using draft = !selfCheck && !this.suppressWakeOutput && !this.tools.boundary &&
+          canPreviewGeneration(this.state, executionContext.channel)
+        ? this.beginPreview(turnId, responseContext?.responseId ?? `${turnId}:${i}`, signal) : undefined
       const response = await withAbort(activeSpan(
         'agent.chat',
         async (chatSpan) => {
@@ -658,7 +680,7 @@ export abstract class BaseSession {
             signal.throwIfAborted()
             if (i === 0) kickoff?.beforeInference()
             const options = { model, maxTokens, temperature, thinking, reasoningEffort }
-            const request = this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
+            const dispatch = () => this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
               ...(nativeMedia.length ? { nativeMedia: nativeMedia.slice(), onNativeMediaRound: () => {
                 signal.throwIfAborted()
                 this.tools.assertSnapshot?.()
@@ -666,6 +688,7 @@ export abstract class BaseSession {
                 budget.take(trustedLearning ? 1 : 0)
               } } : {}),
             })
+            const request = draft ? draft.observe(dispatch) : dispatch()
             // Main handed this exact context to the provider adapter. This is
             // dispatch, not acceptance by the upstream service.
             this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ)
@@ -698,6 +721,9 @@ export abstract class BaseSession {
         span.context,
       ).catch((err) => err as Error), signal)
 
+      // On success keep the preview visible while preparing the final message
+      // (append can run a lengthy compaction). Never keep it through recovery.
+      if (response instanceof Error) draft?.close()
       signal.throwIfAborted()
       if (timeoutRecovery) {
         const failed = response instanceof Error

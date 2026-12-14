@@ -118,7 +118,7 @@
           </div>
           <ConversationSkeleton v-if="loadingHistory && messages.length === 0"
             :active="visible && conversationDocumentVisible && chatRouteActive" />
-          <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
+          <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
           <p v-if="embedded && sessionsError" class="composer-error" role="alert">{{ sessionsError }}</p>
           <p v-if="composerError && (viewingPhysicalId || !isDirectChat)" class="composer-error" role="alert">{{ composerError }}</p>
           <details v-if="unlinkedExecutions.length" class="unlinked-executions history-disclosure">
@@ -269,6 +269,7 @@
             <IoRequestCard v-for="run in ioEarlier" :key="run.id" :run="run" :base="apiBase" />
           </details>
           <p v-if="ioError" class="composer-error" role="alert">{{ t('Capture requests:') }} {{ ioError }}</p>
+          <GenerationPreview v-if="!viewingPhysicalId" :key="activeSessionId" :feed="generationFeed" />
           <!-- Streaming response -->
           <div v-if="streaming && !viewingPhysicalId && (streamContent || streamMedia.length)" class="chat-bubble chat-assistant" :data-search-message-idx="displayMessages.length" role="article" :aria-label="t('Assistant message')">
             <MarkdownContent v-if="streamContent" class="chat-content prose selectable-text" :text="streamContent" :render-content="renderMarkdown" />
@@ -565,6 +566,8 @@
 import { conversationStartKey, type ConversationStartState, type ConversationStartData } from '../conversation-start-context.ts'
 import { parseSessionDetails } from '../session-details.ts'
 import { parseWorkView } from '../work-alignment.ts'
+import GenerationPreview from './GenerationPreview.vue'
+import { createGenerationFeed } from '../generation-feed.ts'
 import { createInitialLiveSnapshot } from '../initial-live-snapshot'
 import { canUseConversationHistory, createConversationSnapshotRefresh } from '../conversation-snapshot-refresh.ts'
 import { createMarkdown } from '../markdown.ts'
@@ -958,6 +961,11 @@ const streamPhase = ref<WorkingStage>()
 const streamContent = ref('')
 const streamTimestamp = ref<string>()
 const streamResponseContext = shallowRef<ResponseContext>()
+const generationFeed = createGenerationFeed()
+const hasPreview = computed(() => !!generationFeed.current.value)
+watch(generationFeed.current, value => {
+  if (value && !viewingPhysicalId.value && !historyBrowsing.value) scrollToBottom()
+})
 const streamMedia = ref<string[]>([])
 const streamingToolCallData = ref<{ name: string; arguments: Record<string, unknown> } | null>(null)
 // Drafts isolate their composer storage by draft owner key so two unsent drafts
@@ -1477,6 +1485,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       if (generation !== undefined && generation !== historyGeneration) return
       if (!isRecord(data) || !isRecord(data.chat) || data.chat.chatId !== chatId || !Array.isArray(data.chat.history)
         || !Array.isArray(data.inputDelivery) || !data.inputDelivery.every(isChatInputDelivery)) return
+      generationFeed.snapshot(data.generation)
       socketInputDelivery = data.inputDelivery
       socketHistoryFallback = false
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery }
@@ -1500,6 +1509,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       bgStreamState = { accumulated: '' }
       streamRequestId = undefined
       resetStreamPresentation()
+      generationFeed.reset()
       snapshot.reset()
       activitySnapshot.reset()
     },
@@ -1507,6 +1517,20 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
     event(envelope) {
       if (eventStream !== subscription || activeSessionId.value !== sessionId || viewingPhysicalId.value) return
       const payload = envelope.payload
+      // Previews also reach read-only execution panes. They must never invalidate
+      // history, admit a request, or enter the authoritative response accumulator.
+      if (isRecord(payload) && payload.event === 'generation') {
+        if (!envelope.requestId || !finishedRequests.has(envelope.requestId)) generationFeed.event(payload)
+        return
+      }
+      const preview = generationFeed.current.value
+      if (preview && isRecord(payload) && (!envelope.requestId || !finishedRequests.has(envelope.requestId))) {
+        if (payload.event === 'turn_finished' && (!payload.turnId || payload.turnId === preview.turnId)) generationFeed.clear()
+        if (payload.event === 'response' || payload.event === undefined || payload.event === 'tool_call') {
+          const context = parseResponseContext(payload.responseContext)
+          if (!context || context.responseId === preview.responseId) generationFeed.clear()
+        }
+      }
       if (isRecord(payload) && payload.event === 'conversation_summary') {
         if (isRecord(payload.data)) {
           const state = conversationStart.value
@@ -1601,6 +1625,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
 }
 
 function closeEventStream(): void {
+  generationFeed.reset()
   socketSnapshotRefresh.failed()
   firstSocketSnapshot = undefined
   socketInputDelivery = undefined

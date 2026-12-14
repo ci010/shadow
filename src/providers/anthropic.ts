@@ -1,3 +1,5 @@
+import { readMessagesStream, validateMessageTools } from './anthropic-stream.ts'
+import { boundedJson, streamRequested } from './streaming.ts'
 import { observeResponseMode } from './request-meter.ts'
 import { httpFailure } from './http-failure.ts'
 import { withProviderRetry, providerRetryScope } from './retry.ts'
@@ -117,6 +119,8 @@ export class AnthropicProvider implements LLMProvider {
       messages: converted,
     }
 
+    const stream = streamRequested()
+    if (stream) body.stream = true
     if (system) body.system = system
     if (tools.length > 0) body.tools = convertTools(tools)
 
@@ -137,8 +141,16 @@ export class AnthropicProvider implements LLMProvider {
         phase = 'response'
         if (!res.ok) throw await httpFailure(res, this.name, model, options.signal)
 
+        if (stream && res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+          observeResponseMode('stream')
+          return await readMessagesStream(res, model, options.signal, this.name)
+        }
         observeResponseMode('nonstream')
-        const json = (await res.json()) as any
+        const json = (stream ? await boundedJson(res, options.signal) : await res.json()) as any
+        if (stream) {
+          options.signal?.throwIfAborted()
+          if (json?.error || !Array.isArray(json?.content)) throw new Error('Invalid Anthropic JSON response')
+        }
 
         let content: string | null = null
         const toolCalls: ToolCall[] = []
@@ -155,6 +167,7 @@ export class AnthropicProvider implements LLMProvider {
           }
         }
 
+        if (stream) validateMessageTools(toolCalls, json.stop_reason)
         return {
           content,
           toolCalls,

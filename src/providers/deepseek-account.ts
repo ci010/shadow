@@ -1,5 +1,6 @@
-import { measureProviderAttempt, observeResponseMode, observeStreamText } from './request-meter.ts'
-import type { ChatMessage, LLMProvider, LLMProviderOptions, LLMResponse, ToolCall } from './provider.ts'
+import { measureProviderAttempt, observeResponseMode } from './request-meter.ts'
+import type { ChatMessage, LLMProvider, LLMProviderOptions, LLMResponse } from './provider.ts'
+import { readMessagesStream } from './anthropic-stream.ts'
 import { ProviderHttpError } from './provider.ts'
 import type { ToolDefinition } from '../tools/tool.ts'
 import { DEEPSEEK_INFERENCE, type DeepSeekAccountAuth } from './deepseek-account-auth.ts'
@@ -54,40 +55,6 @@ export function deepseekAccountRequest(messages: ChatMessage[], tools: ToolDefin
   }
 }
 
-/** Strict, bounded SSE framing. CR/LF boundaries and arbitrary UTF-8 chunks are supported. */
-async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<Record<string, any>> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let frame: string[] = []
-  const abort = () => { void reader.cancel().catch(() => {}) }
-  signal.addEventListener('abort', abort, { once: true })
-  try {
-    while (true) {
-      signal.throwIfAborted()
-      const next = await reader.read()
-      signal.throwIfAborted()
-      buffer += next.done ? decoder.decode() : decoder.decode(next.value, { stream: true })
-      if (buffer.length > 4 * 1024 * 1024) throw new Error('DeepSeek Account SSE frame too large')
-      let end: number
-      while ((end = buffer.search(/[\r\n]/)) >= 0) {
-        if (buffer[end] === '\r' && end === buffer.length - 1 && !next.done) break
-        const line = buffer.slice(0, end)
-        buffer = buffer.slice(end + (buffer.slice(end, end + 2) === '\r\n' ? 2 : 1))
-        if (line) { frame.push(line); if (frame.join('\n').length > 4 * 1024 * 1024) throw new Error('DeepSeek Account SSE frame too large'); continue }
-        const data = frame.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
-        const eventName = frame.find(line => line.startsWith('event:'))?.slice(6).trim()
-        frame = []
-        if (!data) continue
-        const event = JSON.parse(data) as Record<string, any>
-        if (!event || typeof event !== 'object' || typeof event.type !== 'string' || (eventName && eventName !== event.type)) throw new Error('Malformed DeepSeek Account SSE event')
-        yield event
-      }
-      if (next.done) break
-    }
-  } finally { signal.removeEventListener('abort', abort); await reader.cancel(); reader.releaseLock() }
-}
-
 export class DeepSeekAccountProvider implements LLMProvider {
   readonly name = 'deepseek-account'
   constructor(private readonly auth: DeepSeekAccountAuth, private readonly request: typeof fetch = fetch) {}
@@ -113,68 +80,6 @@ export class DeepSeekAccountProvider implements LLMProvider {
       throw new ProviderHttpError(response.status, 'DeepSeek Account request rejected', response.status === 401 ? 'ACCOUNT_TOKEN_INVALID' : undefined, { provider: this.name })
     }
     observeResponseMode('stream')
-    if (!response.body) throw new Error('DeepSeek Account response body missing')
-    const blocks = new Map<number, { type: string; text: string; id?: string; name?: string; input?: Record<string, unknown>; json: string; stopped: boolean }>()
-    const result: LLMResponse = { content: null, toolCalls: [], model: options.model }
-    let started = false
-    let stopped = false
-    let usage: Record<string, number> = {}
-    for await (const event of events(response.body, signal)) {
-      if (event.type === 'error') throw new Error('DeepSeek Account stream reported an error')
-      if (event.type === 'ping') continue
-      if (event.type === 'message_start') {
-        if (started || !event.message || typeof event.message !== 'object') throw new Error('Malformed DeepSeek Account message start')
-        started = true
-        result.model = typeof event.message.model === 'string' ? event.message.model : options.model
-        usage = { ...event.message.usage }
-      } else if (event.type === 'content_block_start') {
-        if (!started || !Number.isSafeInteger(event.index) || event.index < 0 || blocks.has(event.index) || blocks.size >= 1024) throw new Error('Malformed DeepSeek Account block start')
-        const block = event.content_block
-        if (!block || !['text', 'thinking', 'tool_use'].includes(block.type) || (block.type === 'text' && typeof block.text !== 'string') || (block.type === 'thinking' && typeof block.thinking !== 'string')) throw new Error('Unsupported DeepSeek Account content block')
-        if (block.type === 'text') observeStreamText(block.text)
-        blocks.set(event.index, { type: block.type, text: block.text ?? block.thinking ?? '', id: block.id, name: block.name, input: block.input, json: '', stopped: false })
-      } else if (event.type === 'content_block_delta') {
-        const block = blocks.get(event.index)
-        if (!block || block.stopped) throw new Error('Malformed DeepSeek Account block delta')
-        const delta = event.delta
-        if (delta?.type === 'text_delta' && block.type === 'text' && typeof delta.text === 'string') { block.text += delta.text; observeStreamText(delta.text) }
-        else if (delta?.type === 'thinking_delta' && block.type === 'thinking' && typeof delta.thinking === 'string') block.text += delta.thinking
-        else if (delta?.type === 'input_json_delta' && block.type === 'tool_use' && typeof delta.partial_json === 'string') block.json += delta.partial_json
-        else if (delta?.type !== 'signature_delta') throw new Error('Malformed DeepSeek Account delta')
-        if (block.text.length + block.json.length > 8 * 1024 * 1024) throw new Error('DeepSeek Account output block too large')
-      } else if (event.type === 'content_block_stop') {
-        const block = blocks.get(event.index)
-        if (!block || block.stopped) throw new Error('Malformed DeepSeek Account block stop')
-        block.stopped = true
-      } else if (event.type === 'message_delta') {
-        usage = { ...usage, ...event.usage }
-      } else if (event.type === 'message_stop') {
-        if (!started || [...blocks.values()].some(block => !block.stopped)) throw new Error('Incomplete DeepSeek Account message')
-        stopped = true
-        break
-      } else throw new Error('Unsupported DeepSeek Account SSE event')
-    }
-    signal.throwIfAborted()
-    if (!stopped) throw new Error('DeepSeek Account stream ended before message_stop')
-    for (const [, block] of [...blocks].sort(([a], [b]) => a - b)) {
-      if (block.type === 'text') result.content = (result.content ?? '') + block.text
-      if (block.type === 'thinking') result.reasoningContent = (result.reasoningContent ?? '') + block.text
-      if (block.type === 'tool_use') {
-        const input: unknown = block.json ? JSON.parse(block.json) : block.input
-        if (!block.id || !block.name || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Malformed DeepSeek Account tool call')
-        result.toolCalls.push({ id: block.id, name: block.name, arguments: input } as ToolCall)
-      }
-    }
-    const count = (name: string) => {
-      if (usage[name] === undefined) return 0
-      if (!Number.isSafeInteger(usage[name]) || usage[name]! < 0) throw new Error('Malformed DeepSeek Account usage')
-      return usage[name]!
-    }
-    const cachedTokens = count('cache_read_input_tokens')
-    const cacheWriteTokens = count('cache_creation_input_tokens')
-    const promptTokens = count('input_tokens') + cachedTokens + cacheWriteTokens
-    const completionTokens = count('output_tokens')
-    result.usage = { costIncomplete: true, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, cachedTokens, cacheWriteTokens }
-    return result
+    return readMessagesStream(response, options.model, signal, this.name)
   }
 }

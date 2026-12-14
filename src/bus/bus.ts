@@ -40,6 +40,7 @@ export interface BusTopics {
   'session.input.accepted': AcceptedSessionInput
   'session.message.appended': { sessionId: string; physicalSessionId: string; message: ChatMessage }
   'session.web-input.changed': { sessionId: string }
+  'session.generation': { sessionId: string; payload: import('../shared/generation-preview.ts').GenerationEvent }
   'session.turn.finished': SessionTurnFact
   'session.turn.started': Pick<SessionTurnFact, 'sessionId' | 'turnId' | 'inputId' | 'source'>
   'session.provider.waiting': { sessionId: string; wait: import('../providers/retry.ts').RateLimitWait | undefined }

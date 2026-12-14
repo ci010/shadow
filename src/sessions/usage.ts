@@ -98,6 +98,10 @@ export function usageProvider(
       }
       const usage = parseTokenUsage(response.usage)
       last = meter.attempts.at(-1)
+      // One logical request may include several billed video rounds. Throughput
+      // must pair the last attempt's clock with only its own output tokens.
+      const finalUsage = response.contextUsage ?? (meter.attempts.filter(a => a.outcome === 'success').length === 1 ? usage : null)
+      if (last?.outcome === 'success' && finalUsage && parseTokenUsage(finalUsage)) last.outputTokens = finalUsage.completionTokens
       await record(usage, response.usage !== undefined && !usage ? 'failure' : 'success', !response.content?.trim() && response.toolCalls.length > 0)
       if (response.usage !== undefined && !usage) throw new Error('The model returned invalid token usage.')
       return response

@@ -383,6 +383,14 @@ export async function createProjectRuntime(
   }, topic => {
     if (!projectionReader) throw new Error('Project projections are initializing')
     return projectionReader(topic)
+  }, sessionId => {
+    const allowed = activeConfig.channels.web?.allowFrom
+    if (!activitySource || (allowed?.length && !allowed.includes('web-user'))) return null
+    const session = activitySource.getActiveSession(sessionId)
+    // getActiveSession resolves aliases; the live topic must be the exact owner.
+    if (session && session.id !== sessionId) return null
+    try { activitySource.assertFolderAccess(sessionId) } catch { return null }
+    return session?.generationPreview
   })
   const closeRealtime = () => {
     realtime.close()
@@ -395,6 +403,10 @@ export async function createProjectRuntime(
   }))
   cleanup.push(mainCluster.observeInventory(() => realtime.invalidateResource?.('nodes')))
   cleanup.push(observeSessionInvalidations(bus, realtime))
+  const generationSubscription = bus.on('session.generation', ({ sessionId, payload }) => {
+    realtime.generation(sessionId, payload)
+  })
+  cleanup.push(() => bus.off(generationSubscription))
   const deliverySubscription = bus.on('session.web-input.changed', ({ sessionId }) => {
     realtime.chat(sessionId, { event: 'input_delivery_changed' })
   })

@@ -25,7 +25,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
     const physical = physicalSessionId(state)
     const timestamp = '2026-10-10T12:00:00Z'
     const model = { type: 'model_usage', sessionId: 's', id: 'm', timestamp, model: 'fixture@account', durationMs: 200, firstTextMs: 40, queueMs: 30, outcome: 'success', textObservation: 'stream_text',
-      attempts: [{ outcome: 'failure', durationMs: 60, mode: 'stream' }, { outcome: 'success', durationMs: 100, firstTextMs: 40, mode: 'stream' }],
+      attempts: [{ outcome: 'failure', durationMs: 60, mode: 'stream' }, { outcome: 'success', durationMs: 100, firstTextMs: 40, headersMs: 12, generationMs: 60, mode: 'stream' }],
       usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12, cachedTokens: 0, cacheWriteTokens: 2, costs: [{ currency: 'USD', amount: 0.1 }] } }
     await source.init()
     try {
@@ -62,6 +62,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
       const periods = projectUsageSchema.parse(usage).requestQualityByPeriod!
       assert.deepEqual(periods.total.models.map(({ provider, model }) => [provider, model]), [['account', 'fixture']])
       assert.equal(periods.today.models[0]?.quality.outcomes[0]?.outcome, 'cancelled')
+      assert.deepEqual(periods.total.headers, { samples: 1, p50Ms: 12, p95Ms: 12 })
+      assert.deepEqual(periods.total.models[0]?.quality.generation, { samples: 1, p50Ms: 60, p95Ms: 60 })
+      assert.deepEqual(periods.today.headers, { samples: 0, p50Ms: null, p95Ms: null })
       assert.deepEqual(quality.duration, { samples: 2, p50Ms: 0, p95Ms: 200 })
       assert.deepEqual(quality.outputRate, { samples: 1, outputTokens: 2, activeDurationMs: 60, tokensPerSecond: 2 / 0.06 })
       assert.deepEqual(projectUsageSchema.parse(usage).requestQuality?.outputRate, quality.outputRate)
@@ -109,6 +112,33 @@ test('estimated output speed weights eligible streams by post-first-text time on
     index.ingest('p', [{ ...model, id: 'a' },
       { ...model, id: 'b', usage: usage(20), firstTextMs: 400, attempts: [{ ...attempt, firstTextMs: 400, durationMs: 1600 }] }])
     assert.deepEqual(index.requestSummary(asOf).outputRate, { samples: 2, outputTokens: 100, activeDurationMs: 2000, tokensPerSecond: 50 })
+  } finally { await index.close() }
+})
+
+test('attempt timings use only the last success and never divide combined video usage by a single stream', async () => {
+  const index = new StatsIndex(':memory:')
+  const previous = { outcome: 'success', durationMs: 200, headersMs: 100, firstToolMs: 150, outputTokens: 60 }
+  const final = { outcome: 'success', durationMs: 1200, firstTextMs: 200, headersMs: 10, maxTextGapMs: 75, generationMs: 1000 }
+  const model = { type: 'model_usage', sessionId: 's', timestamp: new Date(asOf - 1).toISOString(),
+    model: 'video', provider: 'demo', outcome: 'success', textObservation: 'stream_text',
+    usage: { promptTokens: 10, completionTokens: 80, totalTokens: 90 } }
+  try {
+    index.ingest('p', [
+      { ...model, id: 'video', attempts: [previous, { ...final, outputTokens: 20 }] },
+      { ...model, id: 'unreported', attempts: [previous, final] },
+      { ...model, id: 'zero', attempts: [{ ...final, outputTokens: 0, headersMs: -1, firstToolMs: Infinity }] },
+      { ...model, id: 'tool', textObservation: 'tool_only', attempts: [{ ...previous, headersMs: 0 }] },
+      { ...model, id: 'failure', outcome: 'failure', attempts: [previous] },
+      { ...model, id: 'cancelled', attempts: [{ ...previous, outcome: 'cancelled' }] },
+    ])
+    const { total } = index.requestProjections(asOf, asOf, asOf, asOf)
+    for (const quality of [total, total.models[0]!.quality, total.providers[0]!.quality]) {
+      assert.deepEqual(quality.headers, { samples: 3, p50Ms: 10, p95Ms: 10 })
+      assert.deepEqual(quality.firstTool, { samples: 1, p50Ms: 150, p95Ms: 150 })
+      assert.deepEqual(quality.maxTextGap, { samples: 3, p50Ms: 75, p95Ms: 75 })
+      assert.deepEqual(quality.generation, { samples: 3, p50Ms: 1000, p95Ms: 1000 })
+      assert.deepEqual(quality.outputRate, { samples: 1, outputTokens: 20, activeDurationMs: 1000, tokensPerSecond: 20 })
+    }
   } finally { await index.close() }
 })
 

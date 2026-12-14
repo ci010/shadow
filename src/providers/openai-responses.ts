@@ -2,7 +2,8 @@ import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
 import { estimateUsageCost } from './cost.ts'
 import type { NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
-import { observeResponseMode, observeStreamText } from './request-meter.ts'
+import { observeResponseMode } from './request-meter.ts'
+import { emitDelta } from './streaming.ts'
 import { httpFailure, safeProviderCode } from './http-failure.ts'
 import { prepareRequestBody } from './request-body.ts'
 import { withProviderRetry, providerRetryScope } from './retry.ts'
@@ -248,6 +249,11 @@ async function* chunks(response: Response, signal?: AbortSignal): AsyncGenerator
 async function streamResponse(response: Response, signal?: AbortSignal): Promise<ObjectValue> {
   const items = new Map<number, ObjectValue>()
   const pendingReasoning = new Set<number>()
+  // Arguments.done and output_item.done are snapshots, not additional fragments.
+  const openTools = new Set<number>()
+  const finishTool = (index: number) => {
+    if (openTools.delete(index)) emitDelta({ type: 'tool', index, done: true })
+  }
   let buffer = ''
   let eventName = ''
   let data: string[] = []
@@ -270,6 +276,7 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
     if (type === 'response.completed') {
       if (!object(event.response) || event.response.status !== 'completed') invalid('missing completed response status')
       if (event.response.output === undefined && pendingReasoning.size) invalid('missing completed reasoning item')
+      for (const index of openTools) finishTool(index)
       completed = {
         ...event.response,
         output: event.response.output === undefined
@@ -285,7 +292,16 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
       const item = { ...event.item }
       // Added reasoning can contain unfinished ciphertext; only done/completed items are replayable.
       if (type === 'response.output_item.added' && item.type === 'reasoning') pendingReasoning.add(index)
-      if (type === 'response.output_item.done') pendingReasoning.delete(index)
+      if (type === 'response.output_item.done') {
+        pendingReasoning.delete(index)
+        finishTool(index)
+      } else if (item.type === 'function_call' && typeof item.name === 'string') {
+        openTools.add(index)
+        emitDelta({ type: 'tool', index, name: item.name })
+        if (typeof item.arguments === 'string' && item.arguments) {
+          emitDelta({ type: 'tool', index, argumentsDelta: item.arguments })
+        }
+      }
       items.set(index, item)
       return
     }
@@ -294,9 +310,13 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
     if (type === 'response.function_call_arguments.delta') {
       if (typeof event.delta !== 'string') invalid('invalid function argument delta')
       item.arguments = String(item.arguments ?? '') + event.delta
+      if (item.type === 'function_call' && openTools.has(index)) {
+        emitDelta({ type: 'tool', index, argumentsDelta: event.delta })
+      }
     } else if (type === 'response.function_call_arguments.done') {
       if (typeof event.arguments !== 'string') invalid('invalid function arguments')
       item.arguments = event.arguments
+      finishTool(index)
     } else if (typeof type === 'string') {
       const summary = type.startsWith('response.reasoning_summary_')
       const partIndex = summary ? event.summary_index : event.content_index
@@ -316,7 +336,11 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
         if (!object(part)) invalid('invalid text content part')
         const value = type.endsWith('.delta') ? event.delta : event[field]
         if (typeof value !== 'string') invalid('invalid text delta')
-        if (type === 'response.output_text.delta' || type === 'response.refusal.delta') observeStreamText(value)
+        if (item.type === 'message' && (type === 'response.output_text.delta' || type === 'response.refusal.delta')) {
+          emitDelta({ type: 'text', text: value })
+        } else if (item.type === 'reasoning' && type === 'response.reasoning_summary_text.delta' && part.type === 'summary_text') {
+          emitDelta({ type: 'summary', text: value })
+        }
         part[field] = type.endsWith('.delta') ? String(part[field] ?? '') + value : value
       }
     }

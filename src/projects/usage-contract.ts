@@ -28,6 +28,7 @@ export const requestQualitySchema = z.object({
   cache: z.object({ readTokens: amount.nullable(), writeTokens: amount.nullable(), inputTokens: amount.nullable(), outputTokens: amount.nullable(),
     requestsWithReadTokens: count, requestsWithWriteTokens: count, requestsWithInputTokens: count, requestsWithOutputTokens: count }),
   firstText: latency, queue: latency, duration: latency,
+  headers: latency.optional(), firstTool: latency.optional(), maxTextGap: latency.optional(), generation: latency.optional(),
   outputRate: z.object({ tokensPerSecond: amount.nullable(), samples: count, outputTokens: amount, activeDurationMs: amount }).optional(),
 })
 export type RequestQuality = z.infer<typeof requestQualitySchema>
