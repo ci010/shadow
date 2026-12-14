@@ -8,7 +8,7 @@
 import { computed, inject, onUnmounted, provide, watch } from 'vue'
 import { OutlineEditorKey } from '../model-outline-host.ts'
 import { EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
-const props = withDefaults(defineProps<{ descriptor: EditorDescriptor; selected?: boolean; active?: boolean; initialSide?: EditorSide }>(), { active: true, initialSide: 'left' })
+const props = withDefaults(defineProps<{ descriptor: EditorDescriptor; selected?: boolean; initiallyParked?: boolean; active?: boolean; initialSide?: EditorSide }>(), { active: true, initialSide: 'left' })
 const groups = inject(EditorGroupsKey, undefined)
 provide(OutlineEditorKey, computed(() => props.descriptor))
 const token = Symbol('editor-view')
@@ -17,8 +17,9 @@ const canonical = computed(() => !groups || groups.views.get(props.descriptor.id
 let registered = groups?.descriptors.has(props.descriptor.id) ?? false
 watch(() => [props.descriptor, canonical.value] as const, ([descriptor, ownsView]) => {
   if (!groups || !ownsView) return
-  if (!registered) { groups.open(descriptor, props.initialSide, false); registered = true }
+  if (!registered && !props.initiallyParked) groups.open(descriptor, props.initialSide, false)
   else groups.descriptors.set(descriptor.id, descriptor)
+  registered = true
 }, { immediate: true })
 watch(() => props.selected, selected => { if (selected && props.active) groups?.activate(props.descriptor.id) }, { immediate: true })
 const visible = computed(() => props.active && !!groups?.visible(props.descriptor.id))

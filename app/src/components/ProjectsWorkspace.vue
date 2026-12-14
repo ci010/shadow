@@ -620,6 +620,16 @@ function syncRoute(focusConversation = true) {
   const tab = route.name === 'project-board' ? 'board' : route.name === 'project-workflows' ? 'workflows' : route.name === 'project-settings' ? 'settings' : undefined
   const automationId = syncAutomationRoute(projectId)
   const sessionId = typeof route.params.sessionId === 'string' ? route.params.sessionId : ''
+  if (tab) {
+    // Project documents have their own hosts. They never need a draft owner.
+    if (selected.value?.projectId !== projectId) selected.value = undefined
+    const state = projectDocuments.get(projectId)
+    if (!state.tabs.includes(tab)) state.tabs = [...state.tabs, tab]
+    state.selected = projectTabKey(tab)
+    closeSidebar()
+    activateRouteEditor(projectEditorId(projectId, tab))
+    return
+  }
   let resource: ConversationResource
   if (pendingTopTab?.path === route.fullPath) resource = pendingTopTab.resource
   else if (sessionId) {
@@ -635,7 +645,7 @@ function syncRoute(focusConversation = true) {
     closeSidebar()
     return
   }
-  else if (route.name !== 'chat') resource = projectWorkbench(projectId)
+  else if (route.query.panel === 'knowledge') resource = projectWorkbench(projectId)
   else if (selected.value?.projectId === projectId && !selected.value.sessionId
     && registry.get(selected.value.key) === selected.value
     && (!editorGroups.descriptors.has(`${selected.value.key}:`) || isConversationTabOpen(selected.value))) {
@@ -656,16 +666,14 @@ function syncRoute(focusConversation = true) {
     conversationQueries.set(resource.key, query)
   }
   const editorId = pendingTopTab?.path === route.fullPath && pendingTopTab.editorId
-    ? pendingTopTab.editorId : tab ? projectEditorId(projectId, tab)
+    ? pendingTopTab.editorId
     : pendingAutomationEditor.value && !route.query.panel ? `${resource.key}:` : undefined
+  publish(resource, focusConversation && !editorId)
+  activateRouteEditor(editorId)
+}
+function activateRouteEditor(editorId?: string) {
   const activation = incomingDocument = editorId ? Symbol() : undefined
   pendingAutomationEditor.value = undefined
-  publish(resource, focusConversation && !editorId)
-  if (tab) {
-    const state = projectDocuments.get(projectId)
-    if (!state.tabs.includes(tab)) state.tabs = [...state.tabs, tab]
-    state.selected = projectTabKey(tab)
-  }
   if (editorId) {
     const path = route.fullPath
     void nextTick(() => {
@@ -897,11 +905,12 @@ watch(() => editorGroups.active(selectedProjectId.value), descriptor => {
   void router.replace({ ...projectChatLocation(resource), query: { ...conversationQueries.get(resource.key), ...(panel ? { panel } : {}), ...(entry ? { entry } : {}) } })
 })
 function openKnowledge(projectId: string) {
-
   automation.value = undefined
+  // Let syncRoute attach the knowledge request before the owner first mounts.
   const resource = projectWorkbench(projectId)
-  publish(resource)
-  void router.push({ ...projectChatLocation(resource), query: { ...conversationQueries.get(resource.key), panel: 'knowledge' } })
+  const location = { ...projectChatLocation(resource), query: { ...conversationQueries.get(resource.key), panel: 'knowledge' } }
+  if (router.resolve(location).fullPath === route.fullPath) syncRoute()
+  else void router.push(location)
 }
 // Project document tabs restore their own route context. Track the route, not
 // cached components, which also see other documents and Projects while hidden.

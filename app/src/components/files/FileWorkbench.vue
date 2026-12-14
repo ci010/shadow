@@ -104,7 +104,7 @@
         <slot name="actions" />
       </div>
       <div class="workbench-content" :class="{ 'draft-document': draft && tabs.selected === '' }">
-        <EditorViewHost :descriptor="descriptor('', primaryLabel || conversationTitle || t('Conversation'), primaryIcon)" :selected="primarySelected" :active="active">
+        <EditorViewHost :descriptor="descriptor('', primaryLabel || conversationTitle || t('Conversation'), primaryIcon)" :initially-parked="!!knowledgeRequest" :selected="primarySelected" :active="active">
         <div ref="viewRoot" class="workbench-view-layout">
     <button v-if="expanded && !wide" class="explorer-backdrop" :aria-label="t('Dismiss files')" @click="collapseExplorer" />
     <aside v-if="!groups && (explorerAvailable || (tabs.knowledge && knowledgeEnabled))" v-show="expanded" :id="`${id}-explorer`" class="workbench-explorer" :class="{ drawer: !wide }" :aria-label="knowledgeSelected ? t('Knowledge explorer') : t('File explorer')" @keydown.esc.stop.prevent="collapseExplorer">

@@ -40,6 +40,8 @@ test('project settings and Knowledge click through history and observed groups w
       const json = (body: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
       if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
       if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) { next(); return }
+      // The live client requests a transport ticket independently of navigation.
+      if (path === '/api/live/ws' && req.method === 'POST') { json({}); return }
       requests.push({ path, method: req.method! })
       if (path === '/api/projects') { json({ projects }); return }
       if (/\/status$/.test(path)) { json({ state: 'ready' }); return }
