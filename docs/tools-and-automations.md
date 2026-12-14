@@ -882,9 +882,15 @@ there. `title` is the parent-owned one-line display name (up to 120 characters).
 `description` is optional discovery text (up to 4000 characters), not the worker's
 assignment. For compatibility, existing invocations without a title derive it
 from the first 120 characters of the description, flattening control characters.
-Use `call({task, description?})` directly for a blocking leaf. It inherits the
-caller's role and inference settings and returns through the original tool call,
-not through task review or a completion event.
+Use `call({task, description?})` directly for a caller-context leaf. It inherits the
+caller's role and inference settings and waits for the result by default. For independent
+research, `call({task, defer:true})` starts a read/search-only leaf now and returns
+`{status:"deferred",sessionId}` after admission. This defers **waiting**, not execution.
+`call({wait:true})` alone collects all pending results in launch order as `{results:[...]}`
+(empty if already collected). Up to four calls may be pending per turn. There is no
+background job, review or completion event. Before a final answer, uncollected calls
+force a wait and fresh inference; cancellation or failure tears down remaining leaves.
+Use `subagent` instead for independent work that can outlive the turn.
 The task may use `write` of `v:sessions/self.json` with `completed:true` or
 `completed:false` for non-reviewable tasks; unchanged adapted topic may be included in a full JSON roundtrip; focus may describe the current step. Reviewable tasks submit a final response instead of self-completing. Title and description are immutable to
 the child, including through legacy update. This does not grant parents a new

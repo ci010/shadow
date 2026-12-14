@@ -368,7 +368,7 @@ export class SessionTools extends Tools {
   private readonly dynamicResources = new Map<string, { active: boolean }>()
   private readonly foreground = new Set<Promise<unknown>>()
   private readonly foregroundScopes = new Map<AbortSignal, Set<Promise<unknown>>>()
-  private scope?: { mode: ExecutionMode; modes: readonly ExecutionMode[]; blocked?: (reason: string) => void }
+  private scope?: { mode: ExecutionMode; modes: readonly ExecutionMode[]; blocked?: (reason: string) => void; deferred: boolean }
   private resetCallbacks: Array<() => void | Promise<void>> = []
   /** Session-scoped MCP connection cache, keyed by server name. */
   private mcpConns = new Map<
@@ -395,6 +395,7 @@ export class SessionTools extends Tools {
 
   /** Check if a tool name passes the allow/block policy. */
   private isToolAllowed(name: string): boolean {
+    if (this.scope?.deferred && name !== 'read' && name !== 'search') return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
     if (name === 'subagent' && this.scope?.modes.length === 0) return false
@@ -536,6 +537,7 @@ export class SessionTools extends Tools {
   }
 
   private isDynamicToolAllowed(name: string): boolean {
+    if (this.scope?.deferred) return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
     if (isWorkTool(name)) return this.allowed
@@ -558,9 +560,9 @@ export class SessionTools extends Tools {
     return [...this.tools.values()].filter(tool => this.canUseDynamic(tool.name) && this.hasDynamic(tool.name))
   }
 
-  setExecutionScope(mode: ExecutionMode, modes: readonly ExecutionMode[], blocked?: (reason: string) => void): void {
+  setExecutionScope(mode: ExecutionMode, modes: readonly ExecutionMode[], blocked?: (reason: string) => void, deferred = false): void {
     const ceiling = allowedSubagentModes(mode, false)
-    this.scope = { mode, modes: modes.filter(candidate => ceiling.includes(candidate)), blocked }
+    this.scope = { mode, modes: modes.filter(candidate => ceiling.includes(candidate)), blocked, deferred }
   }
 
   get executionMode(): ExecutionMode | undefined { return this.scope?.mode }
@@ -589,6 +591,9 @@ export class SessionTools extends Tools {
   }
 
   executionDenial(name: string, args: Record<string, unknown>): string | undefined {
+    if (this.scope?.deferred && (!this.isToolAllowed(name) || !this.base.isReadonly(name, args))) {
+      return this.rejectExecution('Deferred calls allow only read-only read and search operations.')
+    }
     if (this.receiptOnly && name !== this.receiptOnly) return this.rejectExecution('Only the learning receipt is allowed at this finish boundary.')
     if (this.trustedAllowlist && !this.trustedAllowlist.includes(name)) return this.rejectExecution("Tool is outside the trusted one-shot allowlist.")
     if (this.trustedAllowlist && name === 'import_tool' &&

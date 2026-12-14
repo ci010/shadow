@@ -252,7 +252,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   },
   delegation: {
     id: 'delegation',
-    description: 'Subagent task delegation, blocking leaf calls, task review and background cancellation',
+    description: 'Subagent task delegation, turn-scoped leaf calls, task review and background cancellation',
     tools: ['subagent', 'call', 'task', 'cancel', 'continuation'],
     vfsPrefixes: ['v:bg', 'v:agents', 'v:models'],
     information: async ({ session, deps, mode, parentSessionId, compact, offers }) => {
@@ -295,7 +295,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
         parts.push('Use `subagent` for multi-file implementation, independent parallel modules, cross-workspace or remote-node work, or tasks needing fresh context, ongoing coordination, or managed review.\n\n`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn rather than waiting. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.')
       }
       if (modes.includes('call')) {
-        parts.push('`call` is blocking; it inherits context (prefix-cache friendly) and returns only its final answer through the originating tool invocation, without a completion event. Invoke `call` directly, never through scripts, when your next step depends on the blocking result.')
+        parts.push('Invoke `call` directly, never through scripts. It waits by default. For independent read/search work, `defer:true` starts now; collect all results with `call({wait:true})` before answering. Calls cannot outlive this turn or send completion events.')
       }
       if (offers('task')) {
         parts.push('Only the designated reviewer may use `task(action:review,sessionId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')

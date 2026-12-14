@@ -7,6 +7,7 @@ import { resolveAutomationSession } from '../cron/contracts.ts'
 import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
+import { DeferredCalls } from './deferred-calls.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
 import { providerFailureEvent, runtimeContextEvent } from './runtime-context-event.ts'
@@ -491,7 +492,8 @@ export abstract class BaseSession {
   ): Promise<string> {
     let rejectedFollowUpFinals = 0
     let selfCheck = followUp === 'self_check'
-    executionContext = { ...executionContext, onHumanAskAnswer: () => { selfCheck = false } }
+    await using deferredCalls = new DeferredCalls(signal)
+    executionContext = { ...executionContext, deferredCalls, onHumanAskAnswer: () => { selfCheck = false } }
     this.boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
     const model = executionContext.model ?? llm.model
     const temperature = executionContext.temperature ?? llm.temperature
@@ -690,6 +692,20 @@ export abstract class BaseSession {
         throw response
       } else if (response instanceof Error) {
         throw response
+      }
+
+      // A premature final is not a response. Record a host wait as a native
+      // tool pair (not user input), then infer again with the collected results.
+      if (!response.toolCalls.length && deferredCalls.size) {
+        const wait = { id: `call_${crypto.randomUUID()}`, name: 'call', arguments: { wait: true } }
+        if (response.usage) this.usage = response.usage
+        await this.appendMessages(llm, {
+          role: 'assistant', content: '', usage: response.usage, responseContext,
+          tool_calls: [{ id: wait.id, type: 'function', function: { name: wait.name, arguments: JSON.stringify(wait.arguments) } }],
+        })
+        await this.executeToolCalls([wait], executionContext, llm, signal, transientResults)
+        if (deferredCalls.size) throw new Error('Could not collect deferred calls before final response.')
+        continue
       }
 
       const priorWork = executionContext.workStamps ?? []

@@ -42,7 +42,7 @@ test('call contract overrides orchestration habits without changing tool restric
     agent: general, mode: 'call',
   })
   assert(prompt?.includes('Do not repeat alignment interviews'))
-  assert(prompt?.includes('waiting for your final response as the original tool result'))
+  assert(prompt?.includes('receives your final response as a tool result within its turn'))
   assert(prompt?.includes('you cannot ask, reply, message other sessions, create subagents'))
   assert(prompt?.includes('blocked result immediately'))
   assert(prompt?.includes('{"status":"blocked","reason":'))
@@ -196,7 +196,7 @@ test('compact coordination guidance retains decision and completion routing prot
       } else {
         assert.doesNotMatch(prompt, /action: "answer"/)
         assert.match(prompt, /No follow-up assignments or promises/)
-        assert.match(prompt, /only blocking leaf calls. Finish them before reporting your final result/)
+        assert.match(prompt, /only turn-scoped leaf calls. Collect deferred results/)
       }
     }
   }
@@ -248,7 +248,7 @@ test('delivery guidance is stable by execution mode, never by triggering sender'
       assert.match(prompt, /Do not repeat routine coordination or already-reported results/)
     } else {
       assert.doesNotMatch(prompt, /delivered to this conversation's reader/)
-      assert.match(prompt, mode === 'call' ? /original tool result/ : /final response ends the task and is reported/)
+      assert.match(prompt, mode === 'call' ? /tool result within its turn/ : /final response ends the task and is reported/)
     }
   }
 })

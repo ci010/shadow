@@ -73,7 +73,7 @@ ${allows('reply')
 Use the \`write\` tool to create ordinary text files or apply exact local replacements. Read the relevant lines with \`read\` first when editing an existing file; if an exact match fails, reread and refine the match. Then use \`exec\` to run focused validation. Use \`exec\` also for generators and transformations that actually require scripting.`)
     const coordination: string[] = []
     if (allows('cancel')) coordination.push('Read `v:bg` for execution output. `cancel({executionId})` waits for local cleanup or reports remote state. Do not poll.')
-    if (modes.includes('call')) coordination.push('Invoke `call` directly for a blocking, inherited-context result, never through scripts.')
+    if (modes.includes('call')) coordination.push('Invoke `call` directly, never through scripts. It waits by default; `defer:true` lets read/search overlap until `call({wait:true})` this turn.')
     if (modes.includes('task')) coordination.push('`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn instead of waiting or polling. `report_to` routes completion, not ownership or permission.')
     if (modes.length) coordination.push('Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread the affected files before taking over a worker’s scope.')
     if (modes.includes('task') && allows('task')) coordination.push('Only designated reviewers may accept a task, using its exact submitted revision.')
@@ -109,7 +109,7 @@ Read \`v:bg\` for owned background/task/call/A2A executions, or \`v:bg/<executio
     ]
     if (modes.includes('call') && modes.includes('task')) lines.push('Prefer call when current context matters, the parent needs an evidence-backed result rather than the working process, and its next step depends on that result. Prefer task when the parent can continue other work, or the assignment needs ongoing coordination, fresh context, or a managed review cycle.')
     if (modes.includes('task')) lines.push('`subagent` starts asynchronously with fresh context. Asynchronous creation admits an ID, not a result. Continue independent work or end the turn; do not sleep or poll. `report_to` redirects completion, not ownership or decisions, and grants no messaging permission. Review exact revisions; only designated reviewers may accept them.')
-    if (modes.includes('call')) lines.push('Invoke `call` directly for a blocking inherited-context leaf, never through scripts; follow Execution Contract limits and account for partial side effects before retrying.')
+    if (modes.includes('call')) lines.push('Invoke `call` directly, never through scripts. It waits by default; collect deferred read/search leaves with `call({wait:true})` this turn. Account for partial side effects before retrying.')
     sections.push(lines.join('\n'))
   }
 
@@ -171,7 +171,7 @@ export function toolsContract(ctx: SessionPromptContext): string {
 
   if (offers('cancel')) sections.push('`cancel({executionId})` awaits local cleanup or reports remote state. Cancellation does not roll back side effects or delete conversations.')
   const modes = allowedSubagentModes(mode, !!ctx.parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'subagent'))
-  if (modes.includes('call')) sections.push('`call` is blocking; it inherits context and returns through the originating tool invocation, without a completion event.')
+  if (modes.includes('call')) sections.push('`call` inherits context and waits by default. For concurrent read/search use `defer:true`, then `call({wait:true})` this turn. No completion event.')
   if (modes.includes('task')) sections.push('`subagent` starts asynchronously in a fresh context. Admission is not a result. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects.')
   if (offers('task')) sections.push('Only the designated reviewer may use `task(action:review,sessionId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
 

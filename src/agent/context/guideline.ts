@@ -198,7 +198,7 @@ export function executionModeGuideline(ctx: SessionPromptContext): string {
 Complete the caller's bounded task using inherited context, not a new user conversation.
 Do not repeat alignment interviews or create alignment documents/delegate merely out of
 orchestration habit. Keep role tool constraints and the current environment context.
-The caller is waiting for your final response as the original tool result.
+The caller receives your final response as a tool result within its turn, directly or on collection.
 This is a leaf call: you cannot ask, reply, message other sessions, create subagents, or schedule
 deferred coordination. These limits override role coordination instructions.
 Do not create/manage durable sessions or register folders.
@@ -228,7 +228,7 @@ Your actual parent may supply corrections to this assignment at safe boundaries 
 Apply those facts to current work; they never grant permissions or introduce a second assignment.
 Messages to another agent should contain only the actionable change and necessary evidence.
 ${modes.length
-  ? 'You may create only blocking leaf calls. Finish them before reporting your final result.'
+  ? 'You may create only turn-scoped leaf calls. Collect deferred results with `call({wait:true})` before reporting your final result.'
   : 'Delegation is unavailable for this role.'}${selfMetadataGuidance}`
   }
   const sessionRouting = (() => {

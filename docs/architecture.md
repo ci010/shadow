@@ -968,11 +968,11 @@ not restored. Unrelated scheduled activity is unchanged.
 separate per-execution contract: `session` is reusable, `task` is a fresh
 one-assignment worker with asynchronous completion, and `call` is a bounded
 invocation inheriting a caller-context snapshot and returning its final result
-through the original blocking tool call. Task creation returns after admission,
+within the caller's turn, either directly or via `call({wait:true})`. Task creation returns after admission,
 not model completion; their caller can work independently or finish its turn.
 There is no independently configurable
 `ephemeral` execution flag. Agent definitions provide `defaultMode`, not a fixed
-lifetime. Use `subagent` for asynchronous tasks, `call` for blocking leaves, and
+lifetime. Use `subagent` for asynchronous tasks, `call` for turn-scoped leaves, and
 `session` for durable peers. Mode is stored with execution state rather than inferred repeatedly
 from a role that can be edited later.
 
@@ -1177,7 +1177,7 @@ existing remote-resource draft picker rather than registering a Main-local
 path. Git worktree/branch management is not implemented.
 
 `subagent({title, task, description?})` starts an asynchronous worker; `call({task,
-description?})` runs a blocking leaf. Both take the initial assignment in `task`.
+description?, defer?})` runs a turn-scoped leaf, blocking by default. Both take the initial assignment in `task`.
 The model-facing `subagent` schema no longer has `mode`. Existing native
 `subagent(mode: "call")` invocations remain compatible, and legacy
 `mode: "session"` still directs callers to the `session` tool.
@@ -1214,7 +1214,12 @@ defaults. Older traces fall back only to stored overrides; unknown settings are
 omitted. The effort shown is the value Shadow sent, not a provider-internal setting.
 
 Call context is a snapshot, not a live shared message array. Internal tool calls
-and intermediate responses stay in the child trace. Calls are blocking leaves:
+and intermediate responses stay in the child trace. Calls are turn-scoped leaves.
+`defer:true` returns after snapshot and admission; only read-only `read` and `search`
+are allowed in these concurrent leaves. The caller can collect up to four pending
+receipts in launch order with `call({wait:true})`. A premature final is replaced
+by a host wait tool pair before publication and the next inference sees the results.
+A failed or cancelled loop cancels and drains leftover leaves. In either mode:
 no yield, session messaging, subagent creation, or deferred coordination. Missing
 information/permission returns as a blocker, including partial work and side
 effects, so the caller can decide or yield before another invocation. No yield
@@ -1234,7 +1239,7 @@ same caller-bound lifetime. Calls have no overall execution deadline: the caller
 waits until completion or cancellation. Individual tools retain their own timeouts,
 and cancellation cleanup is bounded to 10 seconds.
 
-Leaf calls retain role-permitted local exec with a foreground-only policy.
+Non-deferred leaf calls retain role-permitted local exec with a foreground-only policy.
 Its `timeout_ms` is 1–120000, defaults to 120000, and cannot be zero. Timeout/abort
 waits for managed process-tree cleanup rather than detaching work or scheduling a
 background completion event. Remote foreground exec inside calls is explicitly

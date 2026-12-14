@@ -84,7 +84,7 @@ Invoke `subagent` directly. For an asynchronous assignment, continue independent
 <!-- /when -->
 
 <!-- when: tools=call; modes=session,task -->
-Invoke `call` directly, never through scripts. Use it when your next step depends on the blocking result.
+Invoke `call` directly, never through scripts. It waits by default. For independent read/search work use `defer:true`, then `call({wait:true})` to collect all results in this turn before answering.
 <!-- /when -->
 
 <!-- when: tools=cancel; modes=session,task -->

@@ -657,22 +657,27 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "call",
-      "description": "Run a blocking, prefix-cached leaf in a snapshot of your context and return only its concise result here—isolating noisy intermediate reads/searches/test logs from this conversation. Best for broad read-only codebase/log research or independent post-edit verification/review. Inherits your role and inference settings; invoke directly (never via scripts). Cannot ask, message, or delegate; unsupported on remote device workdirs.",
+      "description": "Run a leaf in a snapshot of your context, returning only its concise result. Inherits role and inference settings. By default wait here; defer:true starts independent read/search research now. Use call({wait:true}) to collect all deferred results this turn before answering. No completion events. Native only; no asking, messaging, delegation or remote workdirs.",
       "parameters": {
         "type": "object",
         "properties": {
           "task": {
             "type": "string",
-            "description": "Bounded assignment for the child, including the expected result."
+            "description": "Bounded assignment and expected result. Required unless waiting."
           },
           "description": {
             "type": "string",
             "description": "Optional short label for the call trace."
+          },
+          "defer": {
+            "type": "boolean",
+            "description": "Start now, collect later in this turn. Read/search only, up to four pending."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Pass true alone to collect all pending calls in launch order."
           }
         },
-        "required": [
-          "task"
-        ],
         "additionalProperties": false
       }
     }

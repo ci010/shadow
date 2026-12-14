@@ -244,8 +244,9 @@ export function sessionPromptLocality(
   }
 }
 
-interface BlockingCallFrame {
+interface CallFrame {
   callerId: string
+  deferred?: ExecutionContext['deferredCalls']
   tools: SessionTools
   input?: SessionInput
   session?: EphemeralSession
@@ -290,7 +291,7 @@ export class SessionManager {
   private readonly reporting = new Map<string, Promise<void>>()
   private readonly completionEvents = new Map<string, { sourceId: string; targetId: string }>()
   private readonly deleting = new Set<string>()
-  private readonly calls = new Map<string, BlockingCallFrame>()
+  private readonly calls = new Map<string, CallFrame>()
   private readonly stateCreations = new Map<string, Promise<unknown>>()
   private readonly automationFinalizers = new Set<Promise<void>>()
   private archivedWorkdirs = new Set<string>()
@@ -355,6 +356,11 @@ export class SessionManager {
   }
 
   isWaitingForCall(sessionId: string): boolean {
+    sessionId = this.resolveSessionIdentity(sessionId)
+    return [...this.calls.values()].some(frame => frame.callerId === sessionId && (!frame.deferred || frame.deferred.waiting))
+  }
+
+  private hasActiveCall(sessionId: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
     return [...this.calls.values()].some(frame => frame.callerId === sessionId)
   }
@@ -498,15 +504,16 @@ export class SessionManager {
     const tools = policy ? this.deps.conversationPolicies!.tools(policy, sessionId, state)
       : new CallTools(context.tools, this.workspace, role.allowedTools, role.blockedTools, role.agentType.allowedModules)
     const settled = Promise.withResolvers<void>()
-    const frame: BlockingCallFrame = {
+    const frame: CallFrame = {
       callerId: context.sessionId, tools, cancelled: false, settled: settled.promise,
+      deferred: context.onDeferredCallAdmitted ? context.deferredCalls : undefined,
     }
     this.calls.set(sessionId, frame)
     this.deps.bus.emit('session.activity.changed', { sessionId: context.sessionId })
     tools.setExecutionScope('call', [], reason => {
       frame.blockedReason = reason
       this.sessions[sessionId]?.cancel()
-    })
+    }, !!context.onDeferredCallAdmitted)
     const cancel = () => { frame.cancelled = true; this.sessions[sessionId]?.cancel() }
     context.signal.addEventListener('abort', cancel, { once: true })
     // A call shares its caller's lifetime; only individual tools impose deadlines.
@@ -527,6 +534,7 @@ export class SessionManager {
       const child = frame.session
       if (!child) throw new Error('Call session was not admitted.')
       if (context.signal.aborted || frame.cancelled) child.cancel()
+      else context.onDeferredCallAdmitted?.(sessionId)
       await child.completion
       const fact = child.result
       const ownHistory = child.history.slice(snapshotLength + 1)
@@ -1844,7 +1852,7 @@ export class SessionManager {
       ? !!this.deps.hasPendingExternalExecution?.(id) || this.deps.backgroundTasks.listTasks(id)
         .some(task => task.kind !== 'process' && (task.status === 'running' || task.status === 'cancelling'))
       : this.isWaitingForExternalExecution(id)
-    if (this.sessionHasCronJob?.(id) || external || this.isWaitingForCall(id) || this.ownedCreations.get(id)?.size) return true
+    if (this.sessionHasCronJob?.(id) || external || this.hasActiveCall(id) || this.ownedCreations.get(id)?.size) return true
     return Object.values(this.sessionStates).some(child => {
       if (delegationOwner(child) !== id || child.mode !== 'task') return false
       if (child.task?.workflow) return !child.task.workflow.terminal || !child.task.workflow.delivered
@@ -2063,7 +2071,7 @@ export class SessionManager {
     sessionId = this.resolveSessionIdentity(sessionId)
     const session = this.sessions[sessionId]
     return this.preparations.has(sessionId) || !!session && (!('quiescent' in session) || !session.quiescent)
-      || !!this.inputs.get(sessionId) || this.isWaitingForCall(sessionId)
+      || !!this.inputs.get(sessionId) || this.hasActiveCall(sessionId)
       || this.isWaitingForExternalExecution(sessionId)
   }
 
@@ -3357,7 +3365,7 @@ export class SessionManager {
       || state.mode !== 'session' || state.agentType !== 'general' || state.parentSessionId || state.parent || state.channelBoundary
       || state.channelSource || state.automation || state.statePersistence
       || state.automaticWork?.key !== entry.key || state.retirement || state.recovery
-      || this.inputs.get(entry.target) || this.isWaitingForCall(entry.target)
+      || this.inputs.get(entry.target) || this.hasActiveCall(entry.target)
       || this.isWaitingForExternalExecution(entry.target) || !work || work.assignee !== entry.target
       || work.assignmentRevision !== entry.revision || work.automaticExecution?.inputId !== entry.input.id
       || ['done', 'cancelled'].includes(work.status) || this.alignment?.store.workKickoff(entry.input.id)?.state !== phase) {

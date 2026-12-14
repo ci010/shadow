@@ -18,6 +18,9 @@ import type { LLMProvider, LLMResponse, ChatMessage } from '../providers/provide
 import type { HandoffManager } from './handoff/manager.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
 import { MessageTool } from '../tools/message.ts'
+import { CallTool } from '../tools/call.ts'
+import { SubagentTool } from '../tools/subagent.ts'
+import type { ChannelManager } from '../channels/manager.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
@@ -120,6 +123,9 @@ async function fixture(options: {
   const reports: Array<Record<string, any>> = []
   let preparations = 0
   const handoff = options.handoff ?? { shouldHandoff: () => false } as unknown as HandoffManager
+  const agentTypes = {
+    resolve: () => ({ name: 'fixture', description: '', prompt: '', defaultMode: options.ephemeral ? 'task' : 'session' }),
+  } as unknown as SessionManagerDeps['agentTypes']
   const manager = options.manager ? new SessionManager({
     workspace, store, bus, provider, tools, handoffManager: handoff,
     sleep: { inactivityMs: options.sleepInactivityMs ?? 15 * 60_000 },
@@ -127,14 +133,15 @@ async function fixture(options: {
     quickModel: options.quickModel,
     events: { emit: async (event: Record<string, any>) => { reports.push(event) } },
     context: {
-      buildSystemPrompt: async () => {
+      buildSystemPrompt: async (_context: unknown) => {
         preparations++
         return options.buildSystemPrompt ? options.buildSystemPrompt() : 'Fixture'
       },
+      async buildSystemPromptDetails(this: { buildSystemPrompt(ctx: unknown): Promise<string> }, ctx: unknown) {
+        return { systemPrompt: await this.buildSystemPrompt(ctx), sections: [] }
+      },
     },
-    agentTypes: {
-      resolve: () => ({ name: 'fixture', description: '', prompt: '', defaultMode: options.ephemeral ? 'task' : 'session' }),
-    },
+    agentTypes,
   } as unknown as SessionManagerDeps) : undefined
   await manager?.start()
   const session = manager ? undefined : new Session(
@@ -142,7 +149,7 @@ async function fixture(options: {
     handoff, () => {}, options.quickModel, options.sleepInactivityMs,
   )
   return {
-    workspace, bus, facts, calls, provider, tools, store, state, session: session!, manager: manager!,
+    workspace, bus, facts, calls, provider, tools, store, state, session: session!, manager: manager!, agentTypes,
     reports, ended, accepted, outbound, outboundMessages, preparations: () => preparations,
     async close() {
       const active = manager
@@ -160,6 +167,124 @@ async function fixture(options: {
     },
   }
 }
+
+function nativeCall(id: string, args: Record<string, unknown>): LLMResponse {
+  return { content: null, toolCalls: [{ id, name: 'call', arguments: args }] }
+}
+
+async function callFixture(t: import('node:test').TestContext) {
+  const f = await fixture({ manager: true, state: { sessionId: 'web:owner', agentType: 'fixture' } })
+  t.after(() => f.close())
+  f.tools.register(new CallTool(new SubagentTool(f.bus, f.manager, f.agentTypes, {} as ChannelManager)))
+  await f.manager.deliver(f.state.sessionId, userInput('call-turn'))
+  await waitFor(() => f.calls.length === 1)
+  type Inference = typeof f.calls[number]
+  function result(parent: Inference, id: string) {
+    const message = parent.messages.find(m => m.role === 'tool' && m.tool_call_id === id)
+    assert(message, `Missing tool result for ${id}`)
+    return JSON.parse(String(message.content))
+  }
+  async function launch(parent: Inference, id: string) {
+    const offset = f.calls.length
+    parent.resolve(nativeCall(id, { task: `leaf-${id}`, defer: true }))
+    // Either inference can start first. The leaf never receives its own tool receipt.
+    const nextParent = () => f.calls.slice(offset).find(c => c.messages.some(m => m.tool_call_id === id))
+    await waitFor(() => !!nextParent())
+    const next = nextParent()!
+    const admission = result(next, id)
+    const sessionId: string = admission.sessionId
+    assert.match(sessionId, /^virtual:/)
+    assert.deepEqual(admission, { status: 'deferred', sessionId })
+    await waitFor(() => f.calls.length === offset + 2)
+    const child = f.calls.slice(offset).find(c => c !== next)!
+    assert.match(JSON.stringify(child.messages), new RegExp(`leaf-${id}`))
+    return { child, next, sessionId }
+  }
+  async function receipt(sessionId: string) {
+    const state = f.manager.getSessionState(sessionId)!
+    for await (const event of f.store.readSessionLog(SessionManager.currentPhysicalId(state))) {
+      if (event.call_result) return event.call_result
+    }
+    assert.fail(`Missing persisted receipt for ${sessionId}`)
+  }
+  return { ...f, launch, receipt, result }
+}
+
+test('native call without defer blocks until its original receipt is available', async t => {
+  const f = await callFixture(t)
+  f.calls[0].resolve(nativeCall('sync', { task: 'leaf-sync' }))
+  await waitFor(() => f.calls.length === 2)
+  assert.match(JSON.stringify(f.calls[1].messages), /leaf-sync/)
+  f.calls[1].resolve(done('sync answer'))
+  await waitFor(() => f.calls.length === 3)
+  const result = f.result(f.calls[2], 'sync')
+  assert.equal(result.status, 'completed')
+  assert.equal(result.result, 'sync answer')
+  assert.deepEqual(result, await f.receipt(result.sessionId))
+  f.calls[2].resolve(done('parent done'))
+  await waitFor(() => f.outbound.includes('parent done'))
+})
+
+test('native call wait consumes overlapping deferred calls once in launch order', async t => {
+  const f = await callFixture(t)
+  const first = await f.launch(f.calls[0], 'first')
+  const second = await f.launch(first.next, 'second')
+  assert.notEqual(first.sessionId, second.sessionId)
+  second.child.resolve(done('second answer'))
+  await waitFor(() => f.manager.getSessionState(second.sessionId)?.executionStatus === 'completed')
+  assert.equal(first.child.signal.aborted, false)
+  second.next.resolve(nativeCall('join', { wait: true }))
+  await waitFor(() => f.outboundMessages.some(m => m.event === 'tool_call' && m.toolCallId === 'join'))
+  assert.equal(f.calls.length, 5)
+  first.child.resolve(done('first answer'))
+  await waitFor(() => f.calls.length === 6)
+  const joined = f.result(f.calls[5], 'join')
+  assert.deepEqual(joined.results.map((r: { result: string }) => r.result), ['first answer', 'second answer'])
+  assert.deepEqual(joined, { results: [await f.receipt(first.sessionId), await f.receipt(second.sessionId)] })
+  f.calls[5].resolve(nativeCall('again', { wait: true }))
+  await waitFor(() => f.calls.length === 7)
+  assert.deepEqual(f.result(f.calls[6], 'again'), { results: [] })
+  f.calls[6].resolve(done('joined answer'))
+  await waitFor(() => f.outbound.includes('joined answer'))
+})
+
+test('native call missing wait discards the premature final and infers again with all receipts', async t => {
+  const f = await callFixture(t)
+  const first = await f.launch(f.calls[0], 'one')
+  const second = await f.launch(first.next, 'two')
+  second.next.resolve(done('premature final'))
+  second.child.resolve(done('second evidence'))
+  await waitFor(() => f.manager.getSessionState(second.sessionId)?.executionStatus === 'completed')
+  assert.equal(f.calls.length, 5)
+  first.child.resolve(done('first evidence'))
+  await waitFor(() => f.calls.length === 6)
+  const resumed = f.calls[5]
+  const wait = resumed.messages.findLast(m => m.role === 'assistant')?.tool_calls?.[0]
+  assert.equal(wait?.function.name, 'call')
+  assert.deepEqual(JSON.parse(wait.function.arguments), { wait: true })
+  assert.deepEqual(f.result(resumed, wait.id), { results: [await f.receipt(first.sessionId), await f.receipt(second.sessionId)] })
+  assert.doesNotMatch(JSON.stringify(resumed.messages), /premature final/)
+  resumed.resolve(done('informed answer'))
+  await waitFor(() => f.facts.some(fact => fact.sessionId === f.state.sessionId))
+  assert(f.outbound.includes('informed answer'))
+  assert.doesNotMatch(JSON.stringify(f.outboundMessages), /premature final/)
+  assert.deepEqual(f.facts.filter(fact => fact.sessionId === f.state.sessionId).map(fact => fact.content), ['informed answer'])
+})
+
+test('native call cancellation aborts deferred leaves and prevents cross-turn collection', async t => {
+  const f = await callFixture(t)
+  const pending = await f.launch(f.calls[0], 'pending')
+  await f.manager.deliver(f.state.sessionId, control('stop', 'cancel'))
+  await waitFor(() => pending.next.signal.aborted && pending.child.signal.aborted)
+  await waitFor(() => f.manager.getSessionState(pending.sessionId)?.executionStatus === 'cancelled')
+  await f.manager.deliver(f.state.sessionId, userInput('fresh-turn'))
+  await waitFor(() => f.calls.length === 4)
+  f.calls[3].resolve(nativeCall('fresh', { wait: true }))
+  await waitFor(() => f.calls.length === 5)
+  assert.deepEqual(f.result(f.calls[4], 'fresh'), { results: [] })
+  f.calls[4].resolve(done('fresh answer'))
+  await waitFor(() => f.outbound.includes('fresh answer'))
+})
 
 function userInput(id: string, policy: SessionMessageInput['policy'] = 'queue'): SessionMessageInput {
   return { ...input(id, policy), source: { kind: 'user', sender: {

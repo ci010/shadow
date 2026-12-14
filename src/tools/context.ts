@@ -13,6 +13,9 @@ export interface ResolvedToolTarget {
 }
 
 export interface ExecutionContext extends MessageContext {
+  /** Native turn-owned leaf scope and admission handshake; never tool arguments. */
+  deferredCalls?: import('../sessions/deferred-calls.ts').DeferredCalls
+  onDeferredCallAdmitted?: (sessionId: string) => void
   /** Internal SDK-only transport mode, never accepted as a tool argument. */
   discordAttachmentBytes?: true
   memoryAccess?: import('../memory/contracts.ts').MemoryAccess

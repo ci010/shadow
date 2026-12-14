@@ -23,6 +23,7 @@ import { requireToolText } from './tool.ts'
 import type { WorkAlignment } from '../sessions/work-alignment.ts'
 import type { TopicService } from '../sessions/topics.ts'
 import { CallTool } from './call.ts'
+import { DeferredCalls } from '../sessions/deferred-calls.ts'
 import { SubagentTool } from './subagent.ts'
 import { AskTool } from './ask.ts'
 import { ReplyTool } from './reply.ts'
@@ -121,6 +122,45 @@ test('tools — base tool definitions as sent to the LLM API are pinned', (t) =>
   t.assert.snapshot(payload)
 })
 
+test('deferred leaves expose and execute only read-only research, without widening role grants', () => {
+  const base = buildBaseTools()
+  const tools = new SessionTools(base, WORKSPACE)
+  tools.setExecutionScope('call', [], undefined, true)
+  assert.deepEqual(tools.getDefinitions().map(d => d.function.name).sort(), ['read', 'search'])
+  assert.equal(tools.canUseDynamic('arbitrary_tool'), false)
+  assert.equal(tools.executionDenial('read', { path: 'README.md' }), undefined)
+  assert.equal(tools.executionDenial('search', { query: 'example' }), undefined)
+  for (const name of ['exec', 'write', 'invoke_tool', 'read']) {
+    assert.match(tools.executionDenial(name, { path: 'v:skills/git-github' })!, /Blocked: Deferred/)
+  }
+  const restricted = new SessionTools(base, WORKSPACE, ['search'])
+  restricted.setExecutionScope('call', [], undefined, true)
+  assert.deepEqual(restricted.names(), ['search'])
+})
+
+test('call rejects mixed operations and script waits; admission failures do not consume pending slots', async () => {
+  await using deferredCalls = new DeferredCalls(new AbortController().signal)
+  const call = new CallTool(stub<SubagentTool>())
+  const ctx = { deferredCalls, toolCallName: 'call' } as ExecutionContext
+  for (const args of [{}, { wait: false }, { wait: true, task: 'no' }, { wait: true, defer: true }, { task: 'x', defer: 1 }]) {
+    assert.match(await call.execute(args, ctx), /^Error:/)
+  }
+  assert.match(await call.execute({ wait: true }, { ...ctx, scriptInvocation: true }), /native call/)
+  assert.equal(await deferredCalls.start(async () => 'Error: denied'), 'Error: denied')
+  for (let i = 0; i < 4; i++) {
+    await deferredCalls.start(async (_, admit) => {
+      admit(String(i))
+      if (!i) throw new Error('leaf failure')
+      return JSON.stringify({ result: i })
+    })
+  }
+  assert.match(await deferredCalls.start(async () => assert.fail('unexpected admission')), /limit 4/)
+  const { results } = JSON.parse(await call.execute({ wait: true }, ctx))
+  assert.equal(results[0].status, 'failed')
+  assert.equal(results[3].result, 3)
+  assert.equal(deferredCalls.size, 0)
+})
+
 test('an explicit empty tool allowlist denies base and dynamically imported tools', () => {
   const base = buildBaseTools()
   const tools = new SessionTools(base, WORKSPACE, [])
@@ -207,8 +247,8 @@ test('scoped tool descriptions match the modes advertised to the model', () => {
       assert(!('mode' in subagent.parameters.properties))
     }
     if (call) {
-      assert.deepEqual(call.parameters.required, ['task'])
-      assert.deepEqual(Object.keys(call.parameters.properties), ['task', 'description'])
+      assert.equal(call.parameters.required, undefined)
+      assert.deepEqual(Object.keys(call.parameters.properties), ['task', 'description', 'defer', 'wait'])
     }
     if (mode === 'call') {
       for (const name of ['ask', 'reply', 'message']) assert(!definitions.some(def => def.function.name === name))
