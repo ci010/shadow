@@ -33,8 +33,11 @@
             :api-base="apiBase" :session-id="sessionId" :tool-call-id="entry.toolCallId" :path="entry.path" :workdir="workdir"
             @open="emit('open', $event)" />
           <p v-else-if="entry.file" class="activity-status">{{ t('No historical file diff is available for this tool call.') }}</p>
-          <component :is="entry.file ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
-            <summary v-if="entry.file" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
+          <ToolFileReadPreview v-else-if="entry.readPath && entry.result !== undefined"
+            :path="entry.readPath" :source="entry.result" :images="entry.images" :line-numbers="entry.lineNumbers"
+            :workdir="workdir" :preview-image="previewImage" @open="emit('open', $event)" />
+          <component :is="entry.file || (entry.readPath && entry.result !== undefined) ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
+            <summary v-if="entry.file || (entry.readPath && entry.result !== undefined)" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
             <div v-if="entry.arguments" class="tool-arguments">
               <span class="activity-detail-label">{{ t('Arguments') }}</span>
               <ToolPayload boxed class="tool-call-detail" :source="entry.arguments" />
@@ -65,6 +68,7 @@ import ToolPayload from './ToolPayload.vue'
 import type { OpenFile } from '../file-workbench.ts'
 import type { SessionDetails } from '../session-details.ts'
 import ToolFileDiffPreview from './ToolFileDiffPreview.vue'
+import ToolFileReadPreview from './ToolFileReadPreview.vue'
 const props = defineProps<{ batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
 const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
 const summaryTitle = computed(() => {
