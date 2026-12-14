@@ -666,7 +666,7 @@ Regular tool calls, task/call Tool details and outgoing-message Tool details use
 
 Events originating from the displayed session retain their content and metadata but omit self-navigation controls, including the View conversation button on background-task results. Events from other sessions keep their conversation/execution navigation.
 
-Chat trace/disclosure headers and history rows ease hover background and text-color changes over (140ms), in both directions. Reduced-motion preferences disable these hover transitions; focus outlines remain immediate.
+Sidebar tree and conversation rows, chat trace/disclosure headers and history rows ease hover background and text-color changes over (180ms) in both directions. The conversation delete action fades over the same interval. Reduced-motion preferences disable these hover transitions; focus outlines remain immediate.
 
 Diagnosis opens in a square modal over the owning conversation, not as a workbench tab. The header and section controls stay visible while the selected section scrolls. Phone users enter through conversation actions.
 
