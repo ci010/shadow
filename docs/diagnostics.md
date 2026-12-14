@@ -214,9 +214,14 @@ host diagnostics, not appended model instructions. Compare their message counts
 and the next `agent.chat` body's size to inspect the actual reduction.
 
 Before timeout compaction, up to 64 recent durable inline image occurrences are
-saved as immutable session-private snapshots. The summary contains references,
-not image bytes, so the agent can reread only relevant images instead of uploading
-all of them again. Counts of saved/failed/omitted images are recorded in
+saved as immutable session-private snapshots. Recovery adds one line with the
+unique count and a `v:output/images/<id>` reference, not a path list or pixels.
+Use `read` directly on that reference for a newest-first index (source role,
+tool name and call ID where available, message/part position and dimensions).
+Read `v:output/images/<id>/<number>` for one image. These references belong to
+the logical session's output storage, not the selected workspace; later recovery
+indexes do not replace earlier ones. If index creation fails, recovery continues
+without a dangling reference. Index availability and saved/failed/omitted counts are recorded in
 `provider_recovery_images`; old malformed or oversized records do not block text
 recovery. Original history is retained. Private transient images keep their
 existing non-retention policy and are not silently saved by this mechanism.

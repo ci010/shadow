@@ -22,7 +22,7 @@ async function checkDirectory(path: string, create: boolean): Promise<void> {
   if (!(await lstat(path)).isDirectory()) throw new Error('Output spill storage must be a regular directory, not a link.')
 }
 
-async function resolveOutputDirectory(home: string, sessionId: string, create: boolean): Promise<string> {
+export async function resolveOutputDirectory(home: string, sessionId: string, create: boolean): Promise<string> {
   const workdirs = projectDataPaths(home).workdirs
   const sessionDir = sessionWorkspacePath(home, sessionId)
   const directory = sessionOutputDirectory(home, sessionId)

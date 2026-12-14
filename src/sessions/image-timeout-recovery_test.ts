@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFile } from 'node:fs/promises'
+import { ReadTool } from '../tools/read.ts'
+import type { ExecutionContext } from '../tools/context.ts'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { openaiResponses } from '../providers/openai-responses.ts'
@@ -20,6 +21,7 @@ import type { SessionStore } from './session-store.ts'
 import type { SessionMessageInput, SessionTurnFact } from './input.ts'
 import { EphemeralSession } from './ephemeral-session.ts'
 import { physicalSessionId } from './session-identity.ts'
+import { retainRecoveryImages } from './recovery-images.ts'
 
 const llm = { model: 'fixture', contextWindow: 1_000_000, temperature: 0 }
 const pixels = pngFixture()
@@ -64,12 +66,15 @@ function fixture(workspace: string, store: SessionStore, respond: (messages: Cha
   const tools = new Tools(workspace)
   let toolsRun = 0
   tools.register({ name: 'work_once', description: 'Synthetic side effect counter', parameters: { type: 'object', properties: {} },
-    execute: async () => { toolsRun++; return 'Already completed work.' } })
+    execute: async () => {
+      toolsRun++
+      return { content: [{ type: 'text' as const, text: 'Already completed work.' }, imageFromBytes(pngFixture(3, 2)).part] }
+    } })
   const handoff = new Handoff(provider, llm.contextWindow, { autoHandoff: false }, workspace, store)
   const sessions = new SessionManager({ workspace, store, provider, bus, tools, handoffManager: handoff,
     agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }),
       allNames: () => ['general'] } as unknown as AgentTypesManager,
-    context: { buildSystemPrompt: async () => 'Synthetic recovery policy.' }, getLlmRuntimeConfig: () => llm,
+    context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'Synthetic recovery policy.', sections: [] }) }, getLlmRuntimeConfig: () => llm,
   } as unknown as SessionManagerDeps)
   const id = 'web:timeout-recovery'
   async function send() {
@@ -83,6 +88,24 @@ function fixture(workspace: string, store: SessionStore, respond: (messages: Cha
   return { sessions, store, requests, handoff, send, id, provider, tools, bus, toolsRun: () => toolsRun }
 }
 async function records(store: SessionStore, physical: string) { return await Array.fromAsync(store.readSessionLog(physical)) }
+
+test('recovery indexes bound occurrences, deduplicate and survive later recoveries', async () => withTempWorkspace(async home => {
+  const sessionId = 'web:index-test'
+  const signal = new AbortController().signal
+  const ctx = { sessionId, signal } as ExecutionContext
+  const result = await retainRecoveryImages(home, sessionId, [{ role: 'user', content: [
+    ...Array(64).fill(image), { ...image, displayOnly: true },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,broken' } },
+  ] }], signal)
+  assert(result.index)
+  assert.deepEqual([result.saved, result.failed, result.omitted], [1, 1, 1])
+  const next = await retainRecoveryImages(home, sessionId, [{ role: 'user', content: [imageFromBytes(pngFixture(2, 2)).part] }], signal)
+  assert(next.index && next.index !== result.index)
+  const reader = new ReadTool(home)
+  const index = await reader.execute({ path: result.index }, ctx)
+  assert.equal(index, `${result.index}/1 · message 1, part 64 · 1x1 · user`)
+  await assert.rejects(reader.execute({ path: `${result.index}/../1` }, ctx), /exact recovery image/)
+}))
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
   test(`${Store.name}: exhausted image 408 compacts below token threshold, keeps snapshots and never replays completed tools`, { timeout: 15000 }, async () => {
@@ -101,11 +124,25 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(f.requests.length, 3)
         assert.equal(f.toolsRun(), 1)
         assert.equal(f.sessions.getSessionState(f.id)?.segmentIndex, 1)
-        const summary = f.requests[2].find(m => typeof m.content === 'string' && m.content.includes('Retained image snapshots'))?.content
-        assert.equal(typeof summary, 'string')
-        const path = (summary as string).split('\n').find(line => line.startsWith('- "'))
+        const summary = f.requests[2].find(m => m.name === '__compaction_summary__')?.content
+        assert(typeof summary === 'string')
+        assert.doesNotMatch(summary, /tool-images|Retained image snapshots|data:image/)
+        const path = summary.match(/v:output\/images\/[a-f0-9]{16}/)?.[0]
         assert(path)
-        assert.deepEqual(await readFile(JSON.parse(path.slice(2))), pixels)
+        const reader = new ReadTool(workspace)
+        const ctx = { sessionId: f.id, signal: new AbortController().signal } as ExecutionContext
+        const index = await reader.execute({ path }, ctx)
+        assert(typeof index === 'string' && index.includes(`${path}/1`) && index.includes(`${path}/2`))
+        assert.match(index, /3x2 · tool work_once once\n.*1x1 · user/)
+        assert.match(summary, /2 image snapshot/)
+        assert.doesNotMatch(summary, /work_once|\/1 ·/)
+        assert.match(JSON.stringify(f.requests[1]), /tool-images/)
+        assert.doesNotMatch(JSON.stringify(f.handoff.inputs[0]), /tool-images/)
+        await assert.rejects(reader.execute({ path: `${path}/3` }, ctx), /Unknown recovery image/)
+        const snapshot = await reader.execute({ path: `${path}/2` }, ctx)
+        assert(typeof snapshot !== 'string')
+        assert.equal(snapshot.content.find(part => part.type === 'image_url')?.image_url.url, image.image_url.url)
+        await assert.rejects(reader.execute({ path }, { ...ctx, sessionId: 'web:other' }))
         assert(!f.requests[2].some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')))
         const state = f.sessions.getSessionState(f.id)!
         const first = await records(store, physicalSessionId(state, 0))

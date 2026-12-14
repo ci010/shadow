@@ -4,6 +4,7 @@ import { executionTargetContext, executionTargetParameters } from './execution-t
 import { sessionWebFetch } from '../execution/network/session-proxy.ts'
 import { projectStoragePath } from '../utils/data-paths.ts'
 import { readOutputSpill } from '../utils/output-spill.ts'
+import { RECOVERY_IMAGES, readRecoveryImages } from '../sessions/recovery-images.ts'
 import { OUTPUT_PREVIEW_CHARS } from '../utils/output-preview.ts'
 import { extname, isAbsolute, join, relative } from 'node:path'
 import {
@@ -279,6 +280,15 @@ export class ReadTool implements Tool<ToolResult> {
       if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || Number(args[key]) < 1)) {
         throw new TypeError(`${key} must be a positive safe integer.`)
       }
+    }
+
+    // Recovery snapshots belong to this logical session, independent of its workdir.
+    if (raw.startsWith(RECOVERY_IMAGES)) {
+      if (context.javascriptInvocation || listMode) throw new Error('Use read directly for recovery image references.')
+      const result = await readRecoveryImages(this.workspace, context.sessionId, raw, context.signal)
+      if (typeof result === 'string') return this.pageText(result, args, showLineNumbers, true)
+      checkImagePaging(args)
+      return imageResult(raw, result)
     }
 
     // ── Virtual filesystem ──

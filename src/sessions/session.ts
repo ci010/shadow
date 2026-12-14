@@ -28,7 +28,7 @@ import {
 } from './locality.ts'
 import { pendingToolCalls, SessionResumeError } from './recovery.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
-import { saveToolImages } from './tool-images.ts'
+import { recoveryTranscript, retainRecoveryImages } from './recovery-images.ts'
 
 /** Tracks whether the LLM loop is calling the provider or executing tools. */
 export type TurnPhase = 'llm' | 'tool'
@@ -52,7 +52,7 @@ type LoopEvent =
 interface CompactOptions {
   signal?: AbortSignal
   legacyOnly?: boolean
-  imageReferences?: string[]
+  recoveryIndex?: string
 }
 
 export class Session extends BaseSession {
@@ -686,27 +686,12 @@ export class Session extends BaseSession {
 
   private async compactAfterImageTimeout(llm: LlmRuntimeConfig, signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted()
-    const locations = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-    const candidates = this.messages.flatMap(message => Array.isArray(message.content)
-      ? message.content.filter(part => part.type === 'image_url' && part.displayOnly !== true
-        && /^data:image\//i.test(part.image_url.url)) : [])
-    const selected = candidates.slice(-64).reverse()
-    const paths = new Set<string>()
-    let failed = 0
-    for (const part of selected) {
-      signal.throwIfAborted()
-      try {
-        for (const path of await saveToolImages(locations.sessionDataDir, [part], signal)) paths.add(path)
-      } catch {
-        signal.throwIfAborted()
-        failed++ // Old malformed/oversized records must not prevent text-only recovery.
-      }
-    }
+    const { index, ...stats } = await retainRecoveryImages(this.workspace, this.id, this.messages, signal)
     await this.store.appendRawEvents(this.physicalSessionId, [{ provider_recovery_images: {
-      at: new Date().toISOString(), saved: paths.size, failed,
-      omitted: Math.max(0, candidates.length - selected.length),
+      at: new Date().toISOString(), ...stats, indexed: !!index,
     } }])
-    await this.compactSegment(llm, { signal, legacyOnly: true, imageReferences: [...paths] })
+    const recoveryIndex = index && `${stats.saved} image snapshot(s) retained after timeout. Read ${index} for sources and individual image references.`
+    await this.compactSegment(llm, { signal, legacyOnly: true, recoveryIndex })
     return true
   }
 
@@ -942,7 +927,7 @@ export class Session extends BaseSession {
 
   /** Synthesize continuity, then commit the same segment format for either strategy. */
   private async compactSegment(llm: LlmRuntimeConfig, options: CompactOptions): Promise<CompactResult> {
-    const { legacyOnly, imageReferences = [] } = options
+    const { legacyOnly, recoveryIndex } = options
     const boundary = this.tools.boundary
     const useCurrentContext = !legacyOnly && this.handoffManager.compactV2 && !pendingToolCalls(this.messages).length
     const signals = [options.signal ?? this.stopController.signal]
@@ -965,7 +950,7 @@ export class Session extends BaseSession {
       sessionId,
       sourcePhysicalId,
       targetPhysicalId,
-      messages,
+      recoveryIndex ? recoveryTranscript(messages) : messages,
       llm.model,
       this.tools.boundary,
       this.state,
@@ -974,10 +959,7 @@ export class Session extends BaseSession {
     )
     signal.throwIfAborted()
     this.tools.boundary?.assertCurrent()
-    if (imageReferences.length) handoff.prompt += '\n\n## Retained image snapshots\n'
-      + 'Compacted to recover repeated request timeouts. Pixels are not included in this summary. '
-      + 'Read only the images needed for the current task; these are immutable model-input snapshots.\n'
-      + imageReferences.map(path => `- ${JSON.stringify(path)}`).join('\n')
+    if (recoveryIndex) handoff.prompt += `\n\n${recoveryIndex}`
 
     const startEvent: SessionStartEvent = {
       sessionId,

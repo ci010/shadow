@@ -56,7 +56,7 @@ import { ReadTool } from '../tools/read.ts'
 import { pendingToolCalls } from './recovery.ts'
 import { isToolUncertaintyResult, toolInvocationKey, toolUncertaintyResult, uncertainInvocations } from './tool-uncertainty.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
-import { saveToolImages } from './tool-images.ts'
+import { IMAGE_SNAPSHOT_HEADER, saveToolImages } from './tool-images.ts'
 import { normalizeAssistantMediaContent } from './media-archive.ts'
 import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
@@ -824,7 +824,7 @@ export abstract class BaseSession {
         resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup).sessionDataDir,
         result.content, signal,
       )
-      const snapshotText = media.length ? '\nImage snapshots (read these paths to view the same images again):\n' + media.map(path => JSON.stringify(path)).join('\n') : ''
+      const snapshotText = media.length ? IMAGE_SNAPSHOT_HEADER + media.map(path => JSON.stringify(path)).join('\n') : ''
       const content = transient ?? (typeof result === 'string' ? result : [
         ...result.content, ...(snapshotText ? [{ type: 'text' as const, text: snapshotText }] : []),
       ])
