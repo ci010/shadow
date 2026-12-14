@@ -104,7 +104,7 @@ export function createEditorGroups(options?: EditorGroupsOptions) {
     }
     return ''
   }
-  function close(id: string) {
+  function close(id: string, { activateFallback = true } = {}) {
     const descriptor = descriptors.get(id)
     if (!descriptor?.closable || descriptor.confirmClose?.() === false) return
     const project = state(descriptor.projectId)
@@ -114,7 +114,7 @@ export function createEditorGroups(options?: EditorGroupsOptions) {
     descriptor.close()
     // Selection belongs to the group, not the closing owner's local tab order.
     // Notify the surviving owner so routes and reference context follow it too.
-    if (wasActive) {
+    if (wasActive && activateFallback) {
       const nextId = project.selected[project.active]
       if (nextId) activate(nextId)
       else {

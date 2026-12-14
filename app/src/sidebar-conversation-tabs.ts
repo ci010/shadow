@@ -13,5 +13,6 @@ export function closePreviousSidebarConversation(groups: EditorGroups, previousI
   nextOwner: string | undefined, canClose: () => boolean): void {
   const previous = previousId ? groups.descriptors.get(previousId) : undefined
   if (!previous?.conversation || previous.owner === nextOwner || !nextOwner || !canClose()) return
-  groups.close(previous.id)
+  // The sidebar already chose the destination, even across projects.
+  groups.close(previous.id, { activateFallback: false })
 }

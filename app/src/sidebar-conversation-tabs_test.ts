@@ -70,3 +70,15 @@ test('snapshot-omitted inactive moon tab closes, but not unknown/loading or prot
   assert.deepEqual(groups.state('p').left, ['A', 'C'])
   assert.deepEqual(closed, ['B'])
 })
+
+test('sidebar replacement never redirects to a neighbouring project when the source becomes empty', () => {
+  const redirects: string[] = []
+  const groups = createEditorGroups({ onCrossProjectActivate: id => redirects.push(id) })
+  for (const id of ['target', 'source', 'neighbour']) groups.open({
+    id, owner: id, projectId: id, label: id, icon: '', closable: true,
+    conversation: { sessionId: id, editable: true }, select() {}, close() {},
+  })
+  closePreviousSidebarConversation(groups, 'source', 'target', () => true)
+  assert.equal(groups.side('source'), undefined)
+  assert.deepEqual(redirects, [])
+})

@@ -52,7 +52,7 @@ test('real workspace routes retain cross-project conversation and video owners',
         json({ projects }); return
       }
       if (/\/status$/.test(path)) { json({ state: 'ready' }); return }
-      if (path.endsWith('/api/sessions/summary')) { json({ sessions: [{ sessionId:'web:one',title:'First conversation',mode:'session' },{ sessionId:'web:two',title:'Second conversation',mode:'session' }] }); return }
+      if (path.endsWith('/api/sessions/summary')) { json({ sessions: [{ sessionId:'web:one',title:'First conversation',mode:'session' },{ sessionId:'web:two',title:'Second conversation',mode:'session' },{ sessionId:'web:three',title:'Third conversation',mode:'session' }] }); return }
       if (path.endsWith('/api/sessions/stages')) { json({ activity: {} }); return }
       if (path.endsWith('/api/work')) { json({ items: [], sessions: [], requests: [], effects: [] }); return }
       if (path.endsWith('/api/config')) { json({ agent: { model: 'fixture', workspace: '/synthetic/home', temperature: 0.5 } }); return }
@@ -104,6 +104,16 @@ test('real workspace routes retain cross-project conversation and video owners',
     await wait('window.fixture.router.currentRoute.value.params.sessionId==="web:one"');
     assert.equal(await run('!window.groups.side(window.replaced+":")'),true,'idle conversation replacement remains enabled');
     assert.equal(await run('!window.preview.isUnmounted && !!window.groups.side(window.ids[2])'),true,'replacing a conversation cannot evict the explorer video');
+    // With three open chats, closing the active third chat first would focus
+    // its neighbour instead of the non-adjacent first chat clicked in the sidebar.
+    for(const id of ['web:two','web:three']) {
+      await run('window.fixture.router.push({name:"chat",params:{projectId:"b",sessionId:'+JSON.stringify(id)+'}})');
+      await wait('window.groups.active("b")?.conversation?.sessionId==='+JSON.stringify(id));
+    }
+    await wait('window.workspace.setupState.instances.get(window.workspace.setupState.selected.key)?.canReplaceSidebarTab()');
+    await sidebar('b','First conversation');
+    await delay(250);
+    assert.deepEqual(await run('[window.fixture.router.currentRoute.value.params.sessionId,window.groups.active("b")?.conversation?.sessionId,window.workspace.setupState.selected?.sessionId]'),['web:one','web:one','web:one']);
     // Folder drafts have a distinct key, despite sharing the no-session route.
     for(const projectId of ['a','b']) await run('window.workspace.setupState.startDraft('+JSON.stringify(projectId)+',{id:"folder-"+'+JSON.stringify(projectId)+',name:"Folder",path:"/synthetic/folder"})');
     assert.equal(await run('!window.preview.isUnmounted'),true);
