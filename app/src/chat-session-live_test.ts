@@ -587,7 +587,7 @@ test('composer file drops preserve drafts, deduplicate mixed batches and allow r
   for (const batch of [files, [files[0]]]) {
     state.handleAttachmentDrop({ ...event, dataTransfer: { ...event.dataTransfer, files: batch } })
     assert.equal(state.pendingAttachments.length, 0)
-    assert.match(state.composerError, /images only/)
+    assert.match(state.composerError, /audio and video only/)
   }
   state.handleAttachmentDrop({ ...event, dataTransfer: { ...event.dataTransfer, files: [files[1]] } })
   assert.equal(state.pendingAttachments.length, 1)
@@ -861,7 +861,7 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   else state.currentWorkdir = { kind: 'remote', displayPath: 'Z:\\fixture' }
   assert.equal(state.remoteConversation, true)
   assert.equal(state.canAttachFiles, true)
-  const image = new File(['synthetic image'], 'clipboard.png', { type: 'image/png' })
+  const image = new File(['synthetic image'], 'photo.png', { type: 'image/png' })
   const text = new File(['synthetic text'], 'notes.txt', { type: 'text/plain' })
   let prevented = 0
   const paste = (files: File[]) => state.handleComposerPaste({
@@ -871,7 +871,7 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   for (const files of [[text], [image, text]]) {
     await paste(files)
     assert.equal(state.pendingAttachments.length, 0)
-    assert.match(state.composerError, /images only/)
+    assert.match(state.composerError, /audio and video only/)
   }
   await paste([image])
   assert.equal(prevented, 5)
@@ -889,6 +889,8 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   assert.equal(state.contextItems.length, 0)
   assert.match(state.composerError, /File and folder context is unavailable/)
   assert.equal(state.pendingAttachments.length, 1)
+  await paste([new File(['sound'], 'sound.WAV'), new File(['video'], 'clip.mp4')])
+  assert.equal(state.pendingAttachments.length, 3)
   const sending = state.sendMessage()
   await settle()
   if (draft) {
@@ -900,11 +902,14 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   assert.ok(upload)
   assert.equal(f.requests.some(request => request.path.endsWith('/send')), false, 'Send waits for completed Main upload')
   assert.equal((upload.body as FormData).get('chatId'), draft ? 'chat-prepared-remote' : root.slice(4))
-  upload.finish({ path: '/fixture/main/uploads/clipboard.png' })
+  const paths = ['/fixture/main/uploads/clipboard.png', '/fixture/main/uploads/sound.WAV', '/fixture/main/uploads/clip.mp4']
+  const uploads = f.requests.filter(request => request.path.endsWith('/upload'))
+  assert.equal(uploads.length, paths.length)
+  uploads.forEach((request, index) => request.finish({ path: paths[index] }))
   await settle()
   const send = f.requests.find(request => request.path.endsWith('/send'))!
   assert.ok(send)
-  assert.deepEqual(JSON.parse(send.body as string).media, ['/fixture/main/uploads/clipboard.png'])
+  assert.deepEqual(JSON.parse(send.body as string).media, paths)
   send.finish({ chatId: draft ? 'chat-prepared-remote' : root.slice(4), requestId: 'fixture-send' })
   await sending
   assert.equal(state.pendingAttachments.length, 0)

@@ -1,5 +1,8 @@
 import { COPY_READ, COPY_WRITE, executeCopyFilesystem } from './filesystem-copy.ts'
 import { readImage } from '../utils/image-input.ts'
+import { decodeNativeMedia } from '../video/native-media.ts'
+import { MAX_MEDIA_REPLY_BYTES, mediaRequestSchema } from './filesystem/media-wire.ts'
+import type { MediaRequest } from '../providers/native-media.ts'
 import { parseFilesystemSearch, searchFilesystem, type FilesystemSearch } from './filesystem/search-text.ts'
 import { workdirIdOf } from './workdir-contracts.ts'
 import { isUtf8 } from 'node:buffer'
@@ -30,6 +33,7 @@ export type CapabilityFilesystemErrorCode =
   | 'file-not-found'
   | 'file-type-denied'
   | 'invalid-image'
+  | 'invalid-media'
   | 'filesystem-result-too-large'
   | 'filesystem-io-failed'
   | 'file-search-unavailable'
@@ -125,6 +129,20 @@ export class CapabilityFilesystem implements LocalJobOperationHandler {
     try {
       signal.throwIfAborted()
       const info = await stat(target)
+      if (args.kind === 'media') {
+        if (!info.isFile()) throw new CapabilityFilesystemError('file-type-denied', 'Media input must be a regular file.')
+        let output: string
+        try {
+          output = JSON.stringify(await decodeNativeMedia(target, args.request, signal))
+        } catch {
+          signal.throwIfAborted()
+          // Never forward Child paths or external decoder diagnostics.
+          throw new CapabilityFilesystemError('invalid-media', 'Child media decode failed. Check the input, requested range and FFmpeg installation.')
+        }
+        signal.throwIfAborted()
+        if (Buffer.byteLength(output) > MAX_MEDIA_REPLY_BYTES) throw resultTooLarge('read')
+        return output
+      }
       if (args.kind === 'image') {
         if (!info.isFile()) throw new CapabilityFilesystemError('file-type-denied', 'Image input must be a regular file.')
         try {
@@ -327,11 +345,24 @@ function pathDenied(): CapabilityFilesystemError {
   )
 }
 
-function parseReadArgs(value: unknown): { path: string; query?: string; within?: string; kind?: 'file' | 'image'; search?: FilesystemSearch } {
-  const candidate = recordWithKeys(value, ['path', 'query', 'within', 'kind', 'search'])
+type ReadArgs =
+  | { path: string; within?: string; kind: 'media'; request: MediaRequest }
+  | { path: string; within?: string; kind?: 'file' | 'image'; query?: string; search?: FilesystemSearch }
+
+function parseReadArgs(value: unknown): ReadArgs {
+  const candidate = recordWithKeys(value, ['path', 'query', 'within', 'kind', 'search', 'request'])
   if (typeof candidate.path !== 'string' || candidate.path.length === 0) {
     throw invalidArgs()
   }
+  const within = candidate.within
+  if (within !== undefined && (typeof within !== 'string' || !within)) throw invalidArgs()
+  if (candidate.kind === 'media') {
+    if ('query' in candidate || 'search' in candidate) throw invalidArgs()
+    const request = mediaRequestSchema.safeParse(candidate.request)
+    if (!request.success) throw invalidArgs()
+    return { path: candidate.path, within, kind: 'media', request: request.data }
+  }
+  if ('request' in candidate) throw invalidArgs()
   let search: FilesystemSearch | undefined
   if (candidate.search !== undefined) {
     if (candidate.query !== undefined) throw invalidArgs()
@@ -340,8 +371,7 @@ function parseReadArgs(value: unknown): { path: string; query?: string; within?:
   if (candidate.query !== undefined && !validFileSearchQuery(candidate.query)) throw invalidArgs()
   if (candidate.kind !== undefined && candidate.kind !== 'file' && candidate.kind !== 'image') throw invalidArgs()
   if (candidate.kind === 'image' && (candidate.query !== undefined || candidate.search !== undefined)) throw invalidArgs()
-  if (candidate.within !== undefined && (typeof candidate.within !== 'string' || !candidate.within)) throw invalidArgs()
-  return { path: candidate.path, ...(search ? { search } : {}), ...(candidate.kind === 'file' || candidate.kind === 'image' ? { kind: candidate.kind } : {}), ...(typeof candidate.within === 'string' ? { within: candidate.within } : {}), ...(typeof candidate.query === 'string' ? { query: candidate.query } : {}) }
+  return { path: candidate.path, within, ...(search ? { search } : {}), ...(candidate.kind === 'file' || candidate.kind === 'image' ? { kind: candidate.kind } : {}), ...(typeof candidate.query === 'string' ? { query: candidate.query } : {}) }
 }
 
 function parseWriteArgs(value: unknown): {

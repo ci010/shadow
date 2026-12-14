@@ -1,3 +1,4 @@
+import { audioExtensions, videoExtensions } from '../../src/shared/native-media-extensions.ts'
 import { parseAttachmentReferences } from '../../src/utils/attachment-references.ts'
 import { parseFollowUpOptions } from '../../src/utils/followup-options.ts'
 import { t } from './i18n.ts'
@@ -42,8 +43,8 @@ export function attachmentKind(path: string): AttachmentKind {
   if (/^data:image\//i.test(path)) return 'image'
   const ext = attachmentExtension(path)
   if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff', 'tif', 'svg', 'avif', 'heic', 'heif'].includes(ext)) return 'image'
-  if (['mp4', 'm4v', 'webm', 'ogv', 'mov', 'mkv', 'avi'].includes(ext)) return 'video'
-  if (['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(ext)) return 'audio'
+  if (ext === 'ogv' || videoExtensions.includes(`.${ext}`)) return 'video'
+  if (audioExtensions.includes(`.${ext}`)) return 'audio'
   return 'file'
 }
 

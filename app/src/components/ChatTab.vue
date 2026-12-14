@@ -390,7 +390,7 @@
             :selection-start="composerSelection.start" :selection-end="composerSelection.end"
             :active="paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
             @complete="completeSessionReference" />
-          <input ref="attachmentInput" class="composer-file-input" type="file" :accept="remoteConversation ? 'image/png,image/jpeg,image/gif,image/webp' : undefined" multiple @change="handleAttachmentInput" @cancel="closeAttachmentPicker">
+          <input ref="attachmentInput" class="composer-file-input" type="file" :accept="remoteConversation ? remoteChatAccept : undefined" multiple @change="handleAttachmentInput" @cancel="closeAttachmentPicker">
           <div v-if="pendingAttachments.length" class="composer-context composer-attachments" :aria-label="t('Attached files')">
             <span v-for="attachment in pendingAttachments" :key="attachment.key" class="context-chip attachment-chip" :class="{ 'attachment-reference': attachment.sourceKey }" :title="attachment.source?.path ?? attachment.file.name">
               <button v-if="attachment.previewUrl" type="button" class="attachment-preview" aria-haspopup="dialog" :aria-label="t('View image: {name}', { name: attachment.file.name })"
@@ -688,7 +688,7 @@ import { createExecutionLocationDraft, type ExecutionLocation } from '../executi
 import AutomationPayload from './AutomationPayload.vue'
 import { dedicatedRunTitle, isDedicatedRun } from '../conversation-title.ts'
 import type { SessionDetails } from '../session-details.ts'
-import { imageAttachmentReference, insertAttachmentReference, isImageAttachment, namePastedChatImages, longPastedTextFile, assertRemoteChatImages, appendChatAttachments, canSendChatMessage, clipboardChatFiles, nativeClipboardChatFiles, droppedChatFiles, composeImageReferenceMessage, revokeChatAttachmentPreviews, replaceDraftImageAttachment, updateImageAttachment, uploadChatAttachments, type PendingChatAttachment } from '../chat-attachments.ts'
+import { imageAttachmentReference, insertAttachmentReference, isImageAttachment, namePastedChatImages, longPastedTextFile, assertRemoteChatMedia, remoteChatAccept, isRemoteChatMedia, isAudioVideoAttachment, appendChatAttachments, canSendChatMessage, clipboardChatFiles, nativeClipboardChatFiles, droppedChatFiles, composeImageReferenceMessage, revokeChatAttachmentPreviews, replaceDraftImageAttachment, updateImageAttachment, uploadChatAttachments, type PendingChatAttachment } from '../chat-attachments.ts'
 import { hasFileReference, readFileReference } from '../file-reference-drag.ts'
 import { hasImageReference, readImageReference, type ImageContextBusy, type ImageContextUpdate } from '../image-context.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
@@ -902,7 +902,7 @@ const canAttachFiles = computed(() => (!inlineAsk.value || inlineTarget.value >=
 const canPickContext = computed(() => !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && isSameMachineAsExecution.value && !!window.shadowDesktop?.chatContext)
 const canOpenComposerPopover = computed(() => canAttachFiles.value || canPickContext.value)
 const composerPopoverTitle = computed(() =>
-  remoteConversation.value ? t('Add images for model vision (not copied to the selected device)')
+  remoteConversation.value ? t('Add images, audio or video (not copied to the selected device)')
     : canAttachFiles.value && canPickContext.value
     ? t('Add files or folders')
     : canAttachFiles.value
@@ -2340,8 +2340,8 @@ function selectExecutionLocation(target: ExecutionLocation | undefined): void {
     ? installation.value.mode === 'child' && !!targetNodeId && targetNodeId === installation.value.localNodeId
     : installation.value.mode === 'main'
   const switchingMachine = (targetRemote !== remoteConversation.value) || (targetRemote && targetNodeId !== conversationNodeId.value)
-  if ((targetRemote && pendingAttachments.value.some(item => item.kind !== 'image')) || (contextItems.value.length && (!sameMachineTarget || switchingMachine))) {
-    composerError.value = t('Remove non-image attachments and file or folder context before selecting a remote workspace. Files are not transferred between devices.')
+  if ((targetRemote && pendingAttachments.value.some(item => !isRemoteChatMedia(item.file))) || (contextItems.value.length && (!sameMachineTarget || switchingMachine))) {
+    composerError.value = t('Remove unsupported attachments and file or folder context before selecting a remote workspace. Files are not transferred between devices.')
     return
   }
   try {
@@ -2443,7 +2443,7 @@ function handleAttachmentDrop(event: DragEvent): void {
   try {
     if (hasFileReference(event.dataTransfer)) {
       if (inlineAsk.value) throw new Error(t('Use Add file to attach a file to your answer.'))
-      if (remoteConversation.value) throw new Error(t('File and folder context is unavailable in remote conversations. Attach an image instead.'))
+      if (remoteConversation.value) throw new Error(t('File and folder context is unavailable in remote conversations. Attach an image, audio or video instead.'))
       const reference = readFileReference(event.dataTransfer)
       if (!reference || reference.apiBase !== props.apiBase) throw new Error(t('Drag a file from this project’s file tree again.'))
       contextItems.value = addChatContext(contextItems.value, reference.kind, [reference.path])
@@ -2461,13 +2461,13 @@ function handleAttachmentDrop(event: DragEvent): void {
       const localContextPaths: string[] = []
       const uploadFiles: File[] = []
       for (const file of files) {
-        const localPath = !inlineAsk.value && isSameMachineAsExecution.value && !isImageAttachment(file)
+        const localPath = !inlineAsk.value && isSameMachineAsExecution.value && !isImageAttachment(file) && !isAudioVideoAttachment(file)
           ? getPathForFile?.(file)
           : undefined
         if (localPath) localContextPaths.push(localPath)
         else uploadFiles.push(file)
       }
-      if (remoteConversation.value && uploadFiles.length) assertRemoteChatImages(uploadFiles)
+      if (remoteConversation.value && uploadFiles.length) assertRemoteChatMedia(uploadFiles)
       if (localContextPaths.length) contextItems.value = addChatContext(contextItems.value, 'file', localContextPaths)
       if (uploadFiles.length) pendingAttachments.value = appendChatAttachments(pendingAttachments.value, uploadFiles)
     }
@@ -2522,7 +2522,7 @@ function handleAttachmentInput(event: Event): void {
     return
   }
   try {
-    if (remoteConversation.value) assertRemoteChatImages(files)
+    if (remoteConversation.value) assertRemoteChatMedia(files)
     pendingAttachments.value = appendChatAttachments(pendingAttachments.value, files)
     composerError.value = ''
   } catch (cause) {
@@ -2571,7 +2571,7 @@ async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
       if (generation !== sessionSelectionGeneration || pasteDraftKey !== inlineDraftKey.value || !canAttachFiles.value || !canQuoteSelection.value) return
       files = nativeClipboardChatFiles(copied)
     }
-    if (remoteConversation.value) assertRemoteChatImages(files)
+    if (remoteConversation.value) assertRemoteChatMedia(files)
     pendingAttachments.value = appendChatAttachments(pendingAttachments.value, files)
     composerError.value = ''
   } catch (cause) {
@@ -3624,8 +3624,8 @@ async function sendMessage(overrideContent?: string, opts?: {
   const attachments = retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
   const model = explicitModel.value
   const savedDraftKey = pendingDraftSettings.value ? draftSettingsKey.value : undefined
-  if (remoteConversation.value && (attachments.some(item => item.kind !== 'image') || (contextItems.value.length && !isSameMachineAsExecution.value))) {
-    composerError.value = t('Remove non-image attachments and file or folder context before sending to a remote workspace.')
+  if (remoteConversation.value && (attachments.some(item => !isRemoteChatMedia(item.file)) || (contextItems.value.length && !isSameMachineAsExecution.value))) {
+    composerError.value = t('Remove unsupported attachments and file or folder context before sending to a remote workspace.')
     return
   }
   if ((!content && !retry && attachments.length === 0 && references.length === 0) || submissionBusy.value || currentRequest.value?.state.stopping

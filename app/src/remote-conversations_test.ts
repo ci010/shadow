@@ -178,8 +178,8 @@ test('remote selector and chat surfaces compile with accessible device selection
     for (const style of descriptor.styles) assert.deepEqual(compileStyle({ source: style.content, filename: file, id: 'remote-test', scoped: true }).errors, [])
     if (file === 'ChatTab.vue') {
       assert.match(source, /v-if="\(installation.mode === 'main' \|\| installation.mainWorkspace === true\)"/)
-      assert.match(source, /await draft.value.prepare\(controller.signal\)/)
-      assert.match(source, /Remove non-image attachments and file or folder context before selecting a remote workspace/)
+      assert.match(source, /await captureDraft.prepare\(controller.signal\)/)
+      assert.match(source, /Remove unsupported attachments and file or folder context before selecting a remote workspace/)
     }
     if (file === 'ExecutionLocationSelector.vue') {
       assert.match(source, /:label="t\('Execution location'\)"/)

@@ -13,6 +13,10 @@ export interface ResolvedToolTarget {
 }
 
 export interface ExecutionContext extends MessageContext {
+  /** Explicit Main-private Web upload lookup, independent of a workspace target. */
+  resolveMediaUpload?: (name: string) => Promise<string | null>
+  /** Only a direct native read can attach a bounded capability to its own tool result. */
+  attachNativeMedia?: (callId: string, prepare: () => Promise<import('../providers/native-media.ts').NativeMedia>) => Promise<void>
   /** Native turn-owned leaf scope and admission handshake; never tool arguments. */
   deferredCalls?: import('../sessions/deferred-calls.ts').DeferredCalls
   onDeferredCallAdmitted?: (sessionId: string) => void

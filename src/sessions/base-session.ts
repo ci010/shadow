@@ -63,6 +63,9 @@ import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { usageProvider } from './usage.ts'
+import { privateMediaInputs, supportsNativeMedia } from './native-media.ts'
+import { resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
+import { mediaLimits, type NativeMedia } from '../providers/native-media.ts'
 import { providerFailureKind, type ProviderFailureKind } from '../providers/provider.ts'
 
 /**
@@ -111,6 +114,7 @@ export abstract class BaseSession {
     protected readonly evalBridge?: ToolBridgeFactory,
     protected readonly promptCaptures?: PromptCaptureStore,
   ) {
+    this.acceptsMedia = model => supportsNativeMedia(provider, model)
     this.provider = usageProvider(provider, store, () => this.usageDestination)
     this.toolOutput = new ToolOutputProjection(workspace)
   }
@@ -206,6 +210,8 @@ export abstract class BaseSession {
 
   private readonly staleFollowUpNotices = new WeakMap<SessionMessageInput, SessionMessageInput>()
   private readonly inputPrefixes = new WeakMap<ChatMessage, ChatMessage>()
+  private readonly acceptsMedia: (model: string) => boolean
+  private readonly pendingWebUploads: string[] = []
 
   markStaleFollowUp(input: SessionMessageInput, notice: SessionMessageInput): void {
     this.staleFollowUpNotices.set(input, notice)
@@ -213,6 +219,9 @@ export abstract class BaseSession {
 
   protected async buildInputMessage(input: SessionMessageInput, cwd: string): Promise<ChatMessage> {
     const message = await buildUserChatMessage(input, this.workspace, cwd)
+    if (input.source.kind === 'user' && input.source.sender.channel === 'web' && input.media?.length) {
+      this.pendingWebUploads.push(...input.media)
+    }
     const notice = this.staleFollowUpNotices.get(input)
     if (notice) this.inputPrefixes.set(message, buildTextInputMessage(notice))
     if (this.isManagedWorkNotification(input)) this.workNotificationInputs.set(message, input)
@@ -521,6 +530,24 @@ export abstract class BaseSession {
       } }])
     }
     const transientResults = new Map<string, ContentPart[]>()
+    const acceptsMedia = this.acceptsMedia(model)
+    const pendingReads = new Map<string, NativeMedia>()
+    const nativeMedia: NativeMedia[] = []
+    let preparing = 0
+    if (acceptsMedia && this.id.startsWith('web:') && executionContext.channel === 'web' && !this.state.channelBoundary) {
+      const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+      executionContext.resolveMediaUpload = name => resolvePrivateMediaUpload(sessionDataDir, `uploads/${name}`)
+    }
+    if (acceptsMedia) executionContext.attachNativeMedia = async (id, prepare) => {
+      // Reserve before starting concurrent decoders, not after allocating the media.
+      if (pendingReads.size + preparing >= mediaLimits.attachments) throw new Error('Read at most eight audio/video files per inference.')
+      preparing++
+      try {
+        const source = await prepare()
+        signal.throwIfAborted()
+        pendingReads.set(id, source)
+      } finally { preparing-- }
+    }
     executionContext.infer = createNodeInference({
       provider: this.provider, budget,
       llm: { model, temperature, maxTokens, thinking, reasoningEffort },
@@ -575,6 +602,17 @@ export abstract class BaseSession {
       const inferenceHistory = this.messages.slice()
       const legacyQQ = executionContext.channel === 'qq'
       const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
+      // Only a successfully published transient read may contribute to this request.
+      // Preserve result order even when parallel decoders finish out of order.
+      for (const id of transientResults.keys()) {
+        const source = pendingReads.get(id)
+        if (source) nativeMedia.push(source)
+      }
+      pendingReads.clear()
+      if (acceptsMedia && this.pendingWebUploads.length) {
+        const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+        nativeMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))
+      }
       transientResults.clear()
       await this.tools.boundary?.beforeInference(signal)
       if (this.tools.boundary) await this.store.saveState(this.id, this.state)
@@ -620,7 +658,14 @@ export abstract class BaseSession {
             signal.throwIfAborted()
             if (i === 0) kickoff?.beforeInference()
             const options = { model, maxTokens, temperature, thinking, reasoningEffort }
-            const request = this.provider.chat(inferenceMessages, toolDefs, { ...options, signal })
+            const request = this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
+              ...(nativeMedia.length ? { nativeMedia: nativeMedia.slice(), onNativeMediaRound: () => {
+                signal.throwIfAborted()
+                this.tools.assertSnapshot?.()
+                this.tools.boundary?.assertCurrent()
+                budget.take(trustedLearning ? 1 : 0)
+              } } : {}),
+            })
             // Main handed this exact context to the provider adapter. This is
             // dispatch, not acceptance by the upstream service.
             this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ)
@@ -694,11 +739,12 @@ export abstract class BaseSession {
         throw response
       }
 
+      nativeMedia.length = 0
       // A premature final is not a response. Record a host wait as a native
       // tool pair (not user input), then infer again with the collected results.
       if (!response.toolCalls.length && deferredCalls.size) {
         const wait = { id: `call_${crypto.randomUUID()}`, name: 'call', arguments: { wait: true } }
-        if (response.usage) this.usage = response.usage
+        if (response.usage) this.usage = response.contextUsage ?? response.usage
         await this.appendMessages(llm, {
           role: 'assistant', content: '', usage: response.usage, responseContext,
           tool_calls: [{ id: wait.id, type: 'function', function: { name: wait.name, arguments: JSON.stringify(wait.arguments) } }],
@@ -725,10 +771,10 @@ export abstract class BaseSession {
       }
 
       if (response.usage) {
-        this.usage = response.usage
+        this.usage = response.contextUsage ?? response.usage
       }
       // Appending the response can compact and reset context usage.
-      const responseUsage = this.usage
+      const responseUsage = response.usage ?? this.usage
 
       await this.appendMessages(llm, {
         role: 'assistant',
@@ -1307,6 +1353,7 @@ export abstract class BaseSession {
         event: 'response',
       })
     } finally {
+      this.pendingWebUploads.length = 0
       this.imagePreparationSignal = undefined
       try {
         if (attempted && (!kickoff && !workNotice || started)) await this.finishTurn(fact)

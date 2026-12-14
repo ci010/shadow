@@ -998,3 +998,73 @@ test('remote workdir images use registered read executor, not Main paths', async
     }
   } finally { await channel.stop(); await rm(workspace, { recursive: true }) }
 })
+
+for (const remote of [false, true]) test(`${remote ? 'remote' : 'local'} audio and video attachments use private Main uploads and range previews`, async () => {
+  const workspace = await createTempWorkspace()
+  const { app, channel } = await createWebApp(workspace, sessionId => ({
+    sessionId, ...(remote ? { workdir: { version: 2 as const, nodeId: 'child', workdirId: 'opaque', displayPathSnapshot: 'Z:\\private' } } : {}),
+  }), () => ({ node: 'online', workdir: { online: true, path: 'Z:\\private' } }))
+  const received: string[][] = []
+  channel.setReceiver(async message => {
+    received.push(message.media ?? [])
+    return { status: 'accepted', sessionId: `web:${message.chatId}`, inputId: message.messageId }
+  })
+  const upload = (file: File) => {
+    const body = new FormData()
+    body.set('chatId', 'av'); body.set('file', file)
+    return app.request('/api/chat/upload', { method: 'POST', body })
+  }
+  const send = (media: string[]) => app.request('/api/chat/send', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: 'av', media }),
+  })
+  try {
+    const paths: string[] = []
+    const root = join(sessionWorkspacePath(workspace, 'web:av'), 'uploads')
+    for (const [name, bytes, mime] of [
+      ['song.WAV', 'RIFF0000WAVEfmt ', 'audio/wav'], ['clip.mp4', '\0\0\0\x18ftypisom', 'video/mp4'],
+    ]) {
+      const response = await upload(new File([bytes], name))
+      assert.equal(response.status, 200)
+      const { path } = await response.json()
+      paths.push(path)
+      assert.equal(path, join(root, basename(path)))
+      assert.equal((await app.request(`/api/media?chatId=other&path=${encodeURIComponent(path)}`)).status, 404)
+      for (const url of [
+        `/api/media?chatId=av&path=${encodeURIComponent(path)}`,
+        `/api/media?sessionId=web:av&path=${encodeURIComponent(path)}`,
+        `/api/chat/uploads/${basename(path)}?chatId=av`,
+      ]) {
+        assert.equal((await app.request(url, { method: 'HEAD' })).status, 200)
+        const range = await app.request(url, { headers: { Range: 'bytes=0-3' } })
+        assert.equal(range.status, 206)
+        assert.equal(range.headers.get('Content-Type'), mime)
+        assert.equal(await range.text(), bytes.slice(0, 4))
+      }
+    }
+    assert.equal((await send(paths)).status, 200)
+    assert.deepEqual(received, [paths])
+    if (!remote) return
+    assert.equal((await upload(new File(['not a video'], 'fake.mp4', { type: 'video/mp4' }))).status, 400)
+    const raw = (name: string, body: string) => app.request(`/api/chat/upload?chatId=av&file=${name}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
+    })
+    const streamed = await raw('song.wav', 'RIFF0000WAVEfmt ')
+    assert.equal(streamed.status, 200)
+    assert.equal(await readFile((await streamed.json()).path, 'utf8'), 'RIFF0000WAVEfmt ')
+    assert.equal((await raw('fake.wav', 'text pretending to be audio')).status, 400)
+    assert.equal((await raw('note.txt', 'RIFF0000WAVEfmt ')).status, 400)
+    const other = join(sessionWorkspacePath(workspace, 'web:other'), 'uploads')
+    await mkdir(other, { recursive: true })
+    const outside = join(other, 'song.wav')
+    await writeFile(outside, 'RIFF0000WAVEfmt ')
+    const link = join(root, 'link.wav')
+    await symlink(outside, link)
+    await writeFile(join(root, 'fake.wav'), 'unrelated text')
+    for (const forbidden of [outside, link, 'uploads/fake.wav', 'Z:\\private\\clip.mp4', 'uploads/../uploads/' + basename(paths[0])]) {
+      assert.equal((await send([paths[1], forbidden])).status, 403)
+      assert.equal((await app.request(`/api/media?chatId=av&path=${encodeURIComponent(forbidden)}`)).status, 404)
+    }
+    assert.equal(received.length, 1)
+    assert.equal((await send([`uploads/${basename(paths[0])}`])).status, 200)
+  } finally { await channel.stop(); await rm(workspace, { recursive: true }) }
+})

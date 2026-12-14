@@ -5,6 +5,40 @@ result. Click the image, or focus it and press Enter or Space, to open the same
 image viewer used for message attachments. Escape closes the viewer and returns
 focus to the preview button.
 
+## Native audio and video input (Copilot GPT-6.3 Astra)
+
+Select the Copilot `gpt-6.3-astra` model and attach a WAV, MP3, MP4, MOV or other
+[supported format](../src/shared/native-media-extensions.ts) to a new Web chat
+message. Or ask Shadow to `read` an existing audio/video file directly on Main or
+in an approved Child workspace. Other models still get ordinary file annotations,
+not native audio/video. No transcription or server-side file upload is required.
+
+Install FFmpeg and FFprobe with the `fd` input protocol on the decoding device
+and make both available on the Shadow process PATH. Main decodes private Web
+uploads (128 MiB per file); Child decodes direct reads of its workspace files.
+Use a workspace file rather than attaching a large video. The original stays on
+that device, but the requested media **is sent to Copilot**:
+
+- Audio is decoded to 16 kHz mono PCM WAV and sent inline as `input_audio`.
+- For video, the client supplies a temporary `input_video_reference`. Native
+  `video_read` requests can retrieve metadata, timestamped JPEG frames (including
+  cropping and scaling), audio or both. They cannot choose another file path.
+- Only the current logical inference can use these capabilities. Follow-ups may
+  need another `read` or attachment. For a Web upload, use `v:uploads/<filename>`
+  without a workspace selector, including in Child-backed chats. This resolves
+  only that session's private upload. Captures and durable history contain text
+  references, not the decoded payloads or client video replay. Original uploads
+  are still files in private session storage. Video rounds consume inference
+  budget; their token costs are priced individually and added to the answer.
+
+Limits: eight attachments per inference, eight additional video rounds, 16
+intermediate calls, 32 MiB of inline media URLs in total, and 16 MiB per decoded
+reply including base64. A standalone audio clip must fit in one reply (roughly
+6.5 minutes); split longer audio first. Sources are regular files up to 8 GiB.
+A video segment request may cover up to 120 seconds and 120 frames, at 0.01–30
+fps and up to 4096 pixels per requested output side. Decode limits can require
+shorter or smaller reads; the model need not inspect every frame.
+
 ## Attachment downloads
 
 `MEDIA:<path-or-url>` is parsed by `src/utils/media-parse.ts`. The web renderer

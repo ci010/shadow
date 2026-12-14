@@ -1,3 +1,7 @@
+import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
+import { estimateUsageCost } from './cost.ts'
+import type { NativeMedia } from './native-media.ts'
+import { ResponsesMedia } from './responses-media.ts'
 import { observeResponseMode, observeStreamText } from './request-meter.ts'
 import { httpFailure, safeProviderCode } from './http-failure.ts'
 import { prepareRequestBody } from './request-body.ts'
@@ -332,10 +336,14 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
   invalid('stream ended before response.completed')
 }
 
-function finalResponse(value: unknown, model: string, provider?: string): LLMResponse {
+function completed(value: unknown): ObjectValue & { output: unknown[] } {
   if (!object(value)) invalid('expected a response object')
   if (value.status !== 'completed') failure(value)
   if (!Array.isArray(value.output)) invalid('missing output items')
+  return { ...value, output: value.output }
+}
+
+function finalResponse(value: ReturnType<typeof completed>, model: string, provider?: string): LLMResponse {
   const content: string[] = []
   const reasoning: string[] = []
   const state: ResponsesProviderState['reasoning'] = []
@@ -356,29 +364,32 @@ function finalResponse(value: unknown, model: string, provider?: string): LLMRes
       if (opaque) state.push(opaque)
     }
   }
-  let usage: LLMResponse['usage']
+  return {
+    content: content.length ? content.join('\n') : null,
+    reasoningContent: provider === 'deepseek' && reasoning.length ? reasoning.join('\n') : null,
+    reasoningText: provider !== 'deepseek' && reasoning.length ? reasoning.join('\n') : null,
+    toolCalls, model: typeof value.model === 'string' ? value.model : model, usage: responseUsage(value),
+    ...(provider === 'copilot' || provider === 'deepseek' ? { providerState: { provider, model, reasoning: state, outputItems } } : {}),
+  }
+}
+
+function responseUsage(value: ObjectValue): LLMResponse['usage'] {
   if (value.usage != null) {
     const u = value.usage
     if (!object(u) || ![u.input_tokens, u.output_tokens, u.total_tokens].every((n) =>
       typeof n === 'number' && Number.isFinite(n) && n >= 0)) invalid('invalid usage')
-    usage = {
+    return {
       promptTokens: u.input_tokens as number, completionTokens: u.output_tokens as number,
       totalTokens: u.total_tokens as number,
       ...(object(u.input_tokens_details) && u.input_tokens_details.cached_tokens != null
         ? { cachedTokens: u.input_tokens_details.cached_tokens as number } : {}),
     }
   }
-  return {
-    content: content.length ? content.join('\n') : null,
-    reasoningContent: provider === 'deepseek' && reasoning.length ? reasoning.join('\n') : null,
-    reasoningText: provider !== 'deepseek' && reasoning.length ? reasoning.join('\n') : null,
-    toolCalls, model: typeof value.model === 'string' ? value.model : model, usage,
-    ...(provider === 'copilot' || provider === 'deepseek' ? { providerState: { provider, model, reasoning: state, outputItems } } : {}),
-  }
 }
 
-/** Stateless HTTP Responses transport; only terminal completed responses reach the agent loop. */
-export async function openaiResponses(params: {
+interface ResponsesParams {
+  nativeMedia?: readonly NativeMedia[]
+  onNativeMediaRound?: () => void
   url: string
   apiKey: string
   headers?: Record<string, string>
@@ -392,14 +403,18 @@ export async function openaiResponses(params: {
   signal?: AbortSignal
   thinking?: ThinkingConfig
   reasoningEffort?: ReasoningEffort
-}): Promise<LLMResponse> {
+}
+
+/** Stateless HTTP Responses transport; only terminal completed responses reach the agent loop. */
+export async function openaiResponses(params: ResponsesParams): Promise<LLMResponse> {
   params.signal?.throwIfAborted()
   spanAttributes({
     'llm.provider': params.providerName ?? 'unknown', 'llm.model': params.model,
     'llm.input_messages': params.messages.length, 'llm.input_tools': params.tools.length,
   })
+  const items = input(params.messages, params.providerName, params.model)
   const body: ObjectValue = {
-    model: params.model, input: input(params.messages, params.providerName, params.model),
+    model: params.model, input: items,
     stream: true, store: false,
   }
   if (params.providerName !== 'deepseek') body.include = ['reasoning.encrypted_content']
@@ -422,10 +437,43 @@ export async function openaiResponses(params: {
     })),
     ...(nativeWeb ? [{ type: 'web_search' }] : []),
   ]
+  if (!params.nativeMedia?.length) {
+    return dispatch(body, params, result => finalResponse(result, params.model, params.providerName))
+  }
+  if (params.providerName !== 'copilot' || params.model !== 'gpt-6.3-astra') {
+    throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
+  }
+  const media = new ResponsesMedia()
+  if (await media.attach(items, params.nativeMedia, params.signal)) {
+    body.tools = [...(Array.isArray(body.tools) ? body.tools : []), { type: 'video_read', execution: 'client' }]
+  }
+  let usage: LLMResponse['usage']
+  let missingUsage = false
+  for (;;) {
+    const result = await dispatch(body, params, value => value)
+    const roundUsage = responseUsage(result)
+    if (roundUsage) {
+      if (!parseTokenUsage(roundUsage)) invalid('invalid usage')
+      // Long-context pricing depends on each request's input, not the sum.
+      const priced = estimateUsageCost(params.providerName, params.model, roundUsage)
+      usage = addTokenUsage(usage ?? null, priced) ?? undefined
+    } else missingUsage = true
+    if (!await media.advance(items, result.output, item => outputItem(item, params.providerName), params.signal)) {
+      const final = finalResponse(result, params.model, params.providerName)
+      final.contextUsage = final.usage
+      final.usage = usage && missingUsage ? { ...usage, costIncomplete: true } : usage
+      return final
+    }
+    params.signal?.throwIfAborted()
+    params.onNativeMediaRound?.()
+  }
+}
+
+async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (result: ReturnType<typeof completed>) => T) {
   const prepared = await prepareRequestBody(body, params.requestCompression, params.signal)
   return withProviderRetry(async () => {
     const response = await fetch(params.url, {
-      method: 'POST',
+      method: 'POST', ...(params.nativeMedia?.length ? { redirect: 'error' as const } : {}),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${params.apiKey}`, ...params.headers, ...prepared.headers },
       body: prepared.body, signal: params.signal,
     }).catch(error => { throw providerTransportFailure(error, 'connect', params.signal) })
@@ -446,6 +494,6 @@ export async function openaiResponses(params: {
       throw providerTransportFailure(error, 'response', params.signal)
     }
     params.signal?.throwIfAborted()
-    return finalResponse(result, params.model, params.providerName)
+    return parse(completed(result))
   }, params.signal, { scope: providerRetryScope(params.url, params.apiKey), provider: params.providerName, model: params.model })
 }

@@ -1,3 +1,4 @@
+import { audioExtensions, videoExtensions } from '../../src/shared/native-media-extensions.ts'
 import { serializeAttachmentReferences } from '../../src/utils/attachment-references.ts'
 import { t } from './i18n.ts'
 import type { ImageSource } from './image-context.ts'
@@ -133,11 +134,22 @@ export function isImageAttachment(file: Pick<File, 'name' | 'type'>): boolean {
   return IMAGE_EXTENSIONS.has(ext)
 }
 
-/** Remote images are model input stored on Main, not files copied to the Child. */
-export function assertRemoteChatImages(files: readonly Pick<File, 'name' | 'type'>[]): void {
-  if (files.some(file => !/\.(png|jpe?g|gif|webp)$/i.test(file.name)
-    && !/^image\/(png|jpeg|gif|webp)$/i.test(file.type))) {
-    throw new Error(t('Remote conversations support PNG, JPEG, GIF and WebP images only. Other files and folder context are not transferred to the selected device.'))
+const mediaExtensions = [...audioExtensions, ...videoExtensions]
+export const remoteChatAccept = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', ...mediaExtensions].join(',')
+
+export function isAudioVideoAttachment(file: Pick<File, 'name'>): boolean {
+  return mediaExtensions.includes(file.name.slice(file.name.lastIndexOf('.')).toLowerCase())
+}
+
+/** Picker hint only. Main checks the actual uploaded bytes and session ownership. */
+export function isRemoteChatMedia(file: Pick<File, 'name' | 'type'>): boolean {
+  return isAudioVideoAttachment(file) || /\.(png|jpe?g|gif|webp)$/i.test(file.name)
+    || /^image\/(png|jpeg|gif|webp)$/i.test(file.type)
+}
+
+export function assertRemoteChatMedia(files: readonly Pick<File, 'name' | 'type'>[]): void {
+  if (files.some(file => !isRemoteChatMedia(file))) {
+    throw new Error(t('Remote conversations support PNG, JPEG, GIF and WebP images, audio and video only. Attachments stay on Main.'))
   }
 }
 
@@ -246,13 +258,19 @@ async function uploadOneChatAttachment(
   request: typeof fetch,
   parentSessionId?: string,
 ): Promise<UploadedChatAttachment> {
-  const form = new FormData()
-  form.set('chatId', chatId)
-  if (parentSessionId) form.set('parentSessionId', parentSessionId)
-  form.set('file', attachment.file)
-  const response = await request(apiUrl(apiBase, '/api/chat/upload'), {
+  // Keep small files on the multipart endpoint. Larger audio/video goes
+  // straight to a private upload stream, without buffering a multipart body.
+  const file = attachment.file
+  const stream = file.size > 5 * 1024 * 1024 && isAudioVideoAttachment(file)
+  const fields = stream ? new URLSearchParams() : new FormData()
+  fields.set('chatId', chatId)
+  if (parentSessionId) fields.set('parentSessionId', parentSessionId)
+  if (fields instanceof FormData) fields.set('file', file)
+  else fields.set('file', file.name)
+  const url = apiUrl(apiBase, '/api/chat/upload')
+  const response = await request(stream ? `${url}?${fields}` : url, {
     method: 'POST',
-    body: form,
+    ...(fields instanceof FormData ? { body: fields } : { body: file, headers: { 'Content-Type': 'application/octet-stream' } }),
     signal,
   })
   if (!response.ok) {

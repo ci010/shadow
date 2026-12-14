@@ -38,9 +38,9 @@ Remote chat drafts and existing conversations can paste, drop or upload PNG,
 JPEG, GIF and WebP images for model vision (up to 5 MiB and 25 million pixels per
 image). The web upload endpoint validates image bytes and saves them in the
 conversation's Main-private uploads; message admission and GET/HEAD previews
-accept only validated images inside that session's uploads, including symlink
-containment checks. The model receives image content, not a Child filesystem
-reference. This does not copy files to the Child or permit Main to resolve Child
+accept validated images and supported [audio/video attachments](media-attachments.md)
+inside that session's uploads, including symlink containment checks. The model
+receives media content, not a Child filesystem reference. This does not copy files to the Child or permit Main to resolve Child
 display paths. Other local attachments and file/folder context remain unsupported
 for remote chats; use explicit supported remote file tools for Child files.
 

@@ -542,7 +542,11 @@ export class CopilotProvider implements LLMProvider {
     const model = this.resolveModel(options.model)
     const info = (await this.fetchModels(options.signal)).find((item) => item.id === model)
     this.assertRevision(revision)
-    const endpoint = copilotModelEndpoint(info)
+    const media = !!options.nativeMedia?.length
+    if (media && (model !== 'gpt-6.3-astra' || !info?.supportedEndpoints?.includes('/responses'))) {
+      throw new Error('[copilot] Native media requires gpt-6.3-astra with HTTP Responses support.')
+    }
+    const endpoint = media ? '/responses' : copilotModelEndpoint(info)
     if (info?.supportedEndpoints === undefined) {
       console.warn(`[copilot] No endpoint capabilities for "${model}"; using the legacy chat-completions protocol.`)
     }
@@ -557,6 +561,8 @@ export class CopilotProvider implements LLMProvider {
     }
     const inlinedMessages = await inlineExternalImages(messages, options.signal)
     this.assertRevision(revision)
+    // Do not restart an already billed media exchange on a later 401.
+    let continued = false
     // Retry once on 401 — the cached API key may have expired server-side
     // before the local expires_at check fires.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -582,14 +588,20 @@ export class CopilotProvider implements LLMProvider {
           signal: options.signal,
         }
         const result = endpoint === '/responses'
-          ? await openaiResponses(request)
+          ? await openaiResponses({ ...request, nativeMedia: options.nativeMedia, onNativeMediaRound: () => {
+            continued = true
+            this.assertRevision(revision)
+            options.onNativeMediaRound?.()
+          } })
           : await openaiChat({ ...request, temperature: options.temperature ?? 0.7 })
-        if (result.usage) result.usage = estimateUsageCost(this.name, result.model ?? model, result.usage)
+        // Media rounds have already been priced individually at their respective tiers.
+        if (!media && result.usage) result.usage = estimateUsageCost(this.name, result.model ?? model, result.usage)
         return result
       } catch (err) {
         this.assertRevision(revision)
         const is401 = err instanceof ProviderHttpError && err.status === 401
-        if (is401 && attempt === 0) {
+        if (is401 && continued) this.auth.clearApiKey()
+        if (is401 && !continued && attempt === 0) {
           console.warn(
             '[copilot] API key expired (401), clearing cache and retrying...',
           )

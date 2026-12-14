@@ -6,15 +6,17 @@ import type { ChannelCapabilities } from './capabilities.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chatMetadataFields, type ChatMetadataVersions } from '../shared/chat-snapshot.ts'
 import { HISTORY_DELTA_PREPEND_LIMIT, parseHistoryOffset } from '../shared/history-wire.ts'
-import { realpath } from 'node:fs/promises'
+import { lstat, mkdir, realpath } from 'node:fs/promises'
 import type { OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { readConversationHistory } from '../sessions/conversation-history.ts'
 import type { Hono } from 'hono'
 import { compress } from 'hono/compress'
-import { saveToUploads, sessionWorkspacePath } from '../utils/paths.ts'
-import { extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { nativeMediaKind } from '../video/native-media.ts'
+import { hasMediaHeader, MAX_PRIVATE_MEDIA_BYTES, MEDIA_HEADER_BYTES, resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
+import { streamToUploads, sessionWorkspacePath } from '../utils/paths.ts'
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { resolveSessionLocations } from '../sessions/locality.ts'
 import { FolderError } from '../folders/registry.ts'
 import { isConfigObject, parseSessionConfigPatch, type SessionConfigPatch } from '../sessions/config-patch.ts'
@@ -26,6 +28,26 @@ import { isMissingMediaFile, mediaFileResponse } from './media-response.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import { durableMediaRoots, isDurableMediaCandidate, resolveDurableMedia } from './durable-media.ts'
 import { executeRemoteFilesystemImage, RemoteFilesystemError } from '../execution/remote-filesystem-client.ts'
+
+class MediaUploadError extends Error {}
+
+// Validate the streamed request before streamToUploads publishes its temp file.
+// Count actual bytes even for clients that omit Content-Length.
+function checkedMediaStream(name: string, body: ReadableStream<Uint8Array>) {
+  const header = new Uint8Array(MEDIA_HEADER_BYTES)
+  let size = 0
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (size < header.length) header.set(chunk.subarray(0, header.length - size), size)
+      size += chunk.length
+      if (size > MAX_PRIVATE_MEDIA_BYTES) throw new MediaUploadError('Audio or video exceeds 128 MiB.')
+      controller.enqueue(chunk)
+    },
+    flush() {
+      if (!hasMediaHeader(name, header.subarray(0, size))) throw new MediaUploadError('Invalid audio or video file.')
+    },
+  }))
+}
 
 function outboundPayload(msg: OutboundMessage) {
   if (msg.sessionMessage) return { event: 'session_message', message: msg.sessionMessage, media: msg.media }
@@ -211,8 +233,9 @@ export class WebChannel extends AbstractChannel {
           let body: Record<string, unknown> | undefined
           try {
             if (path.endsWith('/upload')) {
-              const form = await c.req.formData()
-              body = { chatId: form.get('chatId'), parentSessionId: form.get('parentSessionId') }
+              const fields = c.req.header('Content-Type') === 'application/octet-stream'
+                ? new URL(c.req.url).searchParams : await c.req.formData()
+              body = { chatId: fields.get('chatId'), parentSessionId: fields.get('parentSessionId') }
             } else {
               const value: unknown = await c.req.json()
               if (isConfigObject(value)) body = value
@@ -234,12 +257,13 @@ export class WebChannel extends AbstractChannel {
     // ── POST /api/chat/upload — save file into private session data ──
     app.post('/api/chat/upload', async (c) => {
       try {
-        const formData = await c.req.formData()
+        const raw = c.req.header('Content-Type') === 'application/octet-stream'
+        const formData = raw ? new URL(c.req.url).searchParams : await c.req.formData()
         const file = formData.get('file')
-        if (!file || !(file instanceof File)) {
-          return c.json({
-            error: 'No file provided. Use multipart form with "file" field.',
-          }, 400)
+        const rawName = file instanceof File ? file.name || 'upload' : file
+        const stream = file instanceof File ? file.stream() : raw ? c.req.raw.body : null
+        if (!rawName || !stream || (raw && !nativeMediaKind(rawName))) {
+          return c.json({ error: 'Expected a multipart file or a supported audio or video stream.' }, 400)
         }
 
         const chatId = formData.get('chatId')
@@ -268,45 +292,51 @@ export class WebChannel extends AbstractChannel {
         ).workdir
         if (!workdir.available) return c.json({ error: 'Upload unavailable' }, 409)
         let imageExtension: string | undefined
-        if (workdir.locality === 'remote') {
+        const checkMedia = raw || (workdir.locality === 'remote' && !!nativeMediaKind(rawName))
+        if (checkMedia && (file instanceof File ? file.size : Number(c.req.header('Content-Length'))) > MAX_PRIVATE_MEDIA_BYTES) {
+          return c.json({ error: 'Audio or video exceeds 128 MiB.' }, 400)
+        }
+        if (!checkMedia && workdir.locality === 'remote' && file instanceof File) {
           if (file.size > MAX_IMAGE_BYTES) return c.json({ error: 'Image exceeds 5 MiB.' }, 400)
           try {
             const image = imageFromBytes(new Uint8Array(await file.arrayBuffer()))
             imageExtension = image.mime === 'image/jpeg' ? '.jpg' : `.${image.mime.slice(6)}`
           } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : 'Remote conversations support images only' }, 400)
+            return c.json({ error: error instanceof Error ? error.message : 'Unsupported remote media' }, 400)
           }
         }
 
         // Sanitize filename: keep only safe characters
-        const rawName = file.name || 'upload'
-        const ext = imageExtension ?? (extname(rawName) || '')
-        const baseName = rawName.replace(ext, '').replace(
-          /[^a-zA-Z0-9_\-.\u4e00-\u9fff]/g,
-          '_',
-        )
+        const originalExt = extname(rawName)
+        const ext = imageExtension ?? originalExt.replace(/[^a-zA-Z0-9_.-]/g, '_')
+        const baseName = rawName.slice(0, rawName.length - originalExt.length)
+          .replace(/[^a-zA-Z0-9_\-.\u4e00-\u9fff]/g, '_').replace(/\.{2,}/g, '_')
         const safeName = `web_${randomUUID()}_${baseName}${ext}`
-
-        const buf = new Uint8Array(await file.arrayBuffer())
-        const relativePath = await saveToUploads(
-          this.workspace,
-          state?.workspaceRoot ?? sessionId,
-          safeName,
-          buf,
-        )
-
-        console.info(
-          `[web] Uploaded file: ${relativePath} (${buf.byteLength} bytes)`,
-        )
-        return c.json({
-          path: resolve(
-            sessionWorkspacePath(this.workspace, state?.workspaceRoot ?? sessionId),
-            relativePath,
-          ),
-          filename: file.name,
-          size: buf.byteLength,
+        const owner = state?.workspaceRoot ?? sessionId
+        const root = sessionWorkspacePath(this.workspace, owner)
+        const uploads = join(root, 'uploads')
+        await mkdir(root, { recursive: true })
+        if (!(await lstat(root)).isDirectory()) return c.json({ error: 'Upload unavailable' }, 409)
+        await mkdir(uploads, { recursive: true })
+        if (!(await lstat(uploads)).isDirectory()) return c.json({ error: 'Upload unavailable' }, 409)
+        const body = checkMedia ? checkedMediaStream(rawName, stream) : stream
+        const { path, size } = await streamToUploads(this.workspace, owner, safeName, body, {
+          signal: c.req.raw.signal,
+          beforeCommit: async () => {
+            if (!await this.authorize(c.req.raw)) throw new ChannelAdmissionError('Web authorization revoked', 403)
+            this.sessionManager?.assertFolderAccess?.(sessionId)
+            if (parentSessionId) this.sessionManager?.assertFolderAccess?.(parentSessionId)
+          },
         })
-      } catch {
+        console.info(`[web] Uploaded file: ${path} (${size} bytes)`)
+        return c.json({
+          path: resolve(root, path),
+          filename: rawName,
+          size,
+        })
+      } catch (error) {
+        if (error instanceof MediaUploadError) return c.json({ error: error.message }, 400)
+        if (error instanceof ChannelAdmissionError || error instanceof FolderError) return c.json({ error: error.message }, error.status)
         console.error('[web] Upload failed')
         return c.json({ error: 'Upload failed' }, 500)
       }
@@ -328,8 +358,10 @@ export class WebChannel extends AbstractChannel {
           this.sessionManager?.workdirLookup,
         )
         if (!workdir.available) return c.json({ error: 'Media unavailable' }, 404)
-        if (workdir.locality === 'remote' && !await this.remoteImage(sessionId, `uploads/${filename}`)) {
-          return c.json({ error: 'Media unavailable' }, 404)
+        if (workdir.locality === 'remote') {
+          const upload = await this.remoteUpload(sessionId, `uploads/${filename}`)
+          if (!upload) return c.json({ error: 'Media unavailable' }, 404)
+          return mediaFileResponse(upload, c.req.raw, c.req.query('download') === '1')
         }
       }
       const uploadsRoot = sessionId
@@ -636,8 +668,8 @@ export class WebChannel extends AbstractChannel {
       const workdir = locations.workdir
       if (!workdir.available) return c.json({ error: 'Media unavailable' }, 404)
       if (workdir.locality === 'remote') {
-        const image = await this.remoteImage(sessionId, rawPath)
-        if (image) return mediaFileResponse(image, c.req.raw, c.req.query('download') === '1')
+        const upload = await this.remoteUpload(sessionId, rawPath)
+        if (upload) return mediaFileResponse(upload, c.req.raw, c.req.query('download') === '1')
         // Explicit session IDs remain Main-private-upload-only. Child paths are
         // opaque here: the registered executor enforces device-side containment.
         if (explicitSessionId !== undefined || !isImagePath(rawPath) ||
@@ -717,7 +749,12 @@ export class WebChannel extends AbstractChannel {
       }
       if (!resolved && explicitSessionId === undefined && isAbsolute(rawPath) && !rawPath.includes('\0') && isPreviewImageOrVideoPath(rawPath)) {
         try {
-          resolved = await realpath(resolve(rawPath))
+          // Legacy absolute previews must not turn another session's private
+          // uploads (or a rejected symlink in this one) into a public preview.
+          const managed = dirname(locations.sessionDataDir)
+          const target = await realpath(resolve(rawPath))
+          const realManaged = await realpath(managed).catch(() => managed)
+          if (escapesRoot(managed, rawPath) && escapesRoot(realManaged, target)) resolved = target
         } catch {
           resolved = null
         }
@@ -737,10 +774,11 @@ export class WebChannel extends AbstractChannel {
   }
 
   /** Main-private uploads are independent of the opaque Child workdir. */
-  private async remoteImage(sessionId: string, path: string): Promise<string | null> {
+  private async remoteUpload(sessionId: string, path: string): Promise<string | null> {
     const state = this.sessionManager?.getSessionState(sessionId)
     const root = sessionWorkspacePath(this.workspace, state?.workspaceRoot ?? sessionId)
     const uploads = join(root, 'uploads')
+    if (nativeMediaKind(path)) return sessionId.startsWith(`${this.name}:`) ? resolvePrivateMediaUpload(root, path) : null
     const candidate = isAbsolute(path) ? path : resolve(root, path)
     if (escapesRoot(uploads, candidate) || !isImagePath(candidate)) return null
     // Check both the uploads directory and the file against symlink escapes.
@@ -754,10 +792,11 @@ export class WebChannel extends AbstractChannel {
     if (!media?.length) return
     const state = this.sessionManager?.getSessionState(sessionId)
     const { workdir } = resolveSessionLocations(this.workspace, state ?? { sessionId }, undefined, this.sessionManager?.workdirLookup)
-    if (!workdir.available || workdir.locality !== 'remote') return
+    if (!workdir.available) throw new ChannelAdmissionError('Media unavailable', 403)
+    if (workdir.locality !== 'remote') return
     for (const path of media) {
-      if (!await this.remoteImage(sessionId, path)) {
-        throw new ChannelAdmissionError('Remote conversations accept only PNG, JPEG, GIF and WebP images from this session’s Main uploads. Other files are not transferred to the selected device.', 403)
+      if (!await this.remoteUpload(sessionId, path)) {
+        throw new ChannelAdmissionError('Remote conversations accept only supported images, audio and video from this session’s Main uploads. Files are not transferred to the selected device.', 403)
       }
     }
   }

@@ -22,7 +22,10 @@ import type { Tool, ToolParameters, ToolResult } from './tool.ts'
 import { isImagePath, readImage } from '../utils/image-input.ts'
 import { isVirtualPath, type VirtualFs } from '../vfs/virtual-fs.ts'
 import { FILESYSTEM_READ_OPERATION } from '../execution/capability-filesystem.ts'
-import { executeRemoteFilesystemImage, executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
+import { executeRemoteFilesystemImage, executeRemoteFilesystemMedia, executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
+import { decodeNativeMedia, nativeMediaKind } from '../video/native-media.ts'
+import { transientToolResult } from './tool.ts'
+import { prepareNativeMedia, type NativeMedia } from '../providers/native-media.ts'
 import { decodeReadText } from './read-text.ts'
 import { isTextEncoding, textEncodings, type TextEncoding } from '../execution/filesystem/text-encoding.ts'
 import { isSkillRootPath } from '../skills/paths.ts'
@@ -203,6 +206,32 @@ function imageResult(path: string, image: Awaited<ReturnType<typeof readImage>>)
   ] }
 }
 
+async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<string, unknown>, context: ExecutionContext): Promise<ToolResult> {
+  if (context.javascriptInvocation || context.scriptInvocation || context.toolCallName !== 'read' || !context.toolCallId) {
+    throw new Error('Call read directly for audio and video; scripts cannot consume native media.')
+  }
+  if (!context.attachNativeMedia) throw new Error('Native audio and video require Copilot GPT-6.3 Astra.')
+  if (['offset', 'limit', 'flag', 'encoding'].some(key => args[key] !== undefined)) {
+    throw new Error('Audio and video do not support paging, flags or text encodings.')
+  }
+  const remote = context.remoteWorkdir
+  const read: NativeMedia['read'] = (request, signal) => remote
+    ? executeRemoteFilesystemMedia({ ...remote, sessionId: context.sessionId, turnId: context.messageId,
+      signal: signal ?? context.signal }, path, request)
+    : decodeNativeMedia(path, request, signal ?? context.signal)
+  // Validate before publishing a successful tool result. Do not send decoded
+  // content through hooks, logs, prompt capture or the JavaScript tool bridge.
+  let actual = kind
+  await context.attachNativeMedia(context.toolCallId, async () => {
+    const source = await prepareNativeMedia(kind, read, context.signal)
+    actual = source.kind
+    return source
+  })
+  const title = `${actual === 'audio' ? 'Audio' : 'Video'} from ${JSON.stringify(args.path)}`
+  return transientToolResult([{ type: 'text', text: `${title} attached for this inference.` }],
+    `${title} (native media not retained; read again to inspect).`)
+}
+
 export class ReadTool implements Tool<ToolResult> {
   private readCache = new Map<string, ReadCacheEntry>()
   readonly name = 'read'
@@ -212,7 +241,7 @@ export class ReadTool implements Tool<ToolResult> {
   readonly supportsRemoteWorkdir = true
   readonly description =
     'Read a file, list a directory, or fetch a URL. Auto-detects mode from the path. Local .otio/overview exposes read-only timeline, tracks, clips, media and diagnostics references; .otio itself stays raw text. ' +
-    'Text supports offset/limit, including URLs and virtual text. Local session paths default to /overview, which includes bounded collaboration previews and links exact /c/<message>.<call> details via short physical references (legacy /calls/<id> paths still work); /full retains payloads. Line ranges match grep on that path; omit ranges for the last 200 lines. PNG, JPEG, GIF and WebP files on local or approved Child workspaces return visual content (max 5 MiB, 25 million pixels); no line paging. Read images directly, not through exec/scripts.'
+    'Text supports offset/limit, including URLs and virtual text. Local session paths default to /overview, which includes bounded collaboration previews and links exact /c/<message>.<call> details via short physical references (legacy /calls/<id> paths still work); /full retains payloads. Line ranges match grep on that path; omit ranges for the last 200 lines. PNG, JPEG, GIF and WebP files on local or approved Child workspaces return visual content (max 5 MiB, 25 million pixels); no line paging. Read images directly, not through exec/scripts. Copilot GPT-6.3 Astra: read local or approved Child audio/video files directly for native listening or client video_read; no line paging. Media lasts one inference; read again if needed. Reopen a Web audio/video attachment via v:uploads/<filename> without workspace.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {
@@ -263,6 +292,17 @@ export class ReadTool implements Tool<ToolResult> {
     }
     context = await executionTargetContext(args, context, 'filesystem.read')
     const raw = String(args.path)
+    if (raw.startsWith('v:uploads/')) {
+      const name = raw.slice('v:uploads/'.length)
+      const kind = nativeMediaKind(name)
+      if (!kind || /[\\/]/.test(name) || args.workspace !== undefined || args.folder !== undefined ||
+          context.scriptInvocation || context.javascriptInvocation || !context.resolveMediaUpload) {
+        throw new Error('Use direct read for a private Web audio/video upload, without a workspace selector.')
+      }
+      const path = await context.resolveMediaUpload(name)
+      if (!path) throw new Error('Private media upload not available.')
+      return mediaResult(kind, path, args, { ...context, remoteWorkdir: undefined, layerfsWorkdir: undefined })
+    }
     const otio = otioSubpath(raw)
     if (otio && (context.remoteWorkdir || context.layerfsWorkdir)) throw new Error('OTIO derived reads are not supported on Child/LayerFS yet. No Main filesystem fallback is allowed; read the source .otio instead.')
     if (!isVirtualPath(raw)) {
@@ -348,6 +388,8 @@ export class ReadTool implements Tool<ToolResult> {
 
     if (context.remoteWorkdir) {
       if (args.encoding !== undefined) throw new Error('Remote read encoding is not supported by this executor. No Main filesystem fallback is allowed.')
+      const kind = nativeMediaKind(raw)
+      if (kind) return mediaResult(kind, raw, args, context)
       if (isImagePath(raw)) {
         if (context.javascriptInvocation) throw new Error('JavaScript read accepts text only. Call read directly for images.')
         checkImagePaging(args)
@@ -380,6 +422,8 @@ export class ReadTool implements Tool<ToolResult> {
     if (args.encoding !== undefined && (stat.isDirectory() || isImagePath(resolved))) throw new Error('read encoding requires a local text file, not a directory or image.')
     if (stat.isDirectory()) return this.pageText(await this.listDir(resolved), args, showLineNumbers)
     if (!stat.isFile()) throw new Error('Read requires a regular file or directory.')
+    const kind = nativeMediaKind(resolved)
+    if (kind) return mediaResult(kind, resolved, args, context)
     if (isImagePath(resolved)) {
       checkImagePaging(args)
       return imageResult(resolved, await readImage(resolved, context.signal))

@@ -1,6 +1,8 @@
 import { MAX_IMAGE_DATA_URL_BYTES, validatedImageFromDataUrl } from '../utils/image-input.ts'
 import type { ExecutionReceiptV1 } from './contracts.ts'
 import type { Executor } from './executor.ts'
+import type { MediaReply, MediaRequest } from '../providers/native-media.ts'
+import { MAX_MEDIA_REPLY_BYTES, mediaRequestSchema, parseMediaReply } from './filesystem/media-wire.ts'
 
 export interface RemoteFilesystemTarget {
   readonly executor: Executor
@@ -39,6 +41,22 @@ export async function executeRemoteFilesystemImage(target: RemoteFilesystemTarge
   target.signal.throwIfAborted()
   const output = await executeRemoteText(target, target.workdirId, 'filesystem.read', { path, kind: 'image' }, MAX_IMAGE_DATA_URL_BYTES, true)
   return validatedImageFromDataUrl(output)
+}
+
+/** Keep the original file on the Child; receive only the requested decoded media. */
+export async function executeRemoteFilesystemMedia(
+  target: RemoteFilesystemTarget, path: string, request: MediaRequest,
+): Promise<MediaReply> {
+  target.signal.throwIfAborted()
+  const parsed = mediaRequestSchema.safeParse(request)
+  if (!parsed.success) throw new RemoteFilesystemError('invalid-filesystem-args', 'Invalid media request.', false)
+  const output = await executeRemoteText(target, target.workdirId, 'filesystem.read',
+    { path, kind: 'media', request: parsed.data }, parsed.data.kind === 'metadata' ? 1024 : MAX_MEDIA_REPLY_BYTES, true)
+  try {
+    return parseMediaReply(output, parsed.data)
+  } catch {
+    throw new RemoteFilesystemError('invalid-media', 'Invalid remote media response.', false)
+  }
 }
 
 async function executeRemoteText(

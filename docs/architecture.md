@@ -3176,8 +3176,8 @@ bot groups; nested session lineage adds indentation relative to that base.
 The composer accepts dropped files (including mixed image/document batches) as
 pending attachments, using the same deduplication and upload path as **Add file**.
 Only images receive thumbnails; dropping does not upload until Send. Image-preview
-drags retain their source metadata, clipboard paste remains image-specific, and
-local attachments remain unavailable for remote workspaces. Directory drops are
+drags retain their source metadata. Remote workspaces accept validated images
+and [audio/video uploads](media-attachments.md) in Main-private session storage. Directory drops are
 rejected explicitly rather than creating empty file attachments.
 
 Attachment parsing shares `src/utils/media-parse.ts` between channel delivery and

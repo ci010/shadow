@@ -88,6 +88,8 @@ export interface LLMResponse {
   providerState?: ResponsesProviderState
   /** Tool calls requested by the model. */
   toolCalls: ToolCall[]
+  /** Final request only, when usage aggregates several native media rounds. */
+  contextUsage?: LLMResponseUsage
   /** Actual model name returned by the provider, if available. */
   model?: string
   /** Usage stats. */
@@ -168,6 +170,10 @@ export interface ChatMessage {
 }
 
 export interface LLMProviderOptions {
+  /** Live, turn-scoped input. Never included in messages, captures or session logs. */
+  nativeMedia?: readonly import('./native-media.ts').NativeMedia[]
+  /** Additional client-side video tool round trips consume the same inference budget. */
+  onNativeMediaRound?: () => void
   model: string
   maxTokens?: number
   temperature?: number

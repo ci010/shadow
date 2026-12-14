@@ -866,7 +866,9 @@ pastes and text pasted into a remote conversation stay inline. Native clipboard
 reads are limited to 100 files and 100 MiB in total.
 Other desktop platforms support native file-URL clipboard lists when supplied
 by their file manager; browser support depends on the files exposed by the paste
-event. Local attachments are still unavailable for remote working directories.
+event. In a remote workspace, only approved images and [audio/video attachments](media-attachments.md)
+are accepted. They stay in Main-private uploads and are not copied to the Child.
+Choose Copilot GPT-6.3 Astra to listen to a clip or inspect a video natively.
 
 When an agent asks a question in a direct web conversation, choose a suggested
 option and **Continue**, or write your own answer in the ordinary message box
