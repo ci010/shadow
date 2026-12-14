@@ -843,14 +843,14 @@ function selectSession(projectId: string, sessionId: string) {
   // Delay replacement until the new tab is mounted/selected so closing the old
   // active tab does not activate a different survivor and overwrite the route.
   const targetOwner = selected.value?.key
-  const replace = () => closePreviousSidebarConversation(editorGroups, previous?.id, targetOwner, () => canReplace)
-  if (!previous?.id || !canReplace) return
-  if (targetOwner && editorGroups.side(`${targetOwner}:`)) replace()
-  else void nextTick(() => {
+  if (!previous?.id || !canReplace || !targetOwner || previous.owner === targetOwner) return
+  void nextTick(() => {
     if (selected.value?.key !== targetOwner) return
-    const targetDescriptor = targetOwner ? editorGroups.descriptors.get(`${targetOwner}:`) : undefined
-    if (targetDescriptor) editorGroups.open(targetDescriptor)
-    replace()
+    const target = editorGroups.descriptors.get(`${targetOwner}:`)
+    if (!target) return
+    // An open tab can still be in the background. Focus it before closing.
+    if (!editorGroups.focused(target.id)) editorGroups.open(target)
+    closePreviousSidebarConversation(editorGroups, previous.id, targetOwner, () => canReplace)
   })
 }
 // Group activation (including close fallback and cross-group focus) is the
