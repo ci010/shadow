@@ -13,7 +13,7 @@ test('rendered editor header DOM token route preserves views across empty groups
   await mkdir(resolve('.test-artifacts'), { recursive: true })
   const dir = await mkdtemp(resolve('.test-artifacts/editor-drag-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const server = await createServer({ configFile: false, envDir: false, root: resolve('app'), logLevel: 'error', optimizeDeps: { noDiscovery: true, include: ['vue'] }, plugins: [vue(), {
+  const server = await createServer({ configFile: false, envDir: false, root: resolve('app'), cacheDir: resolve(dir, 'cache'), logLevel: 'error', optimizeDeps: { noDiscovery: true, include: ['vue'] }, plugins: [vue(), {
     name: 'drag-fixture',
     resolveId: id => id === '/fixture.ts' ? '\0fixture' : undefined,
     load(id) { if (id === '\0fixture') return `import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h, provide} from 'vue';import Host from '/src/components/EditorGroupHost.vue';import View from '/src/components/EditorViewHost.vue';import {createEditorGroups,EditorGroupsKey} from '/src/editor-groups.ts';import '/src/styles.css';const groups=createEditorGroups();window.groups=groups;const descriptors=['Conversation','Settings'].map(id=>({id,projectId:'a',owner:'fixture',label:id,icon:'',closable:true,select(){},close(){groups.unregister(id)}}));createApp({setup(){provide(EditorGroupsKey,groups);return()=>h('div',{style:'height:100vh;display:flex'},[h(Host,{projectId:'a',active:true}),...descriptors.map(descriptor=>h(View,{descriptor,initialSide:'right'},()=>h('textarea',{'data-fixture':descriptor.id})))])}}).mount('#app');` },

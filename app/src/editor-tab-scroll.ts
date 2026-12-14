@@ -17,7 +17,7 @@ export function scrollEditorTabs(event: Pick<WheelEvent, 'deltaX' | 'deltaY' | '
 
 /** Reveal within the strip only, not scrollIntoView's page/ancestor chain. */
 export function revealEditorTab(tab: HTMLElement) {
-  const strip = tab.closest<HTMLElement>('.editor-tabs')
+  const strip = tab.closest<HTMLElement>('.editor-header-group')
   const item = tab.closest<HTMLElement>('.editor-tab')
   if (!strip || !item) return
   const view = strip.getBoundingClientRect(), bounds = item.getBoundingClientRect()

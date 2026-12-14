@@ -5,19 +5,18 @@
     <header v-if="!mobile?.enabled.value" class="editor-workspace-header">
       <HoverInfo v-if="apiBase" :text="knowledgeContext ? t('Toggle Knowledge navigation (Ctrl+Shift+E)') : t('Toggle files (Ctrl+Shift+E)')" v-slot="{ triggerProps }"><button v-bind="triggerProps" ref="explorerToggle" class="project-explorer-toggle" :aria-label="knowledgeContext ? t('Toggle Knowledge navigation') : t('Toggle files')" aria-keyshortcuts="Control+Shift+E Meta+Shift+E" :aria-controls="`${hostId}-${knowledgeContext ? 'explorer' : 'files'}`" :aria-expanded="explorerOpen" @click="groups.toggleExplorer(projectId)"><span class="i-lucide-panel-left" aria-hidden="true" /></button></HoverInfo>
       <div class="editor-header-groups">
-        <div v-for="side in sides" :key="side" :data-editor-header-group="side" class="editor-header-group" :class="{ 'active-group': state.active === side, 'empty-group': !state[side].length, 'drag-target': dragging, 'drag-over': dragOver === side }" :style="side === 'right' && hasHeaderTabs('left') && hasHeaderTabs('right') ? { flexBasis: `${rightWidth}px`, flexGrow: 0 } : undefined">
-          <ProjectEditorTabs v-if="active && surroundingTabs[side].before.length" class="other-project-tabs" :groups="surroundingTabs[side].before" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
-          <div class="editor-local-project-group" :class="showProjectMarker(side) ? `project-tab-tint-${projectTint}` : undefined" :data-project-tint="showProjectMarker(side) ? projectTint : undefined">
-          <span v-if="showProjectMarker(side)" class="editor-project-marker" :id="`${hostId}-project-${side}`">{{ projectName }}</span>
-          <div class="editor-tabs" @pointerdown.capture="($event.button !== 1) && groups.focus(projectId, side)" @focusin="groups.focus(projectId, side)" @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" @dragenter="drag.enter($event, side)" @dragover="drag.enter($event, side)" @dragleave="leaveDrop($event, side)" @drop="dropTab($event, side)" role="tablist" :aria-describedby="showProjectMarker(side) ? `${hostId}-project-${side}` : undefined" :aria-label="t(side === 'left' ? 'Left editor group' : 'Right editor group')">
+        <div v-for="side in sides" :key="side" :data-editor-header-group="side" class="editor-header-group" @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" :class="{ 'active-group': state.active === side, 'empty-group': !state[side].length, 'drag-target': dragging, 'drag-over': dragOver === side }" :style="side === 'right' && hasHeaderTabs('left') && hasHeaderTabs('right') ? { flexBasis: `${rightWidth}px`, flexGrow: 0 } : undefined">
+          <ProjectEditorTabs v-if="active && surroundingTabs[side].before.length" class="other-project-tabs" :groups="surroundingTabs[side].before" embedded @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
+          <div class="editor-local-project-group" :class="tintLocalGroup(side) ? `project-tab-tint-${projectTint}` : undefined" :data-project-tint="tintLocalGroup(side) ? projectTint : undefined">
+          <div class="editor-tabs" @pointerdown.capture="($event.button !== 1) && groups.focus(projectId, side)" @focusin="groups.focus(projectId, side)" @dragenter="drag.enter($event, side)" @dragover="drag.enter($event, side)" @dragleave="leaveDrop($event, side)" @drop="dropTab($event, side)" role="tablist" :aria-label="[projectName, t(side === 'left' ? 'Left editor group' : 'Right editor group')].filter(Boolean).join(' · ')">
             <div v-for="editor in entries(side)" :key="editor.id" class="editor-tab" :class="{ selected: state.selected[side] === editor.id }" @mousedown="preventMiddleScroll" @auxclick="middleClickTab($event, editor.id)" @contextmenu.prevent="openMenu($event, editor.id)">
-              <HoverInfo :text="editor.label" v-slot="{ triggerProps }"><button v-bind="triggerProps" draggable="true" @dragstart="drag.start($event, editor.id)" @dragend="drag.clear" :id="`${hostId}-tab-${encodeURIComponent(editor.id)}`" role="tab" :aria-controls="`${hostId}-${side}`" :aria-selected="state.selected[side] === editor.id" :tabindex="state.selected[side] === editor.id ? 0 : -1" @click="groups.activate(editor.id)" @keydown="tabKey($event, side, editor.id)"><SessionActivity v-if="editor.activity" v-bind="editor.activity" compact icon-only status-icons /><span v-else :class="editor.icon" aria-hidden="true" /><span class="editor-tab-label">{{ editor.label }}</span></button></HoverInfo>
+              <HoverInfo :text="projectName ? `${projectName} · ${editor.label}` : editor.label" v-slot="{ triggerProps }"><button v-bind="triggerProps" draggable="true" @dragstart="drag.start($event, editor.id)" @dragend="drag.clear" :id="`${hostId}-tab-${encodeURIComponent(editor.id)}`" role="tab" :aria-controls="`${hostId}-${side}`" :aria-selected="state.selected[side] === editor.id" :tabindex="state.selected[side] === editor.id ? 0 : -1" @click="groups.activate(editor.id)" @keydown="tabKey($event, side, editor.id)"><SessionActivity v-if="editor.activity" v-bind="editor.activity" compact icon-only status-icons /><span v-else :class="editor.icon" aria-hidden="true" /><span class="editor-tab-label">{{ editor.label }}</span></button></HoverInfo>
               <HoverInfo v-if="editor.closable" :text="t('Close')" v-slot="{ triggerProps }"><button v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: editor.label })" @click="groups.close(editor.id)"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo>
             </div>
             <span v-if="dragging && !state[side].length" class="editor-drop-label">{{ t(side === 'left' ? 'Move to main area' : 'Move to right') }}</span>
           </div>
           </div>
-          <ProjectEditorTabs v-if="active && surroundingTabs[side].after.length" class="other-project-tabs" :groups="surroundingTabs[side].after" :has-adjacent-project="!!state[side].length" @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
+          <ProjectEditorTabs v-if="active && surroundingTabs[side].after.length" class="other-project-tabs" :groups="surroundingTabs[side].after" embedded @activate="emit('activateProjectTab', $event)" @close="emit('closeProjectTab', $event)" />
         </div>
       </div>
     </header>
@@ -80,7 +79,7 @@ const surroundingTabs = computed(() => {
 function hasHeaderTabs(side: EditorSide) {
   return !!(state.value[side].length || surroundingTabs.value[side].before.length || surroundingTabs.value[side].after.length)
 }
-function showProjectMarker(side: EditorSide) {
+function tintLocalGroup(side: EditorSide) {
   return !!(props.projectName && state.value[side].length && props.active && props.otherProjectTabs?.length)
 }
 const knowledgeContext = computed(() => groups.active(props.projectId)?.explorer)
@@ -191,14 +190,12 @@ function shortcut(event: KeyboardEvent) {
 <style scoped>
 .editor-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .editor-workspace-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
-.other-project-tabs { flex: 0 1 auto; border-inline-start: 1px solid var(--c-border); }
+.other-project-tabs { flex: none; border-inline-start: 1px solid var(--c-border); }
 .editor-header-groups { display: flex; flex: 1; min-width: 0; }
-.editor-header-group { display: flex; flex: 1; min-width: 0; }
-.editor-local-project-group { display: flex; flex: 1; min-width: 0; background: var(--project-tab-tint-bg, transparent); }
+.editor-header-group { display: flex; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: auto; }
+.editor-local-project-group { display: flex; flex: 1 0 auto; background: var(--project-tab-tint-bg, transparent); }
 .editor-local-project-group[data-project-tint] { border-inline-start: 1px solid var(--c-border); }
-.editor-header-group .editor-tabs { flex: 1; min-width: 0; border-bottom: 0; }
-.editor-header-group:has(.other-project-tabs) .editor-local-project-group { flex: 0 1 auto; }
-.editor-header-group:has(.other-project-tabs) .editor-tabs { flex: 0 1 auto; }
+.editor-header-group:has(.other-project-tabs) .editor-local-project-group { flex: none; }
 .editor-workspace-header { display: flex; height: 40px; min-height: 40px; box-sizing: border-box; flex-shrink: 0; background: var(--c-bg-soft); border-bottom: 1px solid var(--c-border); }
 .project-explorer-toggle { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border: 0; background: transparent; color: var(--c-text-secondary); }
 .project-explorer-toggle > span { width: 18px; height: 18px; }
@@ -208,12 +205,13 @@ function shortcut(event: KeyboardEvent) {
 .editor-groups { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .editor-group { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .editor-group + .editor-group { border-left: 1px solid var(--c-border); }
-/* A reserved 3px rail keeps native classic and overlay scrollbars inside the same header. */
-.editor-tabs { display: flex; flex-wrap: nowrap; align-items: flex-start; height: 39px; min-height: 39px; box-sizing: border-box; overflow-x: scroll; overflow-y: hidden; flex-shrink: 0; background: var(--project-tab-tint-bg, var(--c-bg-soft)); scrollbar-width: auto; }
-.editor-tabs::-webkit-scrollbar { height: 3px; }
-.editor-tabs::-webkit-scrollbar-thumb { background: var(--c-scrollbar-thumb); border-radius: 0; }
-.editor-tabs::-webkit-scrollbar-thumb:hover { background: var(--c-scrollbar-thumb-hover); }
-.editor-header-group.empty-group:not(:has(.other-project-tabs)) { flex: 0 0 120px; }
+.editor-tabs { display: flex; flex: 1 0 auto; align-items: flex-start; height: 39px; background: var(--project-tab-tint-bg, var(--c-bg-soft)); }
+.editor-header-group::-webkit-scrollbar { height: 3px; }
+.editor-header-group::-webkit-scrollbar-thumb { background: var(--c-scrollbar-thumb); border-radius: 0; }
+.editor-header-group::-webkit-scrollbar-thumb:hover { background: var(--c-scrollbar-thumb-hover); }
+.editor-header-group.empty-group:not(.drag-target):not(:has(.other-project-tabs)) { display: none; }
+/* Append the drop target so revealing an empty split never shifts the dragged tab. */
+.editor-header-group.empty-group.drag-target:not(:has(.other-project-tabs)) { order: 1; flex: 0 0 120px; }
 .editor-header-group.empty-group:not(.drag-target):has(.other-project-tabs) .editor-tabs { display: none; }
 .editor-drop-label { align-self: center; padding: 0 12px; color: var(--c-text-secondary); font-size: 12px; pointer-events: none; }
 .drag-target .editor-tabs { outline: 1px dashed var(--c-border-hover); outline-offset: -2px; min-width: 90px; }

@@ -46,13 +46,15 @@ test('native middle clicks close only their closable tab across split and standa
     (async()=>{await app.whenReady();const win=new BrowserWindow({show:false,width:1300,height:850,webPreferences:{backgroundThrottling:false}});win.webContents.on('console-message',d=>console.error('Renderer:',d.message));const run=s=>win.webContents.executeJavaScript(s);const wait=async s=>{for(let i=0;i<200;i++){if(await run('Boolean('+s+')'))return;await delay(50)}throw Error('Timeout '+s+' '+await run('document.body.innerText'))};
     await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});await wait('window.workbench&&document.querySelectorAll(".editor-tab").length===5');
     assert.equal(await run('document.querySelectorAll(".editor-project-marker").length'),0,'one project has no label in either header');
-    await run('window.openBeta()');await wait('document.querySelectorAll(".editor-project-marker").length===4');
-    for (const header of ['groups','dashboard']) {
-      assert.deepEqual(await run('Array.from(document.querySelectorAll("#'+header+' .editor-project-marker"),e=>[e.textContent,getComputedStyle(e).borderRadius])'),[['Alpha','0px'],['Beta','0px']]);
+    await run('window.openBeta()');await wait('document.querySelector("#groups .other-project-tabs")');
+    assert.equal(await run('document.querySelectorAll(".editor-project-marker").length'),0);
+    for (const [selector, hint] of [['#groups [role=tab]', 'Alpha · L1'], ['#groups .project-editor-label', 'Beta · B1']]) {
+      await run('document.querySelector("'+selector+'").parentElement.dispatchEvent(new PointerEvent("pointerenter"))');
+      await wait('document.querySelector("[role=tooltip]")?.textContent.trim()==="'+hint+'"');
     }
-    assert.deepEqual(await run('(()=>{const nav=document.querySelector("#dashboard .project-editor-tabs");nav.style.width="100px";const marker=nav.querySelector(".editor-project-marker"),tab=nav.querySelector(".project-editor-tab");const before=marker.getBoundingClientRect().left, tabBefore=tab.getBoundingClientRect().left;nav.scrollLeft=20;const result=[nav.scrollLeft,marker.getBoundingClientRect().left-before,tab.getBoundingClientRect().left-tabBefore];nav.scrollLeft=0;nav.style.width="";return result})()'),[20,0,-20],'the project name stays pinned while its tabs scroll');
     // Start unsplit, then use the real tab menu to create the right split.
     await run('window.groups.move("R1","left");window.groups.move("R2","left");window.betaStrip=document.querySelector("#groups .other-project-tabs")');
+    assert.deepEqual(await run('(()=>{const host=document.querySelector("#groups"),strip=betaStrip.parentElement;host.style.width="160px";const local=strip.querySelector(".editor-tab"),x=el=>el.getBoundingClientRect().left,a=x(local),b=x(betaStrip);betaStrip.dispatchEvent(new WheelEvent("wheel",{deltaY:30,bubbles:true,cancelable:true}));const result=[strip.clientWidth,a-x(local),b-x(betaStrip)];strip.scrollLeft=0;host.style.width="";return result})()'),[160,30,30],'all projects scroll together without reserving an empty split');
     const betaStaysLeft = 'window.betaStrip?.closest("[data-editor-header-group]")?.dataset.editorHeaderGroup==="left"&&window.betaStrip.isConnected';
     assert.equal(await run(betaStaysLeft),true);
     await run('[...document.querySelectorAll("#groups [role=tab]")].find(tab=>tab.textContent.trim()==="R1").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))');
@@ -61,7 +63,7 @@ test('native middle clicks close only their closable tab across split and standa
     assert.deepEqual(await run('Array.from(window.groups.state("p").right)'),['R1']);
     assert.equal(await run(betaStaysLeft),true,'splitting a local tab leaves the same other-Project strip on the left');
     await run('window.groups.move("R2","right")');
-    await run('window.groups.close("B1")');await wait('!document.querySelector(".editor-project-marker")');
+    await run('window.groups.close("B1")');await wait('!document.querySelector("#groups .other-project-tabs")');
     await run('window.groups.activate("L1")');
     const tab=id=>'[...document.querySelectorAll(".editor-tab [role=tab]")].find(e=>e.textContent.trim()==='+JSON.stringify(id)+')';
     const click=async(selector,button)=>{const point=await run('(()=>{const r=('+selector+').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()');await win.webContents.sendInputEvent({type:'mouseDown',...point,button,clickCount:1});await win.webContents.sendInputEvent({type:'mouseUp',...point,button,clickCount:1});await delay(100)};
