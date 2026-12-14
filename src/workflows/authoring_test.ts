@@ -135,6 +135,15 @@ test('unified chat schedule create/update/remove publishes definitions before fi
     assertCanScheduleSession: (owner: string, target: string) => { checks++; if (owner !== 'owner' || !['owner', 'peer'].includes(target)) throw new Error('Target forbidden') } } as unknown as SessionManager
   const tool = new WorkflowTool(runtime, { source: { name: 'unused', description: '', parameters: { type: 'object', properties: {} }, execute: async () => '' }, schedule: scheduleAuthoring(runtime, cron, sessions, () => true) })
   try {
+    const guide = JSON.parse(String(await createWorkflowHandler(runtime).read('authoring', context))).schedule
+    const [calendar, interval, patch] = guide.examples
+    assert.equal(calendar.input.session, 'fresh')
+    assert.equal(calendar.input.timezone, 'Asia/Shanghai')
+    assert.equal(calendar.input.effort, 'high')
+    assert.match(guide.fresh, /v:models/)
+    assert.equal(interval.input.schedule, 'every 90m')
+    assert.equal(patch.action, 'schedule-update')
+    assert.equal(patch.input.task, undefined)
     await assert.rejects(tool.execute({ action: 'schedule-create', input: { schedule: 'every 1h', task: 'Bound task', targetSessionId: 'foreign' } }, context), /Target forbidden/)
     await tool.execute({ action: 'schedule-create', input: { schedule: 'every 1h', task: 'Bound task', session: 'existing', targetSessionId: 'peer' } }, context)
     const job = cron.listJobs()[0], flow = runtime.inspect().definitions[0]

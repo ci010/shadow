@@ -1242,6 +1242,10 @@ read the selected contract, then call it via `invoke_tool`. `cron_add` takes
 | `existing` (default) | Append to the target/current durable conversation, preserving its agent and workdir |
 | `fresh` | Start an independent context per run, grouped under **Automations** |
 
+Use calendar cron (e.g. `0 9 * * 1-5`) with an optional IANA `timezone` such as `Asia/Shanghai` (otherwise the configured cron zone). For a fixed elapsed interval, use `every 45m`, `every 90m`, `every 10s` or `every 2h` without a timezone. New intervals count from creation or a schedule change and keep their anchor across restarts. Missed ticks are not replayed. Existing unanchored `every` jobs retain UTC clock alignment (`legacy-aligned`) until their schedule changes.
+
+Only `fresh` accepts `agentType`, an exact `model` ID from `v:models` and `effort` (`low`, `medium`, `high`, `xhigh`, `max`, subject to model support). Omitted settings inherit agent/Project defaults at execution. `existing` uses the target's settings and accepts `targetSessionId`, `urgency` and `debounce_ms` for delivery. Create/update receipts include `effective` (current settings) and `preview.nextRuns` (up to three scheduled UTC instants, not a guarantee of execution). Use `workflow` action `schedule-update` with job `id`, `expectedRevision` and changed fields only; `null` resets optional overrides. `once` takes a boolean.
+
 Selecting an Automation opens its latest run in the normal conversation layout.
 Previous, Next and Current use the same history navigation as compacted chats;
 they switch between independent run conversations, without combining their

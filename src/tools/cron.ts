@@ -1,12 +1,16 @@
 import type { WorkflowAuthorAdapters } from '../workflows/management.ts'
+import { isReasoningEffort, REASONING_EFFORTS, type InferenceSettings } from '../agent/llm-config.ts'
+import { validTimingFields } from '../cron/timing.ts'
 import type { Tool, ToolParameters } from './tool.ts'
-import { cronContextMode, type CronService } from '../cron/service.ts'
+import { cronContextMode, type CronJobDef, type CronService } from '../cron/service.ts'
 import type { EventDelivery, EventUrgency } from '../events/types.ts'
 import type { ExecutionContext } from './context.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { ImportTool } from './load-tool.ts'
 
 const URGENCIES: EventUrgency[] = ['steering', 'next-step', 'queue', 'debounce', 'silent']
+
+export type ScheduleAgentResolver = (name: string) => boolean | InferenceSettings | undefined
 
 export class CronAddTool implements Tool {
   readonly name = 'cron_add'
@@ -17,9 +21,12 @@ export class CronAddTool implements Tool {
     properties: {
       name: { type: 'string', description: 'Useful job name (defaults to the task)' },
       agentType: { type: 'string', description: 'Agent type for fresh executions (default general)' },
+      model: { type: 'string', description: 'Fresh only: exact model ID from v:models. Omit to inherit agent and Project defaults.' },
+      effort: { type: 'string', enum: [...REASONING_EFFORTS], description: 'Fresh only: reasoning effort supported by the selected model.' },
+      timezone: { type: 'string', description: 'Calendar cron only: IANA time zone (e.g. Asia/Shanghai). Omit for scheduler default.' },
       schedule: {
         type: 'string',
-        description: 'Standard cron expression (weekdays 0=Sunday, 1=Monday; names SUN-SAT also supported) or interval like "every 5m".',
+        description: 'Calendar cron (0=Sunday, 1=Monday; SUN-SAT accepted) or elapsed interval from creation, e.g. "every 30s", "every 90m", "every 2h". Do not combine intervals with timezone.',
       },
       task: { type: 'string', description: 'Task prompt delivered on each tick.' },
       session: {
@@ -49,7 +56,7 @@ export class CronAddTool implements Tool {
   constructor(
     private cronService: CronService,
     private sessions?: SessionManager,
-    private resolveAgentType?: (name: string) => boolean,
+    private resolveAgentType?: ScheduleAgentResolver,
     private authoring?: WorkflowAuthorAdapters['schedule'],
   ) {}
 
@@ -63,73 +70,108 @@ export class CronAddTool implements Tool {
   }
 
   async save(args: Record<string, unknown>, context: ExecutionContext, updateId?: string): Promise<string> {
+    const result = await this.saveDetailed(args, context, updateId)
+    return typeof result === 'string' ? result : result.receipt
+  }
+
+  async saveDetailed(args: Record<string, unknown>, context: ExecutionContext, updateId?: string, afterCatalogLookup?: () => void) {
     context.signal?.throwIfAborted()
-    const schedule = args.schedule
-    const task = args.task
+    if ('isolated' in args) return 'Error: isolated is not supported; create a topic and schedule it with targetSessionId.'
+    if (Object.keys(args).some(key => !Object.hasOwn(this.parameters.properties, key))) return 'Error: Unknown schedule field'
+    const previous = updateId === undefined ? undefined : this.cronService.listJobs().find(job => job.id === updateId)
+    if (updateId !== undefined && (!previous || (previous.originSessionId ?? previous.target?.sessionId) !== context.sessionId || previous.program ||
+      previous.botWake || previous.executionLimits || previous.source === 'learning')) return 'Error: Only owned user schedules can be revised'
+    const schedule = args.schedule === undefined ? previous?.schedule : args.schedule
+    const task = args.task === undefined ? previous?.task : args.task
     if (typeof schedule !== 'string' || !schedule.trim() || typeof task !== 'string' || !task.trim()) {
       return 'Error: schedule and task are required'
     }
-    const mode = args.session ?? 'existing'
+    const mode = args.session === undefined ? previous?.session ?? 'existing' : args.session
     if (mode !== 'existing' && mode !== 'fresh') return 'Error: session must be existing or fresh'
-    if ('isolated' in args) return 'Error: isolated is not supported; create a topic and schedule it with targetSessionId.'
-    if (args.targetSessionId !== undefined && (typeof args.targetSessionId !== 'string' || !args.targetSessionId.trim())) {
-      return 'Error: targetSessionId must be a nonempty string'
+    const once = args.once === undefined ? previous?.deleteAfterRun ?? false : args.once
+    if (typeof once !== 'boolean') return 'Error: once must be a boolean'
+    const incompatible = mode === 'fresh' ? ['targetSessionId', 'urgency', 'debounce_ms'] : ['agentType', 'model', 'effort']
+    for (const key of incompatible) {
+      if (args[key] !== undefined) return `Error: ${key} is supported only for ${mode === 'fresh' ? 'existing' : 'fresh'} jobs`
     }
-    if (mode === 'fresh' && args.targetSessionId !== undefined) return 'Error: targetSessionId is supported only for existing jobs'
-    if (args.name !== undefined && (typeof args.name !== 'string' || !args.name.trim())) return 'Error: name must be a nonempty string'
-    if (args.agentType !== undefined && (typeof args.agentType !== 'string' || !args.agentType.trim())) return 'Error: agentType must be a nonempty string'
-    if (args.agentType !== undefined && mode !== 'fresh') return 'Error: agentType is supported only for fresh jobs'
-    const agentType = typeof args.agentType === 'string' ? args.agentType : 'general'
-    if (mode === 'fresh' && (!this.resolveAgentType?.(agentType) || !this.sessions)) return 'Error: unknown agent type or fresh execution unavailable'
-    const origin = mode === 'fresh' ? this.sessions?.getSessionState(context.sessionId) : undefined
-    if (mode === 'fresh' && !origin) return 'Error: originating session is unavailable'
-    if (args.urgency !== undefined && !URGENCIES.includes(args.urgency as EventUrgency)) return 'Error: invalid urgency'
-    if (mode === 'fresh' && (args.urgency !== undefined || args.debounce_ms !== undefined)) {
-      return 'Error: delivery urgency is supported only for existing jobs'
+    // Only patch omissions inherit. Null resets an optional field to its creation default.
+    const field = (key: string, prior?: unknown) => args[key] === undefined ? prior : previous && args[key] === null ? undefined : args[key]
+    for (const key of ['name', 'agentType', 'targetSessionId', 'model', 'timezone']) {
+      const value = field(key)
+      if (value !== undefined && (typeof value !== 'string' || !value.trim())) return `Error: ${key} must be a nonempty string`
     }
-    if (args.debounce_ms !== undefined && (args.urgency !== 'debounce' ||
-      typeof args.debounce_ms !== 'number' || !Number.isFinite(args.debounce_ms) || args.debounce_ms <= 0)) {
-      return 'Error: debounce_ms requires urgency=debounce and a positive finite duration'
+    const text = (key: string, prior?: string) => (field(key, prior) as string | undefined)?.trim()
+    const interval = /^every\s+\d+[smh]$/i.test(schedule)
+    const timezone = text('timezone', interval ? undefined : previous?.timezone)
+    if (!validTimingFields({ schedule, timezone })) return 'Error: expected an IANA timezone on a calendar schedule'
+    const name = text('name', previous?.name) ?? task.slice(0, 120)
+    const definition: CronJobDef = {
+      name, schedule, task, session: mode, deleteAfterRun: once, originSessionId: context.sessionId,
+      ...(timezone ? { timezone } : {}),
     }
-    const targetSessionId = typeof args.targetSessionId === 'string' ? args.targetSessionId : context.sessionId
-    if (mode === 'existing') {
-      if (!this.sessions) return 'Error: session scheduling is unavailable'
-      const source = this.sessions.getSessionState(context.sessionId)
-      if (context.projectId !== undefined && source?.projectId !== context.projectId) {
-        return 'Error: cron context belongs to another Project'
+    const origin = this.sessions?.getSessionState(context.sessionId)
+    if (this.sessions && context.projectId !== undefined && origin?.projectId !== context.projectId) return 'Error: cron context belongs to another Project'
+    let delivery
+    if (mode === 'fresh') {
+      const prior = previous?.session === 'fresh' ? previous : undefined
+      const agentType = text('agentType', prior?.agentType) ?? 'general'
+      const agent = this.resolveAgentType?.(agentType)
+      if (!agent || !this.sessions) return 'Error: unknown agent type or fresh execution unavailable'
+      if (!origin) return 'Error: originating session is unavailable'
+      const model = text('model', prior?.model)
+      const effort = field('effort', prior?.reasoningEffort)
+      if (effort !== undefined && !isReasoningEffort(effort)) return 'Error: invalid reasoning effort'
+      const overrides = { ...(model ? { model } : {}), ...(effort ? { reasoningEffort: effort } : {}) }
+      const defaults = typeof agent === 'object' ? agent : {}
+      const settings = {
+        ...(defaults.model ? { model: defaults.model } : {}),
+        ...(defaults.reasoningEffort ? { reasoningEffort: defaults.reasoningEffort } : {}), ...overrides,
       }
+      if (model || effort) {
+        await this.sessions.validateExecutionInference(settings)
+        context.signal?.throwIfAborted()
+        afterCatalogLookup?.()
+      }
+      const resolved = this.sessions.getAutomationInference?.(agentType, overrides) ?? settings
+      delivery = { agentType, model: resolved.model, effort: resolved.reasoningEffort }
+      const locality = prior ?? origin
+      Object.assign(definition, overrides, {
+        agentType, workspaceRoot: prior ? prior.workspaceRoot : origin.workspaceRoot ?? context.sessionId,
+        workdir: locality.workdir, folderId: locality.folderId, initiativeId: locality.initiativeId,
+      })
+    } else {
+      const targetSessionId = text('targetSessionId', previous?.target?.sessionId) ?? context.sessionId
+      const prior = previous?.event?.delivery
+      const urgency = field('urgency', prior?.urgency)
+      if (urgency !== undefined && !URGENCIES.includes(urgency as EventUrgency)) return 'Error: invalid urgency'
+      const debounceMs = field('debounce_ms', urgency === 'debounce' ? prior?.debounceMs : undefined)
+      if (debounceMs !== undefined && (urgency !== 'debounce' || typeof debounceMs !== 'number' || !Number.isFinite(debounceMs) || debounceMs <= 0)) {
+        return 'Error: debounce_ms requires urgency=debounce and a positive finite duration'
+      }
+      if (!this.sessions) return 'Error: session scheduling is unavailable'
       this.sessions.assertCanScheduleSession(context.sessionId, targetSessionId)
+      definition.target = { sessionId: targetSessionId }
+      if (urgency) {
+        const policy: EventDelivery = { urgency: urgency as EventUrgency }
+        if (typeof debounceMs === 'number') policy.debounceMs = debounceMs
+        definition.event = { type: 'cron-tick', source: 'cron', content: task, delivery: policy }
+      }
+      delivery = { targetSessionId, inference: 'target-owned', urgency: urgency ?? 'queue',
+        ...(urgency === 'debounce' ? { debounce_ms: debounceMs ?? 30000 } : {}) }
     }
-    const urgency = typeof args.urgency === 'string' &&
-        URGENCIES.includes(args.urgency as EventUrgency)
-      ? args.urgency as EventUrgency
-      : undefined
-    let event
-    if (mode === 'existing' && urgency) {
-      const delivery: EventDelivery = { urgency }
-      if (typeof args.debounce_ms === 'number') delivery.debounceMs = args.debounce_ms
-      event = { type: 'cron-tick', source: 'cron', content: task, delivery }
-    }
-    const definition: import('../cron/service.ts').CronJobDef = {
-      schedule,
-      task,
-      deleteAfterRun: args.once === true,
-      session: mode,
-      name: typeof args.name === 'string' ? args.name.trim() : task.slice(0, 120),
-      originSessionId: context.sessionId,
-      ...(mode === 'fresh' ? {
-        agentType,
-        workspaceRoot: origin!.workspaceRoot ?? context.sessionId,
-        workdir: origin!.workdir, folderId: origin!.folderId, initiativeId: origin!.initiativeId,
-      } : {}),
-      target: mode === 'existing' ? { sessionId: targetSessionId } : undefined,
-      event,
+    context.signal?.throwIfAborted()
+    if (interval) {
+      if (previous?.schedule !== schedule) definition.intervalAnchor = new Date().toISOString()
+      else if (previous.intervalAnchor) definition.intervalAnchor = previous.intervalAnchor
     }
     const id = updateId ? await this.cronService.updateJob(updateId, definition) : this.cronService.addJob(definition)
     await this.cronService.flush()
-    return `${updateId ? 'Updated' : 'Created'} job ${id} with schedule "${schedule}" (${
-      mode === 'fresh' ? 'fresh session per run' : `existing session: ${targetSessionId}`
+    const receipt = `${updateId ? 'Updated' : 'Created'} job ${id} with schedule "${schedule}" (${
+      mode === 'fresh' ? 'fresh session per run' : `existing session: ${definition.target!.sessionId}`
     })`
+    const preview = this.cronService.schedulePreview(id)
+    const effective = { name, schedule, task, session: mode, once, timezone: preview.timezone, intervalAnchor: definition.intervalAnchor, ...delivery }
+    return { receipt, id, effective, preview }
   }
 }
 
@@ -183,7 +225,7 @@ export function registerCronTools(
   importer: Pick<ImportTool, 'registerBuiltin'>,
   cron: CronService,
   sessions: SessionManager,
-  resolveAgentType: (name: string) => boolean,
+  resolveAgentType: ScheduleAgentResolver,
   authoring: WorkflowAuthorAdapters['schedule'],
   canManage?: (id: string) => boolean,
 ): void {

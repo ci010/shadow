@@ -1959,7 +1959,7 @@ export async function createProjectRuntime(
   function learningPipeline(id: string): Pipeline {
     return id === 'learning:reflector' ? 'reflector' : id === 'learning:encapsulator' ? 'encapsulator' : 'soulReflector'
   }
-  const authorSchedule = scheduleAuthoring(workflows, cronService, sessions, name => !!agentTypes.resolve(name))
+  const authorSchedule = scheduleAuthoring(workflows, cronService, sessions, name => agentTypes.resolve(name))
   registerCronTools(importTool, cronService, sessions, name => !!agentTypes.resolve(name), authorSchedule, canAuthor)
   importTool.registerBuiltin('workflow', new WorkflowTool(workflows, {
     source: signalProviderTool, schedule: authorSchedule,

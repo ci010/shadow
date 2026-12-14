@@ -1,6 +1,7 @@
 import type { WorkflowRuntime } from '../workflows/runtime.ts'
 import { canonical } from '../workflows/json.ts'
-import { Cron } from 'croner'
+import { isReasoningEffort, type ReasoningEffort } from '../agent/llm-config.ts'
+import { intervalRuns, startTimer, timing, validateSchedule, validTimingFields, type ScheduledTimer, type SchedulePreview } from './timing.ts'
 import { WORK_DISPATCH_ID, workDispatchConfigSchema, type WorkDispatchConfig } from './work-dispatch-contract.ts'
 import { BotWakeSchema, type BotWake } from '../bots/host-contract.ts'
 import { mkdir } from 'node:fs/promises'
@@ -40,6 +41,11 @@ export interface CronJobDef {
   workspaceRoot?: string
   workdir?: WorkdirRefV2
   schedule: string
+  timezone?: string
+  /** ISO origin for elapsed user intervals. Absent on legacy UTC field-step schedules. */
+  intervalAnchor?: string
+  model?: string
+  reasoningEffort?: ReasoningEffort
   task?: string
   target?: CronEventTarget
   event?: CronEventPayload
@@ -66,6 +72,11 @@ function isCronJob(value: unknown): value is CronJob {
   if ('target' in value && value.target !== undefined && !isCronEventTarget(value.target)) return false
   if ('event' in value && value.event !== undefined && !isCronEventPayload(value.event)) return false
   const v = value as Record<string, unknown>
+  if (!validTimingFields(value as CronJobDef)) return false
+  if (v.intervalAnchor !== undefined && (v.program !== undefined || v.botWake !== undefined || v.source === 'learning')) return false
+  if (v.model !== undefined && (typeof v.model !== 'string' || !v.model.trim())) return false
+  if (v.reasoningEffort !== undefined && !isReasoningEffort(v.reasoningEffort)) return false
+  if ((v.model !== undefined || v.reasoningEffort !== undefined) && v.session !== 'fresh') return false
   if (v.program !== undefined) {
     const parsed = workDispatchConfigSchema.safeParse(v.program)
     if (!parsed.success || v.id !== WORK_DISPATCH_ID || v.session !== 'fresh' || v.source !== 'cron'
@@ -132,7 +143,7 @@ export function cronContextMode(job: CronJobDef): CronContextMode {
  * Supports:
  * - Cron expressions (e.g., "0 9 * * *") — interpreted as local time in the
  *   configured timezone, including daylight-saving transitions.
- * - Interval shorthand (e.g., "every 5m", "every 1h") — always UTC, no shift.
+ * - Interval shorthand — elapsed from intervalAnchor, or UTC field steps for legacy jobs.
  * - One-time schedules (`deleteAfterRun: true`)
  *
  * Source definitions are Project-local; the host attaches the shared Workflow
@@ -141,7 +152,7 @@ export function cronContextMode(job: CronJobDef): CronContextMode {
  */
 export class CronService {
   private jobs = new Map<string, CronJob>()
-  private scheduledJobs = new Map<string, Cron>()
+  private scheduledJobs = new Map<string, ScheduledTimer>()
   private jobsPath: string
   private handler: CronJobHandler | null = null
   private onJobRemovedCb: ((jobId: string) => void) | null = null
@@ -151,7 +162,7 @@ export class CronService {
   private running = new Map<Promise<void>, AbortController>()
   private persistenceTail: Promise<void> = Promise.resolve()
   private persistenceError: unknown
-  private managed = new Map<string, { job: CronJob; handler: CronJobHandler; intervalMs: number }>()
+  private managed = new Map<string, { job: CronJob; handler: CronJobHandler; intervalMs: number; nextAt?: number }>()
   private maintenance = new Map<string, { intervalMs: number; handler: (signal: AbortSignal) => Promise<void> }>()
   private intervals = new Map<string, ReturnType<typeof setInterval>>()
   private executing = new Map<string, Promise<void>>()
@@ -183,7 +194,7 @@ export class CronService {
     const job = { ...structuredClone(def), id, createdAt: this.managed.get(id)?.job.createdAt ?? new Date().toISOString() }
     if (!isCronJob(job) || this.jobs.has(id) || this.maintenance.has(id)) throw new TypeError('Invalid managed cron job')
     const previous = this.managed.get(id)
-    this.managed.set(id, { job, intervalMs, handler })
+    this.managed.set(id, { job, intervalMs, handler, nextAt: previous?.nextAt })
     this.syncWorkflow(job)
     if (!previous || previous.intervalMs !== intervalMs || previous.job.enabled !== job.enabled) this.scheduleManaged(id)
     this.onChanged?.('inventory')
@@ -224,9 +235,29 @@ export class CronService {
   private scheduleInterval(id: string, intervalMs: number, enabled: boolean): void {
     clearInterval(this.intervals.get(id))
     this.intervals.delete(id)
+    const managed = this.managed.get(id)
+    if (managed) managed.nextAt = enabled ? Date.now() + intervalMs : undefined
     if (enabled) this.intervals.set(id, setInterval(() => {
+      const current = this.managed.get(id)
+      if (current) current.nextAt = Date.now() + intervalMs
       void this.runNow(id).catch(error => console.error('[cron]', error))
     }, intervalMs))
+  }
+
+  /** An admitted one-shot may finish after an edit; it can only retire its own configuration. */
+  private isCurrentJob(raw: CronJob): boolean {
+    if (this.stopped) return false
+    const managed = this.managed.get(raw.id)
+    const live = managed?.job ?? this.jobs.get(raw.id)
+    if (!live) return false
+    // Disabling controls future ticks; it does not revoke an already admitted run.
+    const config = ({ enabled: _enabled, ...rest }: CronJob) => {
+      // Managed source registration time changes across process starts, not its identity/config.
+      const value = JSON.parse(JSON.stringify(rest))
+      if (managed) delete value.createdAt
+      return value
+    }
+    return canonical(config(live)) === canonical(config(raw))
   }
 
   /** Schedule is an input adapter; only the Project host installs the action implementation. */
@@ -234,19 +265,7 @@ export class CronService {
     const workflows = this.workflows
     if (this.scope && this.scope.projectId !== workflows.projectId) throw new Error('Schedule and Workflow must belong to the same Project')
     workflows.bindSchedule({
-      current: raw => {
-        if (this.stopped || !isCronJob(raw)) return false
-        const live = this.managed.get(raw.id)?.job ?? this.jobs.get(raw.id)
-        if (!live) return false
-        // Disabling controls future ticks; it does not revoke an already admitted run.
-        const config = ({ enabled: _enabled, ...rest }: CronJob) => {
-          // Managed source registration time changes across process starts, not its identity/config.
-          const value = JSON.parse(JSON.stringify(rest))
-          if (this.managed.has(raw.id)) delete value.createdAt
-          return value
-        }
-        return canonical(config(live)) === canonical(config(raw))
-      },
+      current: raw => isCronJob(raw) && this.isCurrentJob(raw),
       execute: async (raw, signal) => {
         if (!isCronJob(raw) || !scheduleDelivery(raw)) throw new Error('Invalid schedule delivery')
         const handler = this.managed.get(raw.id)?.handler ?? this.handler
@@ -258,7 +277,7 @@ export class CronService {
             // Recovered/retried Workflow runs still participate in cron cancellation/projection.
             await this.runOwned(raw.id, async abort => { output = await handler(raw, abort) }, signal, raw)
           }
-          if (raw.deleteAfterRun && !this.stopped) { this.removeJob(raw.id); await this.flush() }
+          if (raw.deleteAfterRun && this.isCurrentJob(raw)) { this.removeJob(raw.id); await this.flush() }
           return output!
         }
         return await (this.scope ? this.scope.run(execute) : execute())
@@ -364,8 +383,7 @@ export class CronService {
       createdAt: new Date().toISOString(),
     }
     if (!isCronJob(job)) throw new TypeError('Invalid cron job')
-    const validation = new Cron(this.normalizeSchedule(job.schedule), { paused: true, timezone: this.timezone })
-    validation.stop()
+    validateSchedule(job, this.timezone)
     this.jobs.set(id, job)
     this.syncWorkflow(job)
     this.scheduleCron(job)
@@ -401,7 +419,8 @@ export class CronService {
     const job = this.jobs.get(id)
     if (!job) return false
     if (typeof enabled !== 'boolean') throw new TypeError('Enabled must be a boolean')
-    if ((job.enabled !== false) !== enabled) {
+    const changed = (job.enabled !== false) !== enabled
+    if (changed) {
       job.enabled = enabled
       this.scheduledJobs.get(id)?.stop()
       this.scheduledJobs.delete(id)
@@ -410,7 +429,7 @@ export class CronService {
     // Retry persistence even when memory already reflects a previous failed save.
     await this.saveJobs()
     this.syncWorkflow(job)
-    this.onChanged?.('inventory')
+    if (changed) this.onChanged?.('inventory')
     return true
   }
 
@@ -421,8 +440,7 @@ export class CronService {
     if (!prior?.program) throw new TypeError('Unknown program automation')
     const next = { ...prior, program, ...(schedule ? { schedule } : {}) }
     if (!isCronJob(next)) throw new TypeError('Invalid program automation')
-    const validation = new Cron(this.normalizeSchedule(next.schedule), { paused: true, timezone: this.timezone })
-    validation.stop()
+    validateSchedule(next, this.timezone)
     this.jobs.set(id, next)
     this.scheduledJobs.get(id)?.stop()
     this.scheduledJobs.delete(id)
@@ -465,8 +483,7 @@ export class CronService {
       enabled: true,
     }
     if (!isCronJob(job)) throw new TypeError('Invalid cron job')
-    const validation = new Cron(this.normalizeSchedule(job.schedule), { paused: true, timezone: this.timezone })
-    validation.stop()
+    validateSchedule(job, this.timezone)
     this.jobs.set(id, job)
     this.scheduledJobs.get(id)?.stop()
     this.scheduledJobs.delete(id)
@@ -482,7 +499,11 @@ export class CronService {
     if (this.stopped || !old || old.program || old.botWake || old.source === 'learning') throw new Error('Only user schedule jobs can be revised')
     const job = { ...structuredClone(definition), id, createdAt: old.createdAt, enabled: old.enabled }
     if (!isCronJob(job)) throw new TypeError('Invalid cron job')
-    const validation = new Cron(this.normalizeSchedule(job.schedule), { paused: true, timezone: this.timezone }); validation.stop()
+    if (job.schedule === old.schedule) {
+      if (old.intervalAnchor === undefined) delete job.intervalAnchor
+      else job.intervalAnchor = old.intervalAnchor
+    }
+    validateSchedule(job, this.timezone)
     this.jobs.set(id, job)
     this.scheduledJobs.get(id)?.stop(); this.scheduledJobs.delete(id)
     await this.saveJobs()
@@ -513,7 +534,22 @@ export class CronService {
   }
 
   nextJobRun(id: string): string | null {
-    return this.scheduledJobs.get(id)?.nextRun()?.toISOString() ?? null
+    return this.scheduledJobs.get(id)?.nextRuns(1)[0]?.toISOString() ?? null
+  }
+
+  schedulePreview(id: string): SchedulePreview {
+    const managed = this.managed.get(id)
+    const job = managed?.job ?? this.jobs.get(id)
+    if (!job) throw new Error(`Unknown cron job: ${id}`)
+    const count = job.deleteAfterRun ? 1 : 3
+    const paused = this.stopped || job.enabled === false || this.workflows.enabled(`schedule:${id}`) === false
+    if (managed) {
+      const runs = paused || managed.nextAt === undefined ? [] : intervalRuns(managed.nextAt, managed.intervalMs, count)
+      return { kind: 'interval', nextRuns: runs.map(date => date.toISOString()) }
+    }
+    const plan = timing(job, this.timezone)
+    const runs = paused ? [] : this.scheduledJobs.get(id)?.nextRuns(count) ?? []
+    return { kind: plan.kind, ...(plan.kind === 'interval' ? {} : { timezone: plan.timezone }), nextRuns: runs.map(date => date.toISOString()) }
   }
 
   // ── Internal ──────────────────────────────────────────────────────────
@@ -523,13 +559,12 @@ export class CronService {
     if (job.enabled === false) return
     try {
       this.scheduledJobs.get(job.id)?.stop()
-      const scheduled = new Cron(
-        this.normalizeSchedule(job.schedule),
-        {
-          timezone: /^every\s+/i.test(job.schedule) ? 'UTC' : this.timezone,
-          protect: true,
+      const scheduled = startTimer(
+        timing(job, this.timezone),
+        () => {
+          if (job.enabled === false || this.executing.has(job.id)) return
+          return this.scope ? this.scope.run(() => this.runJob(job)) : this.runJob(job)
         },
-        () => job.enabled === false ? undefined : this.scope ? this.scope.run(() => this.runJob(job)) : this.runJob(job),
       )
       this.scheduledJobs.set(job.id, scheduled)
     } catch (err) {
@@ -597,34 +632,8 @@ export class CronService {
       return // Keep one-shot sources when admission/effect did not complete.
     }
 
-    if (job.deleteAfterRun && !this.stopped) {
+    if (job.deleteAfterRun && this.isCurrentJob(job)) {
       this.removeJob(job.id)
-    }
-  }
-
-  /**
-   * Normalize shorthand interval syntax to cron expressions.
-   * Examples: "every 5m" becomes a 5-minute interval, "every 1h" becomes hourly
-   */
-  private normalizeSchedule(schedule: string): string {
-    const intervalMatch = schedule.match(/^every\s+(\d+)([smh])$/i)
-    if (!intervalMatch) {
-      return schedule
-    }
-
-    const amount = parseInt(intervalMatch[1], 10)
-    if (amount < 1) throw new TypeError('Cron interval must be positive')
-    const unit = intervalMatch[2].toLowerCase()
-
-    switch (unit) {
-      case 's':
-        return `*/${amount} * * * * *`
-      case 'm':
-        return `*/${amount} * * * *`
-      case 'h':
-        return `0 */${amount} * * *`
-      default:
-        return schedule
     }
   }
 

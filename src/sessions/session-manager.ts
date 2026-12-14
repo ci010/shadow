@@ -2627,6 +2627,14 @@ export class SessionManager {
     return state?.config ?? {}
   }
 
+  /** Preview fresh automation defaults without pinning inherited settings on the job. */
+  getAutomationInference(agentType: string, overrides: InferenceSettings) {
+    const defaults = this.deps.getLlmRuntimeConfig?.()
+    if (!defaults) return undefined
+    const { model, reasoningEffort } = resolveInferenceSettings(defaults, this.deps.agentTypes.resolve(agentType), overrides)
+    return { model, reasoningEffort }
+  }
+
   async validateExecutionInference(settings: InferenceSettings): Promise<void> {
     const defaults = this.deps.getLlmRuntimeConfig?.()
     if (!defaults) throw new Error('Execution requires LLM runtime configuration.')

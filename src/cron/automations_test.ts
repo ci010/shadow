@@ -49,11 +49,12 @@ function fixture(workspace: string, store: SessionStore, settings: {
 } = {}) {
   const bus = new Bus()
   const tools = new Tools(workspace)
-  const requests: Array<{ sessionId: string; messages: ChatMessage[]; signal: AbortSignal }> = []
+  const requests: Array<{ sessionId: string; messages: ChatMessage[]; signal: AbortSignal; model: string; effort?: string }> = []
   const provider: LLMProvider = {
-    name: 'fixture', listModels: () => ['fixture'],
+    name: 'fixture', listModels: () => ['fixture', 'scheduled-model'],
+    listModelInfos: async () => [{ id: 'fixture' }, { id: 'scheduled-model', reasoningEfforts: ['high'] }],
     async chat(messages, _tools, options) {
-      const request = { sessionId: JSON.parse(String(messages[0].content).split('\n')[0]).sessionId, messages: structuredClone(messages), signal: options!.signal! }
+      const request = { sessionId: JSON.parse(String(messages[0].content).split('\n')[0]).sessionId, messages: structuredClone(messages), signal: options!.signal!, model: options!.model, effort: options!.reasoningEffort }
       requests.push(request)
       if (settings.providerError) throw new Error(settings.providerError)
       if (settings.failedLearningWrite && request.sessionId.startsWith('cron:') && !messages.some(m => m.role === 'tool' && m.name === 'write')) {
@@ -74,7 +75,7 @@ function fixture(workspace: string, store: SessionStore, settings: {
     },
   }
   const manager = new SessionManager({
-    workspace, store, bus, provider, tools, backgroundTasks: { listTasks: () => [] },
+    workspace, store, bus, provider, tools, backgroundTasks: { listTasks: () => [], detachSessionOutput: () => {} },
     projectId: 'org-a', ownsFolder: (id: string) => id === 'folder-a',
     ownsWorkdir: (ref: { workdirId: string }) => ref.workdirId !== 'foreign',
     workdirLookup: () => ({ node: settings.remoteOnline === false ? 'offline' : 'online', workdir: { online: true } }),
@@ -84,7 +85,7 @@ function fixture(workspace: string, store: SessionStore, settings: {
         ...(settings.learningReceipt && name !== 'general' ? { allowedTools: ['learning_result', ...(settings.failedLearningWrite ? ['write'] : [])] } : {}),
         ...(name === 'reader' ? { allowedTools: ['read'] } : {}) } : undefined },
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
-    context: { buildSystemPrompt: async (ctx: unknown) => JSON.stringify(ctx) },
+    context: { buildSystemPromptDetails: async (ctx: unknown) => ({ systemPrompt: JSON.stringify(ctx), sections: [] }) },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
   } as unknown as SessionManagerDeps)
   const events: string[] = []
@@ -193,6 +194,37 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 
+  test(`${Store.name}: fresh workflow overrides survive a timing patch and reach the provider without changing the origin`, async () => {
+    await withTempWorkspace(async workspace => {
+      const store = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const f = fixture(workspace, store)
+      const ctx = { sessionId: 'web:source', projectId: 'org-a', inputSource: 'user', signal: new AbortController().signal } as ExecutionContext
+      const author = scheduleAuthoring(f.cron.workflow, f.cron, f.manager, name => name === 'general')
+      try {
+        await f.manager.start()
+        await f.cron.start()
+        await f.manager.buildSession(ctx.sessionId)
+        const created = await author('schedule-create', {
+          session: 'fresh', schedule: 'every 90m', task: 'daily check', model: 'scheduled-model', effort: 'high',
+        }, ctx) as { id: string; revision: number }
+        const patch = { id: created.id, expectedRevision: created.revision }
+        await assert.rejects(author('schedule-update', { ...patch, model: 'unknown' }, ctx), /catalog/)
+        await assert.rejects(author('schedule-update', { ...patch, effort: 'max' }, ctx), /does not support/)
+        const updated = await author('schedule-update', { ...patch, schedule: 'every 45m' }, ctx) as { effective: { model: string; effort: string } }
+        assert.equal(updated.effective.model, 'scheduled-model')
+        assert.equal(updated.effective.effort, 'high')
+        await f.cron.runNow(created.id)
+        assert.deepEqual(f.requests.map(r => [r.model, r.effort]), [['scheduled-model', 'high']])
+        const archived = await store.readArchivedState!(f.requests[0].sessionId)
+        assert.equal(archived?.config?.model, 'scheduled-model')
+        assert.equal(archived?.config?.reasoningEffort, 'high')
+        assert.equal(f.manager.getSessionConfig(ctx.sessionId).model, undefined)
+        assert.equal(f.manager.getSessionConfig(ctx.sessionId).reasoningEffort, undefined)
+      } finally { await f.cron.stop(); await f.manager.stop(); store.close?.() }
+    })
+  })
+
   test(`${Store.name}: split cron tools are dynamically discoverable and validate only their own arguments`, async () => {
     await withTempWorkspace(async workspace => {
       const store: SessionStore = new Store(join(workspace, 'sessions'))
@@ -236,6 +268,14 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           ['cron_remove', { id: 'any', task: 'tick' }],
         ] as const) assert.match(requireToolText(await invoke(name, args)), /invalid arguments/)
         assert.equal(f.cron.listJobs().length, 0)
+        const fresh = JSON.parse(requireToolText(await invoke('cron_add', {
+          schedule: '0 9 * * *', timezone: 'Asia/Shanghai', session: 'fresh', task: 'Daily report', model: 'scheduled-model', effort: 'high',
+        })))
+        assert.equal(fresh.effective.model, 'scheduled-model')
+        assert.equal(fresh.effective.effort, 'high')
+        assert.equal(fresh.preview.timezone, 'Asia/Shanghai')
+        assert.equal(fresh.preview.nextRuns.length, 3)
+        assert.match(String(await invoke('cron_remove', { id: fresh.id, expectedRevision: fresh.revision })), /removed/)
         const args = { schedule: 'every 1h', task: 'tick', targetSessionId: 'web:target' }
         assert.match(requireToolText(await invoke('cron_add', args)), /Created job/)
         const job = f.cron.listJobs()[0]

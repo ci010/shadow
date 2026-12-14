@@ -40,7 +40,7 @@ export class CronDispatcher {
       const started = await this.sessions.startSession({
         channel: 'cron', chatId: runId, agentType: job.agentType ?? 'general',
         task, signal, mode: 'task', automation, waitForCompletion: true,
-        model: inference?.model, reasoningEffort: inference?.reasoningEffort,
+        model: inference?.model ?? job.model, reasoningEffort: inference?.reasoningEffort ?? job.reasoningEffort,
         ...(job.source !== 'learning' ? { statePersistence: { version: 1 as const, kind: 'fresh-automation' as const, jobId: job.id } } : {}),
         onAccepted, executionLimits: executionLimits ?? job.executionLimits,
         locality: {
