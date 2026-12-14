@@ -927,9 +927,9 @@ const { activeSessionId, selectedMode, requestSession, selectSession, inspectExe
   mounted: () => mounted,
   newDraft: () => createNewWebChat(undefined, false),
 })
-// Allocating a scratch ID is not persistence: upload/live setup and the first
-// POST can still fail before Main creates the session. Only session discovery
-// releases these reads; once discovered, later deletion remains a real error.
+// A local scratch ID is client-generated. Main confirms persistence through
+// admission (including a retry) or session discovery. Folder and remote
+// preparation already create a session, so their 404s are real deletions.
 const unpersistedDrafts = ref(new Set<string>())
 const sessionReadable = computed(() => !!activeSessionId.value && !unpersistedDrafts.value.has(activeSessionId.value))
 const homeCache = inject(HomeTreeCacheKey, createHomeTreeCache, true)
@@ -1366,6 +1366,7 @@ let firstSocketSnapshot: { chat: Record<string, unknown>; inputDelivery: ChatInp
 // that window. Invalidations clear it until the next ordered WS snapshot.
 let socketInputDelivery: ChatInputDelivery[] | undefined
 let socketHistoryFallback = false
+let historyGeneration = 0
 const socketSnapshotRefresh = createConversationSnapshotRefresh()
 let historySnapshot: ReturnType<typeof createInitialLiveSnapshot> | undefined
 let eventStreamKey = ''
@@ -1381,11 +1382,11 @@ function wantsLiveChat(): boolean {
 
 function refreshDirectHistory(): void {
   directRefreshPending = true
-  if (disposed || !paneActive.value || !activeSessionId.value || viewingPhysicalId.value
+  if (disposed || !paneActive.value || !sessionReadable.value || viewingPhysicalId.value
     || sendRequest || historyRequest || directRefreshTimer !== undefined) return
   directRefreshTimer = setTimeout(() => {
     directRefreshTimer = undefined
-    if (disposed || !paneActive.value || !activeSessionId.value || viewingPhysicalId.value
+    if (disposed || !paneActive.value || !sessionReadable.value || viewingPhysicalId.value
       || sendRequest || historyRequest || !directRefreshPending) return
     directRefreshPending = false
     void loadDirectChat(true)
@@ -1393,10 +1394,33 @@ function refreshDirectHistory(): void {
 }
 
 function drainSocketHistory(): boolean {
-  if ((!firstSocketSnapshot && !socketHistoryFallback) || disposed || !paneActive.value || historyRequest || viewingPhysicalId.value) return false
+  if ((!firstSocketSnapshot && !socketHistoryFallback) || disposed || !paneActive.value
+    || sendRequest || historyRequest || viewingPhysicalId.value || !sessionReadable.value) return false
   if (isDirectChat.value) void loadDirectChat(true)
   else void loadReadonlySession(true)
   return true
+}
+
+function resumeHistory(): void {
+  if (!drainSocketHistory() && directRefreshPending) refreshDirectHistory()
+}
+
+function deferFreshHistory(): void {
+  // Neither a queued snapshot nor an in-flight open predating this change
+  // can satisfy the deferred read. Keep an explicit HTTP fallback, though:
+  // that read will start after the submission settles.
+  historyGeneration++
+  firstSocketSnapshot = undefined
+  socketInputDelivery = undefined
+  directRefreshPending = true
+}
+
+function finishSubmission(controller: AbortController, accepted: boolean): void {
+  if (sendRequest !== controller) return
+  sendRequest = undefined
+  submittingMessage.value = false
+  if (accepted) deferFreshHistory()
+  resumeHistory()
 }
 
 async function refreshSocketHistory(signal: AbortSignal, from?: number): Promise<void> {
@@ -1432,7 +1456,9 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
     initial = false
     // An initial load already waiting on readiness owns this snapshot.
     if (!first || !historyRequest) {
-      if ((first && firstSocketSnapshot) || eventStream?.refreshConversation?.()) return
+      if (first && (firstSocketSnapshot || socketHistoryFallback)) return
+      if (!readonlySessionId && (sendRequest || !sessionReadable.value)) { deferFreshHistory(); return }
+      if (eventStream?.refreshConversation?.()) return
       if (readonlySessionId) { if (!historyRequest && paneActive.value) void loadReadonlySession(true) }
       else refreshDirectHistory()
     }
@@ -1443,11 +1469,16 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
     void projectLease?.activity.read()
   } })
   const subscription = live.subscribe({ kind: 'chat', projectId, sessionId }, {
-    conversationSnapshot(data) {
+    conversationGeneration: () => historyGeneration,
+    conversationSnapshot(data, generation) {
       if (eventStream !== subscription || activeSessionId.value !== sessionId) return
+      // Do not consume the post-admission debounce or resolve its waiter
+      // when the ACK belongs to an earlier open on this same subscription.
+      if (generation !== undefined && generation !== historyGeneration) return
       if (!isRecord(data) || !isRecord(data.chat) || data.chat.chatId !== chatId || !Array.isArray(data.chat.history)
         || !Array.isArray(data.inputDelivery) || !data.inputDelivery.every(isChatInputDelivery)) return
       socketInputDelivery = data.inputDelivery
+      socketHistoryFallback = false
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery }
       socketSnapshotRefresh.received()
       const started = startData(data, sessionId)
@@ -1458,6 +1489,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
     conversationRefreshFailed() {
       if (eventStream !== subscription || activeSessionId.value !== sessionId) return
       socketInputDelivery = undefined
+      firstSocketSnapshot = undefined
       socketHistoryFallback = true
       socketSnapshotRefresh.failed()
       drainSocketHistory()
@@ -1795,7 +1827,7 @@ async function prependOlderSegment(): Promise<void> {
   } catch (cause) {
     if (!controller.signal.aborted) composerError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
-    if (historyRequest === controller) { historyRequest = undefined; loadingHistory.value = false; if (!drainSocketHistory() && directRefreshPending) refreshDirectHistory() }
+    if (historyRequest === controller) { historyRequest = undefined; loadingHistory.value = false; resumeHistory() }
   }
 }
 function pruneFollowingTimeline(): void {
@@ -2236,11 +2268,13 @@ watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base,
     const selected = sessions.find(session => session.sessionId === activeSessionId.value)
     if (activeSession.value && !selected) composerError.value = t('This conversation or execution is no longer available. Close it and refresh the conversation list.')
     if (selected) selectedMode.value = selected.mode
+    const discoveredDraft = selected && unpersistedDrafts.value.has(selected.sessionId)
     for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
     allSessions.value = sessions.map(session => ({
       ...session,
       ...(sessionStages.value[session.sessionId] ? { waitingForCall: sessionStages.value[session.sessionId] === 'waiting-for-call' } : {}),
     }))
+    if (discoveredDraft) resumeHistory()
   }, { immediate: true, flush: 'sync' })
   const stopActivity = watch(() => lease.activity.state.revision, () => {
     if (lease.activity.state.value) applySessionActivity(lease.activity.state.value, observedRequest, observedActive, observedSessionId)
@@ -2785,7 +2819,7 @@ async function loadCurrentSession(signal?: AbortSignal): Promise<void> {
 }
 
 async function loadDirectChat(background = false, from?: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return
+  if (signal?.aborted || !sessionReadable.value) return
   historyRequest?.abort()
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -2882,7 +2916,7 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
       historyRequest = undefined
       loadingHistory.value = false
       if (!background || followBottom) scrollToBottom()
-      if (!drainSocketHistory() && directRefreshPending) refreshDirectHistory()
+      resumeHistory()
     }
   }
 }
@@ -3348,6 +3382,7 @@ async function stageInlineCustomAnswer(): Promise<void> {
   submittingMessage.value = true
   composerError.value = ''
   let staged = false
+  let accepted = false
   const stillCurrent = () => !controller.signal.aborted && generation === sessionSelectionGeneration && inlineDraft.value === draft
     && inlineTarget.value === index && isWaitingOnInline(request.id) && !currentRequest.value?.state.stopping
   try {
@@ -3358,7 +3393,7 @@ async function stageInlineCustomAnswer(): Promise<void> {
     if (!stillCurrent()) return
     // Media is structured; don't expose the transport's attachment markup as the human answer.
     const answer: InlineAskAnswer = { text: text || t('See attached files.'), ...(uploaded.length ? { media: uploaded.map(item => item.path) } : {}) }
-    if (request.questions.length === 1) await postInlineAnswers(request, [answer])
+    if (request.questions.length === 1) accepted = await postInlineAnswers(request, [answer])
     else {
       clearInlineComposer(draft, index)
       draft.answers[index] = answer
@@ -3368,7 +3403,7 @@ async function stageInlineCustomAnswer(): Promise<void> {
     if (stillCurrent()) composerError.value = error instanceof Error ? error.message : t('Could not send your answer. Check the connection and retry.')
   } finally {
     if (inlineAttachmentUpload === controller) inlineAttachmentUpload = undefined
-    if (sendRequest === controller) { sendRequest = undefined; submittingMessage.value = false }
+    finishSubmission(controller, accepted)
   }
   if (staged) await nextTick(() => {
     if (inlineDraft.value !== draft) return
@@ -3402,7 +3437,6 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
     clearPendingAttachments()
     contextItems.value = []
     if (chatInput.value) chatInput.value.style.height = 'auto'
-    refreshDirectHistory()
     void refreshSessionActivity()
   } catch (error) {
     if (!controller.signal.aborted && generation === sessionSelectionGeneration) {
@@ -3412,7 +3446,7 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
     if (!accepted && generation === sessionSelectionGeneration) {
       composerDraft.restoreUnsent(composerKey.value, submittedText)
     }
-    if (sendRequest === controller) { sendRequest = undefined; submittingMessage.value = false }
+    finishSubmission(controller, accepted)
   }
 }
 
@@ -3650,7 +3684,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     const scratchCaptureHeaders = scratchCaptureReady ? gltfCaptureChatHeaders(captureApiBase, captureProjectId, sessionId) : {}
     if (!followUp) requestControls.set(sessionId, control)
     draftRequest.value = undefined
-    // Never load context/history for a draft: that endpoint materializes a session.
+    // An older history response must not overwrite the optimistic submission.
     historyRequest?.abort()
     historyRequest = undefined
     loadingHistory.value = false
@@ -3666,7 +3700,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       otioReferenceDraft.migrate(referenceDraftKey)
       gltfReferenceDraft.migrate(referenceDraftKey)
     }
-    if (startingDraft) unpersistedDrafts.value.add(sessionId)
+    if (startingDraft && !captureDraft.folder && !('remote' in captureDraft)) unpersistedDrafts.value.add(sessionId)
     activeSessionId.value = sessionId
     if (props.managed) emit('prepared', sessionId)
     else if (!props.embedded) void router.replace({ name: 'chat', params: { projectId: props.projectId, sessionId }, query: startingDraft || opts?.parentSessionId ? {} : route.query })
@@ -3742,12 +3776,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       throw new Error(t('Main returned an invalid command result. Refresh the conversation before retrying.'))
     }
     accepted = true
-    if (startingDraft) {
-      unpersistedDrafts.value.delete(sessionId)
-      if (eventStream?.refreshConversation?.() !== true && conversationStart.value?.phase !== 'socket') {
-        conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
-      }
-    }
+    unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
     if (!retry) referenceDraft.admitted(referenceDraftKey, references)
@@ -3767,7 +3796,6 @@ async function sendMessage(overrideContent?: string, opts?: {
       if (generation === sessionSelectionGeneration && !viewingPhysicalId.value) {
         messages.value = mergeCommandResults(messages.value, [admission.commandReceipt])
         detailsRevision.value++
-        refreshDirectHistory()
       }
     }
     if (finishedRequests.has(admission.requestId)) control.finish()
@@ -3797,10 +3825,6 @@ async function sendMessage(overrideContent?: string, opts?: {
       if (clearedComposer && !accepted) {
         composerDraft.restoreUnsent(composerKey.value, submittedText)
       }
-      if (sendRequest === controller) {
-        sendRequest = undefined
-        submittingMessage.value = false
-      }
       preparingSend.value = false
       if (!followUp && (!accepted || control.state.phase === 'finished')) {
         streaming.value = false
@@ -3809,7 +3833,7 @@ async function sendMessage(overrideContent?: string, opts?: {
         streamingToolCallData.value = null
       }
       scrollToBottom()
-      if (directRefreshPending || accepted && (!!optimisticMessage || startingDraft)) refreshDirectHistory()
+      finishSubmission(controller, accepted)
       if (followUp) void refreshSessionActivity()
     }
   }
@@ -4057,9 +4081,14 @@ onUnmounted(() => {
 })
 
 onMounted(async () => {
+  const initialId = activeSessionId.value
+  const generation = sessionSelectionGeneration
   await projectLease?.sessions.read()
   if (disposed) return
   mounted = true
+  // A draft may have emitted prepared while the initial inventory was loading.
+  // Selecting its new route/prop again would reset and abort that very send.
+  if (initialId !== activeSessionId.value || generation !== sessionSelectionGeneration) return
   if (props.embedded) {
     await loadEmbeddedSession(props.sessionId ?? '')
     return

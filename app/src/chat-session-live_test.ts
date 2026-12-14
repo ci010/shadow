@@ -8,7 +8,7 @@ import ts from 'typescript'
 import * as fileReferenceDrag from './file-reference-drag.ts'
 const { startFileReferenceDrag } = fileReferenceDrag
 import { createLiveRefresh } from './live-refresh.ts'
-import type { LiveObserver } from './live-client.ts'
+import { createLiveClient, type LiveObserver } from './live-client.ts'
 import { sessionActivity } from './session-activity.ts'
 import { createProjectLiveState } from './project-live-state.ts'
 import type { LiveClient } from './live-client.ts'
@@ -17,6 +17,14 @@ import { imageAttachmentReference } from './chat-attachments.ts'
 import type { OtioDraftBridge } from './otio-draft.ts'
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 10))
+// Flush Vue + fetch continuations without advancing mocked history timers.
+const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+async function flushHistory(t: TestContext) {
+  t.mock.timers.tick(50) // direct history debounce
+  await flush()
+  t.mock.timers.tick(0) // resource engine dispatch
+  await flush()
+}
 const root = 'web:chat-parent'
 const task = 'web:chat-mode-task'
 const graph = () => ({ nodes: [], sessions: [
@@ -24,12 +32,16 @@ const graph = () => ({ nodes: [], sessions: [
   { sessionId: task, mode: 'task', parentSessionId: root, parentToolCallId: 'spawn', executionStatus: 'waiting', waitingForCall: false },
 ] })
 
-function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
+function fixture(t: TestContext, canWrite = false, socketSnapshot = false,
+  options: { mountHooks?: boolean; chatReady?: () => Promise<void>; chatClient?: LiveClient } = {}) {
   let refreshRequests = 0
   const subscriptions: Array<{ projectId: string; kind: string; observer: LiveObserver; closed: boolean }> = []
   const requests: Array<{ path: string; body: RequestInit['body']; signal: AbortSignal; finish: (value: unknown, status?: number) => void }> = []
   t.mock.method(globalThis, 'fetch', (url: URL, init: RequestInit) => new Promise<Response>(resolve => {
-    requests.push({ path: new URL(url).pathname, body: init.body, signal: init.signal!, finish: (value, status = 200) => resolve(Response.json(value, { status })) })
+    const path = new URL(url).pathname
+    // Independent Quick Actions inventory on mount is not a chat request.
+    if (path.endsWith('/api/actions/runs') && (init.method ?? 'GET') === 'GET') return resolve(Response.json({ runs: [] }))
+    requests.push({ path, body: init.body, signal: init.signal!, finish: (value, status = 200) => resolve(Response.json(value, { status })) })
   }))
   const poolDisposers = new Set<() => void>()
   t.after(() => { for (const dispose of poolDisposers) dispose() })
@@ -37,10 +49,11 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
     client: (): Pick<LiveClient, 'subscribe' | 'canOpenConversation'> => ({
     canOpenConversation: () => socketSnapshot,
     subscribe: (topic, observer) => {
+      if (topic.kind === 'chat' && options.chatClient) return options.chatClient.subscribe(topic, observer)
       assert.notEqual(topic.kind, 'projects')
       const subscription = { projectId: topic.projectId!, kind: topic.kind, observer, closed: false }
       subscriptions.push(subscription)
-      return { ready: async () => {}, close: () => { subscription.closed = true },
+      return { ready: topic.kind === 'chat' && options.chatReady ? options.chatReady : async () => {}, close: () => { subscription.closed = true },
         ...(socketSnapshot && (topic.kind === 'session-summary' || topic.kind === 'session-stages')
           ? { refreshProjection: () => true } : {}),
         refreshConversation: () => { if (socketSnapshot) refreshRequests++; return socketSnapshot } }
@@ -61,7 +74,15 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
   }).outputText
   new Function('require', 'module', 'exports', 'window', 'document', code)((id: string) => {
     if (id === '../file-reference-drag.ts') return fileReferenceDrag
-    if (id === 'vue') return { ...Vue, onMounted: () => {} }
+    if (id === '../progressive-history') {
+      // Prepending recovered rows above the failed prompt schedules a frame.
+      // Node lacks requestAnimationFrame; use the same controlled test clock.
+      const history = require(id)
+      return { ...history, useProgressiveHistory: (options: object) => history.useProgressiveHistory({
+        ...options, scheduler: { request: setTimeout, cancel: clearTimeout },
+      }) }
+    }
+    if (id === 'vue') return options.mountHooks ? Vue : { ...Vue, onMounted: () => {} }
     if (id.endsWith('.vue')) return { default: {} }
     if (id === 'vue-router') return { useRoute: () => ({ name: 'chat', query: {}, params: {} }), useRouter: () => ({ replace() {} }) }
     if (id === '../composables/useInstallationContext.ts') return { useInstallationContext: () => Vue.ref({ mode: 'main', uiScopes: canWrite ? ['chat:write'] : [] }) }
@@ -80,12 +101,19 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
     createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {},
     setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null,
   })
-  function mount(projectId: string, sessionId = root) {
+  function mount(projectId: string, sessionId = root, initialFolder?: import('./folders-client.ts').FolderRecord) {
     const navigation: string[] = []
+    const deleted: string[] = []
     const props = Vue.reactive({ apiBase: `http://fixture/projects/${projectId}`, projectId, managed: true, sessionId, visible: true })
     let instance: Vue.ComponentPublicInstance | null = null
     const app = renderer.createApp(Vue.defineComponent({
-      setup: () => () => Vue.h(module.exports.default, { ...props, onNavigate: (id: string) => navigation.push(id), ref: (value: Vue.ComponentPublicInstance | null) => { instance = value } }),
+      setup: () => () => Vue.h(module.exports.default, {
+        ...props, initialFolder,
+        onPrepared: (id: string) => { props.sessionId = id },
+        onDeleted: (id: string) => deleted.push(id),
+        onNavigate: (id: string) => navigation.push(id),
+        ref: (value: Vue.ComponentPublicInstance | null) => { instance = value },
+      }),
     }))
     app.use(require('../stores/app.ts').createResourceStores())
     app.mount({})
@@ -97,7 +125,7 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false) {
       name: 'subagent', arguments: { mode: 'task', description: 'Delegated task' },
     } }]
     state().inputText = 'Keep this exact unsent draft'
-    return { props, state, unmount, navigation }
+    return { props, state, unmount, navigation, deleted }
   }
   const invalidate = (projectId: string) => {
     for (const subscription of subscriptions) if (!subscription.closed && subscription.projectId === projectId) subscription.observer.reset('subscription')
@@ -723,6 +751,7 @@ test('missing/deleted direct conversation recovers to a blank draft without load
   assert.equal(state.activeSessionId, '')
   assert.equal(state.composerError, '')
   assert.deepEqual(state.messages, [])
+  assert.deepEqual(view.deleted, [root])
   assert.ok(view.navigation.includes(''))
   assert.equal(f.requests.some(request => request.path.endsWith('/context')), false)
   const before = f.requests.length
@@ -749,13 +778,14 @@ test('deleting the current last conversation clears its active identity and navi
 })
 
 test('scratch draft status reads wait for persistence, not ID allocation or failed first sends', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture(t, true)
   const view = f.mount('a', '')
   const state = view.state()
   assert.equal(state.sessionReadable, false)
   assert.equal(f.requests.length, 0)
   const first = state.sendMessage()
-  await settle()
+  await flush()
   const id = state.activeSessionId
   assert.match(id, /^web:chat-/)
   assert.equal(state.sessionReadable, false, 'a prepared ID is not a backend session')
@@ -765,21 +795,27 @@ test('scratch draft status reads wait for persistence, not ID allocation or fail
   await first
   assert.equal(state.activeSessionId, id, 'retry keeps the allocated identity')
   assert.equal(state.sessionReadable, false, 'rejection cannot enable persisted-session consumers')
+  assert.equal(state.inputText, 'Keep this exact unsent draft')
+  const reading = state.loadCurrentSession()
+  await flushHistory(t)
+  assert.equal(f.requests.some(request => request.path.endsWith('/chat/session')), false)
+  await reading
   const retry = state.sendMessage()
-  await settle()
+  await flush()
   const sends = f.requests.filter(request => request.path.endsWith('/send'))
   assert.equal(sends.length, 2)
   sends[1].finish({ chatId: id.slice(4), requestId: 'first-turn' })
   await retry
-  assert.equal(state.sessionReadable, false, 'admission may precede session creation')
-  await settle()
+  assert.equal(state.activeSessionId, id)
+  assert.equal(state.sessionReadable, true, 'Main prepares the session before confirming admission, including on retry')
+  await flushHistory(t)
+  assert.equal(f.requests.filter(request => request.path.endsWith('/chat/session')).length, 1, 'revalidate even before graph discovery')
   const graph = f.requests.find(request => request.path.endsWith('/summary'))!
   assert.ok(graph)
   graph.finish({ sessions: [{ sessionId: id, mode: 'session' }], nodes: [] })
-  await settle()
-  assert.equal(state.sessionReadable, true, 'graph discovery enables both status surfaces')
-  // Discovering the session is monotonic. A later deleted/missing session must
-  // still reach the readers and display their real 404, never become a draft.
+  await flush()
+  assert.equal(state.sessionReadable, true)
+  // Discovery is monotonic. A later missing session must reach the readers.
   state.allSessions = []
   await Vue.nextTick()
   assert.equal(state.sessionReadable, true)
@@ -1250,4 +1286,324 @@ test('stop during fast cancel settles requestBusy when WS stages refresh confirm
   assert.equal(state.currentRequest?.state.phase, 'finished')
 })
 
+for (const kind of ['scratch', 'folder']) test(`${kind} draft survives delayed mount and socket readiness, then reconciles only post-admission history`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ready = Promise.withResolvers<void>()
+  const f = fixture(t, true, true, { mountHooks: true, chatReady: () => ready.promise })
+  const folder = kind === 'folder' ? { id: 'local', name: 'Local', path: '/fixture', createdAt: '2026-01-01T00:00:00Z' } : undefined
+  const view = f.mount('a', '', folder)
+  const state = view.state()
+  state.messages = []
+  const content = state.inputText = `First ${kind} message`
+  const sending = state.sendMessage()
+  if (folder) {
+    const prepare = f.requests.find(request => request.path.endsWith('/folders/local/sessions'))
+    assert.ok(prepare)
+    prepare.finish({ chatId: 'chat-folder', sessionId: 'web:chat-folder' })
+  }
+  await flush()
+  const id = state.activeSessionId
+  assert.match(id, /^web:chat-/)
+  assert.equal(view.props.sessionId, id, 'prepared promoted the managed draft in place')
+  const chat = f.subscriptions.find(item => item.kind === 'chat' && !item.closed)!
+  assert.ok(chat)
+  const reads = () => f.requests.filter(request => request.path.endsWith('/chat/session'))
+  const sends = () => f.requests.filter(request => request.path.endsWith('/chat/send'))
+  const snapshot = (history: unknown[]) => chat.observer.conversationSnapshot!({
+    chat: { chatId: id.slice(4), currentPhysicalId: 'segment', historyStart: 0, history }, inputDelivery: [],
+  })
+  // Completing the initial mount read must not re-select the promoted prop.
+  f.subscriptions.find(item => item.kind === 'session-summary')!.observer.projectionSnapshot!({
+    event: 'snapshot', revision: 'initial', data: { sessions: folder ? [{ sessionId: id, mode: 'session' }] : [] },
+  })
+  await flush()
+  assert.equal(state.mounted, true)
+  assert.equal(chat.closed, false)
+  assert.equal(state.submittingMessage, true)
+  assert.equal(sends().length, 0)
+  if (folder) snapshot([])
+  else chat.observer.conversationRefreshFailed!()
+  ready.resolve()
+  await flush()
+  await flushHistory(t)
+  assert.equal(reads().length, 0, 'no pre-admission fallback to a potentially missing session')
+  assert.deepEqual(view.deleted, [])
+  assert.equal(sends().length, 1)
+  const send = sends()[0]!
+  assert.equal(send.signal.aborted, false)
+  assert.equal(JSON.parse(send.body as string).content, content)
+  send.finish({ chatId: id.slice(4), requestId: 'first' })
+  await sending
+  await flushHistory(t)
+  assert.equal(state.activeSessionId, id)
+  assert.equal(state.sessionReadable, true)
+  assert.equal(state.messages.length, 1)
+  assert.equal(state.messages[0].requestId, 'first', 'the pre-admission snapshot cannot erase the optimistic prompt')
+  if (folder) {
+    assert.equal(reads().length, 0)
+    assert.equal(f.refreshRequests(), 1, 'request a fresh snapshot instead of consuming the empty folder')
+    snapshot([{ role: 'user', content }, { role: 'assistant', content: 'Saved answer' }])
+    await flush()
+    assert.deepEqual(state.messages.map((m: { content: string }) => m.content), [content, 'Saved answer'])
+    assert.deepEqual(view.deleted, [])
+  } else {
+    assert.equal(reads().length, 1, 'drain the deferred fallback after admission')
+    reads()[0]!.finish({ error: 'session_not_found' }, 404)
+    await flush()
+    assert.deepEqual(view.deleted, [id], 'a real post-admission deletion must still release the tab')
+    assert.equal(state.activeSessionId, '')
+  }
+  assert.equal(sends().length, 1)
+})
 
+test('failed socket readiness keeps the unsent scratch composer and retries the same ID once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let online = false
+  const f = fixture(t, true, true, { chatReady: async () => { if (!online) throw new Error('Offline') } })
+  const view = f.mount('a', '')
+  const state = view.state()
+  await state.sendMessage()
+  const id = state.activeSessionId
+  assert.match(id, /^web:chat-/)
+  assert.equal(state.inputText, 'Keep this exact unsent draft')
+  assert.equal(state.composerError, 'Offline')
+  assert.equal(state.requestBusy, false)
+  t.mock.timers.tick(10_000) // bounded initial snapshot timeout
+  await flushHistory(t)
+  assert.equal(f.requests.some(request => /\/chat\/(send|session)$/.test(request.path)), false)
+  online = true
+  const retry = state.sendMessage()
+  await flush()
+  const sends = f.requests.filter(request => request.path.endsWith('/send'))
+  assert.equal(sends.length, 1)
+  assert.equal(JSON.parse(sends[0]!.body as string).chatId, id.slice(4))
+  sends[0]!.finish({ chatId: id.slice(4), requestId: 'retry' })
+  await retry
+  await flushHistory(t)
+  assert.equal(state.sessionReadable, true)
+  assert.equal(f.refreshRequests(), 1)
+  assert.deepEqual(view.deleted, [])
+})
+
+test('a failed scratch send keeps deferred fallback until session discovery, even after reactivation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(t, true, true, { mountHooks: true })
+  const view = f.mount('a', '')
+  const state = view.state()
+  const summary = f.subscriptions.find(item => item.kind === 'session-summary')!.observer
+  summary.projectionSnapshot!({ event: 'snapshot', revision: 'before', data: graph() })
+  await flush()
+  const sending = state.sendMessage()
+  await flush()
+  const id = state.activeSessionId
+  f.subscriptions.find(item => item.kind === 'chat')!.observer.conversationRefreshFailed!()
+  f.requests.find(request => request.path.endsWith('/send'))!.finish({ error: 'rejected' }, 503)
+  await sending
+  await flushHistory(t)
+  const reads = () => f.requests.filter(request => request.path.endsWith('/chat/session'))
+  assert.equal(reads().length, 0)
+  assert.equal(state.sessionReadable, false)
+  assert.equal(state.inputText, 'Keep this exact unsent draft')
+  view.props.visible = false
+  await Vue.nextTick()
+  view.props.visible = true
+  await Vue.nextTick()
+  f.subscriptions.find(item => item.kind === 'chat' && !item.closed)!.observer.conversationRefreshFailed!()
+  await flushHistory(t)
+  assert.equal(reads().length, 0)
+  assert.deepEqual(view.deleted, [])
+  // Main can prepare the session and then reject admission. Once the graph
+  // confirms that, even this failed send must not hide a subsequent deletion.
+  f.subscriptions.find(item => item.kind === 'session-summary' && !item.closed)!.observer.projectionSnapshot!({
+    event: 'snapshot', revision: 'after', data: { sessions: [{ sessionId: id, mode: 'session' }] },
+  })
+  await flushHistory(t)
+  assert.equal(state.sessionReadable, true)
+  assert.equal(reads().length, 1)
+  reads()[0]!.finish({ error: 'session_not_found' }, 404)
+  await flush()
+  assert.deepEqual(view.deleted, [id])
+})
+
+test('a real history 404 is not swallowed by a concurrent existing-session send', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(t, true)
+  const view = f.mount('a')
+  const state = view.state()
+  const sending = state.sendMessage()
+  await flush()
+  const send = f.requests.find(request => request.path.endsWith('/send'))!
+  assert.equal(send.signal.aborted, false)
+  const loading = state.loadCurrentSession()
+  await flushHistory(t)
+  f.requests.find(request => request.path.endsWith('/chat/session'))!.finish({ error: 'session_not_found' }, 404)
+  await loading
+  assert.deepEqual(view.deleted, [root])
+  assert.equal(state.activeSessionId, '')
+  assert.equal(send.signal.aborted, true)
+  send.finish({ error: 'gone' }, 404)
+  await sending
+  assert.equal(state.activeSessionId, '')
+})
+
+for (const submission of ['rejected send', 'question answer', 'inline answer']) test(`${submission} drains one deferred history fallback on settlement`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(t, true, true)
+  const state = f.mount('a').state()
+  state.connectEventStream(root.slice(4))
+  const chat = f.subscriptions.find(item => item.kind === 'chat')!.observer
+  const answer = Promise.withResolvers<boolean>()
+  if (submission !== 'rejected send') {
+    state.sessionStages = { [root]: 'waiting' }
+    state.handleYieldRequest({ kind: 'input', id: 'question', sessionId: root, question: 'Which path?',
+      recipient: { kind: 'user', sessionId: root }, origin: { physicalId: 'root-0', toolCallId: 'ask' },
+      ...(submission === 'inline answer' ? { questions: [{ content: 'Which path?', options: ['A', 'B'] }] } : {}),
+      createdAt: new Date().toISOString(), deadline: null })
+    state.yieldQuestion = submission === 'inline answer' ? { submitRound: () => answer.promise } : { submitCustom: () => answer.promise }
+  }
+  state.inputText = 'My answer'
+  const sending = state.sendMessage()
+  await flush()
+  assert.equal(state.submittingMessage, true)
+  chat.conversationRefreshFailed!()
+  chat.event({ type: 'event', cursor: 'fixture:1', topic: { kind: 'chat', projectId: 'a', sessionId: root },
+    payload: { event: 'conversation_history_changed' } })
+  const reads = () => f.requests.filter(request => request.path.endsWith('/chat/session'))
+  await flushHistory(t)
+  assert.equal(reads().length, 0)
+  if (submission === 'rejected send') f.requests.find(request => request.path.endsWith('/send'))!.finish({ error: 'rejected' }, 503)
+  else answer.resolve(submission === 'question answer')
+  await sending
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  assert.equal(state.submittingMessage, false)
+  if (submission !== 'question answer') assert.equal(state.inputText, 'My answer')
+  reads()[0]!.finish({ revision: 'a'.repeat(64), historyRevision: 'b'.repeat(64),
+    metadataVersions: Object.fromEntries(['systemPrompt', 'tools', 'commandResults', 'decisionRecords'].map(field => [field, 'c'.repeat(64)])),
+    data: { chatId: root.slice(4), currentPhysicalId: 'segment', previousPhysicalId: null, segmentIndex: 0, historyStart: 0,
+      history: [{ role: 'assistant', content: 'Recovered history' }], systemPrompt: '', tools: [], commandResults: [], decisionRecords: [] },
+  })
+  await flush()
+  f.requests.find(request => request.path.endsWith('/input-delivery'))!.finish([])
+  await flushHistory(t)
+  assert.equal(state.messages[0].content, 'Recovered history')
+  assert.equal(reads().length, 1)
+  assert.equal(f.requests.filter(request => request.path.endsWith('/send')).length, submission === 'rejected send' ? 1 : 0)
+})
+
+// Exercise actual live-client dispatch/ACK ordering. Only the transport and
+// unrelated project projections are stubbed; the chat subscription stays live.
+async function pendingHistoryRefresh(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const topic = { kind: 'chat', projectId: 'a', sessionId: root } as const
+  const sent: Array<{ type: string; id: number; conversations?: unknown[] }> = []
+  const socket = Object.assign(new EventTarget(), {
+    send(text: string) { sent.push(JSON.parse(text)) }, close() {},
+  })
+  const chatClient = createLiveClient('http://fixture/projects/a', { socket: () => socket, ticket: async () => [] })
+  t.after(() => chatClient.dispose())
+  let sequence = 0
+  const frame = (value: object) => socket.dispatchEvent(new MessageEvent('message', {
+    data: JSON.stringify({ cursor: `00000000-0000-4000-8000-000000000000:${++sequence}`, ...value }),
+  }))
+  const ready = chatClient.subscribe({ kind: 'projects' }, { event() {}, reset() {} }).ready()
+  t.mock.timers.tick(0)
+  await flush()
+  socket.dispatchEvent(new Event('open'))
+  frame({ type: 'subscribed', id: sent.shift()!.id, conversationOpen: true,
+    added: [{ topic: { kind: 'projects' }, reason: 'initial' }], removed: [], rejected: [] })
+  await ready
+  const f = fixture(t, true, true, { chatClient })
+  const state = f.mount('a').state()
+  const load = state.loadDirectChat()
+  t.mock.timers.tick(0)
+  const ack = (index: number, history: unknown[]) => {
+    const command = sent[index]
+    assert.equal(command?.type, 'openConversation')
+    assert.deepEqual(command.conversations, [topic])
+    frame({ type: 'subscribed', id: command.id, conversationOpen: true,
+      added: index ? [] : [{ topic, reason: 'initial' }], removed: [], rejected: [],
+      conversations: [{ topic, data: { inputDelivery: [],
+        chat: { chatId: root.slice(4), currentPhysicalId: 'segment', historyStart: 0, history } } }],
+    })
+  }
+  const invalidate = () => frame({ type: 'event', topic, payload: { event: 'conversation_history_changed' } })
+  ack(0, [])
+  await load
+  invalidate()
+  t.mock.timers.tick(0)
+  assert.equal(sent.length, 2, 'refresh dispatched before submission')
+  const content = state.inputText = 'A new prompt'
+  const submit = async () => {
+    const sending = state.sendMessage()
+    await flush()
+    const post = f.requests.find(request => request.path.endsWith('/chat/send'))!
+    assert.ok(post)
+    return { post, sending }
+  }
+  return { ...f, state, sent, ack, invalidate, content, submit, chatClient, topic }
+}
+
+test('a history invalidation newer than a queued ACK survives POST rejection', async t => {
+  const f = await pendingHistoryRefresh(t)
+  const { post, sending } = await f.submit()
+  f.ack(1, [])
+  f.invalidate()
+  post.finish({ error: 'rejected' }, 503)
+  await sending
+  await flushHistory(t)
+  assert.equal(f.sent.length, 3, 'the old ACK must not consume the pending invalidation')
+  f.ack(2, [{ role: 'assistant', content: 'Newer history' }])
+  await flushHistory(t)
+  assert.equal(f.state.messages[0].content, 'Newer history')
+  assert.equal(f.state.messages[1].delivery, 'failed')
+  assert.match(f.state.composerError, /Could not send message/)
+  assert.equal(f.state.inputText, f.content)
+  assert.equal(f.sent.length, 3)
+  assert.equal(f.requests.filter(r => r.path.endsWith('/chat/send')).length, 1)
+})
+
+for (const order of ['before', 'after']) test(`pre-send empty ACK ${order} debounce cannot reconcile an admitted prompt`, async t => {
+  const f = await pendingHistoryRefresh(t)
+  const { post, sending } = await f.submit()
+  post.finish({ chatId: root.slice(4), requestId: 'admitted' })
+  await sending
+  if (order === 'after') await flushHistory(t)
+  assert.equal(f.sent.length, 2, 'live client serializes opens behind the prior ACK')
+  f.ack(1, [])
+  await flush()
+  assert.equal(f.state.messages[0]?.requestId, 'admitted')
+  await flushHistory(t)
+  assert.equal(f.sent.length, 3, 'one post-admission open survives the old ACK')
+  f.ack(2, [{ role: 'user', content: f.content }, { role: 'assistant', content: 'Saved' }])
+  await flushHistory(t)
+  assert.deepEqual(f.state.messages.map((m: { content: string }) => m.content), [f.content, 'Saved'])
+  assert.equal(f.sent.length, 3)
+  assert.equal(f.requests.some(r => /\/(chat\/session|input-delivery)$/.test(r.path)), false)
+})
+
+test('coalesced open dispatched after admission captures each pane generation at dispatch', async t => {
+  const f = await pendingHistoryRefresh(t)
+  let peerGeneration = 10
+  const received: Array<number | undefined> = []
+  f.chatClient.subscribe(f.topic, { event() {}, reset() {}, conversationGeneration: () => peerGeneration,
+    conversationSnapshot: (_, generation) => received.push(generation) })
+  f.invalidate()
+  f.invalidate()
+  t.mock.timers.tick(0)
+  assert.equal(f.sent.length, 2, 'coalesce changes behind the in-flight open')
+  const { post, sending } = await f.submit()
+  post.finish({ chatId: root.slice(4), requestId: 'admitted' })
+  await sending
+  peerGeneration++
+  f.ack(1, []) // dispatches the queued open on the same socket
+  await flush()
+  assert.equal(f.state.messages[0]?.requestId, 'admitted')
+  assert.equal(f.sent.length, 3)
+  peerGeneration++
+  f.ack(2, [{ role: 'user', content: f.content }, { role: 'assistant', content: 'Fresh' }])
+  await flushHistory(t)
+  assert.deepEqual(received, [11])
+  assert.equal(f.state.messages[1]?.content, 'Fresh')
+  assert.equal(f.sent.length, 3, 'fresh shared ACK also satisfies the admission refresh')
+})

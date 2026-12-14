@@ -25,7 +25,10 @@ export interface LiveObserver {
   reconnected?: () => void
   projectionSnapshot?: (data: unknown) => void
   projectionUnavailable?: (authorized?: boolean) => void
-  conversationSnapshot?: (data: unknown) => void
+  /** Optional consumer generation captured at openConversation dispatch, not
+   * when requesting a coalesced refresh. Never sent over the wire. */
+  conversationGeneration?: () => number
+  conversationSnapshot?: (data: unknown, generation?: number) => void
   conversationRefreshFailed?: () => void
 }
 export interface LiveSubscription {
@@ -42,6 +45,7 @@ export function installMobileLiveSource(factory: (url: string) => Source) {
   return () => { if (mobileSource === factory) mobileSource = undefined }
 }
 type Subscriber = { topic: RealtimeTopic; observer: LiveObserver; closed: boolean; initialized: boolean; blocked?: boolean; opened?: boolean; refreshRequested?: boolean }
+type ConversationConsumers = Map<Subscriber, number | undefined>
 type Waiter = { owner: Subscriber; resolve: () => void; reject: (error: unknown) => void }
 
 export function createLiveClient(base: string, options: {
@@ -82,7 +86,7 @@ export function createLiveClient(base: string, options: {
   let supportsConversationOpen = false
   let socketPresence = false
   let everSocketPresence = false
-  let pending: { id: number; desired: Set<string>; opening: Map<string, Subscriber[]>; capabilitiesKnown: boolean; topology: Map<string, number> } | undefined
+  let pending: { id: number; desired: Set<string>; opening: Map<string, ConversationConsumers>; capabilitiesKnown: boolean; topology: Map<string, number> } | undefined
   let acknowledgementTimer: ReturnType<typeof setTimeout> | undefined
   let rejectedTopics = new Set<string>()
   const topicCursors = new Map<string, string>()
@@ -155,7 +159,7 @@ export function createLiveClient(base: string, options: {
     supportsConversationOpen = false
     socketPresence = false
     // A disconnected socket cannot acknowledge the refresh it took.
-    for (const group of pending?.opening.values() ?? []) for (const subscriber of group) {
+    for (const group of pending?.opening.values() ?? []) for (const subscriber of group.keys()) {
       if (!subscriber.closed && subscriber.opened) subscriber.refreshRequested = true
     }
     pending = undefined
@@ -322,11 +326,13 @@ export function createLiveClient(base: string, options: {
     const selected = topics()
     const desired = new Set(selected.map(realtimeTopicKey))
     const acknowledged = new Set([...connectedTopics, ...rejectedTopics])
-    const opening = new Map<string, Subscriber[]>()
+    const opening = new Map<string, ConversationConsumers>()
     if (supportsConversationOpen) for (const subscriber of subscribers) {
       if (subscriber.closed || (subscriber.initialized && !subscriber.refreshRequested) || !subscriber.observer.conversationSnapshot || subscriber.topic.kind !== 'chat') continue
       const key = realtimeTopicKey(subscriber.topic)
-      opening.set(key, [...opening.get(key) ?? [], subscriber])
+      const consumers = opening.get(key) ?? new Map<Subscriber, number | undefined>()
+      consumers.set(subscriber, subscriber.observer.conversationGeneration?.())
+      opening.set(key, consumers)
       // Consume at dispatch, not acknowledgement: a later invalidation may
       // already be queued when the current snapshot arrives.
       subscriber.refreshRequested = false
@@ -428,10 +434,11 @@ export function createLiveClient(base: string, options: {
           if (!isRealtimeTopic(topic) || data === undefined) continue
           const key = realtimeTopicKey(topic)
           if (!connectedTopics.has(key) || unavailableTopics.has(key) || obsolete(key)) continue
-          for (const subscriber of opening.get(key) ?? []) if (!subscriber.closed) {
+          for (const [subscriber, generation] of opening.get(key) ?? []) if (!subscriber.closed) {
             receivedSnapshots.add(subscriber)
             subscriber.blocked = false; subscriber.opened = true
-            subscriber.observer.conversationSnapshot?.(data)
+            if (generation === undefined) subscriber.observer.conversationSnapshot?.(data)
+            else subscriber.observer.conversationSnapshot?.(data, generation)
           }
         }
       }
@@ -462,7 +469,7 @@ export function createLiveClient(base: string, options: {
           subscriber.observer.projectionUnavailable?.()
           continue
         }
-        const openingSubscriber = opening.get(key)?.includes(subscriber)
+        const openingSubscriber = opening.get(key)?.has(subscriber)
         const needsSnapshot = !subscriber.initialized && capabilitiesKnown || recovering && !!reset
         if (supportsConversationOpen && subscriber.observer.conversationSnapshot && needsSnapshot && !openingSubscriber) {
           subscriber.initialized = false

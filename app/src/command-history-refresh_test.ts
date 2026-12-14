@@ -19,6 +19,7 @@ function fixture() {
   let loads = 0
   const state = {
     disposed: false, paneActive: { value: true }, activeSessionId: { value: 'web:fixture' },
+    get sessionReadable() { return { value: !!this.activeSessionId.value } },
     viewingPhysicalId: { value: null as string | null },
     sendRequest: undefined, historyRequest: undefined,
     directRefreshTimer: undefined, directRefreshPending: false,
@@ -71,10 +72,12 @@ function loadFixture(status = 200) {
     deferActiveHistory: false, requestBusy: { value: false }, messages: { value: [] as unknown[] },
     viewingPhysicalId: { value: 'old' as string | null }, historyRequest: undefined as AbortController | undefined,
     AbortController, AbortSignal, activeSessionId: { value: 'web:fixture' }, directRefreshPending: false,
+    get sessionReadable() { return { value: !!this.activeSessionId.value } },
+    resumes: 0, resumeHistory() { state.resumes++ },
     currentTimelinePhysicalId: undefined, currentHistoryStart: { value: 0 }, olderDirectRead: undefined, timelinePrefixLength: { value: 0 },
     refreshSocketHistory: async () => {}, takeSocketHistory: () => undefined, canUseConversationHistory: () => false,
     socketInputDelivery: undefined, livePool: { client: () => ({ canOpenConversation: () => false }) },
-    conversationStart: { value: undefined }, drainSocketHistory: () => false,
+    conversationStart: { value: undefined },
     loadingHistory: { value: false }, messagesContainer: { value: null },
     historyWindowQuery: () => ({ historyWindow: 'recent' }), chatReadScope: () => ({}),
     chatResources: { readDirect: async (url: string) => { calls.push(url); return { status, ok: status === 200, data } } },
@@ -82,15 +85,14 @@ function loadFixture(status = 200) {
     buildUrl: (path: string, query?: Record<string, string>) => query ? `${path}?${new URLSearchParams(query)}` : path,
     isChatInputDelivery: () => true,
     mergeInputDelivery: (history: unknown[]) => history, mergeCommandResults: (history: unknown[], commands: unknown[]) => [...history, ...commands],
-    collapseHistory: (history: unknown[]) => history, parseDecisionRecords: (records: unknown[]) => records,
-    decisionRecords: { value: [] }, decisionRecordError: { value: '' }, sendRequest: undefined,
+    collapseHistory: (history: unknown[]) => history, sendRequest: undefined,
     streaming: { value: false }, resetStreamPresentation() {}, streamPhase: { value: undefined },
-    streamingToolCallData: { value: null }, historyStart: -1,
+    streamingToolCallData: { value: null },
     previousPhysicalId: { value: null }, physicalIdStack: { value: ['old'] },
-    applyCurrentTimeline(history: unknown[], records: unknown[], _previous: string, _physical: string, start: number) {
+    timeline: undefined as { previousId: string | null; physicalId?: string; start: number } | undefined,
+    applyCurrentTimeline(history: unknown[], previousId: string | null, physicalId?: string, start = 0) {
       state.messages.value = history
-      state.decisionRecords.value = records
-      state.historyStart = start
+      state.timeline = { previousId, physicalId, start }
     },
     composerError: { value: '' }, props: { embedded: false }, t: (s: string) => s,
     emit: (...args: unknown[]) => events.push(args), createNewWebChat: () => { drafts++ },
@@ -106,9 +108,10 @@ test('direct history loads content and navigation from one request', async () =>
   const f = loadFixture()
   await f.load()
   assert.deepEqual(f.calls, ['/api/chat/session?chatId=fixture&historyWindow=recent', '/api/sessions/web%3Afixture/input-delivery'])
+  // Legacy decisionRecords are not timeline rows or navigation arguments.
   assert.deepEqual(f.state.messages.value, ['history', 'command'])
-  assert.deepEqual(f.state.decisionRecords.value, ['decision'])
-  assert.equal(f.state.historyStart, 2)
+  assert.deepEqual(f.state.timeline, { previousId: 'prior', physicalId: 'current', start: 2 })
+  assert.equal(f.state.resumes, 1)
   assert.ok(!f.calls.some(path => path.endsWith('/context')))
   assert.equal(f.state.previousPhysicalId.value, 'prior')
   assert.equal(f.state.viewingPhysicalId.value, null)
@@ -131,6 +134,8 @@ test('aborted direct history cannot apply content or navigation', async () => {
   f.state.historyRequest?.abort()
   await pending
   assert.equal(f.state.messages.value.length, 0)
+  assert.equal(f.state.timeline, undefined)
+  assert.equal(f.state.resumes, 1)
   assert.equal(f.state.previousPhysicalId.value, null)
   assert.equal(f.state.viewingPhysicalId.value, 'old')
   assert.equal(f.streams(), 1)
