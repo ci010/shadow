@@ -136,7 +136,8 @@ test('unified chat schedule create/update/remove publishes definitions before fi
   const tool = new WorkflowTool(runtime, { source: { name: 'unused', description: '', parameters: { type: 'object', properties: {} }, execute: async () => '' }, schedule: scheduleAuthoring(runtime, cron, sessions, () => true) })
   try {
     const guide = JSON.parse(String(await createWorkflowHandler(runtime).read('authoring', context))).schedule
-    const [calendar, interval, patch] = guide.examples
+    const [calendar, preview, interval, patch] = guide.examples
+    assert.equal(preview.action, 'schedule-preview')
     assert.equal(calendar.input.session, 'fresh')
     assert.equal(calendar.input.timezone, 'Asia/Shanghai')
     assert.equal(calendar.input.effort, 'high')

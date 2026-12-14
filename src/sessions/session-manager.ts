@@ -217,6 +217,8 @@ export interface StartSessionOptions {
   maxTokens?: number
   /** Trusted one-shot policy; only host-dispatched Project reflection may omit aggregate ceilings. */
   executionLimits?: TrustedExecutionLimits
+  /** Additional ceilings only; never changes role or trusted tool permissions. */
+  automationBudget?: Parameters<SessionTools['tightenAutomationBudget']>[0]
   /** Additional context appended to the task. */
   context?: string
 }
@@ -275,6 +277,7 @@ function promptIdentity(ctx: SessionPromptContext): PromptIdentity {
 
 export class SessionManager {
   private readonly executionLimits = new Map<string, NonNullable<StartSessionOptions["executionLimits"]>>()
+  private readonly automationBudgets = new Map<string, NonNullable<StartSessionOptions['automationBudget']>>()
   alignment?: WorkAlignment
   readonly inputs: InputRequests
   /** Registry of active per-session event loops. */
@@ -2378,6 +2381,11 @@ export class SessionManager {
       `${opts.agentType}-${Date.now()}`
     const sessionId = `${channel}:${chatId}`
 
+    if (opts.automationBudget && (opts.mode !== 'task' || channel !== 'cron' || opts.automation?.contextMode !== 'fresh'
+      || ![opts.automationBudget.maxInferenceRequests, opts.automationBudget.maxToolCalls]
+        .every(value => value === undefined || (Number.isSafeInteger(value) && value > 0)))) {
+      throw new Error('Invalid automation budget')
+    }
     if (opts.executionLimits) {
       const limits = opts.executionLimits
       const validBudget = limits.inferenceRequests === null
@@ -2411,6 +2419,7 @@ export class SessionManager {
       : opts.task
 
     const eventId = crypto.randomUUID()
+    if (opts.automationBudget) this.automationBudgets.set(sessionId, { ...opts.automationBudget })
     try {
       await this.deliver(sessionId, {
         id: eventId,
@@ -2436,6 +2445,9 @@ export class SessionManager {
       state.executionStatus = opts.signal?.aborted ? 'cancelled' : 'failed'
       await this.saveState(sessionId, state)
       throw error
+    } finally {
+      // Admission has copied the budget onto the session's tool overlay.
+      if (opts.automationBudget) this.automationBudgets.delete(sessionId)
     }
     if (opts.waitForCompletion) {
       const session = this.sessions[sessionId]
@@ -4432,6 +4444,8 @@ export class SessionManager {
     const limits = this.executionLimits.get(sessionId)
     if (limits) sessionTools.setTrustedLimits(limits)
     else if (automatic) sessionTools.setTrustedBudgets(automatic.limits)
+    const budget = this.automationBudgets.get(sessionId)
+    if (budget) sessionTools.tightenAutomationBudget(budget)
     if (!conversationPolicy && !this.calls.has(sessionId)) sessionTools.setExecutionScope(state.mode ?? 'session', this.getAllowedSubagentModes(sessionId))
     const executionPolicy = this.deps.tools.getExecutionPolicy()
     if (executionPolicy) sessionTools.setExecutionPolicy(executionPolicy)

@@ -60,7 +60,7 @@
                   <dt>{{ t('Signal source') }}</dt>
                   <dd :data-muted="!sourceStatus.enabled || undefined">{{ sourceStatus.enabled ? t('Enabled') : t('Paused') }}</dd>
                 </div>
-                <div v-if="sourceStatus?.nextAt" class="summary-cell summary-cell-wide">
+                <div v-if="sourceStatus?.nextAt && sourceStatus.kind !== 'schedule'" class="summary-cell summary-cell-wide">
                   <dt>{{ t('Next collection check') }}</dt>
                   <dd>{{ formatDateTime(sourceStatus.nextAt) }}</dd>
                 </div>
@@ -101,6 +101,12 @@
               </div>
               <p v-if="selectedRun && selectedRun.definition.revision !== definition.revision" class="workflow-explanation">{{ t('This run retains its admitted definition. Later edits apply to future runs.') }}</p>
               <p v-if="!selectedRun && runSnapshot && !runError" class="workflow-explanation">{{ t('Latest retained run state') }}</p>
+
+              <dl v-if="scheduleRows.length" class="meta-rows">
+                <div v-for="row in scheduleRows" :key="row.label" class="meta-row">
+                  <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
+                </div>
+              </dl>
 
               <details class="graph-text" :open="!!inspectedNode">
                 <summary>
@@ -171,13 +177,16 @@
                 <h3>{{ t('Selected run') }}</h3>
                 <span class="workflow-state" :data-state="selectedRun.status">
                   <span class="status-mark" aria-hidden="true" />
-                  <span>{{ workflowStatus(selectedRun.status) }}</span>
+                  <span>{{ scheduleOutcome(selectedRun) ?? workflowStatus(selectedRun.status) }}</span>
                 </span>
               </header>
               <dl class="meta-rows">
                 <div class="meta-row meta-row-stacked"><dt>{{ t('Run ID') }}</dt><dd><code>{{ selectedRun.id }}</code></dd></div>
                 <div class="meta-row"><dt>{{ t('Admitted') }}</dt><dd>{{ formatDateTime(selectedRun.timestamp) }}</dd></div>
                 <div class="meta-row"><dt>{{ t('Current node attempts') }}</dt><dd class="tabular-num">{{ selectedRun.attempts }}</dd></div>
+                <div v-for="row in scheduleRunRows" :key="row.label" class="meta-row">
+                  <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
+                </div>
                 <div v-if="selectedRun.output?.sessionId" class="meta-row meta-row-stacked"><dt>{{ t('Session ID') }}</dt><dd><code>{{ selectedRun.output.sessionId }}</code></dd></div>
               </dl>
               <p v-if="selectedRun.error" class="workflow-run-hint" :data-state="selectedRun.status">{{ workflowHint(selectedRun.error) }}</p>
@@ -215,7 +224,7 @@
                 <li v-for="run in runs" :key="run.id" class="run-item" :data-selected="selectedRun?.id === run.id">
                   <button class="workflow-run-choice" :class="{ selected: selectedRun?.id === run.id }" :aria-pressed="selectedRun?.id === run.id" @click="selectRun(run.id)">
                     <time :datetime="run.timestamp">{{ formatDateTime(run.timestamp) }}</time>
-                    <span class="workflow-state" :data-state="run.status">{{ workflowStatus(run.status) }}</span>
+                    <span class="workflow-state" :data-state="run.status">{{ scheduleOutcome(run) ?? workflowStatus(run.status) }}</span>
                     <code>{{ run.id }}</code>
                   </button>
                   <div class="run-item-meta">
@@ -257,6 +266,7 @@ import SidebarResizer from './SidebarResizer.vue'
 import HoverInfo from './HoverInfo.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAutomationCatalog } from '../composables/useAutomationCatalog.ts'
+import { scheduleDetails, scheduleOutcome, scheduleRunDetails } from '../workflow-schedule.ts'
 import { workflowAutomation } from '../workflow-automation.ts'
 import { canToggleAutomation } from '../automations.ts'
 import { isRecord } from '../folders-sidebar.ts'
@@ -305,6 +315,8 @@ const githubTarget = computed(() => {
 })
 const selectedRun = computed(() => runSnapshot.value?.runs.find(r => r.workflow === definition.value?.id && r.id === documentQuery.value.run))
 const displayed = computed(() => selectedRun.value?.definition ?? definition.value)
+const scheduleRunRows = computed(() => scheduleRunDetails(selectedRun.value))
+const scheduleRows = computed(() => displayed.value ? scheduleDetails(displayed.value, selectedRun.value ? undefined : sourceStatus.value) : [])
 const graph = computed(() => displayed.value ? workflowGraph(displayed.value, selectedRun.value ?? runSnapshot.value?.runs.find(r => r.definition.revision === displayed.value?.revision)) : [])
 const inspector = ref<HTMLElement>(), inspectedNode = ref<string>(), inspectedFlow = ref<string>(), graphView = ref<InstanceType<typeof WorkflowGraph>>()
 watch(() => documentQuery.value.workflow, id => { if (typeof id === 'string' && id !== inspectedFlow.value) inspectedNode.value = undefined })

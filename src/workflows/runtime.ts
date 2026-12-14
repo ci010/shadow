@@ -6,7 +6,7 @@ import { writePrivateFile } from '../utils/private-file.ts'
 import { executeGrantedScript } from '../script-runtime/granted-script.ts'
 import { canonical, digest } from './json.ts'
 import type { DeliverInput } from '../sessions/input.ts'
-import { AggregateResult, AuthorDefinition, MappingConflict, revisionTime, Drafts, Observation, WorkflowDefinition, WorkflowState, type Definition, type Run, type SignalObservation, type State, type WorkMapNode, type WorkMapping, type GitHubNotifyNode } from './contracts.ts'
+import { ScheduleExecutionFailure, AggregateResult, AuthorDefinition, MappingConflict, revisionTime, Drafts, Observation, WorkflowDefinition, WorkflowState, type Definition, type Run, type SignalObservation, type State, type WorkMapNode, type WorkMapping, type GitHubNotifyNode } from './contracts.ts'
 
 class WorkflowAuthorityError extends Error {}
 
@@ -30,7 +30,7 @@ export class WorkflowRuntime {
   private controller = new AbortController()
   private active = new Map<string, Promise<void>>()
   private timer?: ReturnType<typeof setInterval>
-  private schedule?: { execute(job: unknown, signal: AbortSignal): Promise<void | { sessionId: string }>; current(job: unknown): boolean }
+  private schedule?: { execute(job: unknown, signal: AbortSignal, observation: SignalObservation): Promise<void | Run['output']>; current(job: unknown): boolean; status?(id: string): { nextAt?: number; timezone?: string; timingKind?: string } }
   private github?: { current(node: GitHubNotifyNode): boolean; execute(node: GitHubNotifyNode, observation: SignalObservation, signal: AbortSignal): Promise<void> }
   bindGitHub(adapter: NonNullable<WorkflowRuntime['github']>) { this.github = adapter }
   private botEpoch = new Map<string, number>()
@@ -67,6 +67,8 @@ export class WorkflowRuntime {
   pending(workflow: string) {
     return this.state.runs.filter(r => r.workflow === workflow && !terminal(r)).map(r => ({
       id: r.id, attempts: r.attempts, status: r.status, nextAt: r.nextAt,
+      trial: r.definition.source.kind === 'schedule' && !!r.observation.data && typeof r.observation.data === 'object'
+        && 'trigger' in r.observation.data && r.observation.data.trigger === 'trial',
       stage: r.definition.nodes[r.cursor]?.kind === 'inbox' ? 'delivery' : 'processor',
     }))
   }
@@ -153,8 +155,10 @@ export class WorkflowRuntime {
     ...this.sourceStatus?.() ?? [],
     ...this.state.definitions.filter(d => d.source.kind !== 'external').map(d => {
       const node = d.nodes[0]
-      const enabled = node.kind === 'bot-reference' ? this.botAvailable?.(node.botId) === true : node.kind === 'github-notify' ? this.github?.current(node) === true : node.kind === 'host-action' ? this.hosts.get(node.handler)?.current() === true : node.kind === 'schedule-action' && this.schedule?.current(node.job) === true && (node.job as { enabled?: boolean })?.enabled !== false
-      return { ...d.source, enabled }
+      const currentSchedule = node.kind === 'schedule-action' && this.schedule?.current(node.job) === true
+      const enabled = node.kind === 'bot-reference' ? this.botAvailable?.(node.botId) === true : node.kind === 'github-notify' ? this.github?.current(node) === true : node.kind === 'host-action' ? this.hosts.get(node.handler)?.current() === true : currentSchedule && (node.job as { enabled?: boolean })?.enabled !== false
+      const timing = currentSchedule ? this.schedule?.status?.(d.source.id) : undefined
+      return { ...d.source, enabled, ...timing }
     }),
   ] } }
   inspectRuns(workflow: string, selected?: string) {
@@ -316,14 +320,14 @@ export class WorkflowRuntime {
       }
     })
   }
-  control(owner: string, id: string, action: 'pause' | 'resume' | 'retry' | 'cancel', acknowledgeReplay = false): void {
+  control(owner: string, id: string, action: 'pause' | 'resume' | 'retry' | 'cancel', acknowledgeReplay = false, canManageUserSchedule?: (jobId: string) => boolean): void {
     this.authorize(owner)
     const definition = action === 'pause' || action === 'resume'
       ? this.state.definitions.find(d => d.id === id) : this.state.runs.find(r => r.id === id)?.definition
     if (!definition) throw new Error('Unknown workflow or run')
     // System-managed Project schedules have no per-session owner; any authorized durable Project owner may retry/cancel their blocked runs.
     const isSystemRunControl = (action === 'retry' || action === 'cancel') && definition.owner === undefined && definition.source.kind === 'schedule'
-    if (definition.owner !== owner && !isSystemRunControl) throw new Error('Workflow/run not owned by this session')
+    if (definition.owner !== owner && !isSystemRunControl && !(definition.owner && definition.source.kind === 'schedule' && canManageUserSchedule?.(definition.source.id))) throw new Error('Workflow/run not owned by this session')
     this.manage(id, action, acknowledgeReplay)
   }
   /** Host-only control entrypoint; never exported as an agent/script capability. */
@@ -443,7 +447,7 @@ export class WorkflowRuntime {
             const output = await this.hosts.get(node.handler)!.execute(run.observation, abort)
             if (output) this.update(state => { state.runs.find(r => r.id === run.id)!.output = output })
           } else if (node.kind === 'schedule-action') {
-            const output = await this.schedule!.execute(node.job, abort)
+            const output = await this.schedule!.execute(node.job, abort, run.observation)
             if (output) this.update(state => { state.runs.find(r => r.id === run.id)!.output = output })
           }
           // Record effect + cursor commit are one atomic snapshot. Other effects are at-least-once or blocked.
@@ -468,6 +472,7 @@ export class WorkflowRuntime {
         this.update(state => {
           const r = state.runs.find(r => r.id === run.id)!
           if (r.status === 'cancelled') return
+          if (error instanceof ScheduleExecutionFailure && r.definition.source.kind === 'schedule') r.output = error.output
           r.attempts++
           r.status = error instanceof MappingConflict || r.started && !safe(r) ? 'blocked' : 'retry'
           r.error = error instanceof MappingConflict ? 'mapping_conflict' : error instanceof WorkflowAuthorityError ? 'authority_unavailable' : r.status === 'blocked' ? 'interrupted_effect' : 'action_failed'

@@ -17,9 +17,14 @@ export interface WorkflowDefinition {
 export interface WorkflowRun {
   id: string; workflow: string; definition: WorkflowDefinition; timestamp: string; status: WorkflowStatus
   cursor: number; attempts: number; nextAt: number; started: boolean; error?: string
-  output?: { sessionId?: string; workKey?: string; stale?: boolean }
+  observation?: unknown
+  output?: {
+    sessionId?: string; workKey?: string; stale?: boolean
+    execution?: 'delivered' | 'buffered' | 'completed' | 'failed' | 'timeout' | 'budget' | 'cancelled'
+    notification?: { status: 'delivered' | 'skipped' | 'failed'; reason?: string; sessionId?: string }
+  }
 }
-export interface WorkflowSourceStatus { kind: string; id: string; enabled: boolean; error?: string; nextAt?: number }
+export interface WorkflowSourceStatus { kind: string; id: string; enabled: boolean; error?: string; nextAt?: number; timezone?: string; timingKind?: string }
 export interface WorkflowSnapshot { bots?: BotProjection; botsUnavailable?: boolean; sources?: WorkflowSourceStatus[]; projectId: string; definitions: WorkflowDefinition[]; runs: WorkflowRun[]; runtimeError?: string; blockedCount?: number }
 const statuses = ['queued', 'running', 'retry', 'blocked', 'completed', 'cancelled'] as const
 function invalid(): never { throw new Error(t('Workflow state is invalid. Refresh or check Main.')) }
@@ -53,11 +58,18 @@ export function parseWorkflows(raw: unknown, projectId: string): WorkflowSnapsho
     if (definition.id !== r.workflow || Number(r.cursor) > definition.nodes.length) return invalid()
     if (r.output !== undefined && (!isRecord(r.output) || r.output.sessionId !== undefined && !text(r.output.sessionId)
       || r.output.workKey !== undefined && !text(r.output.workKey) || r.output.stale !== undefined && typeof r.output.stale !== 'boolean')) return invalid()
+    if (isRecord(r.output)) {
+      const { execution, notification } = r.output
+      if (execution !== undefined && (!text(execution) || !['delivered', 'buffered', 'completed', 'failed', 'timeout', 'budget', 'cancelled'].includes(execution))) return invalid()
+      if (notification !== undefined && (!isRecord(notification) || !text(notification.status) || !['delivered', 'skipped', 'failed'].includes(notification.status)
+        || notification.reason !== undefined && !text(notification.reason) || notification.sessionId !== undefined && !text(notification.sessionId))) return invalid()
+    }
     return { ...r, definition } as unknown as WorkflowRun
   })
   if (new Set(definitions.map(d => d.id)).size !== definitions.length || new Set(runs.map(r => r.id)).size !== runs.length) return invalid()
   const sources = raw.sources === undefined ? [] : raw.sources
-  if (!Array.isArray(sources) || sources.some(s => !isRecord(s) || !text(s.kind) || !text(s.id) || typeof s.enabled !== 'boolean' || s.error !== undefined && !text(s.error) || s.nextAt !== undefined && (typeof s.nextAt !== 'number' || !Number.isFinite(s.nextAt)))) return invalid()
+  if (!Array.isArray(sources) || sources.some(s => !isRecord(s) || !text(s.kind) || !text(s.id) || typeof s.enabled !== 'boolean' || s.error !== undefined && !text(s.error)
+    || s.timezone !== undefined && !text(s.timezone) || s.timingKind !== undefined && !text(s.timingKind) || s.nextAt !== undefined && (typeof s.nextAt !== 'number' || !Number.isFinite(s.nextAt)))) return invalid()
   const blockedCount = typeof raw.blockedCount === 'number' && Number.isSafeInteger(raw.blockedCount) && raw.blockedCount >= 0 ? raw.blockedCount : undefined
   return { projectId, definitions, runs, bots: raw.bots === undefined ? undefined : parseBotProjection(raw.bots, projectId), botsUnavailable: raw.botsUnavailable === true, sources: sources as WorkflowSourceStatus[], runtimeError: typeof raw.runtimeError === 'string' ? raw.runtimeError : undefined, blockedCount }
 }

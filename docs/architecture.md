@@ -2551,8 +2551,8 @@ editor or arbitrary tool execution is added.
 only while the backend is running. `cron_add`, `cron_list` and `cron_remove`
 are separate dynamically loaded tools, discoverable individually or via the
 `cron` catalog source. The unified `workflow` tool exposes schedule-create/update/remove
-through the same validation; mutations require direct user input and a Project
-owner. No scheduling tools are added to the base prompt. `cron_add` exposes `existing` (append to
+and non-mutating schedule-preview through the same validation; mutations require direct user input and a Project
+owner. Manual schedule-run and schedule-trial share durable Workflow admission and overlap protection. A trial is a real action with an explicit observation marker, not a validation or simulation. Result notifications use authorized ordinary session mailboxes, not channel impersonation. Workflow outcome metadata distinguishes accepted event delivery from successful fresh execution and records typed failures separately from replay state. No scheduling tools are added to the base prompt. `cron_add` exposes `existing` (append to
 an explicit `targetSessionId`, defaulting to the creating session) and `fresh`
 (an independent context per run). Existing jobs require durable source/target
 sessions in the current Project and messaging permission for a peer target.

@@ -70,7 +70,11 @@ export const WorkflowRun = z.object({
   cursor: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), nextAt: z.number(),
   aggregateInputs: z.record(appInputName, Observation).optional(), aggregateResult: AggregateResult.optional(),
   started: z.boolean(), delivered: z.number().int().nonnegative(), drafts: Drafts.optional(),
-  output: z.object({ sessionId: z.string().min(1).optional(), workKey: workKeySchema.optional(), stale: z.boolean().optional() }).strict().optional(),
+  output: z.object({
+    sessionId: z.string().min(1).optional(), workKey: workKeySchema.optional(), stale: z.boolean().optional(),
+    execution: z.enum(['buffered', 'delivered', 'completed', 'failed', 'timeout', 'budget', 'cancelled']).optional(),
+    notification: z.object({ status: z.enum(['delivered', 'skipped', 'failed']), reason: z.string().max(128).optional(), sessionId: z.string().optional() }).strict().optional(),
+  }).strict().optional(),
   error: z.enum(['action_failed', 'interrupted_effect', 'authority_unavailable', 'mapping_conflict']).optional(),
 }).strict()
 export const WorkflowState = z.object({
@@ -85,6 +89,13 @@ export const WorkflowState = z.object({
 export type GitHubNotifyNode = Extract<z.infer<typeof Node>, { kind: 'github-notify' }>
 export type Definition = z.infer<typeof WorkflowDefinition>
 export type Run = z.infer<typeof WorkflowRun>
+
+/** Typed, non-sensitive failure receipt. Never persist provider errors or tool transcripts here. */
+export class ScheduleExecutionFailure extends Error {
+  constructor(readonly output: NonNullable<Run['output']>, cause: unknown) {
+    super('Scheduled execution failed', { cause })
+  }
+}
 export type SignalObservation = z.infer<typeof Observation>
 export type State = z.infer<typeof WorkflowState>
 export type WorkMapping = z.infer<typeof Mapping>

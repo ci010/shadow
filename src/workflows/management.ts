@@ -10,19 +10,26 @@ import type { VirtualFsHandler, VirtualFsListHandler } from '../vfs/virtual-fs.t
 const Control = z.object({ action: z.enum(['pause', 'resume', 'retry', 'cancel']), id: z.string().min(1).max(256), acknowledgeReplay: z.boolean().default(false) }).strict()
 const Author = z.object({ action: z.enum(['create', 'update', 'validate']), definition: AuthorDefinition,
   expectedRevision: z.number().int().positive().optional() }).strict()
+const scheduleActions = ['schedule-create', 'schedule-update', 'schedule-remove', 'schedule-preview', 'schedule-run', 'schedule-trial'] as const
 export interface WorkflowAuthorAdapters {
   source: Tool
-  schedule(action: 'schedule-create' | 'schedule-update' | 'schedule-remove', input: Record<string, unknown>, context: ExecutionContext): Promise<unknown>
+  canManageSchedule?(id: string, context: ExecutionContext): boolean
+  schedule(action: typeof scheduleActions[number] | 'pause' | 'resume', input: Record<string, unknown>, context: ExecutionContext): Promise<unknown>
 }
 const scheduleGuide = {
-  create: 'schedule-create input: {schedule,task,session?,name?,timezone?,once?,agentType?,model?,effort?,targetSessionId?,urgency?,debounce_ms?}. See v:tools/cron_add for field schemas.',
-  timing: 'Calendar cron uses timezone (IANA, otherwise configured zone). every Ns, every Nm or every Nh is elapsed time from creation or schedule change; no timezone. Unchanged legacy intervals keep UTC alignment. No missed-tick catch-up.',
+  create: 'schedule-create input: {schedule,task,session?,name?,timezone?,once?,agentType?,model?,effort?,workspace?,timeoutMs?,maxInferenceRequests?,maxToolCalls?,notification?,targetSessionId?,urgency?,debounce_ms?}. See v:tools/cron_add for field schemas.',
+  preview: 'schedule-preview with create input or a patch with id and expectedRevision validates and projects times without saving, executing or notifying.',
+  run: 'schedule-run and schedule-trial input: {id,expectedRevision}. Both enqueue REAL executions of an enabled saved job; never use to validate. Trial suppresses outcome notification and does not consume once; tool side effects and existing-session delivery still occur. Inspect the returned runId for outcome. buffered means awaiting debounce; delivered means event delivery, not completed inference.',
+  limits: 'Fresh only: workspace (registered Project local/Child selector), timeoutMs, maxInferenceRequests, maxToolCalls (integers 1..2147483647), notification:{mode:always|on-success|on-failure|on-change|silent,sessionId?:ordinary authorized conversation}. Defaults: inherited workspace, no additional caps, silent. Omit destination to notify origin. null clears each override.',
+  ownership: 'Private owner Web conversations may manage user schedules in this Project, subject to destination permissions. New private-owner fresh jobs have independent lifetime; deleting the origin removes its availability as a notification route.',
+  timing: 'One time: at 2030-01-01T09:00:00+08:00 (explicit offset or Z, implies once). Calendar cron uses timezone (IANA, otherwise configured zone). every Ns, every Nm or every Nh is elapsed time from creation or schedule change; no timezone. Unchanged legacy intervals keep UTC alignment. No missed-tick catch-up.',
   fresh: 'Independent session per tick. Optional agentType, exact model ID from v:models and supported effort (low|medium|high|xhigh|max); omitted settings inherit agent/Project defaults at runtime.',
   existing: 'Default. Deliver to current or authorized targetSessionId with its own inference. Optional urgency (steering|next-step|queue|debounce|silent), debounce_ms only for debounce.',
   update: 'schedule-update input: schedule job id, Workflow expectedRevision, and only changed fields. null resets name, agentType, model, effort, timezone, targetSessionId, urgency or debounce_ms. once is boolean. schedule-remove accepts only id and expectedRevision.',
   receipt: 'Use effective and preview.nextRuns (UTC, up to three upcoming times); report actual settings and distinguish inherited defaults from pinned overrides.',
   examples: [
     { action: 'schedule-create', input: { schedule: '0 9 * * 1-5', timezone: 'Asia/Shanghai', task: 'Review new issues', session: 'fresh', model: '<exact ID from v:models>', effort: 'high' } },
+    { action: 'schedule-preview', input: { schedule: 'every 45m', task: 'Check CI', session: 'fresh', workspace: '<registered workspace>', timeoutMs: 600000, maxInferenceRequests: 12, maxToolCalls: 30, notification: { mode: 'on-failure' } } },
     { action: 'schedule-create', input: { schedule: 'every 90m', task: 'Remind me to take a break' } },
     { action: 'schedule-update', input: { id: '<job-id>', expectedRevision: 1, schedule: '0 10 * * 1-5' } },
   ],
@@ -30,11 +37,11 @@ const scheduleGuide = {
 
 export class WorkflowTool implements Tool {
   readonly name = 'workflow'
-  readonly description = 'Create, validate, read and revise Project Workflows through chat; the management page is a read-only visualization. Read v:workflows/authoring for schemas and examples. External definitions have a bounded typed plan; gate is optional fixed leading revision deduplication, not arbitrary node placement; absent gate admits each observation independently; source actions manage authorized Signal Sources; schedule-create/update/remove configure time signals using existing session permission checks. Mutations require direct user + durable Project owner. Updates use expectedRevision and affect future runs only. Source identity/demand and materialized mapping ownership are immutable: create a new ID to change them, choosing baseline/emit explicitly. Pause/resume uses flow ID; retry/cancel uses run ID. Blocked retry requires inspecting effects and acknowledgeReplay:true. Runs are not sessions; no exactly-once promise.'
+  readonly description = 'Create, validate, read and revise Project Workflows through chat; the management page is a read-only visualization. Read v:workflows/authoring for schemas and examples. External definitions have a bounded typed plan; gate is optional fixed leading revision deduplication, not arbitrary node placement; absent gate admits each observation independently; source actions manage authorized Signal Sources; schedule-preview validates without saving; schedule-create/update/remove manage timers. schedule-run executes now; schedule-trial also has REAL effects but preserves one-shots and suppresses result notifications. Mutations require direct user + durable Project owner. Updates use expectedRevision and affect future runs only. Source identity/demand and materialized mapping ownership are immutable: create a new ID to change them, choosing baseline/emit explicitly. Pause/resume uses flow ID; retry/cancel uses run ID. Blocked retry requires inspecting effects and acknowledgeReplay:true. Runs are not sessions; no exactly-once promise.'
   readonly parameters: ToolParameters = { type: 'object', properties: {
-    action: { type: 'string', enum: ['read', 'create', 'update', 'validate', 'remove', 'source', 'schedule-create', 'schedule-update', 'schedule-remove', 'pause', 'resume', 'retry', 'cancel'] },
+    action: { type: 'string', enum: ['read', 'create', 'update', 'validate', 'remove', 'source', ...scheduleActions, 'pause', 'resume', 'retry', 'cancel'] },
     id: { type: 'string' }, definition: { type: 'object', description: 'Authorable definition; includes named Signal aggregation to a Micro App input; read v:workflows/authoring. No owner, revision or host actions accepted.' },
-    expectedRevision: { type: 'number' }, input: { type: 'object', description: 'source: signal_provider arguments; schedule-create: {schedule,task,session?,name?,timezone?,once?,agentType?,model?,effort?,targetSessionId?,urgency?,debounce_ms?}. Calendar cron + IANA timezone or elapsed every 90m. model/effort/agentType require fresh; existing (default) uses target inference. schedule-update: job id + expectedRevision + changed fields only. See v:workflows/authoring.' }, acknowledgeReplay: { type: 'boolean' },
+    expectedRevision: { type: 'number' }, input: { type: 'object', description: 'source: signal_provider arguments; schedule-create/preview: schedule,task,session?,timezone?,once?; fresh: workspace,model,effort,agentType,timeoutMs,maxInferenceRequests,maxToolCalls,notification. existing (default) uses target inference. schedule-run/trial/remove: job id + expectedRevision; update adds changed fields. See v:workflows/authoring.' }, acknowledgeReplay: { type: 'boolean' },
   }, required: ['action'], additionalProperties: false }
   constructor(private runtime: WorkflowRuntime, private adapters?: WorkflowAuthorAdapters) {}
   async execute(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
@@ -65,12 +72,18 @@ export class WorkflowTool implements Tool {
       return JSON.stringify({ retired: input.id, historyRetained: true })
     }
     if (args.action === 'source' || String(args.action).startsWith('schedule-')) {
-      const input = z.object({ action: z.enum(['source', 'schedule-create', 'schedule-update', 'schedule-remove']), input: z.record(z.unknown()) }).strict().parse(args)
+      const input = z.object({ action: z.enum(['source', ...scheduleActions]), input: z.record(z.unknown()) }).strict().parse(args)
       if (!this.adapters) throw new Error('Source authoring unavailable')
       return input.action === 'source' ? await this.adapters.source.execute(input.input, context) as string : JSON.stringify(await this.adapters.schedule(input.action, input.input, context))
     }
     const input = Control.parse(args)
-    this.runtime.control(context.sessionId, input.id, input.action, input.acknowledgeReplay)
+    if (this.adapters && (input.action === 'pause' || input.action === 'resume')) {
+      const definition = this.runtime.snapshot(context.sessionId).definitions.find(d => d.id === input.id)
+      if (definition?.source.kind === 'schedule') {
+        return JSON.stringify(await this.adapters.schedule(input.action, { id: definition.source.id, expectedRevision: definition.revision }, context))
+      }
+    }
+    this.runtime.control(context.sessionId, input.id, input.action, input.acknowledgeReplay, id => this.adapters?.canManageSchedule?.(id, context) === true)
     return JSON.stringify({ saved: true, id: input.id, action: input.action })
   }
 }

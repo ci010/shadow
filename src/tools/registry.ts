@@ -1,4 +1,5 @@
 import { isWorkTool } from './work-names.ts'
+import { SESSION_ITERATION_LIMIT } from '../agent/context/execution-budget.ts'
 import { executionTargetParameters, workspaceArguments } from './execution-target.ts'
 import type { FolderRecord } from '../folders/contracts.ts'
 import { trace } from '@opentelemetry/api'
@@ -313,6 +314,7 @@ export type TrustedExecutionLimits = { allowedTools: readonly string[] } & (
  */
 export class SessionTools extends Tools {
   inferenceRequestLimit?: number | null
+  onBudgetExhausted?: (kind: 'inference request' | 'tool') => void
   private trustedAllowlist?: readonly string[]
   private trustedBudgets?: { toolCalls: number; argumentBytes: number }
   private reservedReceipt?: string
@@ -332,6 +334,24 @@ export class SessionTools extends Tools {
   setTrustedBudgets(limits: { inferenceRequests: number; toolCalls: number; argumentBytes: number }): void {
     this.trustedBudgets = { toolCalls: limits.toolCalls, argumentBytes: limits.argumentBytes }
     this.inferenceRequestLimit = limits.inferenceRequests
+  }
+  /** Additional fresh-run caps. Explicit null is unbounded; undefined uses the normal loop ceiling. */
+  tightenAutomationBudget({ maxInferenceRequests, maxToolCalls, onExhausted }: {
+    maxInferenceRequests?: number
+    maxToolCalls?: number
+    onExhausted?: (kind: 'inference request' | 'tool') => void
+  }): void {
+    this.onBudgetExhausted = onExhausted
+    if (maxInferenceRequests !== undefined) {
+      const current = this.inferenceRequestLimit === undefined ? SESSION_ITERATION_LIMIT : this.inferenceRequestLimit
+      this.inferenceRequestLimit = Math.min(current ?? Infinity, maxInferenceRequests)
+    }
+    if (maxToolCalls !== undefined) {
+      this.trustedBudgets = {
+        toolCalls: Math.min(this.trustedBudgets?.toolCalls ?? Infinity, maxToolCalls),
+        argumentBytes: this.trustedBudgets?.argumentBytes ?? Infinity,
+      }
+    }
   }
   setTrustedLimits(limits: TrustedExecutionLimits): void {
     this.trustedAllowlist = [...limits.allowedTools]
@@ -758,7 +778,10 @@ export class SessionTools extends Tools {
     if (this.trustedBudgets) {
       this.trustedCalls++
       this.trustedBytes += Buffer.byteLength(JSON.stringify(args), "utf8")
-      if (this.trustedCalls > this.trustedBudgets.toolCalls || this.trustedBytes > this.trustedBudgets.argumentBytes) throw new Error("One-shot tool budget exhausted")
+      if (this.trustedCalls > this.trustedBudgets.toolCalls || this.trustedBytes > this.trustedBudgets.argumentBytes) {
+        this.onBudgetExhausted?.('tool')
+        throw new Error('One-shot tool budget exhausted')
+      }
     }
     const denial = this.executionDenial(name, args)
     if (denial) return denial

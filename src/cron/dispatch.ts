@@ -3,6 +3,35 @@ import { cronContextMode, type CronJob } from './service.ts'
 import type { ReasoningEffort } from '../agent/llm-config.ts'
 import type { AutomationSessionRef } from './contracts.ts'
 
+class AutomationFailure extends Error {
+  constructor(readonly kind: 'timeout' | 'budget' | 'cancelled', message: string) { super(message) }
+}
+
+export function automationFailureKind(error: unknown): 'failed' | 'timeout' | 'budget' | 'cancelled' {
+  if (error instanceof AutomationFailure) return error.kind
+  return error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'
+}
+
+// Keep cancellation cooperative: wait for the session's completion barrier before archiving.
+function withDeadline(parent: AbortSignal, timeoutMs: number) {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([parent, controller.signal])
+  const started = performance.now()
+  let timer: ReturnType<typeof setTimeout>
+  function arm() {
+    if (parent.aborted) return
+    const remaining = timeoutMs - (performance.now() - started)
+    if (remaining <= 0) controller.abort(new AutomationFailure('timeout', `Automation timed out after ${timeoutMs} ms`))
+    else timer = setTimeout(arm, Math.min(Math.ceil(remaining), 2_147_483_647))
+  }
+  arm()
+  return {
+    signal,
+    check: () => controller.signal.throwIfAborted(),
+    clear: () => clearTimeout(timer),
+  }
+}
+
 /** All fresh executions, including learning, enter the normal SessionManager lifecycle. */
 export class CronDispatcher {
   constructor(
@@ -23,7 +52,7 @@ export class CronDispatcher {
       return target
     }
     // Revalidate the owning session and folder/capability through SessionManager.
-    if (job.originSessionId && !this.sessions.getSessionState(job.originSessionId)) {
+    if (job.independent !== true && job.originSessionId && !this.sessions.getSessionState(job.originSessionId)) {
       throw new Error('Automation origin session is no longer available')
     }
     const runId = crypto.randomUUID()
@@ -36,10 +65,16 @@ export class CronDispatcher {
       },
     }
     const sessionId = `cron:${runId}`
+    const deadline = job.timeoutMs === undefined ? undefined : withDeadline(signal, job.timeoutMs)
+    const { maxInferenceRequests, maxToolCalls } = job
+    let exhausted: 'inference request' | 'tool' | undefined
+    const budget = maxInferenceRequests !== undefined || maxToolCalls !== undefined
+      ? { maxInferenceRequests, maxToolCalls, onExhausted: (kind: 'inference request' | 'tool') => { exhausted = kind } } : undefined
     try {
       const started = await this.sessions.startSession({
         channel: 'cron', chatId: runId, agentType: job.agentType ?? 'general',
-        task, signal, mode: 'task', automation, waitForCompletion: true,
+        task, signal: deadline?.signal ?? signal, mode: 'task', automation, waitForCompletion: true,
+        ...(budget && { automationBudget: budget }),
         model: inference?.model ?? job.model, reasoningEffort: inference?.reasoningEffort ?? job.reasoningEffort,
         ...(job.source !== 'learning' ? { statePersistence: { version: 1 as const, kind: 'fresh-automation' as const, jobId: job.id } } : {}),
         onAccepted, executionLimits: executionLimits ?? job.executionLimits,
@@ -48,11 +83,18 @@ export class CronDispatcher {
           workspaceRoot: job.workspaceRoot, workdir: job.workdir,
         },
       })
+      deadline?.check()
       if (!started) throw new Error(`Automation session was not accepted (agent type: ${job.agentType})`)
       const status = this.sessions.getSessionState(started)?.executionStatus
-      if (status === 'failed' || status === 'cancelled') throw new Error(`Automation execution ${status}: ${started}`)
+      if (status === 'cancelled') throw new AutomationFailure('cancelled', `Automation execution cancelled: ${started}`)
+      if (status === 'failed' && exhausted) throw new AutomationFailure('budget', `Automation ${exhausted} budget exhausted: ${started}`)
+      if (status === 'failed') throw new Error(`Automation execution failed: ${started}`)
       return started
+    } catch (error) {
+      deadline?.check()
+      throw error
     } finally {
+      deadline?.clear()
       try { if (job.source !== 'learning') await this.sessions.finalizeAutomation(sessionId) }
       finally { this.changed(sessionId) }
     }

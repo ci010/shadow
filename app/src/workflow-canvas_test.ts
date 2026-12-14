@@ -56,7 +56,7 @@ test('schedule semantics use saved jobs: fixed targets, fresh sessions, maintena
   assert.equal(cleanup[0]!.description, undefined)
   assert.equal(cleanup[2]!.label, 'Deliver to automation')
   assert.match(cleanup[2]!.detail, /Fresh context each run/)
-  assert.match(cleanup[2]!.description!, /Perform recoverable session cleanup/)
+  assert.ok(cleanup[2]!.description!.startsWith(SESSION_CLEANUP_AUTOMATION.task!))
   const host = workflowGraph({ ...flow, source: { kind: 'internal', id: 'maintenance' }, nodes: [{ kind: 'host-action', handler: 'maintenance-handler', replay: 'safe' }] })
   assert.equal(host[2]!.label, 'Host action'); assert.equal(host[2]!.detail, 'maintenance-handler')
   const unknown = workflowGraph({ ...flow, name: 'Fresh Session cleanup', nodes: [{ kind: 'schedule-action', job: {} }] })

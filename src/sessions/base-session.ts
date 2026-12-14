@@ -795,6 +795,7 @@ export abstract class BaseSession {
         await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
       }
     }
+    this.tools.onBudgetExhausted?.('inference request')
     throw new Error(selfCheck ? 'Session self-check did not settle within its inference budget.' : 'Session turn exceeded the maximum number of iterations')
   }
 

@@ -1,6 +1,8 @@
 import type { WorkflowAuthorAdapters } from '../workflows/management.ts'
 import { isReasoningEffort, REASONING_EFFORTS, type InferenceSettings } from '../agent/llm-config.ts'
 import { validTimingFields } from '../cron/timing.ts'
+import { canManageSchedule, independentScheduleLocality, resolveScheduleWorkspace, scheduleOwnerProject } from '../cron/schedule-owner.ts'
+import { assertResultNotification, isResultNotification } from '../cron/result-notifications.ts'
 import type { Tool, ToolParameters } from './tool.ts'
 import { cronContextMode, type CronJobDef, type CronService } from '../cron/service.ts'
 import type { EventDelivery, EventUrgency } from '../events/types.ts'
@@ -24,9 +26,14 @@ export class CronAddTool implements Tool {
       model: { type: 'string', description: 'Fresh only: exact model ID from v:models. Omit to inherit agent and Project defaults.' },
       effort: { type: 'string', enum: [...REASONING_EFFORTS], description: 'Fresh only: reasoning effort supported by the selected model.' },
       timezone: { type: 'string', description: 'Calendar cron only: IANA time zone (e.g. Asia/Shanghai). Omit for scheduler default.' },
+      workspace: { type: 'string', description: 'Fresh only. Registered local or Child Project workspace selector, never a path. Omit to inherit.' },
+      timeoutMs: { type: 'integer', description: 'Fresh only. Wall-clock execution timeout in milliseconds, 1..2147483647.' },
+      maxInferenceRequests: { type: 'integer', description: 'Fresh only. Positive maximum number of inference requests per execution.' },
+      maxToolCalls: { type: 'integer', description: 'Fresh only. Positive maximum number of tool calls per execution.' },
+      notification: { type: 'object', description: 'Fresh result: {mode:always|on-success|on-failure|on-change|silent, sessionId?:authorized ordinary conversation}. Default silent; omit destination to notify origin.' },
       schedule: {
         type: 'string',
-        description: 'Calendar cron (0=Sunday, 1=Monday; SUN-SAT accepted) or elapsed interval from creation, e.g. "every 30s", "every 90m", "every 2h". Do not combine intervals with timezone.',
+        description: 'Calendar cron (0=Sunday, 1=Monday; SUN-SAT accepted) or elapsed interval from creation, e.g. "every 30s", "every 90m", "every 2h". Or one time: at 2030-01-01T09:00:00+08:00. Only cron accepts timezone.',
       },
       task: { type: 'string', description: 'Task prompt delivered on each tick.' },
       session: {
@@ -74,13 +81,12 @@ export class CronAddTool implements Tool {
     return typeof result === 'string' ? result : result.receipt
   }
 
-  async saveDetailed(args: Record<string, unknown>, context: ExecutionContext, updateId?: string, afterCatalogLookup?: () => void) {
+  async saveDetailed(args: Record<string, unknown>, context: ExecutionContext, updateId?: string, recheck?: () => void, previewOnly = false) {
     context.signal?.throwIfAborted()
     if ('isolated' in args) return 'Error: isolated is not supported; create a topic and schedule it with targetSessionId.'
     if (Object.keys(args).some(key => !Object.hasOwn(this.parameters.properties, key))) return 'Error: Unknown schedule field'
     const previous = updateId === undefined ? undefined : this.cronService.listJobs().find(job => job.id === updateId)
-    if (updateId !== undefined && (!previous || (previous.originSessionId ?? previous.target?.sessionId) !== context.sessionId || previous.program ||
-      previous.botWake || previous.executionLimits || previous.source === 'learning')) return 'Error: Only owned user schedules can be revised'
+    if (updateId !== undefined && !canManageSchedule(this.sessions, context, previous)) return 'Error: Only owned user schedules can be revised'
     const schedule = args.schedule === undefined ? previous?.schedule : args.schedule
     const task = args.task === undefined ? previous?.task : args.task
     if (typeof schedule !== 'string' || !schedule.trim() || typeof task !== 'string' || !task.trim()) {
@@ -88,25 +94,30 @@ export class CronAddTool implements Tool {
     }
     const mode = args.session === undefined ? previous?.session ?? 'existing' : args.session
     if (mode !== 'existing' && mode !== 'fresh') return 'Error: session must be existing or fresh'
-    const once = args.once === undefined ? previous?.deleteAfterRun ?? false : args.once
+    const at = schedule.startsWith('at ')
+    if (at && args.once !== undefined && args.once !== true) return 'Error: at schedules must be one-shot'
+    const once = at || (args.once === undefined ? previous?.deleteAfterRun ?? false : args.once)
     if (typeof once !== 'boolean') return 'Error: once must be a boolean'
-    const incompatible = mode === 'fresh' ? ['targetSessionId', 'urgency', 'debounce_ms'] : ['agentType', 'model', 'effort']
+    const incompatible = mode === 'fresh' ? ['targetSessionId', 'urgency', 'debounce_ms'] : ['agentType', 'model', 'effort', 'workspace', 'notification', 'timeoutMs', 'maxInferenceRequests', 'maxToolCalls']
     for (const key of incompatible) {
       if (args[key] !== undefined) return `Error: ${key} is supported only for ${mode === 'fresh' ? 'existing' : 'fresh'} jobs`
     }
     // Only patch omissions inherit. Null resets an optional field to its creation default.
     const field = (key: string, prior?: unknown) => args[key] === undefined ? prior : previous && args[key] === null ? undefined : args[key]
-    for (const key of ['name', 'agentType', 'targetSessionId', 'model', 'timezone']) {
+    for (const key of ['name', 'agentType', 'targetSessionId', 'model', 'timezone', 'workspace']) {
       const value = field(key)
       if (value !== undefined && (typeof value !== 'string' || !value.trim())) return `Error: ${key} must be a nonempty string`
     }
     const text = (key: string, prior?: string) => (field(key, prior) as string | undefined)?.trim()
     const interval = /^every\s+\d+[smh]$/i.test(schedule)
-    const timezone = text('timezone', interval ? undefined : previous?.timezone)
-    if (!validTimingFields({ schedule, timezone })) return 'Error: expected an IANA timezone on a calendar schedule'
+    const timezone = text('timezone', interval || at ? undefined : previous?.timezone)
+    if (!validTimingFields({ schedule, timezone, deleteAfterRun: once })) return 'Error: expected calendar cron with IANA timezone, every Ns/m/h, or at <ISO timestamp with offset>'
     const name = text('name', previous?.name) ?? task.slice(0, 120)
+    const originSessionId = previous?.originSessionId ?? previous?.target?.sessionId ?? context.sessionId
+    const ownerProjectId = previous?.ownerProjectId ?? scheduleOwnerProject(this.sessions, context)
     const definition: CronJobDef = {
-      name, schedule, task, session: mode, deleteAfterRun: once, originSessionId: context.sessionId,
+      name, schedule, task, session: mode, deleteAfterRun: once, originSessionId,
+      ...(ownerProjectId ? { ownerProjectId } : {}),
       ...(timezone ? { timezone } : {}),
     }
     const origin = this.sessions?.getSessionState(context.sessionId)
@@ -130,15 +141,40 @@ export class CronAddTool implements Tool {
       if (model || effort) {
         await this.sessions.validateExecutionInference(settings)
         context.signal?.throwIfAborted()
-        afterCatalogLookup?.()
+        recheck?.()
       }
       const resolved = this.sessions.getAutomationInference?.(agentType, overrides) ?? settings
       delivery = { agentType, model: resolved.model, effort: resolved.reasoningEffort }
-      const locality = prior ?? origin
-      Object.assign(definition, overrides, {
-        agentType, workspaceRoot: prior ? prior.workspaceRoot : origin.workspaceRoot ?? context.sessionId,
-        workdir: locality.workdir, folderId: locality.folderId, initiativeId: locality.initiativeId,
-      })
+      if (origin.workPolicy?.mode === 'required') throw new Error('Fresh executions cannot preserve required Work bindings')
+      const workspace = text('workspace')
+      const inherited = prior && args.workspace === undefined ? prior : origin
+      const independent = ownerProjectId && (!prior || prior.independent || args.workspace !== undefined)
+      if (workspace && !independent) throw new Error('Selecting a workspace requires a private Web owner')
+      const locality = workspace ? await resolveScheduleWorkspace(context, workspace) : independent
+        ? independentScheduleLocality(inherited)
+        : { workspaceRoot: prior ? prior.workspaceRoot : origin.workspaceRoot ?? context.sessionId,
+            workdir: inherited.workdir, folderId: inherited.folderId, initiativeId: inherited.initiativeId }
+      if (workspace) recheck?.()
+      Object.assign(definition, overrides, locality, { agentType }, independent ? { independent: true } : {})
+      for (const key of ['timeoutMs', 'maxInferenceRequests', 'maxToolCalls'] as const) {
+        const value = field(key, prior?.[key])
+        if (value === undefined) continue
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > 2147483647) throw new Error(key + ' must be an integer in 1..2147483647')
+        definition[key] = value
+      }
+      const notification = field('notification', prior?.notification)
+      if (notification !== undefined) {
+        if (!isResultNotification(notification)) throw new Error('Invalid result notification')
+        if (args.notification !== undefined || this.sessions.getSessionState(originSessionId)) {
+          assertResultNotification(this.sessions, originSessionId, notification)
+          if (originSessionId !== context.sessionId && notification.mode !== 'silent') this.sessions.assertCanScheduleSession(context.sessionId, notification.sessionId ?? originSessionId)
+        }
+        definition.notification = notification
+      }
+      if (independent || definition.notification || definition.timeoutMs || definition.maxInferenceRequests || definition.maxToolCalls) {
+        Object.assign(delivery, { workspace: definition.folderId, independent: !!independent, notification: definition.notification,
+          timeoutMs: definition.timeoutMs, maxInferenceRequests: definition.maxInferenceRequests, maxToolCalls: definition.maxToolCalls })
+      }
     } else {
       const targetSessionId = text('targetSessionId', previous?.target?.sessionId) ?? context.sessionId
       const prior = previous?.event?.delivery
@@ -150,6 +186,7 @@ export class CronAddTool implements Tool {
       }
       if (!this.sessions) return 'Error: session scheduling is unavailable'
       this.sessions.assertCanScheduleSession(context.sessionId, targetSessionId)
+      if (originSessionId !== context.sessionId) this.sessions.assertCanScheduleSession(originSessionId, targetSessionId)
       definition.target = { sessionId: targetSessionId }
       if (urgency) {
         const policy: EventDelivery = { urgency: urgency as EventUrgency }
@@ -163,6 +200,11 @@ export class CronAddTool implements Tool {
     if (interval) {
       if (previous?.schedule !== schedule) definition.intervalAnchor = new Date().toISOString()
       else if (previous.intervalAnchor) definition.intervalAnchor = previous.intervalAnchor
+    }
+    if (previewOnly) {
+      const preview = this.cronService.previewSchedule(definition)
+      return { receipt: 'Validated only; no schedule saved or executed', preview, saved: false,
+        effective: { name, schedule, task, session: mode, once, timezone: preview.timezone, intervalAnchor: definition.intervalAnchor, ...delivery } }
     }
     const id = updateId ? await this.cronService.updateJob(updateId, definition) : this.cronService.addJob(definition)
     await this.cronService.flush()

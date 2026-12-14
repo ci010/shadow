@@ -1,4 +1,5 @@
 import type { WorkflowRuntime } from '../workflows/runtime.ts'
+import type { Run } from '../workflows/contracts.ts'
 import { canonical } from '../workflows/json.ts'
 import { isReasoningEffort, type ReasoningEffort } from '../agent/llm-config.ts'
 import { intervalRuns, startTimer, timing, validateSchedule, validTimingFields, type ScheduledTimer, type SchedulePreview } from './timing.ts'
@@ -20,6 +21,7 @@ import {
 } from './events.ts'
 
 import { scheduleDelivery } from './delivery.ts'
+import { isResultNotification, type ResultNotification } from './result-notifications.ts'
 
 const JOBS_FILE = '.cron/jobs.json'
 
@@ -36,6 +38,12 @@ export interface CronJobDef {
   source?: 'cron' | 'learning'
   enabled?: boolean
   originSessionId?: string
+  ownerProjectId?: string
+  independent?: boolean
+  timeoutMs?: number
+  maxInferenceRequests?: number
+  maxToolCalls?: number
+  notification?: ResultNotification
   folderId?: string
   initiativeId?: string
   workspaceRoot?: string
@@ -57,8 +65,10 @@ export interface CronJob extends CronJobDef {
   createdAt: string
 }
 
+type ScheduleOutput = Pick<NonNullable<Run['output']>, 'sessionId' | 'execution' | 'notification'>
+
 export interface CronJobHandler {
-  (job: CronJob, signal: AbortSignal): Promise<void | { sessionId: string }>
+  (job: CronJob, signal: AbortSignal, context?: { trial: boolean }): Promise<void | ScheduleOutput>
 }
 
 function isCronJob(value: unknown): value is CronJob {
@@ -73,6 +83,15 @@ function isCronJob(value: unknown): value is CronJob {
   if ('event' in value && value.event !== undefined && !isCronEventPayload(value.event)) return false
   const v = value as Record<string, unknown>
   if (!validTimingFields(value as CronJobDef)) return false
+  if (v.ownerProjectId !== undefined && (typeof v.ownerProjectId !== 'string' || !v.ownerProjectId.trim() || !v.originSessionId)) return false
+  if (v.independent !== undefined && (v.independent !== true || !v.ownerProjectId || v.workspaceRoot !== undefined)) return false
+  if (v.notification !== undefined && (!isResultNotification(v.notification) || !v.originSessionId)) return false
+  for (const key of ['timeoutMs', 'maxInferenceRequests', 'maxToolCalls']) {
+    const n = v[key]
+    if (n !== undefined && (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > 2147483647)) return false
+  }
+  if (['timeoutMs', 'maxInferenceRequests', 'maxToolCalls', 'notification', 'independent'].some(k => v[k] !== undefined)
+    && (v.session !== 'fresh' || v.source === 'learning' || v.program || v.botWake || v.executionLimits)) return false
   if (v.intervalAnchor !== undefined && (v.program !== undefined || v.botWake !== undefined || v.source === 'learning')) return false
   if (v.model !== undefined && (typeof v.model !== 'string' || !v.model.trim())) return false
   if (v.reasoningEffort !== undefined && !isReasoningEffort(v.reasoningEffort)) return false
@@ -127,6 +146,7 @@ export function parseStoredCronJobs(store: unknown, projectId?: string): { jobs:
     }))
     if (owner !== undefined && owner !== projectId) throw new TypeError('Cron job belongs to another project')
     if (!isCronJob(job) || ids.has(job.id)) throw new TypeError('Invalid or duplicate cron job')
+    if (projectId && job.ownerProjectId && job.ownerProjectId !== projectId) throw new TypeError('Schedule owner belongs to another project')
     ids.add(job.id)
     return job
   })
@@ -266,18 +286,23 @@ export class CronService {
     if (this.scope && this.scope.projectId !== workflows.projectId) throw new Error('Schedule and Workflow must belong to the same Project')
     workflows.bindSchedule({
       current: raw => isCronJob(raw) && this.isCurrentJob(raw),
-      execute: async (raw, signal) => {
+      status: id => {
+        const preview = this.schedulePreview(id)
+        return { timingKind: preview.kind, timezone: preview.timezone, nextAt: preview.nextRuns.length ? Date.parse(preview.nextRuns[0]) : undefined }
+      },
+      execute: async (raw, signal, { data }) => {
+        // Read the durable observation, including on explicit Workflow retries after restart.
+        const trial = !!data && typeof data === 'object' && 'trigger' in data && data.trigger === 'trial'
         if (!isCronJob(raw) || !scheduleDelivery(raw)) throw new Error('Invalid schedule delivery')
         const handler = this.managed.get(raw.id)?.handler ?? this.handler
         if (!handler) throw new Error('Schedule handler unavailable')
         const execute = async () => {
-          let output: void | { sessionId: string }
-          if (this.executing.has(raw.id)) output = await handler(raw, signal)
-          else {
-            // Recovered/retried Workflow runs still participate in cron cancellation/projection.
-            await this.runOwned(raw.id, async abort => { output = await handler(raw, abort) }, signal, raw)
-          }
-          if (raw.deleteAfterRun && this.isCurrentJob(raw)) { this.removeJob(raw.id); await this.flush() }
+          let output: void | ScheduleOutput
+          const invoke = async (abort: AbortSignal) => { output = await handler(raw, abort, { trial }) }
+          if (this.executing.has(raw.id)) await invoke(signal)
+          // Recovered/retried Workflow runs still participate in cron cancellation/projection.
+          else await this.runOwned(raw.id, invoke, signal, raw)
+          if (!trial && raw.deleteAfterRun && this.isCurrentJob(raw)) { this.removeJob(raw.id); await this.flush() }
           return output!
         }
         return await (this.scope ? this.scope.run(execute) : execute())
@@ -300,6 +325,42 @@ export class CronService {
     const job = this.managed.get(id)?.job ?? this.jobs.get(id)
     if (!job) return Promise.reject(new Error(`Unknown cron job: ${id}`))
     return this.scope ? this.scope.run(() => this.runJob(job, signal)) : this.runJob(job, signal)
+  }
+
+  /** Unlike host runNow, a user action must admit its own run or explicitly fail. */
+  async triggerUserJob(id: string, signal: AbortSignal, trial: boolean) {
+    signal.throwIfAborted()
+    if (typeof trial !== 'boolean') throw new TypeError('Expected a boolean trial flag')
+    const job = this.jobs.get(id)
+    if (!job || !job.task || job.program || job.botWake || job.source === 'learning' || job.executionLimits ||
+      (job.event && (job.event.type !== 'cron-tick' || job.event.source !== 'cron' || job.event.meta)) ||
+      /^(default|system):/.test(id) || this.managed.has(id) || this.maintenance.has(id)) {
+      throw new Error('Only user schedules can be triggered')
+    }
+    if (this.executing.has(id)) throw new Error('Schedule is busy')
+    const workflow = `schedule:${id}`
+    const admit = async () => {
+      await this.flush()
+      signal.throwIfAborted()
+      if (this.stopped || !this.handler) throw new Error('Schedule service unavailable')
+      if (this.executing.has(id)) throw new Error('Schedule is busy')
+      if (this.jobs.get(id) !== job) throw new Error('Schedule changed before admission')
+      if (job.enabled === false || !this.workflows.enabled(workflow)) throw new Error('Schedule or Workflow is paused')
+      if (this.workflows.pending(workflow).length) throw new Error('Workflow pending or blocked; inspect v:workflows')
+      this.syncWorkflow(job)
+      const data = { scheduledAt: new Date().toISOString(), trigger: trial ? 'trial' : 'manual' }
+      const [runId] = this.workflows.admit([{ workflow, source: { kind: 'schedule', id }, observations: [{ id: crypto.randomUUID(), data }] }])
+      if (!runId) throw new Error('Workflow did not admit a schedule run')
+      // Admission transfers cancellation and lifecycle ownership from the tool to
+      // the Project. Never wait on a model turn (possibly the caller's own session).
+      void this.runOwned(id, abort => this.workflows.drain(workflow, abort), undefined, job)
+        .catch(error => console.error(`[cron] Workflow drain failed: ${runId}`, error))
+      const run = this.workflows.inspectRuns(workflow, runId).find(r => r.id === runId)
+      if (!run) throw new Error(`Workflow run unavailable: ${runId}`)
+      return { runId, trial, status: run.status, ...(run.output ? { output: run.output } : {}),
+        ...(run.output?.sessionId ? { sessionId: run.output.sessionId } : {}) }
+    }
+    return this.scope ? this.scope.run(admit) : admit()
   }
 
   /** Cancellation is independent of enablement: disabling only prevents future timer admissions. */
@@ -526,7 +587,7 @@ export class CronService {
   /** A linked schedule already owns a way to continue this Session. */
   hasSessionJob(sessionId: string): boolean {
     const matches = (job: CronJob) => job.target?.sessionId === sessionId
-      || job.originSessionId === sessionId || job.workspaceRoot === sessionId
+      || (!(job.session === 'fresh' && job.independent) && (job.originSessionId === sessionId || job.workspaceRoot === sessionId))
     for (const job of this.executingSessionJobs.values()) if (matches(job)) return true
     for (const job of this.jobs.values()) if (job.enabled !== false && matches(job)) return true
     for (const { job } of this.managed.values()) if (job.enabled !== false && matches(job)) return true
@@ -535,6 +596,13 @@ export class CronService {
 
   nextJobRun(id: string): string | null {
     return this.scheduledJobs.get(id)?.nextRuns(1)[0]?.toISOString() ?? null
+  }
+
+  /** Validate a prospective definition without registering, persisting or arming it. */
+  previewSchedule(def: CronJobDef): SchedulePreview {
+    const job = { ...structuredClone(def), id: 'preview', createdAt: new Date().toISOString() }
+    if (!isCronJob(job)) throw new TypeError('Invalid cron job')
+    return validateSchedule(job, this.timezone, job.deleteAfterRun ? 1 : 3)
   }
 
   schedulePreview(id: string): SchedulePreview {
@@ -549,7 +617,7 @@ export class CronService {
     }
     const plan = timing(job, this.timezone)
     const runs = paused ? [] : this.scheduledJobs.get(id)?.nextRuns(count) ?? []
-    return { kind: plan.kind, ...(plan.kind === 'interval' ? {} : { timezone: plan.timezone }), nextRuns: runs.map(date => date.toISOString()) }
+    return { kind: plan.kind, ...('timezone' in plan ? { timezone: plan.timezone } : {}), nextRuns: runs.map(date => date.toISOString()) }
   }
 
   // ── Internal ──────────────────────────────────────────────────────────
@@ -559,13 +627,28 @@ export class CronService {
     if (job.enabled === false) return
     try {
       this.scheduledJobs.get(job.id)?.stop()
-      const scheduled = startTimer(
-        timing(job, this.timezone),
-        () => {
-          if (job.enabled === false || this.executing.has(job.id)) return
-          return this.scope ? this.scope.run(() => this.runJob(job)) : this.runJob(job)
-        },
-      )
+      const plan = timing(job, this.timezone)
+      const scheduled = startTimer(plan, async () => {
+        if (this.scheduledJobs.get(job.id) !== scheduled || job.enabled === false) return
+        const workflow = `schedule:${job.id}`
+        const pending = this.workflows.pending(workflow)
+        if (pending.length && pending.every(run => run.trial)) {
+          // The trial is already durable. Queue exactly one formal tick behind it,
+          // even if the trial spans this deadline. Further ticks coalesce normally.
+          // The ordered lane cannot pass a blocked trial without explicit resolution.
+          if (!this.workflows.enabled(workflow)) return
+          this.admitTick(job)
+          const active = this.executing.get(job.id)
+          if (active) await Promise.allSettled([active])
+          await this.workflows.settle([workflow])
+          if (!this.workflows.pending(workflow).some(run => run.status === 'blocked')) {
+            await this.runOwned(job.id, abort => this.workflows.drain(workflow, abort), undefined, job)
+          }
+          return
+        }
+        if (this.executing.has(job.id) || pending.some(run => run.status === 'blocked')) return
+        return this.scope ? this.scope.run(() => this.runJob(job)) : this.runJob(job)
+      })
       this.scheduledJobs.set(job.id, scheduled)
     } catch (err) {
       console.error(
@@ -603,6 +686,12 @@ export class CronService {
     }
   }
 
+  private admitTick(job: CronJob): void {
+    this.syncWorkflow(job)
+    this.workflows.admit([{ workflow: `schedule:${job.id}`, source: { kind: 'schedule', id: job.id },
+      observations: [{ id: crypto.randomUUID(), data: { scheduledAt: new Date().toISOString() } }] }])
+  }
+
   private async executeJob(job: CronJob, signal: AbortSignal): Promise<void> {
     const handler = this.managed.get(job.id)?.handler ?? this.handler
     if (!handler) {
@@ -620,20 +709,13 @@ export class CronService {
         const workflow = `schedule:${job.id}`
         if (this.workflows.enabled(workflow) === false) return
         // Drop overlapping ticks, including durable blocked/retry state after restart. No catch-up burst.
-        if (!this.workflows.pending(workflow).length) {
-          this.syncWorkflow(job)
-          this.workflows.admit([{ workflow, source: { kind: 'schedule', id: job.id }, observations: [{ id: crypto.randomUUID(), data: { scheduledAt: new Date().toISOString() } }] }])
-        }
+        if (!this.workflows.pending(workflow).length) this.admitTick(job)
         await this.workflows.drain(workflow, signal)
         if (this.workflows.pending(workflow).length) throw new Error('Workflow action pending or blocked; inspect v:workflows')
       }
     } catch (err) {
       console.error(`[cron] Cron job execution failed: ${job.id}`, err)
       return // Keep one-shot sources when admission/effect did not complete.
-    }
-
-    if (job.deleteAfterRun && this.isCurrentJob(job)) {
-      this.removeJob(job.id)
     }
   }
 

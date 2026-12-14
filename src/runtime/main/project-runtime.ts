@@ -243,6 +243,8 @@ import { registerSignalTools } from '../../tools/signal-tools.ts'
 import { watchAutomationSessions } from '../../cron/notifications.ts'
 import { CronService, cronContextMode } from '../../cron/service.ts'
 import { CronDispatcher } from '../../cron/dispatch.ts'
+import { userScheduleHandler } from '../../cron/user-execution.ts'
+import { canManageSchedule } from '../../cron/schedule-owner.ts'
 import { registerAutomationRoutes } from '../../cron/routes.ts'
 import { systemAutomationRef } from '../../cron/contracts.ts'
 import { AutomationProfileService } from '../../cron/profile.ts'
@@ -1844,8 +1846,7 @@ export async function createProjectRuntime(
     protected: id => backgroundTasks.hasRunningTasks || remoteExecutor.hasPendingJobs || layerfsExecutor.hasPendingJobs || layerfsJobs.list().length > 0 ||
       processManager.list().some(process => !process.exitedAt) ||
       !!credentialRequests.pending() ||
-      cronService.listJobs().some(job => job.enabled !== false &&
-        (job.target?.sessionId === id || job.originSessionId === id || job.workspaceRoot === id)),
+      cronService.hasSessionJob(id),
   })
   importTool.registerBuiltin('session_retirement', new SessionRetirementTool(retirement, sessions, cronService))
   registerRetirementRoutes(app, {
@@ -1884,14 +1885,15 @@ export async function createProjectRuntime(
   const reflectionDiary = new ReflectionDiary(workspace, project.id, aliasStore, cronDispatcher, identity)
   tools.register(reflectionDiary)
   coordinator?.allow(reflectionDiary)
-  cronService.setHandler(async (job, signal) => {
+  const runUserSchedule = userScheduleHandler(sessions, cronDispatcher)
+  cronService.setHandler(async (job, signal, context) => {
     if (job.id === REFLECTION_DIARY_ID) {
       const sessionId = await reflectionDiary.run(job, signal)
       return sessionId ? { sessionId } : undefined
     }
     if (job.program) { if (workDispatchReady) await workDispatcher.dispatch(job, signal); return }
     if (job.botWake) { await botWakes.dispatch(job, signal); return }
-    return { sessionId: await cronDispatcher.dispatch(job, signal) }
+    return runUserSchedule(job, signal, context)
   })
   cronService.setOnChanged(reason => {
     if (reason === 'inventory') { realtime.invalidateSessions(); publishActiveConversationSummaries() }
@@ -1963,6 +1965,7 @@ export async function createProjectRuntime(
   registerCronTools(importTool, cronService, sessions, name => !!agentTypes.resolve(name), authorSchedule, canAuthor)
   importTool.registerBuiltin('workflow', new WorkflowTool(workflows, {
     source: signalProviderTool, schedule: authorSchedule,
+    canManageSchedule: (id, context) => canManageSchedule(sessions, context, cronService.listJobs().find(job => job.id === id)),
   }))
   registerInternalEventTools(importTool, events)
   registerSignalTools(importTool, signalProviderTool)
