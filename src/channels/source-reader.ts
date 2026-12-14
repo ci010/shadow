@@ -49,7 +49,7 @@ export function readSourceResource(root:string,raw:unknown, profile: SourceReadP
   const operation=SourceReadOperationSchema.parse(raw)
   const fileLimit = profile === 'workspace' ? 256 * 1024 : maxFile
   const enter = (relative: string) => enterSourceDirectory(root, relative, profile)
-  const read=(relative:string) => {
+  const read=(relative:string, { rejectBinary = profile === 'source', rejectSecrets = profile === 'source' } = {}) => {
     const segments=parts(relative, profile),name=segments.pop()
     if(!name || profile === 'source' && !text.test(name)) throw new Error('Not an approved source text file.')
     enter(segments.join('/'))
@@ -64,15 +64,24 @@ export function readSourceResource(root:string,raw:unknown, profile: SourceReadP
         if (!count) break
         size += count
       }
-      if(size>fileLimit || profile === 'source' && bytes.subarray(0,size).includes(0)) throw new Error('Not a bounded source text file.')
+      if(size>fileLimit || rejectBinary && bytes.subarray(0,size).includes(0)) throw new Error('Not a bounded source text file.')
       const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size))
       // Credential containers are denied by name; recognizable embedded secret material
       // is denied too. Source access is not a generic arbitrary-text-file grant.
-      if(profile === 'source' && /-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----|(?:ghp_|github_pat_|sk_live_)[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|["']?(?:client_secret|access_token|refresh_token|password|passwd|api_key|token|secret|bot_token|botToken|discordToken|authorization)["']?\s*[:=]\s*["'][^"'\n]{8,}["']|<(?:password|passphrase|privateKey)>[^<]+</i.test(content)) throw new Error('Credential material is excluded from source resources.')
+      if(rejectSecrets && /-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----|(?:ghp_|github_pat_|sk_live_)[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|["']?(?:client_secret|access_token|refresh_token|password|passwd|api_key|token|secret|bot_token|botToken|discordToken|authorization)["']?\s*[:=]\s*["'][^"'\n]{8,}["']|<(?:password|passphrase|privateKey)>[^<]+</i.test(content)) throw new Error('Credential material is excluded from source resources.')
       return content
     } finally {fs.closeSync(fd)}
   }
   const target = operation.path === '.' ? '' : operation.path ?? ''
+  const isDirectory = (relative: string) => {
+    try { enter(relative); return true } catch { return false }
+  }
+  const searchExcluded = (relative: string) => {
+    try {
+      const segments = parts(relative, profile)
+      return profile === 'workspace' && segments.some(part => part.startsWith('.') || excluded.test(part) || /\.(?:pem|key|p12|pfx|keystore|env)$/i.test(part))
+    } catch { return true }
+  }
   const list = (directory: string) => {
     enter(directory)
     const dir = fs.opendirSync('.', { bufferSize: 32 })
@@ -94,16 +103,14 @@ export function readSourceResource(root:string,raw:unknown, profile: SourceReadP
   }
   if (operation.query === undefined) {
     const path = operation.path ?? '', offset = operation.offset ?? 1, limit = operation.limit ?? 200
-    let directory = true
-    try { enter(target) } catch { directory = false }
-    if (directory) {
+    if (isDirectory(target)) {
       const entries = list(target)
       return { path, offset, entries: entries.slice(offset - 1, offset - 1 + limit), totalEntries: entries.length }
     }
     const lines = read(target).split('\n')
     return {path,offset,lines:lines.slice(offset-1,offset-1+limit),totalLines:lines.length}
   }
-  if (profile === 'workspace' && operation.mode !== 'glob') {
+  if (operation.mode !== 'glob' && operation.mode !== 'names' && target && !isDirectory(target)) {
     const content = read(target), matches: Array<{ path: string; line: number; text: string }> = []
     const limit = Math.min(operation.limit ?? 50, 100), needle = operation.query.toLowerCase()
     for (const [index, line] of content.split('\n').entries()) {
@@ -112,47 +119,59 @@ export function readSourceResource(root:string,raw:unknown, profile: SourceReadP
     }
     return { matches: matches.slice(0, limit), truncated: matches.length > limit, notice: 'Bounded single-file search.' }
   }
-  if (profile === 'workspace') {
-    assertServiceGlob(operation.query)
-    const matches = list(target).filter(entry => matchesServiceGlob(entry.name, operation.query!))
-    const limit = Math.min(operation.limit ?? 50, 100)
-    return { matches: matches.slice(0, limit).map(entry => ({ path: target ? `${target}/${entry.name}` : entry.name })), truncated: matches.length > limit, notice: 'Bounded immediate directory names.' }
-  }
   if (operation.query.length > 200) throw new Error('Source search query exceeds limit.')
   if (operation.mode === 'glob') assertServiceGlob(operation.query)
   const base = target
-  const matches:Array<{path:string;line?:number;text?:string}>=[]
-  let visited=0,scanned=0,truncated=false
-  const limit=Math.min(operation.limit??50,100),needle=operation.query.toLowerCase()
-  const walk=(directory:string,depth:number) => {
-    if(depth>32) {truncated=true;return}
+  if (base && searchExcluded(base)) throw new Error('Source path is excluded.')
+  const matches: Array<{ path: string; line?: number; text?: string }> = []
+  let visited = 0, scanned = 0, truncated = false
+  const limit = Math.min(operation.limit ?? 50, 100), needle = operation.query.toLowerCase()
+  const walk = (directory: string, depth: number) => {
+    if (depth > 32) { truncated = true; return }
     enter(directory)
-    const dir=fs.opendirSync('.',{bufferSize:32})
+    const dir = fs.opendirSync('.', { bufferSize: 32 })
     try {
-      let entry:fs.Dirent|null
-      while((entry=dir.readSync())!==null) {
-        if(++visited>maxEntries||scanned>=maxScan||matches.length>=limit) {truncated=true;return}
-        const relative=directory?`${directory}/${entry.name}`:entry.name
-        try {parts(relative)} catch {continue}
-        if(entry.isSymbolicLink()) continue
-        if(entry.isDirectory()) {try {walk(relative,depth+1)} catch { /* Changed/unsafe directories are not searched. */ };continue}
-        if(!entry.isFile()||!text.test(relative)) continue
-        let content:string
-        try {content=read(relative)} catch {continue}
-        scanned+=Buffer.byteLength(content)
+      let entry: fs.Dirent | null
+      while ((entry = dir.readSync()) !== null) {
+        if (++visited > maxEntries || scanned >= maxScan || matches.length >= limit) { truncated = true; return }
+        const relative = directory ? `${directory}/${entry.name}` : entry.name
+        if (searchExcluded(relative)) continue
+        if (entry.isSymbolicLink()) continue
+        if (entry.isDirectory()) {
+          if (operation.mode === 'glob' && profile === 'workspace') {
+            try { enter(relative) } catch { continue }
+            const candidate = base ? relative.slice(base.length + 1) : relative
+            if (matchesServiceGlob(candidate, operation.query!)) {
+              matches.push({ path: relative })
+              if (matches.length >= limit) { truncated = true; return }
+            }
+          }
+          try { walk(relative, depth + 1) } catch { /* Changed/unsafe directories are not searched. */ }
+          continue
+        }
+        if (!entry.isFile() || profile === 'source' && !text.test(relative)) continue
         if (operation.mode === 'glob') {
-          if (matchesServiceGlob(base ? relative.slice(base.length + 1) : relative, operation.query!)) matches.push({ path: relative })
-        } else if(operation.mode==='names') {
-          if(relative.toLowerCase().includes(needle)) matches.push({path:relative})
+          const candidate = base ? relative.slice(base.length + 1) : relative
+          if (!matchesServiceGlob(candidate, operation.query!)) continue
+          try { scanned += Buffer.byteLength(read(relative, { rejectBinary: true, rejectSecrets: true })) } catch { continue }
+          matches.push({ path: relative })
+          continue
+        }
+        let content: string
+        try { content = read(relative, { rejectBinary: true, rejectSecrets: true }) } catch { continue }
+        scanned += Buffer.byteLength(content)
+        if (operation.mode === 'names') {
+          if (relative.toLowerCase().includes(needle)) matches.push({ path: relative })
         } else {
-          for(const [index,line] of content.split('\n').entries()) {
-            if(line.toLowerCase().includes(needle)) matches.push({path:relative,line:index+1,text:line.slice(0,2000)})
-            if(matches.length>=limit) {truncated=true;break}
+          for (const [index, line] of content.split('\n').entries()) {
+            if (line.toLowerCase().includes(needle)) matches.push({ path: relative, line: index + 1, text: line.slice(0, 2000) })
+            if (matches.length >= limit) { truncated = true; break }
           }
         }
       }
-    } finally {dir.closeSync()}
+    } finally { dir.closeSync() }
   }
-  walk(base,0)
-  return {matches,truncated,notice:'Bounded source-only literal search; excluded files and symlinks are not searched.'}
+  walk(base, 0)
+  if (operation.mode === 'glob' && profile === 'workspace') matches.sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1)
+  return { matches, truncated, notice: 'Bounded source-only literal search; excluded files and symlinks are not searched.' }
 }

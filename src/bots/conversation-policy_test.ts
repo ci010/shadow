@@ -19,8 +19,11 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     const safeListing = ['darwin', 'linux'].includes(process.platform)
     for (const name of ['.env', '.env.local', '.envrc', 'bot.config.json']) await writeFile(join(folderPath, name), 'synthetic-private-value')
     await mkdir(join(folderPath, '.git'))
+    await mkdir(join(folderPath, 'node_modules'))
+    await writeFile(join(folderPath, 'node_modules', 'dep.js'), 'NODE_MODULES_CANARY')
     await mkdir(join(folderPath, 'Open Subfolder'))
     await writeFile(join(folderPath, 'Open Subfolder', 'second.txt'), 'Nested guide')
+    await writeFile(join(folderPath, 'Open Subfolder', 'embedded-secret.txt'), 'client_secret = "EMBEDDED_SECRET_CANARY"')
     await writeFile(join(folderPath, 'bad-utf8.txt'), Buffer.from([255]))
     if (safeListing) await writeFile(join(folderPath, 'injected\nname.txt'), 'Unaddressable filename')
     await writeFile(join(workspace, 'outside.txt'), 'OUTSIDE_CANARY')
@@ -96,17 +99,42 @@ for (const platform of ['qq', 'feishu'] as const) test(`${platform}: directory p
     assert.deepEqual(await search(path, 'ISSUE'), { matches: [{ path, line: 2, text: 'Known issue' }], truncated: false })
     assert.deepEqual((await search(path, '.env')).matches, [{ path, line: 3, text: '.env is a filename, not a listing' }])
     if (safeListing) {
-      assert.deepEqual(await read('Public Docs'), { path: 'Public Docs', offset: 1, totalEntries: 2, entries: [
-        { name: 'Open Subfolder', kind: 'directory' }, { name: 'guide.txt', kind: 'file' },
+      assert.deepEqual(await read('Public Docs'), { path: 'Public Docs', offset: 1, totalEntries: 3, entries: [
+        { name: 'Open Subfolder', kind: 'directory' }, { name: 'guide.txt', kind: 'file' }, { name: 'node_modules', kind: 'directory' },
       ] })
-      assert.deepEqual((await glob('Public Docs', '*')).matches, [{ path: 'Public Docs/Open Subfolder' }, { path }])
+      assert.deepEqual((await glob('Public Docs', '*')).matches, [
+        { path: 'Public Docs/Open Subfolder' },
+        { path: 'Public Docs/Open Subfolder/second.txt' },
+        { path },
+      ])
+      assert.deepEqual((await glob('Public Docs', '**/*.txt')).matches, [
+        { path: 'Public Docs/Open Subfolder/second.txt' },
+        { path },
+      ])
+      assert.deepEqual((await search('Public Docs', 'Known issue')).matches, [
+        { path, line: 2, text: 'Known issue' },
+      ])
+      assert.deepEqual((await search('Public Docs', 'Nested guide')).matches, [
+        { path: 'Public Docs/Open Subfolder/second.txt', line: 1, text: 'Nested guide' },
+      ])
+      assert.deepEqual((await search('Public Docs/Open Subfolder', 'Nested guide')).matches, [
+        { path: 'Public Docs/Open Subfolder/second.txt', line: 1, text: 'Nested guide' },
+      ])
+      assert.deepEqual((await search('Public Docs', 'synthetic-private-value')).matches, [], 'Excluded files must never match recursive directory grep')
+      assert.deepEqual((await search('Public Docs', 'NODE_MODULES_CANARY')).matches, [], 'Excluded dependency directories must not be walked by recursive grep')
+      await assert.rejects(search('Public Docs/node_modules', 'NODE_MODULES_CANARY'), 'Excluded dependency directory must not be searched directly')
+      assert.deepEqual((await search('Public Docs', 'EMBEDDED_SECRET_CANARY')).matches, [], 'Embedded credential material must never match recursive grep')
+      assert.deepEqual((await search('Public Docs', 'OUTSIDE_CANARY')).matches, [], 'Symlinks and hardlinks must never match recursive directory grep')
+      assert.deepEqual((await search('Public Docs', '.env')).matches, [
+        { path, line: 3, text: '.env is a filename, not a listing' },
+      ], 'Directory grep searches file content, not excluded filenames')
       assert.deepEqual((await read('Public Docs/Open Subfolder/second.txt')).lines, ['Nested guide'])
     } else {
       await assert.rejects(read('Public Docs'))
       await assert.rejects(glob('Public Docs', '*'))
+      await assert.rejects(search('Public Docs', '.env'), 'Directory names must not become file content')
+      await assert.rejects(search('Public Docs', 'Known issue'), 'Unsupported local backend keeps file-only grep')
     }
-    await assert.rejects(search('Public Docs', '.env'), 'Directory names must not become file content')
-    await assert.rejects(search('Public Docs', 'Known issue'), 'Directory grep remains nonrecursive')
     assert.deepEqual((await search(path, 'Known.*')).matches, [], 'Search is literal, not a regular expression')
     if (platform === 'qq') {
       assert.deepEqual((await read('v:memory/')).entries, ['v:memory/topics/Welcome.md'])

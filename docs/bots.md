@@ -445,9 +445,12 @@ are unchanged; they do not grant registered folders or Project views.
   `search({handler:"glob",path:".",query:"* Docs"})`. Use returned file paths
   for `read`. Supported local macOS/Linux backends return typed folder entries
   (`name`, `kind`) for directory reads and apply the same path policy to file
-  reads and name discovery. QQ/Feishu `glob` lists immediate eligible entries;
-  their `grep` reads one file, not folder names or a recursive scan. Discord
-  keeps bounded recursive source grep/glob and source file restrictions. On
+  reads and name discovery. On supported local macOS/Linux backends, QQ/Feishu
+  and Discord both support bounded recursive directory `grep` and `glob`
+  (excluding hidden segments, dependency/build directories, sensitive filenames,
+  credential-bearing files, binary files, symlinks, and hardlinks), as well as
+  single-file `grep` when `path` points to a file; Discord additionally keeps
+  its approved source-extension allowlist. On
   remote or other local QQ/Feishu backends, file-only reads and grep use the
   existing `filesystem.read` capability with `kind: "file"`; directory reads
   and folder glob fail closed because no filtered typed enumeration is available.
