@@ -28,7 +28,9 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
     { id: 'folder-2', name: 'Beta', path: '/synthetic/beta', createdAt: '2026-01-01', projectId: 'a' },
   ]
   const sessions = [
-    { sessionId: 'web:chat-existing', title: 'Existing chat', mode: 'session' },
+    { sessionId: 'web:chat-existing', title: 'Existing chat', mode: 'session', lastActivityAt: '2026-01-20T00:00:00Z' },
+    ...Array.from({ length: 11 }, (_, i) => ({ sessionId: `web:chat-recent-${i}`, title: `Recent ${i}`, mode: 'session',
+      lastActivityAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString() })),
   ]
   const server = await createServer({
     configFile: false,
@@ -144,6 +146,23 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await delay(150);
       assert.equal(await draftTabs(), 1, 'repeated new-draft actions reuse the single empty draft tab');
       assert.equal(await run('window.ws.setupState.selected.key'), secondDraftKey);
+
+      // Project rows show the full navigation quota without an extra disclosure.
+      await wait('document.querySelectorAll(".legacy-chats .session-item-title").length===10');
+      assert.deepEqual(await run('Array.from(document.querySelectorAll(".legacy-chats .session-item-title"),el=>el.textContent.trim())'),
+        ['Existing chat',...Array.from({length:9},(_,i)=>'Recent '+(10-i))]);
+      assert.equal(await run('!!document.querySelector(".legacy-chats .show-recent")'),false);
+      // Cross the overflow threshold without resizing the sidebar horizontally.
+      await run('document.querySelector(".project-groups").style.maxHeight="320px"');
+      const geometry=()=>run('(()=>{const list=document.querySelector(".project-groups"),heading=list.querySelector(".project-toggle-name"),actions=list.querySelector(".folders-header-actions");return [list.clientWidth,heading.getBoundingClientRect().left,actions.getBoundingClientRect().right]})()');
+      const overflowing='document.querySelector(".project-groups").scrollHeight>document.querySelector(".project-groups").clientHeight';
+      await wait(overflowing);
+      const expanded=await geometry();
+      await run('document.querySelector(".project-toggle").click()');await wait('!('+overflowing+')');
+      assert.deepEqual(await geometry(),expanded);
+      await run('document.querySelector(".project-toggle").click()');await wait(overflowing);
+      assert.deepEqual(await geometry(),expanded);
+      await run('document.querySelector(".project-groups").style.removeProperty("max-height")');
 
       // 2. Selecting an existing session from the sidebar replaces the empty draft tab instead of leaving it behind.
       await wait('[...document.querySelectorAll(".session-select")].some(e=>e.textContent.includes("Existing chat"))');

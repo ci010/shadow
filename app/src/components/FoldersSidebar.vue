@@ -77,9 +77,6 @@
         <div v-if="sessionsError && !isRail" class="sidebar-error" role="alert"><p>{{ sessionsError }}</p><button class="text-action" @click="$emit('reload')">{{ t('Retry conversations') }}</button></div>
         <HoverInfo v-if="sessionsError && isRail" :text="sessionsError"><template #default="{ triggerProps }"><button class="rail-status-button" v-bind="triggerProps" :aria-label="t('Conversations unavailable. Retry conversations')" @click="$emit('reload')"><span class="i-lucide-circle-alert w-4 h-4" aria-hidden="true" /></button></template></HoverInfo>
         <FolderSessionList :sessions="recentChats" :session-metadata="sessionMetadata" :depth="folderGrouped ? 1 : 0" :rail="isRail" :active-session-id="activeSessionId" :collapsed="collapsed" :stages="stages" :executions-by-owner="executionsByOwner" @select="selectConversation" @delete="$emit('delete', $event)" @toggle="$emit('toggle', $event)" />
-        <button v-if="compactRecent" type="button" class="show-recent" :aria-expanded="moreRecent" @click="moreRecent = !moreRecent">
-          {{ moreRecent ? t('Show fewer conversations') : t('More recent conversations') }}
-        </button>
       </section>
       <section v-for="bot in chatGroups.bots" :key="bot.id" class="bot-conversations" :data-bot-id="bot.id">
         <TreeRow :label="bot.label" :title="`${bot.label}\n${bot.connection.label}\n${bot.platform}\n${bot.id}`"
@@ -247,16 +244,7 @@ const draftActivity = computed(() => {
 const refreshDraftActivity = () => { storageRevision.value++ }
 const sortedFolders = computed(() => [...groups.value.folders].sort((a, b) =>
   Math.max(0, ...b.sessions.map(session => sidebarChatActivity(session, draftActivity.value.get(session.sessionId)))) - Math.max(0, ...a.sessions.map(session => sidebarChatActivity(session, draftActivity.value.get(session.sessionId))))))
-const sortedChats = computed(() => sortSidebarChats(chatGroups.value.chats, folderNames.value, chatSort, draftActivity.value))
-const moreRecent = ref(false)
-const compactRecent = computed(() => props.grouped && !folderGrouped.value && sortedChats.value.length > 3)
-const recentChats = computed(() => {
-  if (!compactRecent.value || moreRecent.value) return sortedChats.value
-  const rows = sortedChats.value.slice(0, 3)
-  const selected = sortedChats.value.find(row => row.sessionId === props.activeSessionId)
-  if (selected && !rows.includes(selected)) rows[2] = selected
-  return rows
-})
+const recentChats = computed(() => sortSidebarChats(chatGroups.value.chats, folderNames.value, chatSort, draftActivity.value))
 const activityNow = ref(Date.now())
 let activityTimer: ReturnType<typeof setInterval> | undefined
 function startActivityClock() {
@@ -501,9 +489,6 @@ onUnmounted(() => { window.removeEventListener('storage', refreshDraftActivity);
 .sidebar-note { margin: 8px 12px 16px; font-size: 12px; color: var(--c-text-secondary); line-height: 1.6; }
 .sidebar-error { margin: 12px; color: var(--c-error); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .sidebar-error p { margin: 0 0 4px; }
-.show-recent { border: 0; background: transparent; color: var(--c-text-secondary); font: inherit; font-size: 12px; text-align: left; padding-left: calc(var(--sidebar-disclosure) + var(--sidebar-row-inset)); min-height: var(--sidebar-row-height); cursor: pointer; }
-.show-recent:hover { background: var(--c-bg-muted); color: var(--c-text); }
-.show-recent:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 .text-action { border: 0; padding: 3px 0; background: transparent; color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; font: inherit; }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
 .folder-menu-backdrop { position: fixed; inset: 0; z-index: 900; }

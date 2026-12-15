@@ -21,7 +21,6 @@
   "Restore focus: {name}": "Restore focus: {name}",
   "Show fewer conversations": "Show fewer conversations",
   "Show all {count} conversations": "Show all {count} conversations",
-  "More recent conversations": "More recent conversations",
   "Focus changes could not be saved on this device.": "Focus changes could not be saved on this device.",
   "Live connection": "Live connection",
   "Saved on this client only. Changes apply when the next timer starts, without forcing a reconnect.": "Saved on this client only. Changes apply when the next timer starts, without forcing a reconnect.",

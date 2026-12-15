@@ -1193,7 +1193,7 @@ onUnmounted(() => {
 .projects-heading-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
 .project-add { display: grid; place-items: center; border: 0; width: var(--sidebar-action-size); height: var(--sidebar-action-size); padding: 0; color: var(--c-text); background: transparent; }
 .project-add:hover { background: var(--c-bg-muted); }
-.project-groups { display: flex; flex-direction: column; gap: var(--sidebar-group-gap); flex: 1; min-height: 0; padding-bottom: var(--sidebar-section-gap); overflow-y: auto; overscroll-behavior: contain; }
+.project-groups { display: flex; flex-direction: column; gap: var(--sidebar-group-gap); flex: 1; min-height: 0; padding-bottom: var(--sidebar-section-gap); overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .project-notice { margin: 0; padding: 12px 16px; border-top: 1px solid var(--c-border); font-size: 12px; line-height: 1.6; color: var(--c-text-secondary); overflow-wrap: anywhere; }
 .project-conversations { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .project-empty { align-self: center; margin: auto; padding: 24px; max-width: 560px; }
