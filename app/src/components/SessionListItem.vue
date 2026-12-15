@@ -23,7 +23,7 @@ withDefaults(defineProps<{
   <span v-else-if="part === 'title'" class="session-item-title">{{ session.title || session.label }}</span>
   <span v-else-if="metadata" class="session-metadata">
     <span v-if="projectLabel" class="session-project-label">{{ projectLabel }}</span>
-    <span class="session-folder-chip" :class="{ 'is-scratch': !session.folderId }" :data-folder-tone="metadata.folderTone" :title="metadata.folderTitle ?? metadata.folder">{{ metadata.folder }}</span>
+    <span v-if="session.folderId && metadata.folder" class="session-folder-chip" :data-folder-tone="metadata.folderTone" :title="metadata.folderTitle ?? metadata.folder">{{ metadata.folder }}</span>
     <time v-if="metadata.time" :datetime="session.lastActivityAt" :title="metadata.absoluteTime">{{ metadata.time }}</time>
   </span>
 </template>
@@ -41,7 +41,6 @@ withDefaults(defineProps<{
 .session-folder-chip[data-folder-tone="5"] { --folder-chip-color: #f08e76; }
 .session-folder-chip[data-folder-tone="6"] { --folder-chip-color: #64c5e4; }
 .session-folder-chip[data-folder-tone="7"] { --folder-chip-color: #c3c65b; }
-.session-folder-chip.is-scratch { background: transparent; box-shadow: none; padding-inline: 0; color: var(--c-text-secondary); font-weight: 400; }
 .session-metadata time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 </style>
 <style>

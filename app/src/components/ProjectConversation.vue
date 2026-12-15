@@ -132,7 +132,25 @@ onActivated(activate)
 onDeactivated(deactivate)
 watch(() => [props.visible, props.apiBase], bind)
 onUnmounted(() => { deactivate(); window.removeEventListener('shadow:config-changed', defaultsChanged) })
-defineExpose({ canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, isReusableEmptyDraft: () => workspace.value?.isReusableEmptyDraft() ?? false, hasLiveWork: () => workspace.value?.hasLiveWork() ?? false, hasInFlightRequest: () => workspace.value?.hasInFlightRequest() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
+async function prepareFirstMessage(signal: AbortSignal) {
+  // Join the normal Project model load, never send with another tab's defaults.
+  if (!client || !mounted || !props.visible || signal.aborted) return false
+  // A retry in the modal must not require the inaccessible button behind it.
+  if (error.value && !loading.value) void load()
+  if (loading.value) {
+    await new Promise<void>(resolve => {
+      const done = () => { stop(); signal.removeEventListener('abort', done); resolve() }
+      const stop = watch(loading, busy => { if (!busy) done() })
+      signal.addEventListener('abort', done, { once: true })
+      if (signal.aborted) done()
+    })
+  }
+  return !signal.aborted && mounted && props.visible && props.selectedOwner && !loading.value && !error.value
+}
+
+defineExpose({ prepareFirstMessage,
+  submitFirstMessage: (text: string, files: readonly File[], folderId?: string) => workspace.value?.submitFirstMessage(text, files, folderId) ?? false,
+  canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, isReusableEmptyDraft: () => workspace.value?.isReusableEmptyDraft() ?? false, hasLiveWork: () => workspace.value?.hasLiveWork() ?? false, hasInFlightRequest: () => workspace.value?.hasInFlightRequest() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
 </script>
 
 <style scoped>

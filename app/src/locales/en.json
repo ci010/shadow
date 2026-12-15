@@ -1,4 +1,12 @@
 {
+  "Which project should receive this message?": "Which project should receive this message?",
+  "Selecting a project sends the message.": "Selecting a project sends the message.",
+  "Search projects": "Search projects",
+  "Choose a repository": "Choose a repository",
+  "Use project without a repository": "Use project without a repository",
+  "Could not load repositories. Go back and try again.": "Could not load repositories. Go back and try again.",
+  "Write a message…": "Write a message…",
+  "Attach files": "Attach files",
   "Suggested focus": "Suggested focus",
   "Pin chat: {name}": "Pin chat: {name}",
   "Pick up a conversation": "Pick up a conversation",

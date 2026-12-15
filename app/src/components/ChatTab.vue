@@ -62,7 +62,7 @@
         <h1>{{ t('What would you like to work on?') }}</h1>
         <p v-if="projectName" class="draft-scratch">{{ projectName }}</p>
         <div v-if="(installation.mode === 'main' || installation.mainWorkspace === true)" class="draft-location">
-          <ExecutionLocationSelector ref="executionLocationSelector" :empty-label="t('From scratch · No folder selected')" show-shortcuts :folder-sessions="allSessions"
+          <ExecutionLocationSelector ref="executionLocationSelector" :empty-label="t('Execution location')" show-shortcuts :folder-sessions="allSessions"
             :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :selected="draftRemote" :folder="draft.folder"
             :disabled="preparingSend || pickingContext || savingSettings" @select="selectExecutionLocation" />
         </div>
@@ -2884,7 +2884,23 @@ function canReplaceSidebarTab(): boolean {
     || contextItems.value.length > 0 || inputReferences.value.length > 0 || pastingFiles.value
     || pickingContext.value || savingSettings.value || imageEditsBusy.value.size > 0, activityKnown)
 }
-defineExpose({ canReplaceSidebarTab, isReusableEmptyDraft, hasLiveWork, hasInFlightRequest, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
+/** Transfer once into the selected empty composer. From this point the normal
+ * send path owns uploads, first-session allocation, retry and unsent recovery. */
+function submitFirstMessage(text: string, files: readonly File[], folderId?: string): boolean {
+  if (disposed || !props.managed || !props.selectedOwner || !paneActive.value || props.embedded || props.inspection
+    || props.sessionId || !isReusableEmptyDraft() || inputText.value || draft.value.folder?.id !== folderId
+    || (draftRemote.value && !folderId) || answeringQuestion.value || awaitingAskSnapshot.value || isExecution.value
+    || modelSelection?.loading.value || modelSelection?.error.value || providerSendBlocked.value
+    || (!text.trim() && !files.length) || (files.length && !canAttachFiles.value)) return false
+  if (remoteConversation.value) assertRemoteChatMedia(files)
+  const attachments = appendChatAttachments([], files)
+  inputText.value = text
+  pendingAttachments.value = attachments
+  void sendMessage(undefined, { composeFirst: true })
+  return true
+}
+
+defineExpose({ submitFirstMessage, canReplaceSidebarTab, isReusableEmptyDraft, hasLiveWork, hasInFlightRequest, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
 
 // ── History ───────────────────────────────────────────────────────────────────
 
@@ -3675,6 +3691,7 @@ function resetStreamPresentation() {
 }
 
 async function sendMessage(overrideContent?: string, opts?: {
+  composeFirst?: boolean
   queue?: boolean
   parentSessionId?: string
   retry?: boolean
@@ -3701,7 +3718,8 @@ async function sendMessage(overrideContent?: string, opts?: {
   const retry = opts?.retry === true
   const submittedText = inputText.value
   const draftContent = retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
-  const selectedReference = selectedWorkflowReference.value
+  // Global composition has no implicit selection in the destination workbench.
+  const selectedReference = opts?.composeFirst ? undefined : selectedWorkflowReference.value
   const referenceItems = selectedReference
     ? [...manuallyAttachedReferences.value, selectedReference]
     : inputReferences.value

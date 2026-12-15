@@ -1,4 +1,12 @@
 {
+  "Which project should receive this message?": "消息发给哪个项目？",
+  "Selecting a project sends the message.": "选中项目后立即发送消息。",
+  "Search projects": "搜索项目",
+  "Choose a repository": "选择仓库",
+  "Use project without a repository": "不指定仓库",
+  "Could not load repositories. Go back and try again.": "无法加载仓库，请返回重试。",
+  "Write a message…": "写下消息…",
+  "Attach files": "添加附件",
   "Suggested focus": "建议关注",
   "Pin chat: {name}": "固定会话：{name}",
   "Pick up a conversation": "接着聊",

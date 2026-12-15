@@ -11,8 +11,8 @@ export function sessionListMetadata(session: SidebarSession, folders: readonly F
   const node = nodeId ? nodes.find(node => node.nodeId === nodeId) : nodes.find(node => node.role === 'main')
   return {
     node: folder ? node?.displayName || nodeId || t('This computer') : undefined,
-    folder: session.folderId ? folders.find(folder => folder.id === session.folderId)?.name ?? session.folderId : t('from scratch'),
-    folderTitle: session.folderId ? sidebarFolderLabels(folders, nodes, t('This computer')).get(session.folderId) ?? session.folderId : t('from scratch'),
+    folder: session.folderId ? folders.find(folder => folder.id === session.folderId)?.name ?? session.folderId : '',
+    folderTitle: session.folderId ? sidebarFolderLabels(folders, nodes, t('This computer')).get(session.folderId) ?? session.folderId : '',
     folderTone: session.folderId ? sidebarFolderTones(folders).get(session.folderId) : undefined,
     time: formatSidebarActivity(session.lastActivityAt, now, i18n.global.locale.value),
     absoluteTime: session.lastActivityAt ? formatDateTime(session.lastActivityAt) : '',

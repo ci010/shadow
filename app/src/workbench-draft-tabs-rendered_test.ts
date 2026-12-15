@@ -58,7 +58,21 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
             {path:'/projects',name:'projects',component:{render:()=>null}},
             {path:'/settings/:section?',name:'settings',component:{render:()=>null}},
           ]});
-          window.fixture={router};
+          window.fixture={router,sends:[],allocations:[],missingFolder:false};
+          const request=window.fetch.bind(window);
+          window.fetch=async(url,init)=>{
+            const path=new URL(url, location.href).pathname;
+            if(path==='/projects/a/api/folders' && window.fixture.missingFolder) return Response.json({folders:[]});
+            if(path.endsWith('/folders/folder-1/sessions')) {
+              window.fixture.allocations.push(path);
+              return Response.json({sessionId:'web:chat-repo',chatId:'chat-repo'});
+            }
+            if(path.endsWith('/api/chat/send')) {
+              const payload=JSON.parse(init.body);window.fixture.sends.push({path,payload});
+              return Response.json({chatId:payload.chatId,requestId:'accepted-'+window.fixture.sends.length});
+            }
+            return request(url,init);
+          };
           const app=createApp({render:()=>h(Workspace,{apiBase:location.origin,visible:true})});
           app.provide(Symbol.for('shadow.live-client-pool'),{
             onDispose:()=>()=>{},
@@ -165,6 +179,54 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.equal(await draftTabs(), 1);
       assert.equal(await run('window.ws.setupState.resources.some(r=>r.key==='+JSON.stringify(freshKey)+')'), false);
 
+      // Global composer: no send, inherited scope, or overwrite before choosing.
+      const key = (key,extra={}) => run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",'+JSON.stringify({key,bubbles:true,cancelable:true,...extra})+'))');
+      const fill = text => run('(()=>{const el=document.activeElement;el.value='+JSON.stringify(text)+';el.dispatchEvent(new Event("input",{bubbles:true}))})()');
+      const composing='document.activeElement.matches(".compose-first textarea")';
+      const choosing='document.activeElement.matches(".compose-first [role=combobox]")';
+      await run('window.ws.setupState.projects.push({id:"b",name:"Second",createdAt:"2026-01-02"})');
+      await key('n',{ctrlKey:true});await wait(composing);
+      await fill('unsent global draft');await key('Enter',{isComposing:true});await wait(composing);
+      await key('Enter');await wait(choosing);
+      await key('Enter',{repeat:true});await wait(choosing);
+      await key('Escape');await wait(composing);
+      assert.equal(await run('document.activeElement.value'),'unsent global draft');
+      assert.equal(await run('window.fixture.sends.length'),0);
+      assert.equal(await run('JSON.stringify(localStorage).includes("unsent global draft")'),false);
+      await key('Enter');await wait(choosing);await key('ArrowDown');await key('Enter');
+      await wait('window.fixture.sends.length===1');
+      assert.deepEqual(await run('window.fixture.sends.map(x=>[x.path,x.payload.content,x.payload.references])'),[['/projects/b/api/chat/send','unsent global draft',undefined]]);
+      assert.equal(await run('window.ws.setupState.selected.projectId'),'b');
+      assert.equal(await run('window.ws.setupState.resources.some(r=>r.key==='+JSON.stringify(dirtyKey)+' && !r.sessionId)'),true);
+      await run('window.ws.setupState.projects=window.ws.setupState.projects.filter(p=>p.id==="b");undefined');
+      await run('document.querySelector(".compose-trigger").click()');await wait(composing);
+      await fill('sole destination'); await key('Enter');
+      await wait('window.fixture.sends.length===2');
+      assert.deepEqual(await run('window.fixture.sends.map(x=>[x.path,x.payload.content])'),[['/projects/b/api/chat/send','unsent global draft'],['/projects/b/api/chat/send','sole destination']]);
+
+      // An explicit repository survives dismissal. If it disappears before the
+      // send, retain the draft and never silently fall back to another target.
+      await run('window.ws.setupState.projects.push({id:"a",name:"Project A",createdAt:"2026-01-01"})');
+      await key('n',{metaKey:true});await wait(composing);
+      await fill('send to Alpha');
+      await run('document.querySelector(".compose-first .project").click()');await wait(choosing);
+      await fill('Project A');await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
+      await key('Enter');await wait(composing);
+      await run('document.querySelector(".compose-first .repo").click()');
+      await wait('document.querySelector(".compose-first .options button")');
+      await run('document.querySelector(".compose-first .options button").click()');await wait(composing);
+      await key('Escape');await wait('!document.querySelector(".compose-first")');
+      await key('n',{ctrlKey:true});await wait(composing);
+      assert.equal(await run('document.querySelector(".compose-first .repo").textContent.trim()'),'Alpha');
+      await run('window.fixture.missingFolder=true');await key('Enter');
+      await wait('document.querySelector(".compose-first [role=alert]")');
+      assert.equal(await run('document.activeElement.value'),'send to Alpha');
+      assert.deepEqual(await run('window.fixture.allocations'),[]);
+      assert.equal(await run('window.fixture.sends.length'),2);
+      await run('window.fixture.missingFolder=false');await key('Enter');
+      await wait('window.fixture.sends.length===3');
+      assert.deepEqual(await run('window.fixture.allocations'),['/projects/a/api/folders/folder-1/sessions']);
+      assert.deepEqual(await run('window.fixture.sends.slice(-1).map(x=>[x.path,x.payload.content,x.payload.chatId])'),[['/projects/a/api/chat/send','send to Alpha','chat-repo']]);
       win.close();console.log('DRAFT_TABS_OPTION_A_OK');app.exit(0);
     })().catch(e=>{console.error(e);app.exit(1)});`
   const entry = resolve(directory, 'main.cjs')

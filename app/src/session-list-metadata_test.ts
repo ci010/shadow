@@ -22,3 +22,10 @@ test('shared metadata preserves folder identity, remote fallback, and stable nam
   assert.equal(missing.folderTone, undefined)
   assert.equal(missing.node, undefined)
 })
+
+test('no folder leaves no placeholder while preserving activity time', () => {
+  const meta = sessionListMetadata({ ...session, folderId: undefined, lastActivityAt: '2026-12-01T04:00:00Z' }, [], [], Date.parse('2026-12-01T04:01:00Z'))
+  assert.equal(meta.folder, '')
+  assert.equal(meta.folderTitle, '')
+  assert.ok(meta.time)
+})

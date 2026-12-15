@@ -80,9 +80,10 @@ test('unified new row starts scratch while grouped retains its heading; metadata
   assert.match(sidebar, /function startScratchDraft\(\) \{\s*selectedFolderId.value = ''\s*emit\('scratch'\)/)
   assert.match(sidebar, /function deactivate\(\) \{\s*stopActivityClock\(\)/)
   assert.match(sidebar, /clearInterval\(activityTimer\)/)
-  assert.match(list, /class="session-folder-chip"/)
-  assert.match(list, /#subtitle/)
-  assert.match(list, /:datetime="session.lastActivityAt"/)
+  assert.match(list, /#subtitle><SessionListItem [^>]*part="metadata"/)
+  const item = readFileSync(new URL('./components/SessionListItem.vue', import.meta.url), 'utf8')
+  assert.match(item, /class="session-folder-chip"/)
+  assert.match(item, /:datetime="session.lastActivityAt"/)
 })
 
 test('new action is neutral and left aligned with no inline sorting control', () => {
@@ -100,7 +101,7 @@ test('new action is neutral and left aligned with no inline sorting control', ()
 
 test('folder and keyboard chips follow app radius tokens and retain neutral, distinct treatments', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
-  const list = readFileSync(new URL('./components/FolderSessionList.vue', import.meta.url), 'utf8')
+  const list = readFileSync(new URL('./components/SessionListItem.vue', import.meta.url), 'utf8')
   const kbd = sidebar.match(/\.chat-new-shortcut \{([^}]+)\}/)![1]
   const chip = list.match(/\.session-folder-chip \{([^}]+)\}/)![1]
   for (const rule of [kbd, chip]) {
@@ -111,7 +112,8 @@ test('folder and keyboard chips follow app radius tokens and retain neutral, dis
   assert.match(kbd, /ui-monospace/)
   assert.match(chip, /box-shadow: inset/)
   assert.match(chip, /font-weight: 500/)
-  assert.match(list, /\.session-folder-chip.is-scratch \{[^}]*background: transparent; box-shadow: none/)
+  assert.match(list, /v-if="session.folderId && metadata.folder" class="session-folder-chip"/)
+  assert.doesNotMatch(list, /is-scratch/)
 })
 
 

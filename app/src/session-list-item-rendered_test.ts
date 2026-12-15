@@ -30,6 +30,11 @@ test('shared session item renders truthful metadata and updates project context'
   view.state.projectLabel = undefined; await nextTick()
   assert.doesNotMatch(view.text(), /Alpha/)
   assert.match(view.text(), /shadow.*2m/)
+  view.state.session = { ...session, folderId: undefined }
+  view.state.metadata = { folder: '', time: '2m', absoluteTime: 'absolute' }
+  await nextTick()
+  assert.equal(view.nodes().some(node => String(node.props.class).includes('session-folder-chip')), false)
+  assert.match(view.text(), /2m/)
 })
 
 test('shared icon honors completion, foreground, background and delegated live facts', async t => {

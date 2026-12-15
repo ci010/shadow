@@ -105,7 +105,7 @@ await run('document.querySelector('+JSON.stringify('[data-project-id="a"] [aria-
 assert.deepEqual(await labels(),['Board','Knowledge']);
 await win.loadURL(${JSON.stringify(url)}+'?fixtureRoute='+encodeURIComponent('/projects/a/chat?panel=knowledge'));await wait(tab('Knowledge'));
 assert.deepEqual(await labels(),['Knowledge']);
-await run('document.querySelector('+JSON.stringify('[data-project-id="a"] [aria-label="Start from scratch"]')+').click()');
+await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .chat-new')+').click()');
 await wait(visible('.reference-composer'));
 assert.equal((await labels()).length,2,'explicit new conversation adds one tab');
 await clickTab('Knowledge');await wait(visible('.knowledge-document'));

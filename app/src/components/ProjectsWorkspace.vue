@@ -16,7 +16,10 @@
       <SidebarResizer v-if="sidebarPinned && visible" :model-value="sidebarWidth" :bounds="resizeBounds"
         :label="t('Resize projects')" controls="projects-sidebar" @update:model-value="preferredWidth = $event" />
       <header class="projects-heading">
-        <h1>{{ t('Projects') }}</h1>
+        <button type="button" class="compose-trigger" aria-keyshortcuts="Control+N Meta+N" aria-haspopup="dialog" @click="openCompose">
+          <span class="i-lucide-square-pen w-4 h-4" aria-hidden="true" />
+          <span>{{ t('New conversation') }}</span><kbd aria-hidden="true">Ctrl+N</kbd>
+        </button>
         <div class="projects-heading-actions">
           <HoverInfo v-if="desktop && !topbarToggle" :text="sidebarPinned ? t('Hide projects') : t('Pin projects')"><template #default="{ triggerProps }">
             <button ref="pinButton" class="project-add projects-pin-toggle" v-bind="triggerProps" :aria-label="sidebarPinned ? t('Hide projects') : t('Pin projects')"
@@ -24,7 +27,6 @@
               <span :class="sidebarPinned ? 'i-lucide-panel-left-close' : 'i-lucide-pin'" class="w-4 h-4" aria-hidden="true" />
             </button>
           </template></HoverInfo>
-          <button ref="addProjectButton" class="project-add" :aria-label="t('Add project')" :aria-expanded="creating" :disabled="saving" @click="creating ? cancelCreateProject() : openCreateProject()"><span class="i-lucide-plus w-4 h-4" aria-hidden="true" /></button>
           <button v-if="!sidebarPinned && !mobileIntegrated" ref="closeButton" class="project-add" :aria-label="t('Close projects')" @click="closeSidebar()"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button>
         </div>
       </header>
@@ -32,16 +34,22 @@
         <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
         <span>{{ t('Go to session') }}</span><kbd>Ctrl+Shift+R</kbd>
       </button>
-      <form v-if="creating" class="project-create" @submit.prevent="createProject" @keydown.esc.stop.prevent="cancelCreateProject">
-        <label>{{ t('Project name') }}<input v-model="name" required autocomplete="off" :disabled="saving" /></label>
-        <button type="button" class="btn btn-sm" :disabled="saving" @click="cancelCreateProject">{{ t('Cancel') }}</button>
-        <button type="submit" class="btn btn-sm" :disabled="saving || !name.trim()">{{ saving ? t('Creating...') : t('Create project') }}</button>
-      </form>
       <p v-if="loading" class="project-note" role="status">{{ t('Loading projects...') }}</p>
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
       <div id="project-groups" class="project-groups">
         <AttentionSidebar :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
           :selected-session-id="selected?.sessionId ?? ''" @select="selectSession" />
+        <div class="project-section-heading">
+          <h1>{{ t('Projects') }}</h1>
+          <HoverInfo :text="t('Add project')"><template #default="{ triggerProps }">
+            <button ref="addProjectButton" class="project-add" v-bind="triggerProps" :aria-label="t('Add project')" :aria-expanded="creating" :disabled="saving" @click="creating ? cancelCreateProject() : openCreateProject()"><span class="i-lucide-plus w-4 h-4" aria-hidden="true" /></button>
+          </template></HoverInfo>
+        </div>
+        <form v-if="creating" class="project-create" @submit.prevent="createProject" @keydown.esc.stop.prevent="cancelCreateProject">
+          <label>{{ t('Project name') }}<input v-model="name" required autocomplete="off" :disabled="saving" /></label>
+          <button type="button" class="btn btn-sm" :disabled="saving" @click="cancelCreateProject">{{ t('Cancel') }}</button>
+          <button type="submit" class="btn btn-sm" :disabled="saving || !name.trim()">{{ saving ? t('Creating...') : t('Create project') }}</button>
+        </form>
         <ProjectGroup v-for="project in projects" :key="project.id" :api-base="apiBase" :project="project"
           :data-project-id="project.id" :folder-revision="folderRevision"
           :navigation-key="`${route.fullPath}:${visible}`"
@@ -119,6 +127,8 @@
     <EditorViewHost v-for="item in promptDocuments" :key="item.descriptor.id" :descriptor="item.descriptor" :active="visible && !appTab && selectedProjectId === item.descriptor.projectId">
       <PromptDocument :document="item.document" :active="visible && !appTab && selectedProjectId === item.descriptor.projectId && editorGroups.focused(item.descriptor.id)" :can-quote="!!editorGroups.referenceTarget(item.descriptor.projectId)" @quote="quotePrompt(item.descriptor.projectId, $event)" />
     </EditorViewHost>
+    <ComposeFirst v-if="composeOpen" v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" :api-base="apiBase" :projects="projects"
+      :busy="composingSend" :error="composeError" @close="closeCompose" @submit="routeFirstMessage" />
     <SessionQuickOpen v-if="sessionSearchOpen" :api-base="apiBase" :projects="projects"
       @close="sessionSearchOpen = false" @select="quickOpenSession" />
     <FolderOwnershipDialog v-if="folderOperation" :key="`${folderOperation.project.id}:${folderOperation.folder.id}:${folderOperation.action}`"
@@ -157,7 +167,9 @@ import { OtioStartDraftKey, prepareOtioReference, type OtioFileScope } from '../
 import { createProjectsClient, projectChatLocation, type ProjectRecord } from '../projects.ts'
 import { createConversationResources, type ConversationResource } from '../project-workspaces.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
-import { createNewConversationShortcut, hasVisibleNewConversationOverlay } from '../new-conversation-shortcut.ts'
+import { isNewConversationShortcut, hasVisibleNewConversationOverlay } from '../new-conversation-shortcut.ts'
+import ComposeFirst from './ComposeFirst.vue'
+import type { ComposeTarget } from '../compose-first.ts'
 import { projectNavigationShortcut } from '../project-navigation-shortcut.ts'
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
 import { DEFAULT_PROJECT_SIDEBAR, projectSidebarStorageKey, restoreProjectSidebarPreferences } from '../project-sidebar.ts'
@@ -805,26 +817,103 @@ function projectNavigationKeydown(event: KeyboardEvent) {
   else if (destination === 'board') void router.push({ name: 'project-board', params: { projectId } })
   else void router.push({ name: 'project-workflows', params: { projectId }, query: workflowQueries.get(projectId) ?? {} })
 }
-const newConversationShortcut = createNewConversationShortcut({
-  context() {
-    if (!keyboardActive.value || !props.visible || creating.value || hasVisibleNewConversationOverlay(document.querySelectorAll('[aria-modal="true"], dialog[open], [role="menu"], [role="dialog"]'))
-      || !['chat', 'project-board', 'project-workflows', 'project-settings'].includes(String(route.name))) return
-    const projectId = selectedProjectId.value || (typeof route.params.projectId === 'string' ? route.params.projectId : '')
-    if (!projects.value.some(project => project.id === projectId)) return
-    // Ctrl+N matches the sidebar's explicit Start from scratch action, never inherits a workdir.
-    return { projectId, sessionId: '' }
-  },
-  async resolveFolder() { return undefined },
-  start(context, folder) { startDraft(context.projectId, folder) },
-  failed(cause) {
-    error.value = cause instanceof Error ? cause.message : t('Could not resolve the conversation folder. Retry.')
-    sidebarOpen.value = true
-  },
-})
-// Synchronous cancellation also covers switching away and back during a pending read.
-watch(() => [route.fullPath, selected.value?.key, selected.value?.sessionId, automation.value?.id,
-  props.apiBase, props.visible, keyboardActive.value,
-  projects.value.map(project => project.id).join(',')], () => newConversationShortcut.cancel(), { flush: 'sync' })
+// The unaddressed message lives only in this workspace instance. No project
+// composer key, file upload or session allocation until the destination resolves.
+const composeOpen = ref(false)
+const composeText = ref('')
+const composeFiles = shallowRef<File[]>([])
+const composeTarget = shallowRef<ComposeTarget>()
+function clearComposeDraft() {
+  composeText.value = ''
+  composeFiles.value = []
+  composeTarget.value = undefined
+}
+const composeError = ref('')
+const composingSend = ref(false)
+let handoff: AbortController | undefined
+function closeCompose() {
+  handoff?.abort()
+  handoff = undefined
+  composingSend.value = false
+  composeOpen.value = false
+}
+function openCompose() {
+  if (composeOpen.value || !props.visible || !keyboardActive.value) return
+  if (!projects.value.length && !loading.value && !error.value) { void openCreateProject(); return }
+  closeSidebar(false)
+  composeError.value = ''
+  composeOpen.value = true
+}
+function newConversationKeydown(event: KeyboardEvent) {
+  if (!isNewConversationShortcut(event) || !keyboardActive.value || !props.visible || creating.value || hasVisibleNewConversationOverlay(document.querySelectorAll('[aria-modal="true"], dialog[open], [role="menu"], [role="dialog"]'))) return
+  event.preventDefault()
+  openCompose()
+}
+watch(() => props.apiBase, () => {
+  closeCompose()
+  clearComposeDraft()
+}, { flush: 'sync' })
+watch(() => props.visible && keyboardActive.value, active => { if (!active) closeCompose() }, { flush: 'sync' })
+async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
+  const text = composeText.value, files = composeFiles.value
+  if (!composeOpen.value || composingSend.value || (!text.trim() && !files.length)) return
+  const controller = handoff = new AbortController()
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+  composingSend.value = true
+  composeError.value = ''
+  const unavailable = () => new Error(t('This project is unavailable. Refresh the catalog or choose another project.'))
+  const targetExists = () => projects.value.some(p => p.id === projectId) && !catalog?.state.error
+  const stop = watch(targetExists, valid => { if (!valid) controller.abort() }, { flush: 'sync' })
+  try {
+    if (!targetExists() || folder?.projectId && folder.projectId !== projectId) throw unavailable()
+    if (folder) {
+      const folderId = folder.id
+      const current = (await createFoldersClient(projectBase(props.apiBase, projectId)).list(signal)).find(item => item.id === folderId)
+      if (!current || (current.projectId && current.projectId !== projectId) || current.kind !== folder.kind || current.path !== folder.path
+        || (current.kind === 'remote' && folder.kind === 'remote' && (current.workdir.nodeId !== folder.workdir.nodeId || current.workdir.workdirId !== folder.workdir.workdirId))) {
+        throw new Error(t('Could not resolve the conversation folder. Retry.'))
+      }
+      folder = current
+    }
+    if (signal.aborted || !targetExists()) throw unavailable()
+    const resource = registry.draft(projectId, folder, false, draftOptions())
+    // The empty tab may have a locally selected location unknown to the registry.
+    // Reapply the explicit no-folder destination before handing over any content.
+    if (!folder && instances.has(resource.key)) resource.draftRevision = (resource.draftRevision ?? 0) + 1
+    const location = projectChatLocation(resource)
+    const path = router.resolve(location).fullPath
+    const selection = { resource, path }
+    pendingTopTab = selection
+    try {
+      if (route.fullPath !== path && await router.push(location)) throw unavailable()
+      if (route.fullPath !== path || signal.aborted || !targetExists()) throw unavailable()
+      automation.value = undefined
+      publish(resource)
+      await nextTick()
+    } finally {
+      if (pendingTopTab === selection) pendingTopTab = undefined
+      if (!resources.value.includes(resource)) registry.removeKey(resource.key)
+    }
+    const instance = instances.get(resource.key)
+    if (!instance || selected.value !== resource) throw unavailable()
+    const cancelOnNavigation = watch([() => route.fullPath, selected], () => controller.abort(), { flush: 'sync' })
+    try {
+      if (!await instance.prepareFirstMessage(signal)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
+    } finally { cancelOnNavigation() }
+    if (signal.aborted || route.fullPath !== path || !targetExists() || selected.value !== resource || resource.sessionId
+      || instance !== instances.get(resource.key) || !instance.submitFirstMessage(text, files, folder?.id)) {
+      throw new Error(t('The owning conversation draft is unavailable.'))
+    }
+    clearComposeDraft()
+    closeCompose()
+    void nextTick(() => { if (selected.value === resource) instance.focusConversation() })
+  } catch (cause) {
+    if (controller === handoff) composeError.value = controller.signal.aborted ? unavailable().message : cause instanceof Error ? cause.message : t('Please try again.')
+  } finally {
+    stop()
+    if (controller === handoff) { composingSend.value = false; handoff = undefined }
+  }
+}
 function openInspection(projectId: string, sessionId: string) {
   const existed = registry.resources.some(item => item.projectId === projectId && item.sessionId === sessionId)
   const resource = registry.session({ projectId, sessionId })
@@ -1024,15 +1113,15 @@ onMounted(() => {
   window.addEventListener('keydown', sidebarKeydown)
   window.addEventListener('keydown', sessionSearchKeydown)
   window.addEventListener('shadow:cycle-document-tab', nativeSessionSearch)
-  window.addEventListener('keydown', newConversationShortcut.keydown)
+  window.addEventListener('keydown', newConversationKeydown)
   window.addEventListener('keydown', projectNavigationKeydown)
 })
 onActivated(() => { keyboardActive.value = true })
-onDeactivated(() => { sessionSearchOpen.value = false; keyboardActive.value = false; newConversationShortcut.cancel(); closeSidebar(false) })
+onDeactivated(() => { sessionSearchOpen.value = false; keyboardActive.value = false; closeCompose(); closeSidebar(false) })
 onUnmounted(() => {
   keyboardActive.value = false
-  newConversationShortcut.cancel()
-  window.removeEventListener('keydown', newConversationShortcut.keydown)
+  closeCompose()
+  window.removeEventListener('keydown', newConversationKeydown)
   window.removeEventListener('keydown', projectNavigationKeydown)
   mutation?.abort(); sidebarObserver?.disconnect()
   window.removeEventListener('resize', measureSidebar)
@@ -1049,13 +1138,20 @@ onUnmounted(() => {
 .session-search-trigger { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 6px 8px; min-height: 36px; border: 1px solid var(--c-border); background: var(--c-bg-input); color: var(--c-text-secondary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .session-search-trigger:hover { background: var(--c-bg-muted); color: var(--c-text); }
 .session-search-trigger:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.session-search-trigger kbd { margin-left: auto; padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
+.compose-trigger kbd, .session-search-trigger kbd { margin-left: auto; padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
 @media (max-width: 700px), (pointer: coarse) { .session-search-trigger { min-height: 44px; } }
 .projects-workspace { display: flex; position: relative; flex: 1; min-width: 0; min-height: 0; height: 100%; }
 .projects-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 var(--projects-width, 270px); width: var(--projects-width, 270px); min-width: 0; min-height: 0; border-right: 1px solid var(--c-border); background: var(--c-bg-card); }
 .projects-sidebar.in-mobile-menu { flex: 1; width: 100%; border: 0; }
 .projects-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; gap: 8px; padding: 8px 12px; }
-.projects-heading h1 { margin: 0; min-width: 0; font-size: 15px; line-height: 20px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.compose-trigger { display: flex; align-items: center; flex: 1; min-width: 0; gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-row-inset); min-height: var(--sidebar-row-height); border: none; background: transparent; font: inherit; font-weight: 500; font-size: 13px; color: var(--c-text); cursor: pointer; }
+.compose-trigger:hover { background: var(--c-bg-muted); }
+.compose-trigger span:first-child { flex-shrink: 0; }
+.compose-trigger span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compose-trigger kbd { color: var(--c-text-secondary); }
+.project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
+.project-section-heading h1 { margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }
+@media (max-width: 700px), (pointer: coarse) { .compose-trigger { min-height: 44px; } }
 .projects-heading-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
 .project-add { display: grid; place-items: center; border: 0; width: var(--sidebar-action-size); height: var(--sidebar-action-size); padding: 0; color: var(--c-text); background: transparent; }
 .project-add:hover { background: var(--c-bg-muted); }

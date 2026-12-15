@@ -67,13 +67,13 @@
       </template>
       <section class="legacy-chats" :aria-labelledby="folderGrouped ? domId('legacy-chats-heading') : undefined">
         <TreeRow v-if="!folderGrouped" class="chat-new-row" button-class="chat-new" :icon-only="isRail"
-          :label="t('New conversation')" :ariaLabel="t('Start from scratch')" :button-attrs="{ 'aria-keyshortcuts': 'Control+N Meta+N' }" @select="startScratchDraft">
+          :label="t('New conversation')" :ariaLabel="projectName ? t('New chat in {projectName}', { projectName }) : t('New conversation')" :button-attrs="grouped ? undefined : { 'aria-keyshortcuts': 'Control+N Meta+N' }" @select="startScratchDraft">
           <template #icon><span class="i-lucide-plus" /></template>
-          <template v-if="!isRail" #meta><kbd class="chat-new-shortcut">Ctrl+N</kbd></template>
+          <template v-if="!grouped && !isRail" #meta><kbd class="chat-new-shortcut">Ctrl+N</kbd></template>
         </TreeRow>
         <div v-else class="chats-heading">
           <h3 :id="domId('legacy-chats-heading')" :class="{ 'rail-visually-hidden': isRail }">{{ t('Chats') }}</h3>
-          <HoverInfo text="Start from scratch"><template #default="{ triggerProps }">
+          <HoverInfo :text="projectName ? t('New chat in {projectName}', { projectName }) : t('New chat')"><template #default="{ triggerProps }">
             <button type="button" class="folder-action-button chat-add" v-bind="triggerProps" :aria-label="projectName ? t('New chat in {projectName}', { projectName: projectName }) : t('New chat')" @click="startScratchDraft"><span class="i-lucide-plus w-4 h-4" aria-hidden="true" /></button>
           </template></HoverInfo>
         </div>

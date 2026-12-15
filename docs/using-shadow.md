@@ -544,11 +544,20 @@ the Project Home, not a session's remote workdir.
 
 ## Conversation and files
 
-Press **Ctrl+N** (**Cmd+N** on macOS) in the project workspace to open a
-new conversation draft in the current Project. If the selected conversation
-belongs to a registered folder, the draft uses that same folder; otherwise it
-starts **From scratch**. Opening a draft does not send a message or allocate a
-session until the first send.
+Choose **New conversation** at the top of the sidebar or press **Ctrl+N**
+(**Cmd+N** on macOS) in the workbench. Write first. **Shift+Enter** inserts a
+line break. With multiple Projects, **Enter** opens a destination picker: type
+to filter by name or ID, use **↑/↓**, then **Enter** to send. **Escape** returns
+to the message. With a single Project, Enter sends there directly. You can also
+choose a Project and optionally a registered folder before sending. No model
+routes the message; the active tab's Project and folder are not inherited.
+
+Before submission, this composer holds text and files in the current window's
+memory, not in a Project draft. Closing and reopening it retains the unsent
+content and any explicit destination while the workspace is mounted, not across reloads. Files upload only
+after choosing a destination and submitting. A Project or folder's own new-chat
+action still opens a regular draft at that explicit destination. Chat rows with
+no selected folder omit the folder label.
 
 In an ordinary Web conversation, click the source session in a **Session
 progress** message or the recipient in a **Message to** card to open that
