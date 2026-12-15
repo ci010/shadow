@@ -1,3 +1,4 @@
+import { componentStyles } from './component-style-test-helper.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -65,7 +66,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   })
   assert.deepEqual(compiled.errors, [])
   const styles = compileStyle({
-    source: descriptor.styles.map(style => style.content).join('\n'),
+    source: componentStyles(descriptor),
     filename: 'ConversationRows.vue', id: 'data-v-fixture', scoped: true,
   })
   assert.deepEqual(styles.errors, [])

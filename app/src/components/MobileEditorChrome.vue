@@ -4,11 +4,11 @@
     <HoverInfo :text="t('Conversation and document actions')" v-slot="{ triggerProps }"><button v-bind="triggerProps" class="mobile-document-more" :aria-label="t('Conversation and document actions')" aria-haspopup="dialog" :aria-expanded="actionsOpen" @click="actionsOpen = true"><span class="i-lucide-ellipsis" aria-hidden="true" /></button></HoverInfo>
   </Teleport>
   <MobileSheet :open="viewsOpen" :label="t('Open views')" @update:open="viewsOpen = $event">
-    <div v-for="entry in entries" :key="entry.id" class="mobile-view-row"><button :aria-current="entry.id === current?.id ? 'page' : undefined" @click="groups.activate(entry.id); viewsOpen = false">{{ entry.label }}</button><HoverInfo v-if="entry.closable" :text="t('Close {value1}', { value1: entry.label })" v-slot="{ triggerProps }"><button class="mobile-view-close" v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: entry.label })" @click="groups.close(entry.id)"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo></div>
+    <div v-for="entry in entries" :key="entry.id" class="mobile-view-row"><button :aria-current="entry.id === current?.id ? 'page' : undefined" @click="groups.activate(entry.id); viewsOpen = false">{{ entry.label }}</button><HoverInfo v-if="entry.closable" :text="t('Close {value1}', { value1: entry.label })" v-slot="{ triggerProps }"><button class="mobile-view-close" v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: entry.label })" @click="groups.close(entry.id, { activateFallback: entry.projectId === projectId })"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo></div>
     <template v-for="group in otherProjectTabs" :key="group.id">
       <div v-for="entry in group.tabs" :key="entry.id" class="mobile-view-row">
         <button @click="emit('activateProjectTab', entry.id); viewsOpen = false">{{ group.name }} · {{ entry.label }}</button>
-        <HoverInfo v-if="entry.closable" :text="t('Close {value1}', { value1: entry.label })" v-slot="{ triggerProps }"><button class="mobile-view-close" v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: entry.label })" @click="groups.close(entry.id)"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo>
+        <HoverInfo v-if="entry.closable" :text="t('Close {value1}', { value1: entry.label })" v-slot="{ triggerProps }"><button class="mobile-view-close" v-bind="triggerProps" :aria-label="t('Close {value1}', { value1: entry.label })" @click="groups.close(entry.id, { activateFallback: entry.projectId === projectId })"><span class="i-lucide-x" aria-hidden="true" /></button></HoverInfo>
       </div>
     </template>
   </MobileSheet>

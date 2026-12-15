@@ -5,6 +5,7 @@
   "Choose a repository": "选择仓库",
   "Use project without a repository": "不指定仓库",
   "Could not load repositories. Go back and try again.": "无法加载仓库，请返回重试。",
+  "Enter to send · Shift+Enter for a new line": "Enter 发送 · Shift+Enter 换行",
   "Write a message…": "写下消息…",
   "Attach files": "添加附件",
   "Suggested focus": "建议关注",

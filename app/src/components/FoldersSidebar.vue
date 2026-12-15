@@ -66,11 +66,7 @@
       </section>
       </template>
       <section class="legacy-chats" :aria-labelledby="folderGrouped ? domId('legacy-chats-heading') : undefined">
-        <TreeRow v-if="!folderGrouped" class="chat-new-row" button-class="chat-new" :icon-only="isRail"
-          :label="t('New conversation')" :ariaLabel="projectName ? t('New chat in {projectName}', { projectName }) : t('New conversation')" :button-attrs="grouped ? undefined : { 'aria-keyshortcuts': 'Control+N Meta+N' }" @select="startScratchDraft">
-          <template #icon><span class="i-lucide-plus" /></template>
-          <template v-if="!grouped && !isRail" #meta><kbd class="chat-new-shortcut">Ctrl+N</kbd></template>
-        </TreeRow>
+        <NewConversationRow v-if="!folderGrouped" :project-name="projectName" :icon-only="isRail" :shortcut="!grouped" @select="startScratchDraft" />
         <div v-else class="chats-heading">
           <h3 :id="domId('legacy-chats-heading')" :class="{ 'rail-visually-hidden': isRail }">{{ t('Chats') }}</h3>
           <HoverInfo :text="projectName ? t('New chat in {projectName}', { projectName }) : t('New chat')"><template #default="{ triggerProps }">
@@ -152,6 +148,7 @@ import { sessionListMetadata } from '../session-list-metadata.ts'
 import FolderDialog from './FolderDialog.vue'
 import FolderSessionList from './FolderSessionList.vue'
 import TreeRow from './TreeRow.vue'
+import NewConversationRow from './NewConversationRow.vue'
 import SidebarResizer from './SidebarResizer.vue'
 import HoverInfo from './HoverInfo.vue'
 import OverlayTransition from './OverlayTransition.vue'
@@ -499,9 +496,6 @@ onUnmounted(() => { window.removeEventListener('storage', refreshDraftActivity);
 .bot-info-details { display: grid; gap: 12px; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--c-border-soft); }
 .bot-info-details dt { color: var(--c-text-muted); font-size: 12px; }
 .bot-info-details dd { margin: 2px 0 0; color: var(--c-text); font-size: 13px; }
-.chat-new-row { --tree-row-height: var(--sidebar-chat-row-height, 48px); transition: background-color 150ms ease; }
-.chat-new-shortcut { padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { .chat-new-row { transition: none; } }
 .chats-heading { display: flex; align-items: center; justify-content: flex-end; gap: var(--sidebar-heading-gap); min-height: var(--sidebar-row-height); margin-bottom: var(--sidebar-heading-gap); padding-inline: var(--sidebar-row-inset); }
 .chats-heading h3 { flex: 1; min-width: 0; margin: 0; padding-inline-start: calc(var(--sidebar-disclosure) + var(--sidebar-heading-gap)); font-size: 12px; line-height: 20px; font-weight: 500; color: var(--c-text-secondary); }
 .sidebar-note { margin: 8px 12px 16px; font-size: 12px; color: var(--c-text-secondary); line-height: 1.6; }

@@ -545,10 +545,11 @@ the Project Home, not a session's remote workdir.
 ## Conversation and files
 
 Choose **New conversation** at the top of the sidebar or press **Ctrl+N**
-(**Cmd+N** on macOS) in the workbench. Write first. **Shift+Enter** inserts a
-line break. With multiple Projects, **Enter** opens a destination picker: type
-to filter by name or ID, use **↑/↓**, then **Enter** to send. **Escape** returns
-to the message. With a single Project, Enter sends there directly. You can also
+(**Cmd+N** on macOS) to open or return to a **New conversation** tab. Write in
+the usual editor. **Shift+Enter** inserts a line break. With multiple Projects,
+**Enter** opens a menu next to the editor: type to filter by name or ID, use
+**↑/↓**, then **Enter** to send. **Escape** dismisses the menu without closing
+the tab. With a single Project, Enter sends there directly. You can also
 choose a Project and optionally a registered folder before sending. No model
 routes the message; the active tab's Project and folder are not inherited.
 

@@ -1,0 +1,20 @@
+.composer-context { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 10px; }
+.context-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 5px 4px 8px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-soft); color: var(--c-text-secondary); font-size: 12px; }
+.attachment-chip { max-width: min(100%, 240px); }
+.attachment-thumb { width: 24px; height: 24px; flex-shrink: 0; border-radius: var(--radius-control); object-fit: cover; }
+.attachment-reference { max-width: min(100%, 340px); padding-left: 5px; gap: 10px; }
+.attachment-reference .attachment-thumb { width: 72px; height: 48px; object-fit: contain; background: var(--c-bg); }
+.attachment-caption { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.context-chip .attachment-insert { display: grid; place-items: center; width: 32px; min-height: 32px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .context-chip .attachment-insert { width: 44px; min-height: 44px; }
+}
+.attachment-caption > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-reference-label { color: var(--c-text-secondary); font-size: 11px; }
+.attachment-source-path { color: var(--c-text-secondary); font-size: 11px; }
+.context-chip.attachment-reference button { width: 32px; min-height: 32px; }
+.context-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-icon { flex-shrink: 0; width: 17px; height: 17px; }
+.context-chip button { flex-shrink: 0; padding: 0 3px; border: 0; background: transparent; color: var(--c-text-secondary); font-size: 17px; cursor: pointer; }
+.context-chip .attachment-preview { display: grid; place-items: center; width: auto; min-height: 0; padding: 0; cursor: zoom-in; }
+.context-chip button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }

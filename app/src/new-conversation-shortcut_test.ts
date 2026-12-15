@@ -28,7 +28,7 @@ test('only the active workspace owns the new conversation shortcut', () => {
   assert.match(workspace, /creating.value \|\| hasVisibleNewConversationOverlay\(document.querySelectorAll/)
   assert.match(workspace, /aria-modal.*dialog\[open\].*role=.*menu/)
   assert.match(workspace, /!keyboardActive.value \|\| !props.visible/)
-  assert.match(workspace, /onDeactivated\(\(\) => \{[^}]*keyboardActive.value = false; closeCompose\(\)/)
+  assert.match(workspace, /onDeactivated\(\(\) => \{[^}]*keyboardActive.value = false; cancelHandoff\(\)/)
   assert.equal(workspace.match(/addEventListener\('keydown', newConversationKeydown\)/g)?.length, 1)
   assert.match(workspace, /removeEventListener\('keydown', newConversationKeydown\)/)
   for (const component of ['ProjectGroup', 'FoldersSidebar']) {

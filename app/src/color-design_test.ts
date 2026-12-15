@@ -1,3 +1,4 @@
+import { componentStyles } from './component-style-test-helper.ts'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -33,7 +34,7 @@ const components = new Map(await Promise.all([
   const filename = `${name}.vue`
   const { descriptor, errors } = parse(await readFile(new URL(`./components/${filename}`, import.meta.url), 'utf8'))
   assert.deepEqual(errors, [], `${filename} parses`)
-  return [name, stylesheet(descriptor.styles.map(style => style.content).join('\n'), filename)] as const
+  return [name, stylesheet(componentStyles(descriptor), filename)] as const
 })))
 
 function declarations(sheet: Sheet, selector: string): Declarations {

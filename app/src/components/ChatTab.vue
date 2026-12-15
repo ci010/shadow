@@ -58,15 +58,13 @@
     <!-- Chat area -->
     <div class="chat-panel" :class="{ 'is-draft': !activeSessionId, 'mobile-chat': mobileLayout, 'is-embedded': embedded }">
       <slot name="notice" />
-      <div v-if="!activeSessionId" class="draft-heading">
-        <h1>{{ t('What would you like to work on?') }}</h1>
-        <p v-if="projectName" class="draft-scratch">{{ projectName }}</p>
-        <div v-if="(installation.mode === 'main' || installation.mainWorkspace === true)" class="draft-location">
+      <DraftHeading v-if="!activeSessionId" :project-name="projectName">
+        <template v-if="installation.mode === 'main' || installation.mainWorkspace === true" #default>
           <ExecutionLocationSelector ref="executionLocationSelector" :empty-label="t('Execution location')" show-shortcuts :folder-sessions="allSessions"
             :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :selected="draftRemote" :folder="draft.folder"
             :disabled="preparingSend || pickingContext || savingSettings" @select="selectExecutionLocation" />
-        </div>
-      </div>
+        </template>
+      </DraftHeading>
       <!-- Draft documents use FileWorkbench's outer document scroller. -->
       <template v-if="activeSessionId">
         <div v-show="!mobileLayout || previousPhysicalId || viewingPhysicalId || automationConversation" class="conversation-heading-row">
@@ -390,20 +388,8 @@
             :active="paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
             @complete="completeSessionReference" />
           <input ref="attachmentInput" class="composer-file-input" type="file" :accept="remoteConversation ? remoteChatAccept : undefined" multiple @change="handleAttachmentInput" @cancel="closeAttachmentPicker">
-          <div v-if="pendingAttachments.length" class="composer-context composer-attachments" :aria-label="t('Attached files')">
-            <span v-for="attachment in pendingAttachments" :key="attachment.key" class="context-chip attachment-chip" :class="{ 'attachment-reference': attachment.sourceKey }" :title="attachment.source?.path ?? attachment.file.name">
-              <button v-if="attachment.previewUrl" type="button" class="attachment-preview" aria-haspopup="dialog" :aria-label="t('View image: {name}', { name: attachment.file.name })"
-                @click="openImagePreview({ src: attachment.previewUrl, name: attachment.file.name, trigger: $event.currentTarget as HTMLButtonElement })">
-                <img :src="attachment.previewUrl" class="attachment-thumb" :alt="attachment.file.name">
-              </button>
-              <span v-else class="context-icon i-lucide-paperclip" aria-hidden="true" />
-              <span class="attachment-caption"><span>{{ attachment.file.name }}</span><span v-if="attachment.sourceKey" class="attachment-reference-label">{{ t('Image reference') }}</span><span v-if="attachment.source" class="attachment-source-path">{{ attachment.source.path }}</span></span>
-              <HoverInfo v-if="attachment.kind === 'image'" :text="t('Insert image reference')" v-slot="{ triggerProps }">
-                <button v-bind="triggerProps" type="button" class="attachment-insert" :disabled="submissionBusy" :aria-label="t('Insert reference to {name}', { name: attachment.file.name })" @click="insertImageReference(attachment)"><span class="i-lucide-text-cursor-input w-3.5 h-3.5" aria-hidden="true" /></button>
-              </HoverInfo>
-              <button :disabled="submissionBusy" :aria-label="t('Remove {name}', { name: attachment.file.name })" @click="removePendingAttachment(attachment.key)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
-            </span>
-          </div>
+          <ComposerAttachments :attachments="pendingAttachments" :busy="submissionBusy" allow-insert
+            @preview="openImagePreview" @insert="insertImageReference" @remove="removePendingAttachment" />
           <div v-if="!inlineAsk && selectedWorkflowReference" class="composer-context" role="status" :aria-label="t('Current selection')">
             <span class="context-chip">
               <span class="context-icon i-lucide-workflow" aria-hidden="true" />
@@ -617,6 +603,8 @@ import SessionDeleteDialog from './SessionDeleteDialog.vue'
 import type { SessionDeletionTarget } from '../session-deletion.ts'
 import ModelSelector from './ModelSelector.vue'
 import ComposerPopover from './ComposerPopover.vue'
+import DraftHeading from './DraftHeading.vue'
+import ComposerAttachments from './ComposerAttachments.vue'
 import ReferenceComposer from './ReferenceComposer.vue'
 import type { ComposerInput } from '../composer-references.ts'
 import AudioSetupButton from './AudioSetupButton.vue'
@@ -4384,12 +4372,6 @@ function resendLastMessage() {
 .chat-workspace.is-managed { grid-template-columns: minmax(0, 1fr); }
 .is-embedded :deep(.session-heading) { padding: 4px 8px; }
 .chat-panel.is-draft { flex: 0 0 auto; }
-.draft-heading { flex-shrink: 0; box-sizing: border-box; width: min(100%, 720px); padding: 0 24px; margin: 0 auto 30px; text-align: center; color: var(--c-text); }
-.draft-heading h1 { margin: 0 0 10px; font-size: clamp(19px, 2vw, 26px); font-weight: 500; letter-spacing: -.025em; }
-.draft-heading p { margin: 0; color: var(--c-text-secondary); font-size: 13px; line-height: 1.6; }
-.draft-location { display: flex; justify-content: center; margin-top: 14px; }
-.draft-location :deep(.composer-control) { min-height: 38px; padding: 8px 14px; gap: 8px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-card); font-size: 13px; }
-.draft-heading .draft-scratch { margin-top: 14px; }
 .draft-io { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 18px; }
 .chat-history { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
 /* Keep row state/searchable DOM, but do not lay out every retained Markdown
@@ -4438,27 +4420,6 @@ function resendLastMessage() {
 .chat-working :deep(.activity-label) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-working :deep(.activity-symbol) { flex: 0 0 16px; }
 .chat-working :deep(.working-wave) { flex: 0 0 auto; }
-.chat-composer { flex: 0 0 auto; min-width: 0; width: calc(100% - 40px); max-width: var(--conversation-max-width); margin: 12px auto 16px; }
-.composer-box { container: chat-composer / inline-size; padding: 12px 12px 9px; border: 1px solid var(--c-border); border-radius: var(--radius-overlay); background: var(--c-bg-input); transition: border-color .15s ease; }
-.composer-box:focus-within, .composer-box:has(.composer-control[aria-expanded="true"]) { border-color: var(--c-blue); }
-.composer-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.composer-input { display: flex; min-width: 0; }
-.composer-input textarea { display: block; box-sizing: border-box; width: 100%; min-width: 0; min-height: 78px; max-height: min(240px, 28dvh); overflow-y: auto; resize: none; padding: 3px 4px 10px; border: 0; outline: 0; background: transparent; color: var(--c-text); font: inherit; font-size: 14px; line-height: 1.6; }
-.composer-input textarea::placeholder { color: var(--c-text-secondary); }
-.composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; min-width: 0; }
-.composer-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: calc(100% - 82px); }
-.composer-send { flex-shrink: 0; }
-.composer-box.attachment-drop-target { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-.composer-send { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-control); background: var(--c-primary-bg); color: var(--c-text-on-primary); cursor: pointer; }
-.composer-send:disabled { opacity: .35; cursor: not-allowed; }
-.composer-send:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
-.composer-queue { background: var(--c-bg-muted); color: var(--c-text); border: 1px solid var(--c-border-hover); }
-.composer-queue:hover:not(:disabled) { background: var(--c-selection-bg); }
-.composer-reply-context { display: flex; align-items: center; gap: 8px; margin: 0 4px 10px; color: var(--c-text-secondary); font-size: 12px; font-weight: 600; line-height: 1.5; }
-.composer-reply-context > span:first-child { flex-shrink: 0; margin-top: 1px; }
-.composer-answering { border-color: var(--c-border-hover); }
-.composer-answering .composer-reply-context > span:first-child { color: var(--c-blue); }
-.composer-stop:disabled { opacity: .65; cursor: not-allowed; }
 .resume-bar { display: flex; align-items: center; gap: 16px; padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--c-border-hover); border-radius: var(--radius-surface); background: var(--c-bg); color: var(--c-text); }
 .resume-bar p { margin: 4px 0 0; font-size: 12px; line-height: 1.45; }
 .resume-bar { flex-wrap: wrap; }
@@ -4476,50 +4437,14 @@ function resendLastMessage() {
 .resume-button { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 36px; padding: 8px 12px; border: 0; border-radius: var(--radius-control); background: var(--c-primary-bg); color: var(--c-text-on-primary); cursor: pointer; }
 .resume-button:disabled { opacity: .5; cursor: not-allowed; }
 .resume-button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.composer-send:focus-visible, .context-action:focus-visible, .context-chip button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.composer-context { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 10px; }
-.context-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 5px 4px 8px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-soft); color: var(--c-text-secondary); font-size: 12px; }
-.attachment-chip { max-width: min(100%, 240px); }
-.attachment-thumb { width: 24px; height: 24px; flex-shrink: 0; border-radius: var(--radius-control); object-fit: cover; }
-.attachment-reference { max-width: min(100%, 340px); padding-left: 5px; gap: 10px; }
-.attachment-reference .attachment-thumb { width: 72px; height: 48px; object-fit: contain; background: var(--c-bg); }
-.attachment-caption { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.context-chip .attachment-insert { display: grid; place-items: center; width: 32px; min-height: 32px; }
-@media (max-width: 700px), (pointer: coarse) {
-  .context-chip .attachment-insert { width: 44px; min-height: 44px; }
-}
-.attachment-caption > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-reference-label { color: var(--c-text-secondary); font-size: 11px; }
-.attachment-source-path { color: var(--c-text-secondary); font-size: 11px; }
-.context-chip.attachment-reference button { width: 32px; min-height: 32px; }
 .gltf-reference-context { max-height: min(9rem, 24dvh); overflow-y: auto; padding-top: 4px; }
 .gltf-reference-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gltf-reference-label:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.context-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.context-icon { flex-shrink: 0; width: 17px; height: 17px; }
-.context-chip button { flex-shrink: 0; padding: 0 3px; border: 0; background: transparent; color: var(--c-text-secondary); font-size: 17px; cursor: pointer; }
-.context-chip .attachment-preview { display: grid; place-items: center; width: auto; min-height: 0; padding: 0; cursor: zoom-in; }
 .prose :deep([data-image-preview]) { cursor: zoom-in; }
 .prose :deep([data-image-preview]:focus-visible) { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .context-action { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .context-action:hover { background: var(--c-bg-muted); }
 .context-action:disabled { opacity: .5; cursor: not-allowed; }
-.composer-error { margin: 8px 4px; color: var(--c-error); font-size: 12px; overflow-wrap: anywhere; }
-.composer-submit { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 10px; margin-left: auto; min-width: 74px; max-width: 100%; container: composer-submit / inline-size; }
-.composer-hint { min-width: 0; white-space: nowrap; text-align: right; color: var(--c-text-secondary); font-size: 11px; line-height: 1.4; }
-@container composer-submit (max-width: 320px) {
-  .composer-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
-}
-@container chat-composer (max-width: 560px) {
-  .composer-controls { flex: 1 1 auto; flex-wrap: nowrap; }
-  .composer-controls :deep(.composer-control:has(.model-label)) { min-width: 0; max-width: 100%; }
-  .composer-controls :deep(.model-label) { min-width: 0; max-width: 160px; }
-  .composer-controls :deep(.model-account) { display: none; }
-  .composer-submit { flex: 0 0 auto; }
-  .composer-hint, .composer-submit :deep(.audio-input > span[role="status"]) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
-  .composer-submit :deep(.audio-input) { min-width: 0; }
-  .composer-submit :deep(.audio-input > span[role="alert"]) { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
 .mobile-sessions-toggle { display: none; }
 .mobile-sidebar-backdrop { display: none; }
 @media (max-width: 700px) {
@@ -4529,11 +4454,8 @@ function resendLastMessage() {
   .mobile-sessions-open .sessions-sidebar { display: flex; }
   .mobile-sidebar-backdrop { display: block; position: absolute; inset: 36px 0 0; z-index: 11; border: 0; background: rgb(0 0 0 / 25%); }
   .mobile-sessions-toggle { display: block; position: absolute; top: 6px; left: 8px; z-index: 13; }
-  .draft-heading { margin-bottom: 18px; }
   .session-status-row { width: calc(100% - 24px); }
   .chat-working-detail { display: none; }
-  .chat-composer { width: calc(100% - 24px); margin-bottom: 12px; }
-  .composer-controls { gap: 0; }
 }
 .retry-row {
   margin-top: 0.5rem;
@@ -4649,18 +4571,8 @@ function resendLastMessage() {
 .mobile-chat .chat-message-list { width: auto; margin-inline: max(8px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px))) max(8px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px))); }
 .mobile-chat .chat-bubble { box-sizing: border-box; max-width: 100%; }
 .mobile-chat .chat-user { max-width: 92%; }
-.mobile-chat .session-status-row, .mobile-chat .chat-composer { width: calc(100% - max(8px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px))) - max(8px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))); }
-.mobile-chat .chat-composer { margin: 8px auto max(8px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
 .mobile-history summary { min-height: 44px; box-sizing: border-box; padding: 12px 10px; font-size: 14px; cursor: pointer; }
 .mobile-history summary:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-.mobile-chat .composer-box { position: relative; padding: 8px; }
-.mobile-chat .composer-input textarea { min-height: 44px; max-height: min(200px, 28dvh); padding: 10px 0; font-size: 16px; line-height: 1.5; }
-.mobile-chat .composer-toolbar { position: static; margin-top: 4px; pointer-events: none; }
-.mobile-chat .composer-controls { pointer-events: auto; flex: 0 0 44px; max-width: 44px; }
-.mobile-chat .composer-submit { pointer-events: auto; flex: 0 0 auto; max-width: none; container: none; }
-.mobile-chat .composer-send, .mobile-chat .composer-controls :deep(> .composer-control) { width: 44px; height: 44px; min-height: 44px; padding: 0; justify-content: center; }
-.mobile-chat .composer-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.mobile-chat .composer-context { margin-inline: 0; }
 .mobile-message-settings { display: flex; flex-direction: column; padding-top: 8px; border-top: 1px solid var(--c-border); }
 .mobile-composer-note { margin: 4px 0; color: var(--c-text-secondary); font-size: 12px; line-height: 1.5; }
 .mobile-message-settings :deep(.composer-control), .mobile-message-settings .context-action { width: 100%; min-height: 44px; justify-content: flex-start; font-size: 14px; }
@@ -4905,3 +4817,5 @@ function resendLastMessage() {
   border-color: #aaa;
 }
 </style>
+<style scoped src="./composer-chips.css"></style>
+<style scoped src="./chat-composer.css"></style>

@@ -1,3 +1,4 @@
+import { componentStyles } from './component-style-test-helper.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -21,7 +22,7 @@ test('rendered scrollbars follow radius tokens and composer hints yield to contr
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const styles = await readFile(new URL('./styles.css', import.meta.url), 'utf8')
   const { descriptor } = parse(await readFile(new URL('./components/ChatTab.vue', import.meta.url), 'utf8'))
-  const composer = compileStyle({ source: descriptor.styles.map(style => style.content).join('\n'), filename: 'ChatTab.vue', id: 'data-v-fixture', scoped: true })
+  const composer = compileStyle({ source: componentStyles(descriptor), filename: 'ChatTab.vue', id: 'data-v-fixture', scoped: true })
   assert.deepEqual(composer.errors, [])
   const hints = [...descriptor.template!.content.matchAll(/'(Enter to send[^']*)'/g)].map(match => match[1])
   assert.equal(hints.length, 2, 'Exercise the actual idle and busy shortcut descriptions')

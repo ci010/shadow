@@ -1,3 +1,4 @@
+import { componentStyles } from './component-style-test-helper.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -44,7 +45,7 @@ test('Knowledge and conversation controls preserve layout, navigation and global
       resolveId: id => ['/navigation-fixture.ts', '/composer-actions.js', '/composer-style.css'].includes(id) ? `\0${id}` : undefined,
       load(id) {
         if (id === '\0/composer-actions.js') return compiledActions.code
-        if (id === '\0/composer-style.css') return descriptor.styles.map(style => style.content).join('\n')
+        if (id === '\0/composer-style.css') return componentStyles(descriptor)
         if (id !== '\0/navigation-fixture.ts') return
         return `import 'uno.css'; import '/src/styles.css';
           import '/composer-style.css';

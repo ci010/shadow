@@ -75,7 +75,7 @@ test('activity labels respect minute, hour and date boundaries in the current lo
 test('unified new row starts scratch while grouped retains its heading; metadata uses chips and a cleaned clock', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
   const list = readFileSync(new URL('./components/FolderSessionList.vue', import.meta.url), 'utf8')
-  assert.match(sidebar, /<TreeRow v-if="!folderGrouped"[\s\S]*?@select="startScratchDraft"/)
+  assert.match(sidebar, /<NewConversationRow v-if="!folderGrouped"[\s\S]*?@select="startScratchDraft"/)
   assert.match(sidebar, /<div v-else class="chats-heading">/)
   assert.match(sidebar, /function startScratchDraft\(\) \{\s*selectedFolderId.value = ''\s*emit\('scratch'\)/)
   assert.match(sidebar, /function deactivate\(\) \{\s*stopActivityClock\(\)/)
@@ -91,16 +91,17 @@ test('new action is neutral and left aligned with no inline sorting control', ()
   assert.doesNotMatch(sidebar, /class="chat-sort"/)
   assert.match(sidebar, /const chatSort = 'time' as const/)
   assert.doesNotMatch(sidebar, /chatSort.value|prefs.sort/)
-  assert.match(sidebar, /button-class="chat-new" :icon-only="isRail"/)
-  assert.match(sidebar, /<kbd class="chat-new-shortcut">Ctrl\+N<\/kbd>/)
+  const action = readFileSync(new URL('./components/NewConversationRow.vue', import.meta.url), 'utf8')
+  assert.match(sidebar, /:icon-only="isRail" :shortcut="!grouped"/)
+  assert.match(action, /<kbd class="chat-new-shortcut"[^>]*>Ctrl\+N<\/kbd>/)
   const row = readFileSync(new URL('./components/TreeRow.vue', import.meta.url), 'utf8')
   assert.match(row, /text-align: left/)
   assert.match(row, /background: transparent/)
-  assert.match(sidebar, /prefers-reduced-motion: reduce/)
+  assert.match(action, /prefers-reduced-motion: reduce/)
 })
 
 test('folder and keyboard chips follow app radius tokens and retain neutral, distinct treatments', () => {
-  const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
+  const sidebar = readFileSync(new URL('./components/NewConversationRow.vue', import.meta.url), 'utf8')
   const list = readFileSync(new URL('./components/SessionListItem.vue', import.meta.url), 'utf8')
   const kbd = sidebar.match(/\.chat-new-shortcut \{([^}]+)\}/)![1]
   const chip = list.match(/\.session-folder-chip \{([^}]+)\}/)![1]

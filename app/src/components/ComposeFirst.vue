@@ -1,19 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { hostBase, projectBase } from '../api-url.ts'
 import { composeCursor, filterComposeProjects, resolveComposeTarget, type ComposeTarget } from '../compose-first.ts'
 import { createFoldersClient, type FolderRecord } from '../folders-client.ts'
 import { t } from '../i18n.ts'
 import type { ProjectRecord } from '../projects.ts'
+import { appendChatAttachments, revokeChatAttachmentPreviews, type PendingChatAttachment } from '../chat-attachments.ts'
+import type { ComposerInput } from '../composer-references.ts'
+import { useMobileChrome } from '../composables/useMobileChrome.ts'
+import type { ImagePreview } from '../image-viewer.ts'
+import DraftHeading from './DraftHeading.vue'
+import ComposerAttachments from './ComposerAttachments.vue'
+import ReferenceComposer from './ReferenceComposer.vue'
+import HoverInfo from './HoverInfo.vue'
+import ImageViewer from './ImageViewer.vue'
 
+const mobile = useMobileChrome()
 const props = defineProps<{
-  apiBase: string; projects: ProjectRecord[]; busy: boolean; error: string; modelValue: string; files: File[]
+  active: boolean; apiBase: string; projects: ProjectRecord[]; busy: boolean; error: string; modelValue: string; files: File[]
 }>()
 const emit = defineEmits<{
-  'update:modelValue': [value: string]; 'update:files': [value: File[]]; close: []; submit: [target: ComposeTarget]
+  'update:modelValue': [value: string]; 'update:files': [value: File[]]; submit: [target: ComposeTarget]
 }>()
-const dialog = ref<HTMLDialogElement>()
-const editor = ref<HTMLTextAreaElement>()
+const surface = ref<HTMLElement>()
+const menu = ref<HTMLElement>()
+const editor = ref<ComposerInput>()
 const search = ref<HTMLInputElement>()
 const upload = ref<HTMLInputElement>()
 const listId = useId()
@@ -21,7 +32,7 @@ const page = ref<'edit' | 'project' | 'send' | 'folder'>('edit')
 const target = defineModel<ComposeTarget>('target')
 const resolved = computed(() => resolveComposeTarget(props.projects, target.value))
 const project = computed(() => props.projects.find(p => p.id === resolved.value?.projectId))
-const ready = computed(() => !props.busy && (!!props.modelValue.trim() || props.files.length > 0))
+const ready = computed(() => props.active && !props.busy && (!!props.modelValue.trim() || props.files.length > 0))
 const heading = computed(() => {
   switch (page.value) {
     case 'edit': return t('New chat')
@@ -42,19 +53,30 @@ watch(activeId, id => {
 }, { flush: 'post' })
 
 function pickProject(intent: 'project' | 'send') {
+  if (!props.active || props.busy) return
+  if (editor.value?.closest('.reference-composer') === document.activeElement) rememberSelection()
   query.value = ''
   cursor.value = project.value?.id ?? results.value[0]?.id
   page.value = intent
-  nextTick(() => search.value?.focus())
+  nextTick(() => { if (props.active) search.value?.focus() })
 }
+let selection: [number, number] | undefined
+function rememberSelection() {
+  const input = editor.value
+  if (input && !input.disabled && page.value === 'edit') selection = [input.selectionStart, input.selectionEnd]
+}
+function focus() {
+  if (!props.active || props.busy) return
+  if (page.value !== 'edit') return (search.value ?? menu.value)?.focus()
+  if (editor.value?.closest('.reference-composer') === document.activeElement) return
+  editor.value?.focus()
+  editor.value?.closest('.reference-composer')?.scrollIntoView({ block: 'nearest' })
+  if (selection) editor.value?.setSelectionRange(...selection)
+}
+defineExpose({ focus })
 function edit() {
   page.value = 'edit'
-  nextTick(() => editor.value?.focus())
-}
-function back() {
-  if (props.busy) return
-  if (page.value === 'edit') emit('close')
-  else edit()
+  nextTick(focus)
 }
 function submit() {
   if (!ready.value) return
@@ -63,8 +85,8 @@ function submit() {
   emit('submit', resolved.value)
 }
 function choose(id: string) {
-  if (props.busy || !results.value.some(p => p.id === id)) return
-  const destination = target.value?.projectId === id ? target.value : { projectId: id }
+  if (!props.active || props.busy || !results.value.some(p => p.id === id)) return
+  const destination = resolved.value?.projectId === id ? resolved.value : { projectId: id }
   target.value = destination
   const send = page.value === 'send'
   edit()
@@ -76,10 +98,10 @@ const folders = shallowRef<FolderRecord[]>([])
 const loading = ref(false)
 const failed = ref(false)
 function pickFolder() {
-  if (!resolved.value) return
+  if (!props.active || props.busy || !resolved.value) return
   target.value = resolved.value // Pin the project even if it was the sole project.
   page.value = 'folder'
-  nextTick(() => dialog.value?.querySelector<HTMLButtonElement>('header button')?.focus())
+  nextTick(focus)
 }
 watch([page, () => props.apiBase, () => project.value?.id], async ([view, base, id], _, cleanup) => {
   folders.value = []
@@ -99,12 +121,12 @@ watch([page, () => props.apiBase, () => project.value?.id], async ([view, base, 
   }
 })
 function chooseFolder(folder?: FolderRecord) {
-  if (props.busy || !project.value || (folder && !folders.value.includes(folder))) return
+  if (!props.active || props.busy || !project.value || (folder && !folders.value.includes(folder))) return
   target.value = { projectId: project.value.id, ...(folder && { folder }) }
   edit()
 }
 function attach(files: File[]) {
-  if (!props.busy && files.length) emit('update:files', [...props.files, ...files])
+  if (props.active && !props.busy && files.length) emit('update:files', [...props.files, ...files])
 }
 function paste(event: ClipboardEvent) {
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'))
@@ -112,116 +134,169 @@ function paste(event: ClipboardEvent) {
   if (!event.clipboardData?.getData('text/plain')) event.preventDefault()
   attach(images)
 }
+const attachments = shallowRef<PendingChatAttachment[]>([])
+const preview = shallowRef<ImagePreview>()
+// Keep File[] as the sole draft state. Object URLs exist only for local previews.
+watch(() => props.files, files => {
+  preview.value = undefined
+  revokeChatAttachmentPreviews(attachments.value)
+  attachments.value = appendChatAttachments([], files)
+}, { immediate: true })
+onBeforeUnmount(() => revokeChatAttachmentPreviews(attachments.value))
+function remove(key: string) {
+  if (!props.busy) emit('update:files', attachments.value.filter(item => item.key !== key).map(item => item.file))
+}
+
 const composing = ref(false)
+watch(() => props.active, active => {
+  if (active) return
+  page.value = 'edit'
+  preview.value = undefined
+  composing.value = false
+})
+watch(page, (view, _, cleanup) => {
+  if (view === 'edit') return
+  function dismiss(event: Event) {
+    if (!menu.value?.contains(event.target as Node)) page.value = 'edit'
+  }
+  // Stay below the composer. When even a single result won't fit, scroll the
+  // draft pane just enough to show the menu instead of covering the message.
+  const observer = new ResizeObserver(() => {
+    const panel = menu.value, pane = surface.value
+    if (!panel || !pane) return
+    const available = pane.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8
+    panel.style.maxHeight = `${Math.min(340, Math.max(190, available))}px`
+    panel.scrollIntoView({ block: 'nearest' })
+  })
+  if (surface.value) observer.observe(surface.value)
+  document.addEventListener('pointerdown', dismiss, true)
+  document.addEventListener('focusin', dismiss, true)
+  cleanup(() => {
+    observer.disconnect()
+    document.removeEventListener('pointerdown', dismiss, true)
+    document.removeEventListener('focusin', dismiss, true)
+  })
+})
 function keydown(event: KeyboardEvent) {
-  if (composing.value || event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Escape') {
+  if (!props.active || composing.value || event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Escape' && page.value !== 'edit') {
     event.preventDefault()
-    if (!event.repeat) back()
+    event.stopPropagation()
+    edit()
   } else if (event.key === 'Enter') {
-    if (event.shiftKey && event.target === editor.value) return
-    if (event.repeat) return event.preventDefault()
-    if (event.target !== editor.value && event.target !== search.value) return
+    if (event.repeat && !event.shiftKey) return event.preventDefault()
+    if (event.target !== search.value) return
     event.preventDefault()
-    if (event.shiftKey) return
-    if (event.target === editor.value) submit()
-    else if (cursor.value) choose(cursor.value)
+    if (!event.shiftKey && cursor.value) choose(cursor.value)
   } else if (event.target === search.value && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault()
     cursor.value = composeCursor(results.value.map(p => p.id), cursor.value, event.key === 'ArrowDown' ? 1 : -1)
   }
 }
-onMounted(() => { dialog.value?.showModal(); editor.value?.focus() })
-onBeforeUnmount(() => dialog.value?.close())
+function editorKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || composing.value || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (!event.repeat) submit()
+}
 </script>
 
 <template>
-  <dialog ref="dialog" class="compose-first" :aria-label="heading" :aria-busy="busy"
-    @keydown.stop="keydown" @cancel.prevent="!composing && back()"
-    @compositionstart="composing = true" @compositionend="composing = false">
-    <header>
-      <h2>{{ heading }}</h2>
-      <button :disabled="busy" @click="back">{{ page === 'edit' ? t('Close') : t('Back') }}</button>
-    </header>
-    <div v-show="page === 'edit'">
-      <textarea ref="editor" autofocus :aria-label="t('Message')" :placeholder="t('Write a message…')"
-        :value="modelValue" :readonly="busy" @input="emit('update:modelValue', editor!.value)" @paste="paste" />
-      <input ref="upload" type="file" multiple hidden @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
-      <div v-if="files.length" class="files">
-        <div v-for="(file, i) in files" :key="i" class="row">
-          <span>{{ file.name }}</span>
-          <button :disabled="busy" :aria-label="t('Remove {name}', { name: file.name })"
-            @click="emit('update:files', files.filter((_, n) => n !== i))">{{ t('Remove') }}</button>
+  <section ref="surface" class="compose-first" :class="{ 'mobile-chat': mobile?.enabled.value }" :aria-label="t('New chat')" :aria-busy="busy"
+    @keydown="keydown" @compositionstart="composing = true" @compositionend="composing = false">
+    <DraftHeading>
+      <button class="composer-control project" :disabled="busy" :aria-expanded="page === 'project'" @click="pickProject('project')">
+        <span class="i-lucide-layers w-4 h-4" aria-hidden="true" /><span>{{ project?.name ?? t('Choose a project') }}</span>
+        <span class="i-lucide-chevron-down w-4 h-4" aria-hidden="true" />
+      </button>
+      <button v-if="project" class="composer-control repo" :disabled="busy" :aria-expanded="page === 'folder'" @click="pickFolder">
+        <span class="i-lucide-folder w-4 h-4" aria-hidden="true" /><span>{{ target?.folder?.name ?? t('Choose a repository') }}</span>
+        <span class="i-lucide-chevron-down w-4 h-4" aria-hidden="true" />
+      </button>
+    </DraftHeading>
+    <div class="chat-composer">
+      <div class="composer-box">
+        <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
+          @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
+        <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
+        <div class="composer-input">
+          <ReferenceComposer ref="editor" :model-value="modelValue" :disabled="busy" role="textbox"
+            :aria-label="t('Message')" :placeholder="t('Write a message…')" @update:model-value="emit('update:modelValue', $event)"
+            @keydown="editorKeydown" @blur="rememberSelection" @paste.capture="paste" />
+        </div>
+        <div class="composer-toolbar">
+          <div class="composer-controls">
+            <HoverInfo :text="t('Attach files')" v-slot="{ triggerProps }">
+              <button v-bind="triggerProps" class="composer-control" :aria-label="t('Attach files')" :disabled="busy" @click="upload?.click()">
+                <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
+              </button>
+            </HoverInfo>
+          </div>
+          <div class="composer-submit">
+            <span class="composer-hint" role="status">{{ busy ? t('Sending...') : t('Enter to send · Shift+Enter for a new line') }}</span>
+            <HoverInfo :text="t('Send message')" v-slot="{ triggerProps }">
+              <button v-bind="triggerProps" class="composer-send send" :disabled="!ready" :aria-label="t('Send message')" @click="submit">
+                <span class="i-lucide-arrow-up w-5 h-5" aria-hidden="true" />
+              </button>
+            </HoverInfo>
+          </div>
         </div>
       </div>
-      <footer>
-        <button class="project" :disabled="busy" @click="pickProject('project')">{{ project?.name ?? t('Choose a project') }}</button>
-        <button v-if="project" class="repo" :disabled="busy" @click="pickFolder">{{ target?.folder?.name ?? t('Choose a repository') }}</button>
-        <button :disabled="busy" @click="upload?.click()">{{ t('Attach files') }}</button>
-        <button class="send" :disabled="!ready" @click="submit">{{ busy ? t('Sending...') : t('Send message') }}</button>
-      </footer>
+      <p v-if="error" class="composer-error" role="alert">{{ error }}</p>
+      <div v-if="page !== 'edit'" ref="menu" tabindex="-1" class="destination-menu" :class="{ sending: page === 'send' }">
+        <strong>{{ heading }}</strong>
+        <template v-if="page === 'folder'">
+          <button v-if="target?.folder" :disabled="busy" @click="chooseFolder()">{{ t('Use project without a repository') }}</button>
+          <p v-if="failed" role="alert">{{ t('Could not load repositories. Go back and try again.') }}</p>
+          <p v-else-if="loading" role="status">{{ t('Loading…') }}</p>
+          <p v-else-if="!folders.length">{{ t('No folders') }}</p>
+          <div class="options">
+            <button v-for="folder in folders" :key="folder.id" :disabled="busy" @click="chooseFolder(folder)">
+              {{ folder.name }} <small>{{ folder.path }}</small>
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <input ref="search" v-model="query" type="text" role="combobox" autocomplete="off" :disabled="busy"
+            :aria-label="t('Search projects')" :placeholder="t('Search projects')" aria-expanded="true"
+            :aria-controls="listId" :aria-activedescendant="activeId" />
+          <div :id="listId" role="listbox" class="options" :aria-label="heading">
+            <button v-for="(p, i) in results" :id="`${listId}-${i}`" :key="p.id" role="option" tabindex="-1"
+              :aria-selected="i === index" :disabled="busy" @mousedown.prevent @click="choose(p.id)">
+              {{ p.name }} <small>{{ p.id }}</small>
+            </button>
+          </div>
+          <p v-if="!results.length" role="status">{{ t('No matching entries.') }}</p>
+          <p v-else-if="page === 'send'">{{ t('Selecting a project sends the message.') }}</p>
+        </template>
+      </div>
     </div>
-    <template v-if="page === 'folder'">
-      <button v-if="target?.folder" :disabled="busy" @click="chooseFolder()">{{ t('Use project without a repository') }}</button>
-      <p v-if="failed" role="alert">{{ t('Could not load repositories. Go back and try again.') }}</p>
-      <p v-else-if="loading" role="status">{{ t('Loading…') }}</p>
-      <p v-else-if="!folders.length">{{ t('No folders') }}</p>
-      <div class="options">
-        <button v-for="folder in folders" :key="folder.id" :disabled="busy" @click="chooseFolder(folder)">
-          {{ folder.name }} <small>{{ folder.path }}</small>
-        </button>
-      </div>
-    </template>
-    <template v-else-if="page !== 'edit'">
-      <input ref="search" v-model="query" type="text" role="combobox" autocomplete="off" :disabled="busy"
-        :aria-label="t('Search projects')" :placeholder="t('Search projects')" aria-expanded="true"
-        :aria-controls="listId" :aria-activedescendant="activeId" />
-      <div :id="listId" role="listbox" class="options" :aria-label="heading">
-        <button v-for="(p, i) in results" :id="`${listId}-${i}`" :key="p.id" role="option" tabindex="-1"
-          :aria-selected="i === index" :disabled="busy" @mousedown.prevent @click="choose(p.id)">
-          {{ p.name }} <small>{{ p.id }}</small>
-        </button>
-      </div>
-      <p v-if="!results.length" role="status">{{ t('No matching entries.') }}</p>
-      <p v-else-if="page === 'send'">{{ t('Selecting a project sends the message.') }}</p>
-    </template>
-    <p v-if="error" role="alert">{{ error }}</p>
-  </dialog>
+    <ImageViewer v-if="preview" :image="preview" @close="preview = undefined" />
+  </section>
 </template>
 
+<style scoped src="./chat-composer.css"></style>
 <style scoped>
-.compose-first {
-  width: min(580px, 94vw); max-height: 85dvh; margin: auto; padding: 12px;
-  background: var(--c-bg-card); color: var(--c-text); border: 1px solid var(--c-border);
-  box-shadow: 0 12px 40px var(--c-shadow); font-size: 13px; overflow-wrap: anywhere;
-}
-.compose-first::backdrop { background: var(--c-shadow); }
-header, footer, .row { display: flex; align-items: center; gap: 4px; justify-content: space-between; }
-header { margin-bottom: 8px; }
-h2 { font-size: 15px; font-weight: 600; margin: 0; }
-textarea, input:not([hidden]) {
-  display: block; box-sizing: border-box; width: 100%; padding: 9px; font: inherit; font-size: 14px;
-  background: var(--c-bg-input); color: inherit; border: 1px solid var(--c-control-border);
-}
-textarea { height: clamp(100px, 21dvh, 220px); line-height: 1.6; resize: vertical; border-color: var(--c-border); }
-button { font: inherit; color: inherit; background: transparent; border: none; padding: 7px 9px; cursor: pointer; }
-button:hover:not(:disabled) { background: var(--c-bg-muted); }
-button:disabled { opacity: .55; cursor: default; }
-:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-footer { flex-wrap: wrap; justify-content: flex-start; margin-top: 8px; }
-.project, .repo { color: var(--c-primary); max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.send { margin-left: auto; background: var(--c-primary-bg); color: var(--c-text-on-primary); }
-.send:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
-.files, .options { overflow: auto; max-height: 38dvh; margin-top: 6px; }
-.files { max-height: 16dvh; }
-.options button { display: block; text-align: start; width: 100%; overflow-wrap: anywhere; }
+.compose-first { display: flex; flex-direction: column; justify-content: safe center; flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow-y: auto; padding: 40px 0 80px; }
+.chat-composer { position: relative; }
+.composer-control { display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 5px 9px; min-height: 32px; border: none; background: transparent; color: var(--c-text-secondary); font: inherit; cursor: pointer; }
+.composer-control > span { flex-shrink: 0; }
+.composer-control > span:nth-child(2) { flex-shrink: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.repo { margin-left: 6px; }
+.composer-control:hover:not(:disabled), .composer-control[aria-expanded=true], .destination-menu button:hover { background: var(--c-bg-muted); color: var(--c-text); }
+.composer-control:disabled { opacity: .5; cursor: not-allowed; }
+.destination-menu { position: absolute; top: 0; left: 50%; transform: translateX(-50%); z-index: 4; width: min(100%, 420px); max-height: min(340px, 48dvh); display: flex; flex-direction: column; box-sizing: border-box; padding: 8px; gap: 6px; background: var(--c-bg-card); color: var(--c-text); border: 1px solid var(--c-border-hover); box-shadow: 0 8px 24px var(--c-shadow); font-size: 13px; overflow-y: auto; }
+.destination-menu.sending { top: calc(100% + 6px); left: 0; transform: none; }
+.destination-menu input { background: var(--c-bg-input); color: inherit; border: 1px solid var(--c-control-border); padding: 7px; font: inherit; }
+.destination-menu button { width: 100%; padding: 9px; border: none; text-align: start; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; cursor: pointer; }
+.options { min-height: 38px; overflow-y: auto; overscroll-behavior: contain; }
 .options [aria-selected=true] { background: var(--c-selection-bg); color: var(--c-primary); }
-small, p, ::placeholder { color: var(--c-text-muted); }
-small { margin-left: 6px; font-size: 12px; }
-p { margin: 8px 0 0; }
-[role=alert] { color: var(--c-error); }
-@media (max-width: 640px), (pointer: coarse) {
-  textarea, input:not([hidden]) { font-size: 16px; }
-  button { min-height: 44px; }
+.destination-menu small { margin-left: 6px; }
+.destination-menu small, .destination-menu p { margin-block: 0; color: var(--c-text-secondary); font-size: 12px; }
+.destination-menu [role=alert] { color: var(--c-error); }
+.composer-control:focus-visible, .destination-menu :focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .compose-first { padding: 58px 0 28px; }
+  .destination-menu input { font-size: 16px; }
+  .composer-control, .destination-menu button { min-height: 44px; }
 }
 </style>

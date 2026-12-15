@@ -16,10 +16,7 @@
       <SidebarResizer v-if="sidebarPinned && visible" :model-value="sidebarWidth" :bounds="resizeBounds"
         :label="t('Resize projects')" controls="projects-sidebar" @update:model-value="preferredWidth = $event" />
       <header class="projects-heading">
-        <button type="button" class="compose-trigger" aria-keyshortcuts="Control+N Meta+N" aria-haspopup="dialog" @click="openCompose">
-          <span class="i-lucide-square-pen w-4 h-4" aria-hidden="true" />
-          <span>{{ t('New conversation') }}</span><kbd aria-hidden="true">Ctrl+N</kbd>
-        </button>
+        <NewConversationRow global shortcut @select="openCompose" />
         <div class="projects-heading-actions">
           <HoverInfo v-if="desktop && !topbarToggle" :text="sidebarPinned ? t('Hide projects') : t('Pin projects')"><template #default="{ triggerProps }">
             <button ref="pinButton" class="project-add projects-pin-toggle" v-bind="triggerProps" :aria-label="sidebarPinned ? t('Hide projects') : t('Pin projects')"
@@ -83,9 +80,9 @@
       </section>
       <EditorGroupHost v-if="appDocuments.length" v-show="appEditorActive" :project-id="APP_EDITOR_SCOPE"
         project-name="Shadow" :active="appEditorActive" :other-project-tabs="projectOnlyTabGroups"
-        @activate-project-tab="activateTopTab" @close-project-tab="editorGroups.close" />
+        @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" />
       <AutomationDetail v-show="!appTab" :enabled="!!automation && route.name === 'chat'" :api-base="automation ? projectBase(apiBase, automation.projectId) : apiBase" :automation-id="automation?.id ?? ''" :active="visible && !appTab" :selected-session-id="selected?.sessionId" :pending-editor="pendingAutomationEditor" :pending-side="pendingAutomationSide" @open="openAutomationRun">
-      <EditorGroupHost :project-name="project.name" :other-project-tabs="otherProjectTabGroups" @activate-project-tab="activateTopTab" @close-project-tab="editorGroups.close" @quote="quoteExplorer(project.id, $event)" :api-base="projectBase(apiBase, project.id)" :folder-revision="folderRevision" v-for="project in projects" v-show="visible && !appTab && selectedProjectId === project.id" :key="project.id" :project-id="project.id" :active="visible && !appTab && selectedProjectId === project.id" />
+      <EditorGroupHost :project-name="project.name" :other-project-tabs="otherProjectTabGroups" @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" @quote="quoteExplorer(project.id, $event)" :api-base="projectBase(apiBase, project.id)" :folder-revision="folderRevision" v-for="project in projects" v-show="visible && !appTab && selectedProjectId === project.id" :key="project.id" :project-id="project.id" :active="visible && !appTab && selectedProjectId === project.id" />
       </AutomationDetail>
       <!-- Controllers stay mounted here; EditorViewHost owns their sole visible views. -->
       <div v-show="false" class="editor-resource-owners">
@@ -106,7 +103,10 @@
     </div>
     <div v-show="false" :ref="setParking" />
     <EditorViewHost v-for="document in appDocuments" :key="document.id" :descriptor="document" :active="appEditorActive">
-      <ProjectUsage v-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
+      <ComposeFirst v-if="document.id === composeId" :ref="setComposeView" :active="composeActive"
+        v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" :api-base="apiBase" :projects="projects"
+        :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
+      <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
         <slot name="app-settings" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
           :close="() => editorGroups.close(document.id)" />
@@ -127,8 +127,6 @@
     <EditorViewHost v-for="item in promptDocuments" :key="item.descriptor.id" :descriptor="item.descriptor" :active="visible && !appTab && selectedProjectId === item.descriptor.projectId">
       <PromptDocument :document="item.document" :active="visible && !appTab && selectedProjectId === item.descriptor.projectId && editorGroups.focused(item.descriptor.id)" :can-quote="!!editorGroups.referenceTarget(item.descriptor.projectId)" @quote="quotePrompt(item.descriptor.projectId, $event)" />
     </EditorViewHost>
-    <ComposeFirst v-if="composeOpen" v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" :api-base="apiBase" :projects="projects"
-      :busy="composingSend" :error="composeError" @close="closeCompose" @submit="routeFirstMessage" />
     <SessionQuickOpen v-if="sessionSearchOpen" :api-base="apiBase" :projects="projects"
       @close="sessionSearchOpen = false" @select="quickOpenSession" />
     <FolderOwnershipDialog v-if="folderOperation" :key="`${folderOperation.project.id}:${folderOperation.folder.id}:${folderOperation.action}`"
@@ -169,6 +167,7 @@ import { createConversationResources, type ConversationResource } from '../proje
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
 import { isNewConversationShortcut, hasVisibleNewConversationOverlay } from '../new-conversation-shortcut.ts'
 import ComposeFirst from './ComposeFirst.vue'
+import NewConversationRow from './NewConversationRow.vue'
 import type { ComposeTarget } from '../compose-first.ts'
 import { projectNavigationShortcut } from '../project-navigation-shortcut.ts'
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
@@ -245,8 +244,13 @@ const route = useRoute()
 const router = useRouter()
 const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
-type AppTab = 'usage' | 'settings'
-const appTab = computed<AppTab | undefined>(() => route.name === 'usage' || route.name === 'settings' ? route.name : undefined)
+const appTabs = ['usage', 'settings', 'compose'] as const
+type AppTab = typeof appTabs[number]
+const composeLocation = { name: 'projects', query: { compose: '1' } }
+const appTab = computed<AppTab | undefined>(() => {
+  if (route.name === 'projects' && route.query.compose === '1') return 'compose'
+  return route.name === 'usage' || route.name === 'settings' ? route.name : undefined
+})
 const appEditorActive = computed(() => props.visible && !!appTab.value)
 const appDocuments = shallowRef<EditorDescriptor[]>([])
 const appEditorId = (tab: AppTab) => `${APP_EDITOR_SCOPE}:${tab}`
@@ -255,7 +259,7 @@ const appPaths: Partial<Record<AppTab, string>> = {}
 let previousWorkspacePath = '/chat'
 function openAppRoute(tab: AppTab, replace = false) {
   if (appTab.value === tab) return
-  const location = appPaths[tab] ?? { name: tab }
+  const location = tab === 'compose' ? composeLocation : appPaths[tab] ?? { name: tab }
   void (replace ? router.replace(location) : router.push(location))
 }
 function syncAppDocument() {
@@ -270,19 +274,28 @@ function syncAppDocument() {
   const id = appEditorId(tab)
   const descriptor = appDocuments.value.find(item => item.id === id) ?? {
     id, projectId: APP_EDITOR_SCOPE, owner: APP_EDITOR_SCOPE, closable: true,
-    get label() { return t(tab === 'usage' ? 'Usage' : 'Settings') },
-    icon: tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
+    get label() { return tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
+    icon: tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
     select: () => { if (!appTab.value) openAppRoute(tab) },
     close: () => {
       appDocuments.value = appDocuments.value.filter(item => item.id !== id)
+      if (tab === 'compose') cancelHandoff()
       if (appTab.value !== tab) return
-      // Close-all can remove both documents in the same event. Resolve after
-      // the batch rather than navigating to a document being closed as well.
+      // Resolve after a close-all batch. Respect the actual surviving tab, not
+      // an assumed pair of application documents.
       queueMicrotask(() => {
         if (appTab.value !== tab || editorGroups.side(id)) return
-        const other = tab === 'usage' ? 'settings' : 'usage'
-        if (editorGroups.side(appEditorId(other))) openAppRoute(other, true)
-        else void router.replace(previousWorkspacePath)
+        const active = editorGroups.active(APP_EDITOR_SCOPE)?.id
+        const other = appTabs.find(item => appEditorId(item) === active)
+        if (other) openAppRoute(other, true)
+        else if (!projectOnlyTabGroups.value.length) {
+          // Don't resurrect the last conversation if it was closed while composing.
+          if (tab === 'compose') {
+            selected.value = undefined
+            automation.value = undefined
+            void router.replace({ name: 'projects' })
+          } else void router.replace(previousWorkspacePath)
+        }
       })
     },
   }
@@ -366,6 +379,11 @@ const openProjectTabGroups = computed(() => [
 ])
 const otherProjectTabGroups = computed(() => openProjectTabGroups.value.filter(group => group.id !== selectedProjectId.value))
 
+function closeBackgroundTab(id: string) {
+  // A selected tab in a hidden group is not the active workspace. Closing it
+  // must not navigate away from the editor currently in front of the user.
+  editorGroups.close(id, { activateFallback: false })
+}
 async function activateTopTab(id: string) {
   const editor = editorGroups.descriptors.get(id)
   if (!editor || !editorGroups.side(id)) return
@@ -819,7 +837,16 @@ function projectNavigationKeydown(event: KeyboardEvent) {
 }
 // The unaddressed message lives only in this workspace instance. No project
 // composer key, file upload or session allocation until the destination resolves.
-const composeOpen = ref(false)
+const composingSend = ref(false)
+const composeId = appEditorId('compose')
+const composeActive = computed(() => appEditorActive.value && appTab.value === 'compose' && editorGroups.focused(composeId))
+let composeView: InstanceType<typeof ComposeFirst> | undefined
+function setComposeView(component: Element | ComponentPublicInstance | null) {
+  composeView = component ? component as InstanceType<typeof ComposeFirst> : undefined
+}
+watch([composeActive, composingSend], ([active, busy]) => {
+  if (active && !busy) void nextTick(() => { if (composeActive.value) composeView?.focus() })
+}, { flush: 'post' })
 const composeText = ref('')
 const composeFiles = shallowRef<File[]>([])
 const composeTarget = shallowRef<ComposeTarget>()
@@ -829,20 +856,18 @@ function clearComposeDraft() {
   composeTarget.value = undefined
 }
 const composeError = ref('')
-const composingSend = ref(false)
 let handoff: AbortController | undefined
-function closeCompose() {
+function cancelHandoff() {
   handoff?.abort()
   handoff = undefined
   composingSend.value = false
-  composeOpen.value = false
 }
 function openCompose() {
-  if (composeOpen.value || !props.visible || !keyboardActive.value) return
+  if (!props.visible || !keyboardActive.value) return
   if (!projects.value.length && !loading.value && !error.value) { void openCreateProject(); return }
   closeSidebar(false)
-  composeError.value = ''
-  composeOpen.value = true
+  if (composeActive.value) composeView?.focus()
+  else openAppRoute('compose')
 }
 function newConversationKeydown(event: KeyboardEvent) {
   if (!isNewConversationShortcut(event) || !keyboardActive.value || !props.visible || creating.value || hasVisibleNewConversationOverlay(document.querySelectorAll('[aria-modal="true"], dialog[open], [role="menu"], [role="dialog"]'))) return
@@ -850,20 +875,27 @@ function newConversationKeydown(event: KeyboardEvent) {
   openCompose()
 }
 watch(() => props.apiBase, () => {
-  closeCompose()
+  cancelHandoff()
   clearComposeDraft()
 }, { flush: 'sync' })
-watch(() => props.visible && keyboardActive.value, active => { if (!active) closeCompose() }, { flush: 'sync' })
+watch(() => props.visible && keyboardActive.value, active => { if (!active) cancelHandoff() }, { flush: 'sync' })
 async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
   const text = composeText.value, files = composeFiles.value
-  if (!composeOpen.value || composingSend.value || (!text.trim() && !files.length)) return
+  if (!composeActive.value || composingSend.value || (!text.trim() && !files.length)) return
   const controller = handoff = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
   composingSend.value = true
   composeError.value = ''
   const unavailable = () => new Error(t('This project is unavailable. Refresh the catalog or choose another project.'))
   const targetExists = () => projects.value.some(p => p.id === projectId) && !catalog?.state.error
-  const stop = watch(targetExists, valid => { if (!valid) controller.abort() }, { flush: 'sync' })
+  const stop = watch(targetExists, valid => {
+    if (!valid && controller === handoff) { composeError.value = unavailable().message; controller.abort() }
+  }, { flush: 'sync' })
+  // A late folder lookup must never navigate back or send from a hidden tab.
+  let destinationPath: string | undefined
+  const stopLeaving = watch(composeActive, active => {
+    if (!active && !destinationPath) controller.abort()
+  }, { flush: 'sync' })
   try {
     if (!targetExists() || folder?.projectId && folder.projectId !== projectId) throw unavailable()
     if (folder) {
@@ -885,7 +917,8 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
     const selection = { resource, path }
     pendingTopTab = selection
     try {
-      if (route.fullPath !== path && await router.push(location)) throw unavailable()
+      destinationPath = path
+      if (route.fullPath !== path && await router.replace(location)) throw unavailable()
       if (route.fullPath !== path || signal.aborted || !targetExists()) throw unavailable()
       automation.value = undefined
       publish(resource)
@@ -896,21 +929,30 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
     }
     const instance = instances.get(resource.key)
     if (!instance || selected.value !== resource) throw unavailable()
-    const cancelOnNavigation = watch([() => route.fullPath, selected], () => controller.abort(), { flush: 'sync' })
+    const destinationFocused = () => editorGroups.focused(`${resource.key}:`)
+    if (!destinationFocused()) throw new Error(t('The owning conversation draft is unavailable.'))
+    const cancelOnNavigation = watch([() => route.fullPath, selected, destinationFocused], () => controller.abort(), { flush: 'sync' })
     try {
       if (!await instance.prepareFirstMessage(signal)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
     } finally { cancelOnNavigation() }
-    if (signal.aborted || route.fullPath !== path || !targetExists() || selected.value !== resource || resource.sessionId
+    if (signal.aborted || route.fullPath !== path || !targetExists() || !destinationFocused() || selected.value !== resource || resource.sessionId
       || instance !== instances.get(resource.key) || !instance.submitFirstMessage(text, files, folder?.id)) {
       throw new Error(t('The owning conversation draft is unavailable.'))
     }
     clearComposeDraft()
-    closeCompose()
+    // The destination owns the message now. Retire the temporary tab without
+    // activating another app document or stealing focus from the new chat.
+    editorGroups.close(composeId, { activateFallback: false })
     void nextTick(() => { if (selected.value === resource) instance.focusConversation() })
   } catch (cause) {
-    if (controller === handoff) composeError.value = controller.signal.aborted ? unavailable().message : cause instanceof Error ? cause.message : t('Please try again.')
+    if (controller !== handoff || controller.signal.aborted) return
+    composeError.value = cause instanceof Error ? cause.message : t('Please try again.')
+    if (destinationPath && route.fullPath === destinationPath && editorGroups.side(composeId)) {
+      await router.replace(composeLocation)
+    }
   } finally {
     stop()
+    stopLeaving()
     if (controller === handoff) { composingSend.value = false; handoff = undefined }
   }
 }
@@ -930,6 +972,7 @@ function navigate(projectId: string, sessionId: string, child?: string) {
   void router.push({ ...projectChatLocation({ projectId, sessionId }), query: child ? { child } : {} })
 }
 function selectSession(projectId: string, sessionId: string) {
+  if (appTab.value) return navigate(projectId, sessionId)
   const previous = selectedProjectId.value ? editorGroups.active(selectedProjectId.value) : undefined
   const current = (previous?.conversation && resources.value.find(resource => resource.key === previous.owner)) || selected.value
   const instance = current && instances.get(current.key)
@@ -1083,7 +1126,8 @@ watch(() => [route.fullPath, props.visible], syncAppDocument, { immediate: true 
 watch(() => editorGroups.active(APP_EDITOR_SCOPE), descriptor => {
   const current = appTab.value
   if (!appEditorActive.value || !current || !descriptor || !editorGroups.side(appEditorId(current))) return
-  openAppRoute(descriptor.id === appEditorId('usage') ? 'usage' : 'settings')
+  const tab = appTabs.find(item => appEditorId(item) === descriptor.id)
+  if (tab) openAppRoute(tab)
 })
 watch(() => [route.fullPath, props.visible], () => syncRoute())
 watch(() => route.fullPath, () => { sessionSearchOpen.value = false; closeSidebar(false) })
@@ -1117,10 +1161,10 @@ onMounted(() => {
   window.addEventListener('keydown', projectNavigationKeydown)
 })
 onActivated(() => { keyboardActive.value = true })
-onDeactivated(() => { sessionSearchOpen.value = false; keyboardActive.value = false; closeCompose(); closeSidebar(false) })
+onDeactivated(() => { sessionSearchOpen.value = false; keyboardActive.value = false; cancelHandoff(); closeSidebar(false) })
 onUnmounted(() => {
   keyboardActive.value = false
-  closeCompose()
+  cancelHandoff()
   window.removeEventListener('keydown', newConversationKeydown)
   window.removeEventListener('keydown', projectNavigationKeydown)
   mutation?.abort(); sidebarObserver?.disconnect()
@@ -1138,20 +1182,14 @@ onUnmounted(() => {
 .session-search-trigger { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 6px 8px; min-height: 36px; border: 1px solid var(--c-border); background: var(--c-bg-input); color: var(--c-text-secondary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .session-search-trigger:hover { background: var(--c-bg-muted); color: var(--c-text); }
 .session-search-trigger:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.compose-trigger kbd, .session-search-trigger kbd { margin-left: auto; padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
+.session-search-trigger kbd { margin-left: auto; padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
 @media (max-width: 700px), (pointer: coarse) { .session-search-trigger { min-height: 44px; } }
 .projects-workspace { display: flex; position: relative; flex: 1; min-width: 0; min-height: 0; height: 100%; }
 .projects-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 var(--projects-width, 270px); width: var(--projects-width, 270px); min-width: 0; min-height: 0; border-right: 1px solid var(--c-border); background: var(--c-bg-card); }
 .projects-sidebar.in-mobile-menu { flex: 1; width: 100%; border: 0; }
-.projects-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; gap: 8px; padding: 8px 12px; }
-.compose-trigger { display: flex; align-items: center; flex: 1; min-width: 0; gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-row-inset); min-height: var(--sidebar-row-height); border: none; background: transparent; font: inherit; font-weight: 500; font-size: 13px; color: var(--c-text); cursor: pointer; }
-.compose-trigger:hover { background: var(--c-bg-muted); }
-.compose-trigger span:first-child { flex-shrink: 0; }
-.compose-trigger span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.compose-trigger kbd { color: var(--c-text-secondary); }
+.projects-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; gap: 8px; padding: 0 var(--sidebar-gutter); }
 .project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
 .project-section-heading h1 { margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }
-@media (max-width: 700px), (pointer: coarse) { .compose-trigger { min-height: 44px; } }
 .projects-heading-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
 .project-add { display: grid; place-items: center; border: 0; width: var(--sidebar-action-size); height: var(--sidebar-action-size); padding: 0; color: var(--c-text); background: transparent; }
 .project-add:hover { background: var(--c-bg-muted); }

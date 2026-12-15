@@ -62,6 +62,10 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
           const request=window.fetch.bind(window);
           window.fetch=async(url,init)=>{
             const path=new URL(url, location.href).pathname;
+            if(path==='/projects/a/api/folders' && window.fixture.holdFolder) {
+              window.fixture.holdFolder=false;
+              await new Promise(resolve=>{window.fixture.resumeFolder=resolve});
+            }
             if(path==='/projects/a/api/folders' && window.fixture.missingFolder) return Response.json({folders:[]});
             if(path.endsWith('/folders/folder-1/sessions')) {
               window.fixture.allocations.push(path);
@@ -181,16 +185,38 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
 
       // Global composer: no send, inherited scope, or overwrite before choosing.
       const key = (key,extra={}) => run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",'+JSON.stringify({key,bubbles:true,cancelable:true,...extra})+'))');
-      const fill = text => run('(()=>{const el=document.activeElement;el.value='+JSON.stringify(text)+';el.dispatchEvent(new Event("input",{bubbles:true}))})()');
-      const composing='document.activeElement.matches(".compose-first textarea")';
-      const choosing='document.activeElement.matches(".compose-first [role=combobox]")';
+      const fill = text => run('(()=>{const el=document.activeElement;el[el.isContentEditable?"textContent":"value"]='+JSON.stringify(text)+';el.dispatchEvent(new Event("input",{bubbles:true}))})()');
+      const composing='document.activeElement.matches(".compose-first .reference-composer")';
+      const choosing='document.activeElement.matches(".compose-first input[role=combobox]")';
+      const actionMetrics=selector=>run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');const css=getComputedStyle(el);return [el.getBoundingClientRect().height,css.fontSize,css.fontWeight,el.querySelector(".tree-icon span").className]})()');
+      const globalRow=await actionMetrics('.compose-trigger');
+      assert.equal(globalRow[0],48);
+      assert.deepEqual(globalRow,await actionMetrics('[data-project-id="a"] .chat-new'));
       await run('window.ws.setupState.projects.push({id:"b",name:"Second",createdAt:"2026-01-02"})');
       await key('n',{ctrlKey:true});await wait(composing);
+      assert.equal(await run('!!document.querySelector("dialog[open], .compose-first textarea")'),false);
+      assert.equal(await run('window.groups.active("@app").id'),'@app:compose');
+      const tabCount = await run('window.ws.setupState.resources.length');
+      await key('n',{ctrlKey:true});await wait(composing);
+      assert.equal(await run('document.querySelectorAll(".compose-first").length'),1);
+      await run('window.fixture.editor=document.activeElement;undefined');
       await fill('unsent global draft');await key('Enter',{isComposing:true});await wait(composing);
+      await run('window.getSelection().collapse(document.activeElement.firstChild,6)');
       await key('Enter');await wait(choosing);
+      assert.equal(await run('window.fixture.editor.getClientRects().length>0'),true);
+      assert.equal(await run('document.querySelector(".compose-first .destination-menu").getBoundingClientRect().top>=document.querySelector(".compose-first .composer-box").getBoundingClientRect().bottom'),true);
+      assert.equal(await run('window.ws.setupState.resources.length'),tabCount);
       await key('Enter',{repeat:true});await wait(choosing);
       await key('Escape');await wait(composing);
-      assert.equal(await run('document.activeElement.value'),'unsent global draft');
+      assert.equal(await run('document.activeElement.textContent'),'unsent global draft');
+      assert.equal(await run('document.activeElement===window.fixture.editor'),true);
+      assert.equal(await run('window.getSelection().anchorOffset'),6);
+      await run('(()=>{const el=document.querySelector(".compose-first .composer-file-input"),data=new DataTransfer();data.items.add(new File(["local"],"draft.txt",{type:"text/plain"}));el.files=data.files;el.dispatchEvent(new Event("change",{bubbles:true}))})()');
+      await wait('document.querySelector(".compose-first .attachment-chip")');
+      await key('Enter');await wait(choosing);await key('Escape');await wait(composing);
+      assert.equal(await run('document.querySelector(".compose-first .attachment-caption").textContent'),'draft.txt');
+      await run('document.querySelector(".compose-first .attachment-chip > button:last-child").click()');
+      await wait('!document.querySelector(".compose-first .attachment-chip")');
       assert.equal(await run('window.fixture.sends.length'),0);
       assert.equal(await run('JSON.stringify(localStorage).includes("unsent global draft")'),false);
       await key('Enter');await wait(choosing);await key('ArrowDown');await key('Enter');
@@ -215,18 +241,44 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await run('document.querySelector(".compose-first .repo").click()');
       await wait('document.querySelector(".compose-first .options button")');
       await run('document.querySelector(".compose-first .options button").click()');await wait(composing);
-      await key('Escape');await wait('!document.querySelector(".compose-first")');
+      await key('Escape');await wait(composing);
+      assert.equal(await run('!!document.querySelector(".compose-first").closest("[data-editor-id]")'),true);
+      // Navigating away during a slow folder recheck cancels the handoff;
+      // even a late success must not pull the user back into a different tab.
+      await run('window.fixture.holdFolder=true');await key('Enter');
+      await wait('window.fixture.resumeFolder');
+      await run('window.fixture.router.push({name:"settings"})');
+      await wait('!document.querySelector(".compose-first").getClientRects().length');
+      await run('window.fixture.resumeFolder()');
+      await wait('!window.ws.setupState.composingSend');
+      assert.equal(await run('window.fixture.router.currentRoute.value.name'),'settings');
+      assert.deepEqual(await run('window.fixture.allocations'),[]);
       await key('n',{ctrlKey:true});await wait(composing);
+      assert.equal(await run('document.activeElement.textContent'),'send to Alpha');
       assert.equal(await run('document.querySelector(".compose-first .repo").textContent.trim()'),'Alpha');
       await run('window.fixture.missingFolder=true');await key('Enter');
       await wait('document.querySelector(".compose-first [role=alert]")');
-      assert.equal(await run('document.activeElement.value'),'send to Alpha');
+      assert.equal(await run('document.activeElement.textContent'),'send to Alpha');
       assert.deepEqual(await run('window.fixture.allocations'),[]);
       assert.equal(await run('window.fixture.sends.length'),2);
       await run('window.fixture.missingFolder=false');await key('Enter');
       await wait('window.fixture.sends.length===3');
       assert.deepEqual(await run('window.fixture.allocations'),['/projects/a/api/folders/folder-1/sessions']);
       assert.deepEqual(await run('window.fixture.sends.slice(-1).map(x=>[x.path,x.payload.content,x.payload.chatId])'),[['/projects/a/api/chat/send','send to Alpha','chat-repo']]);
+      await wait('!window.groups.side("@app:compose") && !document.querySelector(".compose-first")');
+      // Closing a background composition must not activate Settings or steal the
+      // current conversation. Reopening restores the still-unsent draft.
+      await key('n',{ctrlKey:true});await wait(composing);
+      await fill('keep on close');
+      await run('window.ws.setupState.activateTopTab('+JSON.stringify(dirtyKey+':')+')');
+      await wait('window.fixture.router.currentRoute.value.name==="chat" && window.ws.setupState.selected.key==='+JSON.stringify(dirtyKey));
+      const backgroundClose = '.project-editor-tab-group[data-project-id="@app"] [aria-label="Close New conversation"]';
+      await run('Array.from(document.querySelectorAll('+JSON.stringify(backgroundClose)+')).find(el=>el.getClientRects().length).click()');
+      await wait('!window.groups.side("@app:compose")');
+      assert.equal(await run('window.fixture.router.currentRoute.value.name'),'chat');
+      await key('n',{ctrlKey:true});await wait(composing);
+      assert.equal(await run('document.activeElement.textContent'),'keep on close');
+      assert.equal(await run('window.fixture.sends.length'),3);
       win.close();console.log('DRAFT_TABS_OPTION_A_OK');app.exit(0);
     })().catch(e=>{console.error(e);app.exit(1)});`
   const entry = resolve(directory, 'main.cjs')
