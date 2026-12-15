@@ -17,6 +17,9 @@ missing or invalid. No system dependencies or OS permissions are installed or
 changed automatically. See the [official CLI preparation guide](../integrations/agent-desktop/README.md).
 
 This builds the backend and desktop shell, starts Vite, and launches Electron.
+After starting Vite, the launcher waits up to 120 seconds for a successful HTTP
+response, with a 5-second limit per request and 250 ms between attempts. It logs
+progress every 10 seconds and reports the last failure if startup times out.
 Development uses the same Main data directory as production: `~/.shadow`
 (including `workspace/` and the project index). **Development reads and writes
 production data.** Set `SHADOW_DESKTOP_DEV_MAIN_DIRECTORY` to an absolute path

@@ -6,7 +6,7 @@ import { copyAgentDesktopAssets } from './agent-desktop-assets.ts'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { pnpmInvocation, runPnpm } from './processes.ts'
-import { superviseDesktopDevelopment } from './desktop-development.ts'
+import { superviseDesktopDevelopment, waitForRenderer } from './desktop-development.ts'
 import { createReleaseManifest, sourceFingerprint } from './release-manifest.ts'
 import { prepareReleaseDownloads } from './release-downloads.ts'
 import { desktopTarget } from './desktop-target.ts'
@@ -80,18 +80,4 @@ if (target) {
       return spawn(command, commandArgs, { stdio: 'inherit', shell: false })
     },
   }).run()
-}
-
-async function waitForRenderer(url: string, signal: AbortSignal): Promise<void> {
-  const deadline = Date.now() + 30_000
-  while (Date.now() < deadline) {
-    if (signal.aborted) return
-    try {
-      if ((await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]) })).ok) return
-    } catch (error) {
-      if (!(error instanceof TypeError || error instanceof DOMException)) throw error
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Vite did not become ready at ${url}`)
 }

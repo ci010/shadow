@@ -85,3 +85,41 @@ export function superviseDesktopDevelopment(options: {
   }
   return { run, stop }
 }
+
+export async function waitForRenderer(url: string, signal: AbortSignal): Promise<void> {
+  const timeout = 120_000
+  const start = Date.now()
+  const remaining = () => start + timeout - Date.now()
+  const progress = setInterval(() => {
+    if (!signal.aborted && remaining() > 0) {
+      console.log(`[desktop] Waiting for Vite at ${url} (${Math.floor((Date.now() - start) / 1000)}s/${timeout / 1000}s)`)
+    }
+  }, 10_000)
+  let lastFailure = 'No response'
+  try {
+    while (!signal.aborted) {
+      const budget = remaining()
+      if (budget <= 0) break
+      const probe = AbortSignal.timeout(Math.min(5_000, budget))
+      try {
+        const response = await fetch(url, { signal: AbortSignal.any([signal, probe]) })
+        void response.body?.cancel().catch(() => {})
+        if (signal.aborted) return
+        if (response.ok) {
+          console.log(`[desktop] Vite ready in ${((Date.now() - start) / 1000).toFixed(1)}s`)
+          return
+        }
+        lastFailure = `HTTP ${response.status} ${response.statusText}`.trim()
+      } catch (error) {
+        if (signal.aborted) return
+        if (!(error instanceof TypeError || error instanceof DOMException)) throw error
+        lastFailure = error.cause ? `${error}: ${error.cause}` : String(error)
+      }
+      const delay = Math.min(250, remaining())
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+    }
+    if (!signal.aborted) throw new Error(`Vite did not become ready at ${url} within ${timeout / 1000}s. Last failure: ${lastFailure}`)
+  } finally {
+    clearInterval(progress)
+  }
+}

@@ -2,7 +2,40 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
 import test from 'node:test'
-import { superviseDesktopDevelopment } from './desktop-development.ts'
+import { superviseDesktopDevelopment, waitForRenderer } from './desktop-development.ts'
+
+test('renderer retries slow startup, reports progress and stops logging after success', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const log = t.mock.method(console, 'log', () => {})
+  const probe = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }))
+  const ready = waitForRenderer('http://127.0.0.1:5273', new AbortController().signal)
+  await Promise.resolve()
+  t.mock.timers.tick(249)
+  await Promise.resolve()
+  assert.equal(probe.mock.callCount(), 1)
+  probe.mock.mockImplementation(async () => new Response(null))
+  t.mock.timers.tick(40_000)
+  await ready
+  assert.equal(probe.mock.callCount(), 2)
+  assert.equal(log.mock.callCount(), 5)
+  assert.match(log.mock.calls[4].arguments[0], /Vite ready in 40.2s/)
+  t.mock.timers.tick(10_000)
+  assert.equal(log.mock.callCount(), 5)
+})
+
+for (const failure of ['HTTP 503', 'ECONNREFUSED']) {
+  test(`renderer timeout reports ${failure}`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (failure === 'HTTP 503') return new Response(null, { status: 503 })
+      throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+    })
+    const ready = waitForRenderer('http://127.0.0.1:5273', new AbortController().signal)
+    await Promise.resolve()
+    t.mock.timers.tick(120_000)
+    await assert.rejects(ready, new RegExp(`within 120s.*${failure}`))
+  })
+}
 
 function child() {
   const messages: unknown[] = []
