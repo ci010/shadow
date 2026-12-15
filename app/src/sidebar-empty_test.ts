@@ -17,7 +17,7 @@ const { outputText } = ts.transpileModule(compiled.content, {
 const module = { exports: {} as { default: Component } }
 const require = createRequire(url)
 const slot = defineComponent({ inheritAttrs: false, setup: (_props, { slots }) => () => slots.default?.({ triggerProps: {} }) })
-// The SSR fixture exercises the folder-grouped Chats heading in both sidebar modes.
+// Legacy grouping preferences must not restore the removed view.
 new Function('require', 'module', 'exports', 'window', outputText)(
   (id: string) => id.endsWith('.vue') ? { default: slot } : require(id), module, module.exports,
   { localStorage: { getItem: () => JSON.stringify({ folderGrouped: true }) } },
@@ -42,7 +42,7 @@ test('empty project sidebar keeps its creation menu without duplicate chat actio
   assert.match(html, /aria-label="New work in Example"/)
   assert.doesNotMatch(html, /No conversations yet|No unassociated conversations|Open a folder to keep/)
   assert.match(html, /class="legacy-chats"/)
-  assert.match(html, /Chats<\/h3>/)
+  assert.doesNotMatch(html, /Chats<\/h3>|Group chats by folder|Show unified chats/)
   assert.match(html, /aria-label="New work in Example"[^>]*aria-haspopup="menu"/)
   assert.doesNotMatch(html, /aria-label="New chat in Example"|chat-add/)
   assert.match(html, /i-lucide-plus/)
@@ -59,8 +59,8 @@ test('sidebar still announces loading and exposes actionable conversation errors
   assert.match(failed, /Retry conversations/)
 })
 
-test('standalone empty sidebar also exposes an accessible scratch-chat action', async () => {
+test('standalone empty sidebar keeps its folder menu without a group heading', async () => {
   const html = await render({ grouped: false, projectName: undefined })
-  assert.match(html, /aria-label="New chat"/)
-  assert.match(html, /Chats<\/h3>/)
+  assert.match(html, /aria-label="Add folder"/)
+  assert.doesNotMatch(html, /Chats<\/h3>|Group chats by folder|Show unified chats/)
 })

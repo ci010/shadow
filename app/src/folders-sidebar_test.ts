@@ -9,7 +9,6 @@ test('the folder menu has one unified folder entry for every device', () => {
   assert.deepEqual(FOLDER_ACTIONS, [
     { id: 'open', label: 'Open folder' },
     { id: 'clone', label: 'Clone repository' },
-    { id: 'scratch', label: 'Start from scratch' },
   ])
 })
 

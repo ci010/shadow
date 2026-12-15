@@ -14,7 +14,7 @@ import { createServer } from 'vite'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
-test('unified sidebar renders a full-width scratch button, chips and grouped toggle', {
+test('unified sidebar renders a full-width scratch button, chips and only two folder actions', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
@@ -22,7 +22,7 @@ test('unified sidebar renders a full-width scratch button, chips and grouped tog
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
 
-  const fixture=`<template><FoldersSidebar :api-base="origin" :sessions="sessions" active-session-id="" :collapsed="new Set()" :stages="{}" :sessions-loading="false" sessions-error="" @scratch="state.scratch++" /></template>
+  const fixture=`<template><FoldersSidebar :grouped="state.grouped" project-name="Example" @manage="(folder, action) => state.operation = folder.id + action" :api-base="origin" :sessions="sessions" active-session-id="" :collapsed="new Set()" :stages="{}" :sessions-loading="false" sessions-error="" @scratch="state.scratch++" /></template>
 <script setup>
 import {reactive} from 'vue';
 import FoldersSidebar from '/src/components/FoldersSidebar.vue';
@@ -30,7 +30,8 @@ import {parseSessionGraph} from '/src/folders-sidebar.ts';
 window.localStorage.clear();
 window.fetch=async()=>new Response(JSON.stringify({folders:[{id:'shadow',name:'shadow',path:'C:/shadow',createdAt:'2026-01-01T00:00:00Z'}],jobs:[]}));
 const origin=window.location.origin;
-const state=reactive({scratch:0});window.__activity=state;
+window.localStorage.setItem('shadow:chat-list:'+JSON.stringify([origin,'']), JSON.stringify({folderGrouped:true}));
+const state=reactive({scratch:0,grouped:false,operation:''});window.__activity=state;
 const sessions=parseSessionGraph({sessions:[{sessionId:'web:folder',folderId:'shadow',title:'Folder chat',lastActivityAt:new Date(Date.now()-120000).toISOString()},{sessionId:'web:scratch',title:'Scratch chat',lastActivityAt:new Date(Date.now()-3600000).toISOString()}],nodes:[]});
 </script>`
   const server=await createServer({configFile:false,root:resolve(root,'app'),logLevel:'error',cacheDir:resolve(directory,'vite-cache'),optimizeDeps:{noDiscovery:true,include:[]},plugins:[vue(),UnoCSS({configFile:resolve(root,'app/unocss.config.ts')}),{

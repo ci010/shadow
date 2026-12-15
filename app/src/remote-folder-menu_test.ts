@@ -41,7 +41,7 @@ test('sidebar unified folder action opens the device-aware registration dialog',
   const dialog = readFileSync(new URL('./components/FolderDialog.vue', import.meta.url), 'utf8')
   assert.match(sidebar, /const folderActions = computed\(\(\) => FOLDER_ACTIONS\)/)
   assert.doesNotMatch(sidebar, /id === 'remote'/)
-  assert.match(sidebar, /else dialogMode.value = id/)
+  assert.match(sidebar, /dialogMode.value = id/)
   assert.doesNotMatch(sidebar, /id === 'remote'.*emit\('remote'\)/)
   assert.match(dialog, /props.client.selectDirectory\(nodeId.value, path.value.trim\(\), current.signal\)/)
   assert.doesNotMatch(dialog, /shadowDesktop|selectDirectory\?\./)

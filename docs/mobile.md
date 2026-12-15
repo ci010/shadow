@@ -130,10 +130,8 @@ at the mobile gateway.
 ## Project and workspace navigation on phones
 
 After pairing, the menu in the single phone header opens Main's existing project
-catalog and conversations. The project toolbar's **Group chats by folder** action
-reveals registered workspaces, including workspaces without a conversation; its
-plus action starts a draft in that workspace. Unified chats is the default view,
-so the absence of folder rows there is not evidence that pairing lost them.
+catalog and conversations. Projects show a unified chat list. To start in a
+registered workspace, choose **New conversation**, then the project and workspace.
 
 The header title opens the retained editor views. Conversation actions belong to
 the focused conversation, while explorer files and project documents use the

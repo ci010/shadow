@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { compileTemplate, parse } from 'vue/compiler-sfc'
 
-test('project settings and folder grouping use shared tooltips on their focusable controls', () => {
+test('project settings and folder addition use shared tooltips on their focusable controls', () => {
   for (const [filename, control, label] of [
     ['ProjectGroup.vue', 'RouterLink', "t('{name} settings', { name: project.name })"],
-    ['FoldersSidebar.vue', 'button', "t(folderGrouped ? 'Show unified chats' : 'Group chats by folder')"],
+    ['FoldersSidebar.vue', 'button', "projectName ? t('New work in {projectName}', { projectName: projectName }) : t('Add folder')"],
   ]) {
     const source = readFileSync(new URL(`./components/${filename}`, import.meta.url), 'utf8')
     const { descriptor } = parse(source)

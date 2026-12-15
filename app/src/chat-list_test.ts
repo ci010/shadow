@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { groupFolderSessions, parseSessionGraph, restoreChatListPreferences, saveChatListPreferences, sortSidebarChats } from './folders-sidebar.ts'
+import { groupFolderSessions, parseSessionGraph, sortSidebarChats } from './folders-sidebar.ts'
 
 const folders = [{ id: 'a', name: 'Alpha', path: '/alpha', createdAt: '2026-01-01T00:00:00Z' }, { id: 'b', name: 'Beta', path: '/beta', createdAt: '2026-01-01T00:00:00Z' }]
 const sessions = parseSessionGraph({ sessions: [
@@ -27,21 +27,10 @@ test('folder sorting keeps same-folder chats recent first without mutating input
   assert.deepEqual(ids(sortSidebarChats(groupFolderSessions(folders, sessions).unified, names, 'folder')), ['web:scratch', 'web:new', 'web:old', 'web:beta', 'web:unknown'])
   assert.deepEqual(ids(sessions), original)
 })
-test('preferences default to unified recent activity and are scoped by endpoint/project', () => {
-  const values = new Map<string, string>()
-  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
-  assert.deepEqual(restoreChatListPreferences(storage, '/api', 'one'), { folderGrouped: false, sort: 'time' })
-  saveChatListPreferences(storage, '/api', 'one', { folderGrouped: true, sort: 'folder' })
-  assert.deepEqual(restoreChatListPreferences(storage, '/api', 'one'), { folderGrouped: true, sort: 'folder' })
-  assert.equal(restoreChatListPreferences(storage, '/api', 'two').folderGrouped, false)
-  assert.equal(restoreChatListPreferences(storage, '/other', 'one').sort, 'time')
-  assert.deepEqual(restoreChatListPreferences({getItem: () => '{broken'}, '/api'), {folderGrouped: false, sort: 'time'})
-  assert.doesNotThrow(() => saveChatListPreferences({setItem: () => {throw Error('denied')}}, '/api', undefined, {folderGrouped: false, sort: 'time'}))
-})
-test('folder presentation is independent of project grouping and subtitle is ellipsized separately', () => {
+test('project disclosure keeps a unified list and subtitle is ellipsized separately', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
   const row = readFileSync(new URL('./components/TreeRow.vue', import.meta.url), 'utf8')
-  assert.match(sidebar, /v-if="folderGrouped"/)
+  assert.doesNotMatch(sidebar, /folderGrouped|Group chats by folder|Show unified chats/)
   assert.match(sidebar, /groups.value.unified/)
   assert.match(sidebar, /:session-metadata="sessionMetadata"/)
   assert.match(row, /v-if="subtitle \|\| \$slots.subtitle" class="tree-subtitle"/)
@@ -72,14 +61,10 @@ test('activity labels respect minute, hour and date boundaries in the current lo
   assert.equal(format(undefined, now, 'en'), '')
 })
 
-test('unified new row starts scratch while grouped retains its heading; metadata uses chips and a cleaned clock', () => {
+test('unified new row starts scratch without a folder toggle; metadata uses chips and a cleaned clock', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
   const list = readFileSync(new URL('./components/FolderSessionList.vue', import.meta.url), 'utf8')
-  assert.match(sidebar, /<NewConversationRow v-if="!grouped && !folderGrouped"[^>]*@select="startScratchDraft"/)
-  assert.match(sidebar, /<div v-if="folderGrouped" class="chats-heading">/)
-  assert.match(sidebar, /<HoverInfo v-if="!grouped"[^>]*New chat in [\s\S]*?class="folder-action-button chat-add"[^>]*@click="startScratchDraft"/)
-  assert.match(sidebar, /id === 'scratch'\) startScratchDraft\(\)/)
-  assert.match(sidebar, /function startScratchDraft\(\) \{\s*selectedFolderId.value = ''\s*emit\('scratch'\)/)
+  assert.match(sidebar, /<NewConversationRow v-if="!grouped"[^>]*@select="startScratchDraft"/)
   assert.match(sidebar, /function deactivate\(\) \{\s*stopActivityClock\(\)/)
   assert.match(sidebar, /clearInterval\(activityTimer\)/)
   assert.match(list, /#subtitle><SessionListItem [^>]*part="metadata"/)
@@ -91,7 +76,7 @@ test('unified new row starts scratch while grouped retains its heading; metadata
 test('new action is neutral and left aligned with no inline sorting control', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(sidebar, /class="chat-sort"/)
-  assert.match(sidebar, /const chatSort = 'time' as const/)
+  assert.match(sidebar, /sortSidebarChats\(chatGroups.value.chats, folderNames.value, 'time',/)
   assert.doesNotMatch(sidebar, /chatSort.value|prefs.sort/)
   const action = readFileSync(new URL('./components/NewConversationRow.vue', import.meta.url), 'utf8')
   assert.match(sidebar, /:icon-only="isRail" shortcut @select="startScratchDraft"/)
@@ -106,7 +91,7 @@ test('folder and keyboard chips follow app radius tokens and retain neutral, dis
   const sidebar = readFileSync(new URL('./components/NewConversationRow.vue', import.meta.url), 'utf8')
   const list = readFileSync(new URL('./components/SessionListItem.vue', import.meta.url), 'utf8')
   const kbd = sidebar.match(/\.chat-new-shortcut \{([^}]+)\}/)![1]
-  const chip = list.match(/\.session-folder-chip \{([^}]+)\}/)![1]
+  const chip = list.match(/^\.session-folder-chip \{([^}]+)\}/m)![1]
   for (const rule of [kbd, chip]) {
     assert.match(rule, /border-radius: var\(--radius-sm\)/)
     assert.doesNotMatch(rule, /c-primary|border-radius: \d+px/)
@@ -120,12 +105,12 @@ test('folder and keyboard chips follow app radius tokens and retain neutral, dis
 })
 
 
-test('committed folder changes drive sidebar selection and file workbench without browsing mutation', () => {
+test('committed folder changes drive sidebar metadata and file workbench without browsing mutation', () => {
   const sidebar = readFileSync(new URL('./components/FoldersSidebar.vue', import.meta.url), 'utf8')
   const chat = readFileSync(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
   const workbench = readFileSync(new URL('./components/files/FileWorkbench.vue', import.meta.url), 'utf8')
-  assert.match(sidebar, /:selected="selectedFolderId === group.folder.id"/)
-  assert.match(sidebar, /props.sessions.find\(session => session.sessionId === props.activeSessionId\)\?\.folderId/)
+  assert.match(sidebar, /sessionListMetadata\(session, folders.value, nodes.value, activityNow.value\)/)
+  assert.match(sidebar, /:sessions="recentChats"[^>]*:active-session-id="activeSessionId"/)
   assert.match(chat, /:folder-id="activeSessionId \? activeSession\?\.folderId : draft.folder\?\.id"/)
   assert.match(workbench, /watch\(\(\) => \[props.contextKey, props.folderId\]/)
   assert.doesNotMatch(sidebar + workbench, /workspace_use|switchProjectFolder/)

@@ -12,7 +12,6 @@ import { channelAddressFromSessionId, type ChannelAddress } from '../../src/bus/
 export const FOLDER_ACTIONS = [
   { id: 'open', get label() { return t('Open folder') } },
   { id: 'clone', get label() { return t('Clone repository') } },
-  { id: 'scratch', get label() { return t('Start from scratch') } },
 ] as const
 
 export interface SidebarSession {
@@ -327,17 +326,6 @@ export function isAbsoluteFolderPath(path: string): boolean {
 export const sidebarSessionIconStage = conversationIconStage
 
 export type ChatListSort = 'time' | 'folder'
-export interface ChatListPreferences { folderGrouped: boolean; sort: ChatListSort }
-const chatListKey = (apiBase: string, projectId?: string) => 'shadow:chat-list:' + JSON.stringify([apiBase, projectId ?? ''])
-export function restoreChatListPreferences(storage: Pick<Storage, 'getItem'>, apiBase: string, projectId?: string): ChatListPreferences {
-  try {
-    const value = JSON.parse(storage.getItem(chatListKey(apiBase, projectId)) ?? 'null')
-    return { folderGrouped: value?.folderGrouped === true, sort: value?.sort === 'folder' ? 'folder' : 'time' }
-  } catch { return { folderGrouped: false, sort: 'time' } }
-}
-export function saveChatListPreferences(storage: Pick<Storage, 'setItem'>, apiBase: string, projectId: string | undefined, value: ChatListPreferences) {
-  try { storage.setItem(chatListKey(apiBase, projectId), JSON.stringify(value)) } catch { /* Storage is optional. */ }
-}
 export function sidebarChatActivity(session: SidebarSession, draftEditedAt = 0): number {
   const messageTime = Date.parse(session.lastActivityAt ?? '')
   return Math.max(Number.isFinite(messageTime) ? messageTime : 0, Number.isFinite(draftEditedAt) ? draftEditedAt : 0)

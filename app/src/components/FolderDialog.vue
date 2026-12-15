@@ -64,6 +64,7 @@
           </div>
           <p v-if="error || (mode === 'clone' && cloneView.error)" class="folder-error" role="alert">{{ error || cloneView.error }}</p>
           <button v-if="error && !cloneActive" type="button" class="btn" :disabled="busy" @click="loadDevices">{{ t('Retry') }}</button>
+          <slot v-if="mode === 'open'" name="registered" :busy="busy" />
           <footer>
             <template v-if="mode === 'clone' && cloneActive">
               <button v-if="cloneView.state === 'unknown'" class="btn" type="button" @click="controller.refresh()">{{ t('Retry status') }}</button>
