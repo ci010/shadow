@@ -759,11 +759,19 @@ export class SessionTools extends Tools {
     return this.base.getChatTextDisplay(name, args)
   }
 
-  override async execute(
-    name: string,
-    args: Record<string, unknown>,
-    context: ExecutionContext,
-  ): Promise<ToolResult> {
+  /** Bound video handlers operate on an already admitted source. Apply the
+   * same read restrictions and tool/argument ceilings without exposing a
+   * free-standing function that accepts paths or caller-supplied handles. */
+  async executeNativeRead(operation: import('../agent/native-tools.ts').NativeOperation, context: ExecutionContext) {
+    context.signal.throwIfAborted()
+    this.assertSnapshot?.()
+    this.boundary?.assertCurrent()
+    const denial = this.admitExecution('read', operation.call.arguments)
+    if (denial) throw new Error(denial)
+    return operation.execute()
+  }
+
+  private admitExecution(name: string, args: Record<string, unknown>): string | undefined {
     if (this.reservedReceipt && this.trustedBudgets) {
       const denial = this.executionDenial(name, args)
       if (denial) return denial
@@ -788,7 +796,10 @@ export class SessionTools extends Tools {
     if (!this.isToolAllowed(name)) {
       return this.rejectExecution(`tool "${name}" is not available for this agent type.`)
     }
-    return this.base.execute(name, args, context)
+  }
+
+  override async execute(name: string, args: Record<string, unknown>, context: ExecutionContext): Promise<ToolResult> {
+    return this.admitExecution(name, args) ?? this.base.execute(name, args, context)
   }
 
   override names(): string[] {

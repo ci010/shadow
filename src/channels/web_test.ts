@@ -9,6 +9,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
+import { saveNativeVideoPreview } from '../sessions/native-video-preview.ts'
 import { WebChannel } from './web.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import { localFolderWorkdirRef, type WorkdirLookup } from '../sessions/locality.ts'
@@ -171,6 +172,35 @@ async function createWebApp(
   await channel.start(app)
   return { app, channel }
 }
+
+for (const remote of [false, true]) test(`native video snapshots use session-private Main storage (${remote ? 'Child' : 'local'})`, async () => {
+  const workspace = await createTempWorkspace()
+  const { app, channel } = await createWebApp(workspace, sessionId => ({
+    sessionId, workdir: remote ? { version: 2, nodeId: 'child', workdirId: 'opaque', displayPathSnapshot: 'Z:\\child' } : undefined,
+  }), () => ({ node: 'online', workdir: { online: true, path: 'Z:\\child' } }))
+  try {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+    const wav = 'UklGRkQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
+    const preview = await saveNativeVideoPreview(sessionWorkspacePath(workspace, 'web:owner'), {
+      frames: [{ timestamp_seconds: 0, image_url: `data:image/png;base64,${png}` }],
+      audio: { start_seconds: 2.25, audio_url: `data:audio/wav;base64,${wav}` },
+    }, new AbortController().signal)
+    assert.equal(preview.audio?.time, 2.25)
+    for (const [path, mime, data] of [[preview.frames![0].path, 'image/png', png], [preview.audio.path, 'audio/wav', wav]]) {
+      for (const key of ['chatId=', 'sessionId=web:']) {
+        const url = (id: string) => `/api/media?${key}${id}&path=${encodeURIComponent(path)}`
+        const response = await app.request(url('owner'))
+        assert.equal(response.status, 200)
+        assert.equal(response.headers.get('Content-Type'), mime)
+        assert.equal(Buffer.from(await response.arrayBuffer()).toString('base64'), data)
+        assert.equal((await app.request(url('other'))).status, 404)
+      }
+    }
+  } finally {
+    await channel.stop()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
 
 test('web media serves an upload only for its chat session', async () => {
   const workspace = await createTempWorkspace()

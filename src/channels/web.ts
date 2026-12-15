@@ -18,6 +18,7 @@ import { hasMediaHeader, MAX_PRIVATE_MEDIA_BYTES, MEDIA_HEADER_BYTES, resolvePri
 import { streamToUploads, sessionWorkspacePath } from '../utils/paths.ts'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { resolveSessionLocations } from '../sessions/locality.ts'
+import { resolveNativeVideoPreview } from '../sessions/native-video-preview.ts'
 import { FolderError } from '../folders/registry.ts'
 import { isConfigObject, parseSessionConfigPatch, type SessionConfigPatch } from '../sessions/config-patch.ts'
 import type { RealtimePublisher } from '../realtime/hub.ts'
@@ -668,6 +669,13 @@ export class WebChannel extends AbstractChannel {
       )
       const workdir = locations.workdir
       if (!workdir.available) return c.json({ error: 'Media unavailable' }, 404)
+      // Generated previews belong to the session's Main uploads, not a similarly
+      // named local folder or Child path. Never retry a miss against the workdir.
+      if (workdir.locality !== 'layerfs' && rawPath.startsWith('uploads/native-video/')) {
+        const preview = existingState?.sessionId === sessionId && await resolveNativeVideoPreview(locations.sessionDataDir, rawPath)
+        if (!preview) return c.json({ error: 'Media unavailable' }, 404)
+        return mediaFileResponse(preview, c.req.raw, c.req.query('download') === '1')
+      }
       if (workdir.locality === 'remote') {
         const upload = await this.remoteUpload(sessionId, rawPath)
         if (upload) return mediaFileResponse(upload, c.req.raw, c.req.query('download') === '1')

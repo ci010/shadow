@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { sessionWorkspacePath } from '../utils/paths.ts'
+import type { OutboundMessage } from '../bus/events.ts'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gunzipSync } from 'node:zlib'
@@ -24,12 +26,11 @@ const available = ['ffmpeg', 'ffprobe'].every(binary => {
 const model = 'gpt-6.3-astra'
 const llm = { model: `${model}@account`, contextWindow: 128_000, temperature: 0 }
 class VideoSession extends BaseSession {
-  async send(content: string) {
+  async send(content: string, signal = new AbortController().signal) {
     const context = { channel: 'web', chatId: 'video', messageId: content, senderId: 'fixture' }
     const input = channelMessageInput({ ...context, content, timestamp: new Date().toISOString() })
     assert.equal(input.kind, 'message')
     await this.appendMessages(llm, await this.buildInputMessage(input, this.workspace))
-    const signal = new AbortController().signal
     return this.runLlmLoop({ ...context, sessionId: this.id, physicalSessionId: this.physicalSessionId,
       tools: this.tools, signal }, llm, signal)
   }
@@ -39,7 +40,7 @@ const read = (call_id: string, path: string) => ({ type: 'function_call', name: 
 const reference = { type: 'input_video_reference', execution: 'client', video_id: 'video_1' }
 const metadata = { ...reference, type: 'video_metadata_call', id: 'vm_private', call_id: 'private-meta' }
 const frames = (start: number) => ({ ...reference, type: 'video_read_call', id: `vr_private${start}`, call_id: `private-read${start}`,
-  start_seconds: start, end_seconds: start + 1, modalities: ['frames'], frames: { fps: 1 } })
+  start_seconds: start, end_seconds: start + 1, modalities: ['frames', 'audio'], frames: { fps: 1 } })
 const done = { type: 'message', id: 'm', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done' }] }
 const references = (input: any[]) => input.flatMap(i => Array.isArray(i.content) ? i.content : []).filter(i => i.type === reference.type)
 function checkHistory(items: any[]) {
@@ -52,7 +53,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
   test(`${Store.name}: native video survives ordinary tools in order, but only readable history survives the turn`,
     { skip: available ? false : 'Needs FFmpeg and FFprobe with fd input support' }, async t => withTempWorkspace(async home => {
       const path = join(home, 'clip.mp4')
-      await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x90:r=10:d=2', '-c:v', 'mpeg4', path])
+      await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x90:r=10:d=2',
+        '-f', 'lavfi', '-i', 'sine=duration=2', '-c:a', 'aac', '-c:v', 'mpeg4', path])
       await writeFile(join(home, 'note.txt'), 'ordinary-result')
       const inputs: any[][] = []
       const outputs = [[read('clip', path)], [{ type: 'reasoning', summary: [], encrypted_content: 'opaque-secret' }, metadata],
@@ -74,6 +76,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const store = new Store(join(home, '.sessions'))
       await store.init()
       const bus = new Bus()
+      const live: OutboundMessage[] = []
+      bus.on('message.outbound', msg => { if (msg.toolName?.startsWith('video.')) live.push(msg) })
       try {
         const tools = new Tools(home)
         tools.register(new ReadTool(home))
@@ -106,8 +110,77 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const log = await Array.fromAsync(store.readSessionLog(session.physicalSessionId))
         checkHistory(log)
         const messages = log.filter(row => row.role) as unknown as ChatMessage[]
-        assert.deepEqual(messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []), ['clip', 'note'])
-        assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['clip', 'note'])
+        const calls = messages.flatMap(m => m.tool_calls ?? [])
+        assert.deepEqual(calls.map(c => c.function.name), ['read', 'video.metadata', 'video.view', 'read', 'video.view'])
+        assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), calls.map(c => c.id))
+        assert.equal(new Set(calls.map(c => c.id)).size, 5)
+        assert.equal(JSON.parse(calls[2].function.arguments).startSeconds, 0)
+        const views = messages.filter(m => m.role === 'tool' && m.name === 'video.view').map(m => JSON.parse(String(m.content)))
+        assert.deepEqual(views.map(v => v.preview.frames[0].time), [0, 1])
+        assert.match(views[0].preview.frames[0].path, /^uploads\/native-video\/[0-9a-f]{64}\.jpeg$/)
+        const dir = sessionWorkspacePath(home, sessionId)
+        assert.equal(await readFile(join(dir, views[0].preview.frames[0].path), 'base64'), first.at(-1).output.frames[0].image_url.split(',')[1])
+        assert.equal(await readFile(join(dir, views[1].preview.audio.path), 'base64'), second.at(-1).output.audio.audio_url.split(',')[1])
+        assert.deepEqual(live.map(m => m.event), Array(3).fill(['tool_call', 'tool_result']).flat())
+        assert.deepEqual(live.filter(m => m.event === 'tool_result').map(m => m.content),
+          messages.filter(m => m.role === 'tool' && m.name?.startsWith('video.')).map(m => m.content))
+        assert.doesNotMatch(JSON.stringify(inputs), /uploads\/native-video|native_video_|video\.view|video\.metadata/)
+        assert.doesNotMatch(JSON.stringify(live), /data:|opaque-secret|private-read|private-meta/)
       } finally { store.close?.(); bus.stopAll() }
     }))
 }
+
+test('cancellation drains the bound handler and closes its visible pair before the turn exits', async () =>
+  withTempWorkspace(async home => {
+    const store = new JsonlSessionStore(join(home, '.sessions'))
+    await store.init()
+    const bus = new Bus()
+    const abort = new AbortController()
+    const events: string[] = []
+    bus.on('message.outbound', msg => { if (msg.toolName === 'video.view') events.push(msg.event) })
+    const sessionId = 'web:abort-video'
+    const tools = new Tools(home)
+    const { transientToolResult } = await import('../tools/tool.ts')
+    tools.register({ name: 'read', description: 'fixture', parameters: { type: 'object', properties: {} },
+      async execute(_, ctx) {
+        await ctx.attachNativeMedia!(ctx.toolCallId!, async () => ({ kind: 'video', async read() { throw new Error('unused') } }))
+        return transientToolResult([{ type: 'text', text: 'video' }], 'prepared')
+      } })
+    let requests = 0
+    const session = new VideoSession(home, sessionId, { sessionId, segmentIndex: 0, mode: 'session' }, [],
+      new AggregatedProvider(new Map([['account', { name: 'copilot', listModels: () => [model], async chat(_, __, options) {
+        if (!requests++) return { content: null, toolCalls: [{ id: 'first', name: 'read', arguments: {} }] }
+        await options.dispatchNativeTool!({ call: { name: 'video.view', id: `native_video_${crypto.randomUUID()}`, arguments: { videoId: 'video_1' } },
+          async execute() {
+            abort.abort()
+            await new Promise(resolve => setImmediate(resolve))
+            events.push('decoder stopped')
+            throw abort.signal.reason
+          } })
+        throw new Error('unexpected continuation')
+      } }]]), 'account'), new SessionTools(tools, home), bus, store)
+    try {
+      await assert.rejects(session.send('inspect', abort.signal), { name: 'AbortError' })
+      assert.deepEqual(events, ['tool_call', 'decoder stopped', 'tool_result'])
+      assert.equal(session.history.at(-1)?.content, '{"status":"aborted"}')
+      assert.equal(session.history.at(-2)?.tool_calls?.[0].id, session.history.at(-1)?.tool_call_id)
+    } finally { store.close?.(); bus.stopAll() }
+  }))
+
+test('bound metadata and view share read permissions and tool budgets without registering a callable function', async () => {
+  const tools = new Tools('.')
+  tools.register(new ReadTool('.'))
+  let calls = 0
+  const operation = { call: { name: 'video.view', id: 'private', arguments: { videoId: 'video_1' } },
+    async execute() { calls++; return { summary: { status: 'completed' } } } }
+  const limited = new SessionTools(tools, '.')
+  const context = { channel: 'web', chatId: 'test', sessionId: 'web:test', senderId: 'fixture', messageId: 'test',
+    physicalSessionId: 'web-test-0', signal: new AbortController().signal, tools: limited }
+  const blocked = new SessionTools(tools, '.', [])
+  await assert.rejects(blocked.executeNativeRead(operation, context), /not available/)
+  limited.setTrustedBudgets({ toolCalls: 1, inferenceRequests: 2, argumentBytes: 256 })
+  await limited.executeNativeRead(operation, context)
+  await assert.rejects(limited.executeNativeRead(operation, context), /budget exhausted/)
+  assert.equal(calls, 1)
+  assert.equal(limited.has('video.view'), false)
+})

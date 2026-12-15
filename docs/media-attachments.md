@@ -39,6 +39,24 @@ to open a path. They use the existing JSONL and SQLite message format; older
 records need no migration. See [Diagnosis](diagnostics.md#native-video-calls)
 for transport attempts and acknowledgments.
 
+Expand `video.metadata` or `video.view` in the conversation's tool activity to
+inspect a new call. A view groups actual sampled frames by source timestamp and
+can play the returned audio; click a frame to enlarge it. The agent dispatches
+these as bound read operations under the session's permissions and tool budget,
+not general functions that accept arbitrary video IDs or paths. The history
+pair has a local ID and a compact JSON result. Only the provider adapter handles
+wire IDs and native result serialization. The display pair is not also sent as
+a function call. Replays attach to host receipt events, not message indexes.
+
+For eligible chats, validated JPEG/PNG frames and WAV clips are saved separately
+on Main in `uploads/native-video/` under the session data owner, deduplicated by
+content hash. This includes samples decoded on an approved Child. These files
+can outlive the turn and take disk space; they are not the turn replay cache.
+They follow the existing upload ownership rules, including shared workspace
+roots. Deleting history does not guarantee physical removal of uploads. No
+preview is created for channel-bound sessions. Missing previews, older calls
+or unsupported media cannot be reconstructed from a result summary.
+
 Install FFmpeg and FFprobe with the `fd` input protocol on the decoding device
 and make both available on the Shadow process PATH. Main decodes private Web
 uploads (128 MiB per file); Child decodes direct reads of its workspace files.

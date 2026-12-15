@@ -247,3 +247,35 @@ test('native diagnostics separate declaration, requested operations, execution a
     ['2', '1', '1'], ['2', '1', 'failed'], ['2', '2', '1'], ['2', '2', 'completed'],
   ])
 })
+
+test('mixed video responses yield only bound native operations and never preview a deferred ordinary function', async t => {
+  const { withStreamObserver } = await import('./streaming.ts')
+  const deferred = { ...fn, name: 'write' }
+  const added = { type: 'response.output_item.added', output_index: 0, item: deferred }
+  const end = { type: 'response.completed', response: { status: 'completed', output: [deferred, metadata] } }
+  const { requests } = fixture(t, [new Response([added, end].map(item => `data: ${JSON.stringify(item)}\n\n`).join(''),
+    { headers: { 'content-type': 'text/event-stream' } }), reply([message])])
+  const events: string[] = []
+  const result = await withStreamObserver(d => events.push(d.type), () => openaiResponses({ ...defaults,
+    nativeMedia: [{ kind: 'video', async read() { events.push('decode'); return { kind: 'metadata', ...meta } } }],
+    async dispatchNativeTool(operation) {
+      assert.equal(requests.length, 1)
+      events.push(operation.call.name)
+      const { summary } = await operation.execute()
+      assert.equal(summary.width, 128)
+      await assert.rejects(operation.execute(), /Invalid/)
+    },
+  }))
+  assert.equal(result.content, 'done')
+  assert.deepEqual(events, ['video.metadata', 'decode'])
+  assert.match(requests[1].input.at(-2).output, /^Not executed/)
+  assert.equal(requests[1].input.at(-1).type, 'video_metadata_call_output')
+})
+
+test('a dispatcher cannot accidentally send an empty output slot', async t => {
+  const { requests } = fixture(t, [reply([metadata])])
+  await assert.rejects(openaiResponses({ ...defaults, dispatchNativeTool: async () => {},
+    nativeMedia: [{ kind: 'video', async read() { throw new Error('unexpected decode') } }],
+  }), /incomplete continuation/)
+  assert.equal(requests.length, 1)
+})

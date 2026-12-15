@@ -1,5 +1,6 @@
 import { mediaLimits, type MediaReply, type MediaRequest, type NativeMedia } from './native-media.ts'
 import type { NativeToolTrace } from './native-tool-trace.ts'
+import type { NativeOperation } from '../agent/native-tools.ts'
 import type { NativeVideoTurn } from './native-video-turn.ts'
 
 type Item = Record<string, unknown>
@@ -130,9 +131,9 @@ export class ResponsesMedia {
           ...dimensions(reply, mediaLimits.sourceSide), duration_seconds: number(reply.duration_seconds, mediaLimits.maxSeconds, Number.MIN_VALUE),
           source_fps: number(reply.source_fps, 10000, Number.MIN_VALUE), has_audio: reply.has_audio,
         }
-        finish('completed', { width: output.width, height: output.height, durationSeconds: output.duration_seconds,
+        const summary = finish('completed', { width: output.width, height: output.height, durationSeconds: output.duration_seconds,
           hasAudio: output.has_audio, sourceFps: output.source_fps })
-        return { ...base, output }
+        return { wire: { ...base, output }, summary }
       }
       stage = 'request'
       const spec = segment(call)
@@ -160,23 +161,25 @@ export class ResponsesMedia {
       const wav = 'data:audio/wav;base64,'
       const pcmBytes = video.device && reply.audio?.audio_url.startsWith(wav)
         ? Buffer.byteLength(reply.audio.audio_url.slice(wav.length), 'base64') - 44 : 0
-      finish('completed', { frames: reply.frames?.length ?? 0, audio: !!reply.audio,
+      const summary = finish('completed', { frames: reply.frames?.length ?? 0, audio: !!reply.audio,
         audioSeconds: pcmBytes > 0 ? pcmBytes / 32000 : undefined, bytes: before - this.remaining })
-      return { ...base, status: 'completed', output }
+      return { wire: { ...base, status: 'completed', output }, summary }
     } catch (error) {
-      finish(signal?.aborted ? 'aborted' : 'failed', { reason: stage })
+      const summary = finish(signal?.aborted ? 'aborted' : 'failed', { reason: stage })
       if (stage === 'binding' || call.type === 'video_metadata_call') throw error
       signal?.throwIfAborted()
       this.remaining = before
-      if (typeof call.video_id === 'string' && this.videoReaders.get(call.video_id)?.invalidated) {
-        return { ...base, status: 'completed', output: 'Video source changed. Use read to obtain a new reference.' }
-      }
-      return { ...base, status: 'completed', output: 'Video read unavailable. Try a shorter interval, lower frame rate or smaller dimensions.' }
+      const output = typeof call.video_id === 'string' && this.videoReaders.get(call.video_id)?.invalidated
+        ? 'Video source changed. Use read to obtain a new reference.'
+        : 'Video read unavailable. Try a shorter interval, lower frame rate or smaller dimensions.'
+      return { wire: { ...base, status: 'completed', output }, summary }
     }
   }
 
-  async advance(input: unknown[], output: unknown[], validate: (item: unknown) => unknown, signal?: AbortSignal, reserve?: () => void) {
-    if (!output.some(videoCall)) return false
+  /** Parse a completed round, but yield bound operations to the agent before
+   * touching a decoder. Only this adapter sees upstream IDs and raw items. */
+  operations(input: unknown[], output: unknown[], validate: (item: unknown) => unknown, signal?: AbortSignal): NativeOperation[] | undefined {
+    if (!output.some(videoCall)) return
     check(++this.rounds <= 8)
     const pending: Item[] = []
     for (const item of output) {
@@ -188,18 +191,28 @@ export class ResponsesMedia {
         pending.push(item)
       }
     }
-    // Never start an expensive decode that the host already knows it cannot return.
-    signal?.throwIfAborted()
-    reserve?.()
-    // Replay full ordered output (including encrypted reasoning and compression).
-    // Shadow tools must only run via the agent loop after the media exchange.
     input.push(...output)
+    const operations: NativeOperation[] = []
     for (const item of pending) {
-      input.push(videoCall(item) ? await this.answer(item, signal) : {
-        type: 'function_call_output', call_id: item.call_id,
-        output: 'Not executed: finish video inspection first, then reissue this function call if still needed.',
-      })
+      if (!videoCall(item)) {
+        input.push({ type: 'function_call_output', call_id: item.call_id,
+          output: 'Not executed: finish video inspection first, then reissue this function call if still needed.' })
+        continue
+      }
+      // Reserve the response position, including when mixed with ordinary tools.
+      const index = input.push(null) - 1
+      const call = { id: `native_video_${crypto.randomUUID()}`,
+        name: item.type === 'video_metadata_call' ? 'video.metadata' : 'video.view',
+        arguments: this.diagnostics.describe(item) }
+      let started = false
+      operations.push({ call, execute: async () => {
+        check(!started)
+        started = true
+        const { wire, summary } = await this.answer(item, signal)
+        input[index] = wire
+        return { summary, output: wire.output }
+      } })
     }
-    return true
+    return operations
   }
 }

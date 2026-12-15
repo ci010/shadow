@@ -593,6 +593,7 @@ export class CopilotProvider implements LLMProvider {
         const result = endpoint === '/responses'
           ? await openaiResponses({
             ...request, nativeMedia: options.nativeMedia, nativeVideoTurn: options.nativeVideoTurn,
+            dispatchNativeTool: options.dispatchNativeTool,
             assertNativeMediaCurrent: () => {
               this.assertRevision(revision)
               options.assertNativeMediaCurrent?.()

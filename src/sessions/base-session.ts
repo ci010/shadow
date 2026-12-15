@@ -13,6 +13,8 @@ import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
 import { nativeVideoEvent, providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
 import { NativeVideoTurn } from '../providers/native-video-turn.ts'
+import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
+import { saveNativeVideoPreview } from './native-video-preview.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
@@ -140,7 +142,18 @@ export abstract class BaseSession {
   ): Promise<ChatMessage[]> {
     const projected: ChatMessage[] = []
     // Limit spill I/O to one result at a time when resuming older history.
-    for (const message of source) {
+    for (let index = 0; index < source.length; index++) {
+      const message = source[index]
+      // Skip only a host-marked pair, never a provider function that happens
+      // to use the same name. Native wire items are anchored on the receipt.
+      if (message.role === 'assistant' && message.name === 'native-video' && message.tool_calls?.length === 1) {
+        const call = message.tool_calls[0]
+        if (nativeHistoryCall(call.id, call.function.name)) {
+          const next = source[index + 1]
+          if (next?.role === 'tool' && next.tool_call_id === call.id) index++
+          continue
+        }
+      }
       if (message.role !== 'tool') { projected.push(message); continue }
       signal.throwIfAborted()
       const transient = message.tool_call_id ? transientResults?.get(message.tool_call_id) : undefined
@@ -292,12 +305,12 @@ export abstract class BaseSession {
         stampedMessages.push({ ...prefix, timestamp: now })
       }
       inputs.push(original)
-      stampedMessages.push({ ...message, timestamp: now })
+      stampedMessages.push({ ...message, timestamp: message.name === 'native-video' ? message.timestamp ?? now : now })
     }
     if (!stampedMessages.length) return
     // Retire the ephemeral copy at the same synchronous boundary at which
     // history becomes authoritative. Never show both on a reconnect snapshot.
-    if (this.generating && stampedMessages.some(message => message.role === 'assistant')) {
+    if (this.generating && stampedMessages.some(message => message.role === 'assistant' && message.name !== 'native-video')) {
       this.generating.commit()
       this.generating = undefined
     }
@@ -317,8 +330,8 @@ export abstract class BaseSession {
         tool_calls: e.tool_calls,
         tool_call_id: e.tool_call_id,
         name: e.name,
-        timestamp: now,
-        usage: e.role === 'assistant' ? e.usage ?? this.usage : undefined,
+        timestamp: e.timestamp ?? now,
+        usage: e.role === 'assistant' && e.name !== 'native-video' ? e.usage ?? this.usage : undefined,
       }))
       const recorded = inputs.map(message => this.recordedChannelMessages.get(message))
       const publishSaved = (index: number) => {
@@ -548,9 +561,12 @@ export abstract class BaseSession {
     const acceptsMedia = this.acceptsMedia(model)
     const pendingReads = new Map<string, NativeMedia>()
     using videos = new NativeVideoTurn()
-    const flushVideoHistory = async () => {
+    const flushVideoHistory = async (references?: string[]) => {
       const summary = videos.drain()
-      if (summary) await this.appendContextRecord(await nativeVideoEvent(summary, this.workspace))
+      if (!summary) return
+      const event = await nativeVideoEvent(summary, this.workspace)
+      await this.appendContextRecord(event)
+      videos.bindReceipt(event, references)
     }
     const freshMedia: NativeMedia[] = []
     let preparing = 0
@@ -642,9 +658,9 @@ export abstract class BaseSession {
         freshMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))
       }
       const references = videos.admit(freshMedia)
-      await flushVideoHistory()
+      await flushVideoHistory(references)
       const inferenceHistory = this.messages.slice()
-      videos.position(inferenceHistory, references)
+      videos.begin(inferenceHistory)
       const nativeMedia = [...videos.sources, ...freshMedia.filter(source => source.kind === 'audio')]
       const legacyQQ = executionContext.channel === 'qq'
       const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
@@ -666,6 +682,9 @@ export abstract class BaseSession {
       using draft = !selfCheck && !this.suppressWakeOutput && !this.tools.boundary &&
           canPreviewGeneration(this.state, executionContext.channel)
         ? this.beginPreview(turnId, responseContext?.responseId ?? `${turnId}:${i}`, signal) : undefined
+      // Transport cancellation may return immediately, but a native operation
+      // already publishing a pair must settle before the next turn starts.
+      let runningNative: Promise<unknown> | undefined
       const response = await withAbort(activeSpan(
         'agent.chat',
         async (chatSpan) => {
@@ -701,6 +720,13 @@ export abstract class BaseSession {
             const options = { model, maxTokens, temperature, thinking, reasoningEffort }
             const dispatch = () => this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
               ...(nativeMedia.length ? { nativeMedia, nativeVideoTurn: videos.active ? videos : undefined,
+                dispatchNativeTool: async operation => {
+                  signal.throwIfAborted()
+                  this.tools.assertSnapshot?.()
+                  this.tools.boundary?.assertCurrent()
+                  runningNative = this.executeToolCalls([operation.call], executionContext, llm, signal, transientResults, selfCheck, operation)
+                  try { await runningNative } finally { runningNative = undefined }
+                },
                 assertNativeMediaCurrent: () => {
                   this.tools.assertSnapshot?.()
                   this.tools.boundary?.assertCurrent()
@@ -747,7 +773,9 @@ export abstract class BaseSession {
         },
         { attributes: { ...traceAttributes, model } },
         span.context,
-      ).catch((err) => err as Error), signal)
+      ).catch((err) => err as Error), signal).finally(async () => {
+        if (runningNative) await Promise.allSettled([runningNative])
+      })
 
       // On success keep the preview visible while preparing the final message
       // (append can run a lengthy compaction). Never keep it through recovery.
@@ -905,6 +933,24 @@ export abstract class BaseSession {
     throw new Error(selfCheck ? 'Session self-check did not settle within its inference budget.' : 'Session turn exceeded the maximum number of iterations')
   }
 
+  private async executeNativeTool(operation: NativeOperation, context: ExecutionContext): Promise<string> {
+    const { summary, output } = await this.tools.executeNativeRead(operation, context)
+    context.signal.throwIfAborted()
+    if (operation.call.name === 'video.view' && summary.status === 'completed' && !this.state.channelBoundary) {
+      try {
+        const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+        const preview = await saveNativeVideoPreview(sessionDataDir, output, context.signal)
+        const missing = (preview.frames?.length ?? 0) !== summary.frames || !!preview.audio !== summary.audio
+        return JSON.stringify({ ...summary, preview, ...(missing ? { previewUnavailable: true } : {}) })
+      } catch {
+        context.signal.throwIfAborted()
+        // A preview failure must not lose the already validated provider result.
+        return JSON.stringify({ ...summary, previewUnavailable: true })
+      }
+    }
+    return JSON.stringify(summary)
+  }
+
   private async executeToolCalls(
     calls: ToolCall[],
     executionContext: ExecutionContext,
@@ -912,7 +958,10 @@ export abstract class BaseSession {
     signal: AbortSignal,
     transientResults: Map<string, ContentPart[]>,
     selfCheck = false,
+    native?: NativeOperation,
   ): Promise<{ terminal?: string; requestedHandoff?: { reason?: string } }> {
+    if (native && (calls.length !== 1 || calls[0] !== native.call || selfCheck)) throw new Error('Native tool not available in this execution.')
+    let nativeStart: string | undefined
     let terminal: string | undefined
     let requestedHandoff: { reason?: string } | undefined
     const groups = groupTools(calls, this.tools)
@@ -951,7 +1000,17 @@ export abstract class BaseSession {
       const content = transient ?? (typeof result === 'string' ? result : [
         ...result.content, ...(snapshotText ? [{ type: 'text' as const, text: snapshotText }] : []),
       ])
-      await this.appendMessages(llm, { role: 'tool', content, tool_call_id: call.id, name: call.name })
+      const resultMessage: ChatMessage = { role: 'tool', content, tool_call_id: call.id, name: call.name }
+      if (native) {
+        pendingResults.delete(call.id)
+        // Write the complete pair together. A decoder must never be resumed by
+        // name from history; only the live adapter can bind its operation.
+        const request: ChatMessage = { role: 'assistant', name: 'native-video', content: null,
+          timestamp: nativeStart, responseContext: this.responseContext,
+          tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
+        await this.persistMessages(llm, request, resultMessage)
+        if (this.messagePersistenceFailed) throw new Error('Native tool history could not be saved.')
+      } else await this.appendMessages(llm, resultMessage)
       // Legacy unbounded sessions log persistence errors and continue. Deferred
       // process-lifecycle effects must instead fail closed on an unsafe history.
       if (this.messagePersistenceFailed) {
@@ -984,6 +1043,7 @@ export abstract class BaseSession {
         for (const tc of group.calls) {
           const display = this.tools.getChatTextDisplay(tc.name, tc.arguments)
           await this.tools.boundary?.beforeOutput(signal)
+          if (native) nativeStart = new Date().toISOString()
           this.emitOutbound({
             event: 'tool_call',
             channel: executionContext.channel,
@@ -1067,15 +1127,18 @@ export abstract class BaseSession {
           const invocation = toolInvocationKey(tc, context)
           const original = uncertain.get(invocation)
           let result: ToolResult
-          if (selfCheck && !selfCheckToolAllowed(executionName, tc.arguments)) {
+          if (!native && (executionName === 'video.view' || executionName === 'video.metadata')) {
+            result = 'Not executed: native video operations require a current, provider-bound video reference.'
+          } else if (selfCheck && !selfCheckToolAllowed(executionName, tc.arguments)) {
             result = 'Not executed: the self-check may only read/write v:sessions/self.json or ask the user. Schedule any follow-up instead.'
           } else if (original !== undefined) {
             result = toolUncertaintyResult(invocation, original, 'An identical invocation has an unresolved outcome; it was not dispatched again.', true)
           } else {
             try {
               result = await activeSpan('agent.tool',
-                () => this.tools.execute(executionName, tc.arguments, context),
-                { attributes: { ...traceAttributes, 'tool.call_id': tc.id, 'tool.name': tc.name } },
+                () => native ? this.executeNativeTool(native, context) : this.tools.execute(executionName, tc.arguments, context),
+                { attributes: { ...traceAttributes, 'tool.call_id': tc.id, 'tool.name': tc.name,
+                  ...(native ? { 'tool.protocol': 'native' } : {}) } },
                 span.context,
               )
               if (
@@ -1109,7 +1172,7 @@ export abstract class BaseSession {
         })
 
         if (this.state.mode === 'call') {
-          const results = await withAbort(Promise.all(executions), signal)
+          const results = await (native ? Promise.all(executions) : withAbort(Promise.all(executions), signal))
           for (let index = 0; index < group.calls.length; index++) {
             await recordResult(group.calls[index], results[index])
           }
@@ -1120,6 +1183,12 @@ export abstract class BaseSession {
         }
       }
     } catch (error) {
+      if (native) {
+        if (nativeStart && pendingResults.has(native.call.id)) {
+          await recordResult(native.call, JSON.stringify(signal.aborted ? { status: 'aborted' } : { status: 'failed', reason: 'execution' }))
+        }
+        throw error
+      }
       // Reusable sessions retain unfinished calls for Continue. Bounded
       // executions are terminal and must close their call/result pairs.
       if (this.state.mode && this.state.mode !== 'session') {

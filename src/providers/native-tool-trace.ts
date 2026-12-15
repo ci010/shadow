@@ -53,12 +53,10 @@ export class NativeToolTrace {
     }
   }
 
-  startCall(item: Record<string, unknown>) {
+  describe(item: Record<string, unknown>) {
     const videoId = typeof item.video_id === 'string' && this.videos.has(item.video_id) ? item.video_id : undefined
     const tool = item.type === 'video_metadata_call' ? 'video_metadata' : 'video_read'
-    const identity = { round: this.round, call: ++this.call, tool }
-    const start = performance.now()
-    const attrs: Attributes = { ...identity, videoId, device: videoId ? this.videos.get(videoId) : undefined }
+    const attrs: Attributes = { videoId, device: videoId ? this.videos.get(videoId) : undefined }
     if (tool === 'video_read') {
       const { modalities, frames, start_seconds, end_seconds } = item
       if (typeof start_seconds === 'number' && Number.isFinite(start_seconds)) attrs.startSeconds = start_seconds
@@ -76,6 +74,14 @@ export class NativeToolTrace {
         }
       }
     }
+    return attrs
+  }
+
+  startCall(item: Record<string, unknown>) {
+    const tool = item.type === 'video_metadata_call' ? 'video_metadata' : 'video_read'
+    const identity = { round: this.round, call: ++this.call, tool }
+    const start = performance.now()
+    const attrs = { ...identity, ...this.describe(item) }
     this.span?.addEvent('native_tool.start', attrs)
     return (status: 'completed' | 'failed' | 'aborted', result: {
       reason?: 'binding' | 'request' | 'decode' | 'result'
@@ -88,6 +94,7 @@ export class NativeToolTrace {
       // Includes the protocol's recoverable "unavailable" output. Only a subsequent
       // round.start proves a dispatch was attempted; round.end records its outcome.
       this.outputs++
+      return { status, durationMs: elapsed(start), ...result }
     }
   }
 }

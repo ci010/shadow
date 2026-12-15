@@ -174,6 +174,8 @@ export interface LLMProviderOptions {
   nativeMedia?: readonly import('./native-media.ts').NativeMedia[]
   /** Host-owned positional replay and bindings, never reconstructed from messages. */
   nativeVideoTurn?: import('./native-video-turn.ts').NativeVideoTurn
+  /** Only the host may dispatch capability-bound native operations. */
+  dispatchNativeTool?: import('../agent/native-tools.ts').NativeDispatch
   /** Recheck execution authority before dispatch, including retries after decoding. */
   assertNativeMediaCurrent?: () => void
   /** Reserve a continuation before the next client video request. */

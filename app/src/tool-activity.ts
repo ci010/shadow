@@ -1,4 +1,5 @@
 import { t } from './i18n.ts'
+import { videoReceipt, videoSummary, type VideoReceipt } from './tool-video.ts'
 import { isRecord } from './folders-sidebar.ts'
 
 export interface ToolActivityMessage {
@@ -34,6 +35,7 @@ export interface ToolActivity {
   icon: 'write' | 'read' | 'search' | 'exec' | 'tool'
   arguments: string
   result?: string
+  video?: VideoReceipt
   images?: string[]
   usage?: ToolActivityMessage['usage']
   path?: string
@@ -141,9 +143,12 @@ function activity(message: ToolActivityMessage, index: number, result?: ToolActi
   const text = result?.content
   const success = write && text !== undefined && /^(?:Success: (?:write|edit|append) |OK (?:write|edit|append)(?: |$))/.test(text)
   const failed = text !== undefined && /^(?:Error:|ERROR\b|Failed\b)/i.test(text.trimStart())
+  const video = videoReceipt(name, text)
   return {
-    durationMs: elapsed(message.timestamp, result?.timestamp),
-    index, toolCallId: message.toolCallId, name, title, summary, arguments: call.raw, result: text, usage: result?.usage, images: result?.media,
+    durationMs: video?.durationMs ?? elapsed(message.timestamp, result?.timestamp),
+    video,
+    index, toolCallId: message.toolCallId, name, title, summary: videoSummary(name, args, video) ?? summary,
+    arguments: call.raw, result: text, usage: result?.usage, images: result?.media,
     icon: write ? 'write' : read ? 'read' : search ? 'search' : exec ? 'exec' : 'tool',
     path: (write || read) && path ? path : undefined,
     readPath: read && path && !failed && !(typeof args.flag === 'string' && args.flag.includes('l')) ? path : undefined,
@@ -151,7 +156,7 @@ function activity(message: ToolActivityMessage, index: number, result?: ToolActi
     grep: /^(grep|rg)$/.test(name) || name === 'search' && (args.handler === 'grep' || args.handler === undefined && typeof args.space === 'string' && /^grep(?::|$)/.test(args.space)),
     file: success && path ? path : undefined,
     changes: success ? parseLineChanges(text) : undefined,
-    failed,
+    failed: failed || !!video?.failed,
   }
 }
 
@@ -210,9 +215,10 @@ export function groupToolActivity(messages: readonly ToolActivityMessage[], excl
       } else if (pairedResults.has(index)) {
         index++
       } else {
-        entries.push({ index, name: message.toolName || t('Tool'), title: t('{tool} result', { tool: message.toolName || t('Tool') }),
+        const video = videoReceipt(message.toolName ?? '', message.content)
+        entries.push({ index, video, durationMs: video?.durationMs, name: message.toolName || t('Tool'), title: t('{tool} result', { tool: message.toolName || t('Tool') }),
           summary: '', arguments: '', result: message.content, icon: 'tool', usage: message.usage, images: message.media,
-          failed: /^Error:/i.test(message.content.trimStart()) })
+          failed: !!video?.failed || /^Error:/i.test(message.content.trimStart()) })
         index++
       }
     }

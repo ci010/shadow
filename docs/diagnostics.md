@@ -23,8 +23,11 @@ it does not infer a common call for orphan results or separate assistant records
 
 In **Diagnosis → Trace → Native tools**, select a model call to inspect its
 provider rounds in time order. Search `video_read` for actual read starts or
-`video_metadata` for metadata starts. These are events on `agent.chat`, not
-additional Shadow function calls, message history or changes to the prompt.
+`video_metadata` for metadata starts. These events on `agent.chat` describe the
+same operations as the `video.view` / `video.metadata` tool cards and their
+`agent.tool` spans (`tool.protocol=native`). Do not sum both as distinct calls.
+The tool result records local execution; check the next provider round for
+transport. Old traces without matching history pairs are not backfilled.
 For Copilot GPT-6.3 Astra Responses, distinguish these steps:
 
 - `provider.round.start` records an HTTP **attempt** after body preparation.

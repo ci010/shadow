@@ -2,6 +2,7 @@ import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
 import { estimateUsageCost } from './cost.ts'
 import { nativeMediaRoute, type NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
+import { runNativeTools, type NativeBatch, type NativeDispatch } from '../agent/native-tools.ts'
 import { NativeToolTrace } from './native-tool-trace.ts'
 import type { NativeVideoTurn } from './native-video-turn.ts'
 import { observeResponseMode } from './request-meter.ts'
@@ -141,8 +142,8 @@ function outputItem(value: unknown, provider?: string): ResponsesOutputItem {
 
 function input(messages: ChatMessage[], provider: string | undefined, model: string, video?: NativeVideoTurn): unknown[] {
   const result: unknown[] = []
-  for (const [index, message] of messages.entries()) {
-    video?.replayBefore(index, result)
+  for (const message of messages) {
+    video?.replay(message, result, 'before')
     const state: unknown = message.provider_state
     if (message.role === 'assistant' && (provider === 'copilot' || provider === 'deepseek') &&
       object(state) && state.provider === provider && state.model === model) {
@@ -199,8 +200,8 @@ function input(messages: ChatMessage[], provider: string | undefined, model: str
         })
       }
     }
+    video?.replay(message, result, 'after')
   }
-  video?.replayBefore(messages.length, result)
   return result
 }
 
@@ -250,13 +251,16 @@ async function* chunks(response: Response, signal?: AbortSignal): AsyncGenerator
   }
 }
 
-async function streamResponse(response: Response, signal?: AbortSignal): Promise<ObjectValue> {
+async function streamResponse(response: Response, signal?: AbortSignal, native = false): Promise<ObjectValue> {
+  // A mixed video round defers ordinary calls. Do not show a speculative
+  // function (especially a write) that won't actually be dispatched.
+  const toolDelta = native ? () => {} : emitDelta
   const items = new Map<number, ObjectValue>()
   const pendingReasoning = new Set<number>()
   // Arguments.done and output_item.done are snapshots, not additional fragments.
   const openTools = new Set<number>()
   const finishTool = (index: number) => {
-    if (openTools.delete(index)) emitDelta({ type: 'tool', index, done: true })
+    if (openTools.delete(index)) toolDelta({ type: 'tool', index, done: true })
   }
   let buffer = ''
   let eventName = ''
@@ -301,9 +305,9 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
         finishTool(index)
       } else if (item.type === 'function_call' && typeof item.name === 'string') {
         openTools.add(index)
-        emitDelta({ type: 'tool', index, name: item.name })
+        toolDelta({ type: 'tool', index, name: item.name })
         if (typeof item.arguments === 'string' && item.arguments) {
-          emitDelta({ type: 'tool', index, argumentsDelta: item.arguments })
+          toolDelta({ type: 'tool', index, argumentsDelta: item.arguments })
         }
       }
       items.set(index, item)
@@ -315,7 +319,7 @@ async function streamResponse(response: Response, signal?: AbortSignal): Promise
       if (typeof event.delta !== 'string') invalid('invalid function argument delta')
       item.arguments = String(item.arguments ?? '') + event.delta
       if (item.type === 'function_call' && openTools.has(index)) {
-        emitDelta({ type: 'tool', index, argumentsDelta: event.delta })
+        toolDelta({ type: 'tool', index, argumentsDelta: event.delta })
       }
     } else if (type === 'response.function_call_arguments.done') {
       if (typeof event.arguments !== 'string') invalid('invalid function arguments')
@@ -417,6 +421,7 @@ function responseUsage(value: ObjectValue): LLMResponse['usage'] {
 
 interface ResponsesParams {
   nativeVideoTurn?: NativeVideoTurn
+  dispatchNativeTool?: NativeDispatch
   nativeMedia?: readonly NativeMedia[]
   onNativeMediaRound?: () => void
   assertNativeMediaCurrent?: () => void
@@ -444,7 +449,7 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
   })
   const native = nativeMediaRoute(params.providerName, params.model)
   const video = params.nativeVideoTurn
-  if (video && (!native || !params.nativeMedia?.length)) throw new Error('Video replay requires active Copilot video bindings')
+  if (video && (!native || !params.nativeMedia?.length || !params.dispatchNativeTool)) throw new Error('Video replay requires active Copilot video bindings and a session dispatcher')
   const items = input(params.messages, params.providerName, params.model, video)
   const body: ObjectValue = {
     model: params.model, input: items,
@@ -483,24 +488,25 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
   const exchangeStart = items.length
   let usage: LLMResponse['usage']
   let missingUsage = false
-  for (;;) {
+  const providerName = params.providerName
+  const next = async (): Promise<NativeBatch | LLMResponse> => {
     const result = await dispatch(body, params, value => value, diagnostics)
     const roundUsage = responseUsage(result)
     if (roundUsage) {
       if (!parseTokenUsage(roundUsage)) invalid('invalid usage')
       // Long-context pricing depends on each request's input, not the sum.
-      const priced = estimateUsageCost(params.providerName, params.model, roundUsage)
+      const priced = estimateUsageCost(providerName, params.model, roundUsage)
       usage = addTokenUsage(usage ?? null, priced) ?? undefined
     } else missingUsage = true
-    if (!await media.advance(items, result.output, item => outputItem(item, params.providerName), params.signal, params.onNativeMediaRound)) {
-      const final = finalResponse(result, params.model, params.providerName)
-      final.contextUsage = final.usage
-      final.usage = usage && missingUsage ? { ...usage, costIncomplete: true } : usage
-      video?.retain(items.slice(exchangeStart))
-      return final
-    }
-    params.signal?.throwIfAborted()
+    const operations = media.operations(items, result.output, item => outputItem(item, providerName), params.signal)
+    if (operations) return { operations, reserve: params.onNativeMediaRound, resume: next }
+    const final = finalResponse(result, params.model, providerName)
+    final.contextUsage = final.usage
+    final.usage = usage && missingUsage ? { ...usage, costIncomplete: true } : usage
+    video?.retain(items.slice(exchangeStart))
+    return final
   }
+  return runNativeTools(await next(), params.dispatchNativeTool, params.signal)
 }
 
 async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (result: ReturnType<typeof completed>) => T, diagnostics?: NativeToolTrace) {
@@ -524,7 +530,7 @@ async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (r
       try {
         if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
           observeResponseMode('stream')
-          value = await streamResponse(response, params.signal)
+          value = await streamResponse(response, params.signal, !!params.nativeMedia?.length)
         } else {
           observeResponseMode('nonstream')
           let text = ''

@@ -25,6 +25,7 @@
           <span class="tool-name">{{ entry.title }}</span>
           <LineChangeCounts v-if="entry.changes" :changes="entry.changes" />
           <span v-else-if="entry.failed" class="activity-failed">{{ t('Failed') }}</span>
+          <span v-else-if="entry.video?.aborted" class="activity-status">{{ t('Cancelled') }}</span>
           <span v-else-if="entry.file" class="activity-status">{{ t('Counts unavailable') }}</span>
           <span v-if="entry.durationMs !== undefined" class="tool-duration">{{ formatToolDuration(entry.durationMs) }}</span>
           <span v-if="entry.summary && !entry.file" class="tool-args-summary">{{ entry.summary }}</span>
@@ -37,15 +38,16 @@
           <ToolFileReadPreview v-else-if="entry.readPath && entry.result !== undefined"
             :path="entry.readPath" :source="entry.result" :images="entry.images" :line-numbers="entry.lineNumbers"
             :workdir="workdir" :preview-image="previewImage" @open="emit('open', $event)" />
-          <component :is="entry.file || (entry.readPath && entry.result !== undefined) ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
-            <summary v-if="entry.file || (entry.readPath && entry.result !== undefined)" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
+          <ToolVideoPreview v-else-if="entry.video" :video="entry.video" :api-base="apiBase" :session-id="sessionId" :preview-image="previewImage" />
+          <component :is="hasPreview(entry) ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
+            <summary v-if="hasPreview(entry)" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
             <div v-if="entry.arguments" class="tool-arguments">
               <span class="activity-detail-label">{{ t('Arguments') }}</span>
               <ToolPayload boxed class="tool-call-detail" :source="entry.arguments" />
             </div>
             <details v-if="entry.result !== undefined" v-disclosure-motion class="tool-result" :open="!closedResults.has(entry.index)" @toggle.self="setResultExpanded(entry.index, $event)">
               <summary class="tool-result-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Result') }}</summary>
-              <ToolPayload v-if="!closedResults.has(entry.index)" boxed class="tool-result-content" :source="entry.result || t('(Empty result)')" :images="entry.images" :preview-image="previewImage" :file-path="entry.readPath" :line-numbers="entry.lineNumbers" :search-result="entry.grep" />
+              <ToolPayload v-if="!closedResults.has(entry.index)" boxed class="tool-result-content" :source="entry.result || t('(Empty result)')" :images="entry.video ? undefined : entry.images" :preview-image="previewImage" :file-path="entry.readPath" :line-numbers="entry.lineNumbers" :search-result="entry.grep" />
             </details>
             <p v-if="entry.reasoning === undefined && entry.result === undefined" class="activity-status">{{ running ? t('Waiting for result…') : t('No result recorded') }}</p>
           </component>
@@ -74,6 +76,11 @@ import ToolFileDiffPreview from './ToolFileDiffPreview.vue'
 import ToolFileReadPreview from './ToolFileReadPreview.vue'
 import type { createGenerationFeed } from '../generation-feed.ts'
 import StreamingToolRow from './StreamingToolRow.vue'
+import ToolVideoPreview from './ToolVideoPreview.vue'
+
+function hasPreview(entry: ToolActivity) {
+  return !!(entry.video || entry.file || (entry.readPath && entry.result !== undefined))
+}
 const props = defineProps<{ generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
 const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
 const pending = computed(() => props.generationFeed?.current.value?.tools)
