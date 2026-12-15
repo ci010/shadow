@@ -22,7 +22,9 @@
 
   /* Sidebar rhythm: rows stay together; headings and groups own the whitespace. */
   --sidebar-row-height: 32px;
-  --sidebar-project-height: 36px;
+  --sidebar-project-height: var(--sidebar-row-height);
+  --sidebar-project-gap: 2px;
+  --sidebar-project-expanded-gap: 8px;
   --sidebar-gutter: 8px;
   --sidebar-row-inset: 4px;
   --sidebar-indent: 16px;
@@ -133,7 +135,6 @@
 @media (max-width: 700px), (pointer: coarse) {
   :root {
     --sidebar-row-height: 44px;
-    --sidebar-project-height: 44px;
     --sidebar-action-size: 44px;
   }
 }

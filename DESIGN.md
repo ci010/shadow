@@ -153,7 +153,9 @@ rounded:
   circle: "0px"
 spacing:
   sidebar-row-height: "32px"
-  sidebar-project-height: "36px"
+  sidebar-project-height: "32px"
+  sidebar-project-gap: "2px"
+  sidebar-project-expanded-gap: "8px"
   sidebar-gutter: "8px"
   sidebar-row-inset: "4px"
   sidebar-indent: "16px"
@@ -296,7 +298,7 @@ Sidebar tokens define a grouped rhythm:
 | Measurement | Desktop | Narrow / coarse pointer |
 | --- | --- | --- |
 | Row minimum height | 32px | 44px |
-| Project heading minimum height | 36px | 44px |
+| Project heading minimum height | 32px | 44px |
 | Action size | 28px | 44px |
 | Outer gutter / row inset | 8px / 4px | Same tokens |
 | Indent / disclosure column | 16px / 20px | Same tokens |
@@ -451,7 +453,7 @@ Knowledge and Workflows sidebar entries follow the BOT group without an extra se
 
 The Go to session entry opens a top-centered quick-open dialog, also available within the Project workbench with Ctrl+Shift+R (Command+Shift+R on macOS). It searches regular root conversation titles across Projects, independently of sidebar truncation; child sessions, spawned agents, task/call executions and automation runs are excluded. Results name their Project and navigate directly. Project groups follow the sidebar catalog order, with recent sessions first within each Project for blank queries; matching title prefixes take priority within each Project when searching. The shortcut hint uses the same bordered keycap styling as the Ctrl+N new-conversation hint. The dialog includes an All projects / single-Project button filter in sidebar order; it combines with title search and scopes loading/error feedback to the selected Project. Arrow keys in the search field select, Enter opens, and Escape dismisses with focus restored. Clicking the backdrop also dismisses; pressing inside the dialog and releasing outside must not dismiss it. Keep the dialog's neutral square surface and readable empty/loading/partial-error states; this is navigation, not a sidebar filter.
 
-Tree rows use neutral ink and muted hover; selected rows use selection background and primary ink. The project name and chevron share one neutral disclosure button that expands or collapses the sidebar group without navigating. Reveal content downwards and fold it upwards, moving subsequent Projects with it. Allow immediate reversal, respect reduced motion and keep hidden controls out of keyboard navigation. Its hover stays neutral and keyboard focus retains the blue outline. Maintain the icon/text/disclosure columns rather than distributing extra space between siblings. Tree icons are normally (16px); labels truncate within the row. Focus remains a visible blue outline, including the tree row's focus-within treatment.
+Tree rows use neutral ink and muted hover; selected rows use selection background and primary ink. The project name and chevron share one neutral disclosure button that expands or collapses the sidebar group without navigating. Reveal content downwards and fold it upwards, moving subsequent Projects with it. Allow immediate reversal, respect reduced motion and keep hidden controls out of keyboard navigation. Project names use 13px/500 on a 20px line and align with the Projects heading. Leave 2px after collapsed rows and 8px after expanded groups. Hover highlights the whole header. On fine-pointer desktops, reserve the settings and add slots but reveal them only on hover, keyboard focus or while the menu is open. Keep actions visible on touch devices. Keyboard focus retains the blue outline. Maintain the icon/text/disclosure columns rather than distributing extra space between siblings. Tree icons are normally (16px); labels truncate within the row. Focus remains a visible blue outline, including the tree row's focus-within treatment.
 
 Selected automation rows and model options use the same primary-ink/selection-background pair. The history rail distinguishes peer and event types through size and pattern rather than identity color; current, hovered, previewed, and keyboard-focused markers use interaction blue.
 

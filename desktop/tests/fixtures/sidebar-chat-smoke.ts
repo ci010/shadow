@@ -68,6 +68,33 @@ async function main() {
     await run(`window.__activity.grouped = true`)
     await wait(`!!document.querySelector('.project-toggle')`)
     assert.equal(await run(`document.querySelectorAll('.folders-header-actions button').length`), 1)
+    const header = () => run(`(() => {
+      const row = document.querySelector('.folders-header'), name = row.querySelector('.project-toggle-name');
+      return [row.getBoundingClientRect().height, getComputedStyle(name).fontSize, getComputedStyle(name).fontWeight,
+        name.getBoundingClientRect().left - row.closest('aside').getBoundingClientRect().left,
+        getComputedStyle(row.querySelector('.folders-header-actions')).opacity];
+    })()`)
+    const desktop = await run(`matchMedia('(hover: hover) and (pointer: fine)').matches && !matchMedia('(any-pointer: coarse)').matches`)
+    assert.deepEqual(await header(), [32, '13px', '500', 40, desktop ? '0' : '1'])
+    // Hidden BrowserWindows cannot receive native pointer movement.
+    const debug = window.webContents.debugger
+    debug.attach('1.3')
+    await debug.sendCommand('DOM.enable')
+    await debug.sendCommand('CSS.enable')
+    const { root } = await debug.sendCommand('DOM.getDocument')
+    const { nodeId } = await debug.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '.folders-header' })
+    await debug.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] })
+    assert.deepEqual(await header(), [32, '13px', '500', 40, '1'])
+    await debug.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] })
+    debug.detach()
+    await run(`document.querySelector('.folders-header-actions button').focus()`)
+    assert.equal((await header())[4], '1')
+    await run(`document.activeElement.blur()`)
+    window.setContentSize(390, 800)
+    await wait(`innerWidth <= 700`)
+    assert.deepEqual(await header(), [44, '13px', '500', 40, '1'])
+    window.setContentSize(1000, 800)
+    await wait(`innerWidth > 700`)
     await run(`document.querySelector('.project-toggle').click()`)
     await wait(`!!document.querySelector('.project-disclosure[inert]')`)
     await run(`document.querySelector('.project-toggle').click()`)

@@ -260,11 +260,17 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
         const button=find('.compose-trigger'), surface=getComputedStyle(button.closest('.global-new-row'));
         return {height:button.getBoundingClientRect().height, radius:surface.borderTopLeftRadius,
           visible:surface.backgroundColor!==getComputedStyle(find('#projects-sidebar')).backgroundColor,
-          left:[x('.session-search-trigger > span'),x('.compose-trigger .tree-icon'),x('.project-section-heading h1')]};
+          left:[x('.session-search-trigger > span'),x('.compose-trigger .tree-icon'),x('.project-section-heading h1'),x('.project-toggle > span:first-child')]};
       })()\`);
       assert.ok(layout.height>=40 && layout.visible);
       assert.equal(layout.radius,'0px');
       assert.equal(new Set(layout.left).size,1);
+      const projectPitch = () => run('(()=>{const [first,second]=document.querySelectorAll(".project-toggle");return second.getBoundingClientRect().top-first.getBoundingClientRect().top})()');
+      await run('document.querySelector(".project-toggle").click()');
+      await wait('document.querySelector(".project-disclosure").getBoundingClientRect().height===0');
+      assert.equal(await projectPitch(),34,'collapsed project rows have a 2px gap');
+      await run('document.querySelector(".project-toggle").click()');
+      await wait('document.querySelector(".project-disclosure").getBoundingClientRect().height>0');
       assert.equal(await run('document.querySelector(".session-search-trigger").getBoundingClientRect().bottom<=document.querySelector(".compose-trigger").getBoundingClientRect().top'),true);
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('!!document.querySelector("dialog[open], .compose-first textarea")'),false);

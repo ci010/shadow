@@ -6,7 +6,7 @@
       <button v-if="grouped" type="button" class="project-toggle"
         :aria-label="t('{value1} project {projectName}', { value1: groupExpanded ? t('Collapse') : t('Expand'), projectName: projectName })"
         :aria-expanded="groupExpanded" :aria-controls="domId('folders-navigation')" @click="groupExpanded = !groupExpanded">
-        <span class="w-3.5 h-3.5 shrink-0" :class="loading ? 'i-lucide-loader-circle folder-loading-icon' : ['i-lucide-chevron-right', { 'org-expanded': groupExpanded }]" aria-hidden="true" />
+        <span class="w-4 h-4 shrink-0" :class="loading ? 'i-lucide-loader-circle folder-loading-icon' : ['i-lucide-chevron-right', { 'org-expanded': groupExpanded }]" aria-hidden="true" />
         <span class="project-toggle-name">{{ projectName }}</span>
       </button>
       <h2 v-else-if="!isRail"><span class="folders-heading-icon w-4 h-4" :class="loading ? 'i-lucide-loader-circle folder-loading-icon' : 'i-lucide-folder'" aria-hidden="true" />{{ t('Folders') }}</h2>
@@ -371,10 +371,19 @@ onUnmounted(() => { window.removeEventListener('storage', refreshDraftActivity);
 /* Keep the heading gap inside the clipped track so it can shrink all the way to zero. */
 .is-grouped .folders-scroll { overflow: clip; scrollbar-gutter: auto; padding-block: 0; }
 .is-grouped .folders-scroll::before { content: ''; display: block; height: var(--sidebar-heading-gap); }
-.is-grouped .folders-header { min-height: var(--sidebar-project-height); padding: 0 calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); gap: var(--sidebar-heading-gap); }
-.project-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text); font-size: 15px; font-weight: 600; }
-.project-toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; text-align: left; height: var(--sidebar-row-height); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text-secondary); cursor: pointer; }
-.project-toggle:hover { background: var(--c-bg-muted); }
+.is-grouped .folders-header { min-height: var(--sidebar-project-height); margin-inline: var(--sidebar-row-inset); padding-inline: calc(2 * var(--sidebar-gutter) - var(--sidebar-row-inset)) var(--sidebar-gutter); padding-block: 0; gap: var(--sidebar-heading-gap); }
+.project-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text); font-size: 13px; font-weight: 500; line-height: 20px; }
+.project-toggle { display: flex; align-items: center; gap: var(--sidebar-icon-gap); flex: 1; min-width: 0; text-align: left; height: var(--sidebar-row-height); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text-secondary); cursor: pointer; }
+/* The extra spacing folds away with the content, including on animation reversal. */
+.is-grouped .folders-scroll::after { content: ''; display: block; height: calc(var(--sidebar-project-expanded-gap) - var(--sidebar-project-gap)); }
+.is-grouped .folders-header:hover { background: var(--c-bg-muted); }
+@media (min-width: 701px) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .is-grouped .folders-header:not(:hover, :has(:focus-visible), :has([aria-haspopup="menu"][aria-expanded="true"])) .folders-header-actions:not(:focus-within) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.project-toggle:focus:not(:focus-visible) { outline: none; }
 .project-toggle:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
 .org-expanded { transform: rotate(90deg); }
 .folders-header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; padding: 8px 12px; }

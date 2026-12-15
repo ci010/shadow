@@ -47,15 +47,17 @@
           <button type="button" class="btn btn-sm" :disabled="saving" @click="cancelCreateProject">{{ t('Cancel') }}</button>
           <button type="submit" class="btn btn-sm" :disabled="saving || !name.trim()">{{ saving ? t('Creating...') : t('Create project') }}</button>
         </form>
-        <ProjectGroup v-for="project in projects" :key="project.id" :api-base="apiBase" :project="project"
-          :data-project-id="project.id" :folder-revision="folderRevision"
-          :navigation-key="`${route.fullPath}:${visible}`"
-          :selected-project-id="appTab ? '' : selectedProjectId" :selected-session-id="selected?.sessionId ?? ''" :selected-automation-id="automation?.id"
-          :draft-folder-id="selected?.folder?.id" :remote-folders="(installation.mode === 'main' || installation.mainWorkspace === true)"
-          @select="selectSession(project.id, $event)" @draft="(folder, remote) => startDraft(project.id, folder, remote)"
-          @project-document="openProjectDocument(project.id, $event)" @knowledge="openKnowledge(project.id)"
-          @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"
-          @automation="showAutomation(project.id, $event)" @session-automation="(session, job) => identifyAutomation(project.id, session, job)" />
+        <div class="project-list">
+          <ProjectGroup v-for="project in projects" :key="project.id" :api-base="apiBase" :project="project"
+            :data-project-id="project.id" :folder-revision="folderRevision"
+            :navigation-key="`${route.fullPath}:${visible}`"
+            :selected-project-id="appTab ? '' : selectedProjectId" :selected-session-id="selected?.sessionId ?? ''" :selected-automation-id="automation?.id"
+            :draft-folder-id="selected?.folder?.id" :remote-folders="(installation.mode === 'main' || installation.mainWorkspace === true)"
+            @select="selectSession(project.id, $event)" @draft="(folder, remote) => startDraft(project.id, folder, remote)"
+            @project-document="openProjectDocument(project.id, $event)" @knowledge="openKnowledge(project.id)"
+            @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"
+            @automation="showAutomation(project.id, $event)" @session-automation="(session, job) => identifyAutomation(project.id, session, job)" />
+        </div>
       </div>
       <p v-if="notice" class="project-notice" role="status">{{ notice }}</p>
     </aside>
@@ -1213,6 +1215,7 @@ onUnmounted(() => {
 .project-add { display: grid; place-items: center; border: 0; width: var(--sidebar-action-size); height: var(--sidebar-action-size); padding: 0; color: var(--c-text); background: transparent; }
 .project-add:hover { background: var(--c-bg-muted); }
 .project-groups { display: flex; flex-direction: column; gap: var(--sidebar-group-gap); flex: 1; min-height: 0; padding-bottom: var(--sidebar-section-gap); overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.project-list { display: flex; flex-direction: column; flex: none; gap: var(--sidebar-project-gap); }
 .project-notice { margin: 0; padding: 12px 16px; border-top: 1px solid var(--c-border); font-size: 12px; line-height: 1.6; color: var(--c-text-secondary); overflow-wrap: anywhere; }
 .project-conversations { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .project-empty { align-self: center; margin: auto; padding: 24px; max-width: 560px; }
