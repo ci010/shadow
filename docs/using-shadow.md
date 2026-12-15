@@ -552,11 +552,13 @@ conversation. Owned task/call executions open in the child pane; independent
 sessions open as the selected conversation. Expanding message or tool details
 does not navigate.
 
-During a Web chat, **Live preview** shows incoming text before the answer is
-complete. A supported model can also show a collapsible public reasoning summary
-and tool argument progress. Expand **Write preview (read-only)** to inspect the
-beginning of a proposed file edit. Neither the preview nor an arguments-ready
-indicator means a tool has run. Links, options and attachments become interactive
+In Web chat the answer fills in directly in its message bubble. Headings, lists,
+tables and code appear while text is arriving. Reduced motion shows each batch
+immediately. Scroll up or select text to read without following the reply;
+use **Return to latest** to catch up. A supported model may also provide a
+collapsible public reasoning summary. Tools show preparation in the execution
+group before they run. Expand a proposed write to inspect its read-only first
+lines. Neither preparation nor a ready indicator means a tool has run. Links, options and attachments become interactive
 only in the confirmed message. Stop or a retry removes the interrupted preview;
 reopening the chat can restore an active one. When a provider returns only a
 complete reply, it appears normally without an incremental preview.

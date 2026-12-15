@@ -16,7 +16,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('continuous ChatTab prepends, preserves boundaries and handles live rollover while reading', {
+for (const scenario of ['timeline', 'streaming']) test(scenario === 'timeline'
+  ? 'continuous ChatTab prepends, preserves boundaries and handles live rollover while reading'
+  : 'ChatTab streaming preserves DOM identity, selection and bottom following', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
@@ -94,7 +96,10 @@ test('continuous ChatTab prepends, preserves boundaries and handles live rollove
           else if (path === '/fixture-append') { extraLive = true; json({ok:true}) }
           else if (path === '/fixture-sleep') { extraLive = false; json({ok:true}) }
           else if (path === '/fixture-rollover') { rollover = true; json({ok:true}) }
-          else if (path.endsWith('/api/chat/session')) json({revision:(rollover?'b':'a').repeat(64),data:{ history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, {role:'assistant',content:'New live answer'}, ...(extraLive ? old('Latest live') : [])] : initial, previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
+          else if (path.endsWith('/input-delivery')) json([])
+          else if (path.endsWith('/api/chat/session')) json({revision:(rollover?'b':'a').repeat(64), historyRevision:(rollover?'b':'a').repeat(64),
+            metadataVersions:Object.fromEntries(['systemPrompt','tools','commandResults','decisionRecords'].map(field => [field,'c'.repeat(64)])),
+            data:{ chatId:'chat-one', segmentIndex:rollover?1:0, historyStart:0, commandResults:[], decisionRecords:[], history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, {role:'assistant',content:'New live answer'}, ...(extraLive ? old('Latest live') : [])] : initial, previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
           else if (path.endsWith('/static/layout.html')) {
             response.setHeader('Content-Type', 'text/html')
             response.end(html)
@@ -134,7 +139,7 @@ test('continuous ChatTab prepends, preserves boundaries and handles live rollove
   assert.ok(url)
   await build({ stdin: { contents: smoke, resolveDir:root, sourcefile:'timeline-smoke.ts' },
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node24', external: ['electron'], logLevel: 'silent' })
-  const env: NodeJS.ProcessEnv = { PERSISTENCE_URL: url }
+  const env: NodeJS.ProcessEnv = { PERSISTENCE_URL: url, SCENARIO: scenario }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }
@@ -149,6 +154,82 @@ test('continuous ChatTab prepends, preserves boundaries and handles live rollove
   assert.equal(code, 0, log)
   assert.match(log, /TIMELINE_SMOKE_OK/)
 })
+
+// Drive the real chat subscription and Vue template; do not mount a second,
+// simplified renderer just for the streaming test.
+async function exerciseStream() {
+  const check = (ok: unknown, label: string) => { if (!ok) throw Error(label) }
+  const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve))
+  const settle = async () => { await frame(); await frame() }
+  const event = (payload: unknown) => (window as any).__chatLive.event({ payload })
+  const container = document.querySelector<HTMLElement>('.chat-messages')!
+  const bottom = () => container.scrollHeight - container.scrollTop - container.clientHeight
+  const draft = { turnId: 'turn', responseId: 'turn:0', attemptId: 'one', sequence: 1, startedAt: 10,
+    text: '## Live title\n\n**Streaming**', summary: '', tools: [] as unknown[] }
+  const send = (text: string) => event({ event: 'generation', kind: 'delta', preview: { ...draft, sequence: ++draft.sequence, text } })
+  const commit = () => event({ event: 'generation', kind: 'clear', committed: true,
+    responseId: draft.responseId, attemptId: draft.attemptId, sequence: draft.sequence + 1 })
+  await settle()
+  event({ event: 'generation', kind: 'snapshot', preview: { ...draft } })
+  await frame()
+  const bubble = container.querySelector<HTMLElement>('.chat-assistant[aria-busy=true]')!
+  check(bubble?.querySelector('h2') && bubble.querySelector('strong'), 'first frame Markdown')
+  const width = bubble.offsetWidth
+  const paragraph = '\n\nLong prose and 中文 with emoji 🌿 '.repeat(25)
+  send(paragraph)
+  await new Promise(resolve => setTimeout(resolve, 240))
+  check(bottom() < 3, 'follow actual text growth')
+  const selection = document.getSelection()!
+  selection.selectAllChildren(bubble.querySelector('h2')!)
+  const position = container.scrollTop
+  send(paragraph)
+  await new Promise(resolve => setTimeout(resolve, 240))
+  check(Math.abs(container.scrollTop - position) < 2 && selection.toString().includes('Live title'), 'selection and viewport stay put')
+  selection.removeAllRanges()
+  container.scrollTop -= 120
+  await settle()
+  const scrolled = container.scrollTop
+  send('\n\n[link](https://example.invalid)\n\n![test](image.png)')
+  await new Promise(resolve => setTimeout(resolve, 200))
+  check(!bubble.querySelector('a,img') && container.scrollTop === scrolled, 'inert preview and no scroll theft')
+  document.querySelector<HTMLElement>('.timeline-latest')!.click()
+  await settle()
+  check(bottom() < 3, 'return to latest')
+  commit()
+  await settle()
+  check(bubble.isConnected, 'no empty handoff frame')
+  selection.selectAllChildren(bubble.querySelector('h2')!)
+  // A nonterminal assistant message is flushed into history by the next call.
+  event({ event: 'response', content: draft.text + paragraph + paragraph, done: false })
+  await settle()
+  check(selection.toString().includes('Live title'), 'selection survives confirmation')
+  selection.removeAllRanges()
+  document.querySelector<HTMLElement>('.timeline-latest')?.click()
+  await settle()
+  check(bubble.isConnected && bubble.querySelector('.chat-footer') && bubble.offsetWidth === width, 'same confirmed bubble')
+  Object.assign(draft, { responseId: 'turn:1', attemptId: 'two', sequence: 1, text: '',
+    tools: [{ index: 0, name: 'write', characters: 40, done: false, preview: 'a\nb', basename: 'live.ts', lines: 2 }] })
+  event({ event: 'generation', kind: 'snapshot', preview: { ...draft } })
+  await settle()
+  const group = Array.from(container.querySelectorAll('.tool-activity')).at(-1)!
+  check(group.textContent?.includes('live.ts'), 'tool in activity group')
+  commit()
+  await settle()
+  event({ event: 'tool_call', toolName: 'write', toolCallId: 'tool-1', toolCall: { name: 'write', arguments: { path: 'live.ts', content: 'a\nb' } } })
+  await settle()
+  check(group.isConnected && !group.querySelector('.draft') && group.textContent?.includes('live.ts'), 'tool group promoted in place')
+  event({ event: 'tool_result', content: 'OK', toolName: 'write', toolCallId: 'tool-1' })
+  await settle()
+  check(group.hasAttribute('open'), 'no auto-collapse between calls')
+  Object.assign(draft, { responseId: 'turn:2', attemptId: 'three', sequence: 1 })
+  event({ event: 'generation', kind: 'snapshot', preview: { ...draft } })
+  await settle()
+  check(group.querySelector('.draft'), 'next tool stays in the same group')
+  group.querySelector<HTMLElement>('.draft summary')!.click()
+  await settle()
+  check(group.querySelector('.draft pre code')?.textContent === 'a\nb', 'expand live write')
+  check(container.scrollWidth <= container.clientWidth + 1, 'no horizontal overflow')
+}
 
 const smoke = `
 import assert from 'node:assert/strict';
@@ -166,6 +247,16 @@ async function main(){
  try {
  await win.loadURL(new URL('projects/a/chat/web:chat-one',process.env.PERSISTENCE_URL).href);
  await wait("document.body.innerText.includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
+ if (process.env.SCENARIO === 'streaming') {
+   const exercise = ${JSON.stringify(`((__name) => (${exerciseStream.toString()})())(fn => fn)`)};
+   await run(exercise);
+   win.setContentSize(390, 820);
+   await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload()});
+   await wait("document.body.innerText.includes('Current message 29') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
+   await run(exercise);
+   console.log('TIMELINE_SMOKE_OK');
+   return;
+ }
  await run("window.anchor=[...document.querySelectorAll('.chat-message-entry')].find(x=>x.textContent.includes('Current message 29')); window.anchorKey=anchor.dataset.timelineKey; const c=document.querySelector('.chat-messages'); c.scrollTop=60; window.anchorY=anchor.getBoundingClientRect().top; c.dispatchEvent(new Event('scroll'))");
  await wait("document.body.innerText.includes('Old one message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
  assert.equal(await run("document.body.innerText.includes('Current message 29')"),true);

@@ -1,3 +1,4 @@
+import { WritePreview } from './generation-preview-write.ts'
 import { randomUUID } from 'node:crypto'
 import { withStreamObserver, type ProviderDelta } from '../providers/streaming.ts'
 import { previewLimits, type GenerationEvent, type GenerationPreview, type PreviewTool } from '../shared/generation-preview.ts'
@@ -11,37 +12,14 @@ export function canPreviewGeneration(state: SessionState, channel: string) {
   return channel === 'web' && state.sessionId.startsWith('web:')
 }
 
-// Decode a partial top-level write.content string, never the enclosing JSON,
-// path, match, tool IDs or arguments of other tools. Write's schema is flat.
-// Stop at the first non-string property or unrecognised escape. Called only
-// on throttled flushes over a bounded prefix, not once per token.
 export function writeContentPrefix(input: string): string | undefined {
-  const member = /\s*"([a-zA-Z]+)"\s*:\s*"/y
-  const field = /(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*/y
-  const open = /^\s*\{/.exec(input)
-  if (!open) return
-  member.lastIndex = open[0].length
-  while (member.lastIndex < input.length) {
-    const name = member.exec(input)?.[1]
-    if (!name) return
-    field.lastIndex = member.lastIndex
-    const raw = field.exec(input)?.[0]
-    if (raw === undefined) return
-    if (name === 'content') {
-      const value: string = JSON.parse(`"${raw}"`)
-      return value.slice(0, previewLimits.write).replace(/[\uD800-\uDBFF]$/, '')
-    }
-    if (input[field.lastIndex] !== '"') return
-    const comma = /\s*,/y
-    comma.lastIndex = field.lastIndex + 1
-    if (!comma.test(input)) return
-    member.lastIndex = comma.lastIndex
-  }
+  const write = new WritePreview()
+  write.append(input)
+  return write.snapshot().preview
 }
 
 const batchMs = 80
-const maxArgumentPrefix = 16 * 1024
-interface ToolProgress extends PreviewTool { raw?: string }
+interface ToolProgress extends PreviewTool { write?: WritePreview }
 
 /** Single logical inference. New HTTP attempts, including video continuations,
  * never append to a failed attempt's text. The getter returns exactly the last
@@ -77,12 +55,14 @@ export class GenerationDraft implements Disposable {
         tool = { index: event.index, name: '', characters: 0, done: false }
         this.tools.set(event.index, tool)
       }
-      if (event.name) tool.name = event.name.slice(0, previewLimits.name)
+      if (event.name && tool.name !== event.name) {
+        tool.name = event.name.slice(0, previewLimits.name)
+        // Never start decoding halfway through a different tool's arguments.
+        tool.write = tool.name === 'write' && !tool.characters ? new WritePreview() : undefined
+      }
       if (event.argumentsDelta) {
         tool.characters += event.argumentsDelta.length
-        if (tool.name === 'write' && (tool.raw?.length ?? 0) < maxArgumentPrefix) {
-          tool.raw = ((tool.raw ?? '') + event.argumentsDelta).slice(0, maxArgumentPrefix)
-        }
+        tool.write?.append(event.argumentsDelta)
       }
       if (event.done) tool.done = true
     } else {
@@ -102,10 +82,7 @@ export class GenerationDraft implements Disposable {
   private flush() {
     if (this.closed || this.signal.aborted) return
     const previous = this.published
-    const tools = [...this.tools.values()].map(({ raw, ...tool }) => {
-      if (raw && tool.name === 'write') tool.preview = writeContentPrefix(raw)
-      return tool
-    })
+    const tools = [...this.tools.values()].map(({ write, ...tool }) => ({ ...tool, ...write?.snapshot() }))
     const preview: GenerationPreview = {
       turnId: this.turnId, responseId: this.responseId, attemptId: previous?.attemptId ?? randomUUID(),
       sequence: (previous?.sequence ?? 0) + 1, startedAt: this.startedAt, text: this.text, summary: this.summary,
@@ -117,7 +94,7 @@ export class GenerationDraft implements Disposable {
       text: preview.text.slice(previous.text.length), summary: preview.summary.slice(previous.summary.length) } })
   }
 
-  private reset() {
+  private reset(committed = false) {
     clearTimeout(this.timer)
     this.timer = undefined
     const last = this.published
@@ -127,15 +104,17 @@ export class GenerationDraft implements Disposable {
     this.tools.clear()
     this.truncated = false
     if (last) this.send({ event: 'generation', kind: 'clear', sequence: last.sequence + 1,
-      responseId: last.responseId, attemptId: last.attemptId })
+      responseId: last.responseId, attemptId: last.attemptId, ...(committed && { committed: true as const }) })
   }
 
-  private readonly dispose = () => {
+  private readonly dispose = () => this.finish(false)
+  private finish(committed: boolean) {
     if (this.closed) return
     this.closed = true
     this.signal.removeEventListener('abort', this.dispose)
-    this.reset()
+    this.reset(committed)
   }
+  commit() { this.finish(true) }
   close() { this.dispose() }
   [Symbol.dispose]() { this.dispose() }
 }

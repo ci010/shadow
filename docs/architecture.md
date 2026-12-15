@@ -574,7 +574,13 @@ from the current session's in-memory snapshot. Clients ignore stale attempts
 and do not splice text across a sequence gap. The first chunk is immediate;
 later batches are coalesced over 80 ms, with periodic full snapshots. Preview
 limits (UTF-16 units) are 65,536 for text, 8,192 for summaries, and 4,096 for
-`write.content` per tool, with up to 16 tools. The final answer is independent
+`write.content` per tool, with up to 16 tools. Write previews can include a
+validated basename and a line count, never the full argument object. The client
+adds view-only rows to the mounted tail, not to history or search. Stable keys
+preserve the bubble and tool group through confirmation. A committed clear can
+bridge up to 1.5 s of delivery delay; abort, retry and reset discard immediately.
+The live renderer reuses settled Markdown blocks, emits only inert nodes and
+paces text locally without delaying the authoritative event. The final answer is independent
 of these display limits. Provider timing observations are stored as optional
 fields on the existing model usage attempts, never as per-token records.
 

@@ -717,7 +717,9 @@ test('paging older history while a live tool finishes keeps one call and one res
 test('history loaded in a hidden conversation follows the bottom when opened without resetting a browsing position', async t => {
   const view = fixture(t).mount('a')
   const state = view.state()
-  const container = { scrollTop: 0, scrollHeight: 2400, clientHeight: 500 }
+  // This fixture skips mount/fetch; only a loaded timeline accepts user scrolls.
+  state.loadingHistory = false
+  const container = { scrollTop: 0, scrollHeight: 2400, clientHeight: 500, isConnected: true }
   state.messagesContainer = container
   view.props.visible = false
   await Vue.nextTick()
@@ -1003,6 +1005,7 @@ test('sidebar tab replacement uses live idle state and preserves unsent composer
 for (const sessionId of [root, task]) test(`generation stays out of ${sessionId} history and request state`, async t => {
   const f = fixture(t, false, true)
   const state = f.mount('a', sessionId).state()
+  state.allSessions = graph().sessions
   const load = sessionId === root ? state.loadDirectChat() : state.loadReadonlySession()
   const sub = f.subscriptions.find(item => item.kind === 'chat' && !item.closed)!
   const preview = { turnId: 'turn', responseId: 'turn:0', attemptId: 'first', sequence: 1, startedAt: 1000, text: 'Partial', summary: '', tools: [] }
@@ -1013,7 +1016,7 @@ for (const sessionId of [root, task]) test(`generation stays out of ${sessionId}
   const before = state.currentRequest
   const refreshes = f.refreshRequests()
   const event = (payload: Record<string, unknown>) => sub.observer.event({ type: 'event', version: 1, cursor: 'fixture:1', topic, payload })
-  const container = { scrollTop: 100, scrollHeight: 2400, clientHeight: 500 }
+  const container = { scrollTop: 100, scrollHeight: 2400, clientHeight: 500, querySelectorAll: () => [] }
   state.messagesContainer = container
   state.browseHistory()
   event({ event: 'generation', kind: 'reset' })
@@ -1030,9 +1033,19 @@ for (const sessionId of [root, task]) test(`generation stays out of ${sessionId}
   assert.equal(state.streamContent, '')
   assert.equal(state.inputText, 'Keep this exact unsent draft')
   assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt'])
+  const key = state.presentationRows.at(-1).msg.timelineKey
+  event({ event: 'generation', kind: 'clear', sequence: 3, committed: true, attemptId: preview.attemptId, responseId: preview.responseId })
+  await Vue.nextTick()
+  assert.equal(state.presentationRows.at(-1).msg.liveView, 'draft')
   event({ event: 'response', content: 'Authoritative', done: true })
+  if (sessionId === task) {
+    assert.equal(state.generationFeed.current.value.text, 'Partial draft')
+    sub.observer.conversationSnapshot!({ ...snapshot, generation: null, chat: { ...snapshot.chat,
+      history: [...snapshot.chat.history, { role: 'assistant', content: 'Authoritative' }] } })
+    await settle()
+  } else assert.equal(state.presentationRows.at(-1).msg.timelineKey, key)
   assert.equal(state.generationFeed.current.value, null)
-  if (sessionId === root) assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt', 'Authoritative'])
+  assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt', 'Authoritative'])
   state.disconnectEventStream()
   sub.observer.conversationSnapshot!(snapshot)
   event({ event: 'generation', kind: 'snapshot', preview })

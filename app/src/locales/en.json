@@ -4418,6 +4418,7 @@
   "Live preview truncated": "Live preview truncated",
   "Reasoning summary": "Reasoning summary",
   "Write preview (read-only)": "Write preview (read-only)",
+  "{count} lines": "{count} line | {count} lines",
   "Generating arguments · {count} characters": "Generating arguments · {count} characters",
   "Arguments ready · {count} characters": "Arguments ready · {count} characters",
   "Previous segment": "Previous segment",

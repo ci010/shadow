@@ -135,8 +135,8 @@
               </ul>
             </div>
           </details>
-          <template v-for="{ msg, idx } in mountedHistoryRows" :key="msg.timelineKey ?? `${activeSessionId}:${viewingPhysicalId ?? ''}:${msg.responseContext?.responseId ?? idx}`">
-          <div v-if="toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <template v-for="{ msg, idx } in presentationRows" :key="historyRowKey({ msg, idx })">
+          <div v-if="msg.liveView || toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -167,13 +167,14 @@
             <InputQuestion v-else-if="inputQuestions.entries.has(idx)" :entry="inputQuestions.entries.get(idx)!"
               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" :data-msg-idx="idx"
               @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" @interact="clearSelection" />
-            <ToolActivityGroup v-else-if="toolActivity.has(idx)" :batch="toolActivity.get(idx)!" :render-content="renderMarkdown" :preview-image="openImagePreview"
+            <ToolActivityGroup v-else-if="msg.liveView === 'preparing' || toolActivity.has(idx)" :batch="toolActivity.get(idx) ?? pendingBatch" :render-content="renderMarkdown" :preview-image="openImagePreview"
               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir"
-              :default-open="streaming && !viewingPhysicalId && !streamContent && toolActivity.get(idx)!.end === displayMessages.length"
-              :running="streaming && !streamContent && toolActivity.get(idx)!.end === displayMessages.length"
+              :generation-feed="liveGroup(idx, msg) ? generationFeed : undefined"
+              :default-open="liveGroup(idx, msg) || latestActiveGroup(idx)"
+              :running="runningGroup(idx)"
               @open="workbench?.openLinkedFile($event)"
               @interact="clearSelection" />
-            <template v-else-if="msg.event === 'tool_call' || msg.event === 'tool_result' || (msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !msg.isError && !msg.isSummary && !msg.sessionSource)" />
+            <template v-else-if="msg.event === 'tool_call' || msg.event === 'tool_result' || (!msg.liveView && msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !msg.isError && !msg.isSummary && !msg.sessionSource)" />
             <!-- System event (not a user message) -->
             <ConversationEvent v-else-if="msg.role === 'user' && msg.isSystemEvent && msg.eventMeta"
               :data-msg-idx="idx" :current-session-id="activeSessionId"
@@ -190,7 +191,9 @@
             <ReasoningItem v-if="msg.role === 'assistant' && (msg.reasoningContent || msg.reasoningText || '').trim()"
               :text="msg.reasoningContent || msg.reasoningText || ''" :render-content="renderMarkdown"
               :open="expandedThinking.has(idx)" @update:open="setThinkingExpanded(idx, $event)" @interact="clearSelection" />
-            <component :is="msg.sessionSource ? SessionMessageDisclosure : 'div'"
+            <GenerationPreview v-if="msg.liveView === 'draft' && previewSummary" :feed="generationFeed" summary />
+            <component v-if="msg.liveView !== 'draft' || previewText" :is="msg.sessionSource ? SessionMessageDisclosure : 'div'"
+              :aria-busy="msg.liveView === 'draft' || undefined"
               v-bind="msg.sessionSource ? {
                 title: sessionMessageTitle(msg.sessionSource),
                 recipient: sessionMessageSourceLabel(msg.sessionSource, allSessions),
@@ -207,6 +210,8 @@
               :role="msg.sessionSource ? undefined : 'article'"
               :aria-label="msg.sessionSource ? t('{value1} from {value2}', { value1: sessionMessageTitle(msg.sessionSource), value2: sessionMessageSourceLabel(msg.sessionSource, allSessions) }) : msg.role === 'user' ? (msg.senderName ? t('Message from {senderName}', { senderName: msg.senderName }) : t('User message')) : t('Assistant message')"
             >
+              <GenerationPreview v-if="msg.liveView === 'draft'" :feed="generationFeed" />
+              <template v-else>
               <div v-if="!msg.sessionSource && msg.role === 'user' && msg.senderName" class="chat-sender">{{ msg.senderName }}</div>
               <MarkdownContent v-if="msg.attachmentBody.text" class="chat-content prose" :text="msg.attachmentBody.text" :render-content="renderMarkdown" />
               <div
@@ -246,6 +251,7 @@
                 <MessageCopyActions v-if="msg.role === 'assistant' && msg.attachmentBody.text" :text="msg.attachmentBody.text" :render-content="renderMarkdown" />
               </div>
               </div>
+              </template>
             </component>
             </template>
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
@@ -269,13 +275,6 @@
             <IoRequestCard v-for="run in ioEarlier" :key="run.id" :run="run" :base="apiBase" />
           </details>
           <p v-if="ioError" class="composer-error" role="alert">{{ t('Capture requests:') }} {{ ioError }}</p>
-          <GenerationPreview v-if="!viewingPhysicalId" :key="activeSessionId" :feed="generationFeed" />
-          <!-- Streaming response -->
-          <div v-if="streaming && !viewingPhysicalId && (streamContent || streamMedia.length)" class="chat-bubble chat-assistant" :data-search-message-idx="displayMessages.length" role="article" :aria-label="t('Assistant message')">
-            <MarkdownContent v-if="streamContent" class="chat-content prose selectable-text" :text="streamContent" :render-content="renderMarkdown" />
-            <MessageAttachments :paths="streamMedia" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
-            <div class="chat-footer"><MessageTimestamp :timestamp="streamTimestamp" /></div>
-          </div>
           </div>
         </div>
         <div v-if="historyBrowsing && !viewingPhysicalId" class="timeline-latest-anchor"><HoverInfo :text="t('Return to latest')" v-slot="{ triggerProps }">
@@ -299,12 +298,11 @@
             <span class="chat-working-detail">{{ executionTraceDetail(activeSession, isCall) }}</span>
             <WorkingWave v-if="composerWorking" />
           </div>
-          <div v-else-if="(sessionWorking || activeSubagents.length) && !viewingPhysicalId" class="chat-working" :class="[sessionStage, { 'has-subagents': activeSubagents.length, 'work-chip-active': composerWorking }]" role="status" aria-live="polite"
+          <div v-else-if="(showWorkingStatus || activeSubagents.length) && !viewingPhysicalId" class="chat-working" :class="[sessionStage, { 'has-subagents': activeSubagents.length, 'work-chip-active': composerWorking }]" role="status" aria-live="polite"
             :title="sessionStage === 'tool' ? (streamingToolCallData?.name || t('Running a tool call')) : undefined">
-            <SessionActivity v-if="sessionWorking" :stage="sessionStage" :hide-symbol="!isWaitingStage(sessionStage)" />
-            <span v-if="sessionWorking && !isWaitingStage(sessionStage) && !activeSubagents.length" class="chat-working-detail">{{ sessionStage === 'tool' ? (streamingToolCallData?.name || t('Running a tool call')) : t('The agent is working on your request') }}</span>
+            <SessionActivity v-if="showWorkingStatus" :stage="sessionStage" :hide-symbol="!isWaitingStage(sessionStage)" />
             <template v-if="activeSubagents.length">
-              <span class="working-status-divider" v-if="sessionWorking" aria-hidden="true">·</span>
+              <span class="working-status-divider" v-if="showWorkingStatus" aria-hidden="true">·</span>
               <span class="subagent-status-label">{{ subagentActivityLabel(activeSubagentActivity) }}</span>
               <span class="subagent-status-detail" :title="activeSubagentDetails">{{ activeSubagentDetails }}</span>
             </template>
@@ -963,9 +961,14 @@ const streamTimestamp = ref<string>()
 const streamResponseContext = shallowRef<ResponseContext>()
 const generationFeed = createGenerationFeed()
 const hasPreview = computed(() => !!generationFeed.current.value)
-watch(generationFeed.current, value => {
-  if (value && !viewingPhysicalId.value && !historyBrowsing.value) scrollToBottom()
-})
+// Depend on structural changes only; individual chunks stay inside the leaves.
+const previewResponseId = computed(() => generationFeed.current.value?.responseId)
+const previewText = computed(() => !!generationFeed.current.value?.text)
+const previewSummary = computed(() => !!generationFeed.current.value?.summary)
+const previewTools = computed(() => !!generationFeed.current.value?.tools.length)
+const streamTimelineKey = ref<string>()
+const liveKey = (id: string, kind: 'body' | 'tools') => JSON.stringify([activeSessionId.value, kind, id])
+const pendingBatch = { end: -1, entries: [], files: 0, incomplete: false }
 const streamMedia = ref<string[]>([])
 const streamingToolCallData = ref<{ name: string; arguments: Record<string, unknown> } | null>(null)
 // Drafts isolate their composer storage by draft owner key so two unsent drafts
@@ -1075,6 +1078,13 @@ const sessionStage = computed<SessionStage | null>(() =>
   activeSessionId.value ? (displayedSessionStages.value[activeSessionId.value] ?? null) : null,
 )
 const sessionWorking = computed(() => isWorkingStage(sessionStage.value))
+const showWorkingStatus = computed(() => {
+  if (!sessionWorking.value) return false
+  if (isWaitingStage(sessionStage.value) || historyBrowsing.value) return true
+  if (previewText.value || previewTools.value || previewSummary.value || streamContent.value) return false
+  const last = historyRows.value.at(-1)
+  return !last || !runningGroup(last.idx)
+})
 const activeSubagentActivity = computed(() => summarizeSubagents(activeSubagents.value, displayedSessionStages.value))
 const conversationTabActivity = computed<ConversationActivity | undefined>(() => activeSessionId.value ? {
   stage: conversationIconStage(sessionStage.value, activeSession.value?.completed),
@@ -1369,7 +1379,7 @@ function startData(value: Record<string, unknown>, sessionId: string): Conversat
   }
   return data
 }
-let firstSocketSnapshot: { chat: Record<string, unknown>; inputDelivery: ChatInputDelivery[] } | undefined
+let firstSocketSnapshot: { chat: Record<string, unknown>; inputDelivery: ChatInputDelivery[]; replacing?: ReturnType<typeof generationFeed.committing> } | undefined
 // Delivery is independent of the recent history window and survives consuming
 // that window. Invalidations clear it until the next ordered WS snapshot.
 let socketInputDelivery: ChatInputDelivery[] | undefined
@@ -1485,10 +1495,13 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       if (generation !== undefined && generation !== historyGeneration) return
       if (!isRecord(data) || !isRecord(data.chat) || data.chat.chatId !== chatId || !Array.isArray(data.chat.history)
         || !Array.isArray(data.inputDelivery) || !data.inputDelivery.every(isChatInputDelivery)) return
-      generationFeed.snapshot(data.generation)
+      // Read-only tasks receive their confirmed response via a history refresh,
+      // not the direct accumulator. Retire the old leaf in that same Vue commit.
+      const replacing = readonlySessionId && data.generation == null ? generationFeed.committing() : null
+      if (!replacing) generationFeed.snapshot(data.generation)
       socketInputDelivery = data.inputDelivery
       socketHistoryFallback = false
-      firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery }
+      firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery, replacing }
       socketSnapshotRefresh.received()
       const started = startData(data, sessionId)
       if (started.details?.workdir) currentWorkdir.value = started.details.workdir
@@ -1525,8 +1538,10 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       }
       const preview = generationFeed.current.value
       if (preview && isRecord(payload) && (!envelope.requestId || !finishedRequests.has(envelope.requestId))) {
-        if (payload.event === 'turn_finished' && (!payload.turnId || payload.turnId === preview.turnId)) generationFeed.clear()
-        if (payload.event === 'response' || payload.event === undefined || payload.event === 'tool_call') {
+        const awaitingHistory = readonlySessionId && generationFeed.committing()
+        if (payload.event === 'turn_finished' && (!payload.turnId || payload.turnId === preview.turnId)
+          && (!awaitingHistory || payload.status !== 'completed')) generationFeed.clear()
+        if (readonlySessionId && !awaitingHistory && (payload.event === 'response' || payload.event === undefined || payload.event === 'tool_call')) {
           const context = parseResponseContext(payload.responseContext)
           if (!context || context.responseId === preview.responseId) generationFeed.clear()
         }
@@ -1721,6 +1736,8 @@ function deliveryLabel(status: BubbleDelivery): string {
 }
 
 interface ChatMsg {
+  /** Presentation rows only. Never inserted into messages, history or search. */
+  liveView?: 'draft' | 'stream' | 'preparing'
   requestId?: string
   delivery?: BubbleDelivery
   role: string
@@ -2034,6 +2051,43 @@ const { mountedRows: mountedHistoryRows, reveal: revealHistoryRow } = useProgres
     }
   },
 })
+// Presentation-only tail. A stable row key lets Vue promote the existing bubble
+// and activity disclosure in place without adding draft data to any projection.
+const pendingGroup = computed(() => {
+  if (viewingPhysicalId.value || !previewTools.value || previewText.value || previewSummary.value || streamContent.value || streamMedia.value.length) return -1
+  const last = mountedHistoryRows.value.at(-1)
+  return last && toolActivity.value.get(last.idx)?.end === displayMessages.value.length && !ioAfter.value.has(last.idx) ? last.idx : -1
+})
+const presentationRows = computed(() => {
+  const rows = mountedHistoryRows.value
+  if (viewingPhysicalId.value) return rows
+  const tail: typeof rows = []
+  function append(liveView: ChatMsg['liveView'], timelineKey: string, text = '', paths: string[] = []) {
+    tail.push({ idx: displayMessages.value.length + tail.length, msg: {
+      role: 'assistant', content: text, liveView, timelineKey, attachmentBody: { text, paths },
+      ...(liveView === 'stream' ? { timestamp: streamTimestamp.value } : {}),
+    } })
+  }
+  if (streaming.value && (streamContent.value || streamMedia.value.length)) {
+    append('stream', streamTimelineKey.value ?? liveKey('response', 'body'), streamContent.value, streamMedia.value)
+  }
+  const id = previewResponseId.value
+  if (id && (previewText.value || previewSummary.value)) append('draft', liveKey(id, 'body'))
+  if (id && previewTools.value && pendingGroup.value < 0) append('preparing', liveKey(id, 'tools'))
+  return tail.length ? [...rows, ...tail] : rows
+})
+function liveGroup(idx: number, msg: ChatMsg) {
+  return msg.liveView === 'preparing' || idx === pendingGroup.value
+}
+// Keep the group open between consecutive calls, even while the next step is
+// thinking. Only advertise running while the host is actually executing a call.
+function latestActiveGroup(idx: number) {
+  return !viewingPhysicalId.value && streaming.value && !streamContent.value && !previewText.value &&
+    toolActivity.value.get(idx)?.end === displayMessages.value.length
+}
+function runningGroup(idx: number) {
+  return latestActiveGroup(idx) && sessionStage.value === 'tool'
+}
 async function revealHistoryIndex(index: number, signal?: AbortSignal): Promise<boolean> {
   const row = historyRevealRow(index, historyRows.value, toolActivity.value, new Map())
   if (row) return await revealHistoryRow(historyRowKey(row), signal)
@@ -2980,6 +3034,7 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     const container = messagesContainer.value
     followBottom = from === undefined && (!container || container.scrollHeight - container.scrollTop - container.clientHeight < 32)
     const rawMessages: RawMessage[] = histData.messages ?? []
+    if (socketSnapshot?.replacing && generationFeed.committing() === socketSnapshot.replacing) generationFeed.clear()
     applyCurrentTimeline(mergeCommandResults(collapseHistory(rawMessages), histData.commandResults), histData.previousPhysicalId ?? null, histData.currentPhysicalId, histData.historyStart)
     previousPhysicalId.value = histData.previousPhysicalId ?? null
     if (!background) {
@@ -3534,8 +3589,13 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
     // Flush any pending response text
     flushStreamResponse(state)
     streamingToolCallData.value = payload.toolCall ?? null
+    const draft = generationFeed.current.value
+    const context = parseResponseContext(payload.responseContext)
+    const matched = draft && (!context || context.responseId === draft.responseId)
+    if (matched) generationFeed.clear()
     messages.value.push({
       role: 'assistant', event: 'tool_call', content: payload.content ?? '', timestamp: new Date().toISOString(),
+      ...(matched && draft.tools.length ? { timelineKey: liveKey(draft.responseId, 'tools') } : {}),
       toolCall: payload.toolCall, toolCallId: payload.toolCallId, toolName: payload.toolName,
     })
     scrollToBottom()
@@ -3555,6 +3615,16 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
     flushStreamingTool()
     const context = parseResponseContext(payload.responseContext)
     if (state.responseContext?.responseId !== context?.responseId) flushStreamResponse(state)
+    const draft = generationFeed.current.value
+    if (draft && (!context || draft.responseId === context.responseId)) {
+      if (messagesContainer.value && readingSelection(messagesContainer.value)) {
+        browseHistory()
+        historyLeftBottom = true
+      }
+      streamTimelineKey.value = liveKey(draft.responseId, 'body')
+      generationFeed.acceptResponse(!payload.done)
+    }
+    streamTimelineKey.value ??= `timeline-${++timelineKeySequence}`
     state.responseContext = context
     streamResponseContext.value = context
     if (payload.media?.length) {
@@ -3586,7 +3656,7 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
 function flushStreamResponse(state: StreamState, usage?: ChatMsg['usage']) {
   if (state.accumulated || state.media?.length || usage) {
     const { text, paths, options } = messageAttachments(state.accumulated, state.media)
-    messages.value.push({ role: 'assistant', content: text, timestamp: state.timestamp,
+    messages.value.push({ role: 'assistant', content: text, timestamp: state.timestamp, timelineKey: streamTimelineKey.value,
       responseContext: state.responseContext, ...(usage ? { usage } : {}), ...(paths.length ? { media: paths } : {}), ...(options?.length ? { options } : {}) })
   }
   state.accumulated = ''
@@ -3597,6 +3667,7 @@ function flushStreamResponse(state: StreamState, usage?: ChatMsg['usage']) {
 }
 
 function resetStreamPresentation() {
+  streamTimelineKey.value = undefined
   streamContent.value = ''
   streamTimestamp.value = undefined
   streamResponseContext.value = undefined
@@ -3912,6 +3983,7 @@ function trackHistoryScroll(): void {
   if (loadingHistory.value || !progressiveActive()) return
   const container = messagesContainer.value
   if (!container) return
+  const movedUp = container.scrollTop + 1 < retainedHistoryScrollTop
   retainedHistoryScrollTop = container.scrollTop
   if (progressiveScrollTop !== undefined && Math.abs(container.scrollTop - progressiveScrollTop) < 1) {
     progressiveScrollTop = undefined
@@ -3919,7 +3991,8 @@ function trackHistoryScroll(): void {
   }
   progressiveScrollTop = undefined
   historyScrollVersion++
-  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 32
+  const distance = container.scrollHeight - container.scrollTop - container.clientHeight
+  const atBottom = distance < (hasPreview.value && (movedUp || historyBrowsing.value) ? 2 : 32)
   // A smooth jump starts at the bottom; only resume following after returning there.
   if (!atBottom) {
     historyBrowsing.value = true
@@ -3929,6 +4002,36 @@ function trackHistoryScroll(): void {
   if (container.scrollTop < 80 && !viewingPhysicalId.value) void prependOlderSegment()
 }
 
+// Observe actual line wrapping, not packet arrivals. The reveal runs in a leaf,
+// so ChatTab won't re-render on every frame. ResizeObserver runs after layout
+// and before paint; a scrollTop change doesn't resize the observed list.
+function readingSelection(container: HTMLElement) {
+  const selection = container.ownerDocument?.getSelection?.()
+  return !!selection && !selection.isCollapsed &&
+    (container.contains(selection.anchorNode) || container.contains(selection.focusNode))
+}
+watch([messagesContainer, hasPreview, progressiveActive, viewingPhysicalId], ([container, live, active, older], _, cleanup) => {
+  if (!container || !live || !active || older || typeof ResizeObserver === 'undefined') return
+  const list = container.querySelector('.chat-message-list')
+  if (!list) return
+  const observer = new ResizeObserver(() => {
+    if (disposed || !hasPreview.value || !progressiveActive() || container !== messagesContainer.value ||
+        viewingPhysicalId.value || searchOpen.value || historyBrowsing.value) return
+    if (readingSelection(container)) {
+      browseHistory()
+      historyLeftBottom = true
+      return
+    }
+    // Do not override a scroll gesture that has not yet delivered its scroll event.
+    if (container.scrollTop + 1 < retainedHistoryScrollTop && container.scrollHeight - container.clientHeight - container.scrollTop > 1) return
+    if (container.scrollTop + container.clientHeight >= container.scrollHeight - 1) return
+    container.scrollTop = container.scrollHeight
+    progressiveScrollTop = retainedHistoryScrollTop = container.scrollTop
+  })
+  observer.observe(list)
+  observer.observe(container)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 let bottomScrollQueued = false
 let bottomScrollRequest = { generation: 0, version: 0 }
 let bottomScrollGeneration = 0
@@ -3955,7 +4058,11 @@ watch(progressiveActive, active => {
     if (historyBrowsing.value && container) {
       container.scrollTop = retainedHistoryScrollTop
       progressiveScrollTop = container.scrollTop
-    } else scrollToBottom()
+    } else if (container && !searchOpen.value && !readingSelection(container)) {
+      // Already post-commit: do not leave a stale viewport for another tick.
+      progressiveScrollTop = followCommittedBottom(container, scrollCommit, version, bottomScrollGeneration)
+      retainedHistoryScrollTop = progressiveScrollTop
+    }
   })
 }, { flush: 'sync' })
 function scrollToBottom(): void {
@@ -3968,7 +4075,7 @@ function scrollToBottom(): void {
     if (disposed || generation !== bottomScrollGeneration || version !== historyScrollVersion
       || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
     const el = messagesContainer.value
-    if (el) {
+    if (el && !readingSelection(el)) {
       progressiveScrollTop = followCommittedBottom(el, scrollCommit, version, generation)
       retainedHistoryScrollTop = progressiveScrollTop
     }

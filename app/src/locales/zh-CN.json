@@ -4418,6 +4418,7 @@
   "Live preview truncated": "实时预览已截断",
   "Reasoning summary": "推理摘要",
   "Write preview (read-only)": "写入预览（只读）",
+  "{count} lines": "{count} 行",
   "Generating arguments · {count} characters": "正在生成参数 · {count} 个字符",
   "Arguments ready · {count} characters": "参数已生成 · {count} 个字符",
   "Previous segment": "上一分段",

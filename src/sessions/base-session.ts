@@ -297,7 +297,7 @@ export abstract class BaseSession {
     // Retire the ephemeral copy at the same synchronous boundary at which
     // history becomes authoritative. Never show both on a reconnect snapshot.
     if (this.generating && stampedMessages.some(message => message.role === 'assistant')) {
-      this.generating.close()
+      this.generating.commit()
       this.generating = undefined
     }
     this.messages.push(...stampedMessages)

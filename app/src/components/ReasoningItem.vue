@@ -7,7 +7,8 @@
       </span>
       <span>{{ t('Thinking') }}</span>
     </summary>
-    <div v-if="expanded && active" class="thinking-content prose" v-answer-html v-markdown-link-hints v-html="renderContent(text)" />
+    <div v-if="literal && expanded && active" class="thinking-content literal">{{ text }}</div>
+    <div v-else-if="expanded && active" class="thinking-content prose" v-answer-html v-markdown-link-hints v-html="renderContent(text)" />
     <slot v-if="expanded && active" />
   </details>
 </template>
@@ -18,7 +19,7 @@ import { ref, watch } from 'vue'
 import { t } from '../i18n.ts'
 import { vDisclosureMotion } from '../disclosure-motion.ts'
 import { vAnswerHtml } from '../answer-html.ts'
-const props = withDefaults(defineProps<{ text: string; renderContent: (text: string) => string; open?: boolean; active?: boolean }>(), { open: false, active: true })
+const props = withDefaults(defineProps<{ text: string; renderContent: (text: string) => string; open?: boolean; active?: boolean; literal?: boolean }>(), { open: false, active: true })
 const emit = defineEmits<{ interact: []; 'update:open': [open: boolean] }>()
 const expanded = ref(props.open)
 watch(() => props.open, open => { expanded.value = open })
@@ -29,6 +30,7 @@ function onToggle(event: Event) {
 </script>
 
 <style scoped>
+.literal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reasoning-item { min-width: 0; width: 100%; color: var(--c-text-secondary); font-size: 13px; }
 .reasoning-header { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px; border-radius: var(--radius-control); line-height: 20px; list-style: none; cursor: pointer; }
 .reasoning-header::-webkit-details-marker { display: none; }

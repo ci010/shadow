@@ -1,5 +1,5 @@
 <template>
-  <details v-if="batch.entries.length" v-disclosure-motion class="tool-group tool-activity" :open="groupOpen" @toggle.self="onGroupToggle">
+  <details v-if="batch.entries.length || pending?.length" v-disclosure-motion class="tool-group tool-activity" :open="groupOpen" @toggle.self="onGroupToggle">
     <summary class="tool-activity-summary trace-header" :title="summaryTitle" @click="chooseGroup">
       <span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />
       <span v-if="batch.files" class="activity-icon i-lucide-file-diff" aria-hidden="true" />
@@ -7,7 +7,8 @@
       <span v-if="batch.durationMs !== undefined" class="tool-duration">{{ formatToolDuration(batch.durationMs) }}</span>
       <LineChangeCounts v-if="batch.changes" :changes="batch.changes" :partial="batch.incomplete" />
       <span v-else-if="batch.files" class="activity-status">{{ t('Line counts unavailable') }}</span>
-      <span v-if="running" class="activity-status">{{ t('Running') }}</span>
+      <span v-if="pending?.length" class="activity-status">{{ pending.every(tool => tool.done) ? t('Ready') : t('Preparing…') }}</span>
+      <span v-else-if="running" class="activity-status">{{ t('Running') }}</span>
     </summary>
     <div class="activity-list trace-guide">
       <template v-for="entry in batch.entries" :key="entry.index">
@@ -51,6 +52,8 @@
         </div>
       </details>
       </template>
+      <StreamingToolRow v-for="tool in pending" :key="`pending-${tool.index}`" class="tool-entry"
+        :tool="tool" :active="groupOpen" @interact="chooseEntry" />
     </div>
   </details>
 </template>
@@ -69,9 +72,13 @@ import type { OpenFile } from '../file-workbench.ts'
 import type { SessionDetails } from '../session-details.ts'
 import ToolFileDiffPreview from './ToolFileDiffPreview.vue'
 import ToolFileReadPreview from './ToolFileReadPreview.vue'
-const props = defineProps<{ batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
+import type { createGenerationFeed } from '../generation-feed.ts'
+import StreamingToolRow from './StreamingToolRow.vue'
+const props = defineProps<{ generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
 const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
+const pending = computed(() => props.generationFeed?.current.value?.tools)
 const summaryTitle = computed(() => {
+  if (!props.batch.entries.length) return t('Tool calls')
   const count = props.batch.entries.filter(entry => entry.reasoning === undefined).length
   return count ? t('Execution process · {count} tool calls', { count }) : t('Execution process')
 })

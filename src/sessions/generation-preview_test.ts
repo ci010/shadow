@@ -71,6 +71,60 @@ test('snapshot only advances on flush; retry, video continuation and abort disca
   assert.deepEqual(events.map(e => e.kind), ['snapshot', 'clear', 'snapshot', 'delta', 'clear', 'snapshot', 'delta', 'clear'])
   assert.equal(new Set(events.flatMap(e => e.kind === 'snapshot' ? e.preview.attemptId : [])).size, 3)
   assert.ok(events.every(isGenerationEvent))
+  assert.ok(events.every(event => !('committed' in event)))
+})
+
+test('only explicit commit marks the single terminal clear for history handoff', async () => {
+  for (const mode of ['commit', 'close', 'abort'] as const) {
+    const events: GenerationEvent[] = []
+    const controller = new AbortController()
+    using draft = new GenerationDraft('turn', 'response', e => events.push(e), controller.signal)
+    await draft.observe(async () => {
+      emitDelta({ type: 'tool', index: 0, name: 'read' })
+      if (mode === 'abort') controller.abort()
+      else draft[mode]()
+      draft.commit()
+      emitDelta({ type: 'text', text: 'late' })
+    })
+    assert.equal(draft.snapshot, undefined)
+    assert.deepEqual(events.map(e => e.kind), ['snapshot', 'clear'])
+    const clear = events[1]
+    assert.ok(clear.kind === 'clear' && isGenerationEvent(clear))
+    assert.equal(clear.committed, mode === 'commit' ? true : undefined)
+    assert.equal(isGenerationEvent({ ...clear, committed: false }), false)
+    assert.equal(isGenerationEvent({ ...clear, committed: 'true' }), false)
+  }
+})
+
+test('write metadata is bounded, counts past prefix and never leaks a partial path or other arguments', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events: GenerationEvent[] = []
+  using draft = new GenerationDraft('turn', 'response', e => events.push(e), new AbortController().signal)
+  await draft.observe(async () => {
+    emitDelta({ type: 'tool', index: 0, name: 'write', argumentsDelta: '{"path":"C:\\\\private.txt' })
+    assert.equal(draft.snapshot?.tools[0].basename, undefined)
+    const tail = '\\\\file.ts","match":"hidden","content":"\\u4e2d\\r\\n' + 'x'.repeat(20000) + '\\nend\\n"}'
+    for (const char of tail) emitDelta({ type: 'tool', index: 0, argumentsDelta: char })
+    emitDelta({ type: 'tool', index: 1, name: 'write', argumentsDelta: '{"content":"a","path":"/private/file.vue"}' })
+    emitDelta({ type: 'tool', index: 2, name: 'write', argumentsDelta: '{"path":"/private/.env.local"}' })
+    emitDelta({ type: 'tool', index: 3, name: 'exec', argumentsDelta: '{"path":"hidden.ts","content":"hidden"}' })
+    t.mock.timers.tick(81)
+    const [first, second, third, fourth] = draft.snapshot!.tools
+    assert.equal(first.basename, 'file.ts')
+    assert.equal(first.preview?.length, previewLimits.write)
+    assert.equal(first.preview?.slice(0, 3), '中\r\n')
+    assert.equal(first.previewTruncated, true)
+    assert.equal(first.lines, 3)
+    assert.equal(second.basename, 'file.vue')
+    assert.equal(second.lines, 1)
+    assert.equal(third.basename, undefined)
+    assert.equal(fourth.basename, undefined)
+    assert.doesNotMatch(JSON.stringify(events), /hidden|private|env\.local/)
+    assert.ok(events.every(isGenerationEvent))
+    for (const tool of [{ ...first, basename: '../file.ts' }, { ...first, lines: -1 }, { ...first, name: 'exec' }]) {
+      assert.equal(isGenerationEvent({ event: 'generation', kind: 'snapshot', preview: { ...draft.snapshot, tools: [tool] } }), false)
+    }
+  })
 })
 
 class StreamingSession extends BaseSession {

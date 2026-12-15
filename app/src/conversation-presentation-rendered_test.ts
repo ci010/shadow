@@ -39,12 +39,9 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const { descriptor } = parse(readFileSync(resolve(root, 'app', 'src', 'components', 'ChatTab.vue'), 'utf8'))
   const template = descriptor.template!.content.replaceAll('\r\n', '\n')
-  const start = template.indexOf('<template v-for="{ msg, idx } in mountedHistoryRows"')
+  const start = template.indexOf('<template v-for="{ msg, idx } in presentationRows"')
   const end = template.indexOf('<IoRequestCard v-for="run in ioAfter.get(-1)"')
   assert(start >= 0 && end > start)
-  const streamStart = template.indexOf('<!-- Streaming response -->')
-  const streamEnd = template.indexOf('\n          </div>\n        </div>', streamStart)
-  assert(streamStart >= 0 && streamEnd > streamStart)
   const skeleton = template.match(/<ConversationSkeleton[\s\S]*?\/>/)?.[0]
   assert.ok(skeleton, 'Use the actual loading condition and activity binding')
   const continuityStart = template.indexOf('<details v-if="unlinkedExecutions.length"')
@@ -58,7 +55,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
         :revision="0" :active="true" :can-rename="true" />${segmentNavigation}</div>
       <div class="chat-history" :style="readingLayout ? {height:'calc(100vh - 160px)'} : undefined">
       <div :class="readingLayout ? 'chat-messages' : undefined" :style="readingLayout ? undefined : {display:'contents'}">
-      <div class="chat-message-list">${skeleton}${template.slice(continuityStart, end)}${template.slice(streamStart, streamEnd)}
+      <div class="chat-message-list">${skeleton}${template.slice(continuityStart, end)}
       <div class="fixture-stages"><SessionActivity v-for="stage in ['idle', 'llm', 'tool', 'waiting', 'completed', 'failed']" :key="stage" :stage="stage" /></div>
       </div></div></div>
       <div v-if="readingLayout" class="chat-composer"><div class="composer-box"><div class="composer-input"><textarea aria-label="Message" placeholder="Message..." /></div></div></div>
@@ -292,7 +289,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
                 ...inputQuestions.value.excluded, ...askRounds.value.excluded, ...Object.keys(state.executionFixtures).map(Number), 12])));
               const mountedHistoryRows = computed(() => historyPresentationRows(displayMessages.value, {
                 entries:[inlineExecutions.value.entries, toolActivity.value, messageActions.value.entries, inputQuestions.value.entries, askRounds.value.entries],
-                boundaries:state.timelineBoundaries,
+                after:[], boundaries:state.timelineBoundaries,
               }));
               const nav = useConversationNavigation({
                 props:{ managed:true, get embedded() { return state.embedded }, get enableChildPane() { return state.enableChildPane },
@@ -300,8 +297,9 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
                 router:{replace(){}}, emit:(event, id) => state.navigation.push({event,id}),
                 sessions:() => sessions, reset(){}, refresh(){}, mounted:() => true, newDraft(){},
               });
-              return { ...toRefs(state), t, formatNumber, messageActions, yieldDecisions, inputQuestions, SessionMessageDisclosure,
-                displayMessages, mountedHistoryRows, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
+              return { ...toRefs(state), t, formatNumber, messageActions, inputQuestions, SessionMessageDisclosure,
+                displayMessages, presentationRows:mountedHistoryRows, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
+                liveGroup:()=>false, latestActiveGroup:()=>false, runningGroup:()=>false, followUpOptions:msg=>msg.options, chatRouteActive:true,
                 ioAfter:new Map(), expandedThinking:new Set(), setThinkingExpanded(){},
                 askRounds, canEditAskRound:round => round.status === 'waiting-user' && round.requestId === state.inlineAsk?.id,
                 domId:key => key, yieldDeadlineText:() => '',

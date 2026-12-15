@@ -9,8 +9,25 @@ function identity(value: Pick<GenerationPreview, 'responseId' | 'attemptId'>): s
 export function createGenerationFeed() {
   const current = shallowRef<GenerationPreview | null>(null)
   const retired = new Set<string>()
+  let handoff: ReturnType<typeof setTimeout> | undefined
+
+  // A committed clear precedes the authoritative chat event (or task history
+  // refresh). Keep the inert draft visible during that short delivery gap.
+  // Aborts, retries and resets must still discard their draft synchronously.
+  function awaitReplacement() {
+    clearTimeout(handoff)
+    handoff = setTimeout(clear, 1500)
+  }
+
+  function acceptResponse(keepTools: boolean) {
+    if (!keepTools || !current.value?.tools.length) return clear()
+    current.value = { ...current.value, text: '', summary: '' }
+    awaitReplacement()
+  }
 
   function clear() {
+    clearTimeout(handoff)
+    handoff = undefined
     if (!current.value) return
     retired.add(identity(current.value))
     if (retired.size > 64) retired.delete(retired.values().next().value!)
@@ -24,7 +41,7 @@ export function createGenerationFeed() {
     if (retired.has(key)) return
     const previous = current.value
     if (previous && identity(previous) === key) {
-      if (value.sequence < previous.sequence) return
+      if (handoff !== undefined || value.sequence < previous.sequence) return
     } else clear()
     current.value = value
   }
@@ -36,9 +53,13 @@ export function createGenerationFeed() {
     const previous = current.value
     if (!previous) return
     if (value.kind === 'clear') {
-      if (identity(value) === identity(previous) && value.sequence >= previous.sequence) clear()
+      if (identity(value) === identity(previous) && value.sequence >= previous.sequence) {
+        if (value.committed) awaitReplacement()
+        else clear()
+      }
       return
     }
+    if (handoff !== undefined) return
     const next = value.preview
     // A missing batch must not splice unrelated fragments. Wait for a full snapshot.
     if (identity(previous) !== identity(next) || next.turnId !== previous.turnId || next.sequence !== previous.sequence + 1) return
@@ -47,25 +68,10 @@ export function createGenerationFeed() {
   }
 
   function reset() {
-    current.value = null
+    clear()
     retired.clear()
   }
 
-  return { current, event, snapshot, clear, reset }
-}
-
-/** Split only block fences, including an unfinished final block. Content remains literal. */
-export function previewBlocks(text: string) {
-  const blocks: { code: boolean; text: string }[] = []
-  let start = 0
-  let fence = ''
-  for (const match of text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)\n?/gm)) {
-    const marker = match[1]
-    if (fence && (!marker.startsWith(fence) || match[2].trim())) continue
-    if (match.index > start) blocks.push({ code: !!fence, text: text.slice(start, match.index) })
-    fence = fence ? '' : marker
-    start = match.index + match[0].length
-  }
-  if (start < text.length) blocks.push({ code: !!fence, text: text.slice(start) })
-  return blocks
+  const committing = () => handoff !== undefined ? current.value : null
+  return { current, event, snapshot, clear, reset, acceptResponse, committing }
 }
