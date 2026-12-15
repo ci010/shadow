@@ -3,40 +3,69 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { hostBase, projectBase } from '../api-url.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { provideModelSelection } from '../model-selection.ts'
-import { configReasoning, createProjectSettingsClient, readProjectModelCatalog, type ProjectConfig } from '../project-settings.ts'
+import { createModelDefaultsClient, type ModelDefaults } from '../model-defaults.ts'
+import { configReasoning, createProjectSettingsClient, readProjectModelCatalog } from '../project-settings.ts'
 import type { ConversationSettings } from '../session-settings.ts'
 import { t } from '../i18n.ts'
 import ModelSelector from './ModelSelector.vue'
 
-// The parent keys this control by scope. Before a Project is chosen the host
-// catalog is available, but there is no Project default to borrow from a tab.
+// The parent keys this control by scope. Use the App's effective defaults
+// before addressing the draft, never defaults from a previously active tab.
 const props = defineProps<{ apiBase: string; projectId?: string; busy: boolean }>()
 const settings = defineModel<ConversationSettings>({ required: true })
 const host = hostBase(props.apiBase)
 const base = props.projectId ? projectBase(host, props.projectId) : host
 const pool = useLiveClientPool()
-const config = shallowRef<ProjectConfig>()
+// Defaults are presentation state, never an explicit override in the first send.
+const defaults = shallowRef<ModelDefaults>()
 const catalog = shallowRef<Awaited<ReturnType<typeof readProjectModelCatalog>>>()
 const error = ref('')
-const inherited = computed(() => config.value?.agent.model ?? '')
+const inherited = computed(() => defaults.value?.model ?? '')
 const current = computed(() => settings.value.model || inherited.value)
-if (props.projectId) {
-  const client = createProjectSettingsClient(base, fetch, pool)
-  const controller = new AbortController()
-  const stop = client.subscribe(value => { config.value = value; if (value) error.value = '' })
-  void client.load(controller.signal).catch(() => {
-    if (!controller.signal.aborted) error.value = t('Could not load project models. Retry.')
-  })
-  onScopeDispose(() => { controller.abort(); stop?.(); client.release() })
+const project = props.projectId ? createProjectSettingsClient(base, fetch, pool) : undefined
+const app = project ? undefined : createModelDefaultsClient(host, 'app')
+const stop = project?.subscribe(value => {
+  defaults.value = value ? { model: value.agent.model, ...configReasoning(value) } : undefined
+  if (value) error.value = ''
+})
+let request: AbortController | undefined
+async function refreshDefaults() {
+  request?.abort()
+  const controller = request = new AbortController()
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+  error.value = ''
+  try {
+    if (app) {
+      const value = await app.load(signal)
+      if (!signal.aborted) defaults.value = value
+    } else await project?.load(signal) // Project changes come through the subscription.
+  } catch {
+    if (!controller.signal.aborted) error.value = t('Could not load defaults.')
+  }
 }
+function configChanged(event: Event) {
+  const id = (event as CustomEvent<{ projectId?: string }>).detail?.projectId
+  if (id && id !== props.projectId) return
+  project?.invalidate()
+  void refreshDefaults()
+}
+void refreshDefaults()
+window.addEventListener('shadow:config-changed', configChanged)
+onScopeDispose(() => {
+  window.removeEventListener('shadow:config-changed', configChanged)
+  request?.abort()
+  stop?.()
+  project?.release()
+})
 provideModelSelection({
   current, inherited, error, loading: ref(false),
   inheriting: computed(() => !settings.value.model),
-  defaultReasoning: computed(() => config.value ? configReasoning(config.value) : {}),
+  defaultReasoning: computed(() => defaults.value ?? {}),
   options: computed(() => catalog.value?.models ?? []),
   providers: computed(() => catalog.value?.providers ?? []),
   disabled: computed(() => props.busy),
   async loadCatalog(signal) {
+    if (error.value) void refreshDefaults()
     const result = await readProjectModelCatalog(base, signal)
     if (!signal?.aborted) catalog.value = result
   },
@@ -47,6 +76,6 @@ provideModelSelection({
 </script>
 
 <template>
-  <ModelSelector catalog-only :settings="settings" :usage-api-base="base" :busy="busy" :settings-disabled="busy"
+  <ModelSelector catalog-only :conversation-defaults="!projectId" :settings="settings" :usage-api-base="base" :busy="busy" :settings-disabled="busy"
     @change-settings="patch => { if (!busy) settings = { ...settings, ...patch } }" />
 </template>

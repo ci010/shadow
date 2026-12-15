@@ -1,7 +1,7 @@
 <template>
   <ComposerPopover v-if="selection" :label="t('Choose model')" :title="triggerTitle" :disabled="unavailable" :busy="pending" @opened="resetMenu" @closed="opened = false">
     <template #trigger>
-      <span class="model-label">{{ modelDisplayName(selection.current.value) || (selection.loading.value ? t('Loading models...') : t('Choose model')) }}</span>
+      <span class="model-label">{{ modelLabel }}</span>
       <span v-if="settings && effectiveEffortLabel" class="model-effort"><span aria-hidden="true">·</span> {{ effectiveEffortLabel }}</span>
       <span v-if="providerLabel" class="model-account">{{ providerLabel }}</span>
       <span class="model-chevron i-lucide-chevron-down" aria-hidden="true" />
@@ -19,7 +19,7 @@
           <span v-if="deepSeekRates">{{ t('DeepSeek API reference (off-peak, USD / 1M tokens): input {input} · cached {cached} · output {output}', { input: formatNumber(deepSeekRates[0]), cached: formatNumber(deepSeekRates[1]), output: formatNumber(deepSeekRates[2]) }) }}</span>
         </div>
         <button ref="modelRow" type="button" class="model-setting-row model-menu-model" @click="openPage('model')" @keydown.right.prevent="openPage('model')">
-          <span>{{ t('Model') }}</span><span class="model-menu-value">{{ modelDisplayName(selection.current.value) || t('Choose model') }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
+          <span>{{ t('Model') }}</span><span class="model-menu-value">{{ modelLabel }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
         </button>
         <button ref="effortRow" type="button" class="model-setting-row model-menu-effort" :disabled="settingsDisabled" @click="openPage('effort')" @keydown.right.prevent="openPage('effort')">
           <span>{{ t('Effort') }}</span><span class="model-menu-value">{{ effortLabel }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
@@ -62,7 +62,7 @@
       </div>
       </template>
       <div v-else-if="page === 'context'" class="model-options" role="group" :aria-label="t('Context window')">
-        <button class="model-option" :aria-pressed="settings?.contextWindow == null" @click="chooseEffort({ contextWindow: null }, close)">{{ t('Follow project default') }} · {{ contextWindowLabel(selection.defaultReasoning?.value.contextWindow) }}</button>
+        <button class="model-option" :aria-pressed="settings?.contextWindow == null" @click="chooseEffort({ contextWindow: null }, close)">{{ conversationDefaults ? t('Follow configured default') : t('Follow project default') }} · {{ contextWindowLabel(selection.defaultReasoning?.value.contextWindow) }}</button>
         <button v-for="window in CONTEXT_WINDOWS" :key="window" class="model-option" :aria-pressed="settings?.contextWindow === window" @click="chooseEffort({ contextWindow: window }, close)">{{ window === 1000000 ? '1M' : `${window / 1000}K` }} · {{ t('This conversation') }}</button>
       </div>
       <ReasoningControls v-else-if="settings" :settings="settings" :inherited-settings="selection.defaultReasoning?.value" :conversation-defaults="conversationDefaults" :model="selection.current.value" :disabled="unavailable || !!settingsDisabled" :busy="pending" @change="chooseEffort($event, close)" />
@@ -185,7 +185,13 @@ watch([
     if (!controller.signal.aborted) usageUnavailable.value = true
   }
 })
-const triggerTitle = computed(() => `${selection?.current.value || t('Choose model')}${props.settings && effectiveEffortLabel.value ? ` · ${effectiveEffortLabel.value}` : ''}`)
+const modelLabel = computed(() => {
+  const name = modelDisplayName(selection?.current.value ?? '')
+  if (name) return name
+  if (selection?.loading.value) return t('Loading models...')
+  return props.catalogOnly && selection?.inheriting?.value ? t('Default model') : t('Choose model')
+})
+const triggerTitle = computed(() => `${selection?.current.value || modelLabel.value}${props.settings && effectiveEffortLabel.value ? ` · ${effectiveEffortLabel.value}` : ''}`)
 // A global draft may carry a model from a different scope. Don't offer it
 // as a selectable option if the new Project doesn't have it.
 const allOptions = computed(() => filterModelOptions(selection?.options.value ?? [], props.catalogOnly ? '' : selection?.current.value ?? '', '', selection?.providers?.value))

@@ -190,7 +190,7 @@ function change(item: AttentionDirection, patch: AttentionPreference) {
 <style scoped>
 .attention { --tree-row-height: var(--sidebar-row-height); --tree-indent: var(--sidebar-indent); --tree-gap: var(--sidebar-heading-gap); --tree-icon-gap: var(--sidebar-icon-gap); --tree-row-inset: var(--sidebar-row-inset); --tree-disclosure: var(--sidebar-disclosure); flex: none; padding: 0 var(--sidebar-gutter) var(--sidebar-group-gap); border-bottom: 1px solid var(--c-border-soft); }
 section + section { margin-top: var(--sidebar-group-gap); }
-h2 { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: var(--sidebar-row-inset); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
+h2 { margin: 0 0 var(--sidebar-heading-gap); display: flex; align-items: center; gap: 6px; padding-left: var(--sidebar-gutter); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
 h2 button { margin-left: auto; }
 .suggestion-toggle { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: 0; width: 100%; }
 .suggestion-toggle span { width: 12px; height: 12px; }

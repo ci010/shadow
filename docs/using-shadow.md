@@ -555,10 +555,11 @@ Workspace list appears below the editor. Changing Projects clears the Workspace,
 not the message or attachments. No model routes the message; the active tab's
 Project and folder are not inherited.
 
-Use the model control beside **+** to choose a model before or after choosing a
-Project. The choice applies to this conversation only. If the destination no
-longer offers that model, the draft stays open for you to change it. Otherwise,
-leaving the model unset follows the destination Project’s default.
+The model control beside **+** shows the App default while the draft has no
+Project. Once you choose a Project (or there is only one), its effective default
+applies instead. A model you select manually takes priority in this conversation
+only. If the destination does not offer it, the draft stays open for you to
+change it or return to the default.
 
 Before submission, this composer holds text and files in the current window's
 memory, not in a Project draft. Closing and reopening it retains the unsent

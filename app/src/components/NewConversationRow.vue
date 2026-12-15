@@ -17,8 +17,18 @@ const emit = defineEmits<{ select: [] }>()
 
 <style scoped>
 .chat-new-row { --tree-row-height: var(--sidebar-chat-row-height, 48px); --tree-row-inset: var(--sidebar-row-inset); --tree-icon-gap: var(--sidebar-icon-gap); --tree-gap: var(--sidebar-heading-gap); transition: background-color 150ms ease; }
-.global-new-row { flex: 1; }
+.global-new-row {
+  --tree-row-height: 40px;
+  --tree-row-inset: 0px;
+  background: color-mix(in srgb, var(--c-text) 3%, var(--c-bg-muted));
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--c-border);
+}
+.global-new-row:hover { background: color-mix(in srgb, var(--c-text) 6%, var(--c-bg-muted)); }
+.global-new-row :deep(.compose-trigger) { padding-inline: var(--sidebar-gutter); font-size: 14px; font-weight: 600; }
+.global-new-row :deep(.tree-icon) { color: var(--c-text); }
 .global-new-row :deep(.tree-toggle-spacer) { display: none; }
+@media (max-width: 700px), (pointer: coarse) { .global-new-row { --tree-row-height: 44px; } }
 .chat-new-shortcut { padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .chat-new-row { transition: none; } }
 </style>

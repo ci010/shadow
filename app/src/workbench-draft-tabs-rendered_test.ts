@@ -64,6 +64,10 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
           const request=window.fetch.bind(window);
           window.fetch=async(url,init)=>{
             const path=new URL(url, location.href).pathname;
+            if(path==='/api/app/model-defaults' && window.fixture.appModel){
+              const model=window.fixture.appModel;
+              return Response.json({model,temperature:0.5,overrides:{model},inherited:{model:'built-in',temperature:0.7}});
+            }
             if(path==='/projects/a/api/folders' && window.fixture.holdFolder) {
               window.fixture.holdFolder=false;
               await new Promise(resolve=>{window.fixture.resumeFolder=resolve});
@@ -96,6 +100,8 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
           if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
           if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) return next()
           if (path === '/api/projects') return json({ projects })
+          if (path === '/api/app/model-defaults') return json({ model: 'app-default@demo', temperature: 0.5, reasoningEffort: 'high',
+            overrides: { model: 'app-default@demo' }, inherited: { model: 'built-in', temperature: 0.7 } })
           if (/\/status$/.test(path)) return json({ state: 'ready' })
           if (path.endsWith('/api/folders')) return json({ folders })
           if (path.endsWith('/api/sessions/summary')) return json({ sessions, nodes: [] })
@@ -246,7 +252,16 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await wait('document.querySelectorAll(".project-toggle").length===2');
       assert.equal(await run('document.querySelectorAll("#projects-sidebar .chat-new-row").length'),1);
       assert.equal(await run('document.querySelectorAll(".project-groups .chat-new, .project-groups .chat-add").length'),0);
-      assert.equal(await run('document.querySelector(".compose-trigger").getBoundingClientRect().height'),48);
+      const layout=await run(\`(()=>{
+        const find=s=>document.querySelector(s), x=s=>find(s).getBoundingClientRect().left;
+        const button=find('.compose-trigger'), surface=getComputedStyle(button.closest('.global-new-row'));
+        return {height:button.getBoundingClientRect().height, radius:surface.borderTopLeftRadius,
+          visible:surface.backgroundColor!==getComputedStyle(find('#projects-sidebar')).backgroundColor,
+          left:[x('.session-search-trigger > span'),x('.compose-trigger .tree-icon'),x('.project-section-heading h1')]};
+      })()\`);
+      assert.ok(layout.height>=40 && layout.visible);
+      assert.equal(layout.radius,'0px');
+      assert.equal(new Set(layout.left).size,1);
       assert.equal(await run('document.querySelector(".session-search-trigger").getBoundingClientRect().bottom<=document.querySelector(".compose-trigger").getBoundingClientRect().top'),true);
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('!!document.querySelector("dialog[open], .compose-first textarea")'),false);
@@ -266,8 +281,23 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.equal(await run('document.querySelectorAll(".project-card").length'),2);
       assert.equal(await run('!!document.querySelector(".compose-workspaces, .project-card[aria-pressed=true]")'),false);
       assert.equal(await run('document.querySelector(".compose-projects").getBoundingClientRect().bottom<=document.querySelector(".compose-first .composer-box").getBoundingClientRect().top'),true);
+      // Unaddressed drafts display App defaults without pinning them as overrides.
+      const modelLabel='document.querySelector(".compose-first .model-label").textContent';
+      await wait(modelLabel+'==="app-default"');
+      assert.match(await run('document.querySelector(".compose-first .model-effort").textContent'),/high/i);
+      await click('.project-card');await wait(modelLabel+'==="fixture"');
+      await click('.project-card[aria-pressed=true]');await wait(modelLabel+'==="app-default"');
+      await run('window.fixture.appModel="updated@demo";window.dispatchEvent(new CustomEvent("shadow:config-changed"))');
+      await wait(modelLabel+'==="updated"');
       await selectModel('alt@demo');
-      assert.equal(await run('document.querySelector(".compose-first .model-label").textContent'),'alt');
+      await run('window.fixture.appModel="new-default@demo";window.dispatchEvent(new CustomEvent("shadow:config-changed"))');
+      await click('.compose-first button[aria-label="Choose model"]');
+      await wait('document.querySelector(".model-menu-model")');await click('.model-menu-model');
+      await wait('document.querySelector(".model-option:not([title]) small")?.textContent==="new-default"');
+      assert.equal(await run(modelLabel),'alt');
+      await click('.model-option:not([title])');await wait('!document.querySelector(".model-menu")');await wait(composing);
+      assert.equal(await run(modelLabel),'new-default');
+      await selectModel('alt@demo');
       await run('window.fixture.editor=document.activeElement;undefined');
       await fill('unsent global draft');await key('Enter',{isComposing:true});await wait(composing);
       await run('window.getSelection().collapse(document.activeElement.firstChild,6)');
