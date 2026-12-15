@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   diagnosisBatchColor, correlateModelSpans, correlateToolSpans, eventMatches, fetchDiagnosisJson, formatTraceDuration, mergeTraceSpans, parseDiagnosisHistory, parseTracePage, recordedModelResponse, traceKey,
-  DEFAULT_TRACE_WINDOW_MS, fitTraceWindow, latestTraceWindow, spanDuration, spanMatches, stackTimelineItems, traceDuration, type SessionTraceSpan,
+  nativeToolTrace, DEFAULT_TRACE_WINDOW_MS, fitTraceWindow, latestTraceWindow, spanDuration, spanMatches, stackTimelineItems, traceDuration, type SessionTraceSpan,
 } from './session-diagnosis.ts'
 
 function span(overrides: Partial<SessionTraceSpan> = {}): SessionTraceSpan {
@@ -262,4 +262,29 @@ test('batch palette uses stable ordinals, cycles and leaves non-batch events unc
   assert.deepEqual(events.filter(e => eventMatches(e, '', 'TOOL')).map(diagnosisBatchColor), ['batch-color-0', undefined])
   assert.equal(diagnosisBatchColor({ batchId: 'six', batchNumber: 6 }), 'batch-color-0')
   for (const batchNumber of [0, -1, 1.5, NaN, undefined]) assert.equal(diagnosisBatchColor({ batchId: 'bad', batchNumber }), undefined)
+})
+
+test('native trace keeps dispatch, response and partial tool records separate in source order', () => {
+  const event = (name: string, attributes: Record<string, string>) => ({ name, time: 1000, attributes })
+  const dispatch = event('provider.round.start', { round: '1', tool: 'video_read', videos: '', outputs: '0' })
+  assert.equal(nativeToolTrace(span({ events: [dispatch] }))?.starts, 0)
+  const events = [dispatch, event('provider.round.end', { status: 'completed' }),
+    event('native_tool.end', { call: '1', status: 'failed', reason: 'missing input' }),
+    event('native_tool.start', { call: '2', tool: 'video_metadata', videoId: 'video_2' }),
+    event('provider.round.start', { round: '2', outputs: '1' })]
+  const model = span({ events: [...events, event('model.response', {})] })
+  const trace = nativeToolTrace(model)!
+  assert.equal(trace.starts, 1)
+  assert.equal(trace.reads, 0)
+  assert.equal(trace.metadata, 1)
+  assert.equal(spanMatches(model, 'video_read'), false)
+  assert.equal(spanMatches(model, 'tool=video_read'), true)
+  assert.equal(spanMatches(model, 'video_metadata'), true)
+  assert.deepEqual(trace.events.map(row => row.event), events)
+  assert.ok(trace.events[0].fields.includes('No video references'))
+  assert.equal(trace.events[1].label, 'Valid provider response')
+  assert.ok(trace.events.at(-1)?.fields.includes('New results in request: 1'))
+  assert.equal(spanMatches(model, 'native_tool video_2 call=2'), true)
+  assert.equal(nativeToolTrace(span({ name: 'agent.tool', events })), undefined)
+  assert.equal(nativeToolTrace(span({ events: [event('model.response', { tool: 'video_read' })] })), undefined)
 })

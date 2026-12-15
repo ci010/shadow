@@ -233,10 +233,54 @@ export function eventMatches(event: DiagnosisEvent, query: string, kind = 'ALL')
       event.sessionSource?.intent, event.arguments, event.result, event.reasoning, event.callId, event.usage].join('\n'), query)
 }
 
+type SpanEvent = SessionTraceSpan['events'][number]
+
+function nativeEventLabel(event: SpanEvent): string | undefined {
+  switch (event.name) {
+    case 'provider.round.start': return t('Request attempt')
+    case 'provider.round.end': return event.attributes.status === 'completed' ? t('Valid provider response') : t('Request ended')
+    case 'native_tool.start': return t('Native tool started')
+    case 'native_tool.end': return t('Native tool ended')
+  }
+}
+
+export function nativeToolTrace(span: SessionTraceSpan) {
+  if (span.name !== 'agent.chat') return
+  const events = span.events.flatMap(event => {
+    const label = nativeEventLabel(event)
+    if (!label) return []
+    const fields = Object.entries(event.attributes).map(([key, value]) => {
+      if (key === 'videos' && value === '') return t('No video references')
+      if (key === 'outputs') return t('New results in request: {count}', { count: value })
+      return `${key}=${value}`
+    })
+    return [{ event, label, fields }]
+  })
+  if (!events.length) return
+  const starts = events.filter(({ event }) => event.name === 'native_tool.start')
+  return {
+    events, starts: starts.length,
+    reads: starts.filter(({ event }) => event.attributes.tool === 'video_read').length,
+    metadata: starts.filter(({ event }) => event.attributes.tool === 'video_metadata').length,
+  }
+}
+
 export function spanMatches(span: SessionTraceSpan, query: string): boolean {
   if (!query.trim()) return true
-  return matchesTerms([span.name, span.traceId, span.spanId, span.statusMessage, ...Object.values(span.attributes),
-    ...span.events.map(event => `${event.name} ${Object.values(event.attributes).join(' ')}`)].join('\n'), query)
+  const native = nativeToolTrace(span)
+  const terms = [span.name, span.traceId, span.spanId, span.statusMessage, ...Object.values(span.attributes),
+    ...span.events.map(event => `${event.name} ${Object.values(event.attributes).join(' ')}`)]
+  if (native) {
+    // Bare tool names locate execution, not declarations. Use tool=video_read for raw records.
+    const tool = query.trim().toLowerCase()
+    if (tool === 'video_read') return native.reads > 0
+    if (tool === 'video_metadata') return native.metadata > 0
+    terms.push(t('Native tools'))
+    for (const { event, label, fields } of native.events) {
+      terms.push(label, ...fields, ...Object.entries(event.attributes).map(([key, value]) => `${key}=${value}`))
+    }
+  }
+  return matchesTerms(terms.join('\n'), query)
 }
 
 /** Call IDs are provider-owned and may be reused in a later turn. Never guess across duplicates. */

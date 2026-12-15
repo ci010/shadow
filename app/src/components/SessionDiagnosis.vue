@@ -92,6 +92,13 @@
           <p class="timeline-note">{{ spans.length ? t('Actual recorded timings; hover for duration, select for details. Gaps include time between requests.') : t('No execution timing is recorded for this segment. Message timestamps are not model or tool durations.') }}</p>
         </div>
 
+        <details v-if="nativeMatches.length" class="native-index" :open="!!query.trim()">
+          <summary>{{ t('Native tools') }} · {{ t('Model calls') }}: {{ nativeMatches.length }} · {{ t('Recorded starts: {count}', { count: nativeStarts }) }}</summary>
+          <button v-for="{ span, reads, metadata } in nativeMatches" :key="traceKey(span)" class="span-row" @click="selectSpan(span)">
+            <strong>{{ span.attributes.model || span.name }}</strong><span>{{ shortTime(span.startTime) }}</span>
+            <span><b :class="{ active: reads }">video_read ×{{ reads }}</b> · <b :class="{ active: metadata }">video_metadata ×{{ metadata }}</b></span>
+          </button>
+        </details>
         <div v-if="selectedSpan || selectedEvent" :id="domId('trace-inspector')" class="span-inspector" role="region" :aria-label="t('Selected trace item details')">
           <div class="inspector-heading">
             <span class="event-kind" :class="selectedEvent?.kind || (selectedSpan?.name === 'agent.tool' ? 'TOOL' : 'ASSISTANT')">{{ enumLabel(selectedEvent?.kind || (selectedSpan?.name === 'agent.tool' ? 'TOOL' : t('SPAN'))) }}</span>
@@ -101,6 +108,15 @@
           </div>
           <dl v-if="selectedSpan" class="span-identity"><dt>{{ t('Trace') }}</dt><dd>{{ selectedSpan.traceId }}</dd><dt>{{ t('Span') }}</dt><dd>{{ selectedSpan.spanId }}</dd><dt>{{ t('Started') }}</dt><dd>{{ formatTime(selectedSpan.startTime) }}</dd><dt>{{ t('Status') }}</dt><dd>{{ selectedSpan.live ? t('Running') : selectedSpan.statusCode === 2 ? t('Error') : t('Completed') }} {{ selectedSpan.statusMessage }}</dd></dl>
           <dl v-else-if="selectedEvent" class="span-identity"><dt>{{ t('Started') }}</dt><dd>{{ formatTime(selectedEvent.timestamp) }}</dd><dt>{{ t('Turn') }}</dt><dd>{{ selectedEvent.turn }}</dd></dl>
+          <section v-if="selectedNative" class="native-trace">
+            <h4>{{ t('Native tools') }} · {{ t('Recorded starts: {count}', { count: selectedNative.starts }) }}</h4>
+            <ol>
+              <li v-for="({ event, label, fields }, index) in selectedNative.events" :key="index">
+                <strong :class="{ failed: event.attributes.status === 'failed' }">{{ label }}</strong>
+                <code v-for="(field, i) in fields" :key="i">{{ field }}</code>
+              </li>
+            </ol>
+          </section>
           <TraceEventDetails v-if="selectedEvent" :event="selectedEvent" />
           <template v-else-if="selectedModelResponse.detail">
             <h4>{{ t('Model response') }}</h4>
@@ -112,7 +128,7 @@
           <p v-else-if="selectedSpan?.name === 'agent.chat'" class="missing-detail">{{ selectedSpan.live ? t('Waiting for this model call to return its message.') : selectedSpan.statusCode === 2 ? t('This model call failed before returning a message.') : t('No response was captured for this historical call, and its history cannot be uniquely matched.') }}</p>
           <template v-if="selectedSpan">
             <details open><summary>{{ t('Attributes') }}</summary><pre>{{ detailText(selectedSpan.attributes) }}</pre></details>
-            <details v-if="selectedSpan.events.length" :open="!selectedModelResponse.detail"><summary>{{ t('Events & exceptions (') }}{{ selectedSpan.events.length }})</summary><pre>{{ detailText(selectedSpan.events) }}</pre></details>
+            <details v-if="selectedSpan.events.length" :open="!selectedModelResponse.detail && !selectedNative"><summary>{{ t('Events & exceptions (') }}{{ selectedSpan.events.length }})</summary><pre>{{ detailText(selectedSpan.events) }}</pre></details>
           </template>
         </div>
 
@@ -198,7 +214,7 @@ import ToolsCard, { type ToolDef } from './ToolsCard.vue'
 import type { DiagnosisSection } from '../composables/useDiagnosisNavigation.ts'
 import {
   correlateModelSpans, correlateToolSpans, detailText, diagnosisBatchColor, eventMatches, fetchDiagnosisJson, fitTraceWindow, formatTraceDuration, latestTraceWindow, mergeTraceSpans, parseDiagnosisHistory, recordedModelResponse,
-  parseTracePage, spanDuration, spanMatches, stackTimelineItems, traceDuration, traceKey,
+  nativeToolTrace, parseTracePage, spanDuration, spanMatches, stackTimelineItems, traceDuration, traceKey,
   type DiagnosisEvent, type ModelResponseDetail, type SessionTraceSpan, type TracePage, type TraceWindow,
 } from '../session-diagnosis.ts'
 
@@ -334,6 +350,12 @@ function toggleAllCalls(): void {
   }
 }
 const selectedSpan = computed(() => spans.value.find(span => traceKey(span) === selectedId.value))
+const selectedNative = computed(() => selectedSpan.value && nativeToolTrace(selectedSpan.value))
+const nativeMatches = computed(() => filteredSpans.value.flatMap(span => {
+  const trace = nativeToolTrace(span)
+  return trace ? [{ span, starts: trace.starts, reads: trace.reads, metadata: trace.metadata }] : []
+}))
+const nativeStarts = computed(() => nativeMatches.value.reduce((sum, item) => sum + item.starts, 0))
 const historicalModelResponses = computed(() => correlateModelSpans(modelResponses.value, modelSpans.value))
 const selectedModelResponse = computed<{ detail?: ModelResponseDetail; error?: string }>(() => {
   if (selectedSpan.value?.name !== 'agent.chat') return {}
@@ -692,6 +714,16 @@ summary { cursor: pointer; padding: 8px 0; }
 .span-identity { display: grid; grid-template-columns: 55px minmax(0, 1fr); gap: 6px; color: var(--c-text-secondary); font: 10px/1.6 ui-monospace, monospace; margin: 14px 0; }
 .span-identity dd { margin: 0; overflow-wrap: anywhere; }
 .span-identity dt { opacity: .7; }
+.native-index, .native-trace { margin-bottom: 14px; }
+.native-index .span-row { flex-wrap: wrap; row-gap: 5px; }
+.native-index strong { min-width: 0; overflow-wrap: anywhere; }
+.native-index b { font-weight: 400; white-space: nowrap; }
+.native-index b.active { color: var(--c-text); font-weight: 600; }
+.native-index .span-row > span:last-child { max-width: 100%; }
+.native-trace ol { margin: 6px 0; padding: 0; max-height: 320px; overflow: auto; }
+.native-trace li { display: flex; flex-wrap: wrap; gap: 2px 10px; border-top: 1px solid var(--c-border); padding: 5px 0; color: var(--c-text-secondary); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.native-trace strong { color: var(--c-text); font-weight: 500; }
+.native-trace .failed { color: var(--c-error); }
 .all-spans { margin-top: 22px; border-top: 1px solid var(--c-border); }
 .all-spans > summary { font-size: 12px; padding: 14px 0; }
 .all-spans > summary span { margin-left: 6px; color: var(--c-text-muted); font-size: 10px; }

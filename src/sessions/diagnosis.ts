@@ -172,8 +172,29 @@ function safeMetrics(attributes: Record<string, unknown>, counts: readonly strin
   return metrics
 }
 
+// Preserve native call evidence even in summaries with exhausted text budgets.
+// Treat imported spans as untrusted: no paths, provider IDs or arbitrary labels.
+function nativeMetrics(attributes: Record<string, string>) {
+  const metrics = safeMetrics(attributes, ['round', 'attempt', 'call', 'audioInputs', 'outputs', 'bytes',
+    'durationMs', 'httpStatus', 'inputTokens', 'outputTokens', 'readRequests', 'metadataRequests',
+    'startSeconds', 'endSeconds', 'fps', 'frames', 'width', 'height', 'durationSeconds', 'audioSeconds'])
+  for (const [key, allowed] of Object.entries({
+    tool: ['video_read', 'video_metadata'], execution: ['client'], device: ['main', 'child'],
+    status: ['completed', 'failed', 'aborted'], reason: ['binding', 'request', 'decode', 'result'],
+    compression: ['gzip', 'identity'], modalities: ['frames', 'audio', 'frames,audio', 'audio,frames'],
+    hasAudio: ['true', 'false'], audio: ['true', 'false'],
+  })) if (allowed.includes(attributes[key])) metrics[key] = attributes[key]
+  if (/^video_[1-8]$/.test(attributes.videoId)) metrics.videoId = attributes.videoId
+  if (attributes.videos === '' || /^video_[1-8](,video_[1-8]){0,7}$/.test(attributes.videos)) metrics.videos = attributes.videos
+  return metrics
+}
+
 function spanMetrics(span: SessionTraceResponse['entries'][number]) {
   const events = span.events.flatMap((event, index) => {
+    if (['provider.round.start', 'provider.round.end', 'native_tool.start', 'native_tool.end'].includes(event.name)) {
+      const metrics = nativeMetrics(event.attributes)
+      return Object.keys(metrics).length ? [{ index, name: event.name, metrics }] : []
+    }
     if (event.name === 'model.response') {
       // Existing response usage is encoded with message text. Never export that text.
       const message = event.attributes.message

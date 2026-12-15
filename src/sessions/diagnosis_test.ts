@@ -224,6 +224,12 @@ for (const view of ['summary', 'full'] as const) {
             'llm.input_tools': '-1', contextWindow: 'Infinity', 'error.code': 'bad code with private text',
           }, events: [{ name: 'model.response', time: 2, attributes: {
             message: JSON.stringify({ content: 'private-response', usage: { promptTokens: 123, totalTokens: 130, token: 'private-token' } }),
+          } }, { name: 'provider.round.start', time: 3, attributes: {
+            tool: 'video_read', videos: 'video_1,video_2', outputs: '0', headers: 'private-header',
+          } }, { name: 'native_tool.start', time: 4, attributes: {
+            call: '1', tool: 'video_read', videoId: 'video_1', endSeconds: '2.5', modalities: 'frames,audio',
+          } }, { name: 'native_tool.end', time: 5, attributes: {
+            call: '1', status: 'failed', reason: 'decode', videoId: '/private/path', videos: 'video_1,private', audio: 'private',
           } }],
         },
         { id: 7, traceId: 'trace', spanId: 'failure', name: 'llm', startTime: 3, live: false, statusCode: 2,
@@ -243,7 +249,12 @@ for (const view of ['summary', 'full'] as const) {
         'llm.request.body_bytes': 12000000, 'llm.request.wire_body_bytes': 12345,
         'http.response.status_code': 200, 'gen_ai.usage.input_tokens': 123,
         'llm.provider': 'openai', 'llm.model': 'gpt-test', 'llm.request.content_encoding': 'gzip',
-      }, events: [{ index: 0, name: 'model.response', metrics: { promptTokens: 123, totalTokens: 130 } }] },
+      }, events: [
+        { index: 0, name: 'model.response', metrics: { promptTokens: 123, totalTokens: 130 } },
+        { index: 1, name: 'provider.round.start', metrics: { tool: 'video_read', videos: 'video_1,video_2', outputs: 0 } },
+        { index: 2, name: 'native_tool.start', metrics: { tool: 'video_read', call: 1, videoId: 'video_1', endSeconds: 2.5, modalities: 'frames,audio' } },
+        { index: 3, name: 'native_tool.end', metrics: { call: 1, status: 'failed', reason: 'decode' } },
+      ] },
       { traceId: 'trace', spanId: 'failure', metrics: { 'http.status_code': 503, 'error.code': 'service_unavailable' }, events: [] },
       { traceId: 'trace', spanId: 'live', metrics: {}, events: [] },
     ])

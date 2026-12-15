@@ -37,10 +37,12 @@ export async function privateMediaInputs(root: string, paths: readonly string[],
     const file = await resolvePrivateMediaUpload(root, path)
     if (!file) continue // Ordinary file references remain text; read requires a separate tool invocation.
     if (result.length >= mediaLimits.attachments) throw new Error('Send at most eight audio or video attachments at a time.')
-    result.push(await prepareNativeMedia(kind, async (request, abort) => {
+    const source = await prepareNativeMedia(kind, async (request, abort) => {
       if (await resolvePrivateMediaUpload(root, path) !== file) throw new Error('Media upload is no longer available.')
       return decodeNativeMedia(file, request, abort)
-    }, signal))
+    }, signal)
+    source.device = 'main'
+    result.push(source)
   }
   return result
 }

@@ -2,6 +2,7 @@ import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
 import { estimateUsageCost } from './cost.ts'
 import { nativeMediaRoute, type NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
+import { NativeToolTrace } from './native-tool-trace.ts'
 import { observeResponseMode } from './request-meter.ts'
 import { emitDelta } from './streaming.ts'
 import { httpFailure, safeProviderCode } from './http-failure.ts'
@@ -465,16 +466,17 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
     ...(nativeWeb ? [{ type: 'web_search' }] : []),
     ...(native ? [{ type: 'video_read', execution: 'client' }] : []),
   ]
+  const diagnostics = native ? new NativeToolTrace() : undefined
   if (!params.nativeMedia?.length) {
-    return dispatch(body, params, result => finalResponse(result, params.model, params.providerName))
+    return dispatch(body, params, result => finalResponse(result, params.model, params.providerName), diagnostics)
   }
-  if (!native || !params.providerName) throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
-  const media = new ResponsesMedia()
+  if (!diagnostics || !params.providerName) throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
+  const media = new ResponsesMedia(diagnostics)
   await media.attach(items, params.nativeMedia, params.signal)
   let usage: LLMResponse['usage']
   let missingUsage = false
   for (;;) {
-    const result = await dispatch(body, params, value => value)
+    const result = await dispatch(body, params, value => value, diagnostics)
     const roundUsage = responseUsage(result)
     if (roundUsage) {
       if (!parseTokenUsage(roundUsage)) invalid('invalid usage')
@@ -493,31 +495,44 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
   }
 }
 
-async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (result: ReturnType<typeof completed>) => T) {
+async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (result: ReturnType<typeof completed>) => T, diagnostics?: NativeToolTrace) {
   const prepared = await prepareRequestBody(body, params.requestCompression, params.signal)
+  const startAttempt = diagnostics?.prepare(prepared.stats)
   return withProviderRetry(async () => {
-    const response = await fetch(params.url, {
-      method: 'POST', ...(params.nativeMedia?.length ? { redirect: 'error' as const } : {}),
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${params.apiKey}`, ...params.headers, ...prepared.headers },
-      body: prepared.body, signal: params.signal,
-    }).catch(error => { throw providerTransportFailure(error, 'connect', params.signal) })
-    if (!response.ok) throw await httpFailure(response, params.providerName ?? 'LLM', params.model, params.signal, prepared.stats)
-
-    let result: unknown
+    const finish = startAttempt?.()
+    let httpStatus: number | undefined
+    let result: ReturnType<typeof completed> | undefined
     try {
-      if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
-        observeResponseMode('stream')
-        result = await streamResponse(response, params.signal)
-      } else {
-        observeResponseMode('nonstream')
-        let text = ''
-        for await (const chunk of chunks(response, params.signal)) text += chunk
-        result = parseJson(text)
+      const response = await fetch(params.url, {
+        method: 'POST', ...(params.nativeMedia?.length ? { redirect: 'error' as const } : {}),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${params.apiKey}`, ...params.headers, ...prepared.headers },
+        body: prepared.body, signal: params.signal,
+      }).catch(error => { throw providerTransportFailure(error, 'connect', params.signal) })
+      httpStatus = response.status
+      if (!response.ok) throw await httpFailure(response, params.providerName ?? 'LLM', params.model, params.signal, prepared.stats)
+
+      let value: unknown
+      try {
+        if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+          observeResponseMode('stream')
+          value = await streamResponse(response, params.signal)
+        } else {
+          observeResponseMode('nonstream')
+          let text = ''
+          for await (const chunk of chunks(response, params.signal)) text += chunk
+          value = parseJson(text)
+        }
+      } catch (error) {
+        throw providerTransportFailure(error, 'response', params.signal)
       }
+      params.signal?.throwIfAborted()
+      result = completed(value)
+      const parsed = parse(result)
+      finish?.('completed', httpStatus, result)
+      return parsed
     } catch (error) {
-      throw providerTransportFailure(error, 'response', params.signal)
+      finish?.(params.signal?.aborted ? 'aborted' : 'failed', httpStatus, result)
+      throw error
     }
-    params.signal?.throwIfAborted()
-    return parse(completed(result))
   }, params.signal, { scope: providerRetryScope(params.url, params.apiKey), provider: params.providerName, model: params.model })
 }

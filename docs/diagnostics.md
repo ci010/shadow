@@ -19,6 +19,40 @@ available identifier. User/context entries and orphan tool results have no marke
 Tool results stay attached by call ID. This works with older JSONL and SQLite records without a storage migration;
 it does not infer a common call for orphan results or separate assistant records.
 
+### Native video calls
+
+In **Diagnosis → Trace → Native tools**, select a model call to inspect its
+provider rounds in time order. Search `video_read` for actual read starts or
+`video_metadata` for metadata starts. These are events on `agent.chat`, not
+additional Shadow function calls, message history or changes to the prompt.
+For Copilot GPT-6.3 Astra Responses, distinguish these steps:
+
+- `provider.round.start` records an HTTP **attempt** after body preparation.
+  `tool=video_read` is a declaration, not a call. `videos` lists the bound
+  references for that inference (empty means none). `outputs` counts new
+  native replies, including recoverable failures, not all replayed items.
+  `bytes` is the wire body size. Transport retries repeat the round with a
+  higher attempt number. A new adapter invocation can restart numbering.
+- `provider.round.end` records the attempt outcome, HTTP status if received,
+  timing and available token counts. `metadataRequests` and `readRequests`
+  count operations in a completed response, even if subsequently rejected.
+- `native_tool.start` and `native_tool.end` share a local call ordinal. They
+  show the bound reference, execution role, requested interval/modalities,
+  actual frame count, audio availability, PCM duration when available and
+  inline data URL bytes, or the
+  failure stage (`binding`, `request`, `decode`, `result`). Metadata can be
+  served from an earlier probe; it does not mean any frames were read.
+- Check the **next** attempt for new outputs and its completed response to
+  distinguish local execution from a successful exchange. Neither proves
+  what the model understood. Missing events on older, incomplete or live
+  traces are not evidence that no calls occurred.
+
+These events exclude file paths, decoder messages, raw provider call IDs,
+frames and audio content. Both diagnosis views retain allowlisted numeric
+and categorical fields in `trace.spanMetrics` even when previews truncate.
+Prompt capture remains the pre-adapter context. Media still lasts for one
+logical inference; already recorded traces are not backfilled.
+
 An authorized client can request the same collector at
 `GET /projects/<id>/api/sessions/<encoded-logical-session-id>/diagnosis`.
 Use `view=summary` (default) for previews or `view=full` for longer text and

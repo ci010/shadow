@@ -225,6 +225,7 @@ async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<s
   await context.attachNativeMedia(context.toolCallId, async () => {
     const source = await prepareNativeMedia(kind, read, context.signal)
     actual = source.kind
+    source.device = remote ? 'child' : 'main'
     return source
   })
   const title = `${actual === 'audio' ? 'Audio' : 'Video'} from ${JSON.stringify(args.path)}`

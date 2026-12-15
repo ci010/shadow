@@ -6,6 +6,8 @@ export function nativeMediaRoute(provider: string | undefined, model: string): b
 /** A host-bound media capability. Never construct one from prompt text or persisted paths. */
 export interface NativeMedia {
   kind: 'audio' | 'video'
+  /** Execution role only, for diagnostics; never a device identifier or path. */
+  device?: 'main' | 'child'
   read(request: MediaRequest, signal?: AbortSignal): Promise<MediaReply>
 }
 

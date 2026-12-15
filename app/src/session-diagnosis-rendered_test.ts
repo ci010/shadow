@@ -15,10 +15,17 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('rendered diagnosis: cold-load context layout, timing, metadata and lazy syntax highlighting', {
+const options = {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron rendered smoke requires a display server.' : false,
-}, async t => {
+}
+
+test('rendered diagnosis: cold-load context layout, timing, metadata and lazy syntax highlighting', options,
+  t => runDiagnosis(t, resolve(root, 'desktop', 'tests', 'fixtures', 'session-diagnosis-smoke.ts')))
+test('rendered diagnosis: search and inspect native tools independently of ordinary calls', options,
+  t => runDiagnosis(t, resolve(root, 'app', 'src', 'session-native-trace-fixture.ts')))
+
+async function runDiagnosis(t: import('node:test').TestContext, entry: string) {
   const directory = resolve(root, '.test-artifacts', `trace-rendered-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -141,12 +148,18 @@ test('rendered diagnosis: cold-load context layout, timing, metadata and lazy sy
               { id: 2, traceId: 'fixture-trace', spanId: 'tool', name: 'agent.tool', startTime: end - 50_000, endTime: end - 40_000, live: false, attributes: { 'tool.call_id': 'call-1', 'tool.name': 'read', metadata: 'Synthetic metadata' }, events: [] },
               { id: modelState === 'live' ? null : 3, traceId: 'fixture-trace', spanId: 'model', name: 'agent.chat', startTime: end - 40_000,
                 endTime: modelState === 'live' ? undefined : end, live: modelState === 'live', statusCode: modelState === 'failed' ? 2 : 0,
-                attributes: { model: 'synthetic-model' }, events: modelState === 'recorded' ? [{
-                  name: 'model.response', time: end, attributes: { message: JSON.stringify({
-                    role: 'assistant', content: 'Final model return', reasoning_text: 'Synthetic model reasoning',
-                    tool_calls: [toolCall], usage: { totalTokens: 42 },
-                  }) },
-                }] : [] },
+                attributes: { model: 'synthetic-model' }, events: modelState === 'recorded' ? [
+                  { name: 'provider.round.start', time: end - 4000, attributes: { round: '1', tool: 'video_read', videos: 'video_1', outputs: '0' } },
+                  { name: 'provider.round.end', time: end - 3000, attributes: { round: '1', status: 'completed', readRequests: '1', metadataRequests: '0' } },
+                  { name: 'native_tool.start', time: end - 2000, attributes: { round: '1', call: '1', tool: 'video_read', videoId: 'video_1' } },
+                  { name: 'native_tool.end', time: end - 1000, attributes: { round: '1', call: '1', tool: 'video_read', status: 'completed', frames: '3' } },
+                  {
+                    name: 'model.response', time: end, attributes: { message: JSON.stringify({
+                      role: 'assistant', content: 'Final model return', reasoning_text: 'Synthetic model reasoning',
+                      tool_calls: [toolCall], usage: { totalTokens: 42 },
+                    }) },
+                  },
+                ] : [] },
             ] })
             return
           }
@@ -165,7 +178,7 @@ test('rendered diagnosis: cold-load context layout, timing, metadata and lazy sy
   const url = `http://127.0.0.1:${address.port}`
   assert.equal((await fetch(`${url}/__trace`)).ok, true)
   await build({
-    entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'session-diagnosis-smoke.ts')],
+    entryPoints: [entry],
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
@@ -181,4 +194,4 @@ test('rendered diagnosis: cold-load context layout, timing, metadata and lazy sy
   const [code] = await once(child, 'close')
   assert.equal(code, 0, output)
   assert.match(output, /TRACE_RENDERED_SMOKE_OK/)
-})
+}

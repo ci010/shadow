@@ -1,4 +1,5 @@
 import { mediaLimits, type MediaReply, type MediaRequest, type NativeMedia } from './native-media.ts'
+import type { NativeToolTrace } from './native-tool-trace.ts'
 
 type Item = Record<string, unknown>
 const isItem = (item: unknown): item is Item => !!item && typeof item === 'object' && !Array.isArray(item)
@@ -61,10 +62,12 @@ async function read(media: NativeMedia, request: MediaRequest, signal?: AbortSig
 /** Ephemeral capabilities and replay budget for one logical Responses invocation. */
 export class ResponsesMedia {
   // Dynamically bind only this inference's video handles, never paths or replayed IDs.
-  private videoReaders = new Map<string, (call: Item, signal?: AbortSignal) => Promise<Item>>()
+  private videoReaders = new Map<string, NativeMedia>()
   private seen = new Set<string>()
   private rounds = 0
   private remaining = 32 * 1024 * 1024
+
+  constructor(private readonly diagnostics: NativeToolTrace) {}
 
   private inline(url: string, kind: 'image' | 'audio') {
     check(typeof url === 'string' && url.length <= this.remaining)
@@ -85,35 +88,42 @@ export class ResponsesMedia {
         const reply = await read(attachment, { kind: 'audio' }, signal)
         check(reply.kind === 'audio')
         content.push({ type: 'input_audio', audio_url: this.inline(reply.audio_url, 'audio') })
+        this.diagnostics.audio()
       } else {
         const video_id = `video_${i + 1}`
-        this.videoReaders.set(video_id, (call, abort) => this.answerVideo(attachment, call, abort))
+        this.videoReaders.set(video_id, attachment)
+        this.diagnostics.video(video_id, attachment.device)
         content.push({ type: 'input_video_reference', execution: 'client', video_id })
       }
     }
     input.push({ type: 'message', role: 'user', content })
   }
 
-  private answer(call: Item, signal?: AbortSignal) {
-    const execute = typeof call.video_id === 'string' && this.videoReaders.get(call.video_id)
-    check(execute && call.execution === 'client' && (call.status === undefined || call.status === 'completed'))
-    return execute(call, signal)
-  }
-
-  private async answerVideo(video: NativeMedia, call: Item, signal?: AbortSignal) {
+  private async answer(call: Item, signal?: AbortSignal) {
+    const finish = this.diagnostics.startCall(call)
     const base = { type: `${call.type}_output`, execution: 'client', call_id: call.call_id }
-    if (call.type === 'video_metadata_call') {
-      const reply = await read(video, { kind: 'metadata' }, signal)
-      check(reply.kind === 'metadata' && typeof reply.has_audio === 'boolean')
-      return { ...base, output: {
-        ...dimensions(reply, mediaLimits.sourceSide), duration_seconds: number(reply.duration_seconds, mediaLimits.maxSeconds, Number.MIN_VALUE),
-        source_fps: number(reply.source_fps, 10000, Number.MIN_VALUE), has_audio: reply.has_audio,
-      } }
-    }
     const before = this.remaining
+    let stage: 'binding' | 'request' | 'decode' | 'result' = 'binding'
     try {
+      const video = typeof call.video_id === 'string' && this.videoReaders.get(call.video_id)
+      check(video && call.execution === 'client' && (call.status === undefined || call.status === 'completed'))
+      if (call.type === 'video_metadata_call') {
+        stage = 'decode'
+        const reply = await read(video, { kind: 'metadata' }, signal)
+        stage = 'result'
+        check(reply.kind === 'metadata' && typeof reply.has_audio === 'boolean')
+        const output = {
+          ...dimensions(reply, mediaLimits.sourceSide), duration_seconds: number(reply.duration_seconds, mediaLimits.maxSeconds, Number.MIN_VALUE),
+          source_fps: number(reply.source_fps, 10000, Number.MIN_VALUE), has_audio: reply.has_audio,
+        }
+        finish('completed', { width: output.width, height: output.height, durationSeconds: output.duration_seconds, hasAudio: output.has_audio })
+        return { ...base, output }
+      }
+      stage = 'request'
       const spec = segment(call)
+      stage = 'decode'
       const reply = await read(video, spec, signal)
+      stage = 'result'
       check(reply.kind === 'read' && (reply.frames?.length || reply.audio))
       const output: Item = {}
       if (reply.frames?.length) {
@@ -130,8 +140,17 @@ export class ResponsesMedia {
         check(spec.modalities.includes('audio') && reply.audio.start_seconds === spec.start_seconds)
         output.audio = { start_seconds: spec.start_seconds, audio_url: this.inline(reply.audio.audio_url, 'audio') }
       }
+      // Main and Child emit the same validated 44-byte-header, mono 16 kHz
+      // PCM16 WAV. Count samples, not the requested interval (EOF can clip it).
+      const wav = 'data:audio/wav;base64,'
+      const pcmBytes = video.device && reply.audio?.audio_url.startsWith(wav)
+        ? Buffer.byteLength(reply.audio.audio_url.slice(wav.length), 'base64') - 44 : 0
+      finish('completed', { frames: reply.frames?.length ?? 0, audio: !!reply.audio,
+        audioSeconds: pcmBytes > 0 ? pcmBytes / 32000 : undefined, bytes: before - this.remaining })
       return { ...base, status: 'completed', output }
-    } catch {
+    } catch (error) {
+      finish(signal?.aborted ? 'aborted' : 'failed', { reason: stage })
+      if (stage === 'binding' || call.type === 'video_metadata_call') throw error
       signal?.throwIfAborted()
       this.remaining = before
       return { ...base, status: 'completed', output: 'Video read unavailable. Try a shorter interval, lower frame rate or smaller dimensions.' }

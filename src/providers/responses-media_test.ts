@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { gunzipSync } from 'node:zlib'
+import { initializeNodeTelemetry } from '../otel/runtime.ts'
+import { OtelStore } from '../otel/store.ts'
+import { activeSpan } from '../otel/tracing.ts'
 import { CopilotProvider, type CopilotAuthenticator } from './copilot.ts'
 import { openaiResponses } from './openai-responses.ts'
 import type { MediaRequest, NativeMedia } from './native-media.ts'
@@ -166,4 +169,76 @@ test('a late 401 never restarts already billed video rounds', async t => {
   const video: NativeMedia = { kind: 'video', async read() { return { kind: 'metadata', ...meta } } }
   await assert.rejects(provider.chat([], [], { model, nativeMedia: [video] }), { status: 401 })
   assert.equal(requests.length, 2)
+})
+
+// Exercise the same OTel projection the live and persisted Diagnosis trace uses.
+test('native diagnostics separate declaration, requested operations, execution and delivery without media or private IDs', async t => {
+  const store = new OtelStore(':memory:')
+  const telemetry = initializeNodeTelemetry(store)
+  t.after(async () => { await telemetry.shutdown(); store.close() })
+  const sessionId = 'test:video-trace'
+  const events = () => {
+    const spans = store.querySessionSpans({ sessionId }).entries.filter(span => span.name === 'agent.chat')
+    return (spans.find(span => span.live) ?? spans[0]).events.filter(e => /^(provider\.round|native_tool)\./.test(e.name))
+  }
+  const { provider } = fixture(t, [reply([message]), reply([reasoning, { ...metadata, video_id: 'video_2' }]), reply([{ ...read, video_id: 'video_2', call_id: 'opaque-id' }]),
+    reply([message]), reply([read]), new Response('private-body', { status: 400 }),
+    reply([{ ...read, video_id: 'private-path' }]), reply([read]), reply([metadata]),
+    reply([read]), new Response('private', { status: 503, headers: { 'retry-after': '0' } }), reply([message])])
+  const video: NativeMedia = { kind: 'video', device: 'child', async read(spec) {
+    assert.equal(events().at(-1)?.name, 'native_tool.start')
+    return spec.kind === 'metadata' ? { kind: 'metadata', ...meta } : { kind: 'read',
+      frames: [{ timestamp_seconds: 0, image_url: 'data:image/jpeg;base64,YWJj' }], audio: { start_seconds: 0, audio_url } }
+  } }
+  const chat = <T>(fn: () => Promise<T>) => activeSpan('agent.chat', fn, { attributes: { sessionId } })
+  await chat(() => provider.chat([], [], { model }))
+  assert.deepEqual(events().map(e => e.name), ['provider.round.start', 'provider.round.end'])
+  assert.equal(events()[0].attributes.videos, '')
+  assert.equal(events()[0].attributes.tool, 'video_read')
+  assert.equal(events()[1].attributes.readRequests, '0')
+  await chat(() => provider.chat([], [], { model, nativeMedia: [audio, video] }))
+  const log = events()
+  assert.deepEqual(log.map(e => e.name), ['provider.round.start', 'provider.round.end', 'native_tool.start', 'native_tool.end',
+    'provider.round.start', 'provider.round.end', 'native_tool.start', 'native_tool.end', 'provider.round.start', 'provider.round.end'])
+  assert.equal(log[0].attributes.videos, 'video_2')
+  assert.equal(log[1].attributes.metadataRequests, '1')
+  assert.equal(log[3].attributes.hasAudio, 'true')
+  assert.equal(log[4].attributes.outputs, '1')
+  assert.equal(log[5].attributes.readRequests, '1')
+  assert.deepEqual(log[6].attributes, { round: '2', call: '2', tool: 'video_read', videoId: 'video_2', device: 'child',
+    startSeconds: '0', endSeconds: '1', modalities: 'frames,audio', fps: '1' })
+  assert.equal(log[7].attributes.frames, '1')
+  assert.equal(log[7].attributes.audio, 'true')
+  assert.equal(log[8].attributes.outputs, '1')
+  assert.equal(log[9].attributes.status, 'completed')
+  assert.equal(log[9].attributes.inputTokens, '10')
+  assert.doesNotMatch(JSON.stringify(log), /opaque|data:|YWJj|synthetic/)
+
+  const broken: NativeMedia = { kind: 'video', async read() { throw new Error('private-decoder') } }
+  await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [broken] })), { status: 400 })
+  assert.equal(events()[3].attributes.reason, 'decode')
+  assert.equal(events()[3].attributes.status, 'failed')
+  assert.equal(events()[4].attributes.outputs, '1') // recoverable unavailable result
+  assert.equal(events()[5].attributes.httpStatus, '400')
+  assert.equal(events()[5].attributes.status, 'failed')
+  assert.doesNotMatch(JSON.stringify(events()), /private/)
+  await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [video] })), /Invalid/)
+  assert.equal(events()[3].attributes.reason, 'binding')
+  assert.doesNotMatch(JSON.stringify(events()), /private/)
+  const controller = new AbortController()
+  const abort: NativeMedia = { kind: 'video', async read() { controller.abort(); throw new Error('private') } }
+  await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [abort], signal: controller.signal })), { name: 'AbortError' })
+  assert.equal(events().at(-1)?.attributes.status, 'aborted')
+  await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [video], onNativeMediaRound() { throw new Error('budget') } })), /budget/)
+  assert.equal(events().at(-1)?.name, 'native_tool.end') // no fictitious dispatch
+
+  const clipped: NativeMedia = { kind: 'video', device: 'main', async read() {
+    const audio_url = 'data:audio/wav;base64,' + Buffer.alloc(44 + 16000).toString('base64')
+    return { kind: 'read', audio: { start_seconds: 0, audio_url } }
+  } }
+  await chat(() => openaiResponses({ ...defaults, nativeMedia: [clipped] }))
+  assert.equal(events()[3].attributes.audioSeconds, '0.5')
+  assert.deepEqual(events().slice(4).map(({ attributes: a }) => [a.round, a.attempt, a.status ?? a.outputs]), [
+    ['2', '1', '1'], ['2', '1', 'failed'], ['2', '2', '1'], ['2', '2', 'completed'],
+  ])
 })
