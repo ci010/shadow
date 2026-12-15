@@ -37,7 +37,7 @@
         <AttentionSidebar :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
           :selected-session-id="selected?.sessionId ?? ''" @select="selectSession" />
         <div class="project-section-heading">
-          <h1>{{ t('Projects') }}</h1>
+          <h1><span class="i-lucide-layers w-4 h-4" aria-hidden="true" />{{ t('Projects') }}</h1>
           <HoverInfo :text="t('Add project')"><template #default="{ triggerProps }">
             <button ref="addProjectButton" class="project-add" v-bind="triggerProps" :aria-label="t('Add project')" :aria-expanded="creating" :disabled="saving" @click="creating ? cancelCreateProject() : openCreateProject()"><span class="i-lucide-plus w-4 h-4" aria-hidden="true" /></button>
           </template></HoverInfo>
@@ -1208,7 +1208,7 @@ onUnmounted(() => {
 .projects-heading .global-new-row { grid-column: 1 / -1; }
 @container session-search (max-width: 190px) { .session-search-trigger kbd { display: none; } }
 .project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(2 * var(--sidebar-gutter)) calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
-.project-section-heading h1 { margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }
+.project-section-heading h1 { display: flex; align-items: center; gap: var(--sidebar-icon-gap); margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }
 .projects-heading-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
 .project-add { display: grid; place-items: center; border: 0; width: var(--sidebar-action-size); height: var(--sidebar-action-size); padding: 0; color: var(--c-text); background: transparent; }
 .project-add:hover { background: var(--c-bg-muted); }

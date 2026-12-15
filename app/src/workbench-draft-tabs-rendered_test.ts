@@ -338,10 +338,32 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await key('n',{metaKey:true});await wait(composing);
       await fill('send to Alpha');
       await run('window.ws.setupState.projects.push({id:"c",name:"Third"},{id:"d",name:"Fourth"})');
-      await wait('document.querySelector(".more-projects")');
-      await click('.more-projects');await wait(choosing);
-      await fill('Fourth');await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
-      await key('Enter');await wait(composing);
+      // All projects are reachable in catalog order, not a three-card subset.
+      await run('window.ws.setupState.projects.push(...Array.from({length:6},(_,i)=>({id:"p"+i,name:"Long project name "+i})))');
+      await wait('document.querySelectorAll(".project-card").length===10');
+      const stripLayout=()=>run(\`(()=>{
+        const strip=document.querySelector('.compose-projects');
+        const cards=Array.from(strip.querySelectorAll('.project-card'),el=>el.getBoundingClientRect());
+        const widths=cards.map(c=>c.width);
+        return [new Set(cards.map(c=>c.top)).size, Math.max(...widths)-Math.min(...widths), Math.min(...widths), strip.scrollWidth>strip.clientWidth];
+      })()\`);
+      const [rows,spread,minimum,overflow]=await stripLayout();
+      // Flex distributes fractional pixels across the ten cards.
+      assert.equal(rows,1);assert.ok(spread<0.1 && minimum>=80 && !overflow);
+      await run('document.querySelector(".compose-projects").style.width="320px"');
+      assert.deepEqual(await stripLayout(),[1,0,80,true]);
+      await run('document.querySelector(".project-card").focus()');await key('ArrowRight');
+      assert.equal(await run('document.activeElement.dataset.projectId'),'a');
+      await key('End');
+      assert.equal(await run('document.activeElement.dataset.projectId'),'p5');
+      assert.ok(await run('document.querySelector(".compose-projects").scrollLeft>0'));
+      await key('Home');assert.equal(await run('document.querySelector(".compose-projects").scrollLeft'),0);
+      await run('document.querySelector(".compose-projects").style.removeProperty("width")');
+      await key('n',{ctrlKey:true});await wait(composing);
+      await key('Enter');await wait(choosing);await fill('Fourth');
+      await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
+      await key('Escape');await wait(composing);
+      await click('.project-card[data-project-id="d"]');await wait(composing);
       assert.equal(await run('document.querySelector(".project-card[aria-pressed=true]").dataset.projectId'),'d');
       assert.equal(await run('window.fixture.sends.length'),2);
       await click('.project-card[aria-pressed=true]');await wait('!document.querySelector(".compose-workspaces")');

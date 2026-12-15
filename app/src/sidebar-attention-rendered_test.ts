@@ -88,6 +88,8 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await click('form button[type=submit]');await click('.suggestions .edit');await click('form button:nth-child(2)');
       await wait('document.querySelector(".pins")?.textContent.includes("Better UX")');
       assert.deepEqual(await recent(),original,'grouping must not take away recent shortcuts');
+      assert.equal(await run('document.querySelectorAll(".pins h2 .i-lucide-pin, .recent h2 .i-lucide-history").length'),2);
+      assert.equal(await run('document.querySelectorAll(".recent .session-project-label .project-mark[aria-hidden=true]").length'),original.length);
       await click('[aria-label="Pin chat: Old chat"]');await click('[aria-label="Pin chat: Resume test"]');
       await run('fetch("/disable").then(r=>r.text())');
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});

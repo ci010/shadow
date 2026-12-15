@@ -31,13 +31,13 @@ const editor = ref<ComposerInput>()
 const search = ref<HTMLInputElement>()
 const upload = ref<HTMLInputElement>()
 const listId = useId()
-const page = ref<'edit' | 'project' | 'send'>('edit')
+const choosing = ref(false)
 const settings = defineModel<ConversationSettings>('settings', { required: true })
 const target = defineModel<ComposeTarget>('target')
 const resolved = computed(() => resolveComposeTarget(props.projects, target.value))
 const project = computed(() => props.projects.find(p => p.id === resolved.value?.projectId))
 const ready = computed(() => props.active && !props.busy && (!!props.modelValue.trim() || props.files.length > 0))
-const heading = computed(() => page.value === 'send' ? t('Which project should receive this message?') : t('Choose a project'))
+const heading = computed(() => t('Which project should receive this message?'))
 const query = ref('')
 const results = computed(() => filterComposeProjects(props.projects, query.value))
 const cursor = ref<string>()
@@ -49,22 +49,22 @@ watch(activeId, id => {
   if (id) document.getElementById(id)?.scrollIntoView({ block: 'nearest' })
 }, { flush: 'post' })
 
-function pickProject(intent: 'project' | 'send') {
+function pickProject() {
   if (!props.active || props.busy) return
   if (editor.value?.closest('.reference-composer') === document.activeElement) rememberSelection()
   query.value = ''
   cursor.value = project.value?.id ?? results.value[0]?.id
-  page.value = intent
+  choosing.value = true
   nextTick(() => { if (props.active) search.value?.focus() })
 }
 let selection: [number, number] | undefined
 function rememberSelection() {
   const input = editor.value
-  if (input && !input.disabled && page.value === 'edit') selection = [input.selectionStart, input.selectionEnd]
+  if (input && !input.disabled && !choosing.value) selection = [input.selectionStart, input.selectionEnd]
 }
 function focus() {
   if (!props.active || props.busy) return
-  if (page.value !== 'edit') return (search.value ?? menu.value)?.focus()
+  if (choosing.value) return (search.value ?? menu.value)?.focus()
   if (editor.value?.closest('.reference-composer') === document.activeElement) return
   editor.value?.focus()
   editor.value?.closest('.reference-composer')?.scrollIntoView({ block: 'nearest' })
@@ -72,12 +72,12 @@ function focus() {
 }
 defineExpose({ focus })
 function edit() {
-  page.value = 'edit'
+  choosing.value = false
   nextTick(focus)
 }
 function submit() {
   if (!ready.value) return
-  if (!resolved.value) return pickProject('send')
+  if (!resolved.value) return pickProject()
   target.value = resolved.value
   emit('submit', resolved.value)
 }
@@ -85,10 +85,9 @@ function choose(id: string) {
   if (!props.active || props.busy || !results.value.some(p => p.id === id)) return
   const destination = resolved.value?.projectId === id ? resolved.value : { projectId: id }
   target.value = destination
-  const send = page.value === 'send'
   edit()
   // Parent v-model updates arrive on the next render. Use this exact selection.
-  if (send && ready.value) emit('submit', destination)
+  if (ready.value) emit('submit', destination)
 }
 
 function selectProject(projectId?: string) {
@@ -127,14 +126,14 @@ function remove(key: string) {
 const composing = ref(false)
 watch(() => props.active, active => {
   if (active) return
-  page.value = 'edit'
+  choosing.value = false
   preview.value = undefined
   composing.value = false
 })
-watch(page, (view, _, cleanup) => {
-  if (view === 'edit') return
+watch(choosing, (open, _, cleanup) => {
+  if (!open) return
   function dismiss(event: Event) {
-    if (!menu.value?.contains(event.target as Node)) page.value = 'edit'
+    if (!menu.value?.contains(event.target as Node)) choosing.value = false
   }
   // Stay below the composer. When even a single result won't fit, scroll the
   // draft pane just enough to show the menu instead of covering the message.
@@ -156,7 +155,7 @@ watch(page, (view, _, cleanup) => {
 })
 function keydown(event: KeyboardEvent) {
   if (!props.active || composing.value || event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Escape' && page.value !== 'edit') {
+  if (event.key === 'Escape' && choosing.value) {
     event.preventDefault()
     event.stopPropagation()
     edit()
@@ -181,7 +180,7 @@ function editorKeydown(event: KeyboardEvent) {
   <section ref="surface" class="compose-first" :class="{ 'mobile-chat': mobile?.enabled.value }" :aria-label="t('New chat')" :aria-busy="busy"
     @keydown="keydown" @compositionstart="composing = true" @compositionend="composing = false">
     <DraftHeading />
-    <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy" @select="selectProject" @more="pickProject('project')" />
+    <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy" @select="selectProject" />
     <div class="chat-composer">
       <div class="composer-box">
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
@@ -213,7 +212,7 @@ function editorKeydown(event: KeyboardEvent) {
         </div>
       </div>
       <p v-if="error" class="composer-error" role="alert">{{ error }}</p>
-      <div v-if="page !== 'edit'" ref="menu" tabindex="-1" class="destination-menu">
+      <div v-if="choosing" ref="menu" tabindex="-1" class="destination-menu">
         <strong>{{ heading }}</strong>
         <input ref="search" v-model="query" type="text" role="combobox" autocomplete="off" :disabled="busy"
           :aria-label="t('Search projects')" :placeholder="t('Search projects')" aria-expanded="true"
@@ -225,7 +224,7 @@ function editorKeydown(event: KeyboardEvent) {
           </button>
         </div>
         <p v-if="!results.length" role="status">{{ t('No matching entries.') }}</p>
-        <p v-else-if="page === 'send'">{{ t('Selecting a project sends the message.') }}</p>
+        <p v-else>{{ t('Selecting a project sends the message.') }}</p>
       </div>
     </div>
     <ComposeWorkspaces v-if="project" :key="project.id" :api-base="apiBase" :project-id="project.id"

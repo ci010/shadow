@@ -1,7 +1,7 @@
 <template>
   <div v-if="waiting.length || pins.length || hidden.length || recent.length || suggestions.length" class="attention">
     <section v-if="waiting.length">
-      <h2>{{ t('Needs your reply') }} <span>{{ waiting.length }}</span></h2>
+      <h2><span class="i-lucide-message-circle-question w-4 h-4" aria-hidden="true" />{{ t('Needs your reply') }} <span>{{ waiting.length }}</span></h2>
       <FolderSessionList v-for="{ project, chat } in waiting" :key="sessionKey({ projectId: project.id, sessionId: chat.sessionId })"
         v-bind="conversationRows(project.id, [chat.sessionId])" @select="emit('select', project.id, $event)" />
     </section>
@@ -12,8 +12,8 @@
           {{ t('Suggested focus') }} · {{ suggestions.length }}
         </button>
       </h2>
-      <h2 v-else-if="group.kind === 'recent'">{{ t('Pick up a conversation') }}</h2>
-      <h2 v-else>{{ t('In focus') }}
+      <h2 v-else-if="group.kind === 'recent'"><span class="i-lucide-history w-4 h-4" aria-hidden="true" />{{ t('Pick up a conversation') }}</h2>
+      <h2 v-else><span class="i-lucide-pin w-4 h-4" aria-hidden="true" />{{ t('In focus') }}
         <button v-if="hidden.length" type="button" :aria-expanded="reveal" @click="reveal = !reveal">{{ t('Hidden ({count})', { count: hidden.length }) }}</button>
       </h2>
       <template v-for="item in group.items" :key="item.key">
@@ -190,7 +190,7 @@ function change(item: AttentionDirection, patch: AttentionPreference) {
 <style scoped>
 .attention { --tree-row-height: var(--sidebar-row-height); --tree-indent: var(--sidebar-indent); --tree-gap: var(--sidebar-heading-gap); --tree-icon-gap: var(--sidebar-icon-gap); --tree-row-inset: var(--sidebar-row-inset); --tree-disclosure: var(--sidebar-disclosure); flex: none; padding: 0 var(--sidebar-gutter) var(--sidebar-group-gap); border-bottom: 1px solid var(--c-border-soft); }
 section + section { margin-top: var(--sidebar-group-gap); }
-h2 { margin: 0 0 var(--sidebar-heading-gap); display: flex; align-items: center; gap: 6px; padding-left: var(--sidebar-gutter); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
+h2 { margin: 0 0 var(--sidebar-heading-gap); display: flex; align-items: center; gap: var(--sidebar-icon-gap); padding-left: var(--sidebar-gutter); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
 h2 button { margin-left: auto; }
 .suggestion-toggle { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: 0; width: 100%; }
 .suggestion-toggle span { width: 12px; height: 12px; }

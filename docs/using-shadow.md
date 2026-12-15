@@ -550,7 +550,8 @@ the usual editor. **Shift+Enter** inserts a line break. With multiple Projects,
 **Enter** opens a menu next to the editor: type to filter by name or ID, use
 **↑/↓**, then **Enter** to send. **Escape** dismisses the menu without closing
 the tab. With a single Project, Enter sends there directly. You can also
-pick a Project card above the editor or search for another Project. Its optional
+pick any Project in the single row above the editor. If the cards do not fit,
+scroll horizontally or focus a card and use the arrow keys. Its optional
 Workspace list appears below the editor. Changing Projects clears the Workspace,
 not the message or attachments. No model routes the message; the active tab's
 Project and folder are not inherited.

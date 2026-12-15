@@ -22,15 +22,18 @@ withDefaults(defineProps<{
   </template>
   <span v-else-if="part === 'title'" class="session-item-title">{{ session.title || session.label }}</span>
   <span v-else-if="metadata" class="session-metadata">
-    <span v-if="projectLabel" class="session-project-label">{{ projectLabel }}</span>
+    <span v-if="projectLabel" class="session-project-label"><span class="i-lucide-layers project-mark" aria-hidden="true" />{{ projectLabel }}</span>
     <span v-if="session.folderId && metadata.folder" class="session-folder-chip" :data-folder-tone="metadata.folderTone" :title="metadata.folderTitle ?? metadata.folder">{{ metadata.folder }}</span>
     <time v-if="metadata.time" :datetime="session.lastActivityAt" :title="metadata.absoluteTime">{{ metadata.time }}</time>
   </span>
 </template>
 <style scoped>
 .session-item-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-project-label { min-width: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-project-label { min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-mark { display: inline-block; vertical-align: -1px; margin-inline-end: 3px; width: 11px; height: 11px; }
 .session-metadata { display: flex; align-items: center; gap: 6px; height: 16px; min-width: 0; }
+.session-metadata:has(.project-mark) { gap: 4px; }
+.session-project-label + .session-folder-chip { padding-inline: 4px; }
 .session-folder-chip { display: block; min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; padding-inline: 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--c-bg-muted) 88%, var(--c-text-secondary) 12%); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-border) 80%, var(--c-text-secondary) 20%); color: var(--c-text-secondary); font-weight: 500; line-height: 16px; }
 .session-folder-chip[data-folder-tone] { background: color-mix(in srgb, var(--folder-chip-color) 18%, var(--c-bg-card)); color: color-mix(in srgb, var(--folder-chip-color) 65%, var(--c-text)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--folder-chip-color) 50%, var(--c-border)); }
 .session-folder-chip[data-folder-tone="0"] { --folder-chip-color: #579dff; }
