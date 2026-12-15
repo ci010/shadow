@@ -42,7 +42,7 @@ repository script.
 
 ## Run and stop
 
-Review the saved command and target before confirming execution. A run starts a
+Review the saved command and target before clicking **Run**. One click starts a
 managed host command directly, without asking a model to interpret the action or
 creating an Agent conversation. It has the backend user's host permissions;
 Project scoping is not an OS sandbox. Treat imported scripts as repository code,

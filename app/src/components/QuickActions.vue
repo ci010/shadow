@@ -30,7 +30,7 @@
           <div class="action-heading">
             <strong>{{ action.name }}</strong>
             <span v-if="latest(action.id)" class="state">{{ t(latest(action.id)!.state) }}</span>
-            <button v-if="canWrite" class="run-button" type="button" :disabled="busy || !isSupported(action.folderId) || !!latest(action.id) && actionRunning(latest(action.id)!)" @click="confirmRun = action.id">
+            <button v-if="canWrite" class="run-button" type="button" :disabled="busy || !isSupported(action.folderId) || !!latest(action.id) && actionRunning(latest(action.id)!)" @click="runAction(action.id)">
               <span class="action-icon i-lucide-play" style="width:13px;height:13px" aria-hidden="true" />{{ t('Run') }}
             </button>
           </div>
@@ -45,15 +45,6 @@
               <button v-if="canWrite && !pinnedOnly" type="button" :disabled="busy" @click="deleting = action.id">{{ t('Delete') }}</button>
             </div>
           </details>
-          <div v-if="confirmRun === action.id" class="run-confirmation" role="group" :aria-label="t('Run')">
-            <p>{{ t('Run this command directly?') }}</p>
-            <code>{{ action.command }}</code>
-            <p>{{ folderName(action.folderId) }} · {{ folderPath(action.folderId) }}</p>
-            <div class="buttons">
-              <button :disabled="busy" @click="runAction(action.id)">{{ t('Run') }}</button>
-              <button @click="confirmRun = ''">{{ t('Cancel') }}</button>
-            </div>
-          </div>
           <div v-if="deleting === action.id" class="delete-confirmation buttons" role="group" :aria-label="t('Confirm deletion')">
             <span>{{ t('Delete saved action? Running commands are not stopped.') }}</span>
             <button :disabled="busy" @click="remove(action.id)">{{ t('Confirm delete') }}</button>
@@ -122,7 +113,7 @@ const props = withDefaults(defineProps<{ apiBase: string; projectId: string; act
 const emit = defineEmits<{ close: [] }>()
 const client = computed(() => createQuickActionsClient(props.apiBase, props.projectId))
 const actions = ref<QuickAction[]>([]), runs = ref<ActionRun[]>([]), folders = ref<ActionFolder[]>([])
-const busy = ref(false), error = ref(''), editing = ref(false), editingId = ref(''), deleting = ref(''), confirmRun = ref(''), nameInput = ref<InstanceType<typeof UiInput>>(), root = ref<HTMLElement>()
+const busy = ref(false), error = ref(''), editing = ref(false), editingId = ref(''), deleting = ref(''), nameInput = ref<InstanceType<typeof UiInput>>(), root = ref<HTMLElement>()
 const form = reactive({ name: '', command: '', folderId: '', pinned: false })
 const importOpen = ref(false)
 const isSupported = (id: string) => folders.value.some(folder => folder.id === id && (folder.kind === 'local' || folder.kind === 'remote'))
@@ -134,7 +125,6 @@ const folderName = (id: string) => folders.value.find(folder => folder.id === id
 const folderPath = (id: string) => folders.value.find(folder => folder.id === id)?.path ?? id
 const latest = (id: string) => runs.value.filter(run => run.actionId === id).sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]
 function escape() {
-  if (confirmRun.value) { confirmRun.value = ''; return }
   if (deleting.value) { deleting.value = ''; return }
   if (editing.value) { editing.value = false; return }
   if (importOpen.value) { importOpen.value = false; return }
@@ -212,7 +202,7 @@ function save() {
   const scope = capture(), input = { ...form }, id = editingId.value || undefined
   return operate(async () => { await scope.api.save(input, id, scope.signal); if (!scope.valid()) return; editing.value = false; await changedActions(scope) })
 }
-function runAction(id: string) { if (!isSupported(actions.value.find(action => action.id === id)?.folderId ?? '')) return; const scope = capture(); return operate(async () => { const run = await scope.api.run(id, scope.signal); if (!scope.valid()) return; setRun(run); confirmRun.value = '' }) }
+function runAction(id: string) { if (!isSupported(actions.value.find(action => action.id === id)?.folderId ?? '')) return; const scope = capture(); return operate(async () => { const run = await scope.api.run(id, scope.signal); if (scope.valid()) setRun(run) }) }
 function stop(id: string) { const scope = capture(); return operate(async () => { const run = await scope.api.stop(id, scope.signal); if (scope.valid()) setRun(run) }) }
 function discover() {
   const scope = capture(), folderId = discoveryFolder.value
@@ -231,7 +221,7 @@ function importScript(script: ActionScript) {
 watch(discoveryFolder, () => { scripts.value = []; unsupportedScripts.value = []; discovered.value = false })
 watch(() => [props.active, props.projectId, props.apiBase], () => {
   generation++; controller?.abort(); clearTimeout(timer); busy.value = false; controller = new AbortController()
-  actions.value = []; runs.value = []; folders.value = []; error.value = ''; editing.value = false; deleting.value = ''; confirmRun.value = ''; importOpen.value = false; discoveryFolder.value = ''; scripts.value = []; unsupportedScripts.value = []
+  actions.value = []; runs.value = []; folders.value = []; error.value = ''; editing.value = false; deleting.value = ''; importOpen.value = false; discoveryFolder.value = ''; scripts.value = []; unsupportedScripts.value = []
   if (props.active) void refresh()
 }, { immediate: true })
 function changed(event: Event) { if ((event as CustomEvent).detail === props.projectId && props.active && !busy.value) void refresh() }
@@ -280,7 +270,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .target svg { flex: 0 0 auto; }
 .creation-entries { display: flex; flex-wrap: wrap; gap: 8px; }
 .creation-entries button.active { background: var(--c-selection-bg); border-color: var(--c-selection-border); color: var(--c-primary); }
-.action-form, .run-confirmation { padding: 12px; background: var(--c-bg-soft); border: 1px solid var(--c-border); margin: 10px 0 0; }
+.action-form { padding: 12px; background: var(--c-bg-soft); border: 1px solid var(--c-border); margin: 10px 0 0; }
 .action-form h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 label { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 12px; color: var(--c-text-secondary); }
@@ -289,9 +279,8 @@ label { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 1
 .form-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .checkbox { flex-direction: row; align-items: center; gap: 6px; color: var(--c-text); cursor: pointer; }
 .checkbox input { min-height: auto; padding: 0; }
-.action-form .buttons button[type=submit], .run-confirmation .buttons button:first-child { background: var(--c-primary-bg); color: var(--c-text-on-primary); border-color: transparent; }
-.action-form .buttons button[type=submit]:hover:not(:disabled), .run-confirmation .buttons button:first-child:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
-.run-confirmation p { margin: 4px 0; overflow-wrap: anywhere; line-height: 1.45; }
+.action-form .buttons button[type=submit] { background: var(--c-primary-bg); color: var(--c-text-on-primary); border-color: transparent; }
+.action-form .buttons button[type=submit]:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
 .delete-confirmation { margin-top: 8px; }
 .discovery { border-top: 1px solid var(--c-border); margin-top: 12px; padding-top: 6px; }
 .discovery-body { padding-top: 6px; }

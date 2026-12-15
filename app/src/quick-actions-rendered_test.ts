@@ -13,7 +13,7 @@ import UnoCSS from 'unocss/vite'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const require = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = require('esbuild') as typeof import('esbuild')
-test('rendered actions CRUD, explicit run confirmation, stop, import and search overlay geometry', { timeout: 90_000,
+test('rendered actions CRUD, one-click run, stop, import and search overlay geometry', { timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display.' : false }, async t => {
   const directory = resolve(root, '.test-artifacts', `quick-actions-${randomUUID()}`)
   await mkdir(directory, { recursive: true }); t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))

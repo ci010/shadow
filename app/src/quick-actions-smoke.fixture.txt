@@ -24,9 +24,9 @@ try {
     click('Search'); await wait(()=>document.querySelector('.conversation-search')); click('Actions');
     await wait(()=>document.querySelector('.quick-actions .action-row')); if(document.querySelector('.conversation-search')) throw Error('Search/actions not exclusive');
     document.querySelector('.action-row details').open=true;
-    document.querySelector('.run-button').click(); await wait(()=>document.querySelector('.run-confirmation'));
-    if(!document.querySelector('.run-confirmation').textContent.includes('synthetic')) throw Error('Target absent');
-    document.querySelector('.run-confirmation button').click(); await wait(()=>document.querySelector('.run-status'));
+    if(!document.querySelector('.action-row .target').textContent.includes('synthetic')) throw Error('Target absent');
+    document.querySelector('.run-button').click(); await wait(()=>document.querySelector('.run-status'));
+    if(!document.querySelector('.run-button').disabled) throw Error('Running action can be started twice');
     click('Stop'); await wait(()=>document.querySelector('.run-status').textContent.includes('stopped'));
     click('Pin to Dashboard'); await wait(()=>window.fixture.pinned);
     click('Bind CLI command'); await wait(()=>document.querySelector('form'));
