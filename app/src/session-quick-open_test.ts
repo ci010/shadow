@@ -58,6 +58,19 @@ test('quick open keeps ordinary defaults and searches automation without admitti
   assert.deepEqual(searchQuickOpenSessions(rows, 'review').map(s => s.sessionId), ['automation', 'legacy', 'regular'])
 })
 
+test('channel sessions stay out of recent and searched results regardless of their title', () => {
+  const chat = { projectId: 'xmcl', sessionId: 'chat', label: 'Release' }
+  const channelAddress = { projectId: 'xmcl', platform: 'discord', botInstanceId: 'bot', conversationId: '42' }
+  const rows = [chat,
+    { ...chat, sessionId: 'inbox', channelAddress, label: 'Release · 被动收件箱' },
+    { ...chat, sessionId: 'channel', channelAddress, label: 'Release attachment' },
+    { ...chat, sessionId: 'scheduled', channelAddress, automation: { jobId: 'job' } },
+  ]
+  assert.deepEqual(searchQuickOpenSessions(rows, ''), [chat])
+  assert.deepEqual(searchQuickOpenSessions(rows, 'release', ['xmcl'], 'xmcl'), [chat])
+  assert.deepEqual(searchQuickOpenSessions(rows, 'attachment'), [])
+})
+
 test('project filter combines with title search and regular-session filtering', () => {
   const rows = [
     { projectId: 'default', sessionId: 'a', label: 'Review' },

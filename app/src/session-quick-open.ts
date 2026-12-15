@@ -8,6 +8,7 @@ export interface QuickOpenSession {
   parentSessionId?: string | null
   createdBySessionId?: string
   automation?: unknown
+  channelAddress?: unknown
 }
 
 /** All whitespace-delimited tokens must occur in a human title or label. */
@@ -32,6 +33,7 @@ export function searchQuickOpenSessions<T extends QuickOpenSession>(sessions: re
   const matches: Array<{ session: T; prefixMatch: number; recency: number }> = []
   for (const session of sessions) {
     if (projectFilter && session.projectId !== projectFilter) continue
+    if (session.channelAddress) continue
     if (!isRegularQuickOpenSession(session) && !(prefix && session.automation)) continue
     const fields = prefix ? [session.title ?? '', session.label].map(value => value.toLocaleLowerCase()) : []
     if (!tokens.every(token => fields.some(field => field.includes(token)))) continue
