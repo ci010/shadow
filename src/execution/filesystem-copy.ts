@@ -126,6 +126,12 @@ export async function executeCopyFilesystem(root: string, owner: string, operati
       await walk(path, '')
       return JSON.stringify(parseCopyManifest(entries))
     }
+    // A media range probe must not hash the entire file or enumerate directories.
+    if (args.action === 'stat') {
+      const info = await lstat(await confined(root, path))
+      if (!info.isFile()) denied()
+      return JSON.stringify({ size: info.size })
+    }
     if (args.action !== 'chunk' || !Number.isSafeInteger(args.offset) || (args.offset as number) < 0) denied()
     const target = await confined(root, path)
     const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)

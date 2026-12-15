@@ -1068,3 +1068,57 @@ for (const remote of [false, true]) test(`${remote ? 'remote' : 'local'} audio a
     assert.equal((await send([`uploads/${basename(paths[0])}`])).status, 200)
   } finally { await channel.stop(); await rm(workspace, { recursive: true }) }
 })
+
+
+test('direct Web MEDIA streams relative Child audio/video ranges without Main fallback', async () => {
+  const { COPY_READ, COPY_CHUNK, executeCopyFilesystem } = await import('../execution/filesystem-copy.ts')
+  const workspace = await createTempWorkspace()
+  const child = join(workspace, 'child')
+  const path = '.godot/look_c3a7/a2_supply.mp4'
+  const bytes = Buffer.alloc(COPY_CHUNK + 5, 42)
+  bytes.write('final', COPY_CHUNK)
+  let allowed = true
+  const actions: string[] = []
+  const manager = {
+    getSessionState: (sessionId: string) => ({ sessionId, workdir: { version: 2, nodeId: 'child', workdirId: 'registered' } }),
+    assertFolderAccess: () => {},
+    workdirLookup: (_ref: unknown, op?: string) => ({ node: 'online', workdir: { online: op !== COPY_READ || allowed } }),
+    remoteExecutor: {
+      async *execute(req: import('../execution/contracts.ts').ExecutionRequestV2, signal: AbortSignal) {
+        assert.equal(req.operation, COPY_READ)
+        assert.equal(req.workdirId, 'registered')
+        actions.push((req.args as { action: string }).action)
+        yield { type: 'stdout', chunk: await executeCopyFilesystem(child, 'test', req.operation, req.args, signal) }
+        yield { type: 'completed', receipt: { state: 'completed' } }
+      },
+    },
+  } as unknown as SessionManager
+  const channel = new WebChannel(new Bus(), { workspace, authorize: () => true, sessionManager: manager })
+  const app = new Hono()
+  await channel.start(app)
+  const url = (file = path, selector = 'chatId=remote') => `/api/media?${selector}&path=${encodeURIComponent(file)}`
+  try {
+    await mkdir(join(child, '.godot/look_c3a7'), { recursive: true })
+    await writeFile(join(child, path), bytes)
+    await writeFile(join(child, 'sound.wav'), 'audio')
+    const head = await app.request(url(), { method: 'HEAD' })
+    assert.equal(head.headers.get('content-length'), String(bytes.length))
+    assert.equal(head.headers.get('content-type'), 'video/mp4')
+    assert.deepEqual(actions, ['stat'])
+    const range = await app.request(url(), { headers: { Range: 'bytes=-5' } })
+    assert.equal(range.status, 206)
+    assert.equal(range.headers.get('content-range'), `bytes ${COPY_CHUNK}-${bytes.length - 1}/${bytes.length}`)
+    assert.equal(await range.text(), 'final')
+    assert.equal((await app.request(url(), { headers: { Range: 'bytes=999999-' } })).status, 416)
+    const full = await app.request(url(path.replaceAll('/', '\\')) + '&download=1')
+    assert.match(full.headers.get('content-disposition')!, /^attachment/)
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes)
+    assert.equal(await (await app.request(url('./sound.wav'))).text(), 'audio')
+    const count = actions.length
+    for (const file of ['../bad.mp4', 'uploads/fake.wav', '/absolute.mp4', 'C:\\file.mp4']) assert.equal((await app.request(url(file))).status, 404)
+    assert.equal((await app.request(url(path, 'sessionId=web:remote'))).status, 404)
+    allowed = false
+    assert.equal((await app.request(url())).status, 404)
+    assert.equal(actions.length, count)
+  } finally { await channel.stop(); await rm(workspace, { recursive: true }) }
+})

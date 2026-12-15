@@ -1,3 +1,5 @@
+import { COPY_CHUNK, COPY_READ } from '../execution/filesystem-copy.ts'
+import { executeRemoteFilesystemText, type RemoteFilesystemTarget } from '../execution/remote-filesystem-client.ts'
 import { byteRange } from '../execution/filesystem/byte-range.ts'
 import { open } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
@@ -39,6 +41,30 @@ function disposition(path: string, download: boolean): string {
   return `${download ? 'attachment' : 'inline'}; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
+function mediaPlan(path: string, request: Request, download: boolean, size: number) {
+  const headers = new Headers({
+    'Content-Type': mimeTypes[extname(path).toLowerCase()] ?? 'application/octet-stream',
+    'Content-Disposition': disposition(path, download),
+    'Cache-Control': 'private, max-age=3600',
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+  })
+  // Range only applies to GET. Without validators, If-Range requests use the full representation.
+  const range = request.method === 'GET' && !request.headers.has('If-Range')
+    ? byteRange(request.headers.get('Range'), size) : undefined
+  if (range === 'unsatisfiable') {
+    headers.set('Content-Range', `bytes */${size}`)
+    headers.set('Content-Length', '0')
+    return { response: new Response(null, { status: 416, headers }) }
+  }
+  const length = range ? range.end - range.start + 1 : size
+  headers.set('Content-Length', String(length))
+  if (range) headers.set('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+  const status = range ? 206 : 200
+  if (request.method === 'HEAD' || length === 0) return { response: new Response(null, { status, headers }) }
+  return { range, status, headers }
+}
+
 /** Stream an already-authorized file; callers must enforce path containment first. */
 export async function mediaFileResponse(
   path: string,
@@ -58,27 +84,9 @@ export async function mediaFileResponse(
     const info = await file.stat()
     if (!info.isFile()) return new Response(null, { status: 404 })
     request.signal.throwIfAborted()
-    const headers = new Headers({
-      'Content-Type': mimeTypes[extname(path).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Disposition': disposition(path, download),
-      'Cache-Control': 'private, max-age=3600',
-      'X-Content-Type-Options': 'nosniff',
-      'Accept-Ranges': 'bytes',
-    })
-    // Range only applies to GET. Without validators, If-Range requests use the full representation.
-    const range = request.method === 'GET' && !request.headers.has('If-Range')
-      ? byteRange(request.headers.get('Range'), info.size) : undefined
-    if (range === 'unsatisfiable') {
-      headers.set('Content-Range', `bytes */${info.size}`)
-      headers.set('Content-Length', '0')
-      return new Response(null, { status: 416, headers })
-    }
-    const length = range ? range.end - range.start + 1 : info.size
-    headers.set('Content-Length', String(length))
-    if (range) headers.set('Content-Range', `bytes ${range.start}-${range.end}/${info.size}`)
-    const status = range ? 206 : 200
-    if (request.method === 'HEAD' || length === 0) return new Response(null, { status, headers })
-
+    const plan = mediaPlan(path, request, download, info.size)
+    if (plan.response) return plan.response
+    const { range, status, headers } = plan
     const stream = file.createReadStream({
       start: range?.start ?? 0, end: range?.end ?? info.size - 1,
       signal: request.signal, autoClose: true,
@@ -91,4 +99,34 @@ export async function mediaFileResponse(
   } finally {
     if (!streaming) await file.close()
   }
+}
+
+/** Pull bounded chunks from the registered Child, never a Main display path. */
+export async function remoteMediaResponse(target: RemoteFilesystemTarget, path: string, request: Request, download: boolean): Promise<Response> {
+  const abort = new AbortController()
+  const source = { ...target, signal: AbortSignal.any([target.signal, abort.signal]) }
+  const { size } = JSON.parse(await executeRemoteFilesystemText(source, COPY_READ, { action: 'stat', path }, 128))
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) throw new Error('Invalid remote media size')
+  const plan = mediaPlan(path, request, download, size)
+  if (plan.response) return plan.response
+  const { range, status, headers } = plan
+  headers.set('Cache-Control', 'no-store')
+  let offset = range?.start ?? 0
+  const end = range?.end ?? size - 1
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      source.signal.throwIfAborted()
+      const output = await executeRemoteFilesystemText(source, COPY_READ, { action: 'chunk', path, offset }, COPY_CHUNK * 2)
+      source.signal.throwIfAborted()
+      const { data } = JSON.parse(output)
+      const bytes = typeof data === 'string' ? Buffer.from(data, 'base64') : undefined
+      if (!bytes?.length || bytes.length > COPY_CHUNK || bytes.toString('base64') !== data) throw new Error('Invalid remote media chunk')
+      const chunk = bytes.subarray(0, end - offset + 1)
+      controller.enqueue(chunk)
+      offset += chunk.length
+      if (offset > end) controller.close()
+    },
+    cancel() { abort.abort() },
+  })
+  return new Response(body, { status, headers })
 }

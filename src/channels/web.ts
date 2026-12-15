@@ -24,7 +24,8 @@ import type { RealtimePublisher } from '../realtime/hub.ts'
 import type { RealtimeTurnFinishedPayload } from '../realtime/protocol.ts'
 import { isCommandReceipt } from '../slash-commands/receipt.ts'
 import { signMediaReveal } from '../utils/media-reveal.ts'
-import { isMissingMediaFile, mediaFileResponse } from './media-response.ts'
+import { COPY_READ } from '../execution/filesystem-copy.ts'
+import { isMissingMediaFile, mediaFileResponse, remoteMediaResponse } from './media-response.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import { durableMediaRoots, isDurableMediaCandidate, resolveDurableMedia } from './durable-media.ts'
 import { executeRemoteFilesystemImage, RemoteFilesystemError } from '../execution/remote-filesystem-client.ts'
@@ -672,22 +673,27 @@ export class WebChannel extends AbstractChannel {
         if (upload) return mediaFileResponse(upload, c.req.raw, c.req.query('download') === '1')
         // Explicit session IDs remain Main-private-upload-only. Child paths are
         // opaque here: the registered executor enforces device-side containment.
-        if (explicitSessionId !== undefined || !isImagePath(rawPath) ||
+        const av = nativeMediaKind(rawPath)
+        const relativePath = rawPath.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+        if (explicitSessionId !== undefined || (!av && !isImagePath(rawPath)) ||
+          (av && (relativePath.includes(':') || /^(?:\/|uploads\/)/i.test(relativePath))) ||
           /[\0\r\n]/.test(rawPath) || /^[a-z][a-z0-9+.-]*:/i.test(rawPath) && !/^[a-z]:[\\/]/i.test(rawPath) ||
           rawPath.replaceAll('\\', '/').split('/').includes('..')) {
           return c.json({ error: 'Media unavailable' }, 404)
         }
         const manager = this.sessionManager
-        const access = manager?.workdirLookup?.(workdir.workdir, 'filesystem.read')
+        const access = manager?.workdirLookup?.(workdir.workdir, av ? COPY_READ : 'filesystem.read')
         if (!access || access.incompatible || access.node !== 'online' || !access.workdir?.online) {
           return c.json({ error: 'Media unavailable' }, 404)
         }
         if (!manager?.remoteExecutor) return c.json({ error: 'Remote media executor unavailable' }, 503)
         try {
-          const remote = await executeRemoteFilesystemImage({
+          const target = {
             executor: manager.remoteExecutor, ...workdir.workdir,
             sessionId, turnId: randomUUID(), signal: c.req.raw.signal,
-          }, rawPath)
+          }
+          if (av) return await remoteMediaResponse(target, relativePath, c.req.raw, c.req.query('download') === '1')
+          const remote = await executeRemoteFilesystemImage(target, rawPath)
           const url = remote.part.image_url.url
           const bytes = Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
           const filename = rawPath.replaceAll('\\', '/').split('/').pop() || 'image'

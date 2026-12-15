@@ -8,6 +8,12 @@ its viewer and choose **Copy image**, or use **Copy image** in the viewer
 header. This copies the image as PNG, not its URL, in browsers that allow
 image clipboard writes.
 
+In direct Web chats, `MEDIA:outputs/clip.mp4` can also preview audio and video
+from the selected Child workspace. Use a relative path outside `uploads/`
+(reserved for private chat uploads). The Child must be online and allow
+`filesystem.copy.read`. Playback and downloads stream chunks on demand; the
+attachment stops working if the source moves or the workspace is unavailable.
+
 ## Native audio and video input (Copilot GPT-6.3 Astra)
 
 Select the Copilot `gpt-6.3-astra` model and attach a WAV, MP3, MP4, MOV or other
