@@ -2,12 +2,8 @@
   <div v-if="waiting.length || pins.length || hidden.length || recent.length || suggestions.length" class="attention">
     <section v-if="waiting.length">
       <h2>{{ t('Needs your reply') }} <span>{{ waiting.length }}</span></h2>
-      <TreeRow v-for="{ project, chat } in waiting" :key="sessionKey({ projectId: project.id, sessionId: chat.sessionId })"
-        :label="chat.label" :title="`${project.name} · ${chat.label}`" :selected="isCurrent(project.id, chat.sessionId)"
-        :current="isCurrent(project.id, chat.sessionId) ? 'page' : undefined" @select="emit('select', project.id, chat.sessionId)">
-        <template #icon><span class="i-lucide-message-circle-question reply" /></template>
-        <template #meta><span class="project-name">{{ project.name }}</span></template>
-      </TreeRow>
+      <FolderSessionList v-for="{ project, chat } in waiting" :key="sessionKey({ projectId: project.id, sessionId: chat.sessionId })"
+        v-bind="conversationRows(project.id, [chat.sessionId])" @select="emit('select', project.id, $event)" />
     </section>
     <section v-for="group in sections" :key="group.kind" :class="group.kind">
       <h2 v-if="group.kind === 'suggestions'">
@@ -21,19 +17,19 @@
         <button v-if="hidden.length" type="button" :aria-expanded="reveal" @click="reveal = !reveal">{{ t('Hidden ({count})', { count: hidden.length }) }}</button>
       </h2>
       <template v-for="item in group.items" :key="item.key">
-        <TreeRow :label="item.title" :title="`${names.get(item.projectId)} · ${item.title}\n${item.purpose}`"
-          :expanded="item.id.startsWith('chat:') ? undefined : expanded(item)" :ariaLabel="`${names.get(item.projectId)} · ${item.title}`"
-          :selected="item.id.startsWith('chat:') && isCurrent(item.projectId, item.sessionIds[0]!)" @select="toggle(item)">
+        <FolderSessionList v-if="item.id.startsWith('chat:')" v-bind="conversationRows(item.projectId, item.sessionIds, item.title)"
+          @select="emit('select', item.projectId, $event)">
+          <template #actions>
+            <FocusEditButton v-if="group.kind === 'recent'" pin :name="item.title" @click="change(item, { pinned: true, hidden: false })" />
+            <FocusEditButton v-else :name="item.title" :expanded="editing === item.key" @click="edit(item)" />
+          </template>
+        </FolderSessionList>
+        <TreeRow v-else :label="item.title" :title="`${names.get(item.projectId)} · ${item.title}\n${item.purpose}`"
+          :expanded="expanded(item)" :ariaLabel="`${names.get(item.projectId)} · ${item.title}`" @select="disclosure.set(item.key, !expanded(item))">
           <template v-if="item.pinned" #icon><span class="i-lucide-pin" /></template>
           <template #meta><span class="project-name">{{ names.get(item.projectId) }}</span></template>
           <template #actions>
-            <HoverInfo v-if="group.kind === 'recent'" :text="t('Keep in focus')"><template #default="{ triggerProps }">
-              <button type="button" class="edit" v-bind="triggerProps" :aria-label="t('Pin chat: {name}', { name: item.title })" @click="change(item, { pinned: true, hidden: false })"><span class="i-lucide-pin w-4 h-4" aria-hidden="true" /></button>
-            </template></HoverInfo>
-            <HoverInfo v-else :text="t('Edit focus on this device')"><template #default="{ triggerProps }">
-              <button type="button" class="edit" v-bind="triggerProps" :aria-label="t('Edit focus: {name}', { name: item.title })"
-                :aria-expanded="editing === item.key" @click="edit(item)"><span class="i-lucide-ellipsis w-4 h-4" aria-hidden="true" /></button>
-            </template></HoverInfo>
+            <FocusEditButton :name="item.title" :expanded="editing === item.key" @click="edit(item)" />
           </template>
         </TreeRow>
         <form v-if="editing === item.key" @submit.prevent="change(item, { title: draft.trim() || undefined })" @keydown.esc.stop.prevent="editing = ''">
@@ -46,8 +42,7 @@
           </div>
         </form>
         <template v-if="expanded(item)">
-          <TreeRow v-for="id in children(item)" :key="id" :depth="1" :label="label(item.projectId, id)" :selected="isCurrent(item.projectId, id)"
-            :current="isCurrent(item.projectId, id) ? 'page' : undefined" @select="emit('select', item.projectId, id)" />
+          <FolderSessionList :depth="1" v-bind="conversationRows(item.projectId, children(item))" @select="emit('select', item.projectId, $event)" />
           <button v-if="item.sessionIds.length > 3" type="button" class="more" :aria-expanded="showAll.has(item.key)" @click="showAll.has(item.key) ? showAll.delete(item.key) : showAll.add(item.key)">
             {{ showAll.has(item.key) ? t('Show fewer conversations') : t('Show all {count} conversations', { count: item.sessionIds.length }) }}
           </button>
@@ -73,13 +68,20 @@ import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import type { ProjectRecord } from '../projects.ts'
 import { t } from '../i18n.ts'
+import { useCatalogResourceStore } from '../stores/catalog.ts'
+import { requireResourcePinia } from '../stores/app.ts'
+import { useLiveClientPool } from '../composables/useLiveClient.ts'
+import type { SidebarSession } from '../folders-sidebar.ts'
+import FolderSessionList from './FolderSessionList.vue'
+import FocusEditButton from './FocusEditButton.vue'
 import TreeRow from './TreeRow.vue'
-import HoverInfo from './HoverInfo.vue'
 import UiInput from './UiInput.vue'
 
 const props = defineProps<{ apiBase: string; projects: ProjectRecord[]; selectedProjectId: string; selectedSessionId: string }>()
 const emit = defineEmits<{ select: [projectId: string, sessionId: string] }>()
 const owner = useProjectLiveState()
+const catalog = useCatalogResourceStore(requireResourcePinia()).owner
+const pool = useLiveClientPool()
 const names = computed(() => new Map(props.projects.map(p => [p.id, p.name])))
 const readers = shallowReactive(new Map<string, ReturnType<typeof readAttention>>())
 const enabled = useCatalogVisibility(() => true)
@@ -92,9 +94,9 @@ catch { failed.value = true }
 watch([enabled, names], ([active, projects], _, cleanup) => {
   for (const [id, reader] of readers) if (!active || !projects.has(id)) { reader.dispose(); readers.delete(id) }
   if (!active) return
-  for (const id of projects.keys()) if (!readers.has(id)) readers.set(id, readAttention(owner, props.apiBase, id))
+  for (const id of projects.keys()) if (!readers.has(id)) readers.set(id, readAttention(owner, props.apiBase, id, catalog, pool))
   now.value = Date.now()
-  const timer = setInterval(() => { now.value = Date.now() }, 60_000)
+  const timer = setInterval(() => { now.value = Date.now() }, 15_000)
   cleanup(() => clearInterval(timer))
 }, { immediate: true })
 onScopeDispose(() => { for (const reader of readers.values()) reader.dispose() })
@@ -141,15 +143,26 @@ const editing = ref('')
 const draft = ref('')
 const disclosure = reactive(new Map<string, boolean>())
 const showAll = reactive(new Set<string>())
-function label(project: string, id: string) { return readers.get(project)?.chats.value.get(id)?.label ?? '' }
+const collapsed = new Set<string>()
+function conversationRows(projectId: string, ids: string[], title?: string) {
+  const reader = readers.get(projectId)!
+  const sessions = ids.flatMap(id => {
+    const chat = reader.chats.value.get(id)
+    if (!chat) return []
+    // A local pin alias changes the displayed name only, never the session catalog.
+    return [title && title !== chat.label ? { ...chat, title, label: title } : chat]
+  })
+  return {
+    sessions, collapsed, allowDelete: false, projectLabel: names.value.get(projectId),
+    activeSessionId: props.selectedProjectId === projectId ? props.selectedSessionId : '',
+    stages: reader.stages.value, executionsByOwner: reader.executions.value,
+    sessionMetadata: (chat: SidebarSession) => reader.metadata(chat, now.value),
+  }
+}
 function isCurrent(project: string, id: string) { return project === props.selectedProjectId && id === props.selectedSessionId }
 function expanded(item: AttentionDirection) {
   if (item.id.startsWith('chat:')) return false
   return disclosure.get(item.key) ?? item.sessionIds.some(id => isCurrent(item.projectId, id))
-}
-function toggle(item: AttentionDirection) {
-  if (item.id.startsWith('chat:')) emit('select', item.projectId, item.sessionIds[0]!)
-  else disclosure.set(item.key, !expanded(item))
 }
 function children(item: AttentionDirection) {
   if (showAll.has(item.key)) return item.sessionIds
@@ -175,7 +188,7 @@ function change(item: AttentionDirection, patch: AttentionPreference) {
 </script>
 
 <style scoped>
-.attention { --tree-row-height: var(--sidebar-row-height); --tree-indent: var(--sidebar-indent); --tree-row-inset: var(--sidebar-row-inset); --tree-disclosure: var(--sidebar-disclosure); flex: none; padding: 0 var(--sidebar-gutter) var(--sidebar-group-gap); border-bottom: 1px solid var(--c-border-soft); }
+.attention { --tree-row-height: var(--sidebar-row-height); --tree-indent: var(--sidebar-indent); --tree-gap: var(--sidebar-heading-gap); --tree-icon-gap: var(--sidebar-icon-gap); --tree-row-inset: var(--sidebar-row-inset); --tree-disclosure: var(--sidebar-disclosure); flex: none; padding: 0 var(--sidebar-gutter) var(--sidebar-group-gap); border-bottom: 1px solid var(--c-border-soft); }
 section + section { margin-top: var(--sidebar-group-gap); }
 h2 { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: var(--sidebar-row-inset); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
 h2 button { margin-left: auto; }
@@ -184,8 +197,6 @@ h2 button { margin-left: auto; }
 button { color: var(--c-text-secondary); font: inherit; font-size: 12px; min-height: var(--sidebar-action-size); border: none; background: transparent; padding: 0 6px; cursor: pointer; }
 button:hover { color: var(--c-text); background: var(--c-bg-muted); }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-.edit { width: var(--sidebar-action-size); display: grid; place-items: center; }
-.reply { color: var(--c-primary); }
 .project-name { max-width: min(62px, 12vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 form { margin: 2px var(--sidebar-row-inset) 6px var(--sidebar-disclosure); }
 form input { width: 100%; }

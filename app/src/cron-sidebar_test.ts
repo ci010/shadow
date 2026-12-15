@@ -60,7 +60,10 @@ test('sidebar renders cron instead of moon only when inactive, below completion 
     assert.match(ownRunning, /activity-symbol[^>]*>[\s\S]*?working-wave/)
     assert.match(ownRunning, /session-working-wave/)
     assert.doesNotMatch(await render('running', true, false, 'running'), /i-lucide-git-branch/)
-    assert.match(await render('idle', true, false, 'waiting'), /i-lucide-message-circle-question/)
+    const childWaiting = await render('idle', true, false, 'waiting')
+    assert.match(childWaiting, /i-lucide-git-branch/)
+    assert.doesNotMatch(childWaiting, /i-lucide-message-circle-question|needs-reply/)
+    assert.match(await render('waiting', true), /i-lucide-message-circle-question/)
     for (const child of ['running', 'waiting', 'pending']) {
       assert.doesNotMatch(await render('idle', true, false, child, false, true), /i-lucide-terminal/)
       assert.doesNotMatch(await render('idle', true, false, child), /i-lucide-alarm-clock|i-lucide-moon/)

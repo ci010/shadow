@@ -43,7 +43,9 @@ async function main(){
  for(const child of ['running','waiting','pending']){
  await change('idle',child,rail)
  assert.equal(await run(`!!document.querySelector('.tree-icon .i-lucide-circle-check')`),false,'delegation wins')
- await wait(`!!document.querySelector('.tree-icon .'+${JSON.stringify(child==='waiting'?'i-lucide-message-circle-question':child==='pending'?'i-lucide-clock':'working-wave')})`)
+ await wait(`!!document.querySelector('.tree-icon .'+${JSON.stringify(child==='pending'?'i-lucide-clock':'i-lucide-git-branch')})`)
+ assert.equal(await run(`!!document.querySelector('.tree-icon .i-lucide-message-circle-question')`),false,'a child waiting for its owner is not a question for the user')
+ assert.equal(await run(`!!document.querySelector('.tree-meta .session-working-wave')`),child==='running','only running children animate in the trailing slot')
  }
  }
  }

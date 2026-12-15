@@ -42,8 +42,10 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         const a = path.startsWith('/projects/a/')
         const at = new Date(Date.now() - 2000).toISOString()
         res.setHeader('Content-Type', 'application/json')
-        if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
-          { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', lastUserMessageAt: at },
+        if (path.endsWith('/folders')) res.end(JSON.stringify({ folders: [{ id: 'code', name: a ? 'shadow' : 'fixture', path: '/fixture', createdAt: at }] }))
+        else if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
+          { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', lastUserMessageAt: at, lastActivityAt: at, folderId: 'code', completed: a },
+          { sessionId: 'task:child', mode: 'task', parentSessionId: 'web:chat-extra', executionStatus: 'running' },
           { sessionId: 'web:chat-two', title: 'Blocked' },
           { sessionId: 'web:chat-legacy', title: 'Old chat' },
           { sessionId: 'web:chat-extra', title: 'More ' + (a ? 'A' : 'B'), lastUserMessageAt: at },
@@ -67,6 +69,16 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
       await wait('document.querySelector(".suggestion-toggle") && document.querySelectorAll(".recent .tree-select").length===5 && document.body.textContent.includes("Blocked")');
       assert.equal(await run('document.body.textContent.includes("Improve design")'),false);
+      await wait('document.querySelector(".recent")?.textContent.includes("shadow") && document.querySelector(".recent")?.textContent.includes("fixture")');
+      const details=selector=>run('Array.from(document.querySelectorAll('+JSON.stringify(selector+' .session-list-row')+'),row=>[".session-item-title",".session-project-label",".session-folder-chip","time"].map(s=>row.querySelector(s)?.textContent))');
+      const rows=await details('.recent');
+      assert.deepEqual(rows.find(r=>r[0]==='Design study').slice(1,3),['Alpha','shadow']);
+      assert.deepEqual(rows.find(r=>r[0]==='Resume test').slice(1,3),['Beta','fixture']);
+      assert.ok(rows.find(r=>r[0]==='Design study')[3]);
+      assert.equal(await run('document.querySelectorAll(".recent .session-list-row .tree-icon .session-activity").length'),5);
+      assert.equal(await run('document.querySelectorAll(".recent .session-working-wave").length'),2);
+      assert.equal(await run('document.querySelectorAll(".attention .needs-reply .i-lucide-message-circle-question").length'),1);
+      assert.equal(await run('document.querySelector(".attention .session-delete")'),null);
       const recent=()=>run('[...document.querySelectorAll(".recent .tree-primary")].map(e=>e.textContent)');
       const original=await recent();assert.deepEqual(original.slice().sort(),['Design study','More A','More B','Old chat','Resume test']);
       await click('.recent [aria-label="Beta · Resume test"]');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
@@ -84,6 +96,10 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await click('.pins [aria-label="Alpha · Old chat"]');assert.deepEqual(await run('window.selected'),['a','web:chat-legacy']);
       await click('.pins [aria-label="Alpha · Better UX"]');await wait('document.querySelector(".pins").textContent.includes("Design study")');
       assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
+      assert.equal(await run('document.querySelectorAll(".pins .session-list-row").length'),3);
+      assert.equal(await run('!!document.querySelector(".pins .session-list-row .i-lucide-circle-check")'),true);
+      assert.equal(await run('!!document.querySelector(".pins .session-delete")'),false);
+      assert.deepEqual((await details('.pins')).find(r=>r[0]==='Design study').slice(1,3),['Alpha','shadow']);
       console.log('ATTENTION_OK');app.exit(0);
     }).catch(e=>{console.error(e);app.exit(1)});`)
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE

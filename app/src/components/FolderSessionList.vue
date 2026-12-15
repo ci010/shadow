@@ -12,7 +12,7 @@
       :info-disabled="!showInfo"
       :label="session.label"
       :subtitle="sessionSubtitle?.(session)"
-      :ariaLabel="`${session.label}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ' (needs reply)' : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
+      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
       :current="activeSessionId === session.sessionId ? 'page' : undefined"
       :title="[session.label, session.sessionId, session.description, session.completed ? t('Completed') : '', session.parentSessionId ? t('Parent: {parentSessionId}', { parentSessionId: session.parentSessionId }) : session.contextParentSessionId ? t('Forked from: {contextParentSessionId}', { contextParentSessionId: session.contextParentSessionId }) : ''].filter(Boolean).join('\n')"
       separate-toggle
@@ -24,13 +24,19 @@
       @select="$emit('select', session.sessionId)"
     >
       <template #default><SessionListItem :session="session" part="title" /></template>
-      <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :metadata="sessionMetadata(session)" /></template>
+      <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" /></template>
       <template #icon><SessionListItem :session="session" part="icon" :stage="activityStage(session)" :has-background-tasks="hasBackgroundTasks(session)" :subagents="delegatedActivity(session)" /></template>
       <template #meta><WorkingWave v-if="isAnimating(session)" class="session-working-wave" /></template>
-      <template v-if="!isDisplayOnlyConversation(session.sessionId)" #actions><HoverInfo text="Delete conversation" :disabled="!showInfo"><template #default="{ triggerProps }"><button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button></template></HoverInfo></template>
+      <template v-if="$slots.actions || (allowDelete && !isDisplayOnlyConversation(session.sessionId))" #actions>
+        <slot name="actions" :session="session">
+          <HoverInfo v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
+            <button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
+          </template></HoverInfo>
+        </slot>
+      </template>
       <template v-if="showInfo" #info="{ close }">
         <div class="session-info">
-          <strong class="session-info-title">{{ session.label }}</strong>
+          <strong class="session-info-title">{{ projectLabel ? `${projectLabel} · ${session.label}` : session.label }}</strong>
           <p v-if="session.description" class="session-info-description">{{ session.description }}</p>
           <div class="session-info-status">
             <span v-if="session.completed" class="session-info-completed"><span class="i-lucide-circle-check" aria-hidden="true" />{{ t('Completed') }}</span>
@@ -48,12 +54,12 @@
           <p v-if="delegatedLabel(session)">{{ delegatedLabel(session) }}</p>
           <div class="session-info-actions">
             <button type="button" class="session-info-open" @click="$emit('select', session.sessionId); close()">{{ t('Open conversation') }}</button>
-            <button v-if="!isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
+            <button v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
           </div>
           <template v-if="descendants(session).length">
             <h4>{{ t('Related conversations') }}</h4>
             <FolderSessionList class="session-info-related" :sessions="descendants(session)" :active-session-id="activeSessionId" :collapsed="collapsed"
-              :stages="stages" :executions-by-owner="executionsByOwner" :show-info="false" @select="$emit('select', $event); close()" @delete="$emit('delete', $event)" @toggle="$emit('toggle', $event)" />
+              :stages="stages" :executions-by-owner="executionsByOwner" :allow-delete="allowDelete" :show-info="false" @select="$emit('select', $event); close()" @delete="$emit('delete', $event)" @toggle="$emit('toggle', $event)" />
           </template>
         </div>
       </template>
@@ -86,7 +92,9 @@ const props = withDefaults(defineProps<{
   depth?: number
   rail?: boolean
   showInfo?: boolean
-}>(), { depth: 0, rail: false, showInfo: true })
+  projectLabel?: string
+  allowDelete?: boolean
+}>(), { depth: 0, rail: false, showInfo: true, allowDelete: true })
 defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }>()
 const parents = computed(() => new Set(props.sessions.map(sessionNavigationParent)))
 const families = computed(() => rootSessionFamilies(props.sessions))

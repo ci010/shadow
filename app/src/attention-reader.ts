@@ -5,10 +5,22 @@ import { projectBase } from './api-url.ts'
 import { createSnapshot, type ProjectLiveState } from './project-live-state.ts'
 import { projectJson } from './projects.ts'
 import { affectsSessionResource } from './session-invalidation.ts'
+import { activeSubagentsByOwner } from './subagent-executions.ts'
+import { sessionListMetadata } from './session-list-metadata.ts'
+import type { SidebarSession } from './folders-sidebar.ts'
+import type { createCatalogResources } from './stores/catalog.ts'
+import type { ProjectionPool } from './live-projection.ts'
 
 /** Share the navigation lease, never request the Work board or conversation histories. */
-export function readAttention(owner: ProjectLiveState, base: string, projectId: string, request = fetch) {
+export function readAttention(owner: ProjectLiveState, base: string, projectId: string,
+  catalog: ReturnType<typeof createCatalogResources>, pool: ProjectionPool, request = fetch) {
   const scope = projectBase(base, projectId)
+  // Same project-scoped, reference-counted projections as FoldersSidebar.
+  const folders = catalog.folders(scope, projectId, pool)
+  const nodes = catalog.nodes(scope, projectId, pool)
+  function metadata(session: SidebarSession, now: number) {
+    return sessionListMetadata(session, folders.state.value.value ?? [], nodes.state.value.value?.nodes ?? [], now)
+  }
   const snapshot = createSnapshot(async signal => attentionSchema.parse(
     await projectJson(scope, '/api/work/attention', { signal }, request)), 250)
   const removed = ref(false)
@@ -42,7 +54,10 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
   }, { immediate: true, flush: 'sync' })
   const input = computed(() => ({ projectId, eligible: new Set(chats.value.keys()),
     directions: snapshot.state.error || snapshot.state.revision <= beforeRefresh.value ? [] : snapshot.state.value?.directions ?? [] }))
-  return { input, chats, waiting, dispose() { stop(); snapshot.dispose(); lease.release() } }
+  const stages = computed<Record<string, string>>(() => lease.activity.state.value?.stages ?? {})
+  const executions = computed(() => activeSubagentsByOwner(lease.sessions.state.value ?? [], stages.value))
+  return { input, chats, waiting, stages, executions, metadata,
+    dispose() { stop(); snapshot.dispose(); lease.release(); folders.release(); nodes.release() } }
 }
 
 const preference = z.object({
