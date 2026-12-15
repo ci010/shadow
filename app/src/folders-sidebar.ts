@@ -33,6 +33,7 @@ export interface SidebarSession {
   /** Human title shared by sidebar and references; never an identifier fallback. */
   title?: string
   lastActivityAt?: string
+  lastUserMessageAt?: string
   description?: string
   folderId?: string
   touchedFolderIds?: string[]
@@ -199,6 +200,7 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       title: displayTitle,
       label: displayTitle,
       lastActivityAt: typeof session.lastActivityAt === 'string' && Number.isFinite(Date.parse(session.lastActivityAt)) ? session.lastActivityAt : undefined,
+      lastUserMessageAt: typeof session.lastUserMessageAt === 'string' && Number.isFinite(Date.parse(session.lastUserMessageAt)) ? session.lastUserMessageAt : undefined,
       description: session.description as string | undefined,
       folderId: session.folderId as string | undefined,
       ...(touchedFolderIds ? { touchedFolderIds } : {}),

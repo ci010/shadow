@@ -834,6 +834,11 @@ test('navigation summary omits physical nodes and arbitrary config while preserv
   assert.equal(body.sessions[2].description, 'Child work')
   const unchanged = await app.request('/api/sessions/summary', { headers: { 'If-None-Match': response.headers.get('ETag')! } })
   assert.equal(unchanged.status, 304)
+  const lastUserMessageAt = '2026-01-02T03:04:05Z'
+  Object.assign(states[0]!, { lastUserMessageAt })
+  const changed = await app.request('/api/sessions/summary', { headers: { 'If-None-Match': response.headers.get('ETag')! } })
+  assert.equal(changed.status, 200)
+  assert.equal((await changed.json()).sessions.find((row: SessionState) => row.sessionId === 'web:root').lastUserMessageAt, lastUserMessageAt)
   // The original inventory API is deliberately not reused: it lacks enrichment.
   const inventory = await (await app.request('/api/sessions')).json()
   assert.equal(inventory.sessions[1].contextParentSessionId, undefined)
@@ -877,7 +882,7 @@ test('summary reuses rows without N+1 reads and refreshes live dependencies with
   assert.equal((await load())[0].hasBackgroundTasks, true)
   tasks[0].status = 'completed'; assert.equal((await load())[0].hasBackgroundTasks, false)
   waiting = true; assert.equal((await load())[0].executionStatus, 'waiting')
-  waiting = false; yields.set('s0', {}); assert.equal((await load())[0].executionStatus, 'waiting')
+  waiting = false; yields.set('s0', {}); assert.notEqual((await load())[0].executionStatus, 'waiting', 'retired Yield records are not outstanding questions')
   yields.clear(); inputs.set('s0', {}); assert.equal((await load())[0].executionStatus, 'waiting')
   inputs.clear(); assert.notEqual((await load())[0].executionStatus, 'waiting')
   defaults = 'new-default'; assert.equal((await load())[0].inferenceDefaults.model, defaults)

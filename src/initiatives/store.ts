@@ -632,7 +632,19 @@ export class InitiativeStore {
     this.#transaction('', () => { this.#write("UPDATE work_effects SET status='unknown'", []) })
   }
 
-  /** Historical association is separate from current execution focus and grants no authority. */
+  /** Historical association grants no authority. Batch the bounded standalone topics for presentation. */
+  associatedTopicSessions(ids: readonly string[]): Set<string> {
+    if (!ids.length) return new Set()
+    const wanted = new Set(ids)
+    const linked = this.#transaction('', () => new Set(this.#all(
+      `SELECT DISTINCT session_id FROM work_session_links WHERE session_id IN (${ids.map(() => '?').join(',')})`, [...ids],
+    ).map(row => String(row.session_id))), undefined, true)
+    for (const record of this.workRecords()) {
+      for (const id of [record.assignee, record.manager, record.observation?.sessionId]) if (id && wanted.has(id)) linked.add(id)
+    }
+    return linked
+  }
+
   workSessionKeys(sessionId: string, records: readonly WorkRecord[] = this.workRecords()): string[] {
     const explicit = this.#transaction('', () => this.#all('SELECT work_key FROM work_session_links WHERE session_id=?', [sessionId]).map(row => String(row.work_key)), undefined, true)
     return [...new Set([...explicit, ...records.filter(record => record.assignee === sessionId || record.manager === sessionId || record.observation?.sessionId === sessionId).map(record => record.key)])]

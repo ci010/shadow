@@ -40,6 +40,8 @@
       <p v-if="loading" class="project-note" role="status">{{ t('Loading projects...') }}</p>
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
       <div id="project-groups" class="project-groups">
+        <AttentionSidebar :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
+          :selected-session-id="selected?.sessionId ?? ''" @select="selectSession" />
         <ProjectGroup v-for="project in projects" :key="project.id" :api-base="apiBase" :project="project"
           :data-project-id="project.id" :folder-revision="folderRevision"
           :navigation-key="`${route.fullPath}:${visible}`"
@@ -130,6 +132,7 @@
 import { closePreviousSidebarConversation } from '../sidebar-conversation-tabs.ts'
 import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
 import { automationChatLocation } from '../automations.ts'
+import AttentionSidebar from './AttentionSidebar.vue'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import { projectTopTabGroups } from '../project-top-tabs.ts'
 import EditorGroupHost from './EditorGroupHost.vue'

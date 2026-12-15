@@ -1,0 +1,53 @@
+import { computed, ref, watch } from 'vue'
+import { z } from 'zod'
+import { attentionSchema } from '../../src/projects/attention.ts'
+import { projectBase } from './api-url.ts'
+import { createSnapshot, type ProjectLiveState } from './project-live-state.ts'
+import { projectJson } from './projects.ts'
+import { affectsSessionResource } from './session-invalidation.ts'
+
+/** Share the navigation lease, never request the Work board or conversation histories. */
+export function readAttention(owner: ProjectLiveState, base: string, projectId: string, request = fetch) {
+  const scope = projectBase(base, projectId)
+  const snapshot = createSnapshot(async signal => attentionSchema.parse(
+    await projectJson(scope, '/api/work/attention', { signal }, request)), 250)
+  const removed = ref(false)
+  let active = false
+  const lease = owner.acquireProject(base, projectId, {
+    event: event => {
+      if (active && affectsSessionResource(event.payload, undefined, 'work')) snapshot.invalidate()
+    },
+    reset: reason => {
+      if (reason === 'project-removed') removed.value = true
+      else if (reason === 'project-restored') removed.value = false
+      else if (active && reason !== 'subscription') snapshot.reset()
+    },
+  })
+  const chats = computed(() => new Map((removed.value || lease.sessions.state.error ? [] : lease.sessions.state.value ?? [])
+    .filter(row => row.isDirectChat && !row.automation && !row.createdBySessionId && !row.parentSessionId
+      && !row.channelAddress && (!row.projectId || row.projectId === projectId))
+    .map(row => [row.sessionId, row])))
+  const waiting = computed(() => {
+    const activity = lease.activity.state
+    if (activity.error || lease.sessions.state.error) return []
+    const stages = activity.value?.stages
+    return [...chats.value.values()].filter(row => stages?.[row.sessionId] === 'waiting' && !row.waitingForCall)
+  })
+  const beforeRefresh = ref(0)
+  const stop = watch(() => chats.value.size > 0, available => {
+    active = available
+    beforeRefresh.value = snapshot.state.revision
+    if (available) snapshot.reset()
+    else snapshot.pause()
+  }, { immediate: true, flush: 'sync' })
+  const input = computed(() => ({ projectId, eligible: new Set(chats.value.keys()),
+    directions: snapshot.state.error || snapshot.state.revision <= beforeRefresh.value ? [] : snapshot.state.value?.directions ?? [] }))
+  return { input, chats, waiting, dispose() { stop(); snapshot.dispose(); lease.release() } }
+}
+
+const preference = z.object({ pinned: z.boolean().optional(), hidden: z.boolean().optional(), title: z.string().max(160).optional() })
+export type AttentionPreference = z.infer<typeof preference>
+export function attentionPreferences(raw: string | null): Map<string, AttentionPreference> {
+  if (raw) try { return new Map(z.array(z.tuple([z.string(), preference])).parse(JSON.parse(raw))) } catch { /* Invalid client cache. */ }
+  return new Map()
+}

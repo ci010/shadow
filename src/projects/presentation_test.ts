@@ -172,3 +172,24 @@ test('related visual topics share a purpose root with useful subgroups while unr
   const missing = { ...snapshot, inputCount: 5, sources: [...snapshot.sources, { key: 'uncertain-but-retained', sequence: 1 }] }
   assert(!projectFocusSnapshotSchema.safeParse(missing).success, 'cannot silently hide a supplied uncertain topic')
 })
+
+test('initial organization evidence preserves the user correction under report churn', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home)
+  try {
+    store.saveWork(work, 0, 'fixture', 'created')
+    store.linkWorkSession('web:chat-linked', work.key)
+    assert.deepEqual(store.associatedTopicSessions(['web:chat-voice', 'web:chat-linked', 'web:chat-else']),
+      new Set(['web:chat-voice', 'web:chat-linked']))
+    const sources = [...voiceEvidence, ...Array.from({ length: 10 }, (_, i) => ({
+      ...voiceEvidence[3]!, id: `report:${i}`, kind: 'report' as const,
+    }))]
+    const organizer = new WorkOrganizer(store, { projectId: 'fixture', activity: () => 'stable', changed() {},
+      evidence: async () => ({ sources, partial: false }) })
+    const initial = await organizer.initialContext(organizer.begin('fixture:organizer', 'delta', new AbortController().signal))
+    const page = JSON.parse(initial).evidence[0]
+    assert.equal(page.sources.length, 6)
+    assert.deepEqual(page.sources.slice(0, 3), [sources.at(-1), voiceEvidence[0], voiceEvidence[2]])
+    assert.equal(page.next, 6)
+    organizer.end()
+  } finally { store.close() }
+}))

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import UnoCSS from 'unocss/vite'
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const desktop = createRequire(new URL('../../desktop/package.json', import.meta.url))
+test('attention navigation, scoped edits and cold start in a real renderer', {
+  timeout: 90_000, skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
+}, async t => {
+  const base = resolve(root, '.test-artifacts')
+  await mkdir(base, { recursive: true })
+  const dir = await mkdtemp(resolve(base, 'attention-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error',
+    cacheDir: resolve(dir, 'cache'), optimizeDeps: { noDiscovery: true, include: ['vue'] },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
+    plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
+      name: 'attention-fixture', resolveId: id => id === '/fixture.ts' ? '\0fixture' : undefined,
+      load(id) {
+        if (id !== '\0fixture') return
+        return `import {createResourceApp} from '/src/stores/app.ts'; import {h} from 'vue';
+          import {liveTransportKey} from '/src/stores/live.ts'; import Sidebar from '/src/components/AttentionSidebar.vue';
+          import '/src/styles.css'; import 'virtual:uno.css';
+          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'',selectedSessionId:'',
+            projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values})});
+          app.provide(liveTransportKey,{client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})});app.mount('#app');`
+      },
+      configureServer(server) { server.middlewares.use((req, res, next) => {
+        const path = new URL(req.url!, 'http://fixture').pathname
+        if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><div id="app" style="width:220px"></div><script type="module" src="/fixture.ts"></script>'); return }
+        if (!path.startsWith('/projects/')) return next()
+        const a = path.startsWith('/projects/a/')
+        const at = new Date(Date.now() - 2000).toISOString()
+        res.setHeader('Content-Type', 'application/json')
+        if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
+          { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', lastUserMessageAt: at },
+          { sessionId: 'web:chat-two', title: 'Blocked' },
+        ] }))
+        else if (path.endsWith('/sessions/stages')) res.end(JSON.stringify({ activity: { 'web:chat-two': { stage: 'waiting', waitingForCall: !a } } }))
+        else if (path.endsWith('/work/attention')) res.end(JSON.stringify({ directions: a ? [{ id: 'ux', title: 'Improve design', purpose: 'Discussion',
+          members: [{ sessionId: 'web:chat-one', at, days: 2 }] }] : [] }))
+        else { res.statusCode = 404; res.end('{}') }
+      }) },
+    }] })
+  await server.listen()
+  t.after(() => server.close())
+  await writeFile(resolve(dir, 'main.cjs'), `const {app,BrowserWindow}=require('electron'), assert=require('node:assert/strict');
+    app.setPath('userData',require('node:path').join(process.cwd(),'profile'));
+    app.whenReady().then(async()=>{
+      const win=new BrowserWindow({show:false,webPreferences:{backgroundThrottling:false}});
+      const run=s=>win.webContents.executeJavaScript(s);
+      const wait=async s=>{for(let i=0;i<250;i++){if(await run('Boolean('+s+')'))return;await new Promise(r=>setTimeout(r,50))}throw Error(s+' '+await run('document.body.innerText'))};
+      const click=async s=>{const q='document.querySelector('+JSON.stringify(s)+')';await wait(q);await run(q+'.click()')};
+      await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
+      await wait('document.querySelector(".attention")?.textContent.includes("Improve design") && document.body.textContent.includes("Resume test") && document.body.textContent.includes("Blocked")');
+      assert.deepEqual(await run('[...document.querySelectorAll(".attention .tree-primary")].map(e=>e.textContent)'),['Blocked','Improve design','Resume test']);
+      await click('section:last-child .tree-select');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
+      await click('.attention .edit');await click('form button:nth-child(3)');await click('h2 button');await click('[aria-label^=Restore]');
+      await click('[aria-label^=Edit]');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
+      await click('form button[type=submit]');await click('section:last-child .edit');
+      await wait('document.querySelectorAll("section").length===2 && document.body.textContent.includes("Better UX")');
+      await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
+      await wait('document.querySelector(".i-lucide-pin") && document.body.textContent.includes("Better UX")');
+      await click('[aria-label="Alpha · Better UX"]');await wait('document.body.textContent.includes("Design study")');
+      assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
+      console.log('ATTENTION_OK');app.exit(0);
+    }).catch(e=>{console.error(e);app.exit(1)});`)
+  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
+  const child = spawn(desktop('electron') as string, [resolve(dir, 'main.cjs')], { cwd: dir, env })
+  let log = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { log += data })
+  t.after(() => { if (child.exitCode === null) child.kill() })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0, log); assert.match(log, /ATTENTION_OK/)
+})

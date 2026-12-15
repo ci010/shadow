@@ -38,7 +38,13 @@ may explicitly prune covered topics; never uncertain/unread topics, mixed groups
 with retained members or the last evidence-bearing topic.
 
 Organize accomplishments, discussed options and material model choices by shared
-human outcomes, not execution trees. Cite exact returned sessionId/physicalId/id.
+human outcomes, not execution trees. Prefer a concrete user outcome over a list of
+subsystems. Compare the original goal with the latest human correction or return:
+when the direction evolves, preserve a fitting stable ID and revise the purpose
+within the permitted patch boundary. Cite both messages when they materially
+support the interpretation. Do not treat background activity, reports, sheer
+message volume or task completion as a change in the user's priorities.
+Cite exact returned sessionId/physicalId/id.
 Every card needs human goal evidence; model choices additionally need model
 sources and explicitly labelled model choices, never attribution as human requirements. State sources
 must be within card sources. Abandoned/deferred requires explicit human disposition,

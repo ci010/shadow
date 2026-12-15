@@ -2,7 +2,10 @@ import { createSnapshotResponder } from '../shared/snapshot-server.ts'
 import { keyedWork } from '../shared/snapshot-wire.ts'
 import { isLightweightTopic, sessionTopicTitle, sessionTopicFocus, sessionTopicSequence } from '../sessions/lightweight-topic.ts'
 import { OrganizationConflict } from './organization-controller.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { attentionMemberLimit, attentionSchema, type AttentionSnapshot } from './attention.ts'
+import type { ProjectFocusSnapshot } from './focus-contract.ts'
+import { sourceIdentity } from './presentation-contract.ts'
 import { OrganizationOutputError } from './organization-output.ts'
 import { z } from 'zod'
 import { physicalSessionId } from '../sessions/session-identity.ts'
@@ -12,6 +15,71 @@ import { workKeySchema } from '../initiatives/work-key.ts'
 import { WorkConflict } from '../initiatives/work-contract.ts'
 import { FolderError } from '../folders/registry.ts'
 import { projectWorkOverviewSchema, projectWorkLiveOverviewSchema, visibleProjectFocus, type ProjectWorkOverview, type ProjectWorkItem } from './work-overview.ts'
+
+const evidenceTime = z.string().max(40).datetime({ offset: true })
+
+/** Only persisted, cited human participation. Not a last-activity or completion signal. */
+function projectAttention(focus: ProjectFocusSnapshot | undefined, linked: ReadonlySet<string>): AttentionSnapshot {
+  if (!focus?.evidence?.length) return { directions: [] }
+  const times = new Map<string, string>()
+  for (const source of focus.evidence) {
+    if (source.kind !== 'human' || !source.at || !evidenceTime.safeParse(source.at).success) continue
+    const ms = Date.parse(source.at)
+    if (!Number.isFinite(ms)) continue
+    const at = new Date(ms).toISOString()
+    if (at.length === 24) times.set(sourceIdentity(source), at)
+  }
+
+  // The store validates unique group ownership and bounded acyclic parent chains.
+  const { groups, hierarchy } = focus.result
+  const nodes = new Map(hierarchy?.map(node => [node.id, node]))
+  const roots = new Map<number, NonNullable<typeof hierarchy>[number]>()
+  for (const node of nodes.values()) {
+    let root = node
+    while (root.parentId) root = nodes.get(root.parentId)!
+    for (const index of node.groupIndexes) roots.set(index, root)
+  }
+  type Participation = { at: string; dates: Set<string> }
+  const buckets = new Map<string, { title: string; purpose: string; sessions: Map<string, Participation> }>()
+  for (const [index, group] of groups.entries()) {
+    const root = roots.get(index)
+    // Legacy, unkeyed groups use membership, never array position or raw topic keys on the wire.
+    const key = root ? ['root', root.id] : group.id ? ['group', group.id] : ['topics', ...[...group.topicKeys].sort()]
+    const id = createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 24)
+    let bucket = buckets.get(id)
+    if (!bucket) {
+      bucket = { title: root?.title ?? group.category, purpose: root?.purpose ?? group.purpose, sessions: new Map() }
+      buckets.set(id, bucket)
+    }
+    // Linking a standalone chat to Work invalidates its former independent placement,
+    // not the evidence on a card that belongs to the new Work itself.
+    const obsolete = new Set(group.topicKeys.filter(key => key.startsWith('session:') && linked.has(key.slice(8))).map(key => key.slice(8)))
+    if (obsolete.size === group.topicKeys.length) continue
+    for (const card of group.cards ?? []) {
+      if (card.state === 'deferred' || card.state === 'abandoned') continue
+      for (const ref of card.sources) {
+        if (obsolete.has(ref.sessionId)) continue
+        const at = times.get(sourceIdentity(ref))
+        if (!at) continue
+        const member = bucket.sessions.get(ref.sessionId) ?? { at, dates: new Set<string>() }
+        if (member.at < at) member.at = at
+        member.dates.add(at.slice(0, 10)) // UTC calendar days across all descendants
+        bucket.sessions.set(ref.sessionId, member)
+      }
+    }
+  }
+  const directions: AttentionSnapshot['directions'] = []
+  let remaining = attentionMemberLimit
+  for (const [id, { title, purpose, sessions }] of buckets) {
+    if (!sessions.size) continue
+    const members = Array.from(sessions, ([sessionId, { at, dates }]) => ({ sessionId, at, days: dates.size }))
+      .sort((a, b) => b.at.localeCompare(a.at)).slice(0, remaining)
+    directions.push({ id, title, purpose, members })
+    remaining -= members.length
+    if (!remaining) break
+  }
+  return attentionSchema.parse({ directions })
+}
 
 export const humanWorkActionSchema = z.object({
   action: z.enum(['create', 'update', 'assign', 'review']),
@@ -133,6 +201,12 @@ export function projectWorkPlugin(sessions: SessionManager, authorize: (request:
     app.get('/api/work', async c => {
       const value = await projectWorkOverview(sessions, github(), organization?.())
       return c.json(c.req.query('transport') === 'snapshot-v1' ? respond(keyedWork(projectWorkLiveOverviewSchema.parse(value)), c.req.query('since')) : value)
+    })
+    app.get('/api/work/attention', c => {
+      const store = sessions.alignment!.store
+      const focus = store.projectFocus()
+      const standalone = focus?.sources.flatMap(s => s.key.startsWith('session:') ? [s.key.slice(8)] : []) ?? []
+      return c.json(projectAttention(focus, standalone.length ? store.associatedTopicSessions(standalone) : new Set()))
     })
     // Historical decisions are read on expansion, not on every live overview refresh.
     app.get('/api/work-history', async c => {

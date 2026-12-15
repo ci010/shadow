@@ -131,6 +131,7 @@ test('sidebar preserves spacing and navigation across pinned, hidden and tempora
             id, name: id === 'code' ? 'A long folder name for checking truncation' : 'Operations',
             path: `C:\\synthetic\\${id}`, createdAt: '',
           })) : [] }
+          else if (path === '/api/work/attention') data = { directions: [] }
           else if (path === '/api/sessions/summary') data = { sessions: work ? sessions : [], nodes: [] }
           else if (path === '/api/sessions/stages') data = { activity: { 'web:chat-one': { stage: 'llm' }, 'web:chat-two': { stage: 'waiting' }, 'task:one': { stage: 'llm' } } }
           else if (path === '/api/channels') data = { channels: [{

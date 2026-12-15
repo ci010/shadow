@@ -123,7 +123,9 @@ export class WorkOrganizer {
     // Latest semantic evidence first, but never lose the original human goal.
     const original=history.sources.find(s=>s.kind==='human')
     const recent=[...history.sources].reverse()
-    const prioritized=[...recent.slice(0,1),...(original?[original]:[]),...recent.slice(1)]
+    // A correction must survive the six-source preload even after a burst of agent reports.
+    const latestHuman=recent.find(s=>s.kind==='human')
+    const prioritized=[...recent.slice(0,1),...(original?[original]:[]),...(latestHuman?[latestHuman]:[]),...recent.slice(1)]
     const seen=new Set<string>(),ordered=prioritized.filter(s=>{const id=sourceIdentity(s);if(seen.has(id))return false;seen.add(id);return true})
     const remaining=Math.min(run.mode==='delta'?80:8,240-[...run.evidence.values()].reduce((sum,s)=>sum+s.length,0))
     run.omissions.set(record.key,{historyPartial:history.partial,available:ordered.length,retained:Math.min(ordered.length,Math.max(0,remaining)),textTruncated:ordered.filter(s=>s.text.length>4000).length})

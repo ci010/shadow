@@ -237,6 +237,10 @@ to use the Work record sequence, so a member's metadata-only change is not a new
 independent Work revision. This is incremental presentation organization, not
 longitudinal title-history reconstruction or self-reflection learning.
 
+The organizer preload prioritizes the latest semantic event, original user goal and latest human correction before filling its bounded evidence page. `GET /api/work/attention` is a read-only Project Work projection of the saved organizer hierarchy. It never starts an organizer or reads diary prose or chat history. Only dated human citations count; deferred/abandoned cards are skipped. The renderer intersects results with live direct-chat navigation. Automatic directions require multiple chats or distinct UTC days, fade after 21 days without cited participation and rank at day granularity. This is a heuristic, not a statement of user intent. A missing snapshot, disabled organizer or old records without evidence can leave suggestions empty. Recent user turns and manual chat pins do not require that snapshot.
+
+For reproducible evaluation run `node --import tsx --test app/src/sidebar-attention_test.ts`. For offline single-Project replay, pipe an explicitly authorized JSON array of only `{ "sessionId": "opaque-id", "at": "2026-01-01T12:00:00Z" }` user-turn records to `node --import tsx scripts/attention-replay.ts`. Use consistent pseudonyms and at least six UTC days. The output contains counts only. After four warm-up days, each checkpoint with an observed next day compares repeat-only, resume and latest-four lists against next-day returns to known chats. `removed` counts departures between lists. This proxy cannot assess semantic regrouping, subjective importance, missing diary batches, label quality or the combined UI; review those separately before changing thresholds. Never feed future classifications into a historical checkpoint.
+
 Learning execution policies are selected by the trusted LearningRuntime pipeline,
 not an editable cron override. The reflector has no fixed preparation, save or
 receipt-only request stages. A rejected receipt can be corrected; a verified

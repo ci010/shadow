@@ -1,0 +1,124 @@
+import type { AttentionSnapshot } from '../../src/projects/attention.ts'
+
+export type AttentionDirection = {
+  key: string
+  projectId: string
+  id: string
+  title: string
+  purpose: string
+  sessionIds: string[]
+  pinned: boolean
+  hidden: boolean
+}
+
+const DAY = 86_400_000
+const AUTO_LIMIT = 4
+const FADE_DAYS = 21
+
+type Evidence = { sessionId: string; day: number; days: number }
+type Candidate = { direction: AttentionDirection; evidence: Evidence[] }
+
+// Compare calendar days, not clock times. Several sessions on the same day
+// support breadth, but their day counts cannot safely be added together.
+function score(evidence: Evidence[], today: number) {
+  let latest = -Infinity
+  let days = 0
+  for (const member of evidence) {
+    latest = Math.max(latest, member.day)
+    days = Math.max(days, member.days)
+  }
+  if (days < 2 && evidence.length < 2) return 0
+  const strength = 2 * Math.min(days, 5) + Math.min(evidence.length, 5)
+  return strength * (FADE_DAYS - (today - latest))
+}
+
+export function rankAttention(
+  projects: { projectId: string; directions: AttentionSnapshot['directions']; eligible: ReadonlySet<string> }[],
+  preferences: ReadonlyMap<string, { pinned?: boolean; hidden?: boolean; title?: string }>,
+  now: number,
+): AttentionDirection[] {
+  const today = Math.floor(now / DAY)
+  const candidates: Candidate[] = []
+  for (const { projectId, directions, eligible } of projects) {
+    for (const { id, title, purpose, members } of directions) {
+      const key = JSON.stringify([projectId, id])
+      const pref = preferences.get(key)
+      const pinned = !!pref?.pinned
+      const hidden = !!pref?.hidden
+      const unique = new Map<string, Evidence>()
+      for (const { sessionId, at, days } of members) {
+        if (!eligible.has(sessionId)) continue
+        const time = Date.parse(at)
+        if (!(time <= now) || !(days >= 1)) continue
+        const day = Math.floor(time / DAY)
+        if (!pinned && !hidden && today - day >= FADE_DAYS) continue
+        const previous = unique.get(sessionId)
+        if (!previous || day > previous.day || (day === previous.day && days > previous.days)) {
+          unique.set(sessionId, { sessionId, day, days })
+        }
+      }
+      if (!unique.size) continue
+      const evidence = [...unique.values()].sort((a, b) => b.day - a.day || compare(a.sessionId, b.sessionId))
+      candidates.push({
+        direction: { key, projectId, id, title: pref?.title?.trim() || title, purpose, pinned, hidden,
+          sessionIds: evidence.map(member => member.sessionId) },
+        evidence,
+      })
+    }
+  }
+
+  candidates.sort((a, b) => compare(a.direction.key, b.direction.key))
+  const visible: AttentionDirection[] = []
+  const hidden: AttentionDirection[] = []
+  const claimed = new Map<string, Set<string>>()
+  const automatic: Candidate[] = []
+  function select(direction: AttentionDirection, sessionIds: string[]) {
+    if (!sessionIds.length) return
+    const ids = claimed.get(direction.projectId) ?? new Set<string>()
+    for (const id of sessionIds) ids.add(id)
+    claimed.set(direction.projectId, ids)
+    visible.push({ ...direction, sessionIds })
+  }
+  for (const candidate of candidates) {
+    const { direction } = candidate
+    if (direction.hidden) hidden.push(direction)
+    else if (direction.pinned) {
+      const ids = claimed.get(direction.projectId)
+      select(direction, direction.sessionIds.filter(id => !ids?.has(id)))
+    } else automatic.push(candidate)
+  }
+
+  // Re-score after each pick so shared sessions cannot qualify a second group.
+  for (let i = 0; i < AUTO_LIMIT; i++) {
+    let best: Candidate | undefined
+    let bestScore = 0
+    for (const candidate of automatic) {
+      const ids = claimed.get(candidate.direction.projectId)
+      if (ids) candidate.evidence = candidate.evidence.filter(member => !ids.has(member.sessionId))
+      const value = score(candidate.evidence, today)
+      if (value > bestScore) {
+        best = candidate
+        bestScore = value
+      }
+    }
+    if (!best) break
+    select(best.direction, best.evidence.map(member => member.sessionId))
+  }
+  return visible.concat(hidden)
+}
+
+function compare(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Do not confuse continuation of a chat with sustained interest in a theme.
+ * Single-day conversations are strong candidates here, independent of model output. */
+export function resumeChats<T extends { projectId: string; sessionId: string; lastUserMessageAt?: string }>(
+  rows: T[], now: number, limit = 4,
+): T[] {
+  return rows.flatMap(row => {
+    const at = Date.parse(row.lastUserMessageAt ?? '')
+    return at <= now && now - at < 7 * DAY ? [{ row, at }] : []
+  }).sort((a, b) => b.at - a.at || compare(a.row.projectId, b.row.projectId) || compare(a.row.sessionId, b.row.sessionId))
+    .slice(0, limit).map(item => item.row)
+}

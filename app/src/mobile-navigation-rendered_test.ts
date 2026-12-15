@@ -119,6 +119,7 @@ for (const scenario of ['mobile', 'project-tabs'] as const) test(scenario === 'm
           else if (path === '/api/workflows') data = { version: 1, kind: 'full', cursor: 'fixture', snapshot: { projectId: scope?.[1], definitions: [], runs: [] } }
           else if (path === '/api/automations') data = { automations: [] }
           else if (path === '/api/sessions/summary') data = { sessions: [...names].map(([sessionId, title]) => ({ sessionId, title })), nodes: [] }
+          else if (path === '/api/work/attention') data = { directions: [] }
           else if (path === '/api/sessions/stages') data = { activity: {} }
           else if (path === '/api/chat/session') data = {
             revision: 'a'.repeat(64), historyRevision: 'b'.repeat(64),
