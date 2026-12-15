@@ -11,6 +11,9 @@ import { providerPlugin } from './routes.ts'
 import { REASONING_EFFORTS } from '../agent/llm-config.ts'
 import { ConfigSchema } from '../config/schema.ts'
 import { runtimeContextEvent } from '../sessions/runtime-context-event.ts'
+import { modelCapabilityInstructions, supportsNativeMedia } from '../sessions/native-media.ts'
+import { ReadTool } from '../tools/read.ts'
+import { Tools } from '../tools/registry.ts'
 
 const astra = {
   id: 'gpt-6-astra',
@@ -119,6 +122,51 @@ for (const model of [astra.id, dual.id]) test(`${model}: persisted runtime event
   assert.match(JSON.stringify(history), /runtime-context-work/)
   assert.doesNotMatch(JSON.stringify(history), /runtime-context-audience/)
   assert.doesNotMatch(JSON.stringify(history), /Remaining execution budget/)
+})
+
+test('Copilot Responses: native media switches append capability events without changing read or prior input', async t => {
+  const media = { ...astra, id: 'gpt-6.3-astra' }
+  const f = fixture(t, { data: [media, astra] })
+  const tools = new Tools('.')
+  const read = new ReadTool('.')
+  tools.register(read)
+  const guidance = /GPT-6\.3|native listening|audio\/video|video_read|v:uploads\/|media lasts one inference/i
+  const history: ChatMessage[] = [
+    { role: 'system', content: 'Stable policy.' },
+    { role: 'user', content: 'Inspect the file.' },
+  ]
+  let previous: unknown[] = history.map(({ role, content }) => ({
+    type: 'message', role, content: [{ type: 'input_text', text: content }],
+  }))
+  for (const [model, expected] of [
+    [media.id, 'enabled'], [media.id, 'unchanged'], [astra.id, 'cleared'], [media.id, 'enabled'],
+  ] as const) {
+    const text = modelCapabilityInstructions(supportsNativeMedia(f.provider, model), true, true)
+    const event = await runtimeContextEvent(history, 'model-capabilities', text, '.')
+    if (event) history.push(event)
+    f.reply(Response.json({ ...responsesReply, model }))
+    await f.provider.chat(history, tools.getDefinitions(), { model })
+    const { path, body } = f.posts.at(-1)!
+    assert.equal(path, '/responses')
+    assert.equal(body.model, model)
+    const [wireRead, ...native] = body.tools as { name: string; description: string }[]
+    assert.deepEqual(wireRead, (f.posts[0].body.tools as unknown[])[0])
+    assert.deepEqual(native, model === media.id ? [{ type: 'video_read', execution: 'client' }] : [])
+    assert.equal(wireRead.name, 'read')
+    assert.equal(wireRead.description, read.description)
+    const input = body.input as unknown[]
+    assert.deepEqual(input.slice(0, previous.length), previous)
+    const added = input.slice(previous.length)
+    assert.equal(added.length, expected === 'unchanged' ? 0 : 1)
+    if (expected !== 'unchanged') {
+      assert.match(JSON.stringify(added), /runtime-context-model-capabilities/)
+      assert.match(JSON.stringify(added), expected === 'enabled' ? /Native audio\/video understanding/ : /Snapshot cleared/)
+    }
+    previous = input
+  }
+  assert.equal(f.posts.length, 4)
+  assert.doesNotMatch(JSON.stringify((f.posts[0].body.tools as unknown[])[0]), guidance)
+  assert.doesNotMatch(read.description, guidance)
 })
 
 test('default model and provider fallback both send Astra with configured medium effort', async t => {

@@ -1,6 +1,6 @@
 import { AggregatedProvider, parseModelSpec } from '../providers/aggregated.ts'
 import type { LLMProvider } from '../providers/provider.ts'
-import { mediaLimits, prepareNativeMedia, type NativeMedia } from '../providers/native-media.ts'
+import { mediaLimits, nativeMediaRoute, prepareNativeMedia, type NativeMedia } from '../providers/native-media.ts'
 import { resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
 import { decodeNativeMedia, nativeMediaKind } from '../video/native-media.ts'
 
@@ -8,9 +8,22 @@ import { decodeNativeMedia, nativeMediaKind } from '../video/native-media.ts'
 export function supportsNativeMedia(provider: LLMProvider, spec: string): boolean {
   if (provider instanceof AggregatedProvider) {
     const { model, provider: id } = parseModelSpec(provider.qualifiedModelId(spec))
-    return model === 'gpt-6.3-astra' && !!id && provider.getProvider(id)?.name === 'copilot'
+    return !!id && nativeMediaRoute(provider.getProvider(id)?.name, model)
   }
-  return provider.name === 'copilot' && spec === 'gpt-6.3-astra'
+  return nativeMediaRoute(provider.name, spec)
+}
+
+/** Stable capability guidance, not a per-request list of attachments or tool handles. */
+export function modelCapabilityInstructions(acceptsMedia: boolean, canRead: boolean, canReopen: boolean): string {
+  if (!acceptsMedia) return ''
+  const lines = [
+    'Native audio/video understanding is available. Inspect supplied media directly; it lasts one inference. Use video_read only with current video references.',
+  ]
+  if (canRead) {
+    lines.push('For understanding local or approved Child audio/video, prefer direct read over manual extraction or transcription. No paging or scripts. Read again if needed.')
+    if (canReopen) lines.push('Reopen a Web attachment via v:uploads/<filename> without a workspace selector.')
+  }
+  return lines.join('\n')
 }
 
 /** Only newly admitted Web uploads, never names parsed out of history, typed

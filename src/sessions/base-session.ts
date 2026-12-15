@@ -11,7 +11,7 @@ import { DeferredCalls } from './deferred-calls.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { providerFailureEvent, runtimeContextEvent } from './runtime-context-event.ts'
+import { providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
@@ -64,7 +64,7 @@ import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { usageProvider } from './usage.ts'
-import { privateMediaInputs, supportsNativeMedia } from './native-media.ts'
+import { modelCapabilityInstructions, privateMediaInputs, supportsNativeMedia } from './native-media.ts'
 import { resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
 import { mediaLimits, type NativeMedia } from '../providers/native-media.ts'
 import { providerFailureKind, type ProviderFailureKind } from '../providers/provider.ts'
@@ -425,7 +425,7 @@ export abstract class BaseSession {
   }
 
   /** Persist snapshots before use. Fail closed rather than send an event absent from recovery history. */
-  protected async recordContextEvent(kind: 'work' | 'working-context', content: string): Promise<void> {
+  protected async recordContextEvent(kind: RuntimeSnapshotKind, content: string): Promise<void> {
     const event = await runtimeContextEvent(this.messages, kind, content, this.workspace)
     if (!event) return
     const timestamp = new Date().toISOString()
@@ -616,16 +616,21 @@ export abstract class BaseSession {
         offeredToolNames: toolDefs.map(def => def.function.name) }
       const boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
       await this.recordContextEvent('work', boundedSystemTask ? '' : workGuard?.prompt(this.id, executionContext) ?? '')
+      await this.recordContextEvent('model-capabilities', modelCapabilityInstructions(
+        acceptsMedia, toolDefs.some(def => def.function.name === 'read'), !!executionContext.resolveMediaUpload,
+      ))
+      // Only successfully published reads, in result order. Keep their durable text
+      // identical on the first request and replay; media goes at the wire tail only.
+      for (const id of transientResults.keys()) {
+        const source = pendingReads.get(id)
+        if (!source) continue
+        nativeMedia.push(source)
+        transientResults.delete(id)
+      }
+      pendingReads.clear()
       const inferenceHistory = this.messages.slice()
       const legacyQQ = executionContext.channel === 'qq'
       const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
-      // Only a successfully published transient read may contribute to this request.
-      // Preserve result order even when parallel decoders finish out of order.
-      for (const id of transientResults.keys()) {
-        const source = pendingReads.get(id)
-        if (source) nativeMedia.push(source)
-      }
-      pendingReads.clear()
       if (acceptsMedia && this.pendingWebUploads.length) {
         const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
         nativeMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))

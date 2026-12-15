@@ -28,8 +28,9 @@ function fixture(t: TestContext, responses: Response[]) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/models')) return Response.json({ data: [model, 'gpt-6.2-astra'].map(id => ({ id, supported_endpoints: ['/responses', '/chat/completions'] })) })
     assert.equal(url, defaults.url)
-    assert.equal(init.redirect, 'error')
-    requests.push(JSON.parse(typeof init.body === 'string' ? init.body : gunzipSync(init.body as Buffer).toString()))
+    const body = JSON.parse(typeof init.body === 'string' ? init.body : gunzipSync(init.body as Buffer).toString())
+    if (/input_audio|input_video_reference/.test(JSON.stringify(body.input))) assert.equal(init.redirect, 'error')
+    requests.push(body)
     const response = responses.shift()
     assert.ok(response)
     return response
@@ -82,7 +83,29 @@ test('Copilot appends ephemeral media after completed pairs, replays ordered cal
   assert.ok(Math.abs(result.usage!.costs![0].amount - (200010 * 8 + 272001 * 16 + 140) / 10000) < 1e-9)
 })
 
-test('audio alone needs exact model and provider, never adds video tools or reads unsupported media', async t => {
+test('text, video, audio and text keep one Responses schema; only current video handles execute', async t => {
+  const { provider, requests } = fixture(t, [reply([message]), reply([metadata]), reply([message]),
+    reply([message]), reply([message]), reply([metadata]), reply([metadata])])
+  let reads = 0
+  const video: NativeMedia = { kind: 'video', async read() { reads++; return { kind: 'metadata', ...meta } } }
+  const messages: ChatMessage[] = [{ role: 'user', content: 'Inspect current attachments only.' }]
+  const send = (nativeMedia?: NativeMedia[]) => provider.chat(messages, [], { model, nativeMedia })
+  await send()
+  await send([video])
+  await send([audio])
+  await send()
+  await assert.rejects(send([audio]), /Invalid/)
+  await assert.rejects(send())
+  assert.equal(reads, 1)
+  assert.equal(requests.length, 7)
+  for (const request of requests) {
+    assert.deepEqual(request.tools, [{ type: 'video_read', execution: 'client' }])
+    assert.deepEqual(request.input.slice(0, 1), requests[0].input)
+  }
+  assert.deepEqual(requests[4], requests[0])
+})
+
+test('audio alone needs exact model and provider and never reads unsupported media', async t => {
   const { provider, requests } = fixture(t, [reply([message])])
   let reads = 0
   const nativeMedia: NativeMedia[] = [{ kind: 'audio', async read() { reads++; return { kind: 'audio', audio_url } } }]
@@ -90,7 +113,8 @@ test('audio alone needs exact model and provider, never adds video tools or read
   await assert.rejects(openaiResponses({ ...defaults, providerName: 'other', nativeMedia }), /requires/)
   const result = await provider.chat([], [], { model, nativeMedia })
   assert.equal(reads, 1)
-  assert.equal(requests[0].tools, undefined)
+  assert.deepEqual(requests[0].tools, [{ type: 'video_read', execution: 'client' }])
+  assert.doesNotMatch(JSON.stringify(requests[0].input), /input_video_reference/)
   assert.equal(result.content, 'done')
 })
 

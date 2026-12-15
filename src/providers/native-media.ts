@@ -1,3 +1,8 @@
+/** Protocol availability is route-specific, never inferred from attachment presence. */
+export function nativeMediaRoute(provider: string | undefined, model: string): boolean {
+  return provider === 'copilot' && model === 'gpt-6.3-astra'
+}
+
 /** A host-bound media capability. Never construct one from prompt text or persisted paths. */
 export interface NativeMedia {
   kind: 'audio' | 'video'

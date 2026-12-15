@@ -6,10 +6,12 @@ import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
 export { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
+export type RuntimeSnapshotKind = 'work' | 'working-context' | 'model-capabilities'
+
 /** Return a new append-only snapshot only when the latest persisted value differs. */
 export async function runtimeContextEvent(
   history: ChatMessage[],
-  kind: 'work' | 'working-context',
+  kind: RuntimeSnapshotKind,
   content: string,
   workspace: string,
 ): Promise<ChatMessage | undefined> {

@@ -60,7 +60,8 @@ async function read(media: NativeMedia, request: MediaRequest, signal?: AbortSig
 
 /** Ephemeral capabilities and replay budget for one logical Responses invocation. */
 export class ResponsesMedia {
-  private videos = new Map<string, NativeMedia>()
+  // Dynamically bind only this inference's video handles, never paths or replayed IDs.
+  private videoReaders = new Map<string, (call: Item, signal?: AbortSignal) => Promise<Item>>()
   private seen = new Set<string>()
   private rounds = 0
   private remaining = 32 * 1024 * 1024
@@ -86,17 +87,20 @@ export class ResponsesMedia {
         content.push({ type: 'input_audio', audio_url: this.inline(reply.audio_url, 'audio') })
       } else {
         const video_id = `video_${i + 1}`
-        this.videos.set(video_id, attachment)
+        this.videoReaders.set(video_id, (call, abort) => this.answerVideo(attachment, call, abort))
         content.push({ type: 'input_video_reference', execution: 'client', video_id })
       }
     }
     input.push({ type: 'message', role: 'user', content })
-    return this.videos.size > 0
   }
 
-  private async answer(call: Item, signal?: AbortSignal) {
-    const video = typeof call.video_id === 'string' && this.videos.get(call.video_id)
-    check(video && call.execution === 'client' && (call.status === undefined || call.status === 'completed'))
+  private answer(call: Item, signal?: AbortSignal) {
+    const execute = typeof call.video_id === 'string' && this.videoReaders.get(call.video_id)
+    check(execute && call.execution === 'client' && (call.status === undefined || call.status === 'completed'))
+    return execute(call, signal)
+  }
+
+  private async answerVideo(video: NativeMedia, call: Item, signal?: AbortSignal) {
     const base = { type: `${call.type}_output`, execution: 'client', call_id: call.call_id }
     if (call.type === 'video_metadata_call') {
       const reply = await read(video, { kind: 'metadata' }, signal)

@@ -9,6 +9,7 @@ import { DEFAULT_COPILOT_MODEL } from '../config/defaults.ts'
 import type { ToolDefinition } from '../tools/tool.ts'
 import { openaiChat } from './openai-compatible.ts'
 import { openaiResponses } from './openai-responses.ts'
+import { nativeMediaRoute } from './native-media.ts'
 import { ProviderHttpError, providerFailureKind } from './provider.ts'
 import type {
   ChatMessage,
@@ -543,10 +544,12 @@ export class CopilotProvider implements LLMProvider {
     const info = (await this.fetchModels(options.signal)).find((item) => item.id === model)
     this.assertRevision(revision)
     const media = !!options.nativeMedia?.length
-    if (media && (model !== 'gpt-6.3-astra' || !info?.supportedEndpoints?.includes('/responses'))) {
+    // Keep the same protocol for text and media even when both routes are advertised.
+    const nativeResponses = nativeMediaRoute(this.name, model) && info?.supportedEndpoints?.includes('/responses')
+    if (media && !nativeResponses) {
       throw new Error('[copilot] Native media requires gpt-6.3-astra with HTTP Responses support.')
     }
-    const endpoint = media ? '/responses' : copilotModelEndpoint(info)
+    const endpoint = nativeResponses ? '/responses' : copilotModelEndpoint(info)
     if (info?.supportedEndpoints === undefined) {
       console.warn(`[copilot] No endpoint capabilities for "${model}"; using the legacy chat-completions protocol.`)
     }

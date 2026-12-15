@@ -13,6 +13,18 @@ message. Or ask Shadow to `read` an existing audio/video file directly on Main o
 in an approved Child workspace. Other models still get ordinary file annotations,
 not native audio/video. No transcription or server-side file upload is required.
 
+Shadow records native media guidance in an append-only `runtime-context-model-capabilities`
+snapshot, not the system prompt or `read` schema. An unchanged capability set
+adds no event. Switching away clears the snapshot once; switching back or
+starting a fresh segment restores it. Old snapshots are history, not permission.
+
+Copilot Responses requires a top-level client `video_read` declaration. Shadow
+keeps that schema fixed on this route for text, audio and video. Only current
+video references dynamically bind handlers; they are not persistent `invoke_tool`
+tools. A `read` receipt stays identical on replay. Media and video exchanges are
+appended **after** the durable input and disappear on the next inference. This
+preserves the common prefix, not the temporary suffix or a cache hit guarantee.
+
 Install FFmpeg and FFprobe with the `fd` input protocol on the decoding device
 and make both available on the Shadow process PATH. Main decodes private Web
 uploads (128 MiB per file); Child decodes direct reads of its workspace files.

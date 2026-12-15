@@ -14,7 +14,10 @@ import { Session } from '../session.ts'
 import { JsonlSessionStore } from '../session-store-jsonl.ts'
 import { HandoffManager } from './manager.ts'
 
-interface Body { model: string; messages: ChatMessage[]; tools: unknown[]; max_tokens?: number }
+interface Body {
+  model: string; messages: ChatMessage[]; tools: unknown[]; max_tokens?: number
+  stream?: boolean; stream_options?: { include_usage: boolean }
+}
 
 const draft = { path: 'v:handoff/draft.md', content: '## Summary\nPreserved prefix\n\n## Current Objective\nNo action remains' }
 
@@ -72,9 +75,15 @@ test('Compact uses the actual last provider prefix, including transient results 
       const [, regular, ...compact] = bodies
       assert.match(JSON.stringify(regular.messages), /LIVE_PREFIX_CANARY/)
       assert.equal(regular.max_tokens, 3210)
+      // Only the interactive request has a preview observer. Assert its transport
+      // flags separately; every prompt-bearing field must be byte-identical.
+      const { messages: previous, stream, stream_options, ...regularOther } = regular
+      assert.equal(stream, true)
+      assert.deepEqual(stream_options, { include_usage: true })
       for (const body of compact) {
         const { messages, ...other } = body
-        const { messages: previous, ...regularOther } = regular
+        assert.equal(body.stream, undefined)
+        assert.equal(body.stream_options, undefined)
         assert.equal(JSON.stringify(other), JSON.stringify(regularOther))
         assert.equal(JSON.stringify(messages.slice(0, previous.length)), JSON.stringify(previous))
       }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Bus } from '../bus/bus.ts'
 import { AggregatedProvider } from '../providers/aggregated.ts'
-import type { LLMProvider } from '../providers/provider.ts'
+import type { ChatMessage, LLMProvider } from '../providers/provider.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { ReadTool } from '../tools/read.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
@@ -46,18 +46,56 @@ test('only session-private uploads become attachments; arbitrary file paths stay
 }))
 
 class MediaSession extends BaseSession {
-  async send(path: string) {
+  async send(path?: string, spec = llm.model) {
     const context = { channel: 'web', chatId: 'av', messageId: 'turn', senderId: 'fixture' }
-    const input = channelMessageInput({ ...context, content: 'Listen, then read again.', timestamp: new Date().toISOString(), media: [path] })
+    const input = channelMessageInput({ ...context, content: 'Listen, then read again.', timestamp: new Date().toISOString(), media: path ? [path] : [] })
     assert.equal(input.kind, 'message')
     await this.appendMessages(llm, await this.buildInputMessage(input, this.workspace))
     const signal = new AbortController().signal
     return this.runLlmLoop({ ...context, sessionId: this.id, physicalSessionId: this.physicalSessionId,
-      tools: this.tools, signal }, llm, signal)
+      tools: this.tools, signal }, { ...llm, model: spec }, signal)
   }
 }
 const hasFFmpeg = /^\s+fd\s*$/m.test(spawnSync('ffmpeg', ['-v', 'error', '-protocols'], { encoding: 'utf8' }).stdout ?? '')
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: capability snapshots follow the resolved route across replay, switching and compaction`, async () =>
+    withTempWorkspace(async home => {
+      const store = new Store(join(home, '.sessions'))
+      await store.init()
+      const bus = new Bus()
+      try {
+        const tools = new Tools(home)
+        tools.register(new ReadTool(home))
+        const other = 'gpt-6.2-astra@account'
+        const snapshots = (messages: ChatMessage[]) => messages.filter(m => m.name === 'runtime-context' &&
+          JSON.stringify(m.content).includes('runtime-context-model-capabilities'))
+        const counts: number[] = []
+        const provider: LLMProvider = { name: 'copilot', listModels: () => [model, 'gpt-6.2-astra'], async chat(messages, defs, options) {
+          assert.doesNotMatch(JSON.stringify(defs), /v:uploads|video_read/)
+          const events = snapshots(messages)
+          counts.push(events.length)
+          if (options.model === model) assert.match(JSON.stringify(events.at(-1)), /v:uploads/)
+          else if (events.length) assert.match(JSON.stringify(events.at(-1)), /Snapshot cleared/)
+          return { content: 'done', toolCalls: [] }
+        } }
+        const routes = new AggregatedProvider(new Map([['account', provider]]), 'account')
+        const make = (segmentIndex: number, history: ChatMessage[] = []) => new MediaSession(home, 'web:av',
+          { sessionId: 'web:av', segmentIndex, mode: 'session' }, history, routes, new SessionTools(tools, home), bus, store)
+        const session = make(0)
+        await session.send(undefined, other)
+        await session.send()
+        const history = (await Array.fromAsync(store.readSessionLog(session.physicalSessionId))).filter(row => row.role) as unknown as ChatMessage[]
+        assert.equal(snapshots(history).length, 1)
+        const restored = make(0, history)
+        await restored.send()
+        await restored.send(undefined, other)
+        await restored.send(undefined, other)
+        await restored.send()
+        await make(1).send()
+        assert.deepEqual(counts, [0, 1, 1, 2, 2, 3, 1])
+      } finally { store.close?.(); bus.stopAll() }
+    }))
+
   test(`${Store.name}: Web attachment and direct read each last one inference, without durable payloads`,
     { skip: hasFFmpeg ? false : 'FFmpeg fd unavailable' }, async () => withTempWorkspace(async home => {
       const sessionId = 'web:av'
@@ -71,7 +109,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const tools = new Tools(home)
         tools.register(new ReadTool(home))
         let round = 0
+        let prefix: ChatMessage[] = []
         const provider: LLMProvider = { name: 'copilot', listModels: () => [model], async chat(messages, _, options) {
+          assert.deepEqual(messages.slice(0, prefix.length), prefix)
+          prefix = structuredClone(messages)
           assert.equal(options.model, model)
           assert.doesNotMatch(JSON.stringify(messages), /base64,|audio_url/)
           if (++round <= 2) {
@@ -79,7 +120,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
             assert.equal(media?.length, 1)
             const reply = await media![0].read({ kind: 'audio' }, options.signal)
             assert.ok(reply.kind === 'audio' && reply.audio_url.startsWith('data:audio/wav;base64,'))
-            if (round === 2) assert.match(JSON.stringify(messages), /attached for this inference/)
+            if (round === 2) assert.match(JSON.stringify(messages), /native media not retained/)
             return { content: null, toolCalls: [{ id: `read${round}`, name: 'read', arguments: { path: round === 1 ? (Store === SqliteSessionStore ? 'v:uploads/a.wav' : path) : root } }] }
           }
           assert.equal(options.nativeMedia, undefined)

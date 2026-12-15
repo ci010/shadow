@@ -1,6 +1,6 @@
 import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
 import { estimateUsageCost } from './cost.ts'
-import type { NativeMedia } from './native-media.ts'
+import { nativeMediaRoute, type NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
 import { observeResponseMode } from './request-meter.ts'
 import { emitDelta } from './streaming.ts'
@@ -452,7 +452,10 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
   // Respect the current tool boundary (including receipt-only and restricted agents).
   const nativeWeb = params.providerName === 'deepseek' && params.model === 'deepseek-v4-pro' &&
     params.url === 'https://api.deepseek.com/responses' && params.tools.some(tool => tool.function.name === 'search')
-  if (params.tools.length) body.tools = [
+  // Copilot requires a top-level video_read declaration, not a tool_search_output.
+  // Keep the wire schema stable; only current input references bind executable tools.
+  const native = nativeMediaRoute(params.providerName, params.model)
+  if (params.tools.length || native) body.tools = [
     ...params.tools.map(({ function: fn }) => ({
       type: 'function', name: fn.name,
       description: nativeWeb && fn.name === 'search'
@@ -460,17 +463,14 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
         : fn.description, parameters: fn.parameters, strict: false,
     })),
     ...(nativeWeb ? [{ type: 'web_search' }] : []),
+    ...(native ? [{ type: 'video_read', execution: 'client' }] : []),
   ]
   if (!params.nativeMedia?.length) {
     return dispatch(body, params, result => finalResponse(result, params.model, params.providerName))
   }
-  if (params.providerName !== 'copilot' || params.model !== 'gpt-6.3-astra') {
-    throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
-  }
+  if (!native || !params.providerName) throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
   const media = new ResponsesMedia()
-  if (await media.attach(items, params.nativeMedia, params.signal)) {
-    body.tools = [...(Array.isArray(body.tools) ? body.tools : []), { type: 'video_read', execution: 'client' }]
-  }
+  await media.attach(items, params.nativeMedia, params.signal)
   let usage: LLMResponse['usage']
   let missingUsage = false
   for (;;) {
