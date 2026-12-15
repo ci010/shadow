@@ -36,9 +36,38 @@ export async function copyImageToClipboard(url: string, signal?: AbortSignal): P
   if (typeof navigator === 'undefined' || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
     throw new Error(t('Image clipboard is unavailable in this browser.'))
   }
-  const blob = await fetchImageBlob(url, signal)
-  const png = await blobToPngBlob(blob)
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+  // A click can arrive while the desktop window is still activating. Never queue
+  // a write for an unrelated return to the app later.
+  if (!document.hasFocus()) {
+    window.focus()
+    if (!document.hasFocus()) {
+      await new Promise<void>((resolve, reject) => {
+        const finish = () => {
+          clearTimeout(timer)
+          window.removeEventListener('focus', finish)
+          signal?.removeEventListener('abort', finish)
+          if (document.hasFocus() && !signal?.aborted) resolve()
+          else reject(new Error(t('Could not copy this image.')))
+        }
+        const timer = setTimeout(finish, 500)
+        window.addEventListener('focus', finish)
+        signal?.addEventListener('abort', finish)
+      })
+    }
+  }
+  signal?.throwIfAborted()
+  // Start the write in the click handler, before fetching or decoding loses user activation.
+  const png = fetchImageBlob(url, signal).then(blobToPngBlob).then(blob => {
+    signal?.throwIfAborted()
+    return blob
+  })
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+  } catch {
+    // Permission denial can precede the browser consuming the promised data.
+    void png.catch(() => {})
+    throw new Error(t('Could not copy this image.'))
+  }
 }
 
 export function imageFileFromElement(img: HTMLImageElement, name: string): File | undefined {

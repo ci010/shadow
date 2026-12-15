@@ -42,7 +42,43 @@ async function main() {
   }
   try {
     await window.loadURL(new URL('__media', process.env.MEDIA_SMOKE_URL).href)
-    if (process.env.MEDIA_SMOKE_TOOL_IMAGE === '1') {
+    const openPhoto = async () => {
+      await execute(`document.querySelector('.attachment-image-link').click()`)
+      await wait(`document.querySelector('.image-viewer')?.matches(':modal') && document.querySelector('.image-viewer img')?.naturalWidth > 0`)
+    }
+    if (process.env.MEDIA_SMOKE_MODE === 'copy') {
+      await wait(`!!document.querySelector('img.attachment-image')`)
+      await execute(`document.querySelector('img.attachment-image').loading = 'eager'`)
+      await wait(`document.querySelector('img.attachment-image')?.naturalWidth > 0`)
+      // Exercise the real ClipboardItem and PNG fetch without modifying the user's clipboard.
+      await execute(`(() => {
+        window.copies = 0;
+        let activating = true;
+        document.hasFocus = () => !activating;
+        window.focus = () => { activating = false };
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          async write([item]) {
+            if (!document.hasFocus()) throw new Error('Document is not focused');
+            const png = await item.getType('image/png');
+            if (png.size && png.type === 'image/png') window.copies++;
+          }
+        }});
+      })()`)
+      const copyFromMenu = async (selector: string, count: number) => {
+        await execute(`document.querySelector('${selector}').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))`)
+        await wait(`document.activeElement === document.querySelector('${count === 1 ? '' : '.image-viewer '}.image-menu [role="menuitem"]')`)
+        await execute(`document.activeElement.click()`)
+        await wait(`window.copies === ${count} && !document.querySelector('.image-menu')`)
+      }
+      await copyFromMenu('img.attachment-image', 1)
+      await openPhoto()
+      await copyFromMenu('.image-viewer img', 2)
+      await execute(`document.querySelector('.image-viewer [aria-label="Copy image"]').click()`)
+      await wait(`window.copies === 3 && document.querySelector('.image-viewer [aria-label="Copied"]')`)
+      console.log('MEDIA_SMOKE_OK')
+      return
+    }
+    if (process.env.MEDIA_SMOKE_MODE === 'tool') {
       await wait(`!!document.querySelector('.tool-activity-summary')`)
       await execute(`document.querySelector('.tool-activity-summary').click()`)
       await wait(`document.querySelector('.tool-group').open && !!document.querySelector('.tool-call-header')`)
@@ -133,10 +169,6 @@ async function main() {
     assert.equal(await execute(`document.querySelector('[aria-label^="Download long-filename-"]').getAttribute('aria-busy')`), 'false')
     let popups = 0
     window.webContents.setWindowOpenHandler(() => { popups++; return { action: 'deny' } })
-    const openPhoto = async () => {
-      await execute(`document.querySelector('.attachment-image-link').click()`)
-      await wait(`document.querySelector('.image-viewer')?.matches(':modal') && document.querySelector('.image-viewer img')?.naturalWidth > 0`)
-    }
     await openPhoto()
     const imageDownload = Promise.withResolvers<string>()
     window.webContents.session.once('will-download', (_event, item) => {

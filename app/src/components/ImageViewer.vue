@@ -10,6 +10,12 @@
           <span :class="actualSize ? 'i-lucide-minimize' : 'i-lucide-scan'" aria-hidden="true" />
           <span class="viewer-control-label">{{ actualSize ? t('Fit') : '100%' }}</span>
         </button>
+        <HoverInfo :text="copyLabel" v-slot="{ triggerProps }">
+          <button v-bind="triggerProps" type="button" class="viewer-control" :aria-label="copyLabel"
+            :disabled="copying || (!image.localFile && status !== 'ready')" @click="copyImage">
+            <span :class="copying ? 'i-lucide-loader-circle animate-spin' : copied ? 'i-lucide-check' : 'i-lucide-copy'" aria-hidden="true" />
+          </button>
+        </HoverInfo>
         <a v-if="downloadUrl" class="viewer-control" :href="downloadUrl" :download="image.name" :aria-label="t('Download {name}', { name: image.name })" referrerpolicy="no-referrer"
           :aria-busy="downloads.pending.has(downloadUrl)" :aria-disabled="downloads.pending.has(downloadUrl)"
           @click="downloads.download($event, downloadUrl, image.name)">
@@ -19,6 +25,7 @@
           <span class="i-lucide-x" aria-hidden="true" />
         </button>
       </header>
+      <p v-if="copyError" class="viewer-download-error" role="alert">{{ copyError }}</p>
       <p v-if="downloadUrl && downloads.errors.has(downloadUrl)" class="viewer-download-error" role="alert">{{ downloads.errors.get(downloadUrl) }}</p>
       <div ref="viewport" class="image-viewer-viewport" :class="{ 'actual-size': actualSize }" tabindex="0" role="region"
         :aria-label="t('Image preview')" :aria-busy="status === 'loading'">
@@ -53,6 +60,8 @@ import { useFileDownload } from '../composables/useFileDownload.ts'
 import type { ImagePreview } from '../image-viewer.ts'
 import { useMobileResources } from '../mobile-resources.ts'
 
+import HoverInfo from './HoverInfo.vue'
+import { copyImageToClipboard } from '../media-image-actions.ts'
 import ImageAnnotationPreview from './files/ImageAnnotationPreview.vue'
 import ImageContextMenu, { type ImageContextMenuRequest } from './ImageContextMenu.vue'
 import type { ImageContextUpdate, ImageContextBusy } from '../image-context.ts'
@@ -70,7 +79,40 @@ const status = ref<'loading' | 'ready' | 'error'>('loading')
 const actualSize = ref(false)
 const attempt = ref(0)
 const imageMenu = ref<ImageContextMenuRequest>()
+const copying = ref(false)
+const copied = ref(false)
+const copyError = ref('')
+const copyLabel = computed(() => copying.value ? t('Copying...') : copied.value ? t('Copied') : t('Copy image'))
+let copyController: AbortController | undefined
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+function resetCopy() {
+  copyController?.abort()
+  clearTimeout(copyTimer)
+  copying.value = copied.value = false
+  copyError.value = ''
+}
+async function copyImage() {
+  const url = resources.resolve(props.image.src)
+  if (!url || copying.value) return
+  resetCopy()
+  const controller = new AbortController()
+  copyController = controller
+  copying.value = true
+  try {
+    await copyImageToClipboard(url, controller.signal)
+    if (controller.signal.aborted) return
+    copied.value = true
+    copyTimer = setTimeout(() => { copied.value = false }, 1800)
+  } catch (cause) {
+    if (!controller.signal.aborted) copyError.value = cause instanceof Error ? cause.message : t('Could not copy this image.')
+  } finally {
+    if (!controller.signal.aborted) copying.value = false
+  }
+}
+onBeforeUnmount(resetCopy)
 function openImageMenu(event: MouseEvent) {
+  if (copying.value) return
+  resetCopy()
   const url = resources.resolve(props.image.src)
   if (!url) return
   imageMenu.value = { event, url, downloadUrl: downloadUrl.value ?? undefined, name: props.image.name }
@@ -111,6 +153,8 @@ async function toggleSize() {
   viewport.value?.scrollTo(0, 0)
 }
 watch(() => props.image.src, () => {
+  resetCopy()
+  imageMenu.value = undefined
   downloads.reset()
   status.value = 'loading'
   actualSize.value = false

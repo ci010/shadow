@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport :to="anchor?.closest('dialog[open]') ?? 'body'">
     <div class="image-menu-backdrop" @pointerdown.self="close" @contextmenu.prevent.self="close">
       <div ref="menu" class="image-menu" role="menu" :aria-label="t('Image actions')" :style="position" @keydown="keydown">
         <button role="menuitem" :disabled="busy" @click="copyImage">

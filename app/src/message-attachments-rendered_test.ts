@@ -20,12 +20,15 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const toolImage of [true, false]) test(toolImage
+for (const mode of ['copy', 'tool', 'media']) test(mode === 'copy'
+  ? 'copy PNG from a chat attachment, modal menu and viewer toolbar'
+  : mode === 'tool'
   ? 'read tool images open the shared viewer by click, Enter and Space, and restore focus'
   : 'chat images open an accessible viewer while media playback and authenticated downloads remain intact', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
+  const toolImage = mode === 'tool'
   const directory = resolve(root, '.test-artifacts', `media-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -52,7 +55,7 @@ for (const toolImage of [true, false]) test(toolImage
   await writeFile(output, '<html>Generated review report</html>')
   const server = await createServer({
     configFile: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
-    optimizeDeps: toolImage ? { noDiscovery: true, include: [] } : undefined,
+    optimizeDeps: mode !== 'media' ? { noDiscovery: true, include: [] } : undefined,
     plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
       name: 'synthetic-attachments',
       resolveId: id => id === '/media-fixture.ts' ? '\0media-fixture' : id === 'virtual:shadow-pdf-assets' ? '\0fixture-pdf-assets' : undefined,
@@ -87,7 +90,7 @@ for (const toolImage of [true, false]) test(toolImage
             markdown:text => markdown.value = imagePreviewMarkup(DOMPurify.sanitize(marked.parse(text)))};
           createApp({ render: () => h('main', {style:'max-width:540px;padding:16px;margin:0 auto;box-sizing:border-box'}, [
             h('p', body.text),
-            h(Attachments, { apiBase: location.origin, sessionId: ${JSON.stringify(sessionId)}, paths: body.paths, onPreview:openImage }),
+            h(Attachments, { apiBase: location.origin, sessionId: ${JSON.stringify(sessionId)}, paths: ${mode === 'copy' ? '[document.createElement("canvas").toDataURL()]' : 'body.paths'}, onPreview:openImage }),
             h(Attachments, { apiBase: location.origin, sessionId: ${JSON.stringify(sessionId)},
               paths: ['uploads/' + 'long-filename-'.repeat(14) + '.zip'] }),
             h(Attachments, { apiBase: location.origin, sessionId:'web:chat-child', paths:report.paths }),
@@ -133,7 +136,7 @@ for (const toolImage of [true, false]) test(toolImage
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
-  const env: NodeJS.ProcessEnv = { MEDIA_SMOKE_URL: url, MEDIA_SMOKE_TOOL_IMAGE: toolImage ? '1' : '0', MEDIA_SCREENSHOTS: process.env.MEDIA_SCREENSHOTS }
+  const env: NodeJS.ProcessEnv = { MEDIA_SMOKE_URL: url, MEDIA_SMOKE_MODE: mode, MEDIA_SCREENSHOTS: process.env.MEDIA_SCREENSHOTS }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }
@@ -147,5 +150,5 @@ for (const toolImage of [true, false]) test(toolImage
   const [code] = await once(child, 'close')
   assert.equal(code, 0, log)
   assert.match(log, /MEDIA_SMOKE_OK/)
-  if (!toolImage) assert(videoRequests > 0)
+  if (mode === 'media') assert(videoRequests > 0)
 })

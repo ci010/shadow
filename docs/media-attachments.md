@@ -3,7 +3,10 @@
 In the conversation, expand a `read` call under **Execution process** to see its
 result. Click the image, or focus it and press Enter or Space, to open the same
 image viewer used for message attachments. Escape closes the viewer and returns
-focus to the preview button.
+focus to the preview button. Right-click an image attachment or the image in
+its viewer and choose **Copy image**, or use **Copy image** in the viewer
+header. This copies the image as PNG, not its URL, in browsers that allow
+image clipboard writes.
 
 ## Native audio and video input (Copilot GPT-6.3 Astra)
 
