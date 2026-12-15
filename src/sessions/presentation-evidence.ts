@@ -1,6 +1,14 @@
 import type { SessionState, SessionStore } from './session-store.ts'
 import { hasTruncatedLegacyHistory, physicalSessionId } from './session-identity.ts'
 import type { PresentationSource } from '../projects/presentation-contract.ts'
+import { isLightweightTopic } from './lightweight-topic.ts'
+
+/** The same live source must be admissible for selection, evidence and commit. */
+export function isPresentationTopic(state: SessionState, projectId: string | undefined): boolean {
+  return !!projectId && state.projectId === projectId && state.sessionId.startsWith('web:chat-')
+    && isLightweightTopic(state) && !state.parentSessionId && !state.createdBySessionId
+    && !state.channelBoundary && !state.retirement && !hasTruncatedLegacyHistory(state)
+}
 
 /** Own physical segments only, never inherited forks, reasoning, tool traces or child logs.
  * Record offsets count ALL raw records, preserving exact JSONL/SQLite provenance.
@@ -44,7 +52,14 @@ export async function readPresentationEvidence(store: Pick<SessionStore, 'readSe
       if (text.length > 4000) partial = true
       selected.push({ sessionId: state.sessionId, physicalId, id, kind, text: text.slice(0, 4000),
         ...(typeof record.timestamp === 'string' ? { at: record.timestamp } : {}) })
-      if (selected.length > 80) { selected.splice(1, 1); partial = true }
+      if (selected.length > 80) {
+        // Worker traffic must not evict the user's original goal or latest
+        // correction before the organizer even has a chance to prioritize them.
+        const first = selected.findIndex(s => s.kind === 'human')
+        const latest = selected.findLastIndex(s => s.kind === 'human')
+        selected.splice(selected.findIndex((_, i) => i !== first && i !== latest), 1)
+        partial = true
+      }
     }
     if (scanned > 20000) break
   }

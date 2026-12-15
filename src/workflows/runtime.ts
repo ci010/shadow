@@ -75,12 +75,31 @@ export class WorkflowRuntime {
   bindSourceStatus(status: NonNullable<WorkflowRuntime['sourceStatus']>) { this.sourceStatus = status }
   bindSourceAuthorizer(authorize: NonNullable<WorkflowRuntime['sourceAuthorizer']>) { this.sourceAuthorizer = authorize }
   bindHost(id: string, adapter: { current(): boolean; execute(observation: SignalObservation, signal: AbortSignal): Promise<void | { sessionId: string }> }) { this.hosts.set(id, adapter) }
+  /** Make a bound internal source manageable before the first eligible observation.
+   * No admission, replay upgrade, revision reset or implicit resume on startup. */
+  ensureHost(id: string, replay: 'safe' | 'confirm', name?: string): boolean {
+    const adapter = this.hosts.get(id)
+    if (!adapter || this.stopped) throw new Error('Host source unavailable')
+    const workflow = `internal:${id}`
+    const existing = this.state.definitions.find(d => d.id === workflow)
+    if (existing) {
+      const node = existing.nodes[0]
+      if (existing.source.kind !== 'internal' || existing.source.id !== id || node.kind !== 'host-action' || node.handler !== id) {
+        throw new Error('Workflow binding cannot change')
+      }
+      if (node.replay === 'safe' && replay === 'confirm') throw new Error('Host action requires explicit replay confirmation')
+      return existing.enabled
+    }
+    const enabled = adapter.current()
+    this.define({ id: workflow, name, source: { kind: 'internal', id }, enabled,
+      gate: { kind: 'revision-dedupe', first: 'emit' }, nodes: [{ kind: 'host-action', handler: id, replay }] })
+    return enabled
+  }
   async signalHost(id: string, observation: SignalObservation, replay: 'safe' | 'confirm', signal?: AbortSignal): Promise<void> {
     const workflow = `internal:${id}`
-    if (this.enabled(workflow) === false) throw new Error('Workflow paused')
+    if (!this.ensureHost(id, replay)) throw new Error('Workflow paused')
     if (this.pending(workflow).length && !this.state.runs.some(r => r.workflow === workflow && r.observation.id === observation.id && !terminal(r))) throw new Error('Workflow already pending or blocked')
     if (!this.pending(workflow).length) {
-      this.define({ id: workflow, source: { kind: 'internal', id }, enabled: true, gate: { kind: 'revision-dedupe', first: 'emit' }, nodes: [{ kind: 'host-action', handler: id, replay }] })
       this.admit([{ workflow, source: { kind: 'internal', id }, observations: [observation] }])
     }
     await this.drain(workflow, signal)

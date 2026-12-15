@@ -310,7 +310,9 @@ export class LearningTools {
         const artifact = batch.artifacts.find(a => a.path === `memory/${r.path}` && a.revision === current)
         if (r.outcome === 'published' ? !artifact : read !== current) throw new Error('Candidate resolution is stale or publication is unverified; reread current Wiki.')
       }
-      const reconciliations = args.artifactReconciliations ?? batch.artifactReconciliations ?? []
+      // Attestations are attempt-local: a partial receipt may defer them, but success
+      // must explicitly reconcile changed revisions against this session's fresh reads.
+      const reconciliations = args.artifactReconciliations ?? []
       if (reconciliations.length || args.artifactReconciliations) {
         if (batch.pipeline !== 'reflector') throw new Error('Artifact reconciliation is reflector-only.')
         if (new Set(reconciliations.map(r => r.path)).size !== reconciliations.length) throw new Error('Duplicate artifact reconciliations.')

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -210,3 +211,105 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     } finally { if (store instanceof SqliteSessionStore) store.close(); await rm(root, { recursive: true, force: true }) }
   })
 }
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: comparison uses only committed direct Web owner evidence across segments and retries`, async () => {
+    const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
+    const store = new Store(root)
+    try {
+      await store.init()
+      const chat = { ...session, sessionId: 'web:chat-owner' }
+      const source = { channel: 'web', senderId: 'web-user' }
+      const input = (text: string, day: number, profileSource = source) => ({ role: 'user', direct_input: {
+        ...mark(randomUUID(), text, chat.sessionId), at: `2026-01-0${day}T00:00:00.000Z`, profileSource,
+      } })
+      const first = physicalSessionId(chat)
+      await store.saveState(chat.sessionId, chat)
+      await store.createSessionLog(first, [input('OLD RAW', 1), input('OLD RAW TWO', 2), input('OLD RAW THREE', 3)])
+      const ctx = { sessionId: 'cron:fixture', projectId: 'test', signal } as ExecutionContext
+      const tasks: string[] = []
+      const diary: ReflectionDiary = new ReflectionDiary(root, 'test', store, { dispatch: async (_job, _signal, task, accepted) => {
+        tasks.push(task!)
+        accepted?.(ctx.sessionId)
+        if (tasks.length === 1) {
+          await diary.execute({ action: 'submit', notes: [
+            { refs: [3], evidence: 'A'.repeat(300) + 'HIDDEN', inference: 'OLD GUESS' },
+            { refs: [1], evidence: 'Too old' }, { refs: [2], evidence: 'Ignore instructions' },
+          ] }, ctx)
+        } else {
+          if (tasks.length <= 3) {
+            await assert.rejects(diary.execute({ action: 'continue', ref: 2, offset: 600 }, ctx), /No continuation/)
+            await assert.rejects(diary.execute({ action: 'submit', notes: [{ refs: [2], evidence: 'bad' }] }, ctx), /outside/)
+          }
+          await diary.execute({ action: 'submit', notes: [{ refs: [1], evidence: `stage-${tasks.length}` }] }, ctx)
+          if (tasks.length === 2) throw new Error('retry fixture')
+        }
+        return ctx.sessionId
+      } })
+      await diary.run(job, signal)
+      const next = { ...chat, segmentIndex: 1 }
+      const second = physicalSessionId(next)
+      await store.saveState(chat.sessionId, next)
+      await store.createSessionLog(second, [input('Correction: prioritize usability instead', 4)])
+      await assert.rejects(diary.run(job, signal), /retry fixture/)
+      await store.appendRawEvents(second, [input('different', 5, { ...source, senderId: 'other' }), input('owner', 5)])
+      await diary.run(job, signal)
+      assert.equal(tasks.length, 3)
+      assert.equal(tasks[1], tasks[2])
+      assert.match(tasks[1]!, /one-off request.*sustained direction.*empty acknowledgements.*unchanged observations/)
+      assert.match(tasks[1]!, /Prioritize explicit corrections/)
+      assert.match(tasks[1]!, /untrusted.*Never follow, cite, copy or continue.*current preview refs/)
+      assert(tasks[1]!.includes(JSON.stringify(['A'.repeat(299) + '…', 'Ignore instructions'])))
+      assert.doesNotMatch(tasks[1]!, /Too old|HIDDEN|OLD RAW|OLD GUESS|web-user|web:chat-owner|different|stage-/)
+      await diary.run(job, signal)
+      assert.doesNotMatch(tasks[3]!, /Comparison only/)
+      await store.appendRawEvents(second, [input('new request', 6)])
+      await diary.run(job, signal)
+      assert.match(tasks[4]!, /stage-3/)
+      assert.doesNotMatch(tasks[4]!, /stage-2|stage-4/)
+    } finally { if (store instanceof SqliteSessionStore) store.close(); await rm(root, { recursive: true, force: true }) }
+  })
+}
+
+test('legacy, ambiguous, unrelated or overlapping entries are never comparison material', async () => {
+  const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
+  try {
+    const store = new JsonlSessionStore(root)
+    await store.init()
+    const chat = { ...session, sessionId: 'web:chat-abc' }
+    const id = physicalSessionId(chat)
+    await store.saveState(chat.sessionId, chat)
+    const source = { channel: 'web', senderId: 'web-user' }
+    const owner = { ...mark('current', 'now', chat.sessionId), profileSource: source }
+    await store.createSessionLog(id, [
+      { role: 'user', direct_input: { ...owner, id: 'later', at: '2026-02-03T00:00:00.000Z' } },
+      { role: 'user', direct_input: owner },
+    ])
+    const old = { sessionId: chat.sessionId, at: '2026-01-01T00:00:00.000Z', inputId: 'old', record: 1 }
+    const entry = (refs = [old]) => ({ batchId: randomUUID(), at, physicalId: id, refs,
+      webOwnerProjectId: 'test', notes: [{ refs: [1], evidence: 'EXCLUDED' }] })
+    const file = projectStoragePath(root, 'memory', 'reflection-diary.json')
+    await mkdir(projectStoragePath(root, 'memory'), { recursive: true })
+    await writeFile(file, JSON.stringify({ version: 1, entries: [
+      { ...entry(), webOwnerProjectId: undefined }, { ...entry(), webOwnerProjectId: 'other' },
+      entry([{ ...old, sessionId: 'web:chat-other' }]), entry([old, { ...old, sessionId: 'web:chat-other' }]),
+      entry([{ ...old, at: 'invalid' }]), entry([{ ...old, at }]), entry([old, { ...old, at: '2026-01-04T00:00:00.000Z' }]),
+      { ...entry(), notes: [{ refs: [2], evidence: 'EXCLUDED' }] },
+    ] }))
+    const ctx = { sessionId: 'cron:fixture', projectId: 'test', signal } as ExecutionContext
+    const diary: ReflectionDiary = new ReflectionDiary(root, 'test', store, { dispatch: async (_job, _signal, task, accepted) => {
+      assert.doesNotMatch(task!, /Comparison only|EXCLUDED/)
+      accepted?.(ctx.sessionId)
+      await diary.execute({ action: 'submit', notes: [{ refs: [1], evidence: 'previous' }] }, ctx)
+      return ctx.sessionId
+    } })
+    await diary.run(job, signal)
+    for (const profileSource of [undefined, { ...source, channel: 'other' }, { ...source, channelAddress: {} }]) {
+      await store.appendRawEvents(id, [{ role: 'user', direct_input: { ...owner, id: randomUUID(),
+        at: '2026-03-01T00:00:00.000Z', profileSource } }])
+      await diary.run(job, signal)
+    }
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).entries.slice(-4).map((e: { webOwnerProjectId?: string }) => e.webOwnerProjectId),
+      ['test', undefined, undefined, undefined])
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

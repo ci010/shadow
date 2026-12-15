@@ -632,17 +632,26 @@ export class InitiativeStore {
     this.#transaction('', () => { this.#write("UPDATE work_effects SET status='unknown'", []) })
   }
 
-  /** Historical association grants no authority. Batch the bounded standalone topics for presentation. */
-  associatedTopicSessions(ids: readonly string[]): Set<string> {
-    if (!ids.length) return new Set()
-    const wanted = new Set(ids)
-    const linked = this.#transaction('', () => new Set(this.#all(
-      `SELECT DISTINCT session_id FROM work_session_links WHERE session_id IN (${ids.map(() => '?').join(',')})`, [...ids],
-    ).map(row => String(row.session_id))), undefined, true)
+  /** Historical associations grant no authority. Share one bounded query per page
+   * across all live topics instead of doing a transaction per session on every idle tick. */
+  topicWorkLinks(ids: readonly string[]): Map<string, Set<string>> {
+    const links = new Map(ids.map(id => [id, new Set<string>()]))
+    if (!ids.length) return links
+    this.#transaction('', () => {
+      for (let offset = 0; offset < ids.length; offset += 500) {
+        const page = ids.slice(offset, offset + 500)
+        const rows = this.#all(`SELECT session_id, work_key FROM work_session_links WHERE session_id IN (${page.map(() => '?').join(',')})`, page)
+        for (const row of rows) links.get(String(row.session_id))?.add(String(row.work_key))
+      }
+    }, undefined, true)
     for (const record of this.workRecords()) {
-      for (const id of [record.assignee, record.manager, record.observation?.sessionId]) if (id && wanted.has(id)) linked.add(id)
+      for (const id of [record.assignee, record.manager, record.observation?.sessionId]) if (id) links.get(id)?.add(record.key)
     }
-    return linked
+    return links
+  }
+
+  associatedTopicSessions(ids: readonly string[]): Set<string> {
+    return new Set([...this.topicWorkLinks(ids)].flatMap(([id, keys]) => keys.size ? [id] : []))
   }
 
   workSessionKeys(sessionId: string, records: readonly WorkRecord[] = this.workRecords()): string[] {

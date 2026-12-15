@@ -77,7 +77,8 @@ import { SessionProxyTool } from '../../tools/session-proxy.ts'
 import { createSelfSessionHandler, withSelfSession } from '../../vfs/session.ts'
 import { registerDevelopmentRestart } from '../../tools/development-restart.ts'
 import { TaskTool } from '../../tools/task.ts'
-import { isLightweightTopic, sessionTopicKey, sessionTopicSequence, sessionTopicTitle, sessionTopicFocus } from '../../sessions/lightweight-topic.ts'
+import { sessionTopicKey, sessionTopicSequence, sessionTopicTitle, sessionTopicFocus } from '../../sessions/lightweight-topic.ts'
+import { isPresentationTopic } from '../../sessions/presentation-evidence.ts'
 import { botConversationPolicies } from '../../channels/bot-policies.ts'
 import { channelSessionId, channelAddressFromSessionId } from '../../bus/events.ts'
 import { automationModelSettings, automationDispatchModel, automationCatalogConfigChanged } from '../../cron/automation-model.ts'
@@ -246,7 +247,7 @@ import { CronDispatcher } from '../../cron/dispatch.ts'
 import { userScheduleHandler } from '../../cron/user-execution.ts'
 import { canManageSchedule } from '../../cron/schedule-owner.ts'
 import { registerAutomationRoutes } from '../../cron/routes.ts'
-import { systemAutomationRef } from '../../cron/contracts.ts'
+import { SYSTEM_AUTOMATIONS, systemAutomationRef } from '../../cron/contracts.ts'
 import { AutomationProfileService } from '../../cron/profile.ts'
 import { SessionProfileService } from '../../sessions/profile.ts'
 import { createStatsHandler } from '../../vfs/stats.ts'
@@ -1105,7 +1106,7 @@ export async function createProjectRuntime(
   importTool.registerBuiltin('download', new DownloadTool(new Aria2Downloader(), project.id, backgroundTasks))
 
   const initiatives = new InitiativeStore(workspace, {
-    sessionTopicSequence: id => { const state = sessions.getSessionState(id); return state && isLightweightTopic(state) ? sessionTopicSequence(state) : undefined },
+    sessionTopicSequence: id => { const state = sessions.getSessionState(id); return state && isPresentationTopic(state, project.id) ? sessionTopicSequence(state) : undefined },
     isSessionKnown: id => sessions.getSessionState(id) !== null,
     isSessionActive: id => {
       if (sessions.getSessionState(id)?.recovery) return false
@@ -1164,13 +1165,18 @@ export async function createProjectRuntime(
   // Build admission and execution from the same current store view. Session topic
   // sequences already fingerprint metadata/completion; no new metadata log is needed.
   const organizationTopics = async () => {
-    const topicStates = (await sessions.listHistoryStates()).filter(isLightweightTopic)
-    const records = initiatives.workRecords()
-    const associations = new Map(topicStates.map(state => [state.sessionId, initiatives.workSessionKeys(state.sessionId, records)]))
+    // Preflight runs even when idle. Do not enumerate cold history or admit a
+    // source that getPresentationEvidence cannot read. Use actual states for
+    // sequence hashes (listSessions normalizes names for display).
+    const topicStates = sessions.listSessions().flatMap(({ sessionId }) => {
+      const state = sessions.getSessionState(sessionId)
+      return state && isPresentationTopic(state, project.id) ? [state] : []
+    }).sort((a, b) => (b.lastUserMessageAt ?? '').localeCompare(a.lastUserMessageAt ?? ''))
+    const associations = initiatives.topicWorkLinks(topicStates.map(state => state.sessionId))
     organizationSessionsByWork.clear()
     for (const state of topicStates) for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
-    const topics = topicStates.filter(state => !associations.get(state.sessionId)!.length).map(state => ({
-      key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), changedAt: state.lastActivityAt ?? '',
+    const topics = topicStates.filter(state => !associations.get(state.sessionId)!.size).map(state => ({
+      key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), changedAt: state.lastUserMessageAt ?? state.lastActivityAt ?? '',
       title: sessionTopicTitle(state), definition: sessionTopicFocus(state) || sessionTopicTitle(state),
       observation: { sessionId: state.sessionId },
     }))
@@ -1208,7 +1214,7 @@ export async function createProjectRuntime(
     const state = sessions.getSessionState(sessionId)
     // Excludes automation workers and temporary child executions: presentation
     // writes and organizer lifecycle notifications cannot feed back into admission.
-    if (!state || !isLightweightTopic(state)) return
+    if (!state || !isPresentationTopic(state, project.id)) return
     const key = `${ended ? 'ended' : 'metadata'}:${sessionId}`
     const fingerprint = ended ? String(sessionTopicSequence(state)) : JSON.stringify([
       state.name, state.focus, state.topic, state.generatedTitle, state.completed,
@@ -1663,6 +1669,9 @@ export async function createProjectRuntime(
   for (const tool of agentPromptDraftTools(subOverrides, project.id, agentTypes, sessions, canAuthorPromptDraft)) {
     importTool.registerBuiltin(tool.name, tool)
   }
+  const organizerWorkflow = 'internal:work-organizer'
+  let organizerRegistered = false
+  const organizerEnabled = (configured: boolean) => configured && organizerRegistered && workflows.enabled(organizerWorkflow) === true
   workflows.bindHost('work-organizer', {
     current: () => organizationController.status().enabled,
     execute: async (observation, signal) => {
@@ -1913,8 +1922,13 @@ export async function createProjectRuntime(
     sessions.wakeSessionFollowUps()
   })
   const automationProfiles = new AutomationProfileService(cronService, sessions, project.id, id => {
-    if (id === 'system:work-organizer') return { kind: 'event', scope: 'current_runtime',
-      description: 'Automatic delta reconciliation after topic metadata, creation, turn-finished or ended notifications: 30-second debounce, at most 2-minute wait, persisted source-sequence preflight and rate-limited retry. Startup checks unfinished delta. Explicit full or delta remains available.' }
+    if (id === 'system:work-organizer') {
+      const { enabled, running, lastCheckedAt, nextAutomaticAt, lastAutomaticError } = organizationController.status()
+      return { kind: 'event', scope: 'current_runtime',
+        organizer: { registered: organizerRegistered, enabled, running, lastCheckedAt, nextAutomaticAt, lastAutomaticError,
+          pendingRuns: workflows.pending(organizerWorkflow).length, preflight: workOrganizer.lastPreflight() },
+        description: 'Current organizer status and last delta preflight are separate from historical model runs. Enabled sources debounce for 30 seconds (maximum two minutes) and retry with backoff.' }
+    }
     if (id.startsWith('learning:')) {
       const policy = configStore.current().learning
       const intervalMs = id === 'learning:reflector' ? policy.reflectIntervalMs : id === 'learning:encapsulator' ? policy.encapsulateIntervalMs
@@ -1957,10 +1971,14 @@ export async function createProjectRuntime(
         return { ...raw, organization }
       })
     },
-    preference: () => configStore.current().organization.enabled,
+    preference: () => organizerEnabled(configStore.current().organization.enabled),
     update: async (id, enabled) => {
+      if (!organizerRegistered || id !== SYSTEM_AUTOMATIONS.organizer.id) throw new Error('Organizer workflow unavailable')
       await configStore.update(raw => ({ ...raw, organization: { ...(raw.organization as object),
         enabled } }))
+      // Both automation PATCH and Workflow controls enter through this owner.
+      if (workflows.enabled(organizerWorkflow) !== enabled) workflows.manage(organizerWorkflow, enabled ? 'resume' : 'pause')
+      organizationController.update(organizerEnabled(configStore.current().organization.enabled))
     },
   }, automationProfiles, { validateAdmission: validateWorkProgram, validate: (settings, signal) => settings.folderId ? validateWorkTarget(settings, signal) : validateWorkProgram(settings, signal), running: () => workDispatcher.isRunning(), cancel: () => workDispatcher.cancel(),
     resume: (key, version, signal, acknowledgeToolReplay) => workDispatcher.resume(key, version, signal, acknowledgeToolReplay) })
@@ -2022,8 +2040,14 @@ export async function createProjectRuntime(
         } catch (rollback) { throw new AggregateError([cause, rollback], 'Tool catalog update and rollback failed') }
         throw cause
       }
+      // An explicit config transition also controls the registered definition.
+      // A model-only update or reopening a paused definition is not a resume.
+      if (organizerRegistered && newConfig.organization.enabled !== activeConfig.organization.enabled
+        && workflows.enabled(organizerWorkflow) !== newConfig.organization.enabled) {
+        workflows.manage(organizerWorkflow, newConfig.organization.enabled ? 'resume' : 'pause')
+      }
       learning.update(newConfig.learning)
-      organizationController.update(newConfig.organization.enabled)
+      organizationController.update(organizerEnabled(newConfig.organization.enabled))
       sessions.updateProvider(newProvider, newQuickModel)
       provider = newProvider
       llm = newLlm
@@ -2533,6 +2557,16 @@ export async function createProjectRuntime(
 
   const startAgent = startup.measure('agent', () => agent.start(startup)).finally(startupStates.close)
   workflows.start(true)
+  // Register even when disabled or empty, without dispatching a synthetic run.
+  // A paused definition is a second stop condition, not consent to re-enable.
+  try {
+    const enabled = workflows.ensureHost('work-organizer', 'safe', SYSTEM_AUTOMATIONS.organizer.name)
+    if (enabled && !config.organization.enabled) workflows.manage(organizerWorkflow, 'pause')
+    organizerRegistered = true
+  } catch {
+    console.error('[work-organization] Host workflow registration failed; organization disabled for this runtime.')
+  }
+  organizationController.update(organizerEnabled(config.organization.enabled))
   const startCron = startup.measure('cron', () => cronService.start())
   cleanup.push(() => cronService.stop())
   cleanup.push(() => agent.shutdown())

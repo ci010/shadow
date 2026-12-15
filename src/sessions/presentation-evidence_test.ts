@@ -3,7 +3,7 @@ import test from 'node:test'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
-import { readPresentationEvidence } from './presentation-evidence.ts'
+import { isPresentationTopic, readPresentationEvidence } from './presentation-evidence.ts'
 import { physicalSessionId } from './session-identity.ts'
 import type { SessionState } from './session-store.ts'
 
@@ -41,7 +41,25 @@ for (const [name, Store] of [['JSONL', JsonlSessionStore], ['SQLite', SqliteSess
     assert.deepEqual(afterToolTrace,history,'Huge tool batch does not enter semantic evidence or increase provider evidence size')
     assert.equal(JSON.stringify(afterToolTrace).length,JSON.stringify(history).length)
     assert.deepEqual((await readPresentationEvidence(store, { ...state, parentSessionId: 'parent' }, new AbortController().signal)).sources, [])
+    await store.appendMessages(physicalSessionId(state, 1), Array.from({ length: 100 }, (_, i) => ({
+      timestamp: '2026-10-11T00:00:00Z', role: 'user' as const, content: [{ type: 'text' as const, text: '<sender id="worker" source="session" />' }, { type: 'text' as const, text: `report ${i}` }],
+    })))
+    const busy = await readPresentationEvidence(store, state, new AbortController().signal)
+    assert.equal(busy.sources.length, 80)
+    assert.equal(busy.partial, true)
+    assert.deepEqual(busy.sources.filter(s => s.kind === 'human'), history.sources.filter(s => s.kind === 'human'))
+    assert.equal(busy.sources.at(-1)?.text, 'report 99')
     const aborted = new AbortController(); aborted.abort()
     await assert.rejects(readPresentationEvidence(store, state, aborted.signal))
   } finally { if ('close' in store) store.close() }
 }))
+
+test('only live same-Project direct human roots can enter organization', () => {
+  const state: SessionState = { projectId: 'p', sessionId: 'web:chat-one', segmentIndex: 0 }
+  assert.ok(isPresentationTopic(state, 'p'))
+  for (const patch of [{ projectId: 'q' }, { sessionId: 'bot:other' }, { mode: 'task' }, { mode: 'call' },
+    { parentSessionId: 'other' }, { createdBySessionId: 'other' }, { automation: {} }, { retirement: {} },
+    { channelBoundary: {} }, { sessionId: `web:chat-${'a'.repeat(60)}` }]) {
+    assert.equal(isPresentationTopic({ ...state, ...patch } as SessionState, 'p'), false)
+  }
+})

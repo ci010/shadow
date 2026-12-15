@@ -166,6 +166,16 @@ provenance-bearing log entry through `log` before Applied; the structured memory
 that log automatically. Changed artifacts pause for reconciliation rather than
 automatically overwriting another editor's change.
 
+A reflector retry receives the last available unfinished receipt (status and
+up to 1,200 Unicode characters of summary) as an untrusted lead. It is not
+coverage, permission or acknowledgement. Reuse verified effects, check unread
+ranges first and do not replay old writes. A rejected physical-ID typo can be
+resolved only against a unique assigned history reference for the same logical
+prefix, segment and view, followed by complete reads. A partial receipt may
+defer a prior artifact reconciliation; success against a changed revision still
+requires a fresh Wiki read and explicit reconciliation in this attempt. These
+rules do not unpark old batches or increase retry limits.
+
 The narrow lesson/Soul tool contracts do not make ordinary filesystem access
 an OS sandbox. Session tool permissions and existing authoring boundaries still
 apply. Soul changes are described in the saved outcome; this is not a separate
@@ -230,6 +240,24 @@ also back off rather than repeatedly starting the same failed work every 30 seco
 and only one organization run executes at a time. Disabling or stopping cancels
 timers and active execution. Automatic check time, next scheduled check and safe
 failure categories are exposed in organization status.
+
+`internal:work-organizer` is registered at startup without admitting a run.
+A paused definition stays paused across restart; explicit organizer toggles from
+Workflows or Automations update the feature and the Workflow together. Inspect
+`v:stats/automations/system%3Awork-organizer` → `frequency.organizer` for registration,
+effective enablement, pending runs, check times, safe errors and the latest delta
+selection counts. These are current runtime facts, not historical model usage.
+A missing preflight means there is no sample yet. At the 200-source snapshot
+limit, automatic deltas can update existing topics but skip additions that won't
+fit (`atCapacity`); they never discard unrelated evidence to make room.
+
+Standalone candidates are live, evidence-readable Web chat roots in this Project,
+not cold history, delegated executions or bot conversations. Explicit Work remains
+a separate source. Prefer recent user input when choosing a representative chat.
+Within the bounded semantic evidence buffer, retain the first and last human
+inputs even under a burst of reports. To count an evidence-bearing standalone
+topic as covered, its group must include a card citing that topic's own human
+evidence. This does not turn model interpretation into user intent.
 
 This adds no metadata event store or session-log filter. Unassociated conversation
 topics use their existing session topic sequence; Work-associated topics continue
@@ -1752,6 +1780,15 @@ an entry to the Project's `memory/reflection-diary.json` only after a successful
 run with an explicit submission. An empty submission records that the batch had
 no model-written diary notes. Evidence and tentative inference are separate.
 Existing diary entries and Wiki pages are not changed.
+
+For a direct Web owner batch, the model may also receive up to two earlier
+observation excerpts (300 characters each) from that logical chat to distinguish
+new corrections from repeated requests. This requires explicit same-Project Web
+owner provenance for both batches and strictly earlier source timestamps. Legacy,
+ambiguous or mixed batches are skipped for comparison. Excerpts contain only
+prior evidence summaries, not the inference field or a historical transcript.
+They are untrusted context, not new citation targets or profile evidence. New
+notes must be grounded in the current batch. No extra scheduled run is created.
 
 Independently of the model's notes, the host may append observations to the
 sender's existing Project identity profile (`memory/identities/<name>.md`). It

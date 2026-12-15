@@ -32,6 +32,10 @@ function projectAttention(focus: ProjectFocusSnapshot | undefined, linked: Reado
 
   // The store validates unique group ownership and bounded acyclic parent chains.
   const { groups, hierarchy } = focus.result
+  // Retained shared cards can still cite a former member after delta placement.
+  // Keep those citations for provenance, not as membership in the old direction.
+  const standalone = new Map(groups.flatMap(group => group.topicKeys.flatMap(key =>
+    key.startsWith('session:') && !linked.has(key.slice(8)) ? [[key.slice(8), group] as const] : [])))
   const nodes = new Map(hierarchy?.map(node => [node.id, node]))
   const roots = new Map<number, NonNullable<typeof hierarchy>[number]>()
   for (const node of nodes.values()) {
@@ -58,7 +62,8 @@ function projectAttention(focus: ProjectFocusSnapshot | undefined, linked: Reado
     for (const card of group.cards ?? []) {
       if (card.state === 'deferred' || card.state === 'abandoned') continue
       for (const ref of card.sources) {
-        if (obsolete.has(ref.sessionId)) continue
+        const current = standalone.get(ref.sessionId)
+        if (obsolete.has(ref.sessionId) || (current && current !== group)) continue
         const at = times.get(sourceIdentity(ref))
         if (!at) continue
         const member = bucket.sessions.get(ref.sessionId) ?? { at, dates: new Set<string>() }

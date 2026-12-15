@@ -51,8 +51,15 @@ export class WorkOrganizer {
     // A persisted running snapshot is interrupted, not an active execution after restart.
     return persisted ? { ...persisted, status: persisted.status === 'running' ? 'partial' as const : persisted.status } : undefined
   }
+  private preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; hierarchyPending: boolean }
+  lastPreflight() { return this.preflight && { ...this.preflight } }
   /** Read-only admission shares exactly the manifest selector; no model or writes. */
-  hasDelta(topics: OrganizationTopic[] = []): boolean { return this.hierarchyPending() || this.candidates('delta', topics).eligible.length > 0 }
+  hasDelta(topics: OrganizationTopic[] = []): boolean {
+    const hierarchyPending = this.hierarchyPending()
+    const { candidates, eligible, excluded } = this.candidates('delta', topics)
+    this.preflight = { candidates: candidates.length, eligible: eligible.length, ...excluded, hierarchyPending }
+    return hierarchyPending || eligible.length > 0
+  }
   private restoreAdmission() { if(this.restored)return;this.restored=true;const a=this.store.projectFocus()?.organizerAdmission;if(a){for(const f of a.failures)this.failures.set(f.key,f);this.hierarchyRetryAt=a.hierarchyRetryAt;this.hierarchyAttempts=a.hierarchyAttempts;this.hierarchyChecked=a.hierarchyChecked} }
   private now() { return this.deps.now?.()??Date.now() }
   private hierarchyFingerprint() { return createHash('sha256').update(JSON.stringify(this.keyed().nodes.map(n=>({...n,groupIds:undefined})).sort((a,b)=>a.id.localeCompare(b.id)))).digest('hex') }
@@ -65,8 +72,24 @@ export class WorkOrganizer {
       .sort((a,b)=>b.changedAt.localeCompare(a.changedAt)||a.key.localeCompare(b.key))
     this.restoreAdmission()
     for(const [key,f] of this.failures)if(!candidates.some(r=>r.key===key&&r.sequence===f.sequence)||previous?.sources.some(s=>s.key===key&&s.sequence===f.sequence))this.failures.delete(key)
-    const eligible=mode==='full'?candidates:candidates.filter(r=>previous?.sources.find(s=>s.key===r.key)?.sequence!==r.sequence && (!r.observation?.sessionId||!this.deps.busy?.(r.observation.sessionId)) && !(this.failures.get(r.key)?.sequence===r.sequence&&this.failures.get(r.key)!.retryAt>this.now()))
-    return { candidates, eligible, previous }
+    const excluded = { unchanged: 0, busy: 0, cooling: 0, atCapacity: 0 }
+    const saved = new Map(previous?.sources.map(s => [s.key, s.sequence]))
+    // A delta cannot prune. Reserve only available source slots, still admitting
+    // updates to existing topics when the persisted snapshot is full.
+    let available = 200 - saved.size
+    const eligible = mode === 'full' ? candidates : candidates.filter(record => {
+      const sequence = saved.get(record.key)
+      if (sequence === record.sequence) { excluded.unchanged++; return false }
+      if (record.observation?.sessionId && this.deps.busy?.(record.observation.sessionId)) { excluded.busy++; return false }
+      const failure = this.failures.get(record.key)
+      if (failure?.sequence === record.sequence && failure.retryAt > this.now()) { excluded.cooling++; return false }
+      if (sequence === undefined) {
+        if (!available) { excluded.atCapacity++; return false }
+        available--
+      }
+      return true
+    })
+    return { candidates, eligible, previous, excluded }
   }
   begin(sessionId:string, mode:OrganizationMode, signal:AbortSignal, topics: OrganizationTopic[] = []): string {
     if(this.run) throw new WorkConflict('Organization already running')
@@ -207,6 +230,14 @@ export class WorkOrganizer {
     for(const key of impacted){const record=run.manifest.find(r=>r.key===key)!;const sessionId=record.observation?.sessionId
       if(run.stale.has(key))this.stale(key,'Already invalidated')
       if(!run.evidence.has(key))throw new Error('Read topic evidence before patching')
+      // Empty placement is legitimate for metadata-only history, but not a
+      // substitute for presenting a supplied human conversation. Another
+      // member's card must not silently count this topic as covered.
+      if (sessionId && key === `session:${sessionId}` && run.evidence.get(key)!.some(s => s.kind === 'human')) {
+        const group = patch.groups.find(group => group.topicKeys.includes(key))!
+        const grounded = group.cards?.some(card => card.sources.some(ref => ref.sessionId === sessionId && run.read.get(sourceIdentity(ref))?.kind === 'human'))
+        if (!grounded) throw new Error('Include a card citing this topic’s human evidence or leave it uncovered and finish partial: ' + key)
+      }
       if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed')
       if(sessionId){const current=await this.deps.evidence(sessionId,run.signal);for(const ref of cited){const source=run.read.get(ref)!;if(source.sessionId===sessionId&&!current.sources.some(s=>sourceIdentity(s)===ref&&s.text.slice(0,4000)===source.text&&s.kind===source.kind))this.stale(key,'Evidence changed')}}
     }

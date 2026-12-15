@@ -45,6 +45,10 @@ within the permitted patch boundary. Cite both messages when they materially
 support the interpretation. Do not treat background activity, reports, sheer
 message volume or task completion as a change in the user's priorities.
 Cite exact returned sessionId/physicalId/id.
+A standalone session topic with supplied human evidence needs a card citing that
+session's own human evidence. A shared card may cite several contributing goals;
+a category alone is not coverage. For unclear material use unknown, or leave it
+uncovered and finish partial rather than inventing a user priority.
 Every card needs human goal evidence; model choices additionally need model
 sources and explicitly labelled model choices, never attribution as human requirements. State sources
 must be within card sources. Abandoned/deferred requires explicit human disposition,

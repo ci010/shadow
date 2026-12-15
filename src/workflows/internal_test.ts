@@ -56,3 +56,34 @@ test('event organizer source retains deterministic admission; model execution an
     assert.equal(calls, 2); assert.equal(runtime.inspect().runs.at(-1)?.error, 'authority_unavailable')
   } finally { await controller.stop(); await runtime.stop(); scope.close() }
 }))
+
+test('internal source is discoverable before any run and preserves pause and revision across restarts', async () => withTempWorkspace(async directory => {
+  let enabled = false, calls = 0
+  const start = () => {
+    const runtime = new WorkflowRuntime(directory, 'fixture', noModel)
+    runtime.bindHost('work-organizer', { current: () => enabled, execute: async () => { calls++ } })
+    runtime.start()
+    return runtime
+  }
+  const id = 'internal:work-organizer'
+  let runtime = start()
+  try {
+    assert.equal(runtime.ensureHost('work-organizer', 'safe', 'Topics'), false)
+    assert.equal(runtime.inspect().definitions[0]?.name, 'Topics')
+    assert.equal(runtime.inspect().runs.length, 0)
+    assert.equal(runtime.hasAdmitted(id), false)
+    await runtime.stop()
+    enabled = true
+    runtime = start()
+    assert.equal(runtime.ensureHost('work-organizer', 'safe'), false)
+    await assert.rejects(runtime.signalHost('work-organizer', { id: 'blocked', data: {} }, 'safe'), /paused/)
+    assert.equal(calls, 0)
+    runtime.manage(id, 'resume')
+    const revision = runtime.inspect().definitions[0]!.revision
+    await runtime.signalHost('work-organizer', { id: 'one', data: {} }, 'safe')
+    assert.equal(calls, 1)
+    assert.equal(runtime.inspect().definitions[0]!.revision, revision)
+    assert.equal(runtime.inspect().definitions[0]!.name, 'Topics')
+    assert.equal(runtime.inspect().runs.length, 1)
+  } finally { await runtime.stop() }
+}))

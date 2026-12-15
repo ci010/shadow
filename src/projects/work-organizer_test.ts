@@ -501,3 +501,43 @@ test('documented startup gap: failures before the first focus snapshot are runti
     assert.equal(make().hasDelta(),true,'restart retries once when no durable focus exists yet')
   }finally{store.close()}
 }))
+
+
+test('delta preflight explains saturation and still admits updates without deleting historical evidence', () => {
+  const entries = Array.from({ length: 200 }, (_, i) => ({ key: `session:web:chat-${i}`, sequence: 1 }))
+  const previous = projectFocusSnapshotSchema.parse({ origin: 'model_interpretation', inferredAt: new Date().toISOString(),
+    inputCount: 200, omittedCount: 0, sources: entries, result: {
+      groups: entries.map(({ key }) => ({ category: 'Existing', purpose: 'Review', motivation: 'Display', topicKeys: [key] })),
+      hierarchy: [{ id: 'one', title: 'One', purpose: 'Existing root', groupIndexes: entries.map((_, i) => i) }],
+    } })
+  const organizer = new WorkOrganizer({ projectFocus: () => previous, workRecords: () => [], workObservations: () => [],
+    saveProjectFocus: () => assert.fail('no writes during admission') }, { projectId: 'p', activity: () => '', changed() {},
+    evidence: async () => assert.fail('no history reads during admission'), busy: id => id === 'busy' })
+  const topic = (id: string, sequence = 1) => ({ key: `session:web:chat-${id}`, title: 'Topic', definition: 'Topic',
+    observation: { sessionId: id }, sequence, changedAt: '' })
+  assert.equal(organizer.hasDelta([topic('0'), topic('busy'), topic('new')]), false)
+  assert.deepEqual(organizer.lastPreflight(), { candidates: 3, eligible: 0, unchanged: 1, busy: 1, cooling: 0, atCapacity: 1, hierarchyPending: false })
+  assert.equal(organizer.hasDelta([topic('new'), topic('0', 2)]), true)
+  assert.equal(organizer.lastPreflight()?.eligible, 1)
+  assert.equal(organizer.lastPreflight()?.atCapacity, 1)
+})
+
+test('a category or another conversation’s citation cannot silently cover a human topic', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home, { sessionTopicSequence: () => 1 })
+  const ctx = context(new SessionTools(new Tools(home), home))
+  const topics = [1, 2].map(i => ({ key: `session:web:chat-${i}`, sequence: 1, title: 'Topic', definition: 'Goal', changedAt: '',
+    observation: { sessionId: `web:chat-${i}` } }))
+  const organizer = new WorkOrganizer(store, { projectId: 'fixture', activity: () => '', changed() {},
+    evidence: async id => ({ sources: [organizerSource(Number(id.slice(-1)))], partial: false }) })
+  try {
+    await organizer.initialContext(organizer.begin(ctx.sessionId, 'delta', ctx.signal, topics))
+    const patch = organizerPatch(1, 0)
+    const group = patch.groups[0]!
+    group.topicKeys = topics.map(t => t.key)
+    await assert.rejects(organizer.patch(patch, ctx), /human evidence.*web:chat-2/)
+    assert.equal(store.projectFocus(), undefined)
+    group.cards[0]!.sources.push({ sessionId: 'web:chat-2', physicalId: 'segment', id: 'request' })
+    await organizer.patch({ ...patch, patchId: 'corrected' }, ctx)
+    assert.equal(JSON.parse(await organizer.finish({}, ctx)).coveredCount, 2)
+  } finally { organizer.end(); store.close() }
+}))

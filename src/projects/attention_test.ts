@@ -95,3 +95,14 @@ test('a Work link supersedes the standalone placement without dropping the Work 
   assert.deepEqual(response.directions.map(d => d.title), ['Direction'])
   assert.deepEqual(response.directions[0]!.members.map(m => m.sessionId), ['a', 'b'])
 })
+
+test('shared citations remain traceable but cannot place a moved chat under its former root', async () => {
+  const focus = fixture()
+  focus.sources[5]!.key = 'session:a'
+  focus.result.groups[5]!.topicKeys = ['session:a']
+  const response = attentionSchema.parse(await (await routes(() => focus).request(path, { headers })).json())
+  assert.deepEqual(response.directions.map(d => [d.title, d.members.map(m => m.sessionId)]), [
+    ['Direction', ['b']], ['Other', ['a']],
+  ])
+  assert(focus.result.groups[1]?.cards?.[0]?.sources.some(s => s.sessionId === 'a'))
+})

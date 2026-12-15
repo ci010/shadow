@@ -5,6 +5,12 @@ export interface AutomationFrequency {
   scope: 'current_runtime' | 'configured_job' | 'historical_unknown'
   intervalMs?: number
   schedule?: string
+  organizer?: {
+    registered: boolean; enabled: boolean; running: boolean; pendingRuns: number
+    lastCheckedAt?: string; nextAutomaticAt?: string
+    lastAutomaticError?: 'organization_delta_check_failed' | 'organization_execution_failed'
+    preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; hierarchyPending: boolean }
+  }
 }
 export type { UsageMetrics as AutomationUsageMetrics } from '../sessions/profile-contract.ts'
 import type { UsageMetrics as AutomationUsageMetrics } from '../sessions/profile-contract.ts'

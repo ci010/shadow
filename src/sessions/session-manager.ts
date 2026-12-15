@@ -29,7 +29,7 @@ import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 import { readSessionFileChanges } from './file-changes.ts'
 import { readAutomationUsage } from './automation-usage.ts'
 import { readProjectUsage, readProjectUsagePage } from './project-usage.ts'
-import { readPresentationEvidence } from './presentation-evidence.ts'
+import { isPresentationTopic, readPresentationEvidence } from './presentation-evidence.ts'
 import { mkdir } from 'node:fs/promises'
 import { isCommandReceipt, type CommandReceipt } from '../slash-commands/receipt.ts'
 import { parseAutomationSessionRef, parseOrganizationOutcome, resolveAutomationSession, type OrganizationOutcome, type AutomationSessionRef } from '../cron/contracts.ts'
@@ -3741,7 +3741,7 @@ export class SessionManager {
   async getPresentationEvidence(sessionId: string, signal: AbortSignal) {
     sessionId = this.resolveSessionIdentity(sessionId)
     const state = this.getSessionState(sessionId)
-    if (!state || state.projectId !== this.deps.projectId || !sessionId.startsWith('web:chat-') || state.mode && state.mode !== 'session') return { sources: [], partial: true }
+    if (!state || !isPresentationTopic(state, this.deps.projectId)) return { sources: [], partial: true }
     return readPresentationEvidence(this.store, state, signal)
   }
 
