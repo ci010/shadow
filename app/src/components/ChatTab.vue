@@ -835,8 +835,11 @@ const inheritedReasoning = computed(() => ({
 }))
 const conversationModel = computed(() => explicitModel.value || inheritedModel.value)
 const providerReadiness = useProviderReadiness()
-const providerNotice = computed(() => providerReadiness?.enabled.value
-  ? providerReadinessMessage(providerReadiness.status.value, providerReadiness.checking.value, providerReadiness.error.value, conversationModel.value) : '')
+function readinessForModel(model: string) {
+  return providerReadiness?.enabled.value
+    ? providerReadinessMessage(providerReadiness.status.value, providerReadiness.checking.value, providerReadiness.error.value, model) : ''
+}
+const providerNotice = computed(() => readinessForModel(conversationModel.value))
 const providerSendBlocked = computed(() => providerBlocksSubmission(providerNotice.value, answeringQuestion.value, queueModifier.value))
 if (modelSelection) provideModelSelection({
   ...modelSelection, current: conversationModel,
@@ -2874,14 +2877,21 @@ function canReplaceSidebarTab(): boolean {
 }
 /** Transfer once into the selected empty composer. From this point the normal
  * send path owns uploads, first-session allocation, retry and unsent recovery. */
-function submitFirstMessage(text: string, files: readonly File[], folderId?: string): boolean {
+function submitFirstMessage({ text, files, folderId, settings }: import('../compose-first.ts').FirstMessage): boolean {
   if (disposed || !props.managed || !props.selectedOwner || !paneActive.value || props.embedded || props.inspection
-    || props.sessionId || !isReusableEmptyDraft() || inputText.value || draft.value.folder?.id !== folderId
+    || props.sessionId || !isReusableEmptyDraft() || draft.value.folder?.id !== folderId
     || (draftRemote.value && !folderId) || answeringQuestion.value || awaitingAskSnapshot.value || isExecution.value
-    || modelSelection?.loading.value || modelSelection?.error.value || providerSendBlocked.value
+    || modelSelection?.loading.value || modelSelection?.error.value
     || (!text.trim() && !files.length) || (files.length && !canAttachFiles.value)) return false
+  const notice = readinessForModel(settings.model || inheritedModel.value)
+  if (providerBlocksSubmission(notice, false, false)) throw new Error(notice)
   if (remoteConversation.value) assertRemoteChatMedia(files)
   const attachments = appendChatAttachments([], files)
+  // A reused blank tab may have unrelated saved settings. Take only choices
+  // from this global draft, without changing the Project's stored defaults.
+  const overrides = Object.fromEntries(Object.entries(settings).filter(([, value]) => value != null))
+  pendingDraftSettings.value = settingsOverride.value = Object.keys(overrides).length ? overrides : undefined
+  modelOverride.value = settings.model || ''
   inputText.value = text
   pendingAttachments.value = attachments
   void sendMessage(undefined, { composeFirst: true })
@@ -3725,7 +3735,7 @@ async function sendMessage(overrideContent?: string, opts?: {
   }
   const attachments = retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
   const model = explicitModel.value
-  const savedDraftKey = pendingDraftSettings.value ? draftSettingsKey.value : undefined
+  const savedDraftKey = !opts?.composeFirst && pendingDraftSettings.value ? draftSettingsKey.value : undefined
   if (remoteConversation.value && (attachments.some(item => !isRemoteChatMedia(item.file)) || (contextItems.value.length && !isSameMachineAsExecution.value))) {
     composerError.value = t('Remove unsupported attachments and file or folder context before sending to a remote workspace.')
     return

@@ -135,7 +135,7 @@ onUnmounted(() => { deactivate(); window.removeEventListener('shadow:config-chan
 async function prepareFirstMessage(signal: AbortSignal) {
   // Join the normal Project model load, never send with another tab's defaults.
   if (!client || !mounted || !props.visible || signal.aborted) return false
-  // A retry in the modal must not require the inaccessible button behind it.
+  // Retrying from the global draft should also retry the Project config.
   if (error.value && !loading.value) void load()
   if (loading.value) {
     await new Promise<void>(resolve => {
@@ -149,7 +149,7 @@ async function prepareFirstMessage(signal: AbortSignal) {
 }
 
 defineExpose({ prepareFirstMessage,
-  submitFirstMessage: (text: string, files: readonly File[], folderId?: string) => workspace.value?.submitFirstMessage(text, files, folderId) ?? false,
+  submitFirstMessage: (message: import('../compose-first.ts').FirstMessage) => workspace.value?.submitFirstMessage(message) ?? false,
   canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, isReusableEmptyDraft: () => workspace.value?.isReusableEmptyDraft() ?? false, hasLiveWork: () => workspace.value?.hasLiveWork() ?? false, hasInFlightRequest: () => workspace.value?.hasInFlightRequest() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
 </script>
 

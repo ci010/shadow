@@ -16,7 +16,10 @@
       <SidebarResizer v-if="sidebarPinned && visible" :model-value="sidebarWidth" :bounds="resizeBounds"
         :label="t('Resize projects')" controls="projects-sidebar" @update:model-value="preferredWidth = $event" />
       <header class="projects-heading">
-        <NewConversationRow global shortcut @select="openCompose" />
+        <button class="session-search-trigger" aria-keyshortcuts="Control+Shift+R Meta+Shift+R" @click="openSessionSearch">
+          <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
+          <span class="session-search-label">{{ t('Go to session') }}</span><kbd>Ctrl+Shift+R</kbd>
+        </button>
         <div class="projects-heading-actions">
           <HoverInfo v-if="desktop && !topbarToggle" :text="sidebarPinned ? t('Hide projects') : t('Pin projects')"><template #default="{ triggerProps }">
             <button ref="pinButton" class="project-add projects-pin-toggle" v-bind="triggerProps" :aria-label="sidebarPinned ? t('Hide projects') : t('Pin projects')"
@@ -26,11 +29,8 @@
           </template></HoverInfo>
           <button v-if="!sidebarPinned && !mobileIntegrated" ref="closeButton" class="project-add" :aria-label="t('Close projects')" @click="closeSidebar()"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button>
         </div>
+        <NewConversationRow global shortcut @select="openCompose" />
       </header>
-      <button class="session-search-trigger" aria-keyshortcuts="Control+Shift+R Meta+Shift+R" @click="openSessionSearch">
-        <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
-        <span>{{ t('Go to session') }}</span><kbd>Ctrl+Shift+R</kbd>
-      </button>
       <p v-if="loading" class="project-note" role="status">{{ t('Loading projects...') }}</p>
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
       <div id="project-groups" class="project-groups">
@@ -104,7 +104,8 @@
     <div v-show="false" :ref="setParking" />
     <EditorViewHost v-for="document in appDocuments" :key="document.id" :descriptor="document" :active="appEditorActive">
       <ComposeFirst v-if="document.id === composeId" :ref="setComposeView" :active="composeActive"
-        v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" :api-base="apiBase" :projects="projects"
+        v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" v-model:settings="composeSettings"
+        :api-base="apiBase" :projects="projects"
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
@@ -169,6 +170,8 @@ import { isNewConversationShortcut, hasVisibleNewConversationOverlay } from '../
 import ComposeFirst from './ComposeFirst.vue'
 import NewConversationRow from './NewConversationRow.vue'
 import type { ComposeTarget } from '../compose-first.ts'
+import type { ConversationSettings } from '../session-settings.ts'
+import { readProjectModelCatalog } from '../project-settings.ts'
 import { projectNavigationShortcut } from '../project-navigation-shortcut.ts'
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
 import { DEFAULT_PROJECT_SIDEBAR, projectSidebarStorageKey, restoreProjectSidebarPreferences } from '../project-sidebar.ts'
@@ -850,12 +853,15 @@ watch([composeActive, composingSend], ([active, busy]) => {
 const composeText = ref('')
 const composeFiles = shallowRef<File[]>([])
 const composeTarget = shallowRef<ComposeTarget>()
+const composeSettings = shallowRef<ConversationSettings>({})
+const composeError = ref('')
+watch([composeTarget, composeSettings], () => { composeError.value = '' }, { flush: 'sync' })
 function clearComposeDraft() {
   composeText.value = ''
   composeFiles.value = []
   composeTarget.value = undefined
+  composeSettings.value = {}
 }
-const composeError = ref('')
 let handoff: AbortController | undefined
 function cancelHandoff() {
   handoff?.abort()
@@ -880,7 +886,7 @@ watch(() => props.apiBase, () => {
 }, { flush: 'sync' })
 watch(() => props.visible && keyboardActive.value, active => { if (!active) cancelHandoff() }, { flush: 'sync' })
 async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
-  const text = composeText.value, files = composeFiles.value
+  const text = composeText.value, files = composeFiles.value, settings = composeSettings.value
   if (!composeActive.value || composingSend.value || (!text.trim() && !files.length)) return
   const controller = handoff = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
@@ -898,9 +904,18 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
   }, { flush: 'sync' })
   try {
     if (!targetExists() || folder?.projectId && folder.projectId !== projectId) throw unavailable()
+    const base = projectBase(props.apiBase, projectId)
+    // A model can be chosen before addressing the message. Never silently
+    // substitute another provider or default if the destination lacks it.
+    if (settings.model) {
+      const catalog = await readProjectModelCatalog(base, signal)
+      if (!catalog.models.includes(settings.model)) {
+        throw new Error(t('This model is unavailable in this project. Choose another model or follow the project default.'))
+      }
+    }
     if (folder) {
       const folderId = folder.id
-      const current = (await createFoldersClient(projectBase(props.apiBase, projectId)).list(signal)).find(item => item.id === folderId)
+      const current = (await createFoldersClient(base).list(signal)).find(item => item.id === folderId)
       if (!current || (current.projectId && current.projectId !== projectId) || current.kind !== folder.kind || current.path !== folder.path
         || (current.kind === 'remote' && folder.kind === 'remote' && (current.workdir.nodeId !== folder.workdir.nodeId || current.workdir.workdirId !== folder.workdir.workdirId))) {
         throw new Error(t('Could not resolve the conversation folder. Retry.'))
@@ -936,7 +951,7 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
       if (!await instance.prepareFirstMessage(signal)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
     } finally { cancelOnNavigation() }
     if (signal.aborted || route.fullPath !== path || !targetExists() || !destinationFocused() || selected.value !== resource || resource.sessionId
-      || instance !== instances.get(resource.key) || !instance.submitFirstMessage(text, files, folder?.id)) {
+      || instance !== instances.get(resource.key) || !instance.submitFirstMessage({ text, files, folderId: folder?.id, settings })) {
       throw new Error(t('The owning conversation draft is unavailable.'))
     }
     clearComposeDraft()
@@ -1179,7 +1194,8 @@ onUnmounted(() => {
 
 <style scoped>
 .workspace-editor-tabs { display: flex; flex: 0 0 40px; min-width: 0; border-bottom: 1px solid var(--c-border); background: var(--c-bg-soft); }
-.session-search-trigger { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 6px 8px; min-height: 36px; border: 1px solid var(--c-border); background: var(--c-bg-input); color: var(--c-text-secondary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.session-search-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.session-search-trigger { display: flex; align-items: center; gap: 8px; min-width: 0; container: session-search / inline-size; padding: 6px 8px; min-height: 36px; border: 1px solid var(--c-border); background: var(--c-bg-input); color: var(--c-text-secondary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .session-search-trigger:hover { background: var(--c-bg-muted); color: var(--c-text); }
 .session-search-trigger:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .session-search-trigger kbd { margin-left: auto; padding: 1px 4px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-soft); color: var(--c-text-secondary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 400; line-height: 16px; white-space: nowrap; }
@@ -1187,7 +1203,10 @@ onUnmounted(() => {
 .projects-workspace { display: flex; position: relative; flex: 1; min-width: 0; min-height: 0; height: 100%; }
 .projects-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 var(--projects-width, 270px); width: var(--projects-width, 270px); min-width: 0; min-height: 0; border-right: 1px solid var(--c-border); background: var(--c-bg-card); }
 .projects-sidebar.in-mobile-menu { flex: 1; width: 100%; border: 0; }
-.projects-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; gap: 8px; padding: 0 var(--sidebar-gutter); }
+.projects-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex-shrink: 0; padding: var(--sidebar-gutter) var(--sidebar-gutter) 0; }
+.projects-heading-actions:not(:empty) { margin-left: var(--sidebar-gutter); }
+.projects-heading .global-new-row { grid-column: 1 / -1; }
+@container session-search (max-width: 190px) { .session-search-trigger kbd { display: none; } }
 .project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
 .project-section-heading h1 { margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }
 .projects-heading-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }

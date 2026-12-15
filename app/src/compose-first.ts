@@ -1,5 +1,13 @@
 import type { FolderRecord } from './folders-client.ts'
 import type { ProjectRecord } from './projects.ts'
+import type { ConversationSettings } from './session-settings.ts'
+
+export interface FirstMessage {
+  text: string
+  files: readonly File[]
+  folderId?: string
+  settings: ConversationSettings
+}
 
 export type ComposeTarget = { projectId: string; folder?: FolderRecord }
 

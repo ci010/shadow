@@ -394,7 +394,9 @@ test('workflow selection syncs to the editable split target, replaces and clears
     // A scratch composer has an editor owner before it has a session ID.
     await run('[...document.querySelectorAll(".graph-node")].find(e=>e.dataset.flow==="schedule:a"&&e.dataset.nodeType==="action").click()');
     await wait('!!document.querySelector(".graph-node[data-node-type=action][aria-pressed=true]")');
-    await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .chat-new')+').click()');
+    await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .folders-header [aria-haspopup="menu"]')+').click()');
+    await wait(visible('.folder-menu [role="menuitem"]'));
+    await run('[...document.querySelectorAll(".folder-menu button")].find(el=>el.textContent.trim()==="Start from scratch").click()');
     await wait('window.fixture.router.currentRoute.value.name==="chat" && !window.fixture.router.currentRoute.value.params.sessionId');
     const scratch='[data-editor-id*="scratch"]';
     await wait('('+visible(scratch+' .context-chip')+')?.textContent.includes("1: schedule-action")');

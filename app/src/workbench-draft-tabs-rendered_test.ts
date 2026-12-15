@@ -101,7 +101,7 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
           if (path.endsWith('/api/sessions/summary')) return json({ sessions, nodes: [] })
           if (path.endsWith('/api/sessions/stages')) return json({ activity: {} })
           if (path.endsWith('/api/config')) return json({ agent: { model: 'fixture', workspace: '/synthetic/home', temperature: 0.5 } })
-          if (path.endsWith('/api/models')) return json({ models: ['fixture'], providers: [] })
+          if (path.endsWith('/api/models')) return json({ models: path.startsWith('/projects/a/') ? ['fixture', 'alt@demo'] : ['fixture', 'alt@demo', 'other@demo'], providers: [{ id: 'demo', type: 'openai', name: 'Fixture' }] })
           if (path.endsWith('/api/service-groups')) return json({ revision: 'r1', agents: [], groups: [] })
           if (path.endsWith('/api/chat/session')) return json({
             revision: 'a'.repeat(64), historyRevision: 'a'.repeat(64),
@@ -158,10 +158,45 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       const overflowing='document.querySelector(".project-groups").scrollHeight>document.querySelector(".project-groups").clientHeight';
       await wait(overflowing);
       const expanded=await geometry();
-      await run('document.querySelector(".project-toggle").click()');await wait('!('+overflowing+')');
+      // Seek the actual layout transition rather than racing a short animation on CI.
+      win.webContents.debugger.attach('1.3');
+      const motion=value=>win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value}]});
+      await motion('no-preference');
+      const toggle=()=>run(\`(async()=>{
+        const button=document.querySelector('.project-toggle'), panel=document.querySelector('.project-disclosure');
+        const height=()=>panel.getBoundingClientRect().height;
+        const before=height();button.click();await Promise.resolve();
+        const animation=panel.getAnimations().find(a=>a.transitionProperty==='grid-template-rows');
+        if(!animation)return [before,null,height()];
+        animation.pause();animation.currentTime=animation.effect.getTiming().duration/2;
+        const middle=height();animation.finish();return [before,middle,height()];
+      })()\`);
+      const [full,closing,closed]=await toggle();
+      assert.ok(full>closing && closing>0 && closed===0,'project content slides up to zero height');
+      assert.equal(await run('document.querySelector(".project-disclosure").inert'),true);
+      assert.equal(await run('document.querySelector(".legacy-chats .session-select").focus();!!document.activeElement.closest(".project-disclosure")'),false);
+      await wait('!('+overflowing+')');
       assert.deepEqual(await geometry(),expanded);
-      await run('document.querySelector(".project-toggle").click()');await wait(overflowing);
+      const [start,opening,end]=await toggle();
+      assert.ok(start===0 && opening>0 && opening<full && end===full,'project content slides down to its natural height');
+      await wait(overflowing);
       assert.deepEqual(await geometry(),expanded);
+      const reversed=await run(\`(async()=>{
+        const button=document.querySelector('.project-toggle'), panel=document.querySelector('.project-disclosure');
+        button.click();await Promise.resolve();
+        const anim=panel.getAnimations().find(a=>a.transitionProperty==='grid-template-rows');
+        anim.pause();anim.currentTime=anim.effect.getTiming().duration/2;
+        const mid=panel.getBoundingClientRect().height;
+        button.click();await Promise.resolve();
+        const after=panel.getBoundingClientRect().height;
+        await Promise.all(panel.getAnimations().map(a=>a.finished));
+        return [mid,after,panel.getBoundingClientRect().height];
+      })()\`);
+      assert.ok(reversed[0]>0 && reversed[0]<full && Math.abs(reversed[0]-reversed[1])<1 && reversed[2]===full,'reversing a collapse continues from its current height');
+      await motion('reduce');await wait('matchMedia("(prefers-reduced-motion: reduce)").matches');
+      assert.deepEqual(await toggle(),[full,null,0]);
+      assert.deepEqual(await toggle(),[0,null,full]);
+      win.webContents.debugger.detach();
       await run('document.querySelector(".project-groups").style.removeProperty("max-height")');
 
       // 2. Selecting an existing session from the sidebar replaces the empty draft tab instead of leaving it behind.
@@ -207,17 +242,32 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       const fill = text => run('(()=>{const el=document.activeElement;el[el.isContentEditable?"textContent":"value"]='+JSON.stringify(text)+';el.dispatchEvent(new Event("input",{bubbles:true}))})()');
       const composing='document.activeElement.matches(".compose-first .reference-composer")';
       const choosing='document.activeElement.matches(".compose-first input[role=combobox]")';
-      const actionMetrics=selector=>run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');const css=getComputedStyle(el);return [el.getBoundingClientRect().height,css.fontSize,css.fontWeight,el.querySelector(".tree-icon span").className]})()');
-      const globalRow=await actionMetrics('.compose-trigger');
-      assert.equal(globalRow[0],48);
-      assert.deepEqual(globalRow,await actionMetrics('[data-project-id="a"] .chat-new'));
       await run('window.ws.setupState.projects.push({id:"b",name:"Second",createdAt:"2026-01-02"})');
+      await wait('document.querySelectorAll(".project-toggle").length===2');
+      assert.equal(await run('document.querySelectorAll("#projects-sidebar .chat-new-row").length'),1);
+      assert.equal(await run('document.querySelectorAll(".project-groups .chat-new, .project-groups .chat-add").length'),0);
+      assert.equal(await run('document.querySelector(".compose-trigger").getBoundingClientRect().height'),48);
+      assert.equal(await run('document.querySelector(".session-search-trigger").getBoundingClientRect().bottom<=document.querySelector(".compose-trigger").getBoundingClientRect().top'),true);
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('!!document.querySelector("dialog[open], .compose-first textarea")'),false);
       assert.equal(await run('window.groups.active("@app").id'),'@app:compose');
       const tabCount = await run('window.ws.setupState.resources.length');
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('document.querySelectorAll(".compose-first").length'),1);
+      const click=selector=>run('document.querySelector('+JSON.stringify(selector)+').click()');
+      const selectModel=async model=>{
+        await click('.compose-first button[aria-label="Choose model"]');
+        await wait('document.querySelector(".model-menu-model")');await click('.model-menu-model');
+        const option='.model-menu .model-option[title="'+model+'"]';
+        await wait('document.querySelector('+JSON.stringify(option)+')');await click(option);
+        await wait('!document.querySelector(".model-menu")');
+        await wait(composing);
+      };
+      assert.equal(await run('document.querySelectorAll(".project-card").length'),2);
+      assert.equal(await run('!!document.querySelector(".compose-workspaces, .project-card[aria-pressed=true]")'),false);
+      assert.equal(await run('document.querySelector(".compose-projects").getBoundingClientRect().bottom<=document.querySelector(".compose-first .composer-box").getBoundingClientRect().top'),true);
+      await selectModel('alt@demo');
+      assert.equal(await run('document.querySelector(".compose-first .model-label").textContent'),'alt');
       await run('window.fixture.editor=document.activeElement;undefined');
       await fill('unsent global draft');await key('Enter',{isComposing:true});await wait(composing);
       await run('window.getSelection().collapse(document.activeElement.firstChild,6)');
@@ -240,13 +290,16 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.equal(await run('JSON.stringify(localStorage).includes("unsent global draft")'),false);
       await key('Enter');await wait(choosing);await key('ArrowDown');await key('Enter');
       await wait('window.fixture.sends.length===1');
+      assert.equal(await run('window.fixture.sends[0].payload.config.model'),'alt@demo');
       assert.deepEqual(await run('window.fixture.sends.map(x=>[x.path,x.payload.content,x.payload.references])'),[['/projects/b/api/chat/send','unsent global draft',undefined]]);
       assert.equal(await run('window.ws.setupState.selected.projectId'),'b');
       assert.equal(await run('window.ws.setupState.resources.some(r=>r.key==='+JSON.stringify(dirtyKey)+' && !r.sessionId)'),true);
       await run('window.ws.setupState.projects=window.ws.setupState.projects.filter(p=>p.id==="b");undefined');
       await run('document.querySelector(".compose-trigger").click()');await wait(composing);
+      await wait('document.querySelector(".compose-first .model-label").textContent==="fixture"');
       await fill('sole destination'); await key('Enter');
       await wait('window.fixture.sends.length===2');
+      assert.equal(await run('window.fixture.sends[1].payload.config?.model'),undefined);
       assert.deepEqual(await run('window.fixture.sends.map(x=>[x.path,x.payload.content])'),[['/projects/b/api/chat/send','unsent global draft'],['/projects/b/api/chat/send','sole destination']]);
 
       // An explicit repository survives dismissal. If it disappears before the
@@ -254,12 +307,28 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await run('window.ws.setupState.projects.push({id:"a",name:"Project A",createdAt:"2026-01-01"})');
       await key('n',{metaKey:true});await wait(composing);
       await fill('send to Alpha');
-      await run('document.querySelector(".compose-first .project").click()');await wait(choosing);
-      await fill('Project A');await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
+      await run('window.ws.setupState.projects.push({id:"c",name:"Third"},{id:"d",name:"Fourth"})');
+      await wait('document.querySelector(".more-projects")');
+      await click('.more-projects');await wait(choosing);
+      await fill('Fourth');await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
       await key('Enter');await wait(composing);
-      await run('document.querySelector(".compose-first .repo").click()');
-      await wait('document.querySelector(".compose-first .options button")');
-      await run('document.querySelector(".compose-first .options button").click()');await wait(composing);
+      assert.equal(await run('document.querySelector(".project-card[aria-pressed=true]").dataset.projectId'),'d');
+      assert.equal(await run('window.fixture.sends.length'),2);
+      await click('.project-card[aria-pressed=true]');await wait('!document.querySelector(".compose-workspaces")');
+      const cardA='.compose-projects [data-project-id="a"]';
+      const alpha='.workspace-row[data-folder-id="folder-1"]';
+      await selectModel('other@demo');
+      await click(cardA);await wait(composing);
+      await wait('document.querySelector(".compose-workspaces .workspace-row")');
+      assert.equal(await run('document.querySelector(".compose-workspaces").getBoundingClientRect().top>=document.querySelector(".compose-first .composer-box").getBoundingClientRect().bottom'),true);
+      await key('Enter');await wait('document.querySelector(".compose-first .composer-error")?.textContent.includes("model is unavailable")');
+      assert.equal(await run('window.fixture.sends.length'),2);
+      await selectModel('alt@demo');
+      await click(alpha);await wait(composing);
+      await click('.compose-projects [data-project-id="b"]');await wait(composing);
+      assert.equal(await run('!!document.querySelector(".workspace-row[aria-pressed=true]")'),false);
+      await click(cardA);await wait('document.querySelector(".compose-workspaces .workspace-row")');
+      await click(alpha);await wait(composing);
       await key('Escape');await wait(composing);
       assert.equal(await run('!!document.querySelector(".compose-first").closest("[data-editor-id]")'),true);
       // Navigating away during a slow folder recheck cancels the handoff;
@@ -274,7 +343,7 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.deepEqual(await run('window.fixture.allocations'),[]);
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('document.activeElement.textContent'),'send to Alpha');
-      assert.equal(await run('document.querySelector(".compose-first .repo").textContent.trim()'),'Alpha');
+      assert.equal(await run('document.querySelector(".workspace-row[aria-pressed=true] .workspace-name").textContent.trim()'),'Alpha');
       await run('window.fixture.missingFolder=true');await key('Enter');
       await wait('document.querySelector(".compose-first [role=alert]")');
       assert.equal(await run('document.activeElement.textContent'),'send to Alpha');
@@ -282,6 +351,7 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.equal(await run('window.fixture.sends.length'),2);
       await run('window.fixture.missingFolder=false');await key('Enter');
       await wait('window.fixture.sends.length===3');
+      assert.equal(await run('window.fixture.sends[2].payload.config.model'),'alt@demo');
       assert.deepEqual(await run('window.fixture.allocations'),['/projects/a/api/folders/folder-1/sessions']);
       assert.deepEqual(await run('window.fixture.sends.slice(-1).map(x=>[x.path,x.payload.content,x.payload.chatId])'),[['/projects/a/api/chat/send','send to Alpha','chat-repo']]);
       await wait('!window.groups.side("@app:compose") && !document.querySelector(".compose-first")');

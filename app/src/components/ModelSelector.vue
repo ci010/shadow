@@ -86,7 +86,7 @@ import ReasoningControls from './ReasoningControls.vue'
 import { filterModelOptions, modelProviderFilters, modelProviderGroup, modelCompactAccountLabel, modelDisplayName, modelProvider, useModelSelection } from '../model-selection.ts'
 import { contextWindowLabel, currentEffort, effortOptions, type ReasoningSettings } from '../session-settings.ts'
 
-const props = defineProps<{ usageApiBase?: string; settings?: ReasoningSettings; settingsDisabled?: boolean; busy?: boolean; conversationDefaults?: boolean; futureRuns?: boolean }>()
+const props = defineProps<{ usageApiBase?: string; settings?: ReasoningSettings; settingsDisabled?: boolean; busy?: boolean; conversationDefaults?: boolean; futureRuns?: boolean; catalogOnly?: boolean }>()
 const emit = defineEmits<{ 'change-settings': [patch: ReasoningSettings] }>()
 const selection = useModelSelection()
 const opened = ref(false)
@@ -186,7 +186,9 @@ watch([
   }
 })
 const triggerTitle = computed(() => `${selection?.current.value || t('Choose model')}${props.settings && effectiveEffortLabel.value ? ` · ${effectiveEffortLabel.value}` : ''}`)
-const allOptions = computed(() => filterModelOptions(selection?.options.value ?? [], selection?.current.value ?? '', '', selection?.providers?.value))
+// A global draft may carry a model from a different scope. Don't offer it
+// as a selectable option if the new Project doesn't have it.
+const allOptions = computed(() => filterModelOptions(selection?.options.value ?? [], props.catalogOnly ? '' : selection?.current.value ?? '', '', selection?.providers?.value))
 const providerFilters = computed(() => modelProviderFilters(allOptions.value, selection?.providers?.value))
 const options = computed(() => filterModelOptions(allOptions.value, '', query.value, selection?.providers?.value)
   .filter(model => !activeProvider.value || !providerFilters.value.some(provider => provider.id === activeProvider.value) || modelProviderGroup(model, selection?.providers?.value) === activeProvider.value))

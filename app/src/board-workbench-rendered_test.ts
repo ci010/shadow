@@ -81,7 +81,11 @@ const beforeToggle=await run('window.fixture.router.currentRoute.value.fullPath'
 for(const expanded of ['false','true']){
   await run(disclosure+'.querySelector(".project-toggle-name").click()');
   await wait(disclosure+'.getAttribute("aria-expanded")==='+JSON.stringify(expanded));
-  assert.equal(await run('getComputedStyle(document.getElementById('+disclosure+'.getAttribute("aria-controls"))).display!=="none"'),expanded==='true');
+  const navigation='document.getElementById('+disclosure+'.getAttribute("aria-controls"))';
+  await wait('getComputedStyle('+navigation+').visibility==='+JSON.stringify(expanded==='true'?'visible':'hidden'));
+  if(expanded==='true')await wait(navigation+'.getBoundingClientRect().height>0');
+  assert.equal(await run(navigation+'.getBoundingClientRect().height>0'),expanded==='true');
+  assert.equal(await run('!!'+navigation+'.closest("[inert]")'),expanded==='false');
   assert.equal(await run('window.fixture.router.currentRoute.value.fullPath'),beforeToggle);
   assert.equal(await run('!!'+visible('.workflow-manager')),true);
 }
@@ -105,7 +109,9 @@ await run('document.querySelector('+JSON.stringify('[data-project-id="a"] [aria-
 assert.deepEqual(await labels(),['Board','Knowledge']);
 await win.loadURL(${JSON.stringify(url)}+'?fixtureRoute='+encodeURIComponent('/projects/a/chat?panel=knowledge'));await wait(tab('Knowledge'));
 assert.deepEqual(await labels(),['Knowledge']);
-await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .chat-new')+').click()');
+await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .folders-header [aria-haspopup="menu"]')+').click()');
+await wait(visible('.folder-menu [role="menuitem"]'));
+await run('[...document.querySelectorAll(".folder-menu button")].find(el=>el.textContent.trim()==="Start from scratch").click()');
 await wait(visible('.reference-composer'));
 assert.equal((await labels()).length,2,'explicit new conversation adds one tab');
 await clickTab('Knowledge');await wait(visible('.knowledge-document'));

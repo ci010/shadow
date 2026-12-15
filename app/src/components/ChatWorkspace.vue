@@ -46,7 +46,7 @@ defineExpose({ canReplaceSidebarTab: () => primary.value?.canReplaceSidebarTab()
     if (primary.value) primary.value.requestSession(id)
     else emit('navigate', id)
   },
-  submitFirstMessage: (text: string, files: readonly File[], folderId?: string) => primary.value?.submitFirstMessage(text, files, folderId) ?? false,
+  submitFirstMessage: (message: import('../compose-first.ts').FirstMessage) => primary.value?.submitFirstMessage(message) ?? false,
   appendDraft: (text: string) => {
     primary.value?.appendDraft(text)
   },

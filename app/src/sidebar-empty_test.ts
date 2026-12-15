@@ -17,8 +17,10 @@ const { outputText } = ts.transpileModule(compiled.content, {
 const module = { exports: {} as { default: Component } }
 const require = createRequire(url)
 const slot = defineComponent({ inheritAttrs: false, setup: (_props, { slots }) => () => slots.default?.({ triggerProps: {} }) })
-new Function('require', 'module', 'exports', outputText)(
+// The SSR fixture exercises the folder-grouped Chats heading in both sidebar modes.
+new Function('require', 'module', 'exports', 'window', outputText)(
   (id: string) => id.endsWith('.vue') ? { default: slot } : require(id), module, module.exports,
+  { localStorage: { getItem: () => JSON.stringify({ folderGrouped: true }) } },
 )
 
 const render = (props: Record<string, unknown> = {}) => renderToString(createSSRApp(module.exports.default, {
@@ -34,14 +36,15 @@ const render = (props: Record<string, unknown> = {}) => renderToString(createSSR
   ...props,
 }).use(createResourceStores()))
 
-test('empty sidebar keeps a direct scratch-chat action without empty conversation hints', async () => {
+test('empty project sidebar keeps its creation menu without duplicate chat actions or empty hints', async () => {
   const html = await render()
   assert.match(html, /Example/)
   assert.match(html, /aria-label="New work in Example"/)
   assert.doesNotMatch(html, /No conversations yet|No unassociated conversations|Open a folder to keep/)
   assert.match(html, /class="legacy-chats"/)
   assert.match(html, /Chats<\/h3>/)
-  assert.match(html, /aria-label="New chat in Example"/)
+  assert.match(html, /aria-label="New work in Example"[^>]*aria-haspopup="menu"/)
+  assert.doesNotMatch(html, /aria-label="New chat in Example"|chat-add/)
   assert.match(html, /i-lucide-plus/)
   assert.doesNotMatch(html, /class="folder-conversations"/)
 })

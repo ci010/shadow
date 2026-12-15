@@ -26,7 +26,8 @@
       </div>
     </header>
     <span class="rail-visually-hidden" role="status">{{ loading ? t('Loading folders…') : '' }}</span>
-    <div v-show="!grouped || groupExpanded" :id="domId('folders-navigation')" class="folders-scroll" :aria-busy="loading || sessionsLoading">
+    <div class="project-disclosure" :inert="grouped && !groupExpanded">
+    <div :id="domId('folders-navigation')" class="folders-scroll" :aria-busy="loading || sessionsLoading">
       <div v-if="error && !isRail" class="sidebar-error" role="alert">
         <p>{{ error }}</p>
         <button class="text-action" @click="loadFolders">{{ t('Retry folders') }}</button>
@@ -66,10 +67,10 @@
       </section>
       </template>
       <section class="legacy-chats" :aria-labelledby="folderGrouped ? domId('legacy-chats-heading') : undefined">
-        <NewConversationRow v-if="!folderGrouped" :project-name="projectName" :icon-only="isRail" :shortcut="!grouped" @select="startScratchDraft" />
-        <div v-else class="chats-heading">
+        <NewConversationRow v-if="!grouped && !folderGrouped" :project-name="projectName" :icon-only="isRail" shortcut @select="startScratchDraft" />
+        <div v-if="folderGrouped" class="chats-heading">
           <h3 :id="domId('legacy-chats-heading')" :class="{ 'rail-visually-hidden': isRail }">{{ t('Chats') }}</h3>
-          <HoverInfo :text="projectName ? t('New chat in {projectName}', { projectName }) : t('New chat')"><template #default="{ triggerProps }">
+          <HoverInfo v-if="!grouped" :text="projectName ? t('New chat in {projectName}', { projectName }) : t('New chat')"><template #default="{ triggerProps }">
             <button type="button" class="folder-action-button chat-add" v-bind="triggerProps" :aria-label="projectName ? t('New chat in {projectName}', { projectName: projectName }) : t('New chat')" @click="startScratchDraft"><span class="i-lucide-plus w-4 h-4" aria-hidden="true" /></button>
           </template></HoverInfo>
         </div>
@@ -119,6 +120,7 @@
         <template v-if="!isRail"><p>{{ cloneStatus.error }}</p><button class="text-action" @click="dialogMode = 'clone'">{{ t('Review clone') }}</button></template>
         <HoverInfo v-else :text="cloneStatus.error"><template #default="{ triggerProps }"><button class="rail-status-button" v-bind="triggerProps" :aria-label="t('Review clone error')" @click="dialogMode = 'clone'"><span class="i-lucide-circle-alert w-4 h-4" aria-hidden="true" /></button></template></HoverInfo>
       </div>
+    </div>
     </div>
     <FolderDialog :mode="dialogMode" :client="client" :api-base="apiBase" @close="dialogMode = null" @registered="folderRegistered" @status="cloneStatus = $event" />
     <Teleport to="body">
@@ -447,7 +449,15 @@ onUnmounted(() => { window.removeEventListener('storage', refreshDraftActivity);
 <style scoped>
 .folders-sidebar { --tree-row-height: var(--sidebar-row-height); --tree-row-inset: var(--sidebar-row-inset); --tree-indent: var(--sidebar-indent); --tree-gap: var(--sidebar-heading-gap); --tree-icon-gap: var(--sidebar-icon-gap); --tree-disclosure: var(--sidebar-disclosure); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; box-sizing: border-box; border-right: 1px solid var(--c-border); background: var(--c-bg-card); color: var(--c-text); }
 .folders-sidebar.is-grouped { width: 100%; flex: 0 0 auto; border-right: 0; }
-.is-grouped .folders-scroll { overflow: visible; scrollbar-gutter: auto; flex: none; padding-bottom: 0; }
+.project-disclosure { display: contents; }
+.is-grouped .project-disclosure { display: grid; grid-template-rows: 1fr; grid-template-columns: minmax(0, 1fr); }
+.is-grouped .project-disclosure[inert] { grid-template-rows: 0fr; visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .is-grouped .project-disclosure { transition: grid-template-rows 200ms ease-out, visibility 200ms; }
+}
+/* Keep the heading gap inside the clipped track so it can shrink all the way to zero. */
+.is-grouped .folders-scroll { overflow: clip; scrollbar-gutter: auto; padding-block: 0; }
+.is-grouped .folders-scroll::before { content: ''; display: block; height: var(--sidebar-heading-gap); }
 .is-grouped .folders-header { min-height: var(--sidebar-project-height); padding: 0 calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); gap: var(--sidebar-heading-gap); }
 .project-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text); font-size: 15px; font-weight: 600; }
 .project-toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; text-align: left; height: var(--sidebar-row-height); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text-secondary); cursor: pointer; }

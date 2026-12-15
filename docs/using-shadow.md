@@ -544,20 +544,27 @@ the Project Home, not a session's remote workdir.
 
 ## Conversation and files
 
-Choose **New conversation** at the top of the sidebar or press **Ctrl+N**
+Choose **New conversation** below **Go to session** in the sidebar or press **Ctrl+N**
 (**Cmd+N** on macOS) to open or return to a **New conversation** tab. Write in
 the usual editor. **Shift+Enter** inserts a line break. With multiple Projects,
 **Enter** opens a menu next to the editor: type to filter by name or ID, use
 **↑/↓**, then **Enter** to send. **Escape** dismisses the menu without closing
 the tab. With a single Project, Enter sends there directly. You can also
-choose a Project and optionally a registered folder before sending. No model
-routes the message; the active tab's Project and folder are not inherited.
+pick a Project card above the editor or search for another Project. Its optional
+Workspace list appears below the editor. Changing Projects clears the Workspace,
+not the message or attachments. No model routes the message; the active tab's
+Project and folder are not inherited.
+
+Use the model control beside **+** to choose a model before or after choosing a
+Project. The choice applies to this conversation only. If the destination no
+longer offers that model, the draft stays open for you to change it. Otherwise,
+leaving the model unset follows the destination Project’s default.
 
 Before submission, this composer holds text and files in the current window's
 memory, not in a Project draft. Closing and reopening it retains the unsent
 content and any explicit destination while the workspace is mounted, not across reloads. Files upload only
-after choosing a destination and submitting. A Project or folder's own new-chat
-action still opens a regular draft at that explicit destination. Chat rows with
+after choosing a destination and submitting. To start in a specific Project or
+folder, use the **+** menu on its Project header or the folder’s **+** action. Chat rows with
 no selected folder omit the folder label.
 
 In an ordinary Web conversation, click the source session in a **Session
