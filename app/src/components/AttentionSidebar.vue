@@ -1,5 +1,5 @@
 <template>
-  <div v-if="waiting.length || directions.length || recent.length" class="attention">
+  <div v-if="waiting.length || pins.length || hidden.length || recent.length || suggestions.length" class="attention">
     <section v-if="waiting.length">
       <h2>{{ t('Needs your reply') }} <span>{{ waiting.length }}</span></h2>
       <TreeRow v-for="{ project, chat } in waiting" :key="sessionKey({ projectId: project.id, sessionId: chat.sessionId })"
@@ -9,18 +9,28 @@
         <template #meta><span class="project-name">{{ project.name }}</span></template>
       </TreeRow>
     </section>
-    <section v-if="directions.length">
-      <h2>{{ t('In focus') }}
+    <section v-for="group in sections" :key="group.kind" :class="group.kind">
+      <h2 v-if="group.kind === 'suggestions'">
+        <button class="suggestion-toggle" type="button" :aria-expanded="suggesting" @click="suggesting = !suggesting">
+          <span :class="suggesting ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" aria-hidden="true" />
+          {{ t('Suggested focus') }} · {{ suggestions.length }}
+        </button>
+      </h2>
+      <h2 v-else-if="group.kind === 'recent'">{{ t('Pick up a conversation') }}</h2>
+      <h2 v-else>{{ t('In focus') }}
         <button v-if="hidden.length" type="button" :aria-expanded="reveal" @click="reveal = !reveal">{{ t('Hidden ({count})', { count: hidden.length }) }}</button>
       </h2>
-      <template v-for="item in visible" :key="item.key">
+      <template v-for="item in group.items" :key="item.key">
         <TreeRow :label="item.title" :title="`${names.get(item.projectId)} · ${item.title}\n${item.purpose}`"
           :expanded="item.id.startsWith('chat:') ? undefined : expanded(item)" :ariaLabel="`${names.get(item.projectId)} · ${item.title}`"
           :selected="item.id.startsWith('chat:') && isCurrent(item.projectId, item.sessionIds[0]!)" @select="toggle(item)">
           <template v-if="item.pinned" #icon><span class="i-lucide-pin" /></template>
           <template #meta><span class="project-name">{{ names.get(item.projectId) }}</span></template>
           <template #actions>
-            <HoverInfo :text="t('Edit focus on this device')"><template #default="{ triggerProps }">
+            <HoverInfo v-if="group.kind === 'recent'" :text="t('Keep in focus')"><template #default="{ triggerProps }">
+              <button type="button" class="edit" v-bind="triggerProps" :aria-label="t('Pin chat: {name}', { name: item.title })" @click="change(item, { pinned: true, hidden: false })"><span class="i-lucide-pin w-4 h-4" aria-hidden="true" /></button>
+            </template></HoverInfo>
+            <HoverInfo v-else :text="t('Edit focus on this device')"><template #default="{ triggerProps }">
               <button type="button" class="edit" v-bind="triggerProps" :aria-label="t('Edit focus: {name}', { name: item.title })"
                 :aria-expanded="editing === item.key" @click="edit(item)"><span class="i-lucide-ellipsis w-4 h-4" aria-hidden="true" /></button>
             </template></HoverInfo>
@@ -43,25 +53,12 @@
           </button>
         </template>
       </template>
-      <template v-if="reveal">
+      <template v-if="group.kind === 'pins' && reveal">
         <TreeRow v-for="item in hidden" :key="item.key" :label="item.title" :ariaLabel="t('Restore focus: {name}', { name: item.title })"
           :title="`${names.get(item.projectId)} · ${item.title}`" @select="change(item, { hidden: false })">
           <template #meta>{{ t('Restore') }}</template>
         </TreeRow>
       </template>
-    </section>
-    <section v-if="recent.length">
-      <h2>{{ t('Pick up a conversation') }}</h2>
-      <TreeRow v-for="row in recent" :key="sessionKey(row)" :label="row.label" :title="`${names.get(row.projectId)} · ${row.label}`"
-        :selected="isCurrent(row.projectId, row.sessionId)" :current="isCurrent(row.projectId, row.sessionId) ? 'page' : undefined"
-        @select="emit('select', row.projectId, row.sessionId)">
-        <template #meta><span class="project-name">{{ names.get(row.projectId) }}</span></template>
-        <template #actions>
-          <HoverInfo :text="t('Keep in focus')"><template #default="{ triggerProps }">
-            <button type="button" class="edit" v-bind="triggerProps" :aria-label="t('Keep in focus')" @click="pinChat(row)"><span class="i-lucide-pin w-4 h-4" aria-hidden="true" /></button>
-          </template></HoverInfo>
-        </template>
-      </TreeRow>
     </section>
     <p v-if="failed" role="status">{{ t('Focus changes could not be saved on this device.') }}</p>
   </div>
@@ -71,7 +68,7 @@
 import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
 import { hostBase, sessionKey } from '../api-url.ts'
 import { readAttention, attentionPreferences, type AttentionPreference } from '../attention-reader.ts'
-import { rankAttention, resumeChats, type AttentionDirection } from '../sidebar-attention.ts'
+import { localFocus, rankAttention, resumeChats, type AttentionDirection } from '../sidebar-attention.ts'
 import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import type { ProjectRecord } from '../projects.ts'
@@ -102,33 +99,43 @@ watch([enabled, names], ([active, projects], _, cleanup) => {
 }, { immediate: true })
 onScopeDispose(() => { for (const reader of readers.values()) reader.dispose() })
 const waiting = computed(() => props.projects.flatMap(project => (readers.get(project.id)?.waiting.value ?? []).map(chat => ({ project, chat }))))
-function chatKey(projectId: string, sessionId: string) { return JSON.stringify([projectId, `chat:${sessionId}`]) }
-const inputs = computed(() => [...readers.values()].map(reader => {
-  const { projectId, eligible, directions } = reader.input.value
-  const manual = [...reader.chats.value.values()].flatMap(chat => {
-    const pref = preferences.get(chatKey(projectId, chat.sessionId))
-    if (!chat.lastUserMessageAt || !(pref?.pinned || pref?.hidden)) return []
-    return [{ id: `chat:${chat.sessionId}`, title: chat.label, purpose: chat.focus ?? '',
-      members: [{ sessionId: chat.sessionId, at: chat.lastUserMessageAt, days: 1 }] }]
-  })
-  return { projectId, eligible, directions: [...manual, ...directions] }
-}))
-const directions = computed(() => rankAttention(inputs.value, preferences, Math.max(now.value, Date.now())))
+const chats = computed(() => new Map([...readers].map(([id, reader]) => [id, reader.chats.value])))
+const local = computed(() => localFocus(chats.value, preferences))
+const pins = computed(() => local.value.filter(item => item.pinned && !item.hidden))
 const recent = computed(() => {
   const omit = new Set(waiting.value.map(({ project, chat }) => sessionKey({ projectId: project.id, sessionId: chat.sessionId })))
-  // Hiding a suggested theme is not a request to forget recent user input.
-  for (const item of visible.value) for (const sessionId of item.sessionIds) omit.add(sessionKey({ projectId: item.projectId, sessionId }))
-  const rows = [...readers].flatMap(([projectId, reader]) => [...reader.chats.value.values()].flatMap(chat => {
+  // Only a direct pin replaces its shortcut. Collapsed groups and suggestions
+  // must never absorb the user's most recent chat or reduce the four slots.
+  for (const item of pins.value) if (item.id.startsWith('chat:')) omit.add(sessionKey({ projectId: item.projectId, sessionId: item.sessionIds[0]! }))
+  const rows = [...chats.value].flatMap(([projectId, entries]) => [...entries.values()].flatMap(chat => {
     const { sessionId, lastUserMessageAt, label } = chat
-    return !lastUserMessageAt || omit.has(sessionKey({ projectId, sessionId })) ? [] : [{ projectId, sessionId, label, lastUserMessageAt }]
+    return omit.has(sessionKey({ projectId, sessionId })) ? [] : [{ projectId, sessionId, label, lastUserMessageAt }]
   }))
-  return resumeChats(rows, Math.max(now.value, Date.now()), visible.value.length ? 2 : 4)
+  const list = resumeChats(rows, Math.max(now.value, Date.now()))
+  // Search may have opened a much older conversation, including legacy records.
+  const current = rows.find(row => isCurrent(row.projectId, row.sessionId))
+  if (current && !list.includes(current)) list.push(current)
+  return list.map(({ projectId, sessionId, label }): AttentionDirection => ({
+    key: JSON.stringify([projectId, `chat:${sessionId}`]), id: `chat:${sessionId}`, projectId,
+    sessionIds: [sessionId], title: label, purpose: '', pinned: false, hidden: false,
+  }))
 })
-function pinChat(row: { projectId: string; sessionId: string }) {
-  change({ key: chatKey(row.projectId, row.sessionId) }, { pinned: true, hidden: false })
-}
-const visible = computed(() => directions.value.filter(d => !d.hidden))
-const hidden = computed(() => directions.value.filter(d => d.hidden))
+const ranked = computed(() => rankAttention([...readers.values()].map(reader => {
+  const input = reader.input.value
+  return { ...input, directions: input.directions.filter(d => !preferences.get(JSON.stringify([input.projectId, d.id]))?.saved) }
+}), preferences, Math.max(now.value, Date.now())))
+// Legacy pins stored only a direction ID. Capture their first resolvable membership.
+watch(ranked, items => {
+  for (const item of items) if (item.pinned && !preferences.get(item.key)?.saved) change(item, { pinned: true })
+})
+const suggestions = computed(() => ranked.value.filter(item => !item.pinned && !item.hidden))
+const hidden = computed(() => [...local.value, ...ranked.value].filter(item => item.hidden))
+const suggesting = ref(false)
+const sections = computed(() => [
+  { kind: 'pins', items: pins.value },
+  { kind: 'recent', items: recent.value },
+  { kind: 'suggestions', items: suggesting.value ? suggestions.value : [] },
+].filter(group => group.kind === 'suggestions' ? suggestions.value.length : group.items.length || (group.kind === 'pins' && hidden.value.length)))
 const reveal = ref(false)
 const editing = ref('')
 const draft = ref('')
@@ -155,9 +162,13 @@ function edit(item: AttentionDirection) {
   editing.value = editing.value === item.key ? '' : item.key
   draft.value = item.title
 }
-function change(item: Pick<AttentionDirection, 'key'>, patch: AttentionPreference) {
-  editing.value = ''
-  preferences.set(item.key, { ...preferences.get(item.key), ...patch })
+function change(item: AttentionDirection, patch: AttentionPreference) {
+  if (editing.value === item.key) editing.value = ''
+  const pref = { ...preferences.get(item.key), ...patch }
+  if (patch.pinned && !item.id.startsWith('chat:')) pref.saved = { name: item.title, ids: [...item.sessionIds] }
+  if (patch.pinned === false) delete pref.saved
+  if (!pref.pinned && !pref.hidden && !pref.title) preferences.delete(item.key)
+  else preferences.set(item.key, pref)
   try { localStorage.setItem(storageKey, JSON.stringify([...preferences])); failed.value = false }
   catch { failed.value = true }
 }
@@ -168,6 +179,8 @@ function change(item: Pick<AttentionDirection, 'key'>, patch: AttentionPreferenc
 section + section { margin-top: var(--sidebar-group-gap); }
 h2 { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: var(--sidebar-row-inset); font-size: 12px; line-height: 24px; color: var(--c-text-secondary); font-weight: 500; }
 h2 button { margin-left: auto; }
+.suggestion-toggle { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: 0; width: 100%; }
+.suggestion-toggle span { width: 12px; height: 12px; }
 button { color: var(--c-text-secondary); font: inherit; font-size: 12px; min-height: var(--sidebar-action-size); border: none; background: transparent; padding: 0 6px; cursor: pointer; }
 button:hover { color: var(--c-text); background: var(--c-bg-muted); }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }

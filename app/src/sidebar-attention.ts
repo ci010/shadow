@@ -122,3 +122,28 @@ export function resumeChats<T extends { projectId: string; sessionId: string; la
   }).sort((a, b) => b.at - a.at || compare(a.row.projectId, b.row.projectId) || compare(a.row.sessionId, b.row.sessionId))
     .slice(0, limit).map(item => item.row)
 }
+
+/** Local choices are resolved against current navigation, not the organizer.
+ * A missing Project or removed chat must never be restored from browser storage. */
+export function localFocus(
+  chats: ReadonlyMap<string, ReadonlyMap<string, { label: string }>>,
+  preferences: ReadonlyMap<string, import('./attention-reader.ts').AttentionPreference>,
+): AttentionDirection[] {
+  const result: AttentionDirection[] = []
+  for (const [key, pref] of preferences) {
+    if (!pref.pinned && !pref.hidden) continue
+    let pair: unknown
+    try { pair = JSON.parse(key) } catch { continue }
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(id => typeof id === 'string')) continue
+    const [projectId, id] = pair
+    const live = chats.get(projectId)
+    if (!live) continue
+    const direct = id.startsWith('chat:')
+    const members = direct ? [id.slice(5)] : pref.saved?.ids ?? []
+    const sessionIds = [...new Set(members.filter(sessionId => live.has(sessionId)))]
+    if (!sessionIds.length) continue
+    const title = pref.title?.trim() || (!direct && pref.saved?.name) || live.get(sessionIds[0]!)!.label
+    result.push({ key, projectId, id, title, sessionIds, purpose: '', pinned: !!pref.pinned, hidden: !!pref.hidden })
+  }
+  return result
+}

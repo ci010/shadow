@@ -45,7 +45,11 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
   return { input, chats, waiting, dispose() { stop(); snapshot.dispose(); lease.release() } }
 }
 
-const preference = z.object({ pinned: z.boolean().optional(), hidden: z.boolean().optional(), title: z.string().max(160).optional() })
+const preference = z.object({
+  pinned: z.boolean().optional(), hidden: z.boolean().optional(), title: z.string().max(160).optional(),
+  // Only an explicit group pin takes a snapshot. Never cache the evidence or purpose.
+  saved: z.object({ name: z.string().max(160), ids: z.array(z.string().min(1).max(600)).max(2400) }).optional(),
+})
 export type AttentionPreference = z.infer<typeof preference>
 export function attentionPreferences(raw: string | null): Map<string, AttentionPreference> {
   if (raw) try { return new Map(z.array(z.tuple([z.string(), preference])).parse(JSON.parse(raw))) } catch { /* Invalid client cache. */ }

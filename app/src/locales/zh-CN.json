@@ -1,4 +1,6 @@
 {
+  "Suggested focus": "建议关注",
+  "Pin chat: {name}": "固定会话：{name}",
   "Pick up a conversation": "接着聊",
   "In focus": "关注中",
   "Hidden ({count})": "已隐藏（{count}）",

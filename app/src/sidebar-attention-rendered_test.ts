@@ -19,6 +19,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
   await mkdir(base, { recursive: true })
   const dir = await mkdtemp(resolve(base, 'attention-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  let unavailable = false
   const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error',
     cacheDir: resolve(dir, 'cache'), optimizeDeps: { noDiscovery: true, include: ['vue'] },
     server: { host: '127.0.0.1', port: 0, hmr: false },
@@ -29,13 +30,14 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         return `import {createResourceApp} from '/src/stores/app.ts'; import {h} from 'vue';
           import {liveTransportKey} from '/src/stores/live.ts'; import Sidebar from '/src/components/AttentionSidebar.vue';
           import '/src/styles.css'; import 'virtual:uno.css';
-          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'',selectedSessionId:'',
+          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'a',selectedSessionId:'web:chat-legacy',
             projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values})});
           app.provide(liveTransportKey,{client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})});app.mount('#app');`
       },
       configureServer(server) { server.middlewares.use((req, res, next) => {
         const path = new URL(req.url!, 'http://fixture').pathname
         if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><div id="app" style="width:220px"></div><script type="module" src="/fixture.ts"></script>'); return }
+        if (path === '/disable') { unavailable = true; res.end('OK'); return }
         if (!path.startsWith('/projects/')) return next()
         const a = path.startsWith('/projects/a/')
         const at = new Date(Date.now() - 2000).toISOString()
@@ -43,8 +45,11 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
           { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', lastUserMessageAt: at },
           { sessionId: 'web:chat-two', title: 'Blocked' },
+          { sessionId: 'web:chat-legacy', title: 'Old chat' },
+          { sessionId: 'web:chat-extra', title: 'More ' + (a ? 'A' : 'B'), lastUserMessageAt: at },
         ] }))
         else if (path.endsWith('/sessions/stages')) res.end(JSON.stringify({ activity: { 'web:chat-two': { stage: 'waiting', waitingForCall: !a } } }))
+        else if (path.endsWith('/work/attention') && unavailable) { res.statusCode = 503; res.end('{}') }
         else if (path.endsWith('/work/attention')) res.end(JSON.stringify({ directions: a ? [{ id: 'ux', title: 'Improve design', purpose: 'Discussion',
           members: [{ sessionId: 'web:chat-one', at, days: 2 }] }] : [] }))
         else { res.statusCode = 404; res.end('{}') }
@@ -60,16 +65,24 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       const wait=async s=>{for(let i=0;i<250;i++){if(await run('Boolean('+s+')'))return;await new Promise(r=>setTimeout(r,50))}throw Error(s+' '+await run('document.body.innerText'))};
       const click=async s=>{const q='document.querySelector('+JSON.stringify(s)+')';await wait(q);await run(q+'.click()')};
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
-      await wait('document.querySelector(".attention")?.textContent.includes("Improve design") && document.body.textContent.includes("Resume test") && document.body.textContent.includes("Blocked")');
-      assert.deepEqual(await run('[...document.querySelectorAll(".attention .tree-primary")].map(e=>e.textContent)'),['Blocked','Improve design','Resume test']);
-      await click('section:last-child .tree-select');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
-      await click('.attention .edit');await click('form button:nth-child(3)');await click('h2 button');await click('[aria-label^=Restore]');
-      await click('[aria-label^=Edit]');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
-      await click('form button[type=submit]');await click('section:last-child .edit');
-      await wait('document.querySelectorAll("section").length===2 && document.body.textContent.includes("Better UX")');
+      await wait('document.querySelector(".suggestion-toggle") && document.querySelectorAll(".recent .tree-select").length===5 && document.body.textContent.includes("Blocked")');
+      assert.equal(await run('document.body.textContent.includes("Improve design")'),false);
+      const recent=()=>run('[...document.querySelectorAll(".recent .tree-primary")].map(e=>e.textContent)');
+      const original=await recent();assert.deepEqual(original.slice().sort(),['Design study','More A','More B','Old chat','Resume test']);
+      await click('.recent [aria-label="Beta · Resume test"]');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
+      await click('.suggestion-toggle');await click('.suggestions .edit');await click('form button:nth-child(3)');
+      await click('.pins h2 button');await click('[aria-label^=Restore]');
+      await click('.suggestions .edit');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
+      await click('form button[type=submit]');await click('.suggestions .edit');await click('form button:nth-child(2)');
+      await wait('document.querySelector(".pins")?.textContent.includes("Better UX")');
+      assert.deepEqual(await recent(),original,'grouping must not take away recent shortcuts');
+      await click('[aria-label="Pin chat: Old chat"]');await click('[aria-label="Pin chat: Resume test"]');
+      await run('fetch("/disable").then(r=>r.text())');
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
-      await wait('document.querySelector(".i-lucide-pin") && document.body.textContent.includes("Better UX")');
-      await click('[aria-label="Alpha · Better UX"]');await wait('document.body.textContent.includes("Design study")');
+      await wait('document.querySelectorAll(".pins .tree-select").length===3 && performance.getEntriesByType("resource").filter(e=>e.name.endsWith("/work/attention")).length===2');
+      assert.equal(await run('document.querySelector(".suggestion-toggle")===null'),true);
+      await click('.pins [aria-label="Alpha · Old chat"]');assert.deepEqual(await run('window.selected'),['a','web:chat-legacy']);
+      await click('.pins [aria-label="Alpha · Better UX"]');await wait('document.querySelector(".pins").textContent.includes("Design study")');
       assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
       console.log('ATTENTION_OK');app.exit(0);
     }).catch(e=>{console.error(e);app.exit(1)});`)
