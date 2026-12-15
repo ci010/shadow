@@ -1,7 +1,7 @@
 <template>
   <section class="automation-detail" :aria-label="t('Conversation workspace')">
-    <component v-if="enabled && !selectedSessionId" :is="editor ? EditorViewHost : 'div'" :key="editor?.id"
-      v-bind="editor ? { descriptor: editor, active, selected: true, initialSide: pendingSide } : { class: 'automation-pending' }">
+    <EditorViewHost v-if="enabled && !selectedSessionId && editor" :key="editor.id"
+      :descriptor="editor" :active="active" selected :initial-side="pendingSide">
       <div class="automation-empty" :aria-busy="opening">
         <h1>{{ editor?.label || automation?.name || t('Automation') }}</h1>
         <p v-if="opening" role="status">{{ t('Loading conversation…') }}</p>
@@ -10,9 +10,9 @@
           <button class="btn btn-sm" @click="refresh">{{ t('Retry') }}</button>
         </template>
         <p v-else>{{ t('No saved runs yet. The conversation will appear after the first run.') }}</p>
-        <AutomationConversationInfo v-if="automation && !error && !history.error" :conversation="conversation" />
+        <AutomationConversationInfo v-if="!opening && automation && !error && !history.error" :conversation="conversation" />
       </div>
-    </component>
+    </EditorViewHost>
     <slot />
   </section>
 </template>
@@ -33,7 +33,10 @@ const props = withDefaults(defineProps<{
   pendingEditor?: EditorDescriptor; pendingSide?: EditorSide
 }>(), { enabled: true })
 const emit = defineEmits<{ open: [sessionId: string, replace: boolean] }>()
-const catalog = useAutomationCatalog(() => props.apiBase, () => props.active && props.enabled && !!props.automationId)
+// The route can outlive its editor during a tab switch. Without an owner,
+// a late history response must not navigate back to the latest run.
+const hasOwner = computed(() => !!(props.selectedSessionId || props.pendingEditor))
+const catalog = useAutomationCatalog(() => props.apiBase, () => props.active && props.enabled && !!props.automationId && hasOwner.value)
 const automation = computed(() => catalog.jobs.value.find(item => item.id === props.automationId) ?? null)
 const editor = computed(() => props.pendingEditor && { ...props.pendingEditor, label: automation.value?.name || props.pendingEditor.label })
 const error = computed(() => catalog.error.value || (catalog.loaded.value && !automation.value
@@ -90,7 +93,6 @@ watch(() => [props.selectedSessionId, history.runs, history.loading, props.activ
 
 <style scoped>
 .automation-detail { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.automation-pending { display: flex; flex: 1; min-height: 0; overflow: auto; }
 .automation-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--c-text-secondary); text-align: center; overflow-wrap: anywhere; }
 .automation-empty h1 { margin: 0; color: var(--c-text); font-size: 14px; font-weight: 500; }
 .automation-empty p { margin: 0; max-width: 60ch; }

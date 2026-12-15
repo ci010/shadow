@@ -184,7 +184,9 @@ function mount(t: TestContext, active = true, withSidebar = false) {
       return { ready: async () => {}, close: () => { entry.closed = true } }
     },
   }) }
-  const props = reactive({ apiBase: base, automationId: automation().id, active, selectedSessionId: '', enabled: true })
+  const pendingEditor = { id: 'pending', label: 'Automation', projectId: 'a' }
+  const props = reactive({ apiBase: base, automationId: automation().id, active, selectedSessionId: '', enabled: true,
+    pendingEditor: pendingEditor as typeof pendingEditor | undefined })
   const opens: string[] = []
   function component(filename: string) {
     const url = new URL(`./components/${filename}`, import.meta.url)
@@ -211,6 +213,9 @@ function mount(t: TestContext, active = true, withSidebar = false) {
         },
       }) }
       if (id === 'vue-router') return { RouterLink: defineComponent({ props: ['to'], setup: (props, { slots }) => () => h('a', { 'data-route': JSON.stringify(props.to) }, slots.default?.()) }) }
+      if (id.endsWith('/EditorViewHost.vue')) return { default: defineComponent({
+        setup: (_, { slots }) => () => h('editor-host', slots.default?.()),
+      }) }
       if (id.endsWith('/TreeRow.vue')) return { default: component('TreeRow.vue') }
       if (id.endsWith('/AutomationConversationInfo.vue')) return { default: component('AutomationConversationInfo.vue') }
       if (id === '../composables/useAutomationConversation.ts') return automationConversationModule
@@ -509,6 +514,28 @@ test('previous, next and current select sessions without accumulating open run t
   assert.deepEqual(view.opens, ['web:run-second', 'web:run-third', 'web:run-second', 'web:run-first'])
   assert.equal(view.state().position.historical, false)
   assert.equal(view.nodes().some(node => node.props.role === 'tab'), false)
+})
+
+test('leaving a pending automation never inserts a second workspace or opens a late run', async t => {
+  const view = mount(t)
+  await settle()
+  const editor = view.props.pendingEditor
+  const placeholder = () => view.nodes().find(node => node.props.class === 'automation-empty')
+  assert.equal(placeholder()?.parent?.type, 'editor-host')
+  view.props.pendingEditor = undefined
+  await nextTick()
+  assert.ok(!placeholder())
+  assert.ok(view.requests.find(request => request.url.pathname.endsWith('/runs'))?.signal.aborted)
+  view.finish()
+  await settle()
+  assert.equal(view.props.selectedSessionId, '')
+  assert.doesNotMatch(view.text(), /Loading conversation|No saved runs/)
+  view.props.pendingEditor = editor
+  await settle()
+  assert.equal(view.requests.length, 4)
+  view.finish(2)
+  await settle()
+  assert.equal(view.props.selectedSessionId, run().sessionId)
 })
 
 test('history refresh failures preserve the selected conversation and expose retry inline', async t => {
