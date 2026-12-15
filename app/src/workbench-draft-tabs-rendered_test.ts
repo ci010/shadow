@@ -103,6 +103,9 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
           if (path === '/api/app/model-defaults') return json({ model: 'app-default@demo', temperature: 0.5, reasoningEffort: 'high',
             overrides: { model: 'app-default@demo' }, inherited: { model: 'built-in', temperature: 0.7 } })
           if (/\/status$/.test(path)) return json({ state: 'ready' })
+          if (path === '/projects/d/api/folders') return json({ folders: Array.from({ length: 24 }, (_, i) => ({
+            id: `repo-${i}`, name: `Repository ${i}`, path: `/synthetic/repo-${i}`, projectId: 'd', createdAt: '2026-01-01',
+          })) })
           if (path.endsWith('/api/folders')) return json({ folders })
           if (path.endsWith('/api/sessions/summary')) return json({ sessions, nodes: [] })
           if (path.endsWith('/api/sessions/stages')) return json({ activity: {} })
@@ -363,11 +366,33 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await key('Enter');await wait(choosing);await fill('Fourth');
       await wait('document.querySelectorAll(".compose-first [role=option]").length===1');
       await key('Escape');await wait(composing);
+      // Loading, switching between short and long lists, and clearing must not recenter the draft.
+      const draftBounds=()=>run(\`['.draft-heading','.compose-projects','.composer-box','.reference-composer'].map(selector=>{
+        const {x,y,width,height}=document.querySelector('.compose-first '+selector).getBoundingClientRect();
+        return [x,y,width,height];
+      })\`);
+      const initialBounds=await draftBounds();
+      const cardA='.compose-projects [data-project-id="a"]';
+      await run('window.fixture.holdFolder=true');await click(cardA);
+      await wait('window.fixture.resumeFolder && document.querySelector(".compose-workspaces [role=status]")');
+      assert.deepEqual(await draftBounds(),initialBounds);
+      await run('window.fixture.resumeFolder();delete window.fixture.resumeFolder');
+      await wait('document.querySelectorAll(".workspace-row").length===2');
+      assert.deepEqual(await draftBounds(),initialBounds);
       await click('.project-card[data-project-id="d"]');await wait(composing);
+      await wait('document.querySelectorAll(".workspace-row").length===24');
+      assert.deepEqual(await draftBounds(),initialBounds);
+      assert.ok(await run(\`(()=>{
+        const list=document.querySelector('.compose-workspaces .workspace-list'),pane=list.closest('.compose-first');
+        list.scrollTop=list.scrollHeight;
+        return list.clientHeight>180 && list.scrollTop>0 && pane.scrollHeight===pane.clientHeight;
+      })()\`));
+      await click('.workspace-row[data-folder-id="repo-23"]');await wait(composing);
+      assert.deepEqual(await draftBounds(),initialBounds);
       assert.equal(await run('document.querySelector(".project-card[aria-pressed=true]").dataset.projectId'),'d');
       assert.equal(await run('window.fixture.sends.length'),2);
       await click('.project-card[aria-pressed=true]');await wait('!document.querySelector(".compose-workspaces")');
-      const cardA='.compose-projects [data-project-id="a"]';
+      assert.deepEqual(await draftBounds(),initialBounds);
       const alpha='.workspace-row[data-folder-id="folder-1"]';
       await selectModel('other@demo');
       await click(cardA);await wait(composing);

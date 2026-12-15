@@ -72,14 +72,14 @@ function detail(folder: FolderRecord) {
 </template>
 
 <style scoped>
-.compose-workspaces { container-type: inline-size; flex: none; width: calc(100% - 40px); max-width: var(--conversation-max-width); margin: 0 auto; font-size: 12px; line-height: 1.5; color: var(--c-text-secondary); }
+.compose-workspaces { container-type: inline-size; display: flex; flex-direction: column; min-height: 0; width: calc(100% - 40px); max-width: var(--conversation-max-width); margin: 0 auto; font-size: 12px; line-height: 1.5; color: var(--c-text-secondary); }
 .workspace-heading { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .selection { min-width: 0; margin-left: auto; color: var(--c-primary); }
 [role="alert"] { color: var(--c-error); overflow-wrap: anywhere; }
 button { min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-primary); font: inherit; cursor: pointer; }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 button:disabled { opacity: .55; cursor: not-allowed; }
-.workspace-list { max-height: clamp(88px, 22dvh, 180px); overflow-y: auto; }
+.workspace-list { min-height: 108px; overflow-y: auto; }
 .workspace-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: start; color: var(--c-text-secondary); }
 .workspace-row [aria-hidden] { flex: none; font-size: 16px; }
 .workspace-name { max-width: 42%; color: var(--c-text); font-size: 13px; font-weight: 500; }
@@ -98,7 +98,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   .workspace-row > .i-lucide-check { grid-column: 3; grid-row: 1 / 3; }
 }
 @media (max-width: 700px), (pointer: coarse) {
-  button, .workspace-row { min-height: 44px; }
+  button, .workspace-heading, .workspace-row { min-height: 44px; }
 }
 @media (max-width: 700px) {
   .compose-workspaces { width: calc(100% - 24px); }

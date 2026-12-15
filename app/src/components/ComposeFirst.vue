@@ -227,15 +227,21 @@ function editorKeydown(event: KeyboardEvent) {
         <p v-else>{{ t('Selecting a project sends the message.') }}</p>
       </div>
     </div>
-    <ComposeWorkspaces v-if="project" :key="project.id" :api-base="apiBase" :project-id="project.id"
-      :active="active" :busy="busy" :selected="resolved?.folder" @select="chooseFolder" />
+    <div class="workspace-slot">
+      <ComposeWorkspaces v-if="project" :key="project.id" :api-base="apiBase" :project-id="project.id"
+        :active="active" :busy="busy" :selected="resolved?.folder" @select="chooseFolder" />
+    </div>
     <ImageViewer v-if="preview" :image="preview" @close="preview = undefined" />
   </section>
 </template>
 
 <style scoped src="./chat-composer.css"></style>
 <style scoped>
-.compose-first { display: flex; flex-direction: column; justify-content: safe center; flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow-y: auto; padding: 40px 0 80px; }
+.compose-first { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow-y: auto; scrollbar-gutter: stable; padding: 40px 0 24px; }
+/* Split spare height around the draft, giving the workspace slot a head start
+   even when empty. Its contents never participate in centering. */
+.compose-first::before { content: ''; flex: 1 0 0; }
+.workspace-slot { display: flex; flex-direction: column; flex: 1 1 200px; min-height: 0; }
 .chat-composer { position: relative; }
 .composer-control { display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 5px 9px; min-height: 32px; border: none; background: transparent; color: var(--c-text-secondary); font: inherit; cursor: pointer; }
 .composer-control:hover:not(:disabled), .composer-control[aria-expanded=true], .destination-menu button:hover { background: var(--c-bg-muted); color: var(--c-text); }

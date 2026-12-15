@@ -552,7 +552,8 @@ the usual editor. **Shift+Enter** inserts a line break. With multiple Projects,
 the tab. With a single Project, Enter sends there directly. You can also
 pick any Project in the single row above the editor. If the cards do not fit,
 scroll horizontally or focus a card and use the arrow keys. Its optional
-Workspace list appears below the editor. Changing Projects clears the Workspace,
+Workspace list fills the space below the editor without moving the input box.
+Scroll the list to see more Workspaces. Changing Projects clears the Workspace,
 not the message or attachments. No model routes the message; the active tab's
 Project and folder are not inherited.
 
