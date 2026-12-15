@@ -8,6 +8,8 @@ export interface NativeMedia {
   kind: 'audio' | 'video'
   /** Execution role only, for diagnostics; never a device identifier or path. */
   device?: 'main' | 'child'
+  /** Set when the original source can no longer serve the bound revision. */
+  invalidated?: boolean
   read(request: MediaRequest, signal?: AbortSignal): Promise<MediaReply>
 }
 
@@ -19,9 +21,10 @@ export const mediaLimits = {
 
 export type MediaRequest =
   | { kind: 'audio' }
-  | { kind: 'metadata' }
+  | { kind: 'metadata', pin?: true }
   | {
     kind: 'read'
+    revision?: string
     start_seconds: number
     end_seconds: number
     modalities: ('frames' | 'audio')[]
@@ -35,7 +38,8 @@ export type MediaRequest =
 export type MediaReply =
   | { kind: 'audio-only' }
   | { kind: 'audio'; audio_url: string }
-  | { kind: 'metadata'; duration_seconds: number; width: number; height: number; source_fps: number; has_audio: boolean }
+  | { kind: 'source-changed' }
+  | { kind: 'metadata'; revision?: string; duration_seconds: number; width: number; height: number; source_fps: number; has_audio: boolean }
   | {
     kind: 'read'
     frames?: { timestamp_seconds: number; image_url: string }[]
@@ -44,16 +48,23 @@ export type MediaReply =
 
 /** Resolve ambiguous containers before selecting the Responses content type. */
 export async function prepareNativeMedia(kind: NativeMedia['kind'], read: NativeMedia['read'], signal: AbortSignal): Promise<NativeMedia> {
-  const info = kind === 'video' ? await read({ kind: 'metadata' }, signal) : undefined
+  const info = kind === 'video' ? await read({ kind: 'metadata', pin: true }, signal) : undefined
   const initial = info?.kind === 'metadata' ? info : await read({ kind: 'audio' }, signal)
   if (initial.kind !== 'metadata' && initial.kind !== 'audio') throw new Error('Invalid media input.')
-  return {
+  if (initial.kind === 'metadata' && !initial.revision) throw new Error('Video source revision unavailable; update the decoding device.')
+  const source: NativeMedia = {
     kind: initial.kind === 'metadata' ? 'video' : 'audio',
     async read(request, abort) {
       abort?.throwIfAborted()
+      if (source.invalidated) throw new Error('Video source changed. Read again.')
       if (request.kind === initial.kind) return initial
-      if (initial.kind === 'metadata' && request.kind === 'read') return read(request, abort)
+      if (initial.kind === 'metadata' && request.kind === 'read') {
+        const reply = await read({ ...request, revision: initial.revision }, abort)
+        if (reply.kind === 'source-changed') source.invalidated = true
+        return reply
+      }
       throw new Error('Unexpected media request.')
     },
   }
+  return source
 }

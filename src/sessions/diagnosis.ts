@@ -177,15 +177,16 @@ function safeMetrics(attributes: Record<string, unknown>, counts: readonly strin
 function nativeMetrics(attributes: Record<string, string>) {
   const metrics = safeMetrics(attributes, ['round', 'attempt', 'call', 'audioInputs', 'outputs', 'bytes',
     'durationMs', 'httpStatus', 'inputTokens', 'outputTokens', 'readRequests', 'metadataRequests',
-    'startSeconds', 'endSeconds', 'fps', 'frames', 'width', 'height', 'durationSeconds', 'audioSeconds'])
+    'startSeconds', 'endSeconds', 'fps', 'sourceFps', 'frames', 'width', 'height', 'durationSeconds', 'audioSeconds',
+    'crop.x', 'crop.y', 'crop.width', 'crop.height', 'size.width', 'size.height'])
   for (const [key, allowed] of Object.entries({
     tool: ['video_read', 'video_metadata'], execution: ['client'], device: ['main', 'child'],
     status: ['completed', 'failed', 'aborted'], reason: ['binding', 'request', 'decode', 'result'],
     compression: ['gzip', 'identity'], modalities: ['frames', 'audio', 'frames,audio', 'audio,frames'],
     hasAudio: ['true', 'false'], audio: ['true', 'false'],
   })) if (allowed.includes(attributes[key])) metrics[key] = attributes[key]
-  if (/^video_[1-8]$/.test(attributes.videoId)) metrics.videoId = attributes.videoId
-  if (attributes.videos === '' || /^video_[1-8](,video_[1-8]){0,7}$/.test(attributes.videos)) metrics.videos = attributes.videos
+  if (/^video_[1-9]\d{0,7}$/.test(attributes.videoId)) metrics.videoId = attributes.videoId
+  if (attributes.videos === '' || /^video_[1-9]\d{0,7}(,video_[1-9]\d{0,7}){0,7}$/.test(attributes.videos)) metrics.videos = attributes.videos
   return metrics
 }
 

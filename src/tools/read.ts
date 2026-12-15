@@ -230,7 +230,8 @@ async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<s
   })
   const title = `${actual === 'audio' ? 'Audio' : 'Video'} from ${JSON.stringify(args.path)}`
   return transientToolResult([{ type: 'text', text: `${title} attached for this inference.` }],
-    `${title} (native media not retained; read again to inspect).`)
+    actual === 'video' ? `${title} prepared for native inspection. Use only current video references.`
+      : `${title} (native media not retained; read again to inspect).`)
 }
 
 export class ReadTool implements Tool<ToolResult> {

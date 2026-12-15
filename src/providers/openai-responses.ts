@@ -3,6 +3,7 @@ import { estimateUsageCost } from './cost.ts'
 import { nativeMediaRoute, type NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
 import { NativeToolTrace } from './native-tool-trace.ts'
+import type { NativeVideoTurn } from './native-video-turn.ts'
 import { observeResponseMode } from './request-meter.ts'
 import { emitDelta } from './streaming.ts'
 import { httpFailure, safeProviderCode } from './http-failure.ts'
@@ -138,9 +139,10 @@ function outputItem(value: unknown, provider?: string): ResponsesOutputItem {
   return invalid('unsupported output item')
 }
 
-function input(messages: ChatMessage[], provider: string | undefined, model: string): unknown[] {
+function input(messages: ChatMessage[], provider: string | undefined, model: string, video?: NativeVideoTurn): unknown[] {
   const result: unknown[] = []
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
+    video?.replayBefore(index, result)
     const state: unknown = message.provider_state
     if (message.role === 'assistant' && (provider === 'copilot' || provider === 'deepseek') &&
       object(state) && state.provider === provider && state.model === model) {
@@ -198,6 +200,7 @@ function input(messages: ChatMessage[], provider: string | undefined, model: str
       }
     }
   }
+  video?.replayBefore(messages.length, result)
   return result
 }
 
@@ -413,8 +416,10 @@ function responseUsage(value: ObjectValue): LLMResponse['usage'] {
 }
 
 interface ResponsesParams {
+  nativeVideoTurn?: NativeVideoTurn
   nativeMedia?: readonly NativeMedia[]
   onNativeMediaRound?: () => void
+  assertNativeMediaCurrent?: () => void
   url: string
   apiKey: string
   headers?: Record<string, string>
@@ -437,7 +442,10 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
     'llm.provider': params.providerName ?? 'unknown', 'llm.model': params.model,
     'llm.input_messages': params.messages.length, 'llm.input_tools': params.tools.length,
   })
-  const items = input(params.messages, params.providerName, params.model)
+  const native = nativeMediaRoute(params.providerName, params.model)
+  const video = params.nativeVideoTurn
+  if (video && (!native || !params.nativeMedia?.length)) throw new Error('Video replay requires active Copilot video bindings')
+  const items = input(params.messages, params.providerName, params.model, video)
   const body: ObjectValue = {
     model: params.model, input: items,
     stream: true, store: false,
@@ -455,7 +463,6 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
     params.url === 'https://api.deepseek.com/responses' && params.tools.some(tool => tool.function.name === 'search')
   // Copilot requires a top-level video_read declaration, not a tool_search_output.
   // Keep the wire schema stable; only current input references bind executable tools.
-  const native = nativeMediaRoute(params.providerName, params.model)
   if (params.tools.length || native) body.tools = [
     ...params.tools.map(({ function: fn }) => ({
       type: 'function', name: fn.name,
@@ -466,13 +473,14 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
     ...(nativeWeb ? [{ type: 'web_search' }] : []),
     ...(native ? [{ type: 'video_read', execution: 'client' }] : []),
   ]
-  const diagnostics = native ? new NativeToolTrace() : undefined
+  const diagnostics = native ? new NativeToolTrace(video) : undefined
   if (!params.nativeMedia?.length) {
     return dispatch(body, params, result => finalResponse(result, params.model, params.providerName), diagnostics)
   }
   if (!diagnostics || !params.providerName) throw new Error('Native Responses media requires Copilot gpt-6.3-astra')
-  const media = new ResponsesMedia(diagnostics)
+  const media = new ResponsesMedia(diagnostics, video)
   await media.attach(items, params.nativeMedia, params.signal)
+  const exchangeStart = items.length
   let usage: LLMResponse['usage']
   let missingUsage = false
   for (;;) {
@@ -484,14 +492,14 @@ export async function openaiResponses(params: ResponsesParams): Promise<LLMRespo
       const priced = estimateUsageCost(params.providerName, params.model, roundUsage)
       usage = addTokenUsage(usage ?? null, priced) ?? undefined
     } else missingUsage = true
-    if (!await media.advance(items, result.output, item => outputItem(item, params.providerName), params.signal)) {
+    if (!await media.advance(items, result.output, item => outputItem(item, params.providerName), params.signal, params.onNativeMediaRound)) {
       const final = finalResponse(result, params.model, params.providerName)
       final.contextUsage = final.usage
       final.usage = usage && missingUsage ? { ...usage, costIncomplete: true } : usage
+      video?.retain(items.slice(exchangeStart))
       return final
     }
     params.signal?.throwIfAborted()
-    params.onNativeMediaRound?.()
   }
 }
 
@@ -499,6 +507,7 @@ async function dispatch<T>(body: ObjectValue, params: ResponsesParams, parse: (r
   const prepared = await prepareRequestBody(body, params.requestCompression, params.signal)
   const startAttempt = diagnostics?.prepare(prepared.stats)
   return withProviderRetry(async () => {
+    if (params.nativeMedia?.length) params.assertNativeMediaCurrent?.()
     const finish = startAttempt?.()
     let httpStatus: number | undefined
     let result: ReturnType<typeof completed> | undefined

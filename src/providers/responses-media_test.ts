@@ -137,7 +137,9 @@ test('unbound ids, duplicate calls and out-of-range requests never reach decoder
 test('abort and inference budget prevent the next request', async t => {
   const { requests } = fixture(t, [reply([read]), reply([metadata])])
   const controller = new AbortController()
+  let decodes = 0
   const video: NativeMedia = { kind: 'video', async read(_, signal) {
+    decodes++
     if (signal === controller.signal) controller.abort()
     return { kind: 'metadata', ...meta }
   } }
@@ -145,6 +147,7 @@ test('abort and inference budget prevent the next request', async t => {
   await assert.rejects(openaiResponses({ ...params, signal: controller.signal }), { name: 'AbortError' })
   await assert.rejects(openaiResponses({ ...params, onNativeMediaRound() { throw new Error('budget') } }), /budget/)
   assert.equal(requests.length, 2)
+  assert.equal(decodes, 1, 'no second decode without continuation budget')
 })
 
 test('limits bound the entire stateless exchange', async t => {
@@ -206,7 +209,8 @@ test('native diagnostics separate declaration, requested operations, execution a
   assert.equal(log[4].attributes.outputs, '1')
   assert.equal(log[5].attributes.readRequests, '1')
   assert.deepEqual(log[6].attributes, { round: '2', call: '2', tool: 'video_read', videoId: 'video_2', device: 'child',
-    startSeconds: '0', endSeconds: '1', modalities: 'frames,audio', fps: '1' })
+    startSeconds: '0', endSeconds: '1', modalities: 'frames,audio', fps: '1',
+    'crop.x': '2', 'crop.y': '4', 'crop.width': '110', 'crop.height': '86', 'size.width': '64', 'size.height': '48' })
   assert.equal(log[7].attributes.frames, '1')
   assert.equal(log[7].attributes.audio, 'true')
   assert.equal(log[8].attributes.outputs, '1')
@@ -230,7 +234,8 @@ test('native diagnostics separate declaration, requested operations, execution a
   await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [abort], signal: controller.signal })), { name: 'AbortError' })
   assert.equal(events().at(-1)?.attributes.status, 'aborted')
   await assert.rejects(chat(() => openaiResponses({ ...defaults, nativeMedia: [video], onNativeMediaRound() { throw new Error('budget') } })), /budget/)
-  assert.equal(events().at(-1)?.name, 'native_tool.end') // no fictitious dispatch
+  assert.deepEqual(events().map(e => e.name), ['provider.round.start', 'provider.round.end']) // no unreturnable decode
+  assert.equal(events()[1].attributes.metadataRequests, '1')
 
   const clipped: NativeMedia = { kind: 'video', device: 'main', async read() {
     const audio_url = 'data:audio/wav;base64,' + Buffer.alloc(44 + 16000).toString('base64')

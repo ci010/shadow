@@ -475,7 +475,9 @@ Current remote support is deliberately limited:
 - Copilot GPT-6.3 Astra can also `read` [audio/video](media-attachments.md) on
   Main or an approved Child. The decoder runs on the device holding the file;
   use a direct call without paging, flags or encoding. Update both runtimes for
-  Child reads. Media for a single inference is not replayed from stored history.
+  Child reads. Video bindings and bounded observations survive ordinary tools
+  within the turn; standalone audio lasts one inference. Stored video receipts
+  cannot reopen media. Update Main and Child together for pinned video reads.
 
 `write` records the selected node/workdir and Folder ID with its historical edit, including
 remote writes from an ordinary local session. `read` on the receipt’s `patchPath` reads the

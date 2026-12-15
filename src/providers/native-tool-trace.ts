@@ -1,5 +1,6 @@
 import { trace, type Attributes } from '@opentelemetry/api'
 import type { ProviderRequestStats } from './provider.ts'
+import type { NativeVideoTurn } from './native-video-turn.ts'
 
 const elapsed = (start: number) => Math.round(performance.now() - start)
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -15,6 +16,8 @@ export class NativeToolTrace {
   private outputs = 0
   private readonly videos = new Map<string, 'main' | 'child' | undefined>()
   private audioInputs = 0
+
+  constructor(private readonly turn?: NativeVideoTurn) {}
 
   video(id: string, device?: 'main' | 'child') { this.videos.set(id, device) }
   audio() { this.audioInputs++ }
@@ -61,14 +64,26 @@ export class NativeToolTrace {
       if (typeof start_seconds === 'number' && Number.isFinite(start_seconds)) attrs.startSeconds = start_seconds
       if (typeof end_seconds === 'number' && Number.isFinite(end_seconds)) attrs.endSeconds = end_seconds
       if (Array.isArray(modalities) && modalities.length <= 2 && modalities.every(m => m === 'frames' || m === 'audio')) attrs.modalities = modalities.join(',')
-      if (record(frames) && typeof frames.fps === 'number' && Number.isFinite(frames.fps)) attrs.fps = frames.fps
+      if (record(frames)) {
+        if (typeof frames.fps === 'number' && Number.isFinite(frames.fps)) attrs.fps = frames.fps
+        for (const field of ['crop', 'size']) {
+          const bounds = frames[field]
+          if (!record(bounds)) continue
+          for (const key of field === 'crop' ? ['x', 'y', 'width', 'height'] : ['width', 'height']) {
+            const n = count(bounds[key])
+            if (n !== undefined) attrs[`${field}.${key}`] = n
+          }
+        }
+      }
     }
     this.span?.addEvent('native_tool.start', attrs)
     return (status: 'completed' | 'failed' | 'aborted', result: {
       reason?: 'binding' | 'request' | 'decode' | 'result'
       frames?: number, audio?: boolean, audioSeconds?: number, bytes?: number
-      width?: number, height?: number, durationSeconds?: number, hasAudio?: boolean
+      width?: number, height?: number, durationSeconds?: number, hasAudio?: boolean, sourceFps?: number
     }) => {
+      // Same allowlisted facts for append-only context, even with OTel disabled.
+      this.turn?.observe(attrs, { status, ...result })
       this.span?.addEvent('native_tool.end', { ...identity, status, durationMs: elapsed(start), ...result })
       // Includes the protocol's recoverable "unavailable" output. Only a subsequent
       // round.start proves a dispatch was attempted; round.end records its outcome.

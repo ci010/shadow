@@ -8,6 +8,7 @@ import { AggregatedProvider } from '../providers/aggregated.ts'
 import type { ChatMessage, LLMProvider } from '../providers/provider.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { ReadTool } from '../tools/read.ts'
+import { transientToolResult } from '../tools/tool.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
 import { BaseSession } from './base-session.ts'
@@ -46,14 +47,15 @@ test('only session-private uploads become attachments; arbitrary file paths stay
 }))
 
 class MediaSession extends BaseSession {
-  async send(path?: string, spec = llm.model) {
+  protected override followUpFinalAllowed() { return true }
+  async send(path?: string, spec = llm.model, selfCheck = false) {
     const context = { channel: 'web', chatId: 'av', messageId: 'turn', senderId: 'fixture' }
     const input = channelMessageInput({ ...context, content: 'Listen, then read again.', timestamp: new Date().toISOString(), media: path ? [path] : [] })
     assert.equal(input.kind, 'message')
     await this.appendMessages(llm, await this.buildInputMessage(input, this.workspace))
     const signal = new AbortController().signal
     return this.runLlmLoop({ ...context, sessionId: this.id, physicalSessionId: this.physicalSessionId,
-      tools: this.tools, signal }, { ...llm, model: spec }, signal)
+      tools: this.tools, signal }, { ...llm, model: spec }, signal, undefined, undefined, selfCheck ? 'self_check' : undefined)
   }
 }
 const hasFFmpeg = /^\s+fd\s*$/m.test(spawnSync('ffmpeg', ['-v', 'error', '-protocols'], { encoding: 'utf8' }).stdout ?? '')
@@ -136,3 +138,44 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       } finally { store.close?.() }
     }))
 }
+
+test('human reply exits the self-check ceiling; video rounds still respect explicit host limits', async () =>
+  withTempWorkspace(async home => {
+    const store = new JsonlSessionStore(join(home, '.sessions'))
+    await store.init()
+    const bus = new Bus()
+    const run = async (name: string, human: boolean, limit?: number) => {
+      const tools = new Tools(home)
+      const parameters = { type: 'object' as const, properties: {} }
+      tools.register({ name: 'ask', description: 'fixture', parameters, async execute(_, ctx) {
+        if (human) ctx.onHumanAskAnswer?.()
+        return 'answered'
+      } })
+      tools.register({ name: 'read', description: 'fixture', parameters, async execute(_, ctx) {
+        await ctx.attachNativeMedia!(ctx.toolCallId!, async () => ({ kind: 'video', async read() { throw new Error('unused') } }))
+        return transientToolResult([{ type: 'text', text: 'video' }], 'prepared')
+      } })
+      const scope = new SessionTools(tools, home)
+      scope.inferenceRequestLimit = limit
+      let requests = 0
+      const provider: LLMProvider = { name: 'copilot', listModels: () => [model], async chat(_, __, options) {
+        requests++
+        if (!human || requests <= 2) return { content: null, toolCalls: [{
+          id: `call${requests}`, name: !human || requests === 1 ? 'ask' : 'read', arguments: {},
+        }] }
+        assert.ok(options.nativeVideoTurn?.active)
+        for (let round = 0; round < 7; round++) options.onNativeMediaRound!()
+        return { content: 'done', toolCalls: [] }
+      } }
+      const sessionId = `web:${name}`
+      const session = new MediaSession(home, sessionId, { sessionId, segmentIndex: 0, mode: 'session' }, [],
+        new AggregatedProvider(new Map([['account', provider]]), 'account'), scope, bus, store)
+      try { return await session.send(undefined, llm.model, true) }
+      finally { assert.equal(requests, human ? 3 : 8) }
+    }
+    try {
+      assert.equal(await run('answered', true), 'done')
+      await assert.rejects(run('bounded', true, 9), /budget exhausted/)
+      await assert.rejects(run('unattended', false), /self-check did not settle/)
+    } finally { store.close?.(); bus.stopAll() }
+  }))

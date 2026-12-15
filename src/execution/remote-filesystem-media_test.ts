@@ -81,6 +81,13 @@ test('granted Child decodes metadata, frames and multi-chunk WAV with filesystem
   const clip = await media(target, 'clip.mp4', { kind: 'read', start_seconds: 0, end_seconds: 1,
     modalities: ['frames', 'audio'], frames: { fps: 2 } })
   assert.ok(clip.kind === 'read' && clip.frames?.length === 2 && clip.audio)
+  const pinned = await media(target, 'clip.mp4', { ...metadata, pin: true })
+  assert.ok(pinned.kind === 'metadata' && pinned.revision?.length === 64)
+  const request = { kind: 'read' as const, revision: pinned.revision, start_seconds: 0, end_seconds: 1,
+    modalities: ['frames' as const], frames: { fps: 1 } }
+  assert.equal((await media(target, 'clip.mp4', request)).kind, 'read')
+  await writeFile(join(folders, 'clip.mp4'), 'replacement')
+  assert.deepEqual(await media(target, 'clip.mp4', request), { kind: 'source-changed' })
   const audio = await media(target, 'tone.wav', { kind: 'audio' })
   assert.ok(audio.kind === 'audio' && audio.audio_url.length > 256 * 1024)
 })

@@ -591,11 +591,18 @@ export class CopilotProvider implements LLMProvider {
           signal: options.signal,
         }
         const result = endpoint === '/responses'
-          ? await openaiResponses({ ...request, nativeMedia: options.nativeMedia, onNativeMediaRound: () => {
-            continued = true
-            this.assertRevision(revision)
-            options.onNativeMediaRound?.()
-          } })
+          ? await openaiResponses({
+            ...request, nativeMedia: options.nativeMedia, nativeVideoTurn: options.nativeVideoTurn,
+            assertNativeMediaCurrent: () => {
+              this.assertRevision(revision)
+              options.assertNativeMediaCurrent?.()
+            },
+            onNativeMediaRound: () => {
+              continued = true
+              this.assertRevision(revision)
+              options.onNativeMediaRound?.()
+            },
+          })
           : await openaiChat({ ...request, temperature: options.temperature ?? 0.7 })
         // Media rounds have already been priced individually at their respective tiers.
         if (!media && result.usage) result.usage = estimateUsageCost(this.name, result.model ?? model, result.usage)

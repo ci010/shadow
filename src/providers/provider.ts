@@ -172,7 +172,11 @@ export interface ChatMessage {
 export interface LLMProviderOptions {
   /** Live, turn-scoped input. Never included in messages, captures or session logs. */
   nativeMedia?: readonly import('./native-media.ts').NativeMedia[]
-  /** Additional client-side video tool round trips consume the same inference budget. */
+  /** Host-owned positional replay and bindings, never reconstructed from messages. */
+  nativeVideoTurn?: import('./native-video-turn.ts').NativeVideoTurn
+  /** Recheck execution authority before dispatch, including retries after decoding. */
+  assertNativeMediaCurrent?: () => void
+  /** Reserve a continuation before the next client video request. */
   onNativeMediaRound?: () => void
   model: string
   maxTokens?: number

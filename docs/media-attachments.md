@@ -30,9 +30,14 @@ starting a fresh segment restores it. Old snapshots are history, not permission.
 Copilot Responses requires a top-level client `video_read` declaration. Shadow
 keeps that schema fixed on this route for text, audio and video. Only current
 video references dynamically bind handlers; they are not persistent `invoke_tool`
-tools. A `read` receipt stays identical on replay. Media and video exchanges are
-appended **after** the durable input and disappear on the next inference. This
-preserves the common prefix, not the temporary suffix or a cache hit guarantee.
+tools. During the same agent turn a video remains available across ordinary
+function calls. Shadow appends `runtime-context-native-video` records for new
+references, paired native calls and local results (interval, modalities, frame
+count, audio duration when available, or failure stage), and cache drops.
+These are historical facts, not user input, proof of understanding, or authority
+to open a path. They use the existing JSONL and SQLite message format; older
+records need no migration. See [Diagnosis](diagnostics.md#native-video-calls)
+for transport attempts and acknowledgments.
 
 Install FFmpeg and FFprobe with the `fd` input protocol on the decoding device
 and make both available on the Shadow process PATH. Main decodes private Web
@@ -44,15 +49,26 @@ that device, but the requested media **is sent to Copilot**:
 - For video, the client supplies a temporary `input_video_reference`. Native
   `video_read` requests can retrieve metadata, timestamped JPEG frames (including
   cropping and scaling), audio or both. They cannot choose another file path.
-- Only the current logical inference can use these capabilities. Follow-ups may
-  need another `read` or attachment. For a Web upload, use `v:uploads/<filename>`
-  without a workspace selector, including in Child-backed chats. This resolves
-  only that session's private upload. Captures and durable history contain text
-  references, not the decoded payloads or client video replay. Original uploads
-  are still files in private session storage. Video rounds consume inference
-  budget; their token costs are priced individually and added to the answer.
+- Standalone audio lasts one logical inference. Video references and complete
+  native exchanges (including decoded frames/audio) are replayed in place in
+  memory during this turn. Replayed media is **sent again** to Copilot and can
+  count toward input tokens; a prefix cache hit is not guaranteed. The 12 MiB
+  serialized exchange cache drops whole oldest exchanges or skips an oversized
+  one. A receipt is not a substitute for the missing audio or frames.
+- Turn exit, cancellation, compaction, workdir change or a full attachment set
+  releases active bindings. A new request for a changed file revision is refused
+  and the bindings are retired after the exchange. Update Main and Child together:
+  the decoder must support pinned metadata. Reopen explicitly with `read`; for
+  a Web attachment use `v:uploads/<filename>` without a workspace selector.
+  Neither stored history nor captures include the decoded video payloads, file
+  revision or native replay. Original uploads remain in private session storage.
+- Video continuations have a separate 16-round turn allowance; each additional
+  request still counts against explicit host request limits and unattended
+  self-check ceilings. A human answer exits self-check without resetting host
+  counters. The runtime reserves a continuation before decoding; individual
+  rounds are priced separately and added to the answer.
 
-Limits: eight attachments per inference, eight additional video rounds, 16
+Limits: eight attachments per inference, eight additional video rounds per logical inference, 16
 intermediate calls, 32 MiB of inline media URLs in total, and 16 MiB per decoded
 reply including base64. A standalone audio clip must fit in one reply (roughly
 6.5 minutes); split longer audio first. Sources are regular files up to 8 GiB.

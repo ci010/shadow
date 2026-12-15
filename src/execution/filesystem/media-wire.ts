@@ -16,9 +16,10 @@ const maxFrames = mediaLimits.frames
 
 export const mediaRequestSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('audio') }).strict(),
-  z.object({ kind: z.literal('metadata') }).strict(),
+  z.object({ kind: z.literal('metadata'), pin: z.literal(true).optional() }).strict(),
   z.object({
-    kind: z.literal('read'), start_seconds: seconds.max(mediaLimits.maxSeconds), end_seconds: seconds,
+    kind: z.literal('read'), revision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    start_seconds: seconds.max(mediaLimits.maxSeconds), end_seconds: seconds,
     modalities: z.array(z.enum(['frames', 'audio'])).min(1).max(2).refine(m => new Set(m).size === m.length),
     frames: z.object({
       fps: z.number().min(mediaLimits.minFps).max(mediaLimits.maxFps),
@@ -36,9 +37,10 @@ export const mediaRequestSchema = z.discriminatedUnion('kind', [
 
 const replySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('audio-only') }).strict(),
+  z.object({ kind: z.literal('source-changed') }).strict(),
   z.object({ kind: z.literal('audio'), audio_url: z.string() }).strict(),
   z.object({
-    kind: z.literal('metadata'), duration_seconds: seconds.positive(), ...dimensions,
+    kind: z.literal('metadata'), revision: z.string().regex(/^[0-9a-f]{64}$/).optional(), duration_seconds: seconds.positive(), ...dimensions,
     source_fps: z.number().finite().positive(), has_audio: z.boolean(),
   }).strict(),
   z.object({
@@ -74,7 +76,8 @@ export function parseMediaReply(output: string, request: MediaRequest): MediaRep
   if (Array.isArray(value?.frames) && value.frames.length > maxFrames) throw new Error('Too many media frames')
   const reply = replySchema.parse(value)
   if (reply.kind === 'audio-only' && request.kind === 'metadata') return reply
-  if (reply.kind === 'metadata' && request.kind === 'metadata' && validPixels(reply)) return reply
+  if (reply.kind === 'metadata' && request.kind === 'metadata' && validPixels(reply) && !!request.pin === !!reply.revision) return reply
+  if (reply.kind === 'source-changed' && request.kind === 'read' && request.revision) return reply
   if (reply.kind === 'audio' && request.kind === 'audio' && validWav(reply.audio_url)) return reply
   if (reply.kind === 'read' && request.kind === 'read') {
     // An audio track can be absent when frames and audio are requested together.

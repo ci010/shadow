@@ -11,7 +11,8 @@ import { DeferredCalls } from './deferred-calls.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { nativeVideoEvent, providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { NativeVideoTurn } from '../providers/native-video-turn.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
@@ -427,7 +428,10 @@ export abstract class BaseSession {
   /** Persist snapshots before use. Fail closed rather than send an event absent from recovery history. */
   protected async recordContextEvent(kind: RuntimeSnapshotKind, content: string): Promise<void> {
     const event = await runtimeContextEvent(this.messages, kind, content, this.workspace)
-    if (!event) return
+    if (event) await this.appendContextRecord(event)
+  }
+
+  private async appendContextRecord(event: ChatMessage): Promise<void> {
     const timestamp = new Date().toISOString()
     const message = { ...event, timestamp }
     await this.store.appendMessages(this.physicalSessionId, [{
@@ -474,16 +478,7 @@ export abstract class BaseSession {
       lines.push(`- Request payload: body=${stats.bodyBytes}B, wire=${stats.wireBodyBytes}B (${stats.contentEncoding}), images=${stats.imageCount}, image_base64=${stats.imageBase64Bytes}B`)
     }
     lines.push('If this failure is caused by oversized context or accumulated images, you may call `context_handoff` alone via `invoke_tool` to compact the session into a fresh segment.')
-    const message = await providerFailureEvent(lines.join('\n'), this.workspace)
-    const timestamp = new Date().toISOString()
-    const stamped = { ...message, timestamp }
-    await this.store.appendMessages(this.physicalSessionId, [{
-      role: stamped.role, content: stamped.content, name: stamped.name, timestamp,
-    }])
-    this.messages.push(stamped)
-    this.bus.emit('session.message.appended', {
-      sessionId: this.id, physicalSessionId: this.physicalSessionId, message: stamped,
-    })
+    await this.appendContextRecord(await providerFailureEvent(lines.join('\n'), this.workspace))
   }
   private isBoundedSystemTask(channel: string): boolean {
     return this.state.mode === 'task' && this.state.agentType === channel && channel === 'work-organizer'
@@ -534,7 +529,10 @@ export abstract class BaseSession {
       && this.tools.inferenceRequestLimit !== undefined
     this.trustedLearningTask = trustedLearning
     if (trustedLearning && this.tools.inferenceRequestLimit !== null) this.tools.reserveReceipt('learning_result')
-    const budget = new InferenceBudget(selfCheck ? Math.min(this.tools.inferenceRequestLimit ?? 8, 8) : this.tools.inferenceRequestLimit)
+    // Keep the unattended check ceiling separate. A real ask answer leaves
+    // self-check mode, but never resets or widens a host-imposed request cap.
+    const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
+    const checkBudget = new InferenceBudget(8)
     let contextRecoveryAttempted = false
     let timeoutRecovery: { error: ProviderHttpError; sourcePhysicalId: string } | undefined
     const recordTimeoutRecovery = async (phase: string, error: ProviderHttpError, status?: number) => {
@@ -549,7 +547,12 @@ export abstract class BaseSession {
     const transientResults = new Map<string, ContentPart[]>()
     const acceptsMedia = this.acceptsMedia(model)
     const pendingReads = new Map<string, NativeMedia>()
-    const nativeMedia: NativeMedia[] = []
+    using videos = new NativeVideoTurn()
+    const flushVideoHistory = async () => {
+      const summary = videos.drain()
+      if (summary) await this.appendContextRecord(await nativeVideoEvent(summary, this.workspace))
+    }
+    const freshMedia: NativeMedia[] = []
     let preparing = 0
     if (acceptsMedia && this.id.startsWith('web:') && executionContext.channel === 'web' && !this.state.channelBoundary) {
       const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
@@ -562,6 +565,7 @@ export abstract class BaseSession {
       try {
         const source = await prepare()
         signal.throwIfAborted()
+        if (source.kind === 'video' && videos.exhausted) throw new Error('Video inspection limit reached. Read in a new turn.')
         pendingReads.set(id, source)
       } finally { preparing-- }
     }
@@ -584,7 +588,7 @@ export abstract class BaseSession {
     }
 
     await this.ensureWorkingContext()
-    for (let i = 0; budget.hasRemaining; i++) {
+    for (let i = 0; budget.hasRemaining && (!selfCheck || checkBudget.hasRemaining); i++) {
       // Resolve at inference boundaries, not by mutating any in-flight call's context.
       const current = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup).workdir
       if (!current.available) throw new Error(`Session workdir unavailable: ${current.reason}`)
@@ -616,25 +620,34 @@ export abstract class BaseSession {
         offeredToolNames: toolDefs.map(def => def.function.name) }
       const boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
       await this.recordContextEvent('work', boundedSystemTask ? '' : workGuard?.prompt(this.id, executionContext) ?? '')
+      const canRead = toolDefs.some(def => def.function.name === 'read')
       await this.recordContextEvent('model-capabilities', modelCapabilityInstructions(
-        acceptsMedia, toolDefs.some(def => def.function.name === 'read'), !!executionContext.resolveMediaUpload,
+        acceptsMedia, canRead, !!executionContext.resolveMediaUpload,
       ))
-      // Only successfully published reads, in result order. Keep their durable text
-      // identical on the first request and replay; media goes at the wire tail only.
+      // Bind only successfully published reads. Durable receipts stay at their
+      // original positions; the live projection never resolves paths from text.
+      const changedScope = acceptsMedia && videos.checkScope(JSON.stringify([
+        this.physicalSessionId, this.state.folderId, this.state.workingContext, executionContext.cwd,
+        executionContext.remoteWorkdir?.nodeId, executionContext.remoteWorkdir?.workdirId, receiptOnly, canRead,
+      ]), this.messages)
       for (const id of transientResults.keys()) {
         const source = pendingReads.get(id)
         if (!source) continue
-        nativeMedia.push(source)
+        if (!changedScope && !receiptOnly) freshMedia.push(source)
         transientResults.delete(id)
       }
       pendingReads.clear()
-      const inferenceHistory = this.messages.slice()
-      const legacyQQ = executionContext.channel === 'qq'
-      const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
       if (acceptsMedia && this.pendingWebUploads.length) {
         const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-        nativeMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))
+        freshMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))
       }
+      const references = videos.admit(freshMedia)
+      await flushVideoHistory()
+      const inferenceHistory = this.messages.slice()
+      videos.position(inferenceHistory, references)
+      const nativeMedia = [...videos.sources, ...freshMedia.filter(source => source.kind === 'audio')]
+      const legacyQQ = executionContext.channel === 'qq'
+      const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
       transientResults.clear()
       await this.tools.boundary?.beforeInference(signal)
       if (this.tools.boundary) await this.store.saveState(this.id, this.state)
@@ -674,6 +687,7 @@ export abstract class BaseSession {
           }, inferenceMessages, toolDefs, { model, maxTokens, temperature, thinking, reasoningEffort },
           !this.state.channelBoundary && resolveAutomationSession(this.state)?.config?.source === 'learning')
           if (captureId) chatSpan.setAttribute('prompt.capture.request_id', captureId)
+          if (selfCheck) checkBudget.take()
           budget.take()
           this.providerFailure = undefined
           const response = await withRateLimitWaiting(wait => {
@@ -686,12 +700,21 @@ export abstract class BaseSession {
             if (i === 0) kickoff?.beforeInference()
             const options = { model, maxTokens, temperature, thinking, reasoningEffort }
             const dispatch = () => this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
-              ...(nativeMedia.length ? { nativeMedia: nativeMedia.slice(), onNativeMediaRound: () => {
-                signal.throwIfAborted()
-                this.tools.assertSnapshot?.()
-                this.tools.boundary?.assertCurrent()
-                budget.take(trustedLearning ? 1 : 0)
-              } } : {}),
+              ...(nativeMedia.length ? { nativeMedia, nativeVideoTurn: videos.active ? videos : undefined,
+                assertNativeMediaCurrent: () => {
+                  this.tools.assertSnapshot?.()
+                  this.tools.boundary?.assertCurrent()
+                },
+                onNativeMediaRound: () => {
+                  signal.throwIfAborted()
+                  this.tools.assertSnapshot?.()
+                  this.tools.boundary?.assertCurrent()
+                  videos.takeRound()
+                  // Native continuations are not agent iterations. Explicit host
+                  // ceilings, unattended checks and reserved receipts still apply.
+                  if (selfCheck) checkBudget.take()
+                  if (this.tools.inferenceRequestLimit != null) budget.take(trustedLearning ? 1 : 0)
+                } } : {}),
             })
             const request = draft ? draft.observe(dispatch) : dispatch()
             // Main handed this exact context to the provider adapter. This is
@@ -738,7 +761,13 @@ export abstract class BaseSession {
         timeoutRecovery = undefined
       }
       const imageTimeout = isImageRequestTimeout(response) && response.timeoutRetryExhausted === true
+      if (nativeMedia.some(source => source.invalidated)) videos.release('source-changed')
+      if (videos.exhausted) videos.release('budget')
+      if (isContextSizeError(response) || imageTimeout) videos.release('context-limit')
+      await flushVideoHistory()
       if (isContextSizeError(response) || imageTimeout) {
+        // Compaction must not silently rebind stale sources in another segment.
+        freshMedia.splice(0, freshMedia.length, ...freshMedia.filter(source => source.kind === 'audio'))
         // One forced handoff per turn, shared with 413/token-limit recovery.
         // Compaction deliberately replaces the cached prefix only AFTER retries.
         if (imageTimeout) {
@@ -770,7 +799,7 @@ export abstract class BaseSession {
         throw response
       }
 
-      nativeMedia.length = 0
+      freshMedia.length = 0
       // A premature final is not a response. Record a host wait as a native
       // tool pair (not user input), then infer again with the collected results.
       if (!response.toolCalls.length && deferredCalls.size) {

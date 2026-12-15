@@ -17,7 +17,7 @@ export function supportsNativeMedia(provider: LLMProvider, spec: string): boolea
 export function modelCapabilityInstructions(acceptsMedia: boolean, canRead: boolean, canReopen: boolean): string {
   if (!acceptsMedia) return ''
   const lines = [
-    'Native audio/video understanding is available. Inspect supplied media directly; it lasts one inference. Use video_read only with current video references.',
+    'Native audio/video understanding is available. Standalone audio lasts one inference. Video references and bounded observations can continue across tools in this turn. Only use video_read with live input video references, never old receipt IDs. Receipts describe operations, not the contents of missing media.',
   ]
   if (canRead) {
     lines.push('For understanding local or approved Child audio/video, prefer direct read over manual extraction or transcription. No paging or scripts. Read again if needed.')

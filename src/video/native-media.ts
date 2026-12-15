@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { extname } from 'node:path'
@@ -35,13 +36,16 @@ async function decoder(path: string, signal?: AbortSignal) {
   const original = await lstat(path).catch(() => { throw invalid() })
   if (!original.isFile() || !original.size || original.size > 8 * 1024 ** 3) throw invalid()
 
-  return async (binary: 'ffprobe' | 'ffmpeg', args: string[], limit: number, start?: number): Promise<Buffer> => {
+  const revision = createHash('sha256').update(JSON.stringify([
+    original.dev, original.ino, original.size, original.mtimeMs, original.ctimeMs,
+  ])).digest('hex')
+  const run = async (binary: 'ffprobe' | 'ffmpeg', args: string[], limit: number, start?: number): Promise<Buffer> => {
     signal?.throwIfAborted()
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => { throw invalid() })
     try {
       const current = await file.stat().catch(() => { throw invalid() })
       if (!current.isFile() || current.dev !== original.dev || current.ino !== original.ino ||
-          current.size !== original.size || current.mtimeMs !== original.mtimeMs) throw invalid()
+          current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) throw invalid()
       signal?.throwIfAborted()
       const argv = [
         '-v', 'error', '-max_alloc', '268435456', '-max_pixels', String(maxPixels), '-threads', '2',
@@ -83,8 +87,9 @@ async function decoder(path: string, signal?: AbortSignal) {
       await file.close()
     }
   }
+  return { run, revision }
 }
-type Run = Awaited<ReturnType<typeof decoder>>
+type Run = Awaited<ReturnType<typeof decoder>>['run']
 
 interface Stream {
   codec_type?: string
@@ -195,8 +200,10 @@ export async function decodeNativeMedia(path: string, request: MediaRequest, sig
   signal?.throwIfAborted()
   const kind = nativeMediaKind(path)
   if (!kind || (kind === 'audio' && request.kind !== 'audio')) throw new Error('Unsupported media type.')
-  const run = await decoder(path, signal)
+  const { run, revision } = await decoder(path, signal)
+  if (request.kind === 'read' && request.revision && request.revision !== revision) return { kind: 'source-changed' }
   const source = kind === 'video' ? await metadata(run) : undefined
+  if (request.kind === 'metadata' && request.pin && source?.kind === 'metadata') return { ...source, revision }
   if (request.kind === 'audio' && (!source || source.kind === 'audio-only')) {
     return { kind: 'audio', audio_url: `data:audio/wav;base64,${(await wav(run)).toString('base64')}` }
   }

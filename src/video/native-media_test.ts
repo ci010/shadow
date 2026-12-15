@@ -131,3 +131,14 @@ test('audio-only MP4 is classified by its streams before native input', integrat
   const sound = await decodeNativeMedia(path, { kind: 'audio' })
   assert.ok(sound.kind === 'audio' && wav(sound.audio_url).length > 30000)
 })
+
+test('a turn-bound video cannot mix cached metadata with a replacement file', integration, async t => {
+  const { prepareNativeMedia } = await import('../providers/native-media.ts')
+  const path = join(await temp(t), 'pin.mp4')
+  await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x64:d=1', '-c:v', 'mpeg4', path])
+  const source = await prepareNativeMedia('video', (spec, signal) => decodeNativeMedia(path, spec, signal), new AbortController().signal)
+  await writeFile(path, 'replaced after metadata')
+  assert.deepEqual(await source.read({ kind: 'read', start_seconds: 0, end_seconds: 1, modalities: ['frames'], frames: { fps: 1 } }), { kind: 'source-changed' })
+  assert.equal(source.invalidated, true)
+  await assert.rejects(source.read({ kind: 'metadata' }), /changed/)
+})
