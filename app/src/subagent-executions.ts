@@ -15,7 +15,7 @@ export function executionTraceDetail(session: SidebarSession | undefined, isCall
   const model = inference?.model ?? session?.config?.model
   const effort = inference ? inference.reasoningEffort : session?.config?.reasoningEffort
   return [
-    isCall ? t('Call · inherited context · blocking') : t('Task · fresh context · async'),
+    isCall ? t('Call · inherited context') : t('Task · fresh context · async'),
     model ? `${t('Model')}: ${model}` : undefined,
     effort ? `${t('Effort')}: ${effort}` : undefined,
   ].filter(Boolean).join(' · ') + ` ${t('· Read-only trace')}`

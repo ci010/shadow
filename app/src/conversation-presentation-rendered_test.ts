@@ -28,12 +28,13 @@ test('system events preserve hierarchy, navigation and metadata across themes an
 test('admin progress and outgoing message links navigate from the embedded primary pane', renderedOptions, t => renderConversation(t, 'admin-navigation'))
 test('received and outgoing session messages have explicit English and Chinese direction at desktop and mobile widths', renderedOptions, t => renderConversation(t, 'message-direction'))
 test('session exchanges use fixed-height preview cards with accessible animated expansion', renderedOptions, t => renderConversation(t, 'session-exchanges'))
+test('blocking and parallel call labels react to mode and locale changes', renderedOptions, t => renderConversation(t, 'call-labels'))
 test('call and task responses share five-line faded preview cards and the tool rail width', renderedOptions, t => renderConversation(t, 'response-cards'))
 test('wide asymmetric conversation keeps users right and AI cards full-width across themes and desktop/mobile', renderedOptions, t => renderConversation(t, 'reading-layout'))
 
 test('inline Ask cards render Markdown, route each control, and retain inert answers in the conversation', renderedOptions, t => renderConversation(t, 'inline-ask'))
 
-async function renderConversation(t: TestContext, scenario: 'presentation' | 'response-audience' | 'events' | 'admin-navigation' | 'message-direction' | 'session-exchanges' | 'response-cards' | 'reading-layout' | 'inline-ask' = 'presentation') {
+async function renderConversation(t: TestContext, scenario: 'presentation' | 'response-audience' | 'events' | 'admin-navigation' | 'message-direction' | 'session-exchanges' | 'call-labels' | 'response-cards' | 'reading-layout' | 'inline-ask' = 'presentation') {
   const directory = resolve(root, '.test-artifacts', `conversation-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -377,6 +378,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   if (scenario === 'admin-navigation') env.CONVERSATION_NAVIGATION_ONLY = '1'
   if (scenario === 'message-direction') env.CONVERSATION_DIRECTION_ONLY = '1'
   if (scenario === 'session-exchanges') env.CONVERSATION_EXCHANGES_ONLY = '1'
+  if (scenario === 'call-labels') env.CONVERSATION_CALL_LABELS_ONLY = '1'
   if (scenario === 'response-cards') env.CONVERSATION_RESPONSE_CARDS_ONLY = '1'
   if (scenario === 'reading-layout') env.CONVERSATION_READING_LAYOUT_ONLY = '1'
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'CONVERSATION_SCREENSHOTS']) {

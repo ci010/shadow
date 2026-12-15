@@ -60,7 +60,7 @@
           <button v-for="agent in subagents" :key="agent.sessionId" type="button" class="subagent-inspect"
             :data-subagent-id="agent.sessionId" :aria-label="t('Inspect subagent: {label}', { label: agent.label })" @click="inspect(agent.sessionId)">
             <span class="i-lucide-git-branch work-icon" aria-hidden="true" />
-            <span class="subagent-copy"><strong>{{ agent.label }}</strong><span>{{ agent.mode === 'call' ? t('Blocking call') : t('Background task') }}<template v-if="agent.agentType"> · {{ agent.agentType }}</template></span></span>
+            <span class="subagent-copy"><strong>{{ agent.label }}</strong><span>{{ agent.mode === 'call' ? t('Context call') : t('Background task') }}<template v-if="agent.agentType"> · {{ agent.agentType }}</template></span></span>
             <SessionActivity :stage="executionDisplayStage(agent, stages?.[agent.sessionId])" />
           </button>
         </div>

@@ -13,6 +13,75 @@ const result = (id: string, sessionId: string, mode = 'task', extra = {}): ToolA
   event: 'tool_result', toolCallId: id, content: JSON.stringify({ sessionId, mode, status: 'running', ...extra }),
 })
 
+const nativeCall = (id: string, args: Record<string, unknown> = { defer: true, task: 'Research' }): ToolActivityMessage => ({
+  ...call(id), toolCall: { name: 'call', arguments: args },
+})
+const reply = (id: string, value: unknown): ToolActivityMessage => ({
+  event: 'tool_result', toolCallId: id, content: typeof value === 'string' ? value : JSON.stringify(value),
+})
+const admission = (id: string) => reply(id, { status: 'deferred', sessionId: `leaf-${id}` })
+const wait = nativeCall('join', { wait: true })
+
+test('parallel launches link on admission without displaying a result or assuming failure', () => {
+  const messages = [nativeCall('a'), admission('a')]
+  const pending = inlineExecutionMessages([messages[0], nativeCall('b', { task: 'Inline' })], [], 'root', {}, true)
+  assert.equal(pending.entries.get(0)?.deferred, true)
+  assert.equal(pending.entries.get(1)?.deferred, false)
+  const live = inlineExecutionMessages(messages, [], 'root', {}, true).entries.get(0)!
+  assert.equal(live.sessionId, 'leaf-a')
+  assert.equal(live.stage, 'running')
+  assert.equal(live.output, undefined)
+  assert.equal(live.receipt, messages[1].content)
+  const graph = parseSessionGraph({ sessions: [
+    { sessionId: 'leaf-a', mode: 'call', parentSessionId: 'root', executionStatus: 'completed' },
+  ], nodes: [] })
+  assert.equal(inlineExecutionMessages(messages, graph, 'root', {}, false).entries.get(0)?.stage, 'completed')
+  const denied = inlineExecutionMessages([nativeCall('a'), reply('a', 'Error: limit')], [], 'root', {}, false)
+  assert.equal(denied.entries.get(0)?.stage, 'failed')
+  assert.equal(denied.entries.get(0)?.output, 'Error: limit')
+})
+
+test('wait folds results by child ID, preserving terminal states without a second tool or execution card', () => {
+  const messages = [nativeCall('a'), nativeCall('b'), admission('b'), admission('a'), nativeCall('c'), admission('c'), wait,
+    reply('join', { results: [
+      { sessionId: 'leaf-b', status: 'failed', error: 'Unexpected failure' },
+      { sessionId: 'leaf-c', status: 'blocked', mode: 'call', blockedReason: 'Needs input', partialWork: 'Notes' },
+      { sessionId: 'leaf-a', status: 'completed', mode: 'call', result: 'Answer' },
+    ] })]
+  const graph = parseSessionGraph({ sessions: [
+    { sessionId: 'leaf-a', mode: 'call', parentSessionId: 'root', executionStatus: 'running' },
+  ], nodes: [] })
+  const { entries, excluded } = inlineExecutionMessages(messages, graph, 'root', {}, true)
+  assert.deepEqual([...entries.keys()], [0, 1, 4])
+  assert.equal(groupToolActivity(messages, excluded).size, 0)
+  assert.equal(entries.get(0)?.stage, 'completed')
+  assert.equal(entries.get(0)?.output, 'Answer')
+  assert.equal(entries.get(1)?.stage, 'failed')
+  assert.equal(entries.get(1)?.output, 'Unexpected failure')
+  assert.equal(entries.get(4)?.blocked, true)
+  assert.equal(entries.get(4)?.output, 'Needs input')
+  assert.equal(entries.get(4)?.partialWork, 'Notes')
+  const replay = inlineExecutionMessages([...messages, wait, messages[7]], [], 'root', {}, false)
+  assert.deepEqual([...replay.entries.keys()], [0, 1, 4])
+})
+
+test('wait keeps errors and unmatched history visible but does not repeat collected output', () => {
+  const project = (value: unknown) => inlineExecutionMessages([
+    nativeCall('a'), admission('a'), wait, reply('join', value),
+  ], [], 'root', {}, false).entries
+  assert.equal(project({ results: [] }).size, 1)
+  assert.equal(project('Error: no scope').get(2)?.stage, 'failed')
+  assert.equal(project('Error: no scope').get(2)?.output, 'Error: no scope')
+  const entries = project({ results: [
+    { sessionId: 'leaf-a', status: 'cancelled', error: 'Interrupted' },
+    { sessionId: 'older', status: 'completed', result: 'Other output' },
+  ] })
+  assert.equal(entries.get(0)?.stage, 'cancelled')
+  assert.equal(entries.get(0)?.output, 'Interrupted')
+  assert.match(entries.get(2)!.output!, /Other output/)
+  assert.doesNotMatch(entries.get(2)!.output!, /Interrupted/)
+})
+
 test('an execution box exists at tool invocation before any receipt or graph record', () => {
   const timeline = inlineExecutionMessages([{ content: 'Before' }, call('a'), { content: 'After' }], [], 'root', {}, true)
   assert.deepEqual([...timeline.entries.keys()], [1])

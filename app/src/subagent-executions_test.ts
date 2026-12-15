@@ -18,7 +18,7 @@ test('read-only trace shows the recorded request, not current defaults or stale 
     inferenceDefaults: { model: 'current' },
   }), 'Task · fresh context · async · Model: used · Effort: high · Read-only trace')
   assert.equal(trace({ executionInference: { model: 'used' }, config: { reasoningEffort: 'low' } }, true),
-    'Call · inherited context · blocking · Model: used · Read-only trace')
+    'Call · inherited context · Model: used · Read-only trace')
   assert.equal(trace({ config: { model: 'legacy', reasoningEffort: 'medium' } }),
     'Task · fresh context · async · Model: legacy · Effort: medium · Read-only trace')
   assert.equal(trace({ inferenceDefaults: { model: 'current' } }), 'Task · fresh context · async · Read-only trace')

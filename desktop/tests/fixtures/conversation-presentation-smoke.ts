@@ -122,6 +122,19 @@ async function main() {
       console.log('CONVERSATION_SMOKE_OK')
       return
     }
+    if (process.env.CONVERSATION_CALL_LABELS_ONLY) {
+      await execute(`window.__showResponses()`)
+      const callLabel = `document.querySelector('[data-execution-mode="call"] .execution-copy').textContent`
+      await execute(`window.__setConversationLocale('en')`)
+      await wait(`${callLabel}.includes('Call · inherited context · blocking')`)
+      await execute(`window.__conversationFixture.executionFixtures[0].deferred = true`)
+      await wait(`${callLabel}.includes('Call · inherited context · parallel')`)
+      await execute(`window.__setConversationLocale('zh-CN')`)
+      await wait(`${callLabel}.includes('调用 · 继承上下文 · 并行')`)
+      assert.deepEqual(errors, [])
+      console.log('CONVERSATION_SMOKE_OK')
+      return
+    }
     if (process.env.CONVERSATION_RESPONSE_CARDS_ONLY) {
       await execute(`window.__showResponses()`)
       await wait(`document.querySelectorAll('.message-preview-card').length === 4`)

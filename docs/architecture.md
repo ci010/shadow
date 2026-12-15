@@ -2061,8 +2061,12 @@ Conversation controls retain **Background tasks** and **Subagents**, which appea
 when active work exists (or task inventory is unavailable) and open the same
 keyboard-accessible popup rather than a separate full-width task bar.
 Background tasks retain their scoped inventory, retry, and live refresh;
-Subagents lists active delegated tasks and nested blocking calls, with links to
+Subagents lists active delegated tasks and nested calls, with links to
 the existing execution inspector. Completed execution traces remain in history.
+Inline call cards distinguish blocking and parallel launches. A deferred receipt
+links the child without displaying a final answer; `call({wait:true})` results
+update their original cards by session ID. Collection errors and unmatched
+results remain visible even when earlier launches are outside loaded history.
 
 Sidebar conversations separately summarize active subagents from the Project's
 shared graph and activity snapshots, including while another conversation is

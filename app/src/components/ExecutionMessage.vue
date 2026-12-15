@@ -5,7 +5,7 @@
       <button class="execution-inspect trace-header" :disabled="!execution.sessionId" :aria-pressed="execution.sessionId ? !!selected : undefined"
         :aria-label="t('Inspect {mode}: {label}', { mode: execution.mode, label: execution.label })" @click.stop="emit('interact'); inspect()">
         <span class="execution-icon i-lucide-git-branch" aria-hidden="true" />
-        <span class="execution-copy"><strong>{{ execution.label }}</strong><span>{{ execution.mode === 'call' ? t('Call · inherited context · blocking') : t('Task · fresh context · async') }}<template v-if="execution.agentType"> · {{ execution.agentType }}</template><template v-if="execution.model"> · Model: {{ execution.model }}</template><template v-if="execution.effort"> · Effort: {{ execution.effort }}</template></span></span>
+        <span class="execution-copy"><strong>{{ execution.label }}</strong><span>{{ executionKind }}<template v-if="execution.agentType"> · {{ execution.agentType }}</template><template v-if="execution.model"> · Model: {{ execution.model }}</template><template v-if="execution.effort"> · Effort: {{ execution.effort }}</template></span></span>
         <span v-if="execution.blocked" class="execution-blocked">{{ t('Blocked') }}</span>
         <SessionActivity v-else :stage="execution.stage" />
         <span v-if="execution.sessionId" class="i-lucide-chevron-right execution-icon" aria-hidden="true" />
@@ -30,7 +30,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n.ts'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { isAnimatingStage } from '../session-activity.ts'
 import type { InlineExecution } from '../execution-messages.ts'
 import { vDisclosureMotion } from '../disclosure-motion.ts'
@@ -40,6 +40,11 @@ import MessagePreviewCard from './MessagePreviewCard.vue'
 const props = defineProps<{ execution: InlineExecution; selected?: boolean }>()
 const emit = defineEmits<{ inspect: [id: string]; interact: [] }>()
 const detailsOpen = ref(false)
+const executionKind = computed(() => {
+  if (props.execution.collection) return t('Call')
+  if (props.execution.mode === 'task') return t('Task · fresh context · async')
+  return props.execution.deferred ? t('Call · inherited context · parallel') : t('Call · inherited context · blocking')
+})
 function inspect() {
   if (props.execution.sessionId) emit('inspect', props.execution.sessionId)
 }
