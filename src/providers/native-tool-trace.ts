@@ -1,6 +1,5 @@
 import { trace, type Attributes } from '@opentelemetry/api'
 import type { ProviderRequestStats } from './provider.ts'
-import type { NativeVideoTurn } from './native-video-turn.ts'
 
 const elapsed = (start: number) => Math.round(performance.now() - start)
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -16,8 +15,6 @@ export class NativeToolTrace {
   private outputs = 0
   private readonly videos = new Map<string, 'main' | 'child' | undefined>()
   private audioInputs = 0
-
-  constructor(private readonly turn?: NativeVideoTurn) {}
 
   video(id: string, device?: 'main' | 'child') { this.videos.set(id, device) }
   audio() { this.audioInputs++ }
@@ -88,8 +85,6 @@ export class NativeToolTrace {
       frames?: number, audio?: boolean, audioSeconds?: number, bytes?: number
       width?: number, height?: number, durationSeconds?: number, hasAudio?: boolean, sourceFps?: number
     }) => {
-      // Same allowlisted facts for append-only context, even with OTel disabled.
-      this.turn?.observe(attrs, { status, ...result })
       this.span?.addEvent('native_tool.end', { ...identity, status, durationMs: elapsed(start), ...result })
       // Includes the protocol's recoverable "unavailable" output. Only a subsequent
       // round.start proves a dispatch was attempted; round.end records its outcome.

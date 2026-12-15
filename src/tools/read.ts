@@ -222,7 +222,7 @@ async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<s
   // Validate before publishing a successful tool result. Do not send decoded
   // content through hooks, logs, prompt capture or the JavaScript tool bridge.
   let actual = kind
-  await context.attachNativeMedia(context.toolCallId, async () => {
+  const label = await context.attachNativeMedia(context.toolCallId, async () => {
     const source = await prepareNativeMedia(kind, read, context.signal)
     actual = source.kind
     source.device = remote ? 'child' : 'main'
@@ -230,7 +230,7 @@ async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<s
   })
   const title = `${actual === 'audio' ? 'Audio' : 'Video'} from ${JSON.stringify(args.path)}`
   return transientToolResult([{ type: 'text', text: `${title} attached for this inference.` }],
-    actual === 'video' ? `${title} prepared for native inspection. Use only current video references.`
+    actual === 'video' ? `${title} prepared for native inspection (turn label: ${label}). Use only current video references.`
       : `${title} (native media not retained; read again to inspect).`)
 }
 

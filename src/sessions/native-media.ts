@@ -17,7 +17,7 @@ export function supportsNativeMedia(provider: LLMProvider, spec: string): boolea
 export function modelCapabilityInstructions(acceptsMedia: boolean, canRead: boolean, canReopen: boolean): string {
   if (!acceptsMedia) return ''
   const lines = [
-    'Native audio/video understanding is available. Standalone audio lasts one inference. Video references and bounded observations can continue across tools in this turn. Only use video_read with live input video references, never old receipt IDs. Receipts describe operations, not the contents of missing media.',
+    'Native audio/video understanding is available. Standalone audio lasts one inference. Video references and bounded observations can continue across tools in this turn. Only use video_read with live input video references. Historical tool summaries do not contain the original frames or sound.',
   ]
   if (canRead) {
     lines.push('For understanding local or approved Child audio/video, prefer direct read over manual extraction or transcription. No paging or scripts. Read again if needed.')
@@ -28,7 +28,7 @@ export function modelCapabilityInstructions(acceptsMedia: boolean, canRead: bool
 
 /** Only newly admitted Web uploads, never names parsed out of history, typed
  * messages, or arbitrary absolute paths supplied to the chat endpoint. */
-export async function privateMediaInputs(root: string, paths: readonly string[], signal: AbortSignal): Promise<NativeMedia[]> {
+export async function privateMediaInputs(root: string, paths: readonly string[], signal: AbortSignal, limit: number = mediaLimits.attachments): Promise<NativeMedia[]> {
   const result: NativeMedia[] = []
   for (const path of paths) {
     signal.throwIfAborted()
@@ -36,7 +36,7 @@ export async function privateMediaInputs(root: string, paths: readonly string[],
     if (!kind) continue
     const file = await resolvePrivateMediaUpload(root, path)
     if (!file) continue // Ordinary file references remain text; read requires a separate tool invocation.
-    if (result.length >= mediaLimits.attachments) throw new Error('Send at most eight audio or video attachments at a time.')
+    if (result.length >= limit) throw new Error('Send at most eight audio or video attachments at a time.')
     const source = await prepareNativeMedia(kind, async (request, abort) => {
       if (await resolvePrivateMediaUpload(root, path) !== file) throw new Error('Media upload is no longer available.')
       return decodeNativeMedia(file, request, abort)
@@ -45,4 +45,30 @@ export async function privateMediaInputs(root: string, paths: readonly string[],
     result.push(source)
   }
   return result
+}
+
+/** Derive a compact, non-executable observation from the recorded tool pair.
+ * Never replay preview paths, raw IDs, arbitrary strings or unknown fields. */
+export function videoObservation(name: string, args: string, result: unknown): string {
+  const fields: Record<string, number | boolean | string> = {}
+  const read = (text: unknown, keys: string[]) => {
+    if (typeof text !== 'string') return
+    let data: unknown
+    try { data = JSON.parse(text) } catch { return }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return
+    for (const key of keys) {
+      const value = (data as Record<string, unknown>)[key]
+      if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) fields[key] = value
+      if (typeof value !== 'string') continue
+      if ((key === 'videoId' && /^video_[1-9]\d{0,7}$/.test(value)) ||
+          (key === 'device' && ['main', 'child'].includes(value)) ||
+          (key === 'modalities' && ['frames', 'audio', 'frames,audio', 'audio,frames'].includes(value)) ||
+          (key === 'status' && ['completed', 'failed', 'aborted'].includes(value)) ||
+          (key === 'reason' && ['binding', 'request', 'decode', 'result', 'execution'].includes(value))) fields[key] = value
+    }
+  }
+  read(args, ['videoId', 'device', 'startSeconds', 'endSeconds', 'modalities', 'fps',
+    'crop.x', 'crop.y', 'crop.width', 'crop.height', 'size.width', 'size.height'])
+  read(result, ['status', 'reason', 'width', 'height', 'durationSeconds', 'sourceFps', 'hasAudio', 'frames', 'audio', 'audioSeconds'])
+  return `Historical ${name} (summary only): ${JSON.stringify(fields)}`
 }

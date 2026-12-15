@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { sessionWorkspacePath } from '../utils/paths.ts'
 import type { OutboundMessage } from '../bus/events.ts'
 import { join } from 'node:path'
@@ -26,9 +26,10 @@ const available = ['ffmpeg', 'ffprobe'].every(binary => {
 const model = 'gpt-6.3-astra'
 const llm = { model: `${model}@account`, contextWindow: 128_000, temperature: 0 }
 class VideoSession extends BaseSession {
-  async send(content: string, signal = new AbortController().signal) {
+  project() { return this.projectModelHistory(new AbortController().signal, false) }
+  async send(content: string, signal = new AbortController().signal, media?: string[]) {
     const context = { channel: 'web', chatId: 'video', messageId: content, senderId: 'fixture' }
-    const input = channelMessageInput({ ...context, content, timestamp: new Date().toISOString() })
+    const input = channelMessageInput({ ...context, content, media, timestamp: new Date().toISOString() })
     assert.equal(input.kind, 'message')
     await this.appendMessages(llm, await this.buildInputMessage(input, this.workspace))
     return this.runLlmLoop({ ...context, sessionId: this.id, physicalSessionId: this.physicalSessionId,
@@ -45,8 +46,9 @@ const done = { type: 'message', id: 'm', role: 'assistant', status: 'completed',
 const references = (input: any[]) => input.flatMap(i => Array.isArray(i.content) ? i.content : []).filter(i => i.type === reference.type)
 function checkHistory(items: any[]) {
   assert.doesNotMatch(JSON.stringify(items), /input_video_reference|video_(metadata|read)_call|image_url|base64,|encrypted_content|opaque-secret|private-(meta|read)|v[mr]_private/)
-  const history = JSON.stringify(items.filter(i => JSON.stringify(i.content)?.includes('runtime-context-native-video')))
-  for (const label of ['video_metadata', 'video_read', 'video_1']) assert.ok(history.includes(label), `missing ${label} in native video history`)
+  const history = JSON.stringify(items)
+  assert.doesNotMatch(history, /runtime-context-native-video/)
+  for (const label of ['video.metadata', 'video.view', 'video_1']) assert.ok(history.includes(label), `missing ${label} in native video history`)
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
@@ -87,6 +89,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await session.send('inspect')
         const [, attached, meta, first, replay, second] = inputs
         assert.deepEqual(references(attached), [reference])
+        assert.match(attached.find(item => item.type === 'function_call_output' && item.call_id === 'clip').output, /turn label: video_1/)
         assert.equal(meta.at(-1).output.width, 160)
         assert.match(first.at(-1).output.frames[0].image_url, /^data:image\/jpeg;base64,\/9j/)
         assert.deepEqual(references(replay), [reference])
@@ -107,6 +110,24 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await session.send('recap')
         assert.equal(inputs.length, 7)
         checkHistory(inputs[6])
+        const uploads = join(sessionWorkspacePath(home, sessionId), 'uploads')
+        await mkdir(uploads, { recursive: true })
+        const upload = join(uploads, 'admitted.mp4')
+        await writeFile(upload, await readFile(path))
+        const audio = join(uploads, 'sound.wav')
+        await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=0.25', audio])
+        for (const media of [[audio, upload], [upload, audio]]) {
+          await session.send('inspect newly attached clip', undefined, media)
+          const wire = inputs.at(-1)!
+          assert.deepEqual(references(wire), [reference])
+          const owner = wire.find(item => references([item]).length)
+          assert.equal(owner.role, 'user')
+          assert.match(JSON.stringify(owner), /inspect newly attached clip/)
+          assert.equal(wire.flatMap(item => item.content ?? []).filter(part => part.type === 'input_audio').length, 1)
+          assert.doesNotMatch(JSON.stringify(wire), /runtime-context-native-video|in tool-result order/)
+        }
+        await session.send('recap without new video')
+        assert.deepEqual(references(inputs.at(-1)!), [])
         const log = await Array.fromAsync(store.readSessionLog(session.physicalSessionId))
         checkHistory(log)
         const messages = log.filter(row => row.role) as unknown as ChatMessage[]
@@ -124,8 +145,28 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.deepEqual(live.map(m => m.event), Array(3).fill(['tool_call', 'tool_result']).flat())
         assert.deepEqual(live.filter(m => m.event === 'tool_result').map(m => m.content),
           messages.filter(m => m.role === 'tool' && m.name?.startsWith('video.')).map(m => m.content))
-        assert.doesNotMatch(JSON.stringify(inputs), /uploads\/native-video|native_video_|video\.view|video\.metadata/)
+        assert.doesNotMatch(JSON.stringify(inputs), /uploads\/native-video|native_video_|runtime-context-native-video/)
+        assert.doesNotMatch(JSON.stringify(inputs.slice(0, 6)), /Historical video\./)
+        const summaries = inputs[6].filter(i => i.role === 'assistant' && typeof i.content === 'string' && i.content.startsWith('Historical video.'))
+        assert.equal(summaries.length, 3)
+        assert.match(summaries[0].content, /"width":160/)
+        assert.match(summaries[2].content, /"startSeconds":1/)
+        assert.match(summaries[2].content, /"frames":1/)
+        assert.doesNotMatch(JSON.stringify(summaries), /preview|data:|\.wav|\.jpeg/)
         assert.doesNotMatch(JSON.stringify(live), /data:|opaque-secret|private-read|private-meta/)
+        // A reloaded transcript can rebuild summaries, never the decoder or previews.
+        const restored = new VideoSession(home, sessionId, session.getState(), messages, provider, new SessionTools(tools, home), bus, store)
+        const projected = await restored.project()
+        assert.deepEqual(projected.filter(m => String(m.content).startsWith('Historical video.')).map(m => m.content), summaries.map(m => m.content))
+        const lastView = messages.findLastIndex(m => m.name === 'video.view')
+        const legacy: ChatMessage = { role: 'user', name: 'runtime-context', content: [
+          { type: 'text', text: `<event type="runtime-context-native-video" source="runtime-context" event-id="${crypto.randomUUID()}" />` },
+          { type: 'text', text: 'legacy observation' },
+        ] }
+        messages.splice(lastView + 1, 0, legacy)
+        const old = await restored.project()
+        assert.ok(JSON.stringify(old).includes('legacy observation'))
+        assert.equal(old.filter(m => String(m.content).startsWith('Historical video.')).length, 2)
       } finally { store.close?.(); bus.stopAll() }
     }))
 }

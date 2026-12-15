@@ -647,6 +647,7 @@ import { inlineMessageActions } from '../message-actions.ts'
 import ConversationEvent from './ConversationEvent.vue'
 import { parseResponseContext, type ResponseContext } from '../../../src/sessions/response-context.ts'
 import { inlineExecutionMessages } from '../execution-messages.ts'
+import { isLegacyVideoEvent } from '../../../src/sessions/runtime-context-contract.ts'
 import { parseChatEvent, parseLiveSessionMessage, eventSourceSession, type ChatEventMeta } from '../chat-events.ts'
 import { activeSubagentsByOwner, executionStages, executionTraceDetail, isOneShot, ownedExecutions, subagentActivityLabel, summarizeSubagents } from '../subagent-executions.ts'
 import FoldersSidebar from './FoldersSidebar.vue'
@@ -2168,6 +2169,7 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
     if (msg.role === 'system') { i++; continue }
 
     if (msg.role === 'user') {
+      if (isLegacyVideoEvent(msg)) { i++; continue }
       const ev = parseChatEvent(msg)
       const content = rawTextContent(msg, true)
       const media = rawMediaContent(msg)
@@ -3587,6 +3589,7 @@ function isStreamPayload(value: unknown): value is StreamPayload {
 function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean {
   const event = payload.event ?? 'response'
   if (event === 'session_message') {
+    if (isLegacyVideoEvent(payload.message)) return false
     const parsed = parseLiveSessionMessage(payload.message)
     if (!parsed) throw new Error(t('Invalid live event message'))
     const eventId = 'eventMeta' in parsed ? parsed.eventMeta.attrs['event-id'] : undefined

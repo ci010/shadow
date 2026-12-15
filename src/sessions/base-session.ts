@@ -11,7 +11,8 @@ import { DeferredCalls } from './deferred-calls.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { nativeVideoEvent, providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { isLegacyVideoEvent } from './runtime-context-contract.ts'
 import { NativeVideoTurn } from '../providers/native-video-turn.ts'
 import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
 import { saveNativeVideoPreview } from './native-video-preview.ts'
@@ -67,7 +68,7 @@ import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { usageProvider } from './usage.ts'
-import { modelCapabilityInstructions, privateMediaInputs, supportsNativeMedia } from './native-media.ts'
+import { modelCapabilityInstructions, privateMediaInputs, supportsNativeMedia, videoObservation } from './native-media.ts'
 import { resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
 import { mediaLimits, type NativeMedia } from '../providers/native-media.ts'
 import { providerFailureKind, type ProviderFailureKind } from '../providers/provider.ts'
@@ -139,26 +140,40 @@ export abstract class BaseSession {
     transientResults?: ReadonlyMap<string, ContentPart[]>,
     source: readonly ChatMessage[] = this.messages,
     sessionId = this.id,
+    videos?: NativeVideoTurn,
   ): Promise<ChatMessage[]> {
     const projected: ChatMessage[] = []
+    let consecutiveObservations = 0
     // Limit spill I/O to one result at a time when resuming older history.
     for (let index = 0; index < source.length; index++) {
       const message = source[index]
-      // Skip only a host-marked pair, never a provider function that happens
-      // to use the same name. Native wire items are anchored on the receipt.
+      // The stored pair is authoritative. Project only a safe fallback; the
+      // native adapter replaces it when the full exchange is still available.
       if (message.role === 'assistant' && message.name === 'native-video' && message.tool_calls?.length === 1) {
         const call = message.tool_calls[0]
         if (nativeHistoryCall(call.id, call.function.name)) {
           const next = source[index + 1]
-          if (next?.role === 'tool' && next.tool_call_id === call.id) index++
+          if (next?.role === 'tool' && next.tool_call_id === call.id) {
+            const summary = videoObservation(call.function.name, call.function.arguments, next.content)
+            projected.push(videos?.observation(call.id, summary) ?? { role: 'assistant', content: summary })
+            consecutiveObservations++
+            index++
+          }
           continue
         }
       }
-      if (message.role !== 'tool') { projected.push(message); continue }
-      signal.throwIfAborted()
-      const transient = message.tool_call_id ? transientResults?.get(message.tool_call_id) : undefined
-      projected.push(transient ? await this.toolOutput.project({ ...message, content: transient }, sessionId, true)
-        : await this.toolOutput.project(message, sessionId))
+      // Older sessions already recorded one summary event after each group.
+      // Keep that historical input in place without duplicating its observations.
+      if (consecutiveObservations && isLegacyVideoEvent(message)) projected.splice(-consecutiveObservations)
+      consecutiveObservations = 0
+      let item = message
+      if (message.role === 'tool') {
+        signal.throwIfAborted()
+        const transient = message.tool_call_id ? transientResults?.get(message.tool_call_id) : undefined
+        item = transient ? await this.toolOutput.project({ ...message, content: transient }, sessionId, true)
+          : await this.toolOutput.project(message, sessionId)
+      }
+      projected.push(videos?.projectSource(message, item) ?? item)
     }
     return modelMessages(projected, legacyQQ)
   }
@@ -236,7 +251,8 @@ export abstract class BaseSession {
   private readonly staleFollowUpNotices = new WeakMap<SessionMessageInput, SessionMessageInput>()
   private readonly inputPrefixes = new WeakMap<ChatMessage, ChatMessage>()
   private readonly acceptsMedia: (model: string) => boolean
-  private readonly pendingWebUploads: string[] = []
+  private readonly webUploads = new WeakMap<ChatMessage, readonly string[]>()
+  private readonly pendingWebUploads: Array<{ message: ChatMessage, paths: readonly string[] }> = []
 
   markStaleFollowUp(input: SessionMessageInput, notice: SessionMessageInput): void {
     this.staleFollowUpNotices.set(input, notice)
@@ -245,7 +261,7 @@ export abstract class BaseSession {
   protected async buildInputMessage(input: SessionMessageInput, cwd: string): Promise<ChatMessage> {
     const message = await buildUserChatMessage(input, this.workspace, cwd)
     if (input.source.kind === 'user' && input.source.sender.channel === 'web' && input.media?.length) {
-      this.pendingWebUploads.push(...input.media)
+      this.webUploads.set(message, [...input.media])
     }
     const notice = this.staleFollowUpNotices.get(input)
     if (notice) this.inputPrefixes.set(message, buildTextInputMessage(notice))
@@ -338,6 +354,8 @@ export abstract class BaseSession {
         const message = stampedMessages[index]!
         savedCount++
         if (message.role !== 'user') return
+        const paths = this.webUploads.get(inputs[index]!)
+        if (paths) this.pendingWebUploads.push({ message, paths })
         const notification = guarded.get(inputs[index]!)
         if (notification) this.persistedWorkNotifications.set(...notification)
         this.onUserMessageWrite(message, true)
@@ -561,14 +579,7 @@ export abstract class BaseSession {
     const acceptsMedia = this.acceptsMedia(model)
     const pendingReads = new Map<string, NativeMedia>()
     using videos = new NativeVideoTurn()
-    const flushVideoHistory = async (references?: string[]) => {
-      const summary = videos.drain()
-      if (!summary) return
-      const event = await nativeVideoEvent(summary, this.workspace)
-      await this.appendContextRecord(event)
-      videos.bindReceipt(event, references)
-    }
-    const freshMedia: NativeMedia[] = []
+    const freshMedia: Array<{ source: NativeMedia, message: ChatMessage }> = []
     let preparing = 0
     if (acceptsMedia && this.id.startsWith('web:') && executionContext.channel === 'web' && !this.state.channelBoundary) {
       const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
@@ -583,6 +594,7 @@ export abstract class BaseSession {
         signal.throwIfAborted()
         if (source.kind === 'video' && videos.exhausted) throw new Error('Video inspection limit reached. Read in a new turn.')
         pendingReads.set(id, source)
+        return source.kind === 'video' ? videos.label(source) : undefined
       } finally { preparing-- }
     }
     executionContext.infer = createNodeInference({
@@ -649,21 +661,25 @@ export abstract class BaseSession {
       for (const id of transientResults.keys()) {
         const source = pendingReads.get(id)
         if (!source) continue
-        if (!changedScope && !receiptOnly) freshMedia.push(source)
+        const message = this.messages.findLast(m => m.role === 'tool' && m.tool_call_id === id)
+        if (message && !changedScope && !receiptOnly) freshMedia.push({ source, message })
         transientResults.delete(id)
       }
       pendingReads.clear()
       if (acceptsMedia && this.pendingWebUploads.length) {
         const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-        freshMedia.push(...await privateMediaInputs(sessionDataDir, this.pendingWebUploads.splice(0), signal))
+        for (const { message, paths } of this.pendingWebUploads.splice(0)) {
+          if (!this.messages.includes(message)) continue
+          const sources = await privateMediaInputs(sessionDataDir, paths, signal, mediaLimits.attachments - freshMedia.length)
+          for (const source of sources) freshMedia.push({ source, message })
+        }
       }
-      const references = videos.admit(freshMedia)
-      await flushVideoHistory(references)
+      videos.admit(freshMedia)
       const inferenceHistory = this.messages.slice()
-      videos.begin(inferenceHistory)
-      const nativeMedia = [...videos.sources, ...freshMedia.filter(source => source.kind === 'audio')]
+      const nativeMedia = [...videos.sources, ...freshMedia.map(entry => entry.source).filter(source => source.kind === 'audio')]
       const legacyQQ = executionContext.channel === 'qq'
-      const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory, executionContext.sessionId)
+      const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory,
+        executionContext.sessionId, videos.active ? videos : undefined)
       transientResults.clear()
       await this.tools.boundary?.beforeInference(signal)
       if (this.tools.boundary) await this.store.saveState(this.id, this.state)
@@ -789,13 +805,11 @@ export abstract class BaseSession {
         timeoutRecovery = undefined
       }
       const imageTimeout = isImageRequestTimeout(response) && response.timeoutRetryExhausted === true
-      if (nativeMedia.some(source => source.invalidated)) videos.release('source-changed')
-      if (videos.exhausted) videos.release('budget')
-      if (isContextSizeError(response) || imageTimeout) videos.release('context-limit')
-      await flushVideoHistory()
+      if (nativeMedia.some(source => source.invalidated) || videos.exhausted) videos.release()
       if (isContextSizeError(response) || imageTimeout) {
         // Compaction must not silently rebind stale sources in another segment.
-        freshMedia.splice(0, freshMedia.length, ...freshMedia.filter(source => source.kind === 'audio'))
+        videos.release()
+        freshMedia.splice(0, freshMedia.length, ...freshMedia.filter(entry => entry.source.kind === 'audio'))
         // One forced handoff per turn, shared with 413/token-limit recovery.
         // Compaction deliberately replaces the cached prefix only AFTER retries.
         if (imageTimeout) {

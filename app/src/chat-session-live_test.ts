@@ -10,6 +10,7 @@ const { startFileReferenceDrag } = fileReferenceDrag
 import { createLiveRefresh } from './live-refresh.ts'
 import { createLiveClient, type LiveObserver } from './live-client.ts'
 import { sessionActivity } from './session-activity.ts'
+import { parseDiagnosisHistory } from './session-diagnosis.ts'
 import { createProjectLiveState } from './project-live-state.ts'
 import type { LiveClient } from './live-client.ts'
 import { createResponseContext, type ResponseContext } from '../../src/sessions/response-context.ts'
@@ -477,6 +478,38 @@ test('admin uses the ordinary writable chat and SSE-discovered topics navigate i
   assert.deepEqual(a.navigation, ['web:chat-topic'])
   assert.equal(a.state().inputText, 'Keep this exact unsent draft')
   assert.equal(f.requests.some(request => /chat-admin$/.test(request.path)), false)
+})
+
+test('legacy host video events stay in raw history but not in chat snapshots or live rows', async t => {
+  const f = fixture(t, false, true)
+  const state = f.mount('a').state()
+  const tag = '<event type="runtime-context-native-video" source="runtime-context" event-id="12345678-1234-4123-8123-123456789abc" />'
+  const parts = (text: string) => [{ type: 'text', text }, { type: 'text', text: 'video receipt' }]
+  const legacy = { role: 'user', name: 'runtime-context', content: parts(tag) }
+  const visible = [
+    { ...legacy, name: 'human' }, { ...legacy, content: `${tag}quoted` },
+    ...[`${tag}quoted`, tag.replace('native-video', 'provider-failure'), tag.replace('12345678', 'bad'),
+      tag.replace('source="runtime-context"', 'source="other"')].map(text => ({ ...legacy, content: parts(text) })),
+    { role: 'user', content: parts('<sender id="human" />').concat(parts(tag)) },
+  ]
+  assert.equal(state.collapseHistory(visible).length, visible.length)
+  const initial = state.loadDirectChat()
+  const sub = f.subscriptions.find(item => item.kind === 'chat' && !item.closed)!
+  const chat = { chatId: root.slice(4), currentPhysicalId: 'segment', historyStart: 7, history: [legacy] }
+  sub.observer.conversationSnapshot!({ chat, inputDelivery: [] })
+  await initial
+  assert.equal(state.currentHistoryStart, 7)
+  assert.equal(state.messages.length, 0)
+  assert.equal(parseDiagnosisHistory({ messages: chat.history }).events[0].rawContent, `${tag}\nvideo receipt`)
+  const payload = { event: 'session_message', message: legacy }
+  const stream = { accumulated: 'pending answer' }
+  assert.equal(state.isStreamPayload(payload), true)
+  assert.equal(state.applyStreamPayload(payload, stream), false)
+  assert.equal(stream.accumulated, 'pending answer')
+  assert.equal(state.messages.length, 0)
+  sub.observer.conversationSnapshot!({ chat: { ...chat, history: [legacy, { role: 'assistant', content: 'answer' }] }, inputDelivery: [] })
+  await settle()
+  assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['answer'])
 })
 
 test('live peer messages render like persisted history without becoming human prompts or assistant output', async t => {

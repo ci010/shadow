@@ -31,12 +31,12 @@ Copilot Responses requires a top-level client `video_read` declaration. Shadow
 keeps that schema fixed on this route for text, audio and video. Only current
 video references dynamically bind handlers; they are not persistent `invoke_tool`
 tools. During the same agent turn a video remains available across ordinary
-function calls. Shadow appends `runtime-context-native-video` records for new
-references, paired native calls and local results (interval, modalities, frame
-count, audio duration when available, or failure stage), and cache drops.
-These are historical facts, not user input, proof of understanding, or authority
-to open a path. They use the existing JSONL and SQLite message format; older
-records need no migration. See [Diagnosis](diagnostics.md#native-video-calls)
+function calls. Shadow records one ordinary tool pair per operation, without a
+separate `runtime-context-native-video` event. The pair supplies the historical
+summary (interval, modalities, frame count, audio duration or failure stage) when
+live replay is unavailable. Neither the summary nor a prior ID can open a path.
+Existing JSONL and SQLite records need no migration; the chat view hides legacy
+video events without changing the saved history. See [Diagnosis](diagnostics.md#native-video-calls)
 for transport attempts and acknowledgments.
 
 Expand `video.metadata` or `video.view` in the conversation's tool activity to
@@ -46,7 +46,9 @@ these as bound read operations under the session's permissions and tool budget,
 not general functions that accept arbitrary video IDs or paths. The history
 pair has a local ID and a compact JSON result. Only the provider adapter handles
 wire IDs and native result serialization. The display pair is not also sent as
-a function call. Replays attach to host receipt events, not message indexes.
+a function call. Live references attach to the admitted upload or `read` result;
+complete exchanges replay at their original local tool call IDs, not message
+indexes. Preview paths never become model inputs.
 
 For eligible chats, validated JPEG/PNG frames and WAV clips are saved separately
 on Main in `uploads/native-video/` under the session data owner, deduplicated by

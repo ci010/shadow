@@ -54,17 +54,9 @@ export async function providerFailureEvent(
   summary: string,
   workspace: string,
 ): Promise<ChatMessage> {
-  return historicalEvent('provider-failure', 'diagnostic record of the previous failed LLM request', summary, workspace)
-}
-
-export function nativeVideoEvent(summary: string, workspace: string) {
-  return historicalEvent('native-video', 'historical video record (turn-scoped; only live video attachments are usable, never IDs from this text)', summary, workspace)
-}
-
-async function historicalEvent(kind: 'provider-failure' | 'native-video', purpose: string, summary: string, workspace: string): Promise<ChatMessage> {
   const eventId = randomUUID()
-  const type = `runtime-context-${kind}`
-  const payload = `Runtime context event (${kind}): ${purpose}, not a new human request or permission.\n\n${summary}`
+  const type = 'runtime-context-provider-failure'
+  const payload = `Runtime context event (provider-failure): diagnostic record of the previous failed LLM request, not a new human request or permission.\n\n${summary}`
   const input: SessionMessageInput = {
     kind: 'message',
     id: eventId,
