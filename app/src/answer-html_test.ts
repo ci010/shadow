@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import test from 'node:test'
+import ts from 'typescript'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { compileStyle, parse } from 'vue/compiler-sfc'
@@ -20,7 +21,22 @@ test('answer fragments are strict and render natively across themes and widths',
   const style = compileStyle({ source: descriptor.styles[0]!.content, filename: 'ChatTab.vue', id: 'data-v-answer', scoped: true }).code
   const fixture = readFileSync(resolve(appRoot, 'src/fixtures/answer-architecture.md'), 'utf8')
   const themeCss = readFileSync(resolve(appRoot, 'src/styles.css'), 'utf8')
+  // Exercise ChatTab's actual renderer and sanitizer, not a copy of its DOMPurify policy.
+  const source = descriptor.scriptSetup!.content
+  const extract = (start: string, end: string) => {
+    const a = source.indexOf(start), b = source.indexOf(end, a)
+    assert.ok(a >= 0 && b > a, start)
+    return source.slice(a, b)
+  }
+  const renderer = ts.transpileModule([
+    extract('const marked =', 'const props ='),
+    extract('function preprocessCustomXml(', 'function clearSelection('),
+  ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const script = `import { createMarkdown } from '/src/markdown.ts';
+import { exitStrongCompatibility } from '/src/markdown-strong-compat.ts';
+import { workflowReferenceDisplay } from '/src/workflow-reference-display.ts';
+import { imagePreviewMarkup } from '/src/image-viewer.ts';
+import ToolPayload from '/src/components/ToolPayload.vue';
 import DOMPurify from '/node_modules/dompurify/dist/purify.es.mjs';
 import { renderAnswerHtml, exitAnswerHtml, sanitizeAnswerHtmlRoots, mountAnswerHtml, vAnswerHtml, sanitizeAnswerCss } from '/src/answer-html.ts';
 import { createApp, h, withDirectives, ref, nextTick } from 'vue';
@@ -37,8 +53,27 @@ for (const dark of [false, true]) {
   check(computed.getPropertyValue('--answer-radius').trim() === '0px', 'square theme lost');
 }
 document.documentElement.classList.remove('dark');
-const marked = createMarkdown(); marked.use(exitAnswerHtml);
-const render = s => DOMPurify.sanitize(sanitizeAnswerHtmlRoots(marked.render(s)));
+const mobileResources = {html: value => value};
+${renderer}
+const render = renderMarkdown;
+const stderr = "ERROR: Service Unavailable(<!DOCTYPE html>\\n<html><head><style type='text/css'>header { background-color:#0078d4; height:40px; } body { margin:0; }</style></head><body>Retry later</body></html>)";
+const header = document.createElement('header'), messages = document.createElement('div');
+document.body.append(header, messages);
+const hostStyle = () => [getComputedStyle(header).height, getComputedStyle(header).backgroundColor, getComputedStyle(document.body).margin].join('|');
+const baseline = hostStyle();
+const errors = createApp({render: () => [
+  h('div', {class:'message', innerHTML:render(stderr)}),
+  h('div', {class:'example', innerHTML:render('~~~html\\n'+stderr+'\\n~~~')}),
+  h(ToolPayload, {source:stderr}),
+]});
+errors.mount(messages);
+check(hostStyle() === baseline, 'error page changed host styles: '+hostStyle());
+check(!messages.querySelector('style,link'), 'stylesheet survived in ordinary message');
+check(/Service Unavailable[\\s\\S]*Retry later/.test(messages.querySelector('.message').textContent), 'error text missing');
+for (const selector of ['.example code', '.tool-payload pre']) {
+  check(messages.querySelector(selector)?.textContent.trim() === stderr, 'literal HTML lost in '+selector);
+}
+errors.unmount(); messages.remove(); header.remove();
 const hostile = renderAnswerHtml('<style>@import "https://example.com/a.css"; @font-face{font-family:evil;src:url(https://example.com/f)} *{background-image:url(https://example.com/x)} body{display:none} :host{position:fixed!important;inset:0!important} .evil{position:fixed;inset:0;background:red;animation:bad 1s infinite}</style><div class="answer-card composer-send evil" id="bad" style="color:red" onclick="alert(1)"><script>alert(1)</script><iframe src="https://example.com"></iframe><img src="https://example.com/x"><svg><image href="https://example.com"/></svg><form><input></form><a href="javascript:alert(1)">bad</a><a href="https://example.com" target="_blank">good</a><div data-md>**Bold** ![image](https://example.com/x)</div></div>');
 const box = document.createElement('div'); box.innerHTML=hostile; document.body.append(box); mountAnswerHtml(box);
 const shadow = box.firstElementChild.shadowRoot;

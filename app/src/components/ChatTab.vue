@@ -4146,6 +4146,8 @@ function renderMarkdown(text: string): string {
   const html = marked.render(src)
 
   return imagePreviewMarkup(mobileResources.html(DOMPurify.sanitize(sanitizeAnswerHtmlRoots(html), {
+    // Ordinary Markdown shares the app document. answer-html CSS stays encoded until Shadow DOM mounting.
+    FORBID_TAGS: ['style', 'link'],
     ADD_TAGS: [...KATEX_TAGS, 'img'],
     ADD_ATTR: [...KATEX_ATTRS, 'target', 'rel', 'src', 'alt', 'loading', 'class'],
   })))
