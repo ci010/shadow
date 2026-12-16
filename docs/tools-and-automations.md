@@ -1326,7 +1326,7 @@ individual saved runs. Full and delta organization share one organizer control.
 
 The organizer shows its fixed manifest and plain final outcome by default; raw JSON and internal instructions remain collapsed in Technical details. Its bounded prompt permits only organization_read/organization_patch/organization_finish, without filesystem, shell, device, delegation or discovery tools. Ordinary sessions retain full context.
 
-Preferences persist per Project as `organization.enabled` (default true) and optional `organization.model`. Disabling organization blocks full/delta requests and aborts active execution; committed presentation patches remain saved. Re-enabling does not backfill or retry work. Updates require host authorization on the owning Project router.
+Preferences persist per Project as `organization.enabled` (default true), optional `organization.model` and optional `organization.reasoningEffort` (`low`, `medium`, `high`, `xhigh` or `max`). Both full and delta runs use these settings at dispatch. Without a model override the organizer uses the Project quick model, then the Project model. Omitting the effort keeps the usual agent/Project effort. An explicit model bound to a removed provider must be reset or replaced; it does not silently switch accounts. Disabling organization blocks full/delta requests and aborts active execution; committed presentation patches remain saved. Re-enabling does not backfill or retry work. Updates require host authorization on the owning Project router.
 
 The existing automation workspace keeps the native execution trace and diagnostics.
 Internal run history is expandable, with full/delta scope filters, execution state,

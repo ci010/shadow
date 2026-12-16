@@ -1,4 +1,4 @@
-import { automationDispatchModel, automationModelSettings } from './automation-model.ts'
+import { automationDispatchInference, automationModelSettings } from './automation-model.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Hono } from 'hono'
@@ -162,10 +162,16 @@ test('historical system snapshots expose authorized controller capability withou
   assert.equal(result.status, 200)
   assert.equal((await result.json()).automation.model, 'organizer@provider')
   const restored = new ProjectConfigStore(options); await restored.init()
-  assert.throws(() => automationDispatchModel(restored.current(), 'system:work-observer'), /Unknown system automation/)
-  assert.equal(automationDispatchModel(restored.current(), 'system:work-organizer'), 'organizer@provider')
+  assert.throws(() => automationDispatchInference(restored.current(), 'system:work-observer'), /Unknown system automation/)
+  assert.deepEqual(automationDispatchInference(restored.current(), 'system:work-organizer'), { model: 'organizer@provider' })
+  await assert.rejects(store.update(raw => ({ ...raw, organization: { reasoningEffort: 'invalid' } })), /reasoningEffort/)
+  await store.update(raw => ({ ...raw, organization: { ...(raw.organization as object), reasoningEffort: 'low' } }))
   assert.equal((await patch('system:work-organizer', null)).status, 200)
-  assert.equal(automationDispatchModel(store.current(), 'system:work-organizer'), store.current().agent.quickModel ?? store.current().agent.model)
+  const reset = new ProjectConfigStore(options); await reset.init()
+  assert.deepEqual(automationDispatchInference(reset.current(), 'system:work-organizer'), {
+    model: reset.current().agent.quickModel ?? reset.current().agent.model, reasoningEffort: 'low',
+  })
+  assert.equal(reset.current().agent.reasoningEffort, 'medium')
   assert.equal((await patch('system:work-observer', null)).status, 404)
   const publicJobs = (await (await app.request('/api/automations')).json()).automations
   assert.equal(publicJobs.find((job: { id: string }) => job.id === 'system:work-organizer').canConfigureModel, false)

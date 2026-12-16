@@ -81,7 +81,7 @@ import { sessionTopicKey, sessionTopicSequence, sessionTopicTitle, sessionTopicF
 import { isPresentationTopic } from '../../sessions/presentation-evidence.ts'
 import { botConversationPolicies } from '../../channels/bot-policies.ts'
 import { channelSessionId, channelAddressFromSessionId } from '../../bus/events.ts'
-import { automationModelSettings, automationDispatchModel, automationCatalogConfigChanged } from '../../cron/automation-model.ts'
+import { automationModelSettings, automationDispatchInference, automationCatalogConfigChanged } from '../../cron/automation-model.ts'
 import { isLearningSourceEligible } from '../../agent/learning/source-eligibility.ts'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -1194,7 +1194,7 @@ export async function createProjectRuntime(
       const task = await workOrganizer.initialContext(manifest)
       const id=await sessions.startSession({agentType:'work-organizer',mode:'task',channel:'work-organizer',chatId,task,automation:systemAutomationRef('work-organizer',sessionId,mode),
         statePersistence:{version:1,kind:'fresh-automation',jobId:'system:work-organizer'},
-        model:automationDispatchModel(activeConfig, 'system:work-organizer'),
+        ...automationDispatchInference(activeConfig, 'system:work-organizer'),
         signal,waitForCompletion:true,maxTokens:6000,
         executionLimits:{allowedTools:ORGANIZATION_TOOLS,inferenceRequests:mode==='delta'?4:8,toolCalls:mode==='delta'?12:24,argumentBytes:mode==='delta'?96000:192000}})
       if(!id) throw new Error('Work organizer unavailable')

@@ -1,9 +1,11 @@
 import { z } from 'zod'
+import { REASONING_EFFORTS } from '../agent/llm-config.ts'
 import { WorkConflict } from '../initiatives/work-contract.ts'
 import type { ProjectScope } from './scope.ts'
 export const organizationConfigSchema = z.object({
   enabled: z.boolean().default(true),
   model: z.string().trim().min(1).max(512).optional(),
+  reasoningEffort: z.enum(REASONING_EFFORTS).optional(),
 })
 export class OrganizationConflict extends WorkConflict {
   constructor(readonly code: 'organization_already_queued' | 'organization_no_topics' | 'organization_stopped' | 'organization_disabled') {

@@ -1,4 +1,6 @@
 import { backgroundTasksPlugin } from '../agent/background-task-routes.ts'
+import { automationDispatchInference } from '../cron/automation-model.ts'
+import { organizationConfigSchema } from '../projects/organization-controller.ts'
 import { projectWorkOverview } from '../projects/work-routes.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -20,18 +22,20 @@ import type { ExecutionContext } from '../tools/context.ts'
 
 function fixture(root: string, store: SessionStore, emit: () => Promise<void> = async () => {}) {
   const requests: ChatMessage[][] = []
-  const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture'], async chat(messages) {
+  const inference: Array<[string, string | undefined]> = []
+  const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture', 'organizer-model'], async chat(messages, _tools, options) {
+    inference.push([options.model, options.reasoningEffort])
     requests.push(structuredClone(messages))
     return { content: `result-${requests.length}`, toolCalls: [], usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } }
   } }
   const manager = new SessionManager({ workspace: root, store, projectId: 'fixture-project', bus: new Bus(), provider,
-    tools: new Tools(root), backgroundTasks: { listTasks: () => [] },
+    tools: new Tools(root), backgroundTasks: { listTasks: () => [], detachSessionOutput: () => {} },
     agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }) },
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
-    events: { emit }, context: { buildSystemPrompt: async (context: unknown) => JSON.stringify(context) },
+    events: { emit }, context: { buildSystemPromptDetails: async (context: unknown) => ({ systemPrompt: JSON.stringify(context), sections: [] }) },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
   } as unknown as SessionManagerDeps)
-  return { manager, requests }
+  return { manager, requests, inference }
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
@@ -77,7 +81,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         backgroundTasksPlugin({ listTasks: () => [] }, async id => !!await f.manager.readSessionState(id))(app)
         assert.equal((await app.request(`/api/sessions/${encodeURIComponent(ids[0]!)}/background-tasks`)).status, 200)
         const originalAlignment = f.manager.alignment
-        f.manager.alignment = { store: { workRecords: () => [], workEffects: () => [], projectFocus: () => undefined }, decisionContext: () => undefined } as unknown as NonNullable<typeof f.manager.alignment>
+        f.manager.alignment = { store: { workRecords: () => [], workSessionKeys: () => [], workEffects: () => [], projectFocus: () => undefined }, decisionContext: () => undefined } as unknown as NonNullable<typeof f.manager.alignment>
         try {
           const overview = await projectWorkOverview(f.manager)
           assert.equal(overview.sessions.length, 3)
@@ -88,7 +92,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal((await app.request(`/api/sessions/${encodeURIComponent(ids[0]!)}/cancel`, { method: 'POST' })).status, 404)
         const virtual = createSessionsHandler(f.manager)
         const context = { projectId: 'fixture-project', sessionId: 'web:owner', signal: new AbortController().signal } as ExecutionContext
-        assert.match(await virtual.read(ids[0]!, context), /run-sentinel-0/)
+        assert.match(await virtual.read(ids[0]!, context), /result-1/)
+        assert.match(await virtual.read(`${ids[0]!}/full`, context), /run-sentinel-0/)
         assert.equal(f.manager.listSessions().length, 0)
         await f.manager.stop()
         await f.manager.start()
@@ -177,7 +182,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
       for (const role of ['work-organizer'] as const) {
         const chatId = crypto.randomUUID(), id = `${role}:${chatId}`
         const automation = systemAutomationRef(role, id, role === 'work-organizer' ? 'delta' : undefined)
+        const organization = organizationConfigSchema.parse({ model: 'organizer-model', reasoningEffort: 'low' })
         await f.manager.startSession({ channel: role, chatId, agentType: role, mode: 'task', task: role, waitForCompletion: true,
+          ...automationDispatchInference({ agent: { model: 'fixture' }, organization }, automation.jobId),
           automation, statePersistence: { version: 1, kind: 'fresh-automation', jobId: automation.jobId },
           executionLimits: { allowedTools: [], inferenceRequests: 1, toolCalls: 1, argumentBytes: 1 } })
         assert.equal(await store.readArchivedState(id), null)
@@ -192,6 +199,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
         const archived = (await f.manager.readSessionState(id))!
         assert.equal(archived.automationCallerSettled, true)
         if (role === 'work-organizer') {
+          assert.deepEqual(f.inference, [['organizer-model', 'low']])
+          assert.equal(archived.config?.model, 'organizer-model')
+          assert.equal(archived.config?.reasoningEffort, 'low')
           assert.equal(archived.automation?.organization?.status, 'partial')
           assert.equal(archived.automation?.organizationProblem, 'unfinished')
         }
