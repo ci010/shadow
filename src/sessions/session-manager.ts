@@ -4567,6 +4567,9 @@ export class SessionManager {
             provider_state: event.role === 'assistant'
               ? event.provider_state
               : undefined,
+            ...(event.role === 'assistant' && event.name === 'native-video' && event.video_round ? { video_round: event.video_round } : {}),
+            ...((event.role === 'user' || event.role === 'tool' && event.name === 'read') && Array.isArray(event.video_sources)
+              ? { video_sources: event.video_sources } : {}),
             responseContext: event.role === 'assistant' ? parseResponseContext(parsed.responseContext) : undefined,
             tool_calls: event.tool_calls as ChatMessage['tool_calls'],
             tool_call_id: event.tool_call_id,

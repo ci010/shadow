@@ -39,13 +39,14 @@ function url(path: string) {
   if (!props.apiBase || !props.sessionId) return ''
   return resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path)) ?? ''
 }
-const frames = computed(() => props.video.frames.map(({ time, path }, index) => ({
-  url: url(path), ext: path.slice(path.lastIndexOf('.')),
+const frames = computed(() => props.video.frames.map(({ time, path, url: inline }, index) => ({
+  url: path ? url(path) : inline ?? '',
+  ext: path ? path.slice(path.lastIndexOf('.')) : inline?.startsWith('data:image/png;') ? '.png' : '.jpeg',
   label: t('Frame {frame} · {seconds}s', { frame: index + 1, seconds: +time.toFixed(3) }),
 })))
 const audio = computed(() => {
   const item = props.video.audio
-  if (item) return { url: url(item.path), path: item.path, label: t('Audio from {seconds}s', { seconds: +item.time.toFixed(3) }) }
+  if (item) return { url: item.path ? url(item.path) : item.url ?? '', path: item.path, label: t('Audio from {seconds}s', { seconds: +item.time.toFixed(3) }) }
 })
 const missing = computed(() => frames.value.some(frame => !frame.url || failed.has(frame.url))
   || (audio.value && (!audio.value.url || failed.has(audio.value.url))))

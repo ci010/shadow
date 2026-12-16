@@ -13,9 +13,7 @@ import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
 import { providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
 import { isLegacyVideoEvent } from './runtime-context-contract.ts'
-import { NativeVideoTurn } from '../providers/native-video-turn.ts'
 import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
-import { saveNativeVideoPreview } from './native-video-preview.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
@@ -68,9 +66,10 @@ import { modelMessages } from '../providers/message-content.ts'
 import { ToolOutputProjection } from './tool-output.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { usageProvider } from './usage.ts'
-import { modelCapabilityInstructions, privateMediaInputs, supportsNativeMedia, videoObservation } from './native-media.ts'
+import { modelCapabilityInstructions, privateMediaInputs, supportsNativeMedia, videoObservation, videoSources } from './native-media.ts'
 import { resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
-import { mediaLimits, type NativeMedia } from '../providers/native-media.ts'
+import { mediaLimits, type NativeMedia, type VideoSource } from '../providers/native-media.ts'
+import { videoHistoryText } from './video-history-text.ts'
 import { providerFailureKind, type ProviderFailureKind } from '../providers/provider.ts'
 
 /**
@@ -140,22 +139,27 @@ export abstract class BaseSession {
     transientResults?: ReadonlyMap<string, ContentPart[]>,
     source: readonly ChatMessage[] = this.messages,
     sessionId = this.id,
-    videos?: NativeVideoTurn,
+    nativeVideo = false,
   ): Promise<ChatMessage[]> {
     const projected: ChatMessage[] = []
     let consecutiveObservations = 0
+    let roundCalls: unknown[] = []
     // Limit spill I/O to one result at a time when resuming older history.
     for (let index = 0; index < source.length; index++) {
       const message = source[index]
-      // The stored pair is authoritative. Project only a safe fallback; the
-      // native adapter replaces it when the full exchange is still available.
+      // Project the recorded output as media, never as a large text tool result.
       if (message.role === 'assistant' && message.name === 'native-video' && message.tool_calls?.length === 1) {
         const call = message.tool_calls[0]
         if (nativeHistoryCall(call.id, call.function.name)) {
           const next = source[index + 1]
           if (next?.role === 'tool' && next.tool_call_id === call.id) {
-            const summary = videoObservation(call.function.name, call.function.arguments, next.content)
-            projected.push(videos?.observation(call.id, summary) ?? { role: 'assistant', content: summary })
+            const round = nativeVideo ? message.video_round : undefined
+            if (round?.index === 0 && Array.isArray(round.items)) {
+              roundCalls = round.items.filter(item => item && typeof item === 'object' && 'type' in item &&
+                (item.type === 'video_read_call' || item.type === 'video_metadata_call'))
+            }
+            projected.push(videoObservation(call.function.name, call.function.arguments, next.content, round,
+              round && roundCalls[round.index]))
             consecutiveObservations++
             index++
           }
@@ -166,6 +170,9 @@ export abstract class BaseSession {
       // Keep that historical input in place without duplicating its observations.
       if (consecutiveObservations && isLegacyVideoEvent(message)) projected.splice(-consecutiveObservations)
       consecutiveObservations = 0
+      roundCalls = []
+      // An incomplete native pair must not be treated as generic text or spilled.
+      if (message.role === 'tool' && nativeHistoryCall(message.tool_call_id, message.name)) continue
       let item = message
       if (message.role === 'tool') {
         signal.throwIfAborted()
@@ -173,7 +180,12 @@ export abstract class BaseSession {
         item = transient ? await this.toolOutput.project({ ...message, content: transient }, sessionId, true)
           : await this.toolOutput.project(message, sessionId)
       }
-      projected.push(videos?.projectSource(message, item) ?? item)
+      if (message.video_sources) {
+        const { video_sources: _sources, ...rest } = item
+        const ids = nativeVideo ? videoSources(message).map(source => source.id) : []
+        item = ids.length ? { ...rest, video_refs: ids } : rest
+      }
+      projected.push(item)
     }
     return modelMessages(projected, legacyQQ)
   }
@@ -252,7 +264,18 @@ export abstract class BaseSession {
   private readonly inputPrefixes = new WeakMap<ChatMessage, ChatMessage>()
   private readonly acceptsMedia: (model: string) => boolean
   private readonly webUploads = new WeakMap<ChatMessage, readonly string[]>()
-  private readonly pendingWebUploads: Array<{ message: ChatMessage, paths: readonly string[] }> = []
+  private readonly pendingWebUploads: Array<{ message: ChatMessage, sources: NativeMedia[], error?: unknown }> = []
+  private videoSequence?: number
+
+  private nextVideoId() {
+    if (this.videoSequence === undefined) {
+      this.videoSequence = 0
+      for (const message of this.messages) for (const { id } of videoSources(message)) {
+        this.videoSequence = Math.max(this.videoSequence, Number(id.slice(6)))
+      }
+    }
+    return `video_${++this.videoSequence}`
+  }
 
   markStaleFollowUp(input: SessionMessageInput, notice: SessionMessageInput): void {
     this.staleFollowUpNotices.set(input, notice)
@@ -284,7 +307,7 @@ export abstract class BaseSession {
   private recordedChannelMessages = new WeakMap<ChatMessage, string>()
 
   private async persistMessages(
-    _llm: LlmRuntimeConfig,
+    llm: LlmRuntimeConfig,
     ...messages: ChatMessage[]
   ): Promise<void> {
     if (messages.length === 0) return
@@ -298,6 +321,7 @@ export abstract class BaseSession {
     const inputs: ChatMessage[] = []
     const guarded = new Map<ChatMessage, [SessionMessageInput, SessionMessageInput]>()
     const stampedMessages: ChatMessage[] = []
+    const attachments = new Map<ChatMessage, { sources: NativeMedia[], error?: unknown }>()
     for (const [index, preparedMessage] of prepared.entries()) {
       let message = preparedMessage
       const original = messages[index]!
@@ -319,6 +343,24 @@ export abstract class BaseSession {
       if (prefix) {
         inputs.push(prefix)
         stampedMessages.push({ ...prefix, timestamp: now })
+      }
+      const paths = this.webUploads.get(original)
+      if (paths && !this.state.channelBoundary && this.id.startsWith('web:') && this.acceptsMedia(llm.model)) {
+        // Assign IDs before the user message is persisted, not on the first model request.
+        const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+        try {
+          const sources = await privateMediaInputs(sessionDataDir, paths, this.imagePreparationSignal ?? new AbortController().signal)
+          const videos: VideoSource[] = []
+          for (const source of sources) if (source.kind === 'video') {
+            source.videoId = this.nextVideoId()
+            videos.push({ id: source.videoId, device: 'main', path: 'v:uploads/' + source.uploadName, revision: source.revision })
+          }
+          if (videos.length) message = { ...message, video_sources: videos }
+          attachments.set(original, { sources })
+        } catch (error) {
+          // Preserve the inbound message even when probing its attachment failed.
+          attachments.set(original, { sources: [], error })
+        }
       }
       inputs.push(original)
       stampedMessages.push({ ...message, timestamp: message.name === 'native-video' ? message.timestamp ?? now : now })
@@ -342,6 +384,8 @@ export abstract class BaseSession {
           : undefined,
         reasoning_text: e.role === 'assistant' ? e.reasoning_text : undefined,
         provider_state: e.role === 'assistant' ? e.provider_state : undefined,
+        video_round: e.video_round,
+        video_sources: e.video_sources,
         responseContext: e.role === 'assistant' ? e.responseContext : undefined,
         tool_calls: e.tool_calls,
         tool_call_id: e.tool_call_id,
@@ -354,8 +398,8 @@ export abstract class BaseSession {
         const message = stampedMessages[index]!
         savedCount++
         if (message.role !== 'user') return
-        const paths = this.webUploads.get(inputs[index]!)
-        if (paths) this.pendingWebUploads.push({ message, paths })
+        const admitted = attachments.get(inputs[index]!)
+        if (admitted) this.pendingWebUploads.push({ message, ...admitted })
         const notification = guarded.get(inputs[index]!)
         if (notification) this.persistedWorkNotifications.set(...notification)
         this.onUserMessageWrite(message, true)
@@ -578,8 +622,8 @@ export abstract class BaseSession {
     const transientResults = new Map<string, ContentPart[]>()
     const acceptsMedia = this.acceptsMedia(model)
     const pendingReads = new Map<string, NativeMedia>()
-    using videos = new NativeVideoTurn()
-    const freshMedia: Array<{ source: NativeMedia, message: ChatMessage }> = []
+    let videoRounds = 0
+    const freshMedia: NativeMedia[] = []
     let preparing = 0
     if (acceptsMedia && this.id.startsWith('web:') && executionContext.channel === 'web' && !this.state.channelBoundary) {
       const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
@@ -592,9 +636,9 @@ export abstract class BaseSession {
       try {
         const source = await prepare()
         signal.throwIfAborted()
-        if (source.kind === 'video' && videos.exhausted) throw new Error('Video inspection limit reached. Read in a new turn.')
+        if (source.kind === 'video') source.videoId = this.nextVideoId()
         pendingReads.set(id, source)
-        return source.kind === 'video' ? videos.label(source) : undefined
+        return source.videoId
       } finally { preparing-- }
     }
     executionContext.infer = createNodeInference({
@@ -652,34 +696,35 @@ export abstract class BaseSession {
       await this.recordContextEvent('model-capabilities', modelCapabilityInstructions(
         acceptsMedia, canRead, !!executionContext.resolveMediaUpload,
       ))
-      // Bind only successfully published reads. Durable receipts stay at their
-      // original positions; the live projection never resolves paths from text.
-      const changedScope = acceptsMedia && videos.checkScope(JSON.stringify([
-        this.physicalSessionId, this.state.folderId, this.state.workingContext, executionContext.cwd,
-        executionContext.remoteWorkdir?.nodeId, executionContext.remoteWorkdir?.workdirId, receiptOnly, canRead,
-      ]), this.messages)
+      // New sources have already been opened. Historical sources are reopened
+      // only if the model requests another interval, never to replay old bytes.
       for (const id of transientResults.keys()) {
         const source = pendingReads.get(id)
         if (!source) continue
-        const message = this.messages.findLast(m => m.role === 'tool' && m.tool_call_id === id)
-        if (message && !changedScope && !receiptOnly) freshMedia.push({ source, message })
+        if (canRead && !receiptOnly && this.messages.some(m => m.role === 'tool' && m.tool_call_id === id)) freshMedia.push(source)
         transientResults.delete(id)
       }
       pendingReads.clear()
-      if (acceptsMedia && this.pendingWebUploads.length) {
-        const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-        for (const { message, paths } of this.pendingWebUploads.splice(0)) {
-          if (!this.messages.includes(message)) continue
-          const sources = await privateMediaInputs(sessionDataDir, paths, signal, mediaLimits.attachments - freshMedia.length)
-          for (const source of sources) freshMedia.push({ source, message })
+      for (const entry of this.pendingWebUploads.splice(0)) {
+        if (!acceptsMedia || receiptOnly || !this.messages.includes(entry.message)) continue
+        if (entry.error) throw entry.error
+        freshMedia.push(...entry.sources)
+      }
+      if (freshMedia.length > mediaLimits.attachments) throw new Error('Send at most eight audio or video attachments at a time.')
+      const inferenceHistory = this.messages.slice()
+      const includeVideo = acceptsMedia && canRead && !selfCheck && !receiptOnly
+      const nativeMedia = freshMedia.filter(source => source.kind === 'audio' || includeVideo)
+      if (includeVideo) {
+        const seen = new Set(freshMedia.map(source => source.videoId))
+        for (const message of inferenceHistory) for (const source of videoSources(message)) {
+          if (seen.has(source.id)) continue
+          seen.add(source.id)
+          nativeMedia.push(this.tools.videoReader(source, executionContext))
         }
       }
-      videos.admit(freshMedia)
-      const inferenceHistory = this.messages.slice()
-      const nativeMedia = [...videos.sources, ...freshMedia.map(entry => entry.source).filter(source => source.kind === 'audio')]
       const legacyQQ = executionContext.channel === 'qq'
       const inferenceMessages = await this.projectModelHistory(signal, legacyQQ, transientResults, inferenceHistory,
-        executionContext.sessionId, videos.active ? videos : undefined)
+        executionContext.sessionId, acceptsMedia)
       transientResults.clear()
       await this.tools.boundary?.beforeInference(signal)
       if (this.tools.boundary) await this.store.saveState(this.id, this.state)
@@ -735,7 +780,7 @@ export abstract class BaseSession {
             if (i === 0) kickoff?.beforeInference()
             const options = { model, maxTokens, temperature, thinking, reasoningEffort }
             const dispatch = () => this.provider.chat(inferenceMessages, toolDefs, { ...options, signal,
-              ...(nativeMedia.length ? { nativeMedia, nativeVideoTurn: videos.active ? videos : undefined,
+              ...(nativeMedia.length ? { nativeMedia,
                 dispatchNativeTool: async operation => {
                   signal.throwIfAborted()
                   this.tools.assertSnapshot?.()
@@ -751,7 +796,7 @@ export abstract class BaseSession {
                   signal.throwIfAborted()
                   this.tools.assertSnapshot?.()
                   this.tools.boundary?.assertCurrent()
-                  videos.takeRound()
+                  if (++videoRounds > 16) throw new Error('Native video continuation limit reached for this turn.')
                   // Native continuations are not agent iterations. Explicit host
                   // ceilings, unattended checks and reserved receipts still apply.
                   if (selfCheck) checkBudget.take()
@@ -805,11 +850,8 @@ export abstract class BaseSession {
         timeoutRecovery = undefined
       }
       const imageTimeout = isImageRequestTimeout(response) && response.timeoutRetryExhausted === true
-      if (nativeMedia.some(source => source.invalidated) || videos.exhausted) videos.release()
       if (isContextSizeError(response) || imageTimeout) {
-        // Compaction must not silently rebind stale sources in another segment.
-        videos.release()
-        freshMedia.splice(0, freshMedia.length, ...freshMedia.filter(entry => entry.source.kind === 'audio'))
+        freshMedia.splice(0, freshMedia.length, ...freshMedia.filter(source => source.kind === 'audio'))
         // One forced handoff per turn, shared with 413/token-limit recovery.
         // Compaction deliberately replaces the cached prefix only AFTER retries.
         if (imageTimeout) {
@@ -950,19 +992,7 @@ export abstract class BaseSession {
   private async executeNativeTool(operation: NativeOperation, context: ExecutionContext): Promise<string> {
     const { summary, output } = await this.tools.executeNativeRead(operation, context)
     context.signal.throwIfAborted()
-    if (operation.call.name === 'video.view' && summary.status === 'completed' && !this.state.channelBoundary) {
-      try {
-        const { sessionDataDir } = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-        const preview = await saveNativeVideoPreview(sessionDataDir, output, context.signal)
-        const missing = (preview.frames?.length ?? 0) !== summary.frames || !!preview.audio !== summary.audio
-        return JSON.stringify({ ...summary, preview, ...(missing ? { previewUnavailable: true } : {}) })
-      } catch {
-        context.signal.throwIfAborted()
-        // A preview failure must not lose the already validated provider result.
-        return JSON.stringify({ ...summary, previewUnavailable: true })
-      }
-    }
-    return JSON.stringify(summary)
+    return JSON.stringify({ ...summary, output })
   }
 
   private async executeToolCalls(
@@ -980,6 +1010,7 @@ export abstract class BaseSession {
     let requestedHandoff: { reason?: string } | undefined
     const groups = groupTools(calls, this.tools)
     const pendingResults = new Map(calls.map(call => [call.id, call]))
+    const sources = new Map<string, VideoSource>()
     const uncertain = uncertainInvocations(this.messages)
     const traceAttributes = { sessionId: this.id, physicalSessionId: this.physicalSessionId }
     using span = uspan('agent.tools', { attributes: traceAttributes })
@@ -1015,12 +1046,14 @@ export abstract class BaseSession {
         ...result.content, ...(snapshotText ? [{ type: 'text' as const, text: snapshotText }] : []),
       ])
       const resultMessage: ChatMessage = { role: 'tool', content, tool_call_id: call.id, name: call.name }
+      const source = sources.get(call.id)
+      if (source && call.name === 'read' && transient !== undefined) resultMessage.video_sources = [source]
       if (native) {
         pendingResults.delete(call.id)
         // Write the complete pair together. A decoder must never be resumed by
         // name from history; only the live adapter can bind its operation.
         const request: ChatMessage = { role: 'assistant', name: 'native-video', content: null,
-          timestamp: nativeStart, responseContext: this.responseContext,
+          timestamp: nativeStart, responseContext: this.responseContext, video_round: native.round,
           tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
         await this.persistMessages(llm, request, resultMessage)
         if (this.messagePersistenceFailed) throw new Error('Native tool history could not be saved.')
@@ -1040,7 +1073,8 @@ export abstract class BaseSession {
         chatId: executionContext.chatId,
         channelAddress: executionContext.channelAddress,
         replyTo: executionContext.platformMessageId,
-        content: transient ?? toolResultText(result) + snapshotText,
+        content: native && (executionContext.channel !== 'web' || this.state.channelBoundary)
+          ? String(videoHistoryText(resultMessage)) : transient ?? toolResultText(result) + snapshotText,
         media: media.length ? media : undefined,
         toolCallId: call.id,
         toolName: call.name,
@@ -1091,7 +1125,7 @@ export abstract class BaseSession {
           let touchedLocalFolder: { id: string; name: string; path: string } | undefined
           const baseResolveToolTarget = executionContext.resolveToolTarget
           const context: ExecutionContext = {
-            ...executionContext, toolCallId: tc.id, toolCallName: executionName,
+            ...executionContext, toolCallId: tc.id, toolCallName: executionName, videoSources: sources,
             soleDirectToolCall: calls.length === 1,
             resolveToolTarget: baseResolveToolTarget ? async (folder, operation) => {
               const resolved = await baseResolveToolTarget(folder, operation)

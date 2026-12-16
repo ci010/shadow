@@ -163,7 +163,7 @@ test('human reply exits the self-check ceiling; video rounds still respect expli
         if (!human || requests <= 2) return { content: null, toolCalls: [{
           id: `call${requests}`, name: !human || requests === 1 ? 'ask' : 'read', arguments: {},
         }] }
-        assert.ok(options.nativeVideoTurn?.active)
+        assert.equal(options.nativeMedia?.[0].videoId, 'video_1')
         for (let round = 0; round < 7; round++) options.onNativeMediaRound!()
         return { content: 'done', toolCalls: [] }
       } }

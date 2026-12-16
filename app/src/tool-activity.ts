@@ -1,5 +1,5 @@
-import { t } from './i18n.ts'
-import { videoReceipt, videoSummary, type VideoReceipt } from './tool-video.ts'
+import { i18n, t } from './i18n.ts'
+import { videoDetails, videoReceipt, videoSummary, type VideoReceipt } from './tool-video.ts'
 import { isRecord } from './folders-sidebar.ts'
 
 export interface ToolActivityMessage {
@@ -124,6 +124,19 @@ export function parseLineChanges(result: string): LineChanges | undefined {
   if (Number.isSafeInteger(added) && Number.isSafeInteger(removed)) return { added, removed }
 }
 
+// Regrouping the timeline on every new message should not reparse every embedded clip.
+const videoResults = new WeakMap<ToolActivityMessage, { source: string; locale: string; video: VideoReceipt; result: string }>()
+function presentation(name: string, message?: ToolActivityMessage) {
+  if (name !== 'video.view' || !message) return { video: videoReceipt(name, message?.content), result: message?.content }
+  const source = message.content
+  const locale = i18n.global.locale.value
+  const cached = videoResults.get(message)
+  if (cached?.source === source && cached.locale === locale) return cached
+  const parsed = { source, locale, video: videoReceipt(name, source)!, result: videoDetails(source) }
+  videoResults.set(message, parsed)
+  return parsed
+}
+
 function activity(message: ToolActivityMessage, index: number, result?: ToolActivityMessage): ToolActivity {
   const call = resolveToolCall(message)
   const { name, args } = call
@@ -140,10 +153,9 @@ function activity(message: ToolActivityMessage, index: number, result?: ToolActi
     : typeof args.command === 'string' ? args.command
     : typeof args.pattern === 'string' ? args.pattern
     : Object.entries(args).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(', ')
-  const text = result?.content
+  const { video, result: text } = presentation(name, result)
   const success = write && text !== undefined && /^(?:Success: (?:write|edit|append) |OK (?:write|edit|append)(?: |$))/.test(text)
   const failed = text !== undefined && /^(?:Error:|ERROR\b|Failed\b)/i.test(text.trimStart())
-  const video = videoReceipt(name, text)
   return {
     durationMs: video?.durationMs ?? elapsed(message.timestamp, result?.timestamp),
     video,
@@ -215,9 +227,9 @@ export function groupToolActivity(messages: readonly ToolActivityMessage[], excl
       } else if (pairedResults.has(index)) {
         index++
       } else {
-        const video = videoReceipt(message.toolName ?? '', message.content)
+        const { video, result } = presentation(message.toolName ?? '', message)
         entries.push({ index, video, durationMs: video?.durationMs, name: message.toolName || t('Tool'), title: t('{tool} result', { tool: message.toolName || t('Tool') }),
-          summary: '', arguments: '', result: message.content, icon: 'tool', usage: message.usage, images: message.media,
+          summary: '', arguments: '', result, icon: 'tool', usage: message.usage, images: message.media,
           failed: !!video?.failed || /^Error:/i.test(message.content.trimStart()) })
         index++
       }

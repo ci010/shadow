@@ -1,3 +1,4 @@
+import { textHistoryMessage } from '../sessions/video-history-text.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -206,11 +207,11 @@ export class DiscordLearning {
         const physicalId = physicalSessionId(scope.state, segment)
         const offset = journal.cursors[physicalId] ?? 0
         const page = await this.options.sessions.getHistory(scope.state.sessionId, { executionOnly: true, physicalId, offset, pageSize: 100 })
-        let messages = page.messages
+        let messages = page.messages.map(textHistoryMessage)
         while (messages.length > 1 && JSON.stringify(messages).length > 128_000) messages = messages.slice(0, Math.floor(messages.length / 2))
         if (!messages.length) continue
         if (JSON.stringify(messages).length > 128_000) throw new Error('A source message exceeds the scoped learning budget; no input was acknowledged.')
-        batch.ranges.push({ physicalId, segmentIndex: segment, offset, end: offset + messages.length, hash: hash(messages) })
+        batch.ranges.push({ physicalId, segmentIndex: segment, offset, end: offset + messages.length, hash: hash(page.messages.slice(0, messages.length)) })
         batch.inputDocuments.push({ id: randomUUID(), kind: 'history', title: `Learning source ${segment}:${offset}`,
           content: JSON.stringify({ sessionId: scope.state.sessionId, epoch: scope.state.channelBoundary!.epoch, physicalId, offset, messages }) })
         if (batch.ranges.length === 4) break

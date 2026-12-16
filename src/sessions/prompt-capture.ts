@@ -1,3 +1,4 @@
+import { videoHistoryText } from './video-history-text.ts'
 import { z } from 'zod'
 import { imageUrlSizeMetadata, type ImageSizeMetadata } from '../utils/image-size-metadata.ts'
 import { mkdirSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs'
@@ -192,7 +193,10 @@ export class PromptCaptureStore {
     const capturedMessages = full ? messages.map((message, index) => {
       const safe: Record<string, unknown> = {}
       for (const [field, value] of Object.entries(message)) {
-        if (allowed.has(field)) safe[field] = structuredClone(value)
+        if (field === 'content' && typeof value === 'string') {
+          safe.content = videoHistoryText(message)
+          if (safe.content !== value) omissions.push({ message: index, reason: 'field-not-retained', field: 'content.output' })
+        } else if (allowed.has(field)) safe[field] = structuredClone(value)
         else if (value !== undefined) omissions.push({ message: index, reason: 'field-not-retained', field })
       }
       return safe as unknown as ChatMessage

@@ -15,7 +15,10 @@ export interface ResolvedToolTarget {
 export interface ExecutionContext extends MessageContext {
   /** Explicit Main-private Web upload lookup, independent of a workspace target. */
   resolveMediaUpload?: (name: string) => Promise<string | null>
-  /** Only a direct native read can attach a bounded capability to its own tool result. */
+  /** Only a successful direct read can publish a video source on its result. */
+  videoSources?: Map<string, import('../providers/native-media.ts').VideoSource>
+  /** A historical read must resolve to the same target, never a different device/workdir. */
+  reopeningVideo?: import('../providers/native-media.ts').VideoSource
   attachNativeMedia?: (callId: string, prepare: () => Promise<import('../providers/native-media.ts').NativeMedia>) => Promise<string | undefined>
   /** Native turn-owned leaf scope and admission handshake; never tool arguments. */
   deferredCalls?: import('../sessions/deferred-calls.ts').DeferredCalls

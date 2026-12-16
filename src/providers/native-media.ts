@@ -3,9 +3,22 @@ export function nativeMediaRoute(provider: string | undefined, model: string): b
   return provider === 'copilot' && model === 'gpt-6.3-astra'
 }
 
+export interface VideoSource {
+  id: string
+  path: string
+  revision?: string
+  workspace?: string
+  device: 'main' | 'child'
+  nodeId?: string
+  workdirId?: string
+  cwd?: string
+}
+
 /** A host-bound media capability. Never construct one from prompt text or persisted paths. */
 export interface NativeMedia {
   kind: 'audio' | 'video'
+  videoId?: string
+  revision?: string
   /** Execution role only, for diagnostics; never a device identifier or path. */
   device?: 'main' | 'child'
   /** Set when the original source can no longer serve the bound revision. */
@@ -54,6 +67,7 @@ export async function prepareNativeMedia(kind: NativeMedia['kind'], read: Native
   if (initial.kind === 'metadata' && !initial.revision) throw new Error('Video source revision unavailable; update the decoding device.')
   const source: NativeMedia = {
     kind: initial.kind === 'metadata' ? 'video' : 'audio',
+    ...(initial.kind === 'metadata' ? { revision: initial.revision } : {}),
     async read(request, abort) {
       abort?.throwIfAborted()
       if (source.invalidated) throw new Error('Video source changed. Read again.')

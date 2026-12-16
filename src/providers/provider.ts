@@ -140,6 +140,13 @@ export type ContentPart = TextContentPart | ImageContentPart
  * Message in the conversation (OpenAI-compatible shape).
  */
 export interface ChatMessage {
+  /** Local source descriptors never go on the wire. IDs alone grant no decoder access. */
+  video_sources?: import('./native-media.ts').VideoSource[]
+  video_refs?: string[]
+  /** Upstream output items are stored once, with the first native operation. */
+  video_round?: { callId: string, items: unknown[], index: number }
+  /** Projected from a paired native tool result; never stringify as message text. */
+  video_output?: unknown
   role: 'system' | 'user' | 'assistant' | 'tool'
   /**
    * Plain string content for text-only messages, or an array of content parts
@@ -170,10 +177,8 @@ export interface ChatMessage {
 }
 
 export interface LLMProviderOptions {
-  /** Live, turn-scoped input. Never included in messages, captures or session logs. */
+  /** Host-bound readers for projected video references and standalone audio. */
   nativeMedia?: readonly import('./native-media.ts').NativeMedia[]
-  /** Host-owned positional replay and bindings, never reconstructed from messages. */
-  nativeVideoTurn?: import('./native-video-turn.ts').NativeVideoTurn
   /** Only the host may dispatch capability-bound native operations. */
   dispatchNativeTool?: import('../agent/native-tools.ts').NativeDispatch
   /** Recheck execution authority before dispatch, including retries after decoding. */

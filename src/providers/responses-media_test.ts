@@ -279,3 +279,122 @@ test('a dispatcher cannot accidentally send an empty output slot', async t => {
   }), /incomplete continuation/)
   assert.equal(requests.length, 1)
 })
+
+const ref: ChatMessage = { role: 'user', content: 'clip', video_refs: ['video_1'] }
+const observation = (items: unknown[], video_output: unknown, callId = 'meta', index = 0): ChatMessage => ({
+  role: 'assistant', content: `summary ${index}`, video_round: { items, index, callId }, video_output,
+})
+
+test('JSON history alone rebuilds exact mixed round, including reasoning, deferred output and timed media', async t => {
+  const batch = [reasoning, metadata, fn, read]
+  const { provider, requests } = fixture(t, [reply(batch), reply([message]), reply([message])])
+  const messages: ChatMessage[] = [
+    { role: 'assistant', content: null, tool_calls: ['a', 'b'].map(id => ({ id, type: 'function', function: { name: 'read', arguments: '{}' } })) },
+    { role: 'tool', tool_call_id: 'a', content: 'clip', video_refs: ['video_1'] },
+    { role: 'tool', tool_call_id: 'b', content: 'notes' },
+  ]
+  const summaries: ChatMessage[] = []
+  const result = await provider.chat(messages, [], { model,
+    nativeMedia: [{ kind: 'video', videoId: 'video_1', async read(request) {
+      return request.kind === 'metadata' ? { kind: 'metadata', ...meta } : { kind: 'read',
+        frames: [{ timestamp_seconds: 0, image_url: 'data:image/jpeg;base64,YWJj' }], audio: { start_seconds: 0, audio_url } }
+    } }],
+    async dispatchNativeTool(operation) {
+      assert.deepEqual(operation.round, { index: summaries.length, items: summaries.length ? [] : batch, callId: summaries.length ? 'read' : 'meta' })
+      summaries.push({ role: 'assistant', content: 'summary', video_round: operation.round, video_output: (await operation.execute()).output })
+    },
+  })
+  assert.doesNotMatch(JSON.stringify(result.providerState ?? {}), /opaque|video_|base64/)
+  await provider.chat(JSON.parse(JSON.stringify([...messages, ...summaries])), [], { model })
+  assert.deepEqual(requests[0].input.map(i => i.type), ['function_call', 'function_call', 'function_call_output', 'function_call_output', 'message'])
+  assert.deepEqual(requests[2].input, requests[1].input)
+})
+
+test('malformed, ambiguous, oversized, partial and off-route histories retain summaries only', async t => {
+  const valid = observation([reasoning, metadata], meta)
+  const histories = [
+    [ref, observation([reasoning, metadata, read], meta)],
+    [ref, observation([metadata, read], meta), observation([], { audio: { audio_url: 'file:///secret', start_seconds: 0 } }, 'read', 1)],
+    [ref, observation([metadata, { ...metadata, call_id: 'next' }], meta), observation([], meta, 'other', 1)],
+    [ref, observation([metadata, metadata], meta), observation([], meta, 'meta', 1)],
+    [ref, observation([metadata, { type: 'unknown' }], meta)],
+    [ref, observation([metadata], 'data:audio/wav;base64,YWJj')],
+    [ref, observation([read], { audio: { start_seconds: 0, audio_url: `data:audio/wav;base64,${'A'.repeat(32 * 1024 * 1024)}` } }, 'read')],
+    [ref, observation([{ ...metadata, video_id: 'video_2' }], meta)],
+    [ref, ref, valid], [valid, ref], [valid],
+  ]
+  const { requests } = fixture(t, Array.from({ length: histories.length + 2 }, () => reply([message])))
+  for (const messages of histories) await openaiResponses({ ...defaults, messages })
+  await openaiResponses({ ...defaults, messages: [ref, valid], providerName: 'other' })
+  await openaiResponses({ ...defaults, messages: [ref, valid], model: 'gpt-6.2-astra' })
+  for (const request of requests) {
+    const input = JSON.stringify(request.input)
+    assert.match(input, /summary 0/)
+    assert.doesNotMatch(input, /opaque|video_(read|metadata)_call|base64|secret/)
+  }
+  for (const request of requests.slice(-2)) assert.doesNotMatch(JSON.stringify(request.input), /input_video_reference/)
+})
+
+test('many historical references bind only by ID; offline metadata yields a private replayable error', async t => {
+  const calls = [metadata, { ...metadata, call_id: 'last', video_id: 'video_9' }]
+  const { requests } = fixture(t, [reply(calls), reply([message]), reply([message]), reply([metadata])])
+  const messages: ChatMessage[] = Array.from({ length: 9 }, (_, i) => ({ ...ref, video_refs: [`video_${i + 1}`] }))
+  const reads: string[] = []
+  const nativeMedia: NativeMedia[] = messages.map(({ video_refs }) => ({ kind: 'video', videoId: video_refs![0],
+    async read() {
+      reads.push(this.videoId!)
+      if (this.videoId === 'video_1') throw new Error('private path')
+      return { kind: 'metadata' as const, ...meta }
+    },
+  }))
+  await openaiResponses({ ...defaults, messages, nativeMedia: nativeMedia.reverse() })
+  assert.deepEqual(reads, ['video_1', 'video_9'])
+  const error = requests[1].input.at(-2).output
+  assert.match(error, /unavailable/)
+  assert.doesNotMatch(error, /private/)
+  await openaiResponses({ ...defaults, messages: [...messages, observation(calls, error), observation([], meta, 'last', 1)] })
+  assert.deepEqual(requests[2].input, requests[1].input)
+  await assert.rejects(openaiResponses({ ...defaults, messages }), /Invalid/)
+  assert.equal(requests.length, 4) // historical references cannot authorize a headless continuation
+  await assert.rejects(openaiResponses({ ...defaults, nativeMedia: Array(9).fill(audio) }), /oversized/)
+})
+
+test('fresh audio has priority; history replays >12 MiB observations and falls back only by whole round', async () => {
+  const { ResponsesMedia } = await import('./responses-media.ts')
+  const { NativeToolTrace } = await import('./native-tool-trace.ts')
+  const image_url = `data:image/jpeg;base64,${'A'.repeat(13 * 1024 * 1024)}`
+  const large = { frames: [{ timestamp_seconds: 0, image_url }] }
+  const fresh = `data:audio/wav;base64,${'A'.repeat(7 * 1024 * 1024)}`
+  const history = [ref, observation([metadata, read], meta), observation([], large, 'read', 1),
+    observation([{ ...read, call_id: 'recent' }], large, 'recent'),
+    observation([{ ...read, call_id: 'incomplete' }, { ...metadata, call_id: 'bad' }], large, 'incomplete'),
+    observation([], {}, 'bad', 1)]
+  const prepare = (media: NativeMedia[]) => new ResponsesMedia(new NativeToolTrace()).prepare(history, () => assert.fail(), media)
+  assert.deepEqual([...(await prepare([])).groups.keys()].sort(), [1, 3])
+  const projected = await prepare([{ kind: 'audio', async read() { return { kind: 'audio', audio_url: fresh } } }])
+  assert.deepEqual([...projected.groups.keys()], [3])
+  assert.equal(projected.content.at(-1)?.audio_url, fresh)
+})
+
+test('near-full history leaves one decoder reply for a new sample and preserves its pinned source revision', async () => {
+  const { prepareNativeMedia, mediaLimits } = await import('./native-media.ts')
+  const { ResponsesMedia } = await import('./responses-media.ts')
+  const { NativeToolTrace } = await import('./native-tool-trace.ts')
+  const image_url = `data:image/jpeg;base64,${'A'.repeat(mediaLimits.replyBytes - 4096)}`
+  const frames = [{ timestamp_seconds: 0, image_url }]
+  const history = [ref, ...['old', 'recent'].map(call_id => observation([{ ...read, call_id }], { frames }, call_id))]
+  const video = await prepareNativeMedia('video', async request => {
+    if (request.kind === 'metadata') return { kind: 'metadata', revision: 'pinned', ...meta }
+    assert.equal(request.kind, 'read')
+    assert.equal(request.revision, 'pinned')
+    return { kind: 'read', frames }
+  }, new AbortController().signal)
+  assert.equal(video.revision, 'pinned')
+  video.videoId = 'video_1'
+  const media = new ResponsesMedia(new NativeToolTrace())
+  const replay = await media.prepare(history, () => assert.fail(), [video])
+  assert.deepEqual([...replay.groups.keys()], [2])
+  const operations = media.operations([], [read], () => assert.fail())!
+  const result = await operations[0].execute()
+  assert.deepEqual(result.output, { frames })
+})

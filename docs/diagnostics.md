@@ -56,10 +56,10 @@ and categorical fields in `trace.spanMetrics` even when previews truncate.
 Prompt capture remains the pre-adapter context. [Video observations](media-attachments.md#native-audio-and-video-input-copilot-gpt-63-astra)
 are projected from the normal tool call/result pairs. Old `runtime-context-native-video`
 events remain available in raw history; new calls no longer add these events.
-Within a turn, the adapter may substitute a complete cached exchange for the
-corresponding tool summaries, keyed by their local call IDs. Those
-replays are neither new executions nor new outputs in `outputs`; `videos`
-still lists the active references. Old traces are not backfilled.
+The adapter reconstructs complete video rounds from inline history, including
+across turns. These replays are neither new executions nor new outputs in
+`outputs`. A reference in `videos` does not establish that the source file is
+still available. Old traces are not backfilled.
 
 An authorized client can request the same collector at
 `GET /projects/<id>/api/sessions/<encoded-logical-session-id>/diagnosis`.

@@ -1,3 +1,4 @@
+import { textHistoryMessage } from '../sessions/video-history-text.ts'
 import { serviceReadGuide, serviceReadTools, type ServiceReadBackend } from '../bots/service-read.ts'
 import { resourceFolders } from '../bots/read-scope.ts'
 import { instructionSkills } from '../bots/instruction-skills.ts'
@@ -658,7 +659,8 @@ export class DiscordIntegration implements ConversationPolicies {
       legacyRead: async ({ path }) => {
         if (path === 'v:sessions/current') {
           if (!state?.channelBoundary || !this.sessions) throw new IntegrationError('history_unavailable', 'Conversation history is unavailable.', 503)
-          return await this.sessions.getHistory(sessionId, { shallow: true })
+          const history = await this.sessions.getHistory(sessionId, { shallow: true })
+          return { ...history, messages: history.messages.map(textHistoryMessage) }
         }
         if (path === 'v:memory' || path === 'v:memory/') return this.options.memory.list(access).map(item => ({
           id: item.id, title: item.title, version: item.version, path: `v:memory/${item.domainId}/${item.id}`,

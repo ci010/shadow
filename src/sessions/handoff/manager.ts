@@ -3,6 +3,7 @@ import type {
   LLMProvider,
   LLMResponseUsage,
 } from '../../providers/provider.ts'
+import { videoHistoryText } from '../video-history-text.ts'
 import { contentText, isContextSizeError } from '../../providers/provider.ts'
 import { isRuntimeContextEvent } from '../runtime-context-event.ts'
 import { workspacePath } from '../../utils/paths.ts'
@@ -357,7 +358,7 @@ export class HandoffManager {
     const recentTranscript = nonSystem
       .slice(-24)
       .map((m) => {
-        const content = contentText(m.content).trim()
+        const content = contentText(videoHistoryText(m)).trim()
         if (!content) return ''
 
         if (m.role === 'tool') {
@@ -395,7 +396,7 @@ export class HandoffManager {
       .filter((m) => m.role !== 'system')
       .slice(-HANDOFF_LLM_MAX_MESSAGES)
       .map((m) => {
-        const content = contentText(m.content).trim()
+        const content = contentText(videoHistoryText(m)).trim()
         if (!content) return ''
         if (m.role === 'tool') {
           const label = m.name ? `tool:${m.name}` : 'tool'

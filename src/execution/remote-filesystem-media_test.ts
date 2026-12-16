@@ -4,6 +4,9 @@ import { symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { folderFixture } from '../folders/test-fixtures.ts'
+import { ReadTool } from '../tools/read.ts'
+import { SessionTools, Tools } from '../tools/registry.ts'
+import type { ExecutionContext } from '../tools/context.ts'
 import { CapabilityFilesystem } from './capability-filesystem.ts'
 import { MAX_MEDIA_REPLY_BYTES } from './filesystem/media-wire.ts'
 import { LocalExecutor, type LocalJobOperationHandler } from './local-executor.ts'
@@ -81,6 +84,22 @@ test('granted Child decodes metadata, frames and multi-chunk WAV with filesystem
   const clip = await media(target, 'clip.mp4', { kind: 'read', start_seconds: 0, end_seconds: 1,
     modalities: ['frames', 'audio'], frames: { fps: 2 } })
   assert.ok(clip.kind === 'read' && clip.frames?.length === 2 && clip.audio)
+  // A later turn resolves the workspace again, not an executor saved in history.
+  const base = new Tools(folders)
+  base.register(new ReadTool(folders))
+  const tools = new SessionTools(base, folders)
+  const source = { id: 'video_1', path: 'clip.mp4', device: 'child' as const, nodeId: 'child', workdirId: 'granted', workspace: 'test' }
+  const context: ExecutionContext = { sessionId: 'web:test', physicalSessionId: 'test', channel: 'web', senderId: 'tester', chatId: 'test',
+    messageId: 'later', signal: target.signal, tools, cwd: folders, resolveToolTarget: async (workspace, operation) => {
+      assert.equal(workspace, 'test')
+      assert.equal(operation, 'filesystem.read')
+      return { remoteWorkdir: target, fileChangeTarget: target }
+    } }
+  assert.deepEqual(await tools.videoReader(source, context).read(metadata), await media(target, 'clip.mp4', { ...metadata, pin: true }))
+  await assert.rejects(tools.videoReader({ ...source, workdirId: 'other' }, context).read(metadata), /unavailable/)
+  // Main has the same clip. It must not be used if a Child target is absent or remapped.
+  await assert.rejects(tools.videoReader({ ...source, workspace: undefined }, context).read(metadata), /unavailable/)
+  await assert.rejects(tools.videoReader(source, { ...context, resolveToolTarget: undefined }).read(metadata), /unavailable/)
   const pinned = await media(target, 'clip.mp4', { ...metadata, pin: true })
   assert.ok(pinned.kind === 'metadata' && pinned.revision?.length === 64)
   const request = { kind: 'read' as const, revision: pinned.revision, start_seconds: 0, end_seconds: 1,

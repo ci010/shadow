@@ -293,6 +293,8 @@ export interface StoredMessage {
   reasoning_text?: string | null
   /** Provider-scoped continuity for assistant messages. */
   provider_state?: ChatMessage['provider_state']
+  video_round?: ChatMessage['video_round']
+  video_sources?: ChatMessage['video_sources']
   responseContext?: ChatMessage['responseContext']
   tool_calls?: ChatMessage['tool_calls']
   tool_call_id?: string

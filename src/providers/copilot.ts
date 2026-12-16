@@ -592,7 +592,7 @@ export class CopilotProvider implements LLMProvider {
         }
         const result = endpoint === '/responses'
           ? await openaiResponses({
-            ...request, nativeMedia: options.nativeMedia, nativeVideoTurn: options.nativeVideoTurn,
+            ...request, nativeMedia: options.nativeMedia,
             dispatchNativeTool: options.dispatchNativeTool,
             assertNativeMediaCurrent: () => {
               this.assertRevision(revision)
@@ -606,7 +606,7 @@ export class CopilotProvider implements LLMProvider {
           })
           : await openaiChat({ ...request, temperature: options.temperature ?? 0.7 })
         // Media rounds have already been priced individually at their respective tiers.
-        if (!media && result.usage) result.usage = estimateUsageCost(this.name, result.model ?? model, result.usage)
+        if (!media && !continued && !result.contextUsage && result.usage) result.usage = estimateUsageCost(this.name, result.model ?? model, result.usage)
         return result
       } catch (err) {
         this.assertRevision(revision)

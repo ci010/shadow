@@ -68,7 +68,7 @@ export function parseDiagnosisQuery(params: URLSearchParams): DiagnosisQuery {
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 const secretKey = /(?:authorization|cookie|password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)s?$/i
 const tokenCountKey = /^(?:promptTokens|completionTokens|totalTokens|inputTokens|outputTokens)$/
-const excludedKey = /^(?:env|environment|headers|provider_state|reasoning_content|reasoning_text|reasoning)$/i
+const excludedKey = /^(?:env|environment|headers|provider_state|video_round|video_sources|video_output|video_refs|reasoning_content|reasoning_text|reasoning)$/i
 
 /** Best-effort sharing filter, not a guarantee that arbitrary user text is secret-free. */
 export function diagnosisProjection(textLimit: number, maxCharacters = 500_000, collectionLimit = 100) {
@@ -122,6 +122,10 @@ export function diagnosisProjection(textLimit: number, maxCharacters = 500_000, 
       if (entries.length > collectionLimit) mark(truncatedPaths, path)
       return Object.fromEntries(entries.slice(0, collectionLimit).map(([key, entry]) => {
         const child = `${path}.${key}`
+        if ((key === 'image_url' || key === 'audio_url') && typeof entry === 'string' && /^data:(?:image|audio)\//i.test(entry)) {
+          mark(redactedPaths, child)
+          return [key, '[omitted: inline media]']
+        }
         if ((secretKey.test(key) && !tokenCountKey.test(key)) || excludedKey.test(key)) {
           mark(redactedPaths, child)
           return [key, '[REDACTED]']

@@ -5,7 +5,7 @@ import { AbstractChannel, ChannelAdmissionError } from './base.ts'
 import type { ChannelCapabilities } from './capabilities.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chatMetadataFields, type ChatMetadataVersions } from '../shared/chat-snapshot.ts'
-import { HISTORY_DELTA_PREPEND_LIMIT, parseHistoryOffset } from '../shared/history-wire.ts'
+import { HISTORY_DELTA_PREPEND_LIMIT, parseHistoryOffset, withoutVideoState } from '../shared/history-wire.ts'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import type { OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
@@ -52,7 +52,7 @@ function checkedMediaStream(name: string, body: ReadableStream<Uint8Array>) {
 }
 
 function outboundPayload(msg: OutboundMessage) {
-  if (msg.sessionMessage) return { event: 'session_message', message: msg.sessionMessage, media: msg.media }
+  if (msg.sessionMessage) return { event: 'session_message', message: withoutVideoState(msg.sessionMessage), media: msg.media }
   const receipt = msg.metadata?.commandReceipt
   if (receipt !== undefined) {
     if (!isCommandReceipt(receipt)) throw new TypeError('Invalid outbound command receipt')
@@ -191,7 +191,7 @@ export class WebChannel extends AbstractChannel {
       const first = typeof message.content === 'string' ? message.content
         : message.content?.[0]?.type === 'text' ? message.content[0].text : ''
       if (!first || !/^<event\s/.test(first)) return
-      const payload = { event: 'session_message', physicalSessionId, message }
+      const payload = { event: 'session_message', physicalSessionId, message: withoutVideoState(message) }
       opts.realtime?.chat(sessionId, payload)
     })))
     this.subscriptions.push(this.bus.on('session.turn.finished', this.bindCallback(fact => {

@@ -3,6 +3,7 @@ import type { SessionTraceResponse, SessionTraceSpan } from '../../src/otel/sess
 import { isCompactionSummary, messageEnvelope, parseSessionMessage, sessionMessageTitle, type SessionMessageSource } from './message-author.ts'
 import { eventPresentation, parseChatEvent } from './chat-events.ts'
 import { toolImages } from './tool-images.ts'
+import { videoDetails } from './tool-video.ts'
 
 export type { SessionTraceSpan } from '../../src/otel/session-trace.ts'
 export type EventKind = 'SYSTEM' | 'USER' | 'SESSION' | 'CONTEXT' | 'ASSISTANT' | 'TOOL'
@@ -168,12 +169,13 @@ export function parseDiagnosisHistory(value: unknown): { events: DiagnosisEvent[
     if (message.role === 'tool') {
       const callId = typeof message.tool_call_id === 'string' ? message.tool_call_id : undefined
       const call = callId ? calls.get(callId) : undefined
+      const result = call?.title === 'video.view' || message.name === 'video.view' ? videoDetails(content) : content
       if (call) {
-        call.result = content
+        call.result = result
         call.images = images
         if (callId) calls.delete(callId)
       } else {
-        events.push({ id: `message-${index}`, kind: 'TOOL', turn, title: String(message.name ?? t('Tool result')), content, result: content, timestamp: time, callId, images })
+        events.push({ id: `message-${index}`, kind: 'TOOL', turn, title: String(message.name ?? t('Tool result')), content: result, result, timestamp: time, callId, images })
       }
       continue
     }

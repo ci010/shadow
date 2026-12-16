@@ -1,3 +1,4 @@
+import { videoHistoryText } from './video-history-text.ts'
 import { createHash } from 'node:crypto'
 import type { ChatMessage } from '../providers/provider.ts'
 
@@ -92,7 +93,7 @@ export function formatSessionMessage(
       .join('\n')
     body = msg.content && (!overview || msg.tool_calls.some(call => collaborationFieldNames(call.function.name))) ? `${overview ? `commentary=${preview(contentText(msg))}` : contentText(msg)}\n${calls}` : calls
   } else if (msg.role === 'tool') {
-    body = `[result for ${msg.tool_call_id ?? '?'}] ${msg.content ?? ''}`
+    body = `[result for ${msg.tool_call_id ?? '?'}] ${videoHistoryText(msg) ?? ''}`
   } else {
     const c = msg.content
     if (Array.isArray(c)) {

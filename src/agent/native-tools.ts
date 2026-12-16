@@ -1,9 +1,10 @@
-import type { LLMResponse, ToolCall } from '../providers/provider.ts'
+import type { ChatMessage, LLMResponse, ToolCall } from '../providers/provider.ts'
 
 /** A handler is a one-shot capability, not a name registered for function calls.
  * The provider keeps ownership of opaque wire IDs, order and serialization. */
 export interface NativeOperation {
   call: ToolCall
+  round?: NonNullable<ChatMessage['video_round']>
   execute(): Promise<{ summary: Record<string, unknown>, output?: unknown }>
 }
 export interface NativeBatch {
@@ -24,7 +25,7 @@ export async function runNativeTools(step: NativeBatch | LLMResponse, dispatch: 
       if (!dispatch) await operation.execute()
       else {
         let answered = false
-        await dispatch({ call: operation.call, async execute() {
+        await dispatch({ call: operation.call, round: operation.round, async execute() {
           const result = await operation.execute()
           answered = true
           return result

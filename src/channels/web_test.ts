@@ -9,7 +9,6 @@ import { basename, isAbsolute, join } from 'node:path'
 import { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
-import { saveNativeVideoPreview } from '../sessions/native-video-preview.ts'
 import { WebChannel } from './web.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import { localFolderWorkdirRef, type WorkdirLookup } from '../sessions/locality.ts'
@@ -181,12 +180,11 @@ for (const remote of [false, true]) test(`native video snapshots use session-pri
   try {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
     const wav = 'UklGRkQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
-    const preview = await saveNativeVideoPreview(sessionWorkspacePath(workspace, 'web:owner'), {
-      frames: [{ timestamp_seconds: 0, image_url: `data:image/png;base64,${png}` }],
-      audio: { start_seconds: 2.25, audio_url: `data:audio/wav;base64,${wav}` },
-    }, new AbortController().signal)
-    assert.equal(preview.audio?.time, 2.25)
-    for (const [path, mime, data] of [[preview.frames![0].path, 'image/png', png], [preview.audio.path, 'audio/wav', wav]]) {
+    const root = sessionWorkspacePath(workspace, 'web:owner')
+    await mkdir(join(root, 'uploads/native-video'), { recursive: true })
+    for (const [path, mime, data] of [[`uploads/native-video/${'a'.repeat(64)}.png`, 'image/png', png],
+      [`uploads/native-video/${'b'.repeat(64)}.wav`, 'audio/wav', wav]]) {
+      await writeFile(join(root, path), Buffer.from(data, 'base64'))
       for (const key of ['chatId=', 'sessionId=web:']) {
         const url = (id: string) => `/api/media?${key}${id}&path=${encodeURIComponent(path)}`
         const response = await app.request(url('owner'))

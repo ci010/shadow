@@ -5,7 +5,29 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
-function media(value: unknown, kind: 'frame' | 'audio') {
+interface VideoMedia { time: number; path?: string; url?: string }
+
+// Also handle truncated historical results that cannot be parsed as JSON.
+export function videoDetails(source: string): string {
+  return source.replace(/("(?:image_url|audio_url)"\s*:\s*")[^"\n]*/g, '$1[media]')
+}
+
+function inlineMedia(value: unknown, kind: 'frame' | 'audio'): VideoMedia | undefined {
+  if (!isRecord(value)) return
+  const frame = kind === 'frame'
+  const time = number(frame ? value.timestamp_seconds : value.start_seconds)
+  const url = frame ? value.image_url : value.audio_url
+  if (time === undefined || typeof url !== 'string') return
+  const prefix = (frame ? /^data:image\/(?:jpeg|png);base64,/ : /^data:audio\/wav;base64,/).exec(url)
+  if (!prefix) return
+  // Avoid repeated groups and backtracking over multi-megabyte payloads.
+  const body = url.slice(prefix[0].length)
+  const end = body.length - (body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0)
+  if (!end || body.length % 4 || /[^A-Za-z0-9+/]/.test(body.slice(0, end))) return
+  return { time, url }
+}
+
+function media(value: unknown, kind: 'frame' | 'audio'): VideoMedia | undefined {
   if (!isRecord(value) || typeof value.path !== 'string') return
   const pattern = kind === 'frame' ? /^uploads\/native-video\/[a-f0-9]{64}\.(?:jpeg|png)$/ : /^uploads\/native-video\/[a-f0-9]{64}\.wav$/
   const time = number(value.time)
@@ -32,11 +54,14 @@ export function videoReceipt(name: string, source?: string) {
   try { data = JSON.parse(source) } catch { /* Legacy results remain available under Details. */ }
   const result = isRecord(data) ? data : {}
   const completed = result.status === 'completed'
-  const preview = completed && name === 'video.view' && isRecord(result.preview) ? result.preview : {}
+  const view = completed && name === 'video.view'
+  const output = view && isRecord(result.output) ? result.output : undefined
+  const preview = output ?? (view && isRecord(result.preview) ? result.preview : {})
+  const parseMedia = output ? inlineMedia : media
   const items = Array.isArray(preview.frames) ? preview.frames : []
   // Bound historical receipts to the native reader's per-call frame limit.
-  const frames = items.slice(0, 120).map(item => media(item, 'frame')).filter(item => item !== undefined)
-  const audio = media(preview.audio, 'audio')
+  const frames = items.slice(0, 120).map(item => parseMedia(item, 'frame')).filter(item => item !== undefined)
+  const audio = parseMedia(preview.audio, 'audio')
   const count = number(result.frames)
   const summary: string[] = []
   if (number(result.width) && number(result.height)) summary.push(`${result.width} × ${result.height}`)

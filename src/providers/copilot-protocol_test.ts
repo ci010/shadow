@@ -202,6 +202,9 @@ test('dual-endpoint and legacy models retain chat-completions and strip Response
   const f = fixture(t, { data: [dual, { id: 'legacy-chat' }] })
   const history = [{
     role: 'assistant' as const, content: 'Earlier answer',
+    video_round: { items: ['opaque-call'], index: 0, callId: 'history' },
+    video_output: 'data:audio/wav;base64,YWJj',
+    video_sources: [{ id: 'video_1', path: '/private-path', device: 'main' as const }], video_refs: ['video_1'],
     reasoning_text: 'Display-only narration',
     responseContext: { version: 1 as const, turnId: 'private-turn', responseId: 'private-response',
       source: { kind: 'event' as const, eventId: 'event', type: 'fixture', source: 'worker' }, userInvolved: false },
@@ -215,7 +218,7 @@ test('dual-endpoint and legacy models retain chat-completions and strip Response
     const request = f.posts.at(-1)!
     assert.equal(request.path, '/chat/completions')
     assert.equal(request.body.model, model)
-    assert.doesNotMatch(JSON.stringify(request.body), /provider_state|synthetic-opaque-state|Display-only narration|responseContext|private-turn/)
+    assert.doesNotMatch(JSON.stringify(request.body), /provider_state|synthetic-opaque-state|Display-only narration|responseContext|private-turn|video_|opaque-call|base64|private-path/)
   }
 })
 

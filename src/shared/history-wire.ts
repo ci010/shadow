@@ -1,3 +1,14 @@
+// Video replay objects include private source locations and opaque provider
+// reasoning. Neither legacy history nor display/live clients consume them.
+const videoFields = ['video_round', 'video_sources', 'video_output', 'video_refs']
+
+export function withoutVideoState<T extends object>(message: T): T {
+  if (!videoFields.some(key => Object.hasOwn(message, key))) return message
+  const copy = { ...message }
+  for (const key of videoFields) Reflect.deleteProperty(copy, key)
+  return copy
+}
+
 /** HTTP display-history only: each item is a complete message, never a field patch.
  * Top-level null means no display value (including tool-only assistant content).
  * Omission therefore clears a previous value only when replacing the whole item.
@@ -7,7 +18,7 @@
  */
 export function projectHistoryMessages<T extends object>(messages: readonly T[], displayOnly = false): Partial<T>[] {
   return messages.map(message => Object.fromEntries(
-    Object.entries(message).filter(([key, value]) => value !== null && (!displayOnly || key !== 'provider_state')),
+    Object.entries(withoutVideoState(message)).filter(([key, value]) => value !== null && (!displayOnly || key !== 'provider_state')),
   ) as Partial<T>)
 }
 

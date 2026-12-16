@@ -8,6 +8,7 @@ import { spillOutputPreview } from '../utils/output-spill.ts'
 import { ToolNoEffectError, ToolOutcomeUnknownError, isCompletedToolFailure, toolResultText, transientToolResult, transientToolSummary, type Tool as TypedTool, type ToolDefinition, type ToolExecutionHook, type ToolResult } from './tool.ts'
 import { imageFromDataUrl, MAX_TOOL_IMAGES } from '../utils/image-input.ts'
 import type { ExecutionContext } from './context.ts'
+import type { NativeMedia, VideoSource } from '../providers/native-media.ts'
 import type { McpConnection } from '../mcp/client.ts'
 import { allowedSubagentModes, executionModeAllowsTool, type ExecutionMode } from '../sessions/execution-mode.ts'
 import { CallTool } from './call.ts'
@@ -759,9 +760,30 @@ export class SessionTools extends Tools {
     return this.base.getChatTextDisplay(name, args)
   }
 
-  /** Bound video handlers operate on an already admitted source. Apply the
-   * same read restrictions and tool/argument ceilings without exposing a
-   * free-standing function that accepts paths or caller-supplied handles. */
+  /** Resolve a previous read lazily: replaying observations needs no file IO.
+   * executeNativeRead already charges this operation. Re-enter the ordinary read
+   * policy, hooks and target resolver without charging a second tool call. */
+  videoReader(source: VideoSource, context: ExecutionContext): NativeMedia {
+    const reader: NativeMedia = { kind: 'video', videoId: source.id, device: source.device, read: async (request, signal) => {
+      if (!this.has('read')) throw new Error('Read unavailable for this session.')
+      const args = { path: source.path, ...(source.workspace ? { workspace: source.workspace } : {}) }
+      let opened: NativeMedia | undefined
+      const result = await this.base.execute('read', args, {
+        ...context, signal: signal ?? context.signal, toolCallName: 'read', toolCallId: source.id,
+        reopeningVideo: source, videoSources: undefined,
+        attachNativeMedia: async (_, prepare) => { opened = await prepare(); return source.id },
+      })
+      if (transientToolSummary(result) === undefined || opened?.kind !== 'video') throw new Error('Video source unavailable for read.')
+      if (source.revision && source.revision !== opened.revision) {
+        reader.invalidated = true
+        throw new Error('Video source changed. Read again for a new ID.')
+      }
+      return opened.read(request, signal)
+    } }
+    return reader
+  }
+
+  /** Apply the ordinary read restrictions and ceilings to each native call. */
   async executeNativeRead(operation: import('../agent/native-tools.ts').NativeOperation, context: ExecutionContext) {
     context.signal.throwIfAborted()
     this.assertSnapshot?.()

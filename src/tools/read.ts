@@ -222,15 +222,25 @@ async function mediaResult(kind: 'audio' | 'video', path: string, args: Record<s
   // Validate before publishing a successful tool result. Do not send decoded
   // content through hooks, logs, prompt capture or the JavaScript tool bridge.
   let actual = kind
+  let revision: string | undefined
   const label = await context.attachNativeMedia(context.toolCallId, async () => {
     const source = await prepareNativeMedia(kind, read, context.signal)
     actual = source.kind
+    revision = source.revision
     source.device = remote ? 'child' : 'main'
     return source
   })
+  if (label) {
+    const workspace = args.workspace ?? args.folder
+    context.videoSources?.set(context.toolCallId, {
+      id: label, revision, path: String(args.path), ...(typeof workspace === 'string' ? { workspace } : {}),
+      ...(remote ? { device: 'child', nodeId: remote.nodeId, workdirId: remote.workdirId }
+        : { device: 'main', cwd: String(args.path).startsWith('v:uploads/') ? undefined : context.cwd }),
+    })
+  }
   const title = `${actual === 'audio' ? 'Audio' : 'Video'} from ${JSON.stringify(args.path)}`
   return transientToolResult([{ type: 'text', text: `${title} attached for this inference.` }],
-    actual === 'video' ? `${title} prepared for native inspection (turn label: ${label}). Use only current video references.`
+    actual === 'video' ? `${title} prepared for native inspection (video ID: ${label}).`
       : `${title} (native media not retained; read again to inspect).`)
 }
 
@@ -294,6 +304,16 @@ export class ReadTool implements Tool<ToolResult> {
     }
     context = await executionTargetContext(args, context, 'filesystem.read')
     const raw = String(args.path)
+    const saved = context.reopeningVideo
+    if (saved) {
+      const upload = raw.startsWith('v:uploads/')
+      const remote = context.remoteWorkdir
+      const sameTarget = upload ? saved.device === 'main' && !saved.workspace
+        : remote ? saved.device === 'child' && saved.nodeId === remote.nodeId && saved.workdirId === remote.workdirId
+        : saved.device === 'main' && !context.layerfsWorkdir && saved.cwd === context.cwd
+      if (!sameTarget || raw !== saved.path || nativeMediaKind(raw) !== 'video' ||
+          !upload && (isVirtualPath(raw) || URL_RE.test(raw))) throw new Error('Video source no longer matches this read target.')
+    }
     if (raw.startsWith('v:uploads/')) {
       const name = raw.slice('v:uploads/'.length)
       const kind = nativeMediaKind(name)
