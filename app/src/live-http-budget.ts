@@ -7,7 +7,7 @@ const lanes = new Map<string, { active: number; jobs: Set<{ start(): void; stagg
 const concurrency = 4
 const spacingMs = 40
 
-export function budgetLiveHttp<T>(base: string, signal: AbortSignal, load: (signal: AbortSignal) => Promise<T>, stagger = true): Promise<T> {
+export function budgetLiveHttp<T>(base: string, signal: AbortSignal, load: (signal: AbortSignal) => Promise<T>, stagger = true, timeoutMs?: number): Promise<T> {
   signal.throwIfAborted()
   const key = base ? hostBase(base) : ''
   let lane = lanes.get(key)
@@ -35,7 +35,7 @@ export function budgetLiveHttp<T>(base: string, signal: AbortSignal, load: (sign
     }
     function start() {
       signal.removeEventListener('abort', abort)
-      void sharedTransport(load, signal).then(resolve, reject).finally(() => {
+      void sharedTransport(load, signal, timeoutMs).then(resolve, reject).finally(() => {
         current.active--; pump()
       })
     }

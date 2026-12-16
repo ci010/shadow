@@ -2072,6 +2072,7 @@
   "Loading configured providers...": "正在加载已配置的模型提供商…",
   "Loading conversation": "正在加载会话",
   "Loading conversation...": "正在加载会话…",
+  "Loading conversations timed out. Check Main and retry.": "加载会话超时。请检查主节点后重试。",
   "Loading conversations…": "正在加载会话…",
   "Loading conversation…": "正在加载会话…",
   "Loading current Agent file for review...": "正在加载当前智能体文件以供审核…",

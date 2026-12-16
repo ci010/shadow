@@ -90,6 +90,8 @@ let disposed = false
 function toggle(id: string) { if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id) }
 function subscribe() {
   const current = lease = liveState.acquireProject(props.apiBase, props.project.id)
+  const stopLoading = watch(() => current.sessions.state.loading && current.sessions.state.value === undefined,
+    pending => { loading.value = pending }, { immediate: true })
   const stopSessions = watch(() => [current.sessions.state.revision, current.sessions.state.error], () => {
     if (current.sessions.state.status === 'forbidden') {
       sessions.value = []
@@ -118,7 +120,7 @@ function subscribe() {
     else if (state.error) clearBotConnections()
     if (!state.loading && state.status !== 'idle') void refreshMetadata(current)
   }, { immediate: true })
-  stopWatching = () => { stopSessions(); stopActivity(); stopMetadata(); stopBots(); catalog.release(); botLease = undefined }
+  stopWatching = () => { stopLoading(); stopSessions(); stopActivity(); stopMetadata(); stopBots(); catalog.release(); botLease = undefined }
 
 }
 async function refresh() {
@@ -153,7 +155,6 @@ async function refreshMetadata(snapshot: ProjectLiveLease) {
   } finally {
     if (controller === current) {
       controller = undefined
-      loading.value = false
     }
   }
 }

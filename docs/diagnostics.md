@@ -436,3 +436,17 @@ not-yet-captured, excluded scoped learning, or loss outside the bounded history.
 It must not be reported as a full request or substituted with preview. No capture
 exists retroactively for runs before opt-in. The audit is a bounded diagnostic
 artifact, not a permanent event ledger or adapter-wire recorder.
+
+## Sidebar startup timeouts
+
+Session summaries and stages normally arrive by live snapshot. If HTTP fallback
+is needed before any data arrives, the first read allows 20 seconds per attempt
+and retries a timeout once after one second. Later reads keep the 12-second
+limit and retain the last good data on timeout. Authorization failures do not
+use this retry. A live snapshot cancels pending HTTP work and backoff.
+
+`Session projection timeout` in frontend logs separates time before the first
+HTTP enqueue (`snapshotWaitMs`), host queue delay (`queueMs`) and elapsed HTTP
+work including parsing (`httpMs`). `API project failure` adds the failure stage
+and header arrival time when available. These are client timings, not isolated
+server CPU measurements.

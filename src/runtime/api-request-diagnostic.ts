@@ -2,6 +2,7 @@
 export function diagnosticEndpoint(path: string): string | undefined {
   path = path.replace(/^\/projects\/[^/]+(?=\/api\/)/, '')
   if (path === '/api/sessions/graph') return 'sessions/graph'
+  if (path === '/api/sessions/stages') return 'sessions/stages'
   if (path === '/api/sessions/summary') return 'sessions/summary'
   if (/^\/api\/sessions\/[^/]+\/details$/.test(path)) return 'sessions/:id/details'
   return /^\/api\/(projects|service-groups|agent-types|background-tasks)(?:\/|$)/.exec(path)?.[1]

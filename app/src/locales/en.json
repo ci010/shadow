@@ -2043,6 +2043,7 @@
   "Loading configured providers...": "Loading configured providers...",
   "Loading conversation": "Loading conversation",
   "Loading conversation...": "Loading conversation...",
+  "Loading conversations timed out. Check Main and retry.": "Loading conversations timed out. Check Main and retry.",
   "Loading conversations…": "Loading conversations…",
   "Loading conversation…": "Loading conversation…",
   "Loading current Agent file for review...": "Loading current Agent file for review...",

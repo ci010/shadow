@@ -315,3 +315,49 @@ test('an accepted restore with a failed WS projection falls back once; denied re
     assert.equal(projection.state.value, undefined)
   } finally { projection.dispose(); client.dispose(); hub.close(); await server.shutdown(); await server.finished }
 })
+
+for (const outcome of ['retry', 'exhaust', 'push', 'forbidden'] as const) {
+  test(`session startup timeout: ${outcome}`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const tick = async (ms: number) => { context.mock.timers.tick(ms); await flush() }
+    let observer!: LiveObserver, reads = 0
+    const projection = createLiveProjection<string>({ client: () => ({ subscribe(_topic, next) {
+      observer = next
+      return { ready: async () => {}, close() {} }
+    } }) }, { base: `http://${outcome}`, legacy: false, parse: String,
+      topic: outcome === 'retry' ? { kind: 'session-summary', projectId: 'fixture', scope: 'navigation' } : { kind: 'session-stages', projectId: 'fixture' },
+      async load() {
+        reads++
+        if (outcome === 'forbidden') throw Object.assign(new Error('denied'), { status: 403 })
+        if (reads === 2 && outcome === 'retry') return 'cached'
+        return new Promise<string>(() => {})
+      },
+    })
+    try {
+      await flush(); await tick(0)
+      assert.equal(reads, 1)
+      if (outcome === 'forbidden') {
+        await tick(45_000)
+        assert.equal(projection.state.status, 'forbidden'); assert.equal(reads, 1)
+        return
+      }
+      await tick(19_999); await tick(1)
+      assert.equal(projection.state.loading, true); assert.equal(projection.state.error, '')
+      if (outcome === 'push') observer.projectionSnapshot!({ event: 'snapshot', revision: 'new', data: 'ws' })
+      await tick(999); assert.equal(reads, 1); await tick(1)
+      if (outcome === 'push') {
+        assert.equal(reads, 1); assert.equal(projection.state.value, 'ws')
+        return
+      }
+      assert.equal(reads, 2)
+      if (outcome === 'retry') {
+        assert.equal(projection.state.value, 'cached')
+        projection.invalidate(); await tick(0); await tick(12_000)
+        assert.equal(projection.state.value, 'cached')
+      } else await tick(20_000)
+      assert.equal(projection.state.loading, false)
+      assert.match(projection.state.error, /Loading conversations timed out|加载会话超时/)
+      await tick(30_000); assert.equal(reads, outcome === 'retry' ? 3 : 2)
+    } finally { projection.dispose() }
+  })
+}

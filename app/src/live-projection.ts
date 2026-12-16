@@ -1,4 +1,5 @@
 import { shallowReactive, shallowReadonly } from 'vue'
+import { t } from './i18n.ts'
 import { budgetLiveHttp } from './live-http-budget.ts'
 import { createResource } from './resources/engine.ts'
 import type { ProjectionTopic } from '../../src/realtime/projection-wire.ts'
@@ -36,7 +37,38 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
   }
   // Bare embedded adapters lack a transport status/recovery wave to stagger,
   // but use the same host concurrency ceiling.
-  const resource = createResource(signal => budgetLiveHttp(options.base, signal, options.load, optionsPoolObservation), 0, { initialLoading: true, reconcile: options.reconcile, onError(error) {
+  const sessions = options.topic.kind === 'session-summary' || options.topic.kind === 'session-stages'
+  const subscribedAt = performance.now()
+  async function readProjection(signal: AbortSignal): Promise<T> {
+    if (!sessions) return budgetLiveHttp(options.base, signal, options.load, optionsPoolObservation)
+    const initial = resource.state.value === undefined && resource.state.readRevision === 1
+    const snapshotWaitMs = initial ? Math.round(performance.now() - subscribedAt) : undefined
+    for (let attempt = 1; ; attempt++) {
+      const queued = performance.now()
+      let dispatched = queued
+      try {
+        return await budgetLiveHttp(options.base, signal, transport => {
+          dispatched = performance.now()
+          return options.load(transport)
+        }, optionsPoolObservation, initial ? 20_000 : undefined)
+      } catch (error) {
+        if (signal.aborted || !record(error) || error.name !== 'TimeoutError') throw error
+        try {
+          console.warn(`Session projection timeout ${JSON.stringify({ topic: options.topic.kind, initial, attempt,
+            snapshotWaitMs, queueMs: Math.round(dispatched - queued), httpMs: Math.round(performance.now() - dispatched) })}`)
+        } catch { /* diagnostic only */ }
+        if (!initial || attempt > 1) throw new Error(t('Loading conversations timed out. Check Main and retry.'))
+        // Release the host slot during backoff. A pushed snapshot, reset or
+        // disposal aborts this generation, including its pending retry.
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { clearTimeout(delay); reject(signal.reason) }
+          const delay = setTimeout(() => { signal.removeEventListener('abort', abort); resolve() }, 1_000)
+          signal.addEventListener('abort', abort, { once: true })
+        })
+      }
+    }
+  }
+  const resource = createResource(readProjection, 0, { initialLoading: true, reconcile: options.reconcile, onError(error) {
     if (record(error) && (error.status === 401 || error.status === 403)) clearTimer()
     options.failed?.(error)
   } })

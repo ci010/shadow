@@ -73,7 +73,8 @@ async function projectResponse<T>(base: string, path: string, init: RequestInit 
     const endpoint = diagnosticEndpoint(path.split(/[?#]/, 1)[0]!)
     const deadlineFailure = timeout.aborted && signal.reason === timeout.reason
       && (error === timeout.reason || (error instanceof Error && error.name === 'AbortError'))
-    const cause = init?.signal?.aborted ? 'caller-cancelled'
+    const sharedDeadline = init?.signal?.aborted && init.signal.reason?.name === 'TimeoutError'
+    const cause = sharedDeadline ? 'deadline' : init?.signal?.aborted ? 'caller-cancelled'
       : deadlineFailure ? 'deadline'
       : status !== undefined && status >= 400 ? 'http' : 'network-or-decode'
     if (endpoint && cause !== 'caller-cancelled') {
