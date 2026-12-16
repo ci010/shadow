@@ -513,9 +513,16 @@ export async function executeBotTool(options: ExecuteBotToolOptions): Promise<un
           } finally { state.pulling = false }
         }
         if (request.kind === 'channel' && options.channel) {
-          const value = await options.channel(request.name, safe(request.input), signal)
-          await authorize(signal)
-          return value
+          try {
+            const value = await options.channel(request.name, safe(request.input), signal)
+            await authorize(signal)
+            return value
+          } catch (error) {
+            const cause = error instanceof Error && error.cause ? ` (cause: ${safe(error.cause instanceof Error ? error.cause.message : String(error.cause))})` : ''
+            const message = safe(error instanceof Error ? error.message : String(error))
+            console.warn(`[bot-tool:${options.tool}] channel capability "${request.name}" failed: ${message}${cause}`)
+            throw error
+          }
         }
         if (request.kind === 'storage' && options.storage) {
           const operation = z.enum(['get', 'set', 'delete']).parse(request.name)

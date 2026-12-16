@@ -25,6 +25,8 @@ Development uses the same Main data directory as production: `~/.shadow`
 production data.** Set `SHADOW_DESKTOP_DEV_MAIN_DIRECTORY` to an absolute path
 before first-time setup to use isolated data instead. Existing saved Main directory
 selections are preserved; old development data is not migrated automatically.
+A saved 400K app or Project context-window default follows the current middle
+tier when loaded. Loading alone does not rewrite the settings file.
 Electron's development UI profile/cache remains worktree-local. Main uses
 `127.0.0.1:3124` by default in both modes. Use `SHADOW_DESKTOP_DEV_PORT` only
 for a separately isolated development Main; this overrides saved launch ports
