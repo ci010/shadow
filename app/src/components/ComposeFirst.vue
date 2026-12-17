@@ -6,6 +6,7 @@ import type { ConversationSettings } from '../session-settings.ts'
 import ComposeProjects from './ComposeProjects.vue'
 import ComposeWorkspaces from './ComposeWorkspaces.vue'
 import ComposeModelSelector from './ComposeModelSelector.vue'
+import ComposerEffort from './ComposerEffort.vue'
 import { t } from '../i18n.ts'
 import type { ProjectRecord } from '../projects.ts'
 import { appendChatAttachments, revokeChatAttachmentPreviews, type PendingChatAttachment } from '../chat-attachments.ts'
@@ -36,6 +37,11 @@ const upload = ref<HTMLInputElement>()
 const listId = useId()
 const choosing = ref(false)
 const settings = defineModel<ConversationSettings>('settings', { required: true })
+const modelSelector = ref<InstanceType<typeof ComposeModelSelector>>()
+const effort = ref<InstanceType<typeof ComposerEffort>>()
+function applyEffort(patch: ConversationSettings) {
+  settings.value = { ...settings.value, ...patch }
+}
 const target = defineModel<ComposeTarget>('target')
 const resolved = computed(() => resolveComposeTarget(props.projects, target.value))
 const project = computed(() => props.projects.find(p => p.id === resolved.value?.projectId))
@@ -210,7 +216,11 @@ function editorKeydown(event: KeyboardEvent) {
 <template>
   <section ref="surface" class="compose-first" :class="{ 'mobile-chat': mobile?.enabled.value }" :aria-label="t('New chat')" :aria-busy="busy"
     @keydown="keydown" @compositionstart="composing = true" @compositionend="composing = false">
-    <DraftHeading />
+    <div class="compose-heading">
+      <DraftHeading />
+      <ComposerEffort v-if="active" :key="project?.id" ref="effort" :model="modelSelector?.current ?? ''"
+        :inherited="modelSelector?.defaults" :settings="settings" :disabled="busy" :apply="applyEffort" />
+    </div>
     <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy" @select="selectProject" />
     <div class="chat-composer">
       <div class="composer-box">
@@ -228,7 +238,7 @@ function editorKeydown(event: KeyboardEvent) {
             @focus="focused = true; rememberSelection()" @input="rememberSelection" @click="rememberSelection"
             @keyup="rememberSelection" @select="rememberSelection" @compositionend="rememberSelection"
             :aria-label="t('Message')" :placeholder="t('Write a message…')" @update:model-value="emit('update:modelValue', $event)"
-            @keydown="editorKeydown" @blur="focused = false; rememberSelection()" @paste.capture="paste" />
+            @keydown="editorKeydown" @wheel="effort?.wheel($event)" @blur="focused = false; rememberSelection()" @paste.capture="paste" />
         </div>
         <div class="composer-toolbar">
           <div class="composer-controls">
@@ -237,7 +247,7 @@ function editorKeydown(event: KeyboardEvent) {
                 <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
               </button>
             </HoverInfo>
-            <ComposeModelSelector v-if="active" :key="JSON.stringify([apiBase, project?.id])" v-model="settings" @update:model-value="edit"
+            <ComposeModelSelector v-if="active" ref="modelSelector" :key="JSON.stringify([apiBase, project?.id])" v-model="settings" @update:model-value="edit"
               :api-base="apiBase" :project-id="project?.id" :busy="busy" />
           </div>
           <div class="composer-submit">
@@ -280,6 +290,10 @@ function editorKeydown(event: KeyboardEvent) {
 /* Split spare height around the draft, giving the workspace slot a head start
    even when empty. Its contents never participate in centering. */
 .compose-first::before { content: ''; flex: 1 0 0; }
+/* Reuse the greeting's space without covering the project picker or moving the editor. */
+.compose-heading { position: relative; display: grid; flex: none; }
+.compose-heading .effort-feedback { bottom: 12px; }
+.compose-heading:has(.effort-meter) .draft-heading { opacity: 0; }
 .workspace-slot { display: flex; flex-direction: column; flex: 1 1 200px; min-height: 0; }
 .chat-composer { position: relative; }
 .composer-control { display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 5px 9px; min-height: 32px; border: none; background: transparent; color: var(--c-text-secondary); font: inherit; cursor: pointer; }

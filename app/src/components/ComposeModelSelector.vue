@@ -22,6 +22,7 @@ const catalog = shallowRef<Awaited<ReturnType<typeof readProjectModelCatalog>>>(
 const error = ref('')
 const inherited = computed(() => defaults.value?.model ?? '')
 const current = computed(() => settings.value.model || inherited.value)
+defineExpose({ current, defaults })
 const project = props.projectId ? createProjectSettingsClient(base, fetch, pool) : undefined
 const app = project ? undefined : createModelDefaultsClient(host, 'app')
 const stop = project?.subscribe(value => {

@@ -439,6 +439,9 @@
               <button :disabled="submissionBusy" :aria-label="t('Remove {value1}', { value1: chatContextName(item.path) })" @click="contextItems.splice(index, 1)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
             </span>
           </div>
+          <ComposerEffort ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
+            :inherited="inheritedReasoning" :disabled="requestBusy || pickingContext || savingSettings || submissionBusy"
+            :apply="changeReasoningSettings" />
           <div class="composer-input">
             <ReferenceComposer
               ref="chatInput"
@@ -467,7 +470,7 @@
               @compositionstart="composerComposing = true"
               @compositionend="composerComposing = false; updateComposerSelection()"
               @paste.capture="handleComposerPaste"
-              @wheel="handleComposerWheel"
+              @wheel="effort?.wheel($event)"
             />
           </div>
           <div class="composer-toolbar">
@@ -606,6 +609,7 @@ import ComposerPopover from './ComposerPopover.vue'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
 import ReferenceComposer from './ReferenceComposer.vue'
+import ComposerEffort from './ComposerEffort.vue'
 import type { ComposerInput } from '../composer-references.ts'
 import AudioSetupButton from './AudioSetupButton.vue'
 import SlashCommandMenu from './SlashCommandMenu.vue'
@@ -694,7 +698,7 @@ import { groupSenderNames, parseSessionMessage, sessionMessageTitle, sessionMess
 import SessionHeading from './SessionHeading.vue'
 import IoRequestCard from './io/IoRequestCard.vue'
 import { useIoConversation } from '../io/conversation.ts'
-import { isChannelConversation, reasoningSettingsForEffort, stepEffortChoice, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
+import { isChannelConversation, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
 import { canReplaceIdleConversation } from '../sidebar-conversation-tabs.ts'
 import { draftSettingsKey as createDraftSettingsKey, loadDraftSettings, saveDraftSettings } from '../draft-settings.ts'
 import { useConversationNavigation } from '../composables/useConversationNavigation.ts'
@@ -1212,17 +1216,7 @@ async function changeReasoningSettings(patch: ReasoningSettings): Promise<void> 
   await changeConversationSettings(patch)
 }
 
-function handleComposerWheel(event: WheelEvent): void {
-  if (!event.ctrlKey || !composerFocused.value || event.deltaY === 0) return
-  event.preventDefault()
-  const next = stepEffortChoice(
-    conversationModel.value,
-    reasoningSettings.value,
-    inheritedReasoning.value,
-    event.deltaY < 0 ? 'up' : 'down',
-  )
-  if (next) void changeReasoningSettings(reasoningSettingsForEffort(next))
-}
+const effort = ref<InstanceType<typeof ComposerEffort>>()
 
 async function changeConversationSettings(patch: ConversationSettings): Promise<void> {
   if (isExecution.value || awaitingCall.value || viewingPhysicalId.value ||

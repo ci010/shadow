@@ -15,10 +15,12 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('Option A draft lifecycle: single reusable empty draft per Project, sidebar replacement, close disposal, and isolated composer text', {
+const options = {
   timeout: 120_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
-}, async t => {
+}
+
+async function runDraftFixture(t: test.TestContext, scenario: string) {
   const directory = resolve(root, '.test-artifacts', `draft-tabs-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -139,6 +141,58 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await wait('document.querySelector(".editor-tab [role=tab]")?.textContent.trim()==="New conversation"');
       await run(\`window.ws=document.querySelector('.projects-workspace').__vueParentComponent;while(window.ws.type.__name!=='ProjectsWorkspace')window.ws=window.ws.parent;window.groups=window.ws.setupState.editorGroups;undefined;\`);
 
+      ${scenario}
+      win.close();console.log('DRAFT_TABS_OPTION_A_OK');app.exit(0);
+    })().catch(e=>{console.error(e);app.exit(1)});`
+  const entry = resolve(directory, 'main.cjs')
+  await build({ stdin: { contents: script, resolveDir: root, sourcefile: 'draft-tabs.cjs', loader: 'js' }, outfile: entry, bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
+  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
+  const child = spawn(desktopRequire('electron') as string, [entry], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk })
+  const timer = setTimeout(() => child.kill(), 80_000)
+  t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0, output)
+  assert.match(output, /DRAFT_TABS_OPTION_A_OK/)
+}
+
+test('Ctrl+wheel adjusts new chat effort before choosing a project and carries it into the first send', options, t => runDraftFixture(t, `
+      await run('window.ws.setupState.projects.push({id:"b",name:"Second",createdAt:"2026-01-02"})');
+      await wait('document.querySelectorAll(".project-toggle").length===2');
+      const wheel=(deltaY,ctrlKey=true)=>run('document.activeElement.dispatchEvent(new WheelEvent("wheel",'+JSON.stringify({deltaY,ctrlKey,cancelable:true,bubbles:true})+'))');
+      await wait('document.querySelector(".chat-composer .model-label")?.textContent==="fixture"');
+      await run('document.querySelector(".reference-composer").focus()');
+      assert.equal(await wheel(-100),false);
+      await wait('document.querySelector(".chat-composer .effort-meter strong")?.textContent==="None"');
+      await run('document.dispatchEvent(new KeyboardEvent("keydown",{key:"n",ctrlKey:true,bubbles:true,cancelable:true}))');
+      const composing='document.activeElement.matches(".compose-first .reference-composer")';
+      await wait(composing);
+      await wait('document.querySelector(".compose-first .model-effort")?.textContent.includes("High")');
+      const inputTop=()=>run('document.activeElement.getBoundingClientRect().top');
+      const top=await inputTop();
+      assert.equal(await wheel(100,false),true);
+      assert.equal(await wheel(100),false);
+      await wait('document.querySelector(".compose-first .effort-meter strong")?.textContent==="Low"');
+      assert.equal(await run('document.querySelectorAll(".compose-first .effort-meter .filled").length'),1);
+      assert.equal(await run('document.querySelector(".compose-first .effort-meter").getBoundingClientRect().bottom <= document.querySelector(".compose-projects").getBoundingClientRect().top'),true);
+      assert.equal(await inputTop(),top);
+      assert.equal(await run('window.ws.setupState.composeSettings.model'),undefined);
+      assert.equal(await run(composing),true);
+      await run('document.querySelector(".project-card").click()');
+      await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+      await wait(composing);
+      assert.equal(await wheel(-100),false);
+      await wait('document.querySelector(".compose-first .effort-meter strong")?.textContent==="High"');
+      await wait('!document.querySelector(".compose-first .effort-meter")');
+      await run('document.activeElement.textContent="First turn";document.activeElement.dispatchEvent(new Event("input",{bubbles:true}))');
+      await run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+      await wait('window.fixture.sends.length===1');
+      assert.deepEqual(await run('window.fixture.sends[0].payload.config'),{thinking:{type:'enabled'},reasoningEffort:'high'});
+`))
+
+test('Option A draft lifecycle: single reusable empty draft per Project, sidebar replacement, close disposal, and isolated composer text', options, t => runDraftFixture(t, `
       // 1. Promote the initial draft (simulating first send) and then repeatedly trigger New conversation
       //    across scratch and different folders: only ONE empty draft tab should exist.
       const initialKey = await run('window.ws.setupState.selected.key');
@@ -464,18 +518,4 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('document.activeElement.textContent'),'keep on close');
       assert.equal(await run('window.fixture.sends.length'),3);
-      win.close();console.log('DRAFT_TABS_OPTION_A_OK');app.exit(0);
-    })().catch(e=>{console.error(e);app.exit(1)});`
-  const entry = resolve(directory, 'main.cjs')
-  await build({ stdin: { contents: script, resolveDir: root, sourcefile: 'draft-tabs.cjs', loader: 'js' }, outfile: entry, bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(desktopRequire('electron') as string, [entry], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  let output = ''
-  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
-  child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk })
-  const timer = setTimeout(() => child.kill(), 80_000)
-  t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
-  const [code] = await once(child, 'close')
-  assert.equal(code, 0, output)
-  assert.match(output, /DRAFT_TABS_OPTION_A_OK/)
-})
+`))

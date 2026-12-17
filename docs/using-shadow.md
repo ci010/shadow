@@ -350,6 +350,11 @@ to inherit rather than copying the currently resolved value. Provider
 connections belong to **App settings**, while Project defaults belong to
 **Project settings → Models**.
 
+With the message input focused, hold **Ctrl** and scroll up or down over the
+input to raise or lower reasoning effort. A temporary meter shows the level for
+that model. This works even before choosing a Project in **New chat** and only
+changes the draft or current conversation, not the defaults.
+
 In **App settings → Models → Agent version defaults**, select the built-in Agent
 versions independently of model preferences. General V2 is the default for new
 ordinary Web conversations that don't specify an Agent. Select V1 to use the
