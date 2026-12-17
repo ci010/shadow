@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { isPrivateLanAddress } from '../gateway/private-lan.ts'
 import { validateParts, type InboxPart, type InboxStore } from './store.ts'
 
-// One length-prefixed delivery and one receipt per authenticated connection.
+// One length-prefixed request and response per authenticated connection.
 // No HTTP, redirects, proxy routing, file lookup or remote execution on this port.
 const tlsOptions = { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', ciphers: 'ECDHE-PSK-CHACHA20-POLY1305' } as const
 const maxFrame = 24 * 1024 * 1024
@@ -69,10 +69,34 @@ function resolvePeer(target: string) {
 }
 export function assertInboxTarget(target: string) { resolvePeer(target) }
 
+let listening: string | undefined
+export function inboxListenAddress() { return listening }
+export function inboxPeers() { return [...targets.keys()].map(target => target.slice('shadow:'.length)) }
+
+export async function requestExposure(host: string, query: unknown, signal?: AbortSignal) {
+  const peer = resolvePeer(`shadow:${host}`)
+  try { return await exchange(peer, { expose: query }, maxFrame, signal) }
+  catch {
+    signal?.throwIfAborted()
+    throw new Error('Shadow offline or exposed resource unavailable')
+  }
+}
+
 export async function sendInbox(target: string, sourceSessionId: string, parts: InboxPart[], signal?: AbortSignal) {
   signal?.throwIfAborted()
   const peer = resolvePeer(target)
   validateParts(parts)
+  const request = { session: hash(sourceSessionId), parts: parts.map(part => part.type === 'text' ? part :
+    { ...part, data: Buffer.from(part.data).toString('base64') }) }
+  try { return receipt.parse(await exchange(peer, request, 1024, signal)) }
+  catch {
+    signal?.throwIfAborted()
+    throw new Error('Inbox delivery unconfirmed. Check peer address, pairing and availability before retrying.')
+  }
+}
+
+async function exchange(peer: Peer, request: unknown, limit: number, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const socket = connect({ ...tlsOptions, host: peer.host, port: peer.port,
     pskCallback: () => ({ psk: peer.psk, identity: peer.identity }),
     // The only negotiated suite authenticates both ends with the paired key, not X.509.
@@ -84,14 +108,10 @@ export async function sendInbox(target: string, sourceSessionId: string, parts: 
   try {
     socket.once('secureConnect', () => {
       try {
-        writeFrame(socket, { session: hash(sourceSessionId), parts: parts.map(part => part.type === 'text' ? part :
-          { ...part, data: Buffer.from(part.data).toString('base64') }) })
+        writeFrame(socket, request)
       } catch { socket.destroy(new Error('Inbox serialization failed')) }
     })
-    return receipt.parse(await readFrame(socket, 1024))
-  } catch {
-    signal?.throwIfAborted()
-    throw new Error('Inbox delivery unconfirmed. Check peer address, pairing and availability before retrying.')
+    return await readFrame(socket, limit)
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', abort)
@@ -99,7 +119,8 @@ export async function sendInbox(target: string, sourceSessionId: string, parts: 
   }
 }
 
-export async function startInboxTransport(path: string, store: InboxStore) {
+export async function startInboxTransport(path: string, store: InboxStore,
+  expose?: (input: unknown) => Promise<import('./expose.ts').ExposeResult>) {
   let raw: string
   try { raw = await readFile(path, 'utf8') }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return () => {}; throw e }
@@ -129,7 +150,14 @@ export async function startInboxTransport(path: string, store: InboxStore) {
     socket.on('error', () => socket.destroy())
     const timer = setTimeout(() => socket.destroy(), 30000)
     socket.once('close', () => clearTimeout(timer))
-    void readFrame(socket, maxFrame).then(value => {
+    void readFrame(socket, maxFrame).then(async value => {
+      if (expose && value && typeof value === 'object' && Object.keys(value).length === 1 && Object.hasOwn(value, 'expose')) {
+        const response = await expose((value as { expose: unknown }).expose)
+        if (socket.destroyed) return
+        writeFrame(socket, response.op === 'attachment' ? { ...response, data: Buffer.from(response.data).toString('base64') } : response)
+        socket.end()
+        return
+      }
       const { session, parts } = delivery.parse(value)
       const result = store.append(peer.identity, session, peer.name, parts.map(part => {
         if (part.type === 'text') return part
@@ -152,8 +180,10 @@ export async function startInboxTransport(path: string, store: InboxStore) {
     })
     server.on('error', () => console.error('[inbox] Listener error'))
   }
+  if (settings.listen) listening = settings.listen
   for (const [target, peer] of routes) targets.set(target, peer)
   return async () => {
+    if (settings.listen === listening) listening = undefined
     for (const target of routes.keys()) targets.delete(target)
     for (const socket of sockets) socket.destroy()
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))

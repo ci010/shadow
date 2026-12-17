@@ -20,6 +20,9 @@ import { learningInterval, updateLearningInterval, updateLearningEnabled } from 
 import { InputRouter } from '../../input/router.ts'
 import { createBotsHandler } from '../../vfs/bots.ts'
 import { mountInbox } from '../../vfs/inbox.ts'
+import { mountShadows } from '../../vfs/shadows.ts'
+import { createSessionSource } from '../../inbox/session-source.ts'
+import { registerSessionExposure } from '../../inbox/session-expose.ts'
 import { createConnectionsHandler } from '../../vfs/connections.ts'
 import { createDevicesHandler } from '../../vfs/devices.ts'
 import { createResourceConfigVfsHandler, createResourcesVfsHandler } from '../../vfs/resources.ts'
@@ -1137,6 +1140,10 @@ export async function createProjectRuntime(
   })
   importTool.registerBuiltin('session_create', new SessionCreateTool(topics))
   importTool.registerBuiltin('context_handoff', new ContextHandoffTool())
+  const { tool: exposeTool, exposureSource } = registerSessionExposure(app, sessions, createSessionSource(sessions), scope, dependencies.authorize)
+  coordinator?.allow(exposeTool) // Session state only, no local workspace execution.
+  importTool.registerBuiltin(exposeTool.name, exposeTool)
+  mountShadows(vfs)
   tools.register(new TaskTool(sessions))
   const watermarkTool = new WatermarkTool(workspace, project.id)
   importTool.registerBuiltin('watermark', watermarkTool)
@@ -2627,6 +2634,6 @@ export async function createProjectRuntime(
   sessions.startSessionFollowUps(id => cronService.hasSessionJob(id))
   startup.ready()
   console.info('[main] All services started')
-  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead }
+  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead, exposureSource }
   }
 }

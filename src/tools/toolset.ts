@@ -332,8 +332,8 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   sessions: {
     id: 'sessions',
     description: 'Peer session observation, durable peer creation and direct session messaging',
-    tools: ['message', 'session_create'],
-    dynamicTools: ['session_create', 'context_handoff'],
+    tools: ['message', 'session_create', 'session_expose'],
+    dynamicTools: ['session_create', 'session_expose', 'context_handoff'],
     vfsPrefixes: ['v:sessions', 'v:agents'],
     information: ({ session, deps, mode, policyAllows }) => {
       // Only emit peer role templates here if delegation is not already emitting them.
@@ -359,6 +359,9 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       }
       if (mode === 'session' && policyAllows('context_handoff') && offers('invoke_tool')) {
         parts.push('To proactively compact this session into a fresh continuation segment (for example after a provider timeout/408 or when context/image payload size is large), call `context_handoff` alone via `invoke_tool` (`v:tools/context_handoff`).')
+      }
+      if (mode === 'session' && policyAllows('session_expose') && offers('invoke_tool')) {
+        parts.push('Only with explicit permission, use `session_expose` via `invoke_tool` with `{exposed: true}` to let paired Shadows read the current session and its attachments on demand, or `{exposed: false}` to stop sharing. This does not subscribe or push messages.')
       }
       if (mode === 'session' && channel === 'web' && offers('message')) {
         parts.push('Only on a direct private owner Web turn with explicit permission, use `message` with only `target: "shadow:IP:port"` and `content` to share passively with another Shadow Inbox. For this target, use `MEDIA:<workspace-relative-file>` at line end (no URLs or absolute paths). Delivery does not run an agent or imply a human read it.')
@@ -413,7 +416,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     description: 'Project conventions, memory, Wiki, diagnostics and read-only Project resources',
     tools: [],
     dynamicTools: ['sql'],
-    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots', 'v:inbox'],
+    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots', 'v:inbox', 'v:shadows'],
     instruction: ({ offers }) => {
       const parts: string[] = []
       if (offers('read') && offers('write')) {

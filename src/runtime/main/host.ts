@@ -9,6 +9,7 @@ import { Hono } from 'hono'
 import { configureInbox, InboxStore } from '../../inbox/store.ts'
 import { registerInbox } from '../../inbox/routes.ts'
 import { startInboxTransport } from '../../inbox/transport.ts'
+import { configureExposures, serveExposure } from '../../inbox/expose.ts'
 import { IncomingMessage } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -329,11 +330,14 @@ export async function startProjectHost(
   })
   const inbox = new InboxStore(resolve(hostHome, 'inbox.sqlite'))
   configureInbox(inbox)
-  const closeInbox = () => { configureInbox(undefined); inbox.close() }
+  configureExposures(() => stopping ? [] : [...runtimes].flatMap(([id, runtime]) =>
+    runtime.exposureSource && !deletions.has(id) && !catalog.isDeleting(id) && scopes.get(id)?.closed === false
+      ? [runtime.exposureSource] : []))
+  const closeInbox = () => { configureExposures(() => []); configureInbox(undefined); inbox.close() }
   cleanup.push(closeInbox)
   registerInbox(app, inbox, authorize)
   // A stale LAN address or malformed optional pairing must not prevent local startup.
-  const stopInbox = await startInboxTransport(resolve(appPaths.devices, 'inbox.v1.json'), inbox).catch(() => {
+  const stopInbox = await startInboxTransport(resolve(appPaths.devices, 'inbox.v1.json'), inbox, serveExposure).catch(() => {
     console.error('[inbox] LAN delivery disabled: check devices/inbox.v1.json and listener availability')
     return () => {}
   })

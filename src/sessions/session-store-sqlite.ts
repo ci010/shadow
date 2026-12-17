@@ -62,6 +62,7 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'followUp',
   'sessionFollowUp',
   'generatedTitle',
+  'exposureId',
   'chatName',
   'physicalIdVersion',
   'sessionKind',
@@ -142,6 +143,7 @@ function parseMetadata(value: unknown): SessionMetadata | null {
   if (value.focus !== undefined) metadata.focus = parseSessionFocus(value.focus)
   if (value.name !== undefined) metadata.name = parseSessionName(value.name)
   if (value.generatedTitle !== undefined) metadata.generatedTitle = parseSessionName(value.generatedTitle)
+  if (typeof value.exposureId === 'string') metadata.exposureId = value.exposureId
   if (value.chatName !== undefined) metadata.chatName = parseSessionName(value.chatName)
   if (value.decisionOwnerSessionId !== undefined) metadata.decisionOwnerSessionId = parseDecisionOwner(value.decisionOwnerSessionId)
   if (value.physicalIdVersion !== undefined) metadata.physicalIdVersion = parsePhysicalIdVersion(value.physicalIdVersion)
@@ -457,6 +459,7 @@ export class SqliteSessionStore implements SessionStore {
         sessionFollowUp: state.sessionFollowUp,
         focus: state.focus === undefined ? undefined : parseSessionFocus(state.focus),
         generatedTitle: state.generatedTitle === undefined ? undefined : parseSessionName(state.generatedTitle),
+        exposureId: state.exposureId,
         serviceGeneration: parseServiceGeneration(state.serviceGeneration),
         channelIdentityMigration: state.channelIdentityMigration,
         channelSource: parseChannelSource(state.channelSource, state.sessionId, state.projectId, state.channelIdentityMigration),

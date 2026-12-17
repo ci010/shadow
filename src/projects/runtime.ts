@@ -35,6 +35,7 @@ export interface ProjectRuntimeDependencies {
 }
 
 export interface ProjectRuntime {
+  readonly exposureSource?: import('../inbox/expose.ts').ExposureSource
   /** Host-only reader; never mounted as a general target VFS. */
   debugRead?: import('../vfs/virtual-fs.ts').VirtualFsHandler
   authorizeA2a?(request: Request): boolean

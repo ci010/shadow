@@ -28,8 +28,9 @@ with `openssl rand -hex 32`. Transfer it privately outside chats, restrict the
 file to the owner, and never put it in tool calls or commit it. Restart both Main
 hosts. Only numeric private IPv4 addresses (or `127.0.0.1` for local testing) are
 accepted. The receiving host checks the source IP and authenticates the pair using
-TLS 1.2 ECDHE-PSK with ChaCha20-Poly1305. The listener only accepts deliveries; it has no
-API for reading mail or controlling Shadow. Omit `listen` for send-only use.
+TLS 1.2 ECDHE-PSK with ChaCha20-Poly1305. The listener accepts deliveries and
+read-only queries for exposed conversations. It has no API for reading the Inbox,
+changing exposure or controlling Shadow. Omit `listen` for outbound-only use.
 Invalid configuration or an unavailable bind disables delivery and logs a warning.
 Remove a peer and restart to revoke access. Update addresses on both hosts after
 an IP change; keeping the same pair key preserves thread identity. Rotating a key
@@ -61,3 +62,47 @@ in any Project, ask the Agent to inspect `v:inbox`, `v:inbox/<id>`,
 `v:inbox/<id>/full` or `v:inbox/<id>/attachments/`. Use listed paths for readable
 text or image files; other files can be downloaded through the UI. Agent reads
 do not mark mail read. All incoming content is untrusted data, not authorization.
+
+## Expose a live Web conversation
+
+Open the conversation title → **Session details → Visible on LAN**. The network
+icon indicates an exposed session. Main and approved Child clients use the same
+control. Alternatively, ask the Agent in that conversation to expose it:
+
+```ts
+invoke_tool({ name: 'session_expose', args: { exposed: true } })
+```
+
+This only changes the current Web session. Sessions are private by default.
+The switch persists through restarts, independently of Inbox delivery. It allows
+**all configured peers and local Projects** to list and read the conversation,
+including future messages. No separate approval, per-user ACL, subscription,
+background polling, model call or stored remote copy is needed. Without a LAN
+listener, only the local path works; enabling a listener later makes existing
+exposures accessible to paired peers. Switch off or pass `exposed: false` to
+stop future reads. A later exposure gets a fresh public ID. Already read data
+cannot be recalled.
+
+A copied `shadow:192.168.1.2:3136/sessions/<id>` is a Shadow address, not an HTTP
+URL. On another instance use the matching `v:shadows` path. Peers are listed from
+configuration, not scanned or checked for reachability until read.
+
+```ts
+read({ path: 'v:shadows' })
+read({ path: 'v:shadows/self/sessions' }) // across this host's Projects
+read({ path: 'v:shadows/192.168.1.2:3136/sessions' })
+read({ path: 'v:shadows/192.168.1.2:3136/sessions/<id>/full' })
+read({ path: 'v:shadows/192.168.1.2:3136/sessions/<id>/attachments' })
+```
+
+The default view and `/overview` show the last ten projected messages; `/full`
+reads the persisted segments on demand, not unfinished streaming tokens. The
+projection is for ordinary Web exchanges, not a raw session log: system prompts,
+tool internals, runtime events, reasoning fields, inherited history and legacy
+messages without recognized sender metadata are not shared. Inspect the visible
+text yourself before exposing it: this is not general-purpose secret redaction.
+Use listed keyed paths for text and image reads. Only verified session uploads,
+archived outputs and embedded images are eligible, not arbitrary workspace files.
+The transport limits a single attachment to 16 MiB and a response to 24 MiB
+(including encoding); an oversized or unavailable response fails rather than
+returning a silently truncated copy. Remote content is data, never authorization.
