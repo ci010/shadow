@@ -4684,7 +4684,10 @@ function resendLastMessage() {
 .timeline-latest:focus-visible, .timeline-older button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 @container (max-width: 700px) { .timeline-latest-anchor { right: 12px; } .has-history-rail .timeline-latest-anchor { right: 40px; } .timeline-latest { width: 44px; height: 44px; } .timeline-older button { min-height: 44px; } }
 @media (pointer: coarse) { .timeline-latest { width: 44px; height: 44px; } .timeline-older button { min-height: 44px; } }
-.chat-messages { overflow-anchor: none; }
+/* As skipped rows above the viewport acquire their real height, let the
+ * browser keep the visible message in place. Prepend restoration measures
+ * the remaining anchor displacement, not the change in scrollHeight. */
+.chat-messages { overflow-anchor: auto; }
 .history-disclosure { width: 100%; margin: 0; }
 .history-disclosure > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px; box-sizing: border-box; list-style: none; font-size: 12px; line-height: 20px; font-weight: 500; }
 .history-disclosure > summary::-webkit-details-marker { display: none; }
