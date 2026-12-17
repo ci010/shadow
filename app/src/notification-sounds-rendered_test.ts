@@ -20,7 +20,7 @@ test('notification sounds render local controls and schedule distinct, bounded, 
 }, async () => {
   await withTempWorkspace(async directory => {
     const server = await createServer({
-      configFile: false, root: resolve(root, 'app'), logLevel: 'error',
+      configFile: false, root: resolve(root, 'app'), cacheDir: join(directory, 'vite'), logLevel: 'error',
       plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
         name: 'notification-sounds-fixture',
         resolveId: id => id === '/sounds-fixture.ts' ? '\0sounds-fixture' : undefined,

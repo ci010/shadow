@@ -20,7 +20,7 @@ export interface RealtimeTelemetry {
 export interface RealtimePublisher {
   activeChatSessions?(): string[]
   chat(sessionId: string, payload: unknown, requestId?: string): void
-  invalidateSessions(sessionId?: string, completedTurnId?: string, changes?: readonly RealtimeSessionChange[]): void
+  invalidateSessions(sessionId?: string, completedTurnId?: string, changes?: readonly RealtimeSessionChange[], finalReply?: true): void
   invalidateActivity(sessionId: string, activity?: SessionActivityReadModel): void
   invalidateIo?(runId: string): void
   invalidateIntegrations?(): void
@@ -147,8 +147,9 @@ export class RealtimeHub {
       chat: (sessionId, payload, requestId) => {
         if (active()) this.publish({ kind: 'chat', projectId, sessionId }, payload, requestId)
       },
-      invalidateSessions: (sessionId, completedTurnId, changes) => {
-        if (active()) this.publish({ kind: 'sessions', projectId }, { event: 'invalidate', sessionId, ...(completedTurnId ? { completedTurnId } : {}), ...(changes ? { changes } : {}) })
+      invalidateSessions: (sessionId, completedTurnId, changes, finalReply) => {
+        if (active()) this.publish({ kind: 'sessions', projectId }, { event: 'invalidate', sessionId,
+          ...(completedTurnId ? { completedTurnId, ...(finalReply ? { finalReply } : {}) } : {}), ...(changes ? { changes } : {}) })
       },
       invalidateActivity: (sessionId, activity) => {
         const snapshot = parseSessionActivityReadModel(activity)

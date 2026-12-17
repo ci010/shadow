@@ -16,6 +16,7 @@ export function observeSessionInvalidations(bus: Bus, realtime: Pick<RealtimePub
   }
   subscriptions.push(bus.on('session.follow-up.changed', fact => realtime.invalidateSessions(fact.sessionId, undefined, ['follow-up'])))
   subscriptions.push(bus.on('session.turn.finished', fact =>
-    realtime.invalidateSessions(fact.sessionId, fact.status === 'completed' ? fact.turnId : undefined, ['history', 'metadata', 'work', 'activity', 'follow-up'])))
+    realtime.invalidateSessions(fact.sessionId, fact.status === 'completed' ? fact.turnId : undefined,
+      ['history', 'metadata', 'work', 'activity', 'follow-up'], fact.finalReply)))
   return () => { for (const subscription of subscriptions) bus.off(subscription) }
 }

@@ -113,6 +113,8 @@ export interface SessionTurnFact {
   inputId: string
   source: InputSource
   status: 'completed' | 'failed' | 'cancelled'
+  /** A nonempty, accepted final assistant reply was indexed for this turn. */
+  finalReply?: true
   content: string
   error?: string
 }

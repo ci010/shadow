@@ -1,13 +1,12 @@
 import { t } from './i18n.ts'
-import { watch } from 'vue'
+import { ref, watch } from 'vue'
 import { projectBase } from './api-url.ts'
-import { isOneShot } from './subagent-executions.ts'
-import { isWorkingStage } from './session-activity.ts'
-import { projectJson, type ProjectConversationState } from './projects.ts'
+import { projectJson } from './projects.ts'
 import { parseYieldResponse } from './yield-requests.ts'
+import type { NotificationSound } from './notification-sounds.ts'
+import { isOneShot } from './subagent-executions.ts'
 import type { LiveClient } from './live-client.ts'
 import type { ProjectLiveState } from './project-live-state.ts'
-import type { NotificationSound } from './notification-sounds.ts'
 import { isRecord, type SidebarSession } from './folders-sidebar.ts'
 
 export interface SessionCompletion {
@@ -24,40 +23,9 @@ function isNotificationSession(session: SidebarSession): boolean {
     && /^(web|sub|cron):/.test(session.sessionId)
 }
 
-export function createSessionSoundTracker() {
-  let previous: Map<string, string> | undefined
-  const questions = new Map<string, string>()
-  const completed = new Map<string, string>()
-  return {
-    reset() { previous = undefined; questions.clear(); completed.clear() },
-    observe(snapshot: ProjectConversationState) {
-      const current = new Map(snapshot.sessions.filter(session => isNotificationSession(session)).map(session =>
-        [session.sessionId, snapshot.stages[session.sessionId] ?? 'inactive']))
-      const idle: string[] = []
-      const waiting = [...current].filter(([, stage]) => stage === 'waiting').map(([id]) => id)
-      const baseline = previous === undefined
-      if (previous) {
-        for (const [id, stage] of current) {
-          const before = previous.get(id)
-          if (stage === 'idle' && before && before !== 'waiting' && isWorkingStage(before)) idle.push(id)
-        }
-      }
-      for (const id of questions.keys()) if (!current.has(id)) questions.delete(id)
-      for (const id of completed.keys()) if (!current.has(id)) completed.delete(id)
-      previous = current
-      return { idle, waiting, baseline }
-    },
-    question(sessionId: string, requestId: string, silent = false) {
-      if (questions.get(sessionId) === requestId) return false
-      questions.set(sessionId, requestId)
-      return !silent
-    },
-    completion(sessionId: string, turnId: string) {
-      if (completed.get(sessionId) === turnId) return false
-      completed.set(sessionId, turnId)
-      return true
-    },
-  }
+function isMainConversation(session: SidebarSession) {
+  return isNotificationSession(session) && session.sessionId.startsWith('web:')
+    && !session.parentSessionId && !session.createdBySessionId && !session.automation
 }
 
 /** App-owned observation keeps notifications independent of mounted chat panes. */
@@ -66,109 +34,132 @@ export function startSessionSoundMonitor(options: {
   live: Partial<Pick<LiveClient, 'isLive'>>
   state: ProjectLiveState
   notify: (kind: NotificationSound) => void
+  request?: typeof fetch
   completed?: (completion: SessionCompletion) => void
   error: (message: string) => void
-  request?: typeof fetch
 }) {
-  const lifetime = new AbortController()
   const projects = new Map<string, { close: () => void }>()
   const errors = new Map<string, string>()
-  const request = options.request ?? fetch
   function report(id: string, message: string) {
     if (message) errors.set(id, message)
     else errors.delete(id)
     options.error([...new Set(errors.values())].join(' '))
   }
   function monitor(projectId: string) {
-    const tracker = createSessionSoundTracker()
-    const finished = new Map<string, string>()
-    let controller: AbortController | undefined
-    let dirty = false
-    let closed = false
-    let generation = 0
-    async function refresh() {
-      if (closed || lifetime.signal.aborted) return
-      const { sessions, activity } = lease
-      if (sessions.state.loading || activity.state.loading) return
-      if (controller) { dirty = true; return }
-      if ((!sessions.state.value || !activity.state.value) && !sessions.state.error && !activity.state.error) return
-      dirty = false
-      const ownGeneration = generation
-      const current = controller = new AbortController()
-      const signal = AbortSignal.any([current.signal, lifetime.signal])
+    const finished = new Map<string, { turnId: string; finalReply: boolean; revision: number }>()
+    const recent = new Set<string>()
+    const questions = new Map<string, string>()
+    const reads = new Map<string, { controller: AbortController; dirty: boolean }>()
+    const questionErrors = new Map<string, string>()
+    const questionKey = 'questions:' + projectId
+    let baseline = true
+    function resetQuestions() {
+      for (const read of reads.values()) read.controller.abort()
+      reads.clear()
+      questions.clear()
+      questionErrors.clear()
+      baseline = true
+    }
+    function reset() { finished.clear(); resetQuestions() }
+    // A fast reply may not change the projected stage (idle -> idle).
+    const incoming = ref(0)
+    const isLive = () => options.live.isLive?.() ?? true
+    const lease = options.state.acquireProject(options.base, projectId, {
+      event: ({ payload }) => {
+        if (!isLive()) { reset(); return }
+        if (!isRecord(payload) || payload.event !== 'invalidate') return
+        const { sessionId, completedTurnId: turnId } = payload
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 512
+          || typeof turnId !== 'string' || !turnId.trim() || turnId.length > 512) return
+        // A live completion may precede the first summary. Snapshots themselves never enqueue sounds.
+        const { sessions } = lease
+        if (sessions.state.error) return
+        const key = JSON.stringify([sessionId, turnId])
+        if (recent.has(key)) return
+        recent.add(key)
+        if (recent.size > 256) recent.delete(recent.values().next().value!)
+        finished.set(sessionId, { turnId, finalReply: payload.finalReply === true, revision: sessions.state.revision })
+        incoming.value++
+      },
+      reset,
+    })
+    const { sessions, activity } = lease
+    const stopWatching = watch(() => [
+      incoming.value, sessions.state.revision, sessions.state.loading, sessions.state.error,
+      activity.state.revision, activity.state.loading, activity.state.error,
+    ], () => {
+      const error = sessions.state.error || activity.state.error
+      if (sessions.state.error || !isLive()) finished.clear()
+      report(`project:${projectId}`, error ? t('Some conversation notifications are unavailable. {value1}', { value1: error }) : '')
+      if (!finished.size || sessions.state.loading || !sessions.state.value) return
+      for (const [sessionId, turn] of finished) {
+        const session = sessions.state.value.find(row => row.sessionId === sessionId)
+        // A brand-new conversation's row can arrive after the turn event.
+        if (!session && sessions.state.revision === turn.revision) continue
+        if (!session || !isNotificationSession(session)) { finished.delete(sessionId); continue }
+        if (turn.finalReply && isMainConversation(session)) {
+          turn.finalReply = false
+          options.notify('reply')
+        }
+        // Silent system toasts retain their independent completion/idle policy.
+        if (activity.state.error || !options.completed) { finished.delete(sessionId); continue }
+        if (activity.state.loading || activity.state.value?.stages[sessionId] !== 'idle') continue
+        finished.delete(sessionId)
+        options.completed({
+          projectId, projectName: catalog.state.value?.find(project => project.id === projectId)?.name || projectId,
+          sessionId, name: session.label, turnId: turn.turnId,
+        })
+      }
+    }, { immediate: true })
+    // Coalesce refreshes per waiting session. Other activity must not starve a slow /ask.
+    async function checkQuestion(sessionId: string, silent: boolean) {
+      const active = reads.get(sessionId)
+      if (active) { active.dirty = true; return }
+      const read = { controller: new AbortController(), dirty: false }
+      reads.set(sessionId, read)
+      const { signal } = read.controller
       try {
-        if (sessions.state.error || activity.state.error) throw new Error(sessions.state.error || activity.state.error)
-        if (!sessions.state.value || !activity.state.value) return
-        const snapshot: ProjectConversationState = {
-          sessions: sessions.state.value, stages: activity.state.value.stages, sessionsError: '', stagesError: '',
+        const value = await projectJson(projectBase(options.base, projectId),
+          '/api/sessions/' + encodeURIComponent(sessionId) + '/ask', { signal }, options.request ?? fetch)
+        if (signal.aborted || !isLive()) return
+        const question = parseYieldResponse(value, sessionId)
+        questionErrors.delete(sessionId)
+        if (question?.recipient.kind === 'user' && questions.get(sessionId) !== question.id) {
+          questions.set(sessionId, question.id)
+          if (!silent) options.notify('yield')
         }
-        if (options.live.isLive && !options.live.isLive()) { tracker.reset(); finished.clear() }
-        const changes = tracker.observe(snapshot)
-        const completionSound = (sessionId: string): NotificationSound =>
-          snapshot.sessions.find(session => session.sessionId === sessionId)?.parentSessionId ? 'subagent' : 'idle'
-        const idleSounds = changes.idle.map(completionSound)
-        for (const [sessionId, turnId] of finished) {
-          const session = snapshot.sessions.find(session => session.sessionId === sessionId)
-          if (session && isNotificationSession(session) && snapshot.stages[sessionId] === 'idle') {
-            if (tracker.completion(sessionId, turnId) && !changes.baseline) {
-              idleSounds.push(completionSound(sessionId))
-              options.completed?.({
-                projectId, projectName: catalog.state.value?.find(project => project.id === projectId)?.name || projectId,
-                sessionId, name: session.label, turnId,
-              })
-            }
-            finished.delete(sessionId)
-          } else if ((session && !isNotificationSession(session)) || (!session && !dirty)) finished.delete(sessionId)
-        }
-        let needsAnswer = false
-        for (const sessionId of changes.waiting) {
-          const value = await projectJson(projectBase(options.base, projectId),
-            `/api/sessions/${encodeURIComponent(sessionId)}/ask`, { signal }, request)
-          if (signal.aborted || ownGeneration !== generation) return
-          const question = parseYieldResponse(value, sessionId)
-          if (question?.recipient.kind === 'user' && tracker.question(sessionId, question.id, changes.baseline)) needsAnswer = true
-        }
-        if (needsAnswer) options.notify('yield')
-        else if (idleSounds.length) options.notify(idleSounds.includes('idle') ? 'idle' : 'subagent')
-        report(`project:${projectId}`, '')
       } catch (cause) {
-        if (!signal.aborted && ownGeneration === generation) {
-          tracker.reset()
-          finished.clear()
-          report(`project:${projectId}`, t('Some conversation notifications are unavailable. {value1}', { value1: cause instanceof Error ? cause.message : t('Could not read session activity.') }))
-        }
+        if (!signal.aborted) questionErrors.set(sessionId, t('Some conversation notifications are unavailable. {value1}', {
+          value1: cause instanceof Error ? cause.message : t('Could not read session activity.'),
+        }))
       } finally {
-        if (controller === current) {
-          controller = undefined
-          if (dirty && !closed && !lifetime.signal.aborted) void refresh()
+        if (!signal.aborted) {
+          reads.delete(sessionId)
+          report(questionKey, [...questionErrors.values()].join(' '))
+          if (read.dirty && isLive()) void checkQuestion(sessionId, false)
         }
       }
     }
-    const lease = options.state.acquireProject(options.base, projectId, {
-      event: event => {
-        const payload = event.payload
-        if (options.live.isLive && !options.live.isLive()) {
-          tracker.reset()
-          finished.clear()
-        } else if (isRecord(payload) && payload.event === 'invalidate'
-          && typeof payload.sessionId === 'string' && payload.sessionId.length > 0 && payload.sessionId.length <= 512
-          && typeof payload.completedTurnId === 'string' && payload.completedTurnId.length > 0 && payload.completedTurnId.length <= 512) {
-          finished.set(payload.sessionId, payload.completedTurnId)
-        }
-      },
-      reset: () => {
-        generation++
-        tracker.reset()
-        finished.clear()
-        controller?.abort()
-        controller = undefined
-      },
-    })
-    const stopWatching = watch(() => [
-      lease.sessions.state.revision, lease.sessions.state.loading, lease.sessions.state.error,
-      lease.activity.state.revision, lease.activity.state.loading, lease.activity.state.error,
-    ], () => { void refresh() }, { immediate: true })
-    return { close() { closed = true; controller?.abort(); stopWatching(); lease.release(); errors.delete(`project:${projectId}`) } }
+    const stopQuestions = watch(() => [
+      sessions.state.revision, sessions.state.loading, sessions.state.error,
+      activity.state.revision, activity.state.loading, activity.state.error,
+    ], () => {
+      if (sessions.state.error || activity.state.error || !isLive()) { resetQuestions(); return }
+      if (sessions.state.loading || activity.state.loading || !sessions.state.value || !activity.state.value) return
+      const stages = activity.state.value.stages
+      const waiting = new Set(sessions.state.value.filter(row => stages[row.sessionId] === 'waiting' && isNotificationSession(row))
+        .map(row => row.sessionId))
+      for (const [id, read] of reads) if (!waiting.has(id)) { read.controller.abort(); reads.delete(id) }
+      for (const id of questions.keys()) if (!Object.hasOwn(stages, id)) questions.delete(id)
+      for (const id of questionErrors.keys()) if (!waiting.has(id)) questionErrors.delete(id)
+      report(questionKey, [...questionErrors.values()].join(' '))
+      for (const id of waiting) void checkQuestion(id, baseline)
+      baseline = false
+    }, { immediate: true })
+    return { close() {
+      reset(); stopWatching(); stopQuestions(); lease.release()
+      errors.delete(questionKey); errors.delete('project:' + projectId)
+    } }
   }
   const catalog = options.state.acquireCatalog(options.base)
   const stopCatalog = watch(() => [catalog.state.revision, catalog.state.error], () => {
@@ -180,7 +171,6 @@ export function startSessionSoundMonitor(options: {
     report('catalog', '')
   }, { immediate: true })
   return () => {
-    lifetime.abort()
     stopCatalog()
     catalog.release()
     for (const project of projects.values()) project.close()

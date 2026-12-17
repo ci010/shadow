@@ -37,7 +37,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     await store.init()
     const bus = new Bus()
     const invalidations: string[] = []
-    const stop = observeSessionInvalidations(bus, { invalidateSessions: (id, turn, changes) => {
+    const replyFlags: Array<true | undefined> = []
+    const stop = observeSessionInvalidations(bus, { invalidateSessions: (id, turn, changes, finalReply) => {
+      if (id === sessionId && changes?.includes('metadata')) replyFlags.push(finalReply)
       if (id === sessionId && turn && changes?.includes('metadata')) invalidations.push(turn)
     } })
     const prior = Array.from({ length: 105 }, (_, i) => new Date(i).toISOString())
@@ -68,6 +70,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       await session.turn('failed')
       await session.turn('cancelled')
       await session.turn()
+      assert.deepEqual(replyFlags, [true, undefined, undefined, undefined], 'Only the accepted answer signals a final reply')
       assert.deepEqual(state.finalReplyTimes, expected)
     } finally { stop(); bus.stopAll(); store.close?.() }
     const reopened = new Store(dir)

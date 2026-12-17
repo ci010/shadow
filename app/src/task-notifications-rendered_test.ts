@@ -72,8 +72,8 @@ async function renderTaskNotifications(web: boolean) {
           let observedLease;
           const acquireProject = state.acquireProject.bind(state);
           state.acquireProject = (...args) => { observedLease = acquireProject(...args); return observedLease };
-          const monitoring = () => !!observedLease?.graph.state.value && !!observedLease?.activity.state.value
-            && !observedLease.graph.state.loading && !observedLease.activity.state.loading;
+          const monitoring = () => !!observedLease?.sessions.state.value && !!observedLease?.activity.state.value
+            && !observedLease.sessions.state.loading && !observedLease.activity.state.loading;
           const router = createRouter({history:createMemoryHistory(),routes:[
             {path:'/settings',name:'settings',component:{render:() => null}},
             {path:'/projects/:projectId/chat/:sessionId?',name:'chat',component:{render:() => null}},

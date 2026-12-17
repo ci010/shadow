@@ -6,14 +6,16 @@ test('sound preferences validate input, persist on this device, and follow stora
   const values = new Map<string, string>()
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
   const sounds = createNotificationSounds({ storage })
-  assert.deepEqual(sounds.preferences.value, { enabled: true, yield: true, idle: true, volume: 0.35 })
-  sounds.setPreferences({ volume: 0.6, idle: false })
+  assert.deepEqual(sounds.preferences.value, { enabled: true, yield: true, reply: true, tone: 'classic', volume: 0.35 })
+  sounds.setPreferences({ volume: 0.6, tone: 'felt' })
   assert.deepEqual(JSON.parse(values.get(SOUND_PREFERENCES_KEY)!), sounds.preferences.value)
   values.set(SOUND_PREFERENCES_KEY, JSON.stringify({ enabled: false, yield: false, idle: true, volume: 0 }))
   sounds.load()
   assert.equal(sounds.preferences.value.enabled, false)
   assert.equal(sounds.preferences.value.volume, 0)
-  for (const invalid of [null, {}, { ...sounds.preferences.value, volume: 1.1 }, { ...sounds.preferences.value, yield: 'true' }]) {
+  assert.deepEqual(parseSoundPreferences({ enabled: true, idle: false, yield: true, volume: 0.4 }),
+    { enabled: true, yield: true, reply: false, tone: 'classic', volume: 0.4 })
+  for (const invalid of [null, {}, { ...sounds.preferences.value, volume: 1.1 }, { ...sounds.preferences.value, tone: 'toString' }]) {
     assert.throws(() => parseSoundPreferences(invalid), /Invalid/)
   }
   sounds.dispose()
@@ -41,14 +43,14 @@ test('events do not create audio or accumulate a backlog before browser interact
     audio: () => { created++; throw new Error('Must not create audio without a gesture') },
   })
   sounds.notify('yield')
-  sounds.notify('idle')
+  sounds.notify('reply')
   assert.equal(created, 0)
   assert.equal(sounds.error.value, '')
   sounds.dispose()
 })
 
 
-test('delegated completion is a lower single triangle note, unlike the root completion pair', async () => {
+test('previewing each reply tone leaves the selected sound unchanged', async () => {
   const tones: { type: string; frequency: number }[] = []
   const audio = {
     state: 'running', currentTime: 0, destination: {}, close: async () => {},
@@ -64,10 +66,13 @@ test('delegated completion is a lower single triangle note, unlike the root comp
     createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }),
   } as unknown as AudioContext
   const sounds = createNotificationSounds({ storage: { getItem: () => null, setItem() {} }, audio: () => audio })
-  await sounds.preview('idle')
+  await sounds.preview('classic')
   assert.deepEqual(tones, [{ type: 'sine', frequency: 659.25 }, { type: 'sine', frequency: 523.25 }])
-  tones.length = 0
-  await sounds.preview('subagent')
-  assert.deepEqual(tones, [{ type: 'triangle', frequency: 392 }])
+  for (const tone of ['felt', 'wood', 'glass'] as const) {
+    tones.length = 0
+    await sounds.preview(tone)
+    assert.equal(tones[0]?.frequency, { felt: 440, wood: 523.25, glass: 987.77 }[tone])
+    assert.equal(sounds.preferences.value.tone, 'classic')
+  }
   sounds.dispose()
 })

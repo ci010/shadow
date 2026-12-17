@@ -35,7 +35,7 @@ export function useAppNotificationSounds(source: () => { base: string; allowed: 
   provide(browserTaskNotificationsKey, browserNotifications)
   const monitoringError = computed(() => [sessionError.value, notificationError.value, browserNotifications?.error.value].filter(Boolean).join(' '))
   const soundEnabled = () => sounds.preferences.value.enabled && sounds.ready.value
-    && sounds.preferences.value.volume > 0 && (sounds.preferences.value.yield || sounds.preferences.value.idle)
+    && sounds.preferences.value.volume > 0 && (sounds.preferences.value.yield || sounds.preferences.value.reply)
   let stop: (() => void) | undefined
   let stopActivation: (() => void) | undefined
   let disposed = false
@@ -46,7 +46,7 @@ export function useAppNotificationSounds(source: () => { base: string; allowed: 
     stop?.()
     stop = enabled ? startSessionSoundMonitor({
       base, live: live.client(base), state,
-      notify: kind => { if (soundEnabled()) sounds.notify(kind) },
+      notify: sounds.notify,
       completed: completion => {
         const notifications = desktop || (browserNotifications?.active.value ? browserNotifications : undefined)
         if (!notifications) return

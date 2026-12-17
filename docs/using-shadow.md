@@ -113,6 +113,13 @@ The conversation list shows how many final assistant replies you haven't seen. E
 
 ## Completion notifications
 
+In **App settings > Sounds**, choose a final reply tone and control question
+alerts separately. Previewing a tone does not select it. A main conversation
+can sound when a new final reply arrives, even if you immediately read it, or
+when a new question needs your answer. Starting a turn, returning to idle,
+subagent completions, loading history and reconnecting are silent. Simultaneous
+alerts are grouped. Sound preferences are local to this device.
+
 In Electron, a successfully completed conversation turn produces a native system
 notification when the Shadow window is not focused (including when minimized).
 It names the conversation and Project; clicking it restores the window and opens

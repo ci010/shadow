@@ -1,21 +1,24 @@
 import { t } from './i18n.ts'
 import { computed, inject, readonly, ref, type InjectionKey } from 'vue'
+import { questionTones, replyTones, type ReplyTone } from './reply-tones.ts'
 
-export type NotificationSound = 'yield' | 'idle' | 'subagent'
-const preferenceKey = (kind: NotificationSound): 'yield' | 'idle' => kind === 'subagent' ? 'idle' : kind
-const priority = { subagent: 0, idle: 1, yield: 2 }
-export interface SoundPreferences { enabled: boolean; yield: boolean; idle: boolean; volume: number }
+export type NotificationSound = 'yield' | 'reply'
+export interface SoundPreferences { enabled: boolean; yield: boolean; reply: boolean; tone: ReplyTone; volume: number }
 export const SOUND_PREFERENCES_KEY = 'shadow:notification-sounds:v1'
-const defaults: SoundPreferences = { enabled: true, yield: true, idle: true, volume: 0.35 }
+const defaults: SoundPreferences = { enabled: true, yield: true, reply: true, tone: 'classic', volume: 0.35 }
 
 export function parseSoundPreferences(value: unknown): SoundPreferences {
   if (!value || typeof value !== 'object') throw new Error(t('Invalid notification sound preferences.'))
   const prefs = value as Record<string, unknown>
-  if (typeof prefs.enabled !== 'boolean' || typeof prefs.yield !== 'boolean' || typeof prefs.idle !== 'boolean'
+  // v1 stored the completion preference as 'idle'. Keep the user's two switches independent.
+  const tone = prefs.tone === undefined ? 'classic' : prefs.tone
+  const reply = prefs.reply === undefined ? prefs.idle : prefs.reply
+  if (typeof prefs.enabled !== 'boolean' || typeof prefs.yield !== 'boolean' || typeof reply !== 'boolean'
+    || typeof tone !== 'string' || !Object.hasOwn(replyTones, tone)
     || typeof prefs.volume !== 'number' || !Number.isFinite(prefs.volume) || prefs.volume < 0 || prefs.volume > 1) {
     throw new Error(t('Invalid notification sound preferences.'))
   }
-  return { enabled: prefs.enabled, yield: prefs.yield, idle: prefs.idle, volume: prefs.volume }
+  return { enabled: prefs.enabled, yield: prefs.yield, reply, tone: tone as ReplyTone, volume: prefs.volume }
 }
 
 export function createNotificationSounds(options: {
@@ -38,8 +41,8 @@ export function createNotificationSounds(options: {
 
   function stop() {
     clearTimeout(timer)
-    timer = undefined
     pending = undefined
+    timer = undefined
     for (const { oscillator, gain } of voices) {
       oscillator.stop()
       oscillator.disconnect()
@@ -89,27 +92,27 @@ export function createNotificationSounds(options: {
       return false
     }
   }
-  function play(kind: NotificationSound) {
+  function play(tone: ReplyTone | 'yield') {
     if (disposed || !context || context.state !== 'running' || !preferences.value.enabled || preferences.value.volume === 0) return
     try {
       const start = context.currentTime + 0.01
-      // A short, lower single note distinguishes delegated work from a session's two-note completion.
-      const tones = kind === 'subagent' ? [392] : kind === 'yield' ? [659.25, 880] : [659.25, 523.25]
-      for (const [index, frequency] of tones.entries()) {
+      for (const [offset, frequency, peak, attack, end] of tone === 'yield' ? questionTones : replyTones[tone]) {
         const oscillator = context.createOscillator()
         const gain = context.createGain()
         const voice = { oscillator, gain }
-        const time = start + index * 0.16
-        oscillator.type = kind === 'subagent' ? 'triangle' : 'sine'
+        const time = start + offset
+        const level = preferences.value.volume * peak
+        oscillator.type = 'sine'
         oscillator.frequency.setValueAtTime(frequency, time)
         gain.gain.setValueAtTime(0, time)
-        gain.gain.linearRampToValueAtTime(preferences.value.volume * 0.12, time + 0.012)
-        gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.18)
+        gain.gain.linearRampToValueAtTime(level, time + attack)
+        gain.gain.exponentialRampToValueAtTime(level * 0.002, time + end)
+        gain.gain.setValueAtTime(0, time + end + 0.001)
         oscillator.connect(gain)
         gain.connect(context.destination)
         oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); voices.delete(voice) }
         oscillator.start(time)
-        oscillator.stop(time + 0.2)
+        oscillator.stop(time + end + 0.002)
         voices.add(voice)
       }
       audioError.value = ''
@@ -120,22 +123,22 @@ export function createNotificationSounds(options: {
     }
   }
   function notify(kind: NotificationSound) {
-    if (disposed || !ready.value || !preferences.value.enabled || !preferences.value[preferenceKey(kind)]
-      || preferences.value.volume === 0) return
+    const prefs = preferences.value
+    if (disposed || !ready.value || !prefs.enabled || !prefs[kind] || prefs.volume === 0) return
     const cooldown = 1500 - (now() - lastPlayed)
-    if (kind !== 'yield' && cooldown > 0) return
-    if (!pending || priority[kind] > priority[pending]) pending = kind
+    if (kind === 'reply' && cooldown > 0) return
+    if (!pending || kind === 'yield') pending = kind
     if (timer !== undefined) return
     timer = setTimeout(() => {
       const kind = pending
       timer = undefined
       pending = undefined
-      if (kind && preferences.value[preferenceKey(kind)]) play(kind)
+      if (kind && preferences.value[kind]) play(kind === 'yield' ? 'yield' : preferences.value.tone)
     }, Math.max(120, cooldown))
   }
-  async function preview(kind: NotificationSound) {
+  async function preview(tone: ReplyTone | 'yield') {
     stop()
-    if (await unlock()) play(kind)
+    if (await unlock()) play(tone)
   }
   function dispose() {
     disposed = true

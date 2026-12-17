@@ -3268,21 +3268,19 @@ chat panes or Electron business logic. After a user gesture unlocks Web Audio,
 the monitor observes the shared project catalog and session snapshots across
 Projects, including when another application page is open. It does not maintain
 its own graph/stages/catalog polling or duplicate the panes' snapshot reads.
-Observed work-to-idle transitions play a short descending two-note cue for root
-sessions and a lower single triangle-wave note for persistent subagent sessions
-(with a parent session). Both completion cues follow the existing idle sound
-preference; simultaneous root completion takes priority over subagent completion.
-User-addressed yield
-requests play an ascending cue, deduplicated by question ID. Temporary tasks/calls,
-waiting-for-call transitions, initial snapshots and reconnect baselines do not
-produce question alerts. Cancelling an unanswered yield does not play an idle cue.
-Successful turn facts also attach `completedTurnId` to session invalidations, so
-short turns that finish between snapshots are not lost. The renderer confirms
-idle state and persistent-session identity before sounding them, ignores replay
-while the live feed is reconnecting, and deduplicates completed turn IDs.
-**App settings > Sounds** stores local enable/event/volume preferences; the app
-toolbar provides quick mute. No sound files or external services are used. Cues
-are short, grouped and rate-limited, with question prompts taking priority.
+A successful turn invalidation carries `completedTurnId`. Only when the turn
+adds an accepted reply to `finalReplyTimes` (the unread-reply index) does it also
+carry `finalReply: true`. The renderer uses this live fact for main web
+conversations, not stage transitions or the local unread count. It deduplicates
+turns and ignores replay. Old publishers without the marker remain silent for
+replies. The separate system toast still checks for successful completion and idle.
+User-addressed questions have their own ascending cue, deduplicated by request
+ID. Parent-directed questions, subagent completions, temporary tasks/calls,
+initial snapshots and reconnect baselines do not trigger sounds.
+**App settings > Sounds** stores local enable/event/tone/volume preferences;
+the former idle switch initializes the final reply switch. The toolbar provides
+quick mute. Web Audio synthesizes the tones locally. Cues are grouped and
+rate-limited, with questions taking priority.
 Autoplay restrictions and device mute still apply; a closed or suspended renderer
 cannot notify. Each application window owns its own sound monitor.
 

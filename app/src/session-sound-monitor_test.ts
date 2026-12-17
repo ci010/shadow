@@ -1,48 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSessionSoundTracker, startSessionSoundMonitor, type SessionCompletion } from './session-sound-monitor.ts'
-import { parseSessionGraph } from './folders-sidebar.ts'
+import { startSessionSoundMonitor, type SessionCompletion } from './session-sound-monitor.ts'
 import type { LiveClient, LiveObserver } from './live-client.ts'
 import { createProjectLiveState } from './project-live-state.ts'
 import type { NotificationSound } from './notification-sounds.ts'
-import type { ProjectConversationState } from './projects.ts'
 
-const snapshot = (stages: Record<string, string>): ProjectConversationState => ({
-  stages, sessionsError: '', stagesError: '',
-  sessions: parseSessionGraph({ sessions: [
-    { sessionId: 'web:root', mode: 'session' }, { sessionId: 'sub:task', mode: 'task', parentSessionId: 'web:root' },
-    { sessionId: 'sub:call', mode: 'call', parentSessionId: 'web:root' },
-  ], nodes: [] }),
-})
-const settle = () => new Promise(resolve => setTimeout(resolve, 10))
-
-test('tracker only reports observed work-to-idle transitions, not history, cancellations of yields, or child executions', () => {
-  const tracker = createSessionSoundTracker()
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'idle' })).idle, [])
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'llm', 'sub:task': 'tool', 'sub:call': 'tool' })).idle, [])
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'tool', 'sub:task': 'idle', 'sub:call': 'idle' })).idle, [])
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'idle' })).idle, ['web:root'])
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'idle' })).idle, [])
-  tracker.observe(snapshot({ 'web:root': 'waiting' }))
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'idle' })).idle, [])
-  tracker.observe(snapshot({ 'web:root': 'llm' }))
-  tracker.reset()
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'idle' })).idle, [])
-})
-
-test('yield identities suppress repeats but allow the next question without an intermediate stage snapshot', () => {
-  const tracker = createSessionSoundTracker()
-  const initial = tracker.observe(snapshot({ 'web:root': 'waiting', 'sub:task': 'waiting' }))
-  assert.equal(initial.baseline, true)
-  assert.deepEqual(initial.waiting, ['web:root'])
-  assert.equal(tracker.question('web:root', 'q1', initial.baseline), false)
-  const next = tracker.observe(snapshot({ 'web:root': 'waiting' }))
-  assert.equal(next.baseline, false)
-  assert.equal(tracker.question('web:root', 'q1'), false)
-  assert.equal(tracker.question('web:root', 'q2'), true)
-  assert.equal(tracker.question('web:root', 'q2'), false)
-  assert.deepEqual(tracker.observe(snapshot({ 'web:root': 'waiting-for-call' })).waiting, [])
-})
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
 test('app monitor isolates Projects, confirms human yield recipients, ignores replay, and cleans up subscriptions', async t => {
   const observers = new Map<string, LiveObserver>()
@@ -57,6 +20,7 @@ test('app monitor isolates Projects, confirms human yield recipients, ignores re
   const emitted: NotificationSound[] = []
   const completions: SessionCompletion[] = []
   let error = ''
+  let slowAsk: Promise<void> | undefined
   const request: typeof fetch = async input => {
     const path = new URL(String(input)).pathname
     if (path === '/api/projects') return Response.json({ projects: ['a', 'b'].map(id => ({ id, name: id, createdAt: '' })) })
@@ -65,14 +29,22 @@ test('app monitor isolates Projects, confirms human yield recipients, ignores re
       { sessionId: 'web:root', mode: 'session', name: 'Review release' },
       { sessionId: 'sub:session', mode: 'session', parentSessionId: 'web:root', name: 'Delegated work' },
       { sessionId: 'sub:task', mode: 'task', parentSessionId: 'web:root', name: 'Internal check' },
+      { sessionId: 'sub:call', mode: 'call', parentSessionId: 'web:root' },
+      { sessionId: 'web:child', mode: 'session', parentSessionId: 'web:root' },
+      { sessionId: 'web:chat-delegated', mode: 'session', parentSessionId: null, createdBySessionId: 'web:root' },
+      { sessionId: 'cron:job', mode: 'session' },
       ...botIds.filter(sessionId => id === 'a' || !sessionId.startsWith('bot:')).map(sessionId => ({ sessionId, mode: 'session' })),
     ], nodes: [] })
     if (path.endsWith('/stages')) return Response.json(invalid ? { activity: { 'web:root': { stage: 123 } } } : { activity: { 'web:root': { stage: stages[id] }, 'sub:session': { stage: subStage }, ...Object.fromEntries(botIds.map(id => [id, { stage: botStage }])) } })
-    if (path.endsWith('/ask')) { assert.ok(path.includes('/web%3Aroot/'), 'Bot questions must not be fetched'); return Response.json({ request: {
-      id: questionIds[id], sessionId: 'web:root', question: 'Continue?', options: ['Yes', 'No'], defaultOption: 'No',
-      recipient: { kind: parent ? 'parent' : 'user', sessionId: parent ? 'web:owner' : 'web:root' },
-      createdAt: new Date().toISOString(), deadline: null,
-    } }) }
+    if (path.endsWith('/ask')) {
+      assert.ok(path.includes('/web%3Aroot/'), 'Bot questions must not be fetched')
+      if (slowAsk) await slowAsk
+      return Response.json({ request: {
+        kind: 'input', id: questionIds[id], sessionId: 'web:root', question: 'Continue?', origin: { physicalId: 'web:root' },
+        recipient: { kind: parent ? 'parent' : 'user', sessionId: parent ? 'web:owner' : 'web:root' },
+        createdAt: new Date().toISOString(), deadline: null,
+      } })
+    }
     throw new Error(`Unexpected ${path}`)
   }
   const live: Pick<LiveClient, 'subscribe' | 'isLive'> = {
@@ -105,81 +77,119 @@ test('app monitor isolates Projects, confirms human yield recipients, ignores re
   }
   for (const sessionId of botIds) {
     observers.get('a')!.event({ type: 'event', cursor: 'epoch:bot', topic: { kind: 'sessions', projectId: 'a' },
-      payload: { event: 'invalidate', sessionId, completedTurnId: 'bot-turn' } })
+      payload: { event: 'invalidate', sessionId, completedTurnId: 'bot-turn', finalReply: true } })
   }
   await settle()
   assert.deepEqual(emitted, [], 'Bot work, yields and completion events never play app sounds')
   assert.deepEqual(completions, [], 'Bot completions never request system notifications')
   await update('a', 'llm')
   await update('a', 'idle')
-  assert.deepEqual(emitted, ['idle'])
+  assert.deepEqual(emitted, [], 'Returning to idle without a final reply is silent')
+  const slow = Promise.withResolvers<void>()
+  slowAsk = slow.promise
   await update('b', 'waiting')
   await update('b', 'waiting')
-  assert.deepEqual(emitted, ['idle', 'yield'])
+  slow.resolve()
+  slowAsk = undefined
+  await settle()
+  assert.deepEqual(emitted, ['yield'])
   questionIds.b = 'b2'
   await update('b', 'waiting')
-  assert.deepEqual(emitted, ['idle', 'yield', 'yield'])
+  assert.deepEqual(emitted, ['yield', 'yield'])
   parent = true
   await update('a', 'waiting')
-  assert.equal(emitted.length, 3)
+  assert.equal(emitted.length, 2)
   assert.deepEqual(completions, [], 'Idle/yield transitions alone do not claim successful completion')
   parent = false
   questionIds.b = 'b3'
   observers.get('b')!.reset('epoch')
   await settle()
   await update('b', 'waiting')
-  assert.equal(emitted.length, 3, 'A reconnect seeds existing questions silently')
+  assert.equal(emitted.length, 2, 'A reconnect seeds existing questions silently')
   invalid = true
   await update('a', 'idle')
   assert.match(error, /notifications are unavailable/)
+  observers.get('a')!.event({ type: 'event', cursor: 'epoch:fail', topic: { kind: 'sessions', projectId: 'a' },
+    payload: { event: 'invalidate', sessionId: 'web:root', completedTurnId: 'with-broken-activity', finalReply: true } })
+  await settle()
+  assert.equal(emitted.pop(), 'reply', 'A live final reply is independent of activity state')
   invalid = false
   await update('a', 'idle')
   assert.equal(error, '')
-  assert.equal(emitted.length, 3)
-  const finish = async (turnId: string) => {
+  assert.equal(emitted.length, 2)
+  const finish = async (turnId: string, sessionId = 'web:root', finalReply: unknown = true) => {
     observers.get('a')!.event({ type: 'event', cursor: 'epoch:2', topic: { kind: 'sessions', projectId: 'a' },
-      payload: { event: 'invalidate', sessionId: 'web:root', completedTurnId: turnId } })
+      payload: { event: 'invalidate', sessionId, completedTurnId: turnId, finalReply } })
     await settle()
   }
   await finish('fast-turn')
-  assert.equal(emitted.length, 4, 'A successful turn between snapshots still produces an idle cue')
+  assert.deepEqual(emitted, ['yield', 'yield', 'reply'], 'A reply between stage snapshots still plays')
   assert.deepEqual(completions, [{
     projectId: 'a', projectName: 'a', sessionId: 'web:root', name: 'Review release', turnId: 'fast-turn',
   }])
   await finish('fast-turn')
-  assert.equal(emitted.length, 4, 'Duplicate completed turn identities do not sound twice')
-  assert.equal(completions.length, 1)
   liveReady = false
   await finish('replayed-turn')
   liveReady = true
   await update('a', 'idle')
-  assert.equal(emitted.length, 4, 'Replayed completions never produce a backlog')
+  assert.equal(emitted.length, 3, 'Duplicate and replayed turns never sound')
   assert.equal(completions.length, 1)
-  await finish('new-turn')
-  assert.equal(emitted.length, 5)
-  assert.equal(completions.length, 2)
-  observers.get('a')!.event({ type: 'event', cursor: 'epoch:3', topic: { kind: 'sessions', projectId: 'a' },
-    payload: { event: 'invalidate', sessionId: 'sub:task', completedTurnId: 'internal-turn' } })
-  observers.get('a')!.event({ type: 'event', cursor: 'epoch:4', topic: { kind: 'sessions', projectId: 'a' },
-    payload: { event: 'invalidate', sessionId: 'web:root' } })
-  await settle()
-  assert.equal(completions.length, 2, 'Child executions and non-success invalidations never notify completion')
-  subStage = 'llm'
-  await update('a', 'idle')
-  subStage = 'idle'
-  await update('a', 'idle')
-  assert.equal(emitted.at(-1), 'subagent', 'Delegated sessions use a distinct completion cue')
+  await finish('silent-turn', 'web:root', false)
+  await finish('bad-marker', 'web:root', 'true')
+  assert.equal(emitted.length, 3, 'A completed turn without an accepted reply stays silent')
+  assert.equal(completions.length, 3, 'System toasts remain independent of reply sounds')
   subStage = 'llm'
   await update('a', 'llm')
   subStage = 'idle'
   await update('a', 'idle')
-  assert.equal(emitted.at(-1), 'idle', 'Root completion takes priority over simultaneous delegated completion')
-  observers.get('a')!.event({ type: 'event', cursor: 'epoch:5', topic: { kind: 'sessions', projectId: 'a' },
-    payload: { event: 'invalidate', sessionId: 'sub:session', completedTurnId: 'delegated-turn' } })
-  await settle()
-  assert.equal(emitted.at(-1), 'subagent', 'Fast delegated completions also use the distinct cue')
+  for (const id of ['sub:task', 'sub:call', 'sub:session', 'web:child', 'web:chat-delegated', 'cron:job', ...botIds]) {
+    await finish('internal-turn', id)
+  }
+  assert.equal(emitted.length, 3, 'Delegated work, calls, bot messages and automation never play reply cues')
+  await update('a', 'llm')
+  await finish('new-turn')
+  assert.equal(emitted.length, 4, 'The accepted reply does not have to wait for idle')
+  await update('a', 'idle')
+  await finish('fast-turn')
+  assert.equal(emitted.length, 4, 'Later idle and out-of-order duplicates do not ring again')
   stop()
   assert.equal(observers.size, 0)
+})
+
+test('a live final reply can arrive before the initial directory, but historical replies are silent', async t => {
+  const summary = Promise.withResolvers<Response>()
+  const subscribed = Promise.withResolvers<LiveObserver>()
+  const request: typeof fetch = async input => {
+    const path = new URL(String(input)).pathname
+    if (path === '/api/projects') return Response.json({ projects: [{ id: 'a', name: 'A', createdAt: '' }] })
+    if (path.endsWith('/summary')) return summary.promise
+    if (path.endsWith('/stages')) return Response.json({ activity: {} })
+    throw new Error(`Unexpected ${path}`)
+  }
+  const state = createProjectLiveState({ client: () => ({
+    subscribe(topic, observer) {
+      if (topic.kind === 'sessions') subscribed.resolve(observer)
+      return { ready: async () => {}, close() {} }
+    },
+  }) }, { request, delayMs: 0 })
+  t.after(() => state.dispose())
+  const emitted: NotificationSound[] = []
+  const stop = startSessionSoundMonitor({ base: 'http://fixture', state, live: { isLive: () => true },
+    notify: kind => emitted.push(kind), error: message => assert.equal(message, '') })
+  t.after(stop)
+  const observer = await subscribed.promise
+  for (const sessionId of ['web:chat-new', 'web:chat-worker']) {
+    observer.event({ type: 'event', cursor: 'epoch:1', topic: { kind: 'sessions', projectId: 'a' },
+      payload: { event: 'invalidate', sessionId, completedTurnId: 'turn', finalReply: true } })
+  }
+  assert.deepEqual(emitted, [])
+  summary.resolve(Response.json({ sessions: [
+    { sessionId: 'web:chat-new', mode: 'session' },
+    { sessionId: 'web:chat-worker', mode: 'session', createdBySessionId: 'web:chat-new' },
+    { sessionId: 'web:chat-history', mode: 'session', finalReplyTimes: ['2026-01-01T00:00:00Z'] },
+  ] }))
+  await settle()
+  assert.deepEqual(emitted, ['reply'])
 })
 
 test('disposing the monitor aborts its catalog request before it can monitor projects', async () => {

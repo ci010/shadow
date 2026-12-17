@@ -469,9 +469,9 @@ export abstract class BaseSession {
         userInvolved: this.responseContext?.userInvolved ?? false, pendingToolCalls: pendingToolCalls(this.messages).length,
         ...(fact.status === 'failed' && this.providerFailure ? { providerFailure: this.providerFailure } : {}) }
     } else delete this.state.recovery
-    const at = this.acceptedReplyAt
+    const at = fact.status === 'completed' ? this.acceptedReplyAt : undefined
     this.acceptedReplyAt = undefined
-    if (at && fact.status === 'completed') {
+    if (at) {
       this.state.finalReplyTimes = [...this.state.finalReplyTimes ?? [], at].slice(-FINAL_REPLY_LIMIT)
     }
     this.beforeTurnStateSaved(fact)
@@ -479,7 +479,7 @@ export abstract class BaseSession {
     if (this.state.mode && this.state.mode !== 'session') {
       await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
     }
-    this.bus.emit('session.turn.finished', fact)
+    this.bus.emit('session.turn.finished', at ? { ...fact, finalReply: true } : fact)
   }
   /** Called when tool execution starts in the LLM loop. No-op by default. */
   protected onToolPhaseStart(): void {}
