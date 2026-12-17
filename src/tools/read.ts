@@ -19,7 +19,7 @@ import { SELF_EDIT_PATCH_ROUTE } from '../sessions/file-change-path.ts'
 import type { ExecutionContext } from './context.ts'
 import { resolveAgentPath } from '../utils/paths.ts'
 import type { Tool, ToolParameters, ToolResult } from './tool.ts'
-import { isImagePath, readImage } from '../utils/image-input.ts'
+import { imageFromBytes, isImagePath, readImage } from '../utils/image-input.ts'
 import { isVirtualPath, type VirtualFs } from '../vfs/virtual-fs.ts'
 import { FILESYSTEM_READ_OPERATION } from '../execution/capability-filesystem.ts'
 import { executeRemoteFilesystemImage, executeRemoteFilesystemMedia, executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
@@ -199,9 +199,9 @@ function checkImagePaging(args: Record<string, unknown>) {
   }
 }
 
-function imageResult(path: string, image: Awaited<ReturnType<typeof readImage>>): ToolResult {
+function imageResult(path: string, image: Awaited<ReturnType<typeof readImage>>, notice = ''): ToolResult {
   return { content: [
-    { type: 'text', text: `Image from ${JSON.stringify(path)} (${image.mime}, ${image.width} x ${image.height}).` },
+    { type: 'text', text: `${notice}Image from ${JSON.stringify(path)} (${image.mime}, ${image.width} x ${image.height}).` },
     image.part,
   ] }
 }
@@ -368,7 +368,7 @@ export class ReadTool implements Tool<ToolResult> {
             const items = directory.items.slice(offset, offset + limit)
             const end = offset + items.length
             const range = items.length ? `${offset + 1}–${end}` : '0'
-            let page = `${directory.header}\n[items ${range} of ${directory.items.length}]\n${items.length ? items.join('\n') : '(none)'}`
+            let page = `${this.virtualFs.notice(rel)}${directory.header}\n[items ${range} of ${directory.items.length}]\n${items.length ? items.join('\n') : '(none)'}`
             if (end < directory.items.length) page += `\n\n[${directory.items.length - end} more item(s) — use offset=${end + 1} to continue]`
             validateContentTokens(page, '.txt')
             return page
@@ -389,16 +389,21 @@ export class ReadTool implements Tool<ToolResult> {
           }
           return page
         }
-        const result = this.virtualFs.resolve(rel, context, { offset: args.offset as number | undefined })
+        const result = this.virtualFs.resolveContent(rel, context, { offset: args.offset as number | undefined })
         if (result != null) {
           if (args.encoding !== undefined) throw new Error('read encoding is not supported for virtual paths.')
           const content = await result
+          const notice = this.virtualFs.notice(rel)
+          if (typeof content !== 'string') {
+            checkImagePaging(args)
+            return imageResult(rel, imageFromBytes(content.image, content.mime), notice)
+          }
           if (listMode) {
             const page = this.applyListPaging(content, args)
             validateContentTokens(page, '.txt')
-            return page
+            return notice + page
           }
-          return this.pageText(content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers, true)
+          return notice + this.pageText(content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers, true)
         }
       }
     }

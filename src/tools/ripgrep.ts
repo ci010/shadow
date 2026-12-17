@@ -134,7 +134,7 @@ export class GlobTool implements Tool {
       if (!entries) throw new Error('Unknown virtual folder.')
       const globPattern = rawPath ? pattern : pattern.replace(/\\/g, '/').replace(/^\/+/, '').slice(virtualPath.length + 1) || '**'
       const matches = entries.filter(entry => matchesGlob(entry.name, globPattern)).map(entry => entry.path)
-      return virtualResults(matches, entries, page, 'No files found')
+      return this.virtualFs.notice(virtualPath) + virtualResults(matches, entries, page, 'No files found')
     }
 
     const searchDir = rawPath
@@ -227,7 +227,7 @@ export class GrepTool implements Tool {
           }
         }
       }
-      return virtualResults(matches, entries, page, 'No matches found')
+      return this.virtualFs.notice(String(args.path)) + virtualResults(matches, entries, page, 'No matches found')
     }
 
     const searchPath = args.path

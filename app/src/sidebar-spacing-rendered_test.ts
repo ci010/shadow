@@ -122,7 +122,8 @@ test('sidebar preserves spacing and navigation across pinned, hidden and tempora
           if (!path.startsWith('/api/')) return next()
           let data: unknown
           const work = scope?.[1] === 'work'
-          if (path === '/api/projects') data = { projects: empty ? [] : [
+          if (path === '/api/inbox') data = { threads: [] }
+          else if (path === '/api/projects') data = { projects: empty ? [] : [
             { id: 'empty', name: 'Empty project with a long title', createdAt: '' },
             { id: 'work', name: 'Workspace', createdAt: '' },
             ...Array.from({ length: 20 }, (_, i) => ({ id: 'extra-' + i, name: 'More projects ' + i, createdAt: '' })),

@@ -6,6 +6,9 @@ import { measureStartupProfile, startupProjectOrdinal } from '../startup-profile
 import { appProxyPlugin } from '../../config/proxy-routes.ts'
 import { updateBackendNetwork } from '../../execution/network/backend.ts'
 import { Hono } from 'hono'
+import { configureInbox, InboxStore } from '../../inbox/store.ts'
+import { registerInbox } from '../../inbox/routes.ts'
+import { startInboxTransport } from '../../inbox/transport.ts'
 import { IncomingMessage } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -324,6 +327,17 @@ export async function startProjectHost(
     localLiveSocketPath: REALTIME_SOCKET_PATH,
     launchCredentialExemptions: [...deviceIngress, { method: 'GET', path: REALTIME_SOCKET_PATH }],
   })
+  const inbox = new InboxStore(resolve(hostHome, 'inbox.sqlite'))
+  configureInbox(inbox)
+  const closeInbox = () => { configureInbox(undefined); inbox.close() }
+  cleanup.push(closeInbox)
+  registerInbox(app, inbox, authorize)
+  // A stale LAN address or malformed optional pairing must not prevent local startup.
+  const stopInbox = await startInboxTransport(resolve(appPaths.devices, 'inbox.v1.json'), inbox).catch(() => {
+    console.error('[inbox] LAN delivery disabled: check devices/inbox.v1.json and listener availability')
+    return () => {}
+  })
+  cleanup.push(stopInbox)
   const liveOwners = new WeakSet<Request>()
   registerRealtimeRoute(app, realtimeHub, authorize, {
     authorize: async request => {
@@ -398,6 +412,8 @@ export async function startProjectHost(
     await clean(() => network.shutdown())
     await clean(() => mainCluster.closeNodeConnections())
     await clean(() => businessGateway.shutdown())
+    await clean(stopInbox)
+    await clean(closeInbox)
     await clean(() => mainCluster.save())
     await clean(closeTelemetry)
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
