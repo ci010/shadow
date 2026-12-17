@@ -177,20 +177,20 @@
       <p class="context-note">{{ inspectedSource === 'active-history' ? t('Current in-memory system message, not a captured provider request.') : inspectedSource === 'preview' ? t('Rebuilt preview, not a historical runtime prompt.') : t('Prompt provenance unavailable.') }}</p>
       <p v-if="inspectedContext?.promptIdentity" class="context-note">{{ formatPromptIdentity(inspectedContext.promptIdentity) }}</p>
       <button v-if="promptDocuments && projectId && inspectedPrompt" class="btn btn-sm" :disabled="promptLoading" @click="openPrompt">{{ t('Open prompt in workspace') }}</button>
-      <p v-if="promptLoading" role="status">{{ t('Loading') }}…</p>
+      <p v-if="promptLoading && !inspectedContext" role="status">{{ t('Loading') }}…</p>
       <p v-if="promptError" role="alert">{{ promptError }}</p>
       <SystemPromptCard :prompt="inspectedPrompt" :sections="inspectedSections" empty-message="No system prompt loaded for this session." />
       <SystemPromptCard :show-provenance="false" v-if="inspectedSummary" :title="t('Compaction Summary')" :prompt="inspectedSummary" :show-token-estimate="true" />
     </div>
     <div v-show="section === 'toolsets'" :id="domId('diagnosis-toolsets')" class="diagnosis-scroll context-view" role="tabpanel" :aria-busy="promptLoading" :aria-labelledby="domId('diagnosis-toolsets-tab')" tabindex="0">
       <p class="context-note">{{ t('Active ToolSets composing this session\'s tools, virtual resources, and prompt sections. Select a row to inspect injected prompt text.') }}</p>
-      <p v-if="promptLoading" role="status">{{ t('Loading') }}…</p>
+      <p v-if="promptLoading && !inspectedContext" role="status">{{ t('Loading') }}…</p>
       <p v-if="promptError" role="alert">{{ promptError }}</p>
       <ToolSetsCard :toolsets="inspectedContext?.toolsets ?? []" />
     </div>
     <div v-show="section === 'tools'" :id="domId('diagnosis-tools')" class="diagnosis-scroll context-view" role="tabpanel" :aria-labelledby="domId('diagnosis-tools-tab')" tabindex="0">
       <p class="context-note">{{ t('Currently available tool definitions. Actual calls, arguments and results are in Trace.') }}</p>
-      <p v-if="promptLoading" role="status">{{ t('Loading') }}…</p>
+      <p v-if="promptLoading && !inspectedContext" role="status">{{ t('Loading') }}…</p>
       <p v-if="promptError" role="alert">{{ promptError }}</p>
       <ToolsCard :tools="inspectedContext?.tools ?? []" />
     </div>
@@ -242,23 +242,33 @@ const inspectedPrompt = computed(() => inspectedContext.value?.systemPrompt ?? '
 const inspectedSections = computed(() => inspectedContext.value?.sections)
 const inspectedSource = computed(() => inspectedContext.value?.source)
 const inspectedSummary = computed(() => inspectedContext.value?.compactionSummary ?? props.compactionSummary)
-watch([() => props.apiBase, () => props.sessionId, () => props.physicalId, () => props.active, wantsContext, () => props.working], async () => {
+const contextTarget = computed(() => props.active && wantsContext.value && !props.physicalId && props.sessionId
+  ? { apiBase: props.apiBase, sessionId: props.sessionId, projectId: props.projectId } : null)
+watch([contextTarget, () => props.working], async ([target], [previous]) => {
   promptRequest?.abort()
-  inspectedContext.value = undefined; promptError.value = ''; promptLoading.value = false
-  if (!props.active || !wantsContext.value || props.physicalId || !props.sessionId) return
+  // Keep the panel's scroll range intact while refreshing the same session.
+  if (target !== previous) inspectedContext.value = undefined
+  promptError.value = ''; promptLoading.value = false
+  if (!target) return
   const request = promptRequest = new AbortController()
   promptLoading.value = true
   try {
-    const response = await fetch(apiUrl(props.apiBase, `/api/sessions/${encodeURIComponent(props.sessionId)}/context`, { includeCompactionSummary: 'true' }), { signal: request.signal })
+    const response = await fetch(apiUrl(target.apiBase, `/api/sessions/${encodeURIComponent(target.sessionId)}/context`, { includeCompactionSummary: 'true' }), { signal: request.signal })
     const data = await response.json()
     if (request.signal.aborted) return
-    if (response.status === 409 && data?.error === 'archived_context_unavailable') return
+    if (response.status === 409 && data?.error === 'archived_context_unavailable') {
+      inspectedContext.value = undefined
+      return
+    }
     if (!response.ok || !data || typeof data.systemPrompt !== 'string' || !Array.isArray(data.tools) || !['active-history', 'preview'].includes(data.source)) {
       throw new Error(t('Could not load execution context. Reopen it to retry.'))
     }
     inspectedContext.value = { ...data, promptIdentity: parsePromptIdentity(data.promptIdentity) }
-  } catch (cause) { if (!request.signal.aborted) promptError.value = cause instanceof Error ? cause.message : t('Could not load execution context. Reopen it to retry.') }
-  finally { if (promptRequest === request) promptLoading.value = false }
+  } catch (cause) {
+    if (request.signal.aborted) return
+    inspectedContext.value = undefined
+    promptError.value = cause instanceof Error ? cause.message : t('Could not load execution context. Reopen it to retry.')
+  } finally { if (promptRequest === request) promptLoading.value = false }
 }, { immediate: true })
 onUnmounted(() => promptRequest?.abort())
 function openPrompt() {
@@ -611,8 +621,8 @@ onUnmounted(stop)
 </script>
 
 <style scoped>
-.session-diagnosis { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; color: var(--c-text); }
-.diagnosis-navigation { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--c-border); }
+.session-diagnosis { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; color: var(--c-text); }
+.diagnosis-navigation { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--c-border); }
 .diagnosis-views { display: flex; gap: 4px; min-width: 0; }
 .diagnosis-views button, .event-filters button { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text-secondary); padding: 6px 10px; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .diagnosis-views button.selected, .event-filters button.selected { background: var(--c-bg-muted); color: var(--c-text); }
@@ -621,7 +631,7 @@ onUnmounted(stop)
 .diagnosis-status.working { color: var(--c-text-secondary); }
 .diagnosis-status i, .span-dot { width: 6px; height: 6px; border-radius: var(--radius-circle); background: var(--c-text-secondary); }
 .diagnosis-status i, .span-dot.running { animation: trace-pulse 1.6s ease-in-out infinite; }
-.diagnosis-scroll { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 24px; overscroll-behavior: contain; }
+.diagnosis-scroll { grid-row: 2; min-height: 0; min-width: 0; overflow: auto; padding: 24px; overscroll-behavior: contain; }
 .trace-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .trace-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .trace-actions .diagnosis-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; }

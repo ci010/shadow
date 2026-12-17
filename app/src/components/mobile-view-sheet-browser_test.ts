@@ -223,13 +223,15 @@ test('SessionDiagnosis transitions, ToolSets tab, and removal of Stats tab work 
             const open = ref(false);
             const trigger = ref();
             const section = ref('trace');
+            const working = ref(false);
+            window.toggleWorking = () => { working.value = !working.value };
             const apiBase = location.origin;
           </script>
           <template>
             <button id="open-diag" ref="trigger" @click="open = true">Open diagnosis</button>
             <DiagnosisDialog v-if="open" :return-focus="trigger" @close="open = false">
               <SessionDiagnosis v-model:section="section" :api-base="apiBase" session-id="web:diag-fixture"
-                :physical-id="null" :active="true" :can-read-trace="false" :working="false" compaction-summary="" />
+                :physical-id="null" :active="true" :can-read-trace="false" :working="working" compaction-summary="" />
             </DiagnosisDialog>
           </template>`
         },
@@ -245,7 +247,7 @@ test('SessionDiagnosis transitions, ToolSets tab, and removal of Stats tab work 
               response.end(JSON.stringify({
                 key: 'web:diag-fixture',
                 source: 'active-history',
-                systemPrompt: '# Information\n\n## Runtime\n\n---\n\n# Behavior\n\n## Files\nUse read/write.',
+                systemPrompt: '# Information\n\n## Runtime\n\n' + 'Runtime details.\n\n'.repeat(100) + '---\n\n# Behavior\n\n## Files\nUse read/write.',
                 tools: [{ name: 'read', description: 'Read files' }, { name: 'exec', description: 'Run shell' }],
                 toolsets: [
                   {
@@ -330,6 +332,27 @@ test('SessionDiagnosis transitions, ToolSets tab, and removal of Stats tab work 
             const detailText = await execute('document.querySelector(".toolset-detail").innerText');
             assert.match(detailText, /Use read\\/write carefully/);
             assert.match(detailText, /Uploaded files/);
+            for (const [width, height] of [[1200, 860], [390, 560]]) {
+              window.setContentSize(width, height);
+              await wait('innerWidth === ' + width);
+              await execute('document.querySelector("#diagnosis-prompt-tab").click()');
+              await wait('document.querySelector("#diagnosis-prompt").innerText.includes("Runtime details")');
+              const layout = await execute('(() => { ' +
+                'const panel = document.querySelector("#diagnosis-prompt"), nav = document.querySelector(".diagnosis-navigation");' +
+                'panel.scrollTop = 0; const top = nav.getBoundingClientRect().bottom;' +
+                'const clear = panel.querySelector(".context-note").getBoundingClientRect().top >= top;' +
+                'panel.scrollTop = panel.scrollHeight;' +
+                'return {clear, fixed: nav.getBoundingClientRect().bottom === top, scrolled: panel.scrollTop > 0,' +
+                'end: panel.lastElementChild.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1}; })()');
+              assert.deepEqual(layout, {clear: true, fixed: true, scrolled: true, end: true});
+              const duringRefresh = await execute('(async () => { const panel = document.querySelector("#diagnosis-prompt");' +
+                'panel.scrollTop = 300; window.toggleWorking(); await Promise.resolve();' +
+                'return [panel.getAttribute("aria-busy"), panel.scrollTop]; })()');
+              assert.deepEqual(duringRefresh, ['true', 300]);
+              await wait('document.querySelector("#diagnosis-prompt").getAttribute("aria-busy") === "false"');
+              assert.equal(await execute('document.querySelector("#diagnosis-prompt").scrollTop'), 300);
+              await execute('document.querySelector("#diagnosis-tools-tab").click()');
+            }
             // Close via button — transitions through is-closing before unmounting and restores focus.
             await execute('document.querySelector(".diagnosis-close").click()');
             await wait('!document.querySelector(".diagnosis-dialog")');
