@@ -8,8 +8,21 @@ export function isLightweightTopic(state: SessionState): boolean {
     !['work-organizer', 'work-observer', 'reflector', 'soul-reflector', 'encapsulator'].includes(state.agentType ?? '')
 }
 export const sessionTopicKey = (id: string) => `session:${id}`
-/** Stable positive safe integer: metadata edits and completion invalidate delta organization too. */
+/** Separate numeric domain from legacy hashes. Activity and segment rolls are
+ * evidence freshness signals, not new intent. lastUserMessageAt is persisted
+ * on actual message admission, independently of topic/focus changes. */
 export function sessionTopicSequence(state: SessionState): number {
+  return 2 ** 48 + Number.parseInt(createHash('sha256').update(JSON.stringify([
+    state.sessionId, state.name, state.focus ?? '', state.topic, state.generatedTitle,
+    sessionTopic(state), state.completed ?? false, state.lastUserMessageAt,
+  ])).digest('hex').slice(0, 12), 16) + 1
+}
+
+/** Read-only bridge. Do not acknowledge a just-admitted message whose turn
+ * hasn't yet advanced the old activity timestamp. */
+export function legacySessionTopicSequence(state: SessionState): number | undefined {
+  if (state.lastUserMessageAt && !(Date.parse(state.lastUserMessageAt) <= Date.parse(state.lastActivityAt ?? ''))) return
+
   return Number.parseInt(createHash('sha256').update(JSON.stringify([
     state.sessionId, state.name, state.focus, state.topic, state.generatedTitle,
     state.completed, state.lastActivityAt, state.segmentIndex,

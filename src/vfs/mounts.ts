@@ -41,6 +41,7 @@ export function createSessionsHandler(
   sessions: Pick<SessionManager, 'listSessions' | 'getSessionState' | 'getHistory'> & Partial<Pick<SessionManager, 'listHistorySessions' | 'readSessionState' | 'getFileChanges'>>,
   topics?: () => TopicService,
   remote?: Pick<A2aSessions, 'read' | 'entries' | 'canDiscover'>,
+  overviews?: { lookup(actor: string, physical: string): { hit?: string; store(text: string): void } | undefined },
 ): {
   read: VirtualFsHandler
   list: VirtualFsListHandler
@@ -155,17 +156,19 @@ export function createSessionsHandler(
     }
     // Handoff references name physical segments, not discoverable logical sessions.
     if (subpath && !/[:/?]/.test(subpath)) {
+      const name = requested ?? subpath + viewSuffix
+      context.signal.throwIfAborted()
+      const cache = overview && options?.content !== false ? overviews?.lookup(context.sessionId, subpath) : undefined
+      if (cache?.hit !== undefined) return [{ name, content: cache.hit }]
       const { messages, total } = await sessions.getHistory(subpath, {
         physicalId: subpath,
         maxMessages: Number.MAX_SAFE_INTEGER,
       })
       context.signal.throwIfAborted()
       if (total === 0) return []
-      return [{
-        name: requested ?? subpath + viewSuffix,
-        content: options?.content === false ? ''
-          : `Physical Session ID: ${subpath}\n\n${formatSessionHistory(messages, overview, subpath)}`,
-      }]
+      const content = options?.content === false ? '' : `Physical Session ID: ${subpath}\n\n${formatSessionHistory(messages, overview, subpath)}`
+      cache?.store(content)
+      return [{ name, content }]
     }
     if (remote?.canDiscover(context)) entries.push(...remote.entries(context, options))
     // Root grep uses history metadata as its canonical hit. Keep brief discovery

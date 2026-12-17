@@ -30,6 +30,22 @@ export interface LearningBatches {
 export interface ScheduleActivity {
   since: string; partial: boolean; attempts: number; returned: number; failed: number; cancelled: number
   delivered: number; buffered: number; lastAt?: string
+  triggers?: { event: number; fallback: number; startup: number; unclassified: number }
+}
+export interface SourceScan {
+  segments: number; messages: number; selectedMessages: number; durationMs: number; overviewBytes: number
+}
+export type AutomationTrigger = 'manual' | 'poll' | 'delta' | 'full'
+export type AutomationStop = 'completed' | 'partial' | 'blocked' | 'draft_only' | 'failed' | 'cancelled' | 'timeout' | 'empty' | 'missing_receipt' | 'unfinished'
+/** Completed host checks in the window. Line overlap is sampled within a bounded process-local cache. */
+export interface AutomationEfficiency {
+  since: string; partial: boolean; checks: number; admitted: number; retries: number
+  triggers: Partial<Record<AutomationTrigger, number>>
+  stops: Partial<Record<AutomationStop, number>>
+  staleTopics: number
+  stalls: { repeated: number; failed: number }
+  reads: { pages: number; bytes: number; withinRunBytes: number; priorRunBytes: number; crossPipelineBytes: number; unseenBytes: number; clippedPages: number }
+  scans: SourceScan & { count: number }
 }
 export interface AutomationProfile {
   featureId: string
@@ -39,6 +55,7 @@ export interface AutomationProfile {
   enabled?: boolean
   sessionMode?: 'existing' | 'fresh'
   scheduleActivity?: ScheduleActivity
+  efficiency?: AutomationEfficiency
   learningOutcomes?: LearningReceipts
   learningBatches?: LearningBatches
   /** Nonempty UTC start-date buckets only. First and last dates can be partial. */

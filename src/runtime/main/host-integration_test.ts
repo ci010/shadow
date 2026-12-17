@@ -66,6 +66,14 @@ test('real Main starts and reopens fresh BOT metadata with healthy default Proje
         assert.equal(profile.scheduleActivity.partial, true)
         assert.equal(profile.learningOutcomes.applied, 0)
         assert.equal(profile.learningBatches.backlog.pending, 0)
+        assert.equal(profile.efficiency.partial, true)
+        assert.equal(profile.efficiency.checks, 0)
+        const reflector = await request('/projects/default/api/automations/learning%3Areflector/profile')
+        assert.equal((await reflector.json()).profile.frequency.intervalMs, 3_600_000)
+        const dispatch = await request('/projects/default/api/automations/default%3Awork-dispatch-v1/profile')
+        const { frequency } = (await dispatch.json()).profile
+        assert.equal(frequency.kind, 'event')
+        assert.equal(frequency.schedule, 'every 10m')
         assert.deepEqual(profile.daily, [])
         for (const resource of ['folders', 'sessions', 'microapps', 'audio/status']) {
           const response = await request(`/projects/default/api/${resource}`)

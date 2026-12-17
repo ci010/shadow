@@ -241,6 +241,14 @@ backlog includes older unfinished batches, even outside the selected period.
 For topic organization, compare completed runs with actual saved patches and
 check the latest capacity preflight separately from the historical counts.
 
+Self reflection now checks hourly by default, reading larger consecutive ranges.
+A saved interval (including 30 minutes) still takes precedence. Encapsulation
+continues to check every two hours by default. Neither check starts a private
+learning session without eligible material. To assess a frequency change, compare
+selected messages, retries, completion and backlog, not just the number of runs.
+The [automation profile](tools-and-automations.md#dedicated-project-automation-budgets)
+API and `v:stats/automations` also report sampled read overlap and stop reasons.
+
 Learning runs show **Applied**, **No change**, **Partial**, **Blocked**, or
 **Draft only** independently of their execution status. Opening a run shows the
 reason and recorded artifact/event/evaluation counts (artifacts are verified for

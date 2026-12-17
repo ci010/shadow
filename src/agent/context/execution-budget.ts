@@ -1,4 +1,40 @@
+import { createHash } from 'node:crypto'
+
 export const SESSION_ITERATION_LIMIT = 1000
+
+/** One vote per completed inference, not per parallel tool call. Keep only
+ * digests; a changed result for the same invocation is new evidence. */
+export class ExecutionProgress {
+  private readonly seen = new Set<string>()
+  private advanced = false
+  private failed = false
+  private stalled = 0
+  reason?: 'no_progress:failed' | 'no_progress:repeated'
+
+  constructor(private readonly onStall?: (reason: 'repeated' | 'failed') => void) {}
+
+  observe(invocation: string, output: string, failed: boolean): void {
+    if (failed) {
+      this.failed = true
+      return
+    }
+    // Generated spill addresses change on every call, even for the same preview.
+    const stable = output.replace(/\nFull output saved to: v:output\/tool-result-[\w-]+\.txt\nUse read with path=.*$/, '')
+    const key = createHash('sha256').update(invocation).update(stable).digest('hex')
+    if (!this.seen.has(key)) this.advanced = true
+    this.seen.add(key)
+  }
+
+  endRound(): void {
+    this.stalled = this.advanced ? 0 : this.stalled + 1
+    if (this.stalled >= 3 && !this.reason) {
+      const reason = this.failed ? 'failed' : 'repeated'
+      this.reason = `no_progress:${reason}`
+      this.onStall?.(reason)
+    }
+    this.failed = this.advanced = false
+  }
+}
 
 export class InferenceBudget {
   private used = 0

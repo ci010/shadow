@@ -33,7 +33,7 @@ test('standard program automation persists its 60s schedule, target, limits and 
   try {
     const listed = await (await app.request('/api/automations')).json()
     const summary = listed.automations.find((item: { id: string }) => item.id === WORK_DISPATCH_ID)
-    assert.equal(summary.schedule, 'every 60s')
+    assert.equal(summary.schedule, 'every 10m')
     assert.equal(summary.enabled, false)
     assert.equal(summary.configurationError, undefined)
     assert.match(summary.notice, /without a default Workspace/)

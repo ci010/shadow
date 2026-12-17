@@ -81,7 +81,7 @@ import { SessionProxyTool } from '../../tools/session-proxy.ts'
 import { createSelfSessionHandler, withSelfSession } from '../../vfs/session.ts'
 import { registerDevelopmentRestart } from '../../tools/development-restart.ts'
 import { TaskTool } from '../../tools/task.ts'
-import { sessionTopicKey, sessionTopicSequence, sessionTopicTitle, sessionTopicFocus } from '../../sessions/lightweight-topic.ts'
+import { sessionTopicKey, sessionTopicSequence, legacySessionTopicSequence, sessionTopicTitle, sessionTopicFocus } from '../../sessions/lightweight-topic.ts'
 import { isPresentationTopic } from '../../sessions/presentation-evidence.ts'
 import { botConversationPolicies } from '../../channels/bot-policies.ts'
 import { channelSessionId, channelAddressFromSessionId } from '../../bus/events.ts'
@@ -124,6 +124,7 @@ import { createDumpPromptCommand } from '../../slash-commands/handlers/dump-prom
 import { createHelpCommand } from '../../slash-commands/handlers/help.ts'
 import { createLearnCommand } from '../../slash-commands/handlers/learn.ts'
 import { LearningRuntime } from '../../agent/learning/pipelines.ts'
+import { ReflectionOverviewCache } from '../../agent/learning/overview-cache.ts'
 import type { Pipeline } from '../../agent/learning/ledger.ts'
 import { LearningTools } from '../../agent/learning/tools.ts'
 import { createCompactCommand } from '../../slash-commands/handlers/compact.ts'
@@ -202,7 +203,7 @@ import { GitHubClient } from '../../projects/github/client.ts'
 import { GitHubService } from '../../projects/github/service.ts'
 import { githubPlugin } from '../../projects/github/routes.ts'
 import { ReadTool } from '../../tools/read.ts'
-import { Tools } from '../../tools/registry.ts'
+import { Tools, progressLimits } from '../../tools/registry.ts'
 import { ExecTool } from '../../tools/shell.ts'
 import { CallTool } from '../../tools/call.ts'
 import { SubagentTool } from '../../tools/subagent.ts'
@@ -253,6 +254,7 @@ import { canManageSchedule } from '../../cron/schedule-owner.ts'
 import { registerAutomationRoutes } from '../../cron/routes.ts'
 import { SYSTEM_AUTOMATIONS, systemAutomationRef } from '../../cron/contracts.ts'
 import { AutomationProfileService } from '../../cron/profile.ts'
+import { AutomationEfficiencyIndex, observeLearning } from '../../cron/efficiency.ts'
 import { ScheduleActivityIndex } from '../../cron/schedule-activity.ts'
 import { SessionProfileService } from '../../sessions/profile.ts'
 import { createStatsHandler } from '../../vfs/stats.ts'
@@ -452,7 +454,7 @@ export async function createProjectRuntime(
   const tools = new Tools(workspace)
   const coordinator = dependencies.localExecutor === false ? new CoordinatorExecutionPolicy() : undefined
   if (coordinator) tools.setExecutionPolicy(coordinator.check)
-  tools.register(new ReadTool(workspace, vfs))
+  tools.register(new ReadTool(workspace, vfs, (...args) => efficiency.page(...args)))
   tools.register(
     new WriteTool(
       workspace,
@@ -822,6 +824,7 @@ export async function createProjectRuntime(
   const sessionIdentityAliases = await readChannelSessionAliases(sessionsDir, project.id)
   const aliasStore = withChannelSessionAliases(startupStates.store, sessionIdentityAliases)
   const stats = new StatsIndex(projectStoragePath(workspace, 'state', 'stats.sqlite'))
+  const efficiency = new AutomationEfficiencyIndex(stats.db)
   const sessionStore = stats.attach(aliasStore, sessionIdentityAliases)
   cleanup.push(() => stats.close())
   cleanup.push(startupStates.close)
@@ -1148,12 +1151,14 @@ export async function createProjectRuntime(
   const watermarkTool = new WatermarkTool(workspace, project.id)
   importTool.registerBuiltin('watermark', watermarkTool)
   channelToolMap.set('watermark', watermarkTool)
+  let workDispatchEvents: CronService | undefined
   initiatives.recoverWorkEffects()
   const alignment: WorkAlignment = new WorkAlignment(initiatives, {
     projectId: project.id,
     wakeWorkNotifications: () => sessions.recoverWorkNotifications(),
     state: id => sessions.getSessionState(id),
     changed: async (record, previous) => {
+      workDispatchEvents?.notifyWorkDispatch(record, previous)
       realtime.invalidateSessions()
       publishActiveConversationSummaries()
       await sessions.notifyWorkChange(record, previous)
@@ -1189,7 +1194,7 @@ export async function createProjectRuntime(
     organizationSessionsByWork.clear()
     for (const state of topicStates) for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
     const topics = topicStates.filter(state => !associations.get(state.sessionId)!.size).map(state => ({
-      key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), changedAt: state.lastUserMessageAt ?? state.lastActivityAt ?? '',
+      key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), legacySequence: legacySessionTopicSequence(state), changedAt: state.lastUserMessageAt ?? state.lastActivityAt ?? '',
       title: sessionTopicTitle(state), definition: sessionTopicFocus(state) || sessionTopicTitle(state),
       observation: { sessionId: state.sessionId },
     }))
@@ -1202,6 +1207,8 @@ export async function createProjectRuntime(
     if (mode === 'delta' && !workOrganizer.hasDelta(topics)) return
     const chatId = randomUUID(), sessionId = 'work-organizer:'+chatId
     const manifest = workOrganizer.begin(sessionId,mode,signal,topics)
+    const check = efficiency.begin('system:work-organizer', mode)
+    let receipt: 'completed' | 'partial' | undefined
     let problem: 'execution_failed' | 'unfinished' | undefined
     try {
       const task = await workOrganizer.initialContext(manifest)
@@ -1209,20 +1216,32 @@ export async function createProjectRuntime(
         statePersistence:{version:1,kind:'fresh-automation',jobId:'system:work-organizer'},
         ...automationDispatchInference(activeConfig, 'system:work-organizer'),
         signal,waitForCompletion:true,maxTokens:6000,
-        executionLimits:{allowedTools:ORGANIZATION_TOOLS,inferenceRequests:mode==='delta'?4:8,toolCalls:mode==='delta'?12:24,argumentBytes:mode==='delta'?96000:192000}})
+        onAccepted: id => check.admit(id),
+        executionLimits:{ ...progressLimits(ORGANIZATION_TOOLS), onStall: check.onStall }})
       if(!id) throw new Error('Work organizer unavailable')
       const result=await sessions.getExecutionResult(id)
       if(result?.status!=='completed') { problem='execution_failed'; throw organizationExecutionError(result?.error) }
-      if(workOrganizer.status()?.status!=='completed') { problem='unfinished'; throw new Error('Organization ended without explicit finish; saved patches retained') }
+      receipt = workOrganizer.finishReceipt()
+      if (!receipt) { problem='unfinished'; throw new Error('Organization ended without explicit finish; saved patches retained') }
       return { sessionId: id }
     } finally {
-      const outcome = workOrganizer.end()
-      await sessions.updateAutomationOrganization(sessionId, outcome, problem)
-      await sessions.finalizeAutomation(sessionId)
+      const stale = workOrganizer.staleCount()
+      try {
+        const outcome = workOrganizer.end()
+        await sessions.updateAutomationOrganization(sessionId, outcome, problem)
+        await sessions.finalizeAutomation(sessionId)
+      } catch (error) {
+        receipt = undefined
+        throw error
+      } finally {
+        const stop = signal.aborted ? (signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
+          : receipt ?? (problem === 'unfinished' ? 'unfinished' : 'failed')
+        check.finish(stop, undefined, stale)
+      }
     }
   }
   const organizationController = new OrganizationController({
-    scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'safe', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), organizationStatus: () => workOrganizer.status(),
+    scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'safe', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), preflight: () => workOrganizer.lastPreflight(), organizationStatus: () => workOrganizer.status(),
     changed: () => realtime.invalidateResource?.('organization'),
   }, config.organization.enabled)
   cleanup.push(() => organizationController.stop())
@@ -1518,7 +1537,8 @@ export async function createProjectRuntime(
     if (path === 'runtime/logs' || path === 'runtime/sessions' || /^runtime\/sessions\/[^/]+\/(captures|tools)$/.test(path)) return debugRuntime.read(path.slice(8), ctx)
     throw new Error('Unsupported diagnostic target path.')
   }
-  const sessionsVfs = withSelfSession(createSessionsHandler(sessions, () => topics, a2a.sessions), selfSessionVfs)
+  const reflectionOverviews = new ReflectionOverviewCache(sessions, project.id)
+  const sessionsVfs = withSelfSession(createSessionsHandler(sessions, () => topics, a2a.sessions, reflectionOverviews), selfSessionVfs)
   vfs.mount(
     'v:sessions',
     'inspect conversation histories and summaries, including owned remote conversations; self.json is read/write current-session metadata (topic, focus, completed); self/files and self/edits list modified files and patches; other views are read-only',
@@ -1841,7 +1861,12 @@ export async function createProjectRuntime(
         if (resolve(isolated.path) !== resolve(verified.path) || execution.path !== verified.path || execution.branch !== verified.branch) throw new Error('Isolated Workspace/branch receipt mismatch')
       }
     },
-    changed: async (record, previous) => { realtime.invalidateSessions(); publishActiveConversationSummaries(); await sessions.notifyWorkChange(record, previous) },
+    changed: async (record, previous) => {
+      workDispatchEvents?.notifyWorkDispatch(record, previous)
+      realtime.invalidateSessions()
+      publishActiveConversationSummaries()
+      await sessions.notifyWorkChange(record, previous)
+    },
   })
   const workBootstrap = new WorkBootstrapTool(project.id, workDispatcher,
     (nodeId, path, signal) => topics.registerFolder(path, signal, undefined, nodeId))
@@ -1946,7 +1971,12 @@ export async function createProjectRuntime(
       return { kind: 'event', scope: 'current_runtime',
         organizer: { registered: organizerRegistered, enabled, running, lastCheckedAt, nextAutomaticAt, lastAutomaticError,
           pendingRuns: workflows.pending(organizerWorkflow).length, preflight: workOrganizer.lastPreflight() },
-        description: 'Current organizer status and last delta preflight are separate from historical model runs. Enabled sources debounce for 30 seconds (maximum two minutes) and retry with backoff.' }
+        description: 'Current organizer status and last delta preflight are separate from historical model runs. Changes coalesce for two minutes (maximum ten); idle reconciliation every fifteen minutes, with backoff on failures.' }
+    }
+    if (id === WORK_DISPATCH_ID) {
+      const job = cronService.listJobs().find(job => job.id === id)
+      if (job?.program) return { kind: 'event', scope: 'current_runtime', schedule: job.schedule,
+        description: 'Relevant Work changes coalesce for two seconds (maximum ten). The configured schedule is a fallback check; idle checks do not start the dispatcher model.' }
     }
     if (id.startsWith('learning:')) {
       const policy = configStore.current().learning
@@ -1959,6 +1989,7 @@ export async function createProjectRuntime(
   }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId), {
     batches: pipeline => learningRuntime.ledger.profileBatches(pipeline),
     schedule: (id, from, asOf) => scheduleActivity.summary(id, from, asOf),
+    efficiency: (id, from, asOf) => efficiency.summary(id, from, asOf),
   })
   const sessionProfiles = new SessionProfileService(sessions, project.id)
   const statsVfs = createStatsHandler(sessions, () => topics, sessionProfiles, automationProfiles, {
@@ -2029,7 +2060,7 @@ export async function createProjectRuntime(
 
   const runLearning = (pipeline: Pipeline): LearningCallbacks['reflector'] => async (signal, job, accepted, manual) => {
     const scoped = await discordLearning.run(pipeline, signal, accepted, manual)
-    const privateRun = await learningRuntime.run(pipeline, signal, job, accepted, cronDispatcher, manual)
+    const privateRun = await observeLearning(efficiency, learningRuntime, [pipeline, signal, job, accepted, cronDispatcher, manual], reflectionOverviews)
     return privateRun || scoped
   }
   const learning = new LearningService(bus, scope, {
@@ -2524,7 +2555,12 @@ export async function createProjectRuntime(
     shutdownPromise ??= shutdownRuntime()
     return shutdownPromise
   }
+  const stopWorkEvents = () => {
+    workDispatchEvents?.clearWorkEvents()
+    workDispatchEvents = undefined
+  }
   const shutdownRuntime = async () => {
+    stopWorkEvents()
     closeRealtime()
     channels.beginShutdown()
     const stopLearning = learning.stop()
@@ -2620,10 +2656,11 @@ export async function createProjectRuntime(
   workDispatchReady = true
   signalProviders.start()
   workflows.activate()
-  const workJob = cronService.listJobs().find(job => job.program && job.enabled !== false)
+  workDispatchEvents = cronService
+  cleanup.push(stopWorkEvents)
   // Run initial work-dispatch check asynchronously so remote model catalog fetches
   // or provider network latency never block local Project readiness.
-  if (workJob) void cronService.runNow(workJob.id).catch(error => console.error('[cron] Initial work-dispatch run failed', error))
+  void cronService.runAutomaticWork('startup').catch(error => console.error('[cron] Initial work-dispatch run failed', error))
   events.registerManagedSource({ source: 'github', kind: 'custom', description: 'Explicit Project GitHub resource subscriptions' })
   github.start()
   a2a.validate()

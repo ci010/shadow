@@ -47,8 +47,8 @@ raise the limit, drop safety conditions or split into duplicate skills merely to
 fit. If meaningful consolidation cannot fit within the remaining budget, report
 partial with the unsaved scope; preserve time for learning_result. A successful
 save at the same skill name resolves prior failed saves; checking alone does not.
-Plan within eight total inference requests: the eighth is receipt-only. Complete
-an independently supported save by the seventh request, before optional candidate
+Repeated identical results or failures without progress can trigger a saving
+and receipt boundary. Complete a supported save before optional candidate
 investigation or script experiments; do not postpone all retention until the end.
 Reserve a work tool call and draft argument capacity as well as the host-reserved
 receipt. Report partial for remaining unread scope; never bypass the finish boundary.

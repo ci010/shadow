@@ -126,15 +126,44 @@ export function formatSessionMessage(
   ]
 }
 
-export function formatSessionHistory(messages: ChatMessage[], overview = false, physicalId?: string): string {
+function historyRenderer(overview: boolean, physicalId?: string) {
   const calls = new Map<string, Call>()
   const refs = new Map<string, string>()
-  return messages.map((message, index) => {
+  return (message: ChatMessage, index: number) => {
     for (const [callIndex, call] of (message.tool_calls ?? []).entries()) refs.set(call.id, `${index + 1}.${callIndex + 1}`)
     const lines = formatSessionMessage(message, index + 1, false, overview, physicalId, calls.get(message.tool_call_id ?? ''), refs)
     for (const call of message.tool_calls ?? []) calls.set(call.id, call)
     return lines.join('\n')
-  }).filter(Boolean).join('\n\n')
+  }
+}
+
+export function formatSessionHistory(messages: ChatMessage[], overview = false, physicalId?: string): string {
+  return messages.map(historyRenderer(overview, physicalId)).filter(Boolean).join('\n\n')
+}
+
+function lineAdvance(text: string): number {
+  if (!text) return 0
+  let count = 2 // blank separator between visible entries
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) count++
+  return count
+}
+
+/** Physical VFS prefix coordinates. Retain neither rendered history nor a copy of every prefix. */
+export function* historyCoordinates(messages: ChatMessage[], physicalId: string) {
+  const overview = historyRenderer(true, physicalId)
+  let line = 3, fullLine = 3, bytes = 0, characters = 0
+  yield { line, fullLine, bytes, characters }
+  for (const [index, message] of messages.entries()) {
+    const text = overview(message, index)
+    if (text) {
+      const separator = line === 3 ? 0 : 2
+      bytes += Buffer.byteLength(text) + separator
+      characters += text.length + separator
+      line += lineAdvance(text)
+    }
+    fullLine += lineAdvance(formatSessionMessage(message, index + 1).join('\n'))
+    yield { line, fullLine, bytes, characters }
+  }
 }
 
 /** One-based next-entry line in the physical VFS view (two header lines). */

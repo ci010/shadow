@@ -244,8 +244,8 @@ export const ToolsSchema = z.object({
 export const LearningSchema = z.object({
   /** Project-owned automatic scheduling preferences; omitted items default on. */
   pipelines: z.object({ reflector: z.boolean().optional(), encapsulator: z.boolean().optional(), soulReflector: z.boolean().optional() }).strict().optional(),
-  /** Interval for reflector poll (default 30 minutes). */
-  reflectIntervalMs: z.number().default(30 * 60 * 1000),
+  /** Hourly by default with larger continuous ranges. Persisted intervals win. */
+  reflectIntervalMs: z.number().default(60 * 60 * 1000),
   /** Interval for encapsulator poll (default 2 hours). */
   encapsulateIntervalMs: z.number().default(120 * 60 * 1000),
   /** Interval for soul-reflector poll (default 12 hours). */

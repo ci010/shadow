@@ -47,3 +47,20 @@ export async function encapsulationInputs(workspace: string, signal: AbortSignal
   gate.assertView(visibility)
   return inputs
 }
+
+/** Projection only. No history joins, synthetic references or journal changes. Old
+ * unbriefed events and discovery inputs retain their original review contract. */
+export function encapsulationEvidence(inputs: LearningLog[], confirmed: (log: LearningLog) => boolean) {
+  return inputs.map(log => {
+    if (!log.summary || !confirmed(log)) return log
+    const { id, path, origin, when, who, summary, what, why, challenge, refs } = log
+    return {
+      id, path, origin, when, who, refs,
+      reflectionEvidence: {
+        summary, reportedObservation: what === summary ? undefined : what,
+        reportedRationale: why, challenge,
+        verification: 'historical log persistence only; claims and current applicability unverified',
+      },
+    }
+  })
+}

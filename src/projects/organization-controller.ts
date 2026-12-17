@@ -25,7 +25,9 @@ export class OrganizationController {
   private timer?: ReturnType<typeof setTimeout>
   private firstHint?: number
   private automaticJob?: Promise<void>
-  private generation = 0
+  private lastHint?: number
+  private enabledEpoch = 0
+  private retryAfter = 0
   private lastAutomaticError?: 'organization_delta_check_failed' | 'organization_execution_failed'
   private automaticFailures=0
   private lastCheckedAt?: string
@@ -34,6 +36,8 @@ export class OrganizationController {
     scope: ProjectScope
     organize?(mode: 'full' | 'delta', signal: AbortSignal): Promise<void>
     hasDelta?(): Promise<boolean>
+    preflight?(): { busy: number; cooling: number; hierarchyCooling?: boolean } | undefined
+    idleMs?: number
     organizationStatus?(): { mode:'full'|'delta'; status:'running'|'completed'|'partial'; coveredCount:number; manifestCount:number; patches:number } | undefined
     changed(): void
     debounceMs?: number
@@ -44,8 +48,8 @@ export class OrganizationController {
   start(): void { if (this.started || this.stopped) return; this.started = true; this.notify() }
   notify(): void {
     if (this.stopped || !this.organizerEnabled || !this.deps.hasDelta) return
-    this.generation++
-    this.firstHint ??= Date.now()
+    this.lastHint = Date.now()
+    this.firstHint ??= this.lastHint
     this.schedule()
   }
   private clearTimer(): void {
@@ -53,12 +57,18 @@ export class OrganizationController {
     this.timer = undefined
     this.nextAutomaticAt = undefined
   }
-  private schedule(delay?: number): void {
-    if (!this.started || this.stopped || !this.organizerEnabled || this.automaticJob || this.manualPending || this.running) return
+  private schedule(idle = false): void {
+    if (!this.started || !this.deps.hasDelta || this.stopped || !this.organizerEnabled || this.automaticJob || this.manualPending || this.running) return
     this.clearTimer()
-    const wait = delay ?? Math.max(0, Math.min(this.deps.debounceMs ?? 30_000,
-      (this.firstHint ?? Date.now()) + (this.deps.maxWaitMs ?? 120_000) - Date.now()))
-    this.nextAutomaticAt = new Date(Date.now() + wait).toISOString()
+    const now = Date.now()
+    const retry = this.deps.retryMs ?? 60_000
+    // Real hints replace the polling deadline, even if they arrived during a
+    // manual job or preflight. Polling itself never starts a debounce window.
+    const due = this.firstHint !== undefined && this.lastHint !== undefined
+      ? Math.min(this.lastHint + (this.deps.debounceMs ?? 120_000), this.firstHint + (this.deps.maxWaitMs ?? 600_000))
+      : now + (idle ? this.deps.idleMs ?? 900_000 : retry)
+    const wait = Math.max(0, due - now, this.retryAfter - now)
+    this.nextAutomaticAt = new Date(now + wait).toISOString()
     this.timer = setTimeout(() => {
       this.timer = undefined
       this.nextAutomaticAt = undefined
@@ -66,54 +76,51 @@ export class OrganizationController {
       this.automaticJob = job
       void job.finally(() => {
         this.automaticJob = undefined
-        // Even a currently busy/cooling source must be reconsidered after idle or
-        // deadline without relying on another metadata event. This is a cheap
-        // store check; the executor never starts an empty model run.
-        if (!this.stopped && this.organizerEnabled) {
-          this.firstHint ??= Date.now()
-          this.schedule(Math.min(3_600_000,(this.deps.retryMs ?? 30_000)*2**Math.min(7,this.automaticFailures)))
-        }
+        this.schedule(this.idle)
         // Publish the completed check together with its next retry deadline.
         this.deps.changed()
       })
     }, wait)
     this.timer.unref?.()
   }
+  private idle = false
   private async automatic(): Promise<void> {
-    const generation = this.generation
-    this.firstHint = undefined
+    const epoch = this.enabledEpoch
+    this.firstHint = this.lastHint = undefined
+    this.idle = false
     let phase: 'check' | 'execute' = 'check'
     try {
       this.lastCheckedAt = new Date().toISOString()
       if (this.stopped || !this.organizerEnabled) return
       const pending = await this.deps.scope.run(() => this.deps.hasDelta!())
+      if (this.stopped || !this.organizerEnabled || epoch !== this.enabledEpoch) return
       this.lastAutomaticError = undefined
-      if (!pending) { this.automaticFailures=0; return }
-      if (this.stopped || !this.organizerEnabled) return
-      phase = 'execute'
-      await this.organizeNow(new AbortController().signal, 'delta')
-      this.automaticFailures=0
-      phase = 'check'
-      // Delta is bounded to three topics. Continue draining persisted leftovers.
-      if (!this.stopped && this.organizerEnabled && await this.deps.scope.run(() => this.deps.hasDelta!())) this.firstHint ??= Date.now()
+      if (pending) {
+        // Recheck persisted leftovers on the short cadence, not twice now.
+        phase = 'execute'
+        await this.organizeNow(new AbortController().signal, 'delta')
+      } else {
+        const result = this.deps.preflight?.()
+        this.idle = !!result && !result.busy && !result.cooling && !result.hierarchyCooling
+      }
+      this.automaticFailures = this.retryAfter = 0
     } catch {
-      if (!this.stopped && this.organizerEnabled) {
+      if (!this.stopped && this.organizerEnabled && epoch === this.enabledEpoch) {
         // Never surface provider/error payloads: they may contain evidence or prompts.
         this.automaticFailures++
+        this.retryAfter = Date.now() + Math.min(3_600_000, (this.deps.retryMs ?? 60_000) * 2 ** Math.min(7, this.automaticFailures))
         this.lastAutomaticError = phase === 'check' ? 'organization_delta_check_failed' : 'organization_execution_failed'
         console.warn(`[organization] ${this.lastAutomaticError}; automatic delta will retry`)
       }
-      // Failure is not a permanent disable; retry at a bounded rate, never spin.
-      if (!this.stopped && this.organizerEnabled) this.firstHint ??= Date.now()
-    } finally {
-      if (generation !== this.generation && !this.stopped && this.organizerEnabled) this.firstHint ??= Date.now()
     }
   }
   update(enabled: boolean): void {
     const previous = this.organizerEnabled
     this.organizerEnabled = enabled
     if (!enabled) {
-      this.clearTimer(); this.firstHint = undefined
+      this.enabledEpoch++
+      this.clearTimer(); this.firstHint = this.lastHint = undefined
+      this.automaticFailures = this.retryAfter = 0
       this.controller?.abort(new OrganizationConflict('organization_disabled'))
     } else if (!previous) this.notify()
     this.deps.changed()
@@ -130,7 +137,7 @@ export class OrganizationController {
       try { await this.organizeNow(signal, mode) }
       finally {
         this.manualPending = false; this.manualJob = undefined
-        if (this.firstHint !== undefined) this.schedule()
+        this.schedule()
         this.deps.changed()
       }
     })()
@@ -145,7 +152,8 @@ export class OrganizationController {
     if (this.running) throw new OrganizationConflict('organization_already_queued')
     if (!this.deps.organize) throw new WorkConflict('Organization execution is unavailable')
     this.controller = new AbortController()
-    const bounded = AbortSignal.any([signal, this.controller.signal, AbortSignal.timeout(120_000)])
+    // Match the guarded execution deadline; keep stricter parent and shutdown cancellation.
+    const bounded = AbortSignal.any([signal, this.controller.signal, AbortSignal.timeout(30 * 60_000)])
     this.running = this.deps.scope.run(() => this.deps.organize!(mode, bounded))
     this.deps.changed()
     try { await this.running }

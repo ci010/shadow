@@ -72,3 +72,14 @@ test('existing job records delivery, not completion of the target session; broke
     } finally { await cron.stop(); db.close() }
   })
 })
+
+test('legacy scheduler rows stay unclassified alongside new dispatch trigger counters', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(`CREATE TABLE schedule_attempt (feature TEXT NOT NULL, at INTEGER NOT NULL, result TEXT NOT NULL);
+      INSERT INTO schedule_attempt VALUES('work',1,'returned')`)
+    const index = new ScheduleActivityIndex(db, () => 2)
+    for (const kind of ['event', 'startup', 'fallback', 'event'] as const) index.record('work', 'returned', kind)
+    assert.deepEqual(index.summary('work', 1, 3)?.triggers, { event: 2, startup: 1, fallback: 1, unclassified: 1 })
+  } finally { db.close() }
+})

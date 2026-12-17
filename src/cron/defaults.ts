@@ -28,7 +28,7 @@ export const SESSION_CLEANUP_AUTOMATION: CronJobDef = {
 /** Idle checks stay programmatic; each non-idle decision uses a fresh dispatcher session. */
 export const WORK_DISPATCH_AUTOMATION: CronJobDef = {
   name: 'Work auto-dispatch', source: 'cron', session: 'fresh', agentType: 'dispatcher',
-  schedule: 'every 60s', enabled: false,
+  schedule: 'every 10m', enabled: false,
   program: { kind: 'work-dispatch', maxConcurrent: 4, maxConcurrentPerDevice: 2, inferenceRequests: 100, toolCalls: 200, argumentBytes: 1000000 },
 }
 

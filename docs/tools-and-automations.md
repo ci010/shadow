@@ -30,7 +30,7 @@ heuristic, not a benchmark, cost/latency ranking or guarantee of task quality.
 ## Automatic Work dispatch
 
 The standard `default:work-dispatch-v1` automation checks for eligible Work and
-capacity (default `every 60s`), then runs an internal fresh-context dispatcher to
+capacity on relevant Work events with a fallback schedule (default `every 10m`), then runs an internal fresh-context dispatcher to
 choose Work, source Workspace and worker model. Idle checks call no model.
 Configure its registered repository default before enabling it. Claims are
 atomic, independent workers use isolated real Git worktrees within bounded
@@ -214,22 +214,50 @@ semantics to apply; old runs are never rewritten as successful.
 
 ### Dedicated Project automation budgets
 
-Source defaults and triggers are unchanged; these are ceilings, not promised
-completion counts, observed costs or live configuration values.
+These are defaults, not live configuration. Saved learning intervals take precedence.
 
-| Automation | Default trigger | Provider request ceiling | Tool calls / argument bytes |
-| --- | --- | --- | --- |
-| Organizer delta | Coalesced saved-topic changes, or explicit delta action | 4 | 12 / 96,000 |
-| Organizer full | Explicit action | 8 | 24 / 192,000 |
-| Reflector | 30-minute check, pending evidence only | No aggregate ceiling | No aggregate ceiling |
-| Encapsulator | 2-hour check, unconsumed logs only | 8 | 24 / 192,000 |
-| Soul reflector | 12-hour check, unconsumed logs only | 4 | 12 / 48,000 |
+| Automation | Default trigger | Execution policy |
+| --- | --- | --- |
+| Organizer delta | Coalesced relevant changes, or explicit delta action | Progress guard |
+| Organizer full | Explicit action | Progress guard |
+| Reflector | Hourly check, pending evidence only | No aggregate request/tool ceiling |
+| Encapsulator | 2-hour check, unconsumed inputs or retries | Progress guard |
+| Soul reflector | 12-hour check, unconsumed logs only | 4 requests, 12 calls, 48,000 argument bytes |
+
+With the progress guard, a new successful operation/result pair counts as progress.
+After three consecutive rounds without progress the host narrows to saving and
+finishing, leaving one save round and up to two receipt attempts when possible.
+This is a loop heuristic, not a semantic quality judgment. A 30-minute cooperative
+deadline and emergency ceilings of 128 requests, 384 tool calls and 1,048,576
+argument bytes bound novel-but-unproductive loops. Stricter explicit limits win.
+An accepted receipt can stop earlier. Neither a guard nor a timeout is a receipt.
+An explicit partial Organizer finish preserves patches and follows normal delta
+reconciliation; it is not an unacknowledged Workflow action to replay.
+
+The HTTP automation profile and `v:stats/automations/<encoded-id>/{24h,7d,30d}`
+include `efficiency` for private learning checks and Organizer executions.
+It counts checks **ending** in that window (not model calls), triggers, admissions,
+retries, stops, progress-guard activations and stale topics. An empty selection may
+include work not yet ready. Scans count physical segments/messages processed by
+source selection and coordinate preparation, selected messages, overview bytes
+and elapsed milliseconds, not file I/O or all tool reads. `reads` samples complete
+lines of virtual session, memory and skill text read by private learning sessions,
+excluding notices, numbering, line separators and incomplete prefixes. The latest
+identical path/line/content match in a volatile 32,768-line, 24-hour Project cache
+is classified as within-run, same pipeline across runs or cross-pipeline; the rest
+is unseen, not necessarily new. Restarts, aliases and eviction can undercount.
+Reverification is not automatically waste. Only counters, categories and check
+times persist; no read content, paths or fingerprints. `scheduleActivity.triggers`
+separates Work dispatch event, startup and fallback checks when available.
 
 Automatic topic organization reuses existing session metadata/rename, topic
 creation/update and turn-finished/context-ended notifications. Ordinary session
 hints are deduplicated; internal automation and temporary workers do not feed
-back into the trigger. Changes use a 30-second trailing debounce with a two-minute
-maximum wait. After runtime recovery, and on re-enable, a delta check reconciles
+back into the trigger. The delta signal ignores activity timestamps alone but
+tracks user input, semantic metadata and completion. Changes coalesce for two
+minutes (ten minutes maximum). Idle reconciliation is every fifteen minutes;
+busy, cooling or remaining work is rechecked after a minute. After runtime
+recovery, and on re-enable, a delta check reconciles
 existing source versions. Admission skips conversations currently processing a
 turn (not merely retaining an idle session context). Cheap checks continue so an
 idle transition or retry deadline cannot be lost. No eligible source or hierarchy
@@ -284,8 +312,14 @@ receipt-only request stages. A rejected receipt can be corrected; a verified
 receipt ends the session without another model request. The tool allowlist,
 assigned scope, cancellation and non-concurrency still apply. Ordinary cron
 jobs retain their existing execution defaults.
-New reflector batches target an overview reading budget of 12,000 characters /
-160 lines across at most four sources; persisted cursors still count messages,
+New reflector batches target an overview of 60,000 characters / 800 lines across
+at most sixteen sources, up to 500 messages per range. Selection rotates sources and
+prefers a nearby user/turn boundary. One physical history snapshot supplies both
+selection and dispatch coordinates; only numeric boundaries are retained for the
+check. A confirmed upstream log with a summary supplies structured evidence for
+encapsulation. This avoids reopening raw history merely to paraphrase it; exact
+steps, conflicts, current revisions and missing evidence still require verification.
+Persisted cursors still count messages,
 not display lines. This targets manageable source batches without capping
 aggregate execution. A single oversized atomic message is isolated, not skipped;
 partial retains that batch for retry without blocking other available evidence.

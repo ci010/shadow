@@ -5,6 +5,7 @@ import { correctionRequest, correctionRecovery, type CorrectionRequest } from '.
 import { validateLogSummary } from '../log-summary.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { Journal } from '../../watermarks/journal.ts'
@@ -170,6 +171,21 @@ export class LearningLedger {
   private parked(batch: LearningBatch): boolean {
     return batch.state === 'pending' && this.exhausted(batch) && !this.canContinueCandidates(batch) && !this.correctionDue(batch)
   }
+  /** Rotate fresh selection after the last reservation, independently of acknowledgement. */
+  lastReflectionSource(): string | undefined {
+    return this.state.batches.findLast(batch => batch.pipeline === 'reflector' && !batch.excluded && batch.sources.length)?.sources[0].sessionId
+  }
+  /** Only attest the exact historical record, never current truth or read permission. */
+  confirmedReflection(log: LearningLog): boolean {
+    return this.state.batches.some(batch => {
+      if (batch.pipeline !== 'reflector' || batch.excluded || batch.state !== 'done') return false
+      const attempt = batch.attempts.at(-1)
+      const receipt = attempt && this.state.outcomes[attempt]
+      return !!receipt && (receipt.status === 'applied' || receipt.status === 'no_change')
+        && batch.sources.some(source => source.sessionId === log.origin)
+        && batch.events.some(event => event.id === log.id && isDeepStrictEqual(event, log))
+    })
+  }
   profileBatches(pipeline: Pipeline) {
     return this.state.batches.filter(batch => batch.pipeline === pipeline && !batch.excluded).map(batch => ({
       createdAt: batch.createdAt, attempts: [...batch.attempts], state: batch.state, parked: this.parked(batch),
@@ -181,10 +197,25 @@ export class LearningLedger {
       && (!dueOnly || batch.state === 'running' || (!this.parked(batch) && (batch.retry?.notBefore ?? 0) <= Date.now())))
       .sort((a, b) => Number(this.correctionDue(b)) - Number(this.correctionDue(a)) || (a.retry?.notBefore ?? 0) - (b.retry?.notBefore ?? 0))[0])
   }
-  /** Selection frontier reserves failed work without acknowledging it. */
+  /** First uncovered interval. Excluding a mixed batch can reopen a gap before
+   * later reservations, including ones already verified out of order. */
+  selectionWindow(source: Omit<LearningSource, 'offset' | 'end'>, includePending = true) {
+    let offset = this.cursor(source)
+    const ranges: LearningSource[] = []
+    for (const batch of this.state.batches) {
+      if (batch.excluded || !includePending && batch.state !== 'done') continue
+      for (const range of batch.sources) {
+        if (range.physicalId === source.physicalId && range.end > offset) ranges.push(range)
+      }
+    }
+    for (const range of ranges.sort((a, b) => a.offset - b.offset)) {
+      if (range.offset > offset) return { offset, limit: range.offset }
+      offset = Math.max(offset, range.end)
+    }
+    return { offset, limit: Number.MAX_SAFE_INTEGER }
+  }
   selectionCursor(source: Omit<LearningSource, 'offset' | 'end'>): number {
-    return Math.max(this.cursor(source), ...this.state.batches.filter(batch => !batch.excluded).flatMap(batch =>
-      batch.sources.filter(range => range.physicalId === source.physicalId).map(range => range.end)))
+    return this.selectionWindow(source).offset
   }
   defer(id: string, retryable: boolean): void {
     const batch = this.required(id)
@@ -248,8 +279,11 @@ export class LearningLedger {
     if (inputEvents.some(log => this.retiredDocumentReference(log))) throw new Error('Retired document references cannot enter a new learning batch')
     const batch = batchSchema.parse({ id: randomUUID(), createdAt: new Date().toISOString(), pipeline, sources, inputEvents,
       events: [], artifacts: [], evaluated: [], attempts: [], state: 'pending' })
-    for (const source of sources) {
-      if (source.offset !== this.selectionCursor(source)) throw new Error('Learning reservation conflict')
+    const assigned = new Set<string>()
+    for (const source of batch.sources) {
+      const { offset, limit } = this.selectionWindow(source)
+      if (source.offset !== offset || source.end > limit || assigned.has(source.physicalId)) throw new Error('Learning reservation conflict')
+      assigned.add(source.physicalId)
     }
     if (this.state.batches.some(other => other.pipeline === pipeline && other.state === 'running')) throw new Error('Learning pipeline is running')
     this.state.batches.push(batch); this.save()
@@ -315,14 +349,7 @@ export class LearningLedger {
       batch.state = 'done'
       // Only verified contiguous ranges acknowledge history; later successes cannot skip a failed hole.
       for (const source of batch.sources) {
-        let cursor = this.cursor(source)
-        while (true) {
-          const next = this.state.batches.filter(item => item.state === 'done' && !item.excluded).flatMap(item => item.sources)
-            .find(range => range.physicalId === source.physicalId && range.offset === cursor)
-          if (!next) break
-          cursor = next.end
-        }
-        this.state.cursors[source.physicalId] = cursor
+        this.state.cursors[source.physicalId] = this.selectionWindow(source, false).offset
       }
     } else this.core().settle(id, sessionId, false)
     this.save()

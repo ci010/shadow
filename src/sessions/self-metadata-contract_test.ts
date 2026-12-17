@@ -11,8 +11,11 @@ test('automatic metadata observer is retired while manual organization and histo
   const runtime = await readFile(new URL('../runtime/main/project-runtime.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(runtime, /WorkObserver|workObserver|summarize:|updateTitle:/)
   assert.match(runtime, /new OrganizationController/)
-  assert.match(runtime, /organize: runOrganization/)
-  assert.match(runtime, /organizationController.update\(newConfig.organization.enabled\)/)
+  assert.match(runtime, /organize: \(mode, signal\) => workflows\.signalHost\('work-organizer'/)
+  assert.match(runtime, /workflows\.bindHost\('work-organizer',[\s\S]*?return runOrganization\(mode, signal\)/)
+  assert.match(runtime, /hasDelta: async \(\) => workOrganizer\.hasDelta\(await organizationTopics\(\)\)/)
+  assert.match(runtime, /preflight: \(\) => workOrganizer\.lastPreflight\(\)/)
+  assert.match(runtime, /organizationController\.update\(organizerEnabled\(newConfig\.organization\.enabled\)\)/)
 
 })
 

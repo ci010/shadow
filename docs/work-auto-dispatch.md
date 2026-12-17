@@ -10,7 +10,14 @@ owned by `CronService`.
 
 ## Configure the Project automation
 
-The job is installed once, disabled, with schedule `every 60s`. It belongs to the
+The job is installed once, disabled, with fallback schedule `every 10m`.
+When enabled, relevant Work changes coalesce for two seconds (ten seconds
+maximum); a burst during execution schedules at most one follow-up check.
+The periodic check reconciles missed notifications. The old `every 60s`
+template is eligible for a one-time upgrade only when it matches the old
+policy apart from installation time and enablement and has no pending run.
+An explicitly saved identical legacy template cannot be distinguished from
+that default. Other saved fallback intervals are preserved. It belongs to the
 **Project**, not a repository: it can be enabled and manually run with no registered
 Workspace. Empty projects with no eligible Work stay idle. A registered, available
 **repository-root Workspace** remains an optional default source. The dispatcher

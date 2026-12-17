@@ -255,3 +255,25 @@ test('a stale linked Work bid cannot drop an incumbent, even when a caller provi
     assert.equal(outcome?.status, 'partial')
   } finally { organizer.end(); store.close() }
 }))
+
+
+test('legacy full cache stays quiet and ordinary rotations validate live semantic sequences', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home, { sessionTopicSequence: () => 1 })
+  const topics = initial.map(t => ({ ...t, legacySequence: 2 }))
+  const incoming = topic(200, 1)
+  const config = deps([...topics, incoming])
+  const organizer = new WorkOrganizer(store, config)
+  try {
+    const seed = fixture()
+    for (const s of seed.sources) s.sequence = 2
+    store.saveProjectFocus(seed, [])
+    assert.equal(organizer.hasDelta(topics), false)
+    assert.equal(organizer.lastPreflight()?.unchanged, 200)
+    assert.deepEqual(store.projectFocus(), seed)
+    const request = organizer.begin(ctx.sessionId, 'delta', ctx.signal, [...topics, incoming])
+    assert.deepEqual(JSON.parse(request).manifest.map((r: OrganizationTopic) => r.key), [incoming.key])
+    await organizer.initialContext(request)
+    await organizer.patch(patch(200, 0), ctx)
+    assert(store.projectFocus()?.sources.some(s => s.key === incoming.key && s.sequence === 1))
+  } finally { organizer.end(); store.close() }
+}))

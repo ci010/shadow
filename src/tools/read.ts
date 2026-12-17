@@ -284,7 +284,14 @@ export class ReadTool implements Tool<ToolResult> {
     required: ['path'],
   }
 
-  constructor(private workspace: string, private virtualFs?: VirtualFs) {}
+  constructor(private workspace: string, private virtualFs?: VirtualFs,
+    private observePage?: (sessionId: string, path: string, start: number, lines: readonly string[], clipped: boolean) => void) {}
+
+  private virtualPage(sessionId: string, path: string, text: string, args: Record<string, unknown>, numbered: boolean) {
+    return this.pageText(text, args, numbered, true, (start, lines, clipped) => {
+      try { this.observePage?.(sessionId, path, start, lines, clipped) } catch { /* Telemetry cannot alter a read. */ }
+    })
+  }
 
   async execute(
     args: Record<string, unknown>,
@@ -383,7 +390,7 @@ export class ReadTool implements Tool<ToolResult> {
           const pageArgs = args.offset === undefined && args.limit === undefined
             ? { ...args, offset: Math.max(1, entry.content.split('\n').length - 199), limit: 200 }
             : args.limit === undefined ? { ...args, limit: 200 } : args
-          const page = this.pageText(entry.content, pageArgs, showLineNumbers, true)
+          const page = this.virtualPage(context.sessionId, rel, entry.content, pageArgs, showLineNumbers)
           if (args.offset === undefined && args.limit === undefined && Number(pageArgs.offset) > 1) {
             return `[recent lines ${pageArgs.offset}–${entry.content.split('\n').length}; use offset=1 and limit to read earlier lines]\n\n${page}`
           }
@@ -403,7 +410,7 @@ export class ReadTool implements Tool<ToolResult> {
             validateContentTokens(page, '.txt')
             return notice + page
           }
-          return notice + this.pageText(content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers, true)
+          return notice + this.virtualPage(context.sessionId, rel, content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers)
         }
       }
     }
@@ -699,7 +706,8 @@ export class ReadTool implements Tool<ToolResult> {
     return content
   }
 
-  private pageText(content: string, args: Record<string, unknown>, numbered: boolean, boundedVirtual = false): string {
+  private pageText(content: string, args: Record<string, unknown>, numbered: boolean, boundedVirtual = false,
+    observe?: (start: number, lines: readonly string[], clipped: boolean) => void): string {
     if (!boundedVirtual && args.offset === undefined && args.limit === undefined && !numbered) {
       validateContentTokens(content, '.txt')
       return content
@@ -714,15 +722,16 @@ export class ReadTool implements Tool<ToolResult> {
       if (/[\uD800-\uDBFF]/.test(result[end - 1] ?? '')) end--
       if (result[end] === '\n') end++
       const prefix = result.slice(0, end)
+      const complete = prefix.split('\n').length - 1
+      observe?.(start, page.slice(0, complete), true)
       if (prefix.endsWith('\n')) {
-        const complete = prefix.split('\n').length - 1
         return prefix + `\n[truncated: token budget; showing complete lines ${start + 1}-${start + complete} of ${lines.length}; use offset=${start + complete + 1} to continue]`
       }
-      const completed = prefix.split('\n').length - 1
-      const line = start + completed + 1
-      return prefix + `\n\n[truncated: token budget; ${completed} complete line(s) starting at ${start + 1}; line ${line} incomplete (prefix only), of ${lines.length} total lines. No later lines shown. Line-only offset/limit cannot retrieve this line's omitted remainder; offset=${line} restarts the same line. Inspect the source detail/attachment referenced in this view for the full payload, if available. Later lines may be read with offset=${line + 1}, but that skips the unread remainder of line ${line}.]`
+      const line = start + complete + 1
+      return prefix + `\n\n[truncated: token budget; ${complete} complete line(s) starting at ${start + 1}; line ${line} incomplete (prefix only), of ${lines.length} total lines. No later lines shown. Line-only offset/limit cannot retrieve this line's omitted remainder; offset=${line} restarts the same line. Inspect the source detail/attachment referenced in this view for the full payload, if available. Later lines may be read with offset=${line + 1}, but that skips the unread remainder of line ${line}.]`
     }
     validateContentTokens(result, '.txt')
+    observe?.(start, page, false)
     if (start + page.length < lines.length) result += `\n\n[truncated: showing lines ${start + 1}-${start + page.length} of ${lines.length}; use offset=${start + page.length + 1} to continue]`
     return result
   }

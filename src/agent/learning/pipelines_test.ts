@@ -46,11 +46,11 @@ test('verified no-change advances bounded cursors; legacy history is not replaye
     await writeFile(join(workspace, 'memory', '.reflect-watermark.json'), JSON.stringify({
       lastRunAt: '2026-09-16T00:00:00Z', sessions: { 'web:source': { segmentIndex: 0, messageCount: 3 } },
     }))
-    const f = fixture(workspace, 105)
+    const f = fixture(workspace, 305)
     f.onRun(async id => {
       const batch = f.runtime.ledger.batchFor(id)!
       assert.equal(batch.sources[0].offset, 3)
-      assert.equal(batch.sources[0].end, 43)
+      assert.equal(batch.sources[0].end, 269)
       assert.match(learningTask(batch), /\/overview.*read.offset\/read.limit/)
       const task = learningTask(batch, new Map([[batch.sources[0].physicalId, { offset: 12, end: 312, fullOffset: 28, fullEnd: 900 }]]))
       assert.match(task, /\/overview", offset: 12, limit: 100/)
@@ -71,7 +71,7 @@ test('verified no-change advances bounded cursors; legacy history is not replaye
     assert.equal(f.runtime.ledger.outcome(String(id))?.status, 'no_change')
     assert.deepEqual((f.started[0] as unknown as { executionLimits: unknown }).executionLimits, LEARNING_LIMITS.reflector)
     const restarted = new LearningRuntime(f.sessions, 'a')
-    assert.equal((await restarted.sources(signal()))[0].offset, 43)
+    assert.equal((await restarted.sources(signal()))[0].offset, 269)
     assert.equal(restarted.ledger.outcome('historical-run'), undefined)
     assert.equal(restarted.ledger.logsFor('encapsulator').length, 0)
   })
@@ -464,7 +464,8 @@ test('batch instructions mention only pipeline-specific mutation tools', async (
       if (pipeline === 'reflector') assert.doesNotMatch(prompt, /learned_skill/)
       else assert.match(prompt, /learned_skill/)
     }
-    assert.equal(LEARNING_LIMITS[pipeline].inferenceRequests, pipeline === 'reflector' ? null : pipeline === 'encapsulator' ? 8 : 4)
+    if (pipeline === 'encapsulator') assert(LEARNING_LIMITS[pipeline].inferenceRequests > 8)
+    else assert.equal(LEARNING_LIMITS[pipeline].inferenceRequests, pipeline === 'reflector' ? null : 4)
   }
 }))
 
@@ -528,7 +529,7 @@ for (const running of [false, true]) test(`excluded legacy mixed batch releases 
 test('readable-size batching preserves exact cursors and isolates atomic oversized messages', async t => {
   await withTempWorkspace(async workspace => {
     const f = fixture(workspace, 10)
-    let body = 'x'.repeat(5000)
+    let body = 'x'.repeat(25000)
     t.mock.method(f.sessions, 'getHistory', async (_id: string, query?: { offset?: number; pageSize?: number }) => ({
       messages: Array.from({ length: 10 }, () => ({ role: 'user' as const, content: body }))
         .slice(query?.offset ?? 0, (query?.offset ?? 0) + (query?.pageSize ?? 10)), total: 10,
@@ -540,7 +541,7 @@ test('readable-size batching preserves exact cursors and isolates atomic oversiz
     f.runtime.ledger.propose(batch.id, 'no_change', 'Reviewed')
     f.runtime.ledger.complete(batch.id)
     assert.deepEqual((await f.runtime.sources(signal())).map(s => [s.offset, s.end]), [[2, 4]])
-    body = 'x'.repeat(50000)
+    body = 'x'.repeat(80000)
     assert.deepEqual((await f.runtime.sources(signal())).map(s => [s.offset, s.end]), [[2, 3]])
   })
 })
@@ -724,8 +725,8 @@ test('encapsulation prompts expose bounded maintenance and useful small experime
   const f = fixture(workspace)
   const task = learningTask(f.runtime.ledger.create('encapsulator', [], []))
   assert.match(task, /A separate check is optional size feedback, not a prerequisite/)
-  assert.match(task, /eighth is receipt-only/)
-  assert.match(task, /finish the first supported save by the seventh request/)
+  assert.doesNotMatch(task, /eighth|seventh|six exploration rounds/)
+  assert.match(task, /consecutive failures without progress/)
   assert.match(task, /8000 UTF-16 code units/)
   assert.match(task, /preserving conditions, exceptions, uncertainty and evidence/)
   assert.match(task, /proven high frequency is not required/)
@@ -1201,6 +1202,7 @@ test('encapsulation reserves publication and corrective receipt after a read bur
   const ctx = f.context(id)
   const tools = ctx.tools = new SessionTools(base, workspace, ['learned_skill', 'learning_result'])
   tools.setTrustedLimits(LEARNING_LIMITS.encapsulator)
+  tools.tightenAutomationBudget({ maxToolCalls: 24 })
   tools.reserveReceipt('learning_result')
   for (let i = 0; i < 20; i++) assert.match(String(await tools.execute('learned_skill', { action: 'read', name: 'first' }, ctx)), /headroom/)
   assert(tools.needsSaveBoundary)

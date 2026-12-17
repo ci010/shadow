@@ -83,15 +83,17 @@ test('busy old pending waits unchanged, does not starve ready source, then resum
   assert.deepEqual(f.runtime.ledger.batch(old.id).sources, [source])
 }))
 
-for (const stage of ['count', 'history', 'dispatch'] as const) {
+for (const stage of ['fresh', 'pending', 'cached-pending'] as const) {
   test(`activity during asynchronous ${stage} read prevents dispatch, then fixed pending range can recover`, async () => withTempWorkspace(async workspace => {
     const f = setup(workspace)
     const original = f.sessions.getHistory.bind(f.sessions)
     let calls = 0
-    const target = { count: 1, history: 2, dispatch: 3 }[stage]
+    if (stage !== 'fresh') f.runtime.ledger.create('reflector', await f.runtime.sources(signal()), [])
+    if (stage === 'cached-pending') assert.deepEqual(await f.runtime.sources(signal(), true), [])
     f.sessions.getHistory = async (...args) => {
       const result = await original(...args)
-      if (++calls === target) f.records.get('web:a')!.lastUserMessageAt = new Date().toISOString()
+      assert.equal(++calls, 1)
+      f.records.get('web:a')!.lastUserMessageAt = new Date().toISOString()
       return result
     }
     assert.equal(await f.runtime.run('reflector', signal()), false)

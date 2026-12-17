@@ -1512,7 +1512,7 @@ can bypass application memory controls through host authority.
 Each project's `LearningService` registers in-process activity aggregation
 and managed fresh jobs on its existing `CronService`:
 
-- **Reflector**, default 30-minute poll: process pinned physical-segment ranges
+- **Reflector**, default hourly poll (saved intervals win): process pinned physical-segment ranges
   only when their sources are ready: non-busy and not pending/running/waiting,
   after 24 hours since latest recorded user/message activity, or a fresh
   host-recorded `completedAt` at/after the last human input with `completed: true`.
@@ -1522,8 +1522,17 @@ and managed fresh jobs on its existing `CronService`:
   Existing pending batches use the same gate (also on manual runs), waiting
   without losing effects or consuming retries. Activity fingerprints are checked
   across history reads and just before dispatch, not continuously during execution.
-  New batches target at most four sources and an overview reading budget of
-  12,000 characters / 160 lines, retaining message-based consumption cursors.
+  New batches use up to sixteen sources and an overview target of 60,000 characters /
+  800 lines, up to 500 messages per range. Selection rotates the starting source
+  and prefers a user or turn boundary near a cut. Selection and dispatch share
+  numeric coordinates from the same per-segment snapshot, not retained transcripts.
+  Consumption cursors still count messages. If an excluded mixed batch leaves a
+  gap, selection stops at the next reservation and only contiguous verified
+  ranges advance the cursor. Exhausted segment hints store no content, expire
+  after six hours and invalidate on source changes. For VFS pagination during a
+  private reflection, only the last assigned physical overview (up to 2 MiB) is
+  reused in memory, checking actor, eligibility and source version. No full view
+  or overview is retained by this cache across attempts.
   A single oversized atomic message is isolated rather than skipped; it can
   still require a partial result and source repair; that batch is retried without
   pausing unrelated new evidence. Existing pending batches

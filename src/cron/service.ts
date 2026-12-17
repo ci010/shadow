@@ -4,13 +4,13 @@ import type { HandlerResult, ScheduleActivityIndex } from './schedule-activity.t
 import { canonical } from '../workflows/json.ts'
 import { isReasoningEffort, type ReasoningEffort } from '../agent/llm-config.ts'
 import { intervalRuns, startTimer, timing, validateSchedule, validTimingFields, type ScheduledTimer, type SchedulePreview } from './timing.ts'
-import { WORK_DISPATCH_ID, workDispatchConfigSchema, type WorkDispatchConfig } from './work-dispatch-contract.ts'
+import { WORK_DISPATCH_DEFAULT_KEY, WORK_DISPATCH_ID, workDispatchConfigSchema, type WorkDispatchConfig } from './work-dispatch-contract.ts'
 import { BotWakeSchema, type BotWake } from '../bots/host-contract.ts'
 import { mkdir } from 'node:fs/promises'
 import { writePrivateFile } from '../utils/private-file.ts'
 import { readFileIfExists, workspacePath } from '../utils/paths.ts'
 import { getProjectScope, type ProjectScope } from '../projects/scope.ts'
-import type { CronContextMode } from './contracts.ts'
+import { LEARNING_AUTOMATIONS, type CronContextMode } from './contracts.ts'
 import { parseWorkdirRef, type WorkdirRefV2 } from '../sessions/locality.ts'
 import { validateOwnership } from '../projects/ownership.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId } from '../sessions/initiative-metadata.ts'
@@ -22,7 +22,12 @@ import {
 } from './events.ts'
 
 import { scheduleDelivery } from './delivery.ts'
+import type { WorkRecord } from '../initiatives/work-contract.ts'
+import { dispatchRelevant, WorkDispatchEvents, type WorkDispatchTrigger } from './work-dispatch-events.ts'
+import { WORK_DISPATCH_AUTOMATION } from './defaults.ts'
 import { isResultNotification, type ResultNotification } from './result-notifications.ts'
+
+const workFallbackMigration = 'work-dispatch-event-fallback-v1'
 
 const JOBS_FILE = '.cron/jobs.json'
 
@@ -192,6 +197,23 @@ export class CronService {
   private executingSessionJobs = new Map<string, CronJob>()
   private onChanged?: (reason: 'inventory' | 'execution') => void
   private initializedDefaults = new Set<string>()
+  private readonly workEvents = new WorkDispatchEvents(() => this.executing.has(WORK_DISPATCH_ID), () => {
+    void this.runAutomaticWork('event').catch(error => console.error('[cron] Work event failed', error))
+  })
+
+  clearWorkEvents(): void { this.workEvents.clear() }
+
+  notifyWorkDispatch(record: WorkRecord, previous?: WorkRecord): void {
+    const job = this.jobs.get(WORK_DISPATCH_ID)
+    if (!this.stopped && job?.program && job.enabled !== false && dispatchRelevant(record, previous)) this.workEvents.request()
+  }
+
+  runAutomaticWork(trigger: 'event' | 'startup'): Promise<void> {
+    const job = this.jobs.get(WORK_DISPATCH_ID)
+    if (this.stopped || !job?.program || job.enabled === false) return Promise.resolve()
+    const run = () => this.runJob(job, undefined, trigger)
+    return this.scope ? this.scope.run(run) : run()
+  }
 
   constructor(
     private workspace: string,
@@ -273,11 +295,18 @@ export class CronService {
     const managed = this.managed.get(raw.id)
     const live = managed?.job ?? this.jobs.get(raw.id)
     if (!live) return false
+    // LearningService owns these timers. A retune changes future admissions, not
+    // the authority of an already admitted check. Keep the old snapshot intact.
+    const priorInterval = /^every ([1-9]\d{0,9})ms$/.exec(raw.schedule)
+    const learningRetune = managed && live.source === 'learning' && live.session === 'fresh'
+      && Object.values(LEARNING_AUTOMATIONS).some(job => job.id === live.id && job.agentType === live.agentType)
+      && live.schedule === `every ${managed.intervalMs}ms` && priorInterval && Number(priorInterval[1]) <= 2_147_483_647
     // Disabling controls future ticks; it does not revoke an already admitted run.
     const config = ({ enabled: _enabled, ...rest }: CronJob) => {
       // Managed source registration time changes across process starts, not its identity/config.
       const value = JSON.parse(JSON.stringify(rest))
       if (managed) delete value.createdAt
+      if (learningRetune) delete value.schedule
       return value
     }
     return canonical(config(live)) === canonical(config(raw))
@@ -311,7 +340,8 @@ export class CronService {
               if (abort.aborted || (error instanceof ScheduleExecutionFailure && error.output.execution === 'cancelled')) result = 'cancelled'
               throw error
             } finally {
-              this.activity?.record(raw.id, result)
+              const source = raw.program && data && typeof data === 'object' && 'trigger' in data ? data.trigger : undefined
+              this.activity?.record(raw.id, result, source === 'event' || source === 'fallback' || source === 'startup' ? source : undefined)
             }
           }
           if (this.executing.has(raw.id)) await invoke(signal)
@@ -380,8 +410,9 @@ export class CronService {
 
   /** Cancellation is independent of enablement: disabling only prevents future timer admissions. */
   async cancelRun(id: string): Promise<boolean> {
+    const queued = id === WORK_DISPATCH_ID && this.workEvents.clear()
     const pending = this.executing.get(id)
-    if (!pending) return false
+    if (!pending) return queued
     this.running.get(pending)?.abort(new Error('Automation cancelled'))
     await Promise.allSettled([pending])
     return true
@@ -399,11 +430,18 @@ export class CronService {
       const node = flow?.nodes[0]
       if (flow && flow.enabled && flow.source.kind === 'schedule' && flow.source.id === id && node?.kind === 'schedule-action'
         && isCronJob(node.job) && !this.workflows.hasAdmitted(flow.id)
-        && canonical(node.job) === canonical({ ...def, id, createdAt: node.job.createdAt })) {
-        // Resume only an identical default installation whose Workflow committed
-        // before jobs.json. Retired/admitted/changed identities are never revived.
-        this.jobs.set(id, structuredClone(node.job))
-        this.scheduleCron(this.jobs.get(id)!)
+        && (canonical(node.job) === canonical({ ...def, id, createdAt: node.job.createdAt })
+          || id === WORK_DISPATCH_ID && canonical(def) === canonical(WORK_DISPATCH_AUTOMATION)
+            && canonical(node.job) === canonical({ ...def, id, createdAt: node.job.createdAt, schedule: 'every 60s' }))) {
+        // Resume only an identical default installation (including the prior Work
+        // template) whose Workflow committed before jobs.json. Never revive edits.
+        const restored = structuredClone(node.job)
+        if (restored.schedule !== def.schedule) {
+          restored.schedule = def.schedule
+          this.syncWorkflow(restored)
+        }
+        this.jobs.set(id, restored)
+        this.scheduleCron(restored)
       } else this.addJob(def, id)
     }
     this.initializedDefaults.add(key)
@@ -438,6 +476,7 @@ export class CronService {
   async stop(): Promise<void> {
     this.lifecycleGeneration++
     this.stopped = true
+    this.workEvents.clear()
     for (const scheduled of this.scheduledJobs.values()) {
       scheduled.stop()
     }
@@ -478,6 +517,7 @@ export class CronService {
       scheduled.stop()
       this.scheduledJobs.delete(id)
     }
+    if (id === WORK_DISPATCH_ID) this.workEvents.clear()
     const removed = this.jobs.delete(id)
     if (removed) {
       if (this.workflows.available && this.workflows.enabled(`schedule:${id}`) !== undefined) this.workflows.manage(`schedule:${id}`, 'pause')
@@ -498,6 +538,7 @@ export class CronService {
     const changed = (job.enabled !== false) !== enabled
     if (changed) {
       job.enabled = enabled
+      if (job.program && !enabled) this.workEvents.clear()
       this.scheduledJobs.get(id)?.stop()
       this.scheduledJobs.delete(id)
       this.scheduleCron(job)
@@ -517,6 +558,7 @@ export class CronService {
     const next = { ...prior, program, ...(schedule ? { schedule } : {}) }
     if (!isCronJob(next)) throw new TypeError('Invalid program automation')
     validateSchedule(next, this.timezone)
+    if (schedule) this.initializedDefaults.add(workFallbackMigration)
     this.jobs.set(id, next)
     this.scheduledJobs.get(id)?.stop()
     this.scheduledJobs.delete(id)
@@ -662,7 +704,8 @@ export class CronService {
           return
         }
         if (this.executing.has(job.id) || pending.some(run => run.status === 'blocked')) return
-        return this.scope ? this.scope.run(() => this.runJob(job)) : this.runJob(job)
+        const run = () => this.runJob(job, undefined, job.program ? 'fallback' : undefined)
+        return this.scope ? this.scope.run(run) : run()
       })
       this.scheduledJobs.set(job.id, scheduled)
     } catch (err) {
@@ -673,8 +716,8 @@ export class CronService {
     }
   }
 
-  private async runJob(job: CronJob, signal?: AbortSignal): Promise<void> {
-    return this.runOwned(job.id, abort => this.executeJob(structuredClone(job), abort), signal, job)
+  private async runJob(job: CronJob, signal?: AbortSignal, trigger?: WorkDispatchTrigger): Promise<void> {
+    return this.runOwned(job.id, abort => this.executeJob(structuredClone(job), abort, trigger), signal, job)
   }
 
   private async runOwned(id: string, execute: (signal: AbortSignal) => Promise<void>, signal?: AbortSignal, job?: CronJob): Promise<void> {
@@ -685,6 +728,7 @@ export class CronService {
     const abort = () => controller.abort(signal?.reason)
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
+    if (job?.program) this.workEvents.clear()
     const pending = Promise.resolve().then(() => execute(controller.signal))
     this.running.set(pending, controller)
     this.executing.set(id, pending)
@@ -695,19 +739,20 @@ export class CronService {
     } finally {
       this.running.delete(pending)
       this.executing.delete(id)
+      if (job?.program) this.workEvents.settled()
       this.executingSessionJobs.delete(id)
       if (!this.maintenance.has(id)) this.onChanged?.('execution')
       signal?.removeEventListener('abort', abort)
     }
   }
 
-  private admitTick(job: CronJob): void {
+  private admitTick(job: CronJob, trigger?: WorkDispatchTrigger): void {
     this.syncWorkflow(job)
     this.workflows.admit([{ workflow: `schedule:${job.id}`, source: { kind: 'schedule', id: job.id },
-      observations: [{ id: crypto.randomUUID(), data: { scheduledAt: new Date().toISOString() } }] }])
+      observations: [{ id: crypto.randomUUID(), data: { scheduledAt: new Date().toISOString(), ...(trigger && { trigger }) } }] }])
   }
 
-  private async executeJob(job: CronJob, signal: AbortSignal): Promise<void> {
+  private async executeJob(job: CronJob, signal: AbortSignal, trigger?: WorkDispatchTrigger): Promise<void> {
     const handler = this.managed.get(job.id)?.handler ?? this.handler
     if (!handler) {
       console.warn(`[cron] No handler configured, skipping job: ${job.id}`)
@@ -724,7 +769,8 @@ export class CronService {
         const workflow = `schedule:${job.id}`
         if (this.workflows.enabled(workflow) === false) return
         // Drop overlapping ticks, including durable blocked/retry state after restart. No catch-up burst.
-        if (!this.workflows.pending(workflow).length) this.admitTick(job)
+        if (trigger && (signal.aborted || this.stopped || this.jobs.get(job.id)?.enabled === false || !this.isCurrentJob(job))) return
+        if (!this.workflows.pending(workflow).length) this.admitTick(job, trigger)
         await this.workflows.drain(workflow, signal)
         if (this.workflows.pending(workflow).length) throw new Error('Workflow action pending or blocked; inspect v:workflows')
       }
@@ -741,6 +787,17 @@ export class CronService {
     if (parsed.jobs.some(job => this.maintenance.has(job.id))) throw new TypeError('Cron job conflicts with maintenance')
     this.jobs = new Map(parsed.jobs.map(job => [job.id, job]))
     this.initializedDefaults = new Set(parsed.initializedDefaults)
+    const job = this.jobs.get(WORK_DISPATCH_ID)
+    if (job?.program && job.schedule === 'every 60s' && !this.initializedDefaults.has(workFallbackMigration)
+      && job.enabled !== undefined && this.initializedDefaults.has(WORK_DISPATCH_DEFAULT_KEY)
+      && !this.workflows.pending(`schedule:${job.id}`).length) {
+      // Legacy jobs have no explicit-frequency flag. Only upgrade the exact old
+      // template (including policy) apart from enablement and installation time.
+      const legacy = { ...WORK_DISPATCH_AUTOMATION, id: job.id, createdAt: job.createdAt, enabled: job.enabled, schedule: 'every 60s' }
+      if (canonical(job) === canonical(legacy)) job.schedule = WORK_DISPATCH_AUTOMATION.schedule
+      this.initializedDefaults.add(workFallbackMigration)
+      await this.saveJobs()
+    }
   }
 
   async flush(): Promise<void> {

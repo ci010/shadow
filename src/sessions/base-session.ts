@@ -597,6 +597,11 @@ export abstract class BaseSession {
   ): Promise<string> {
     let rejectedFollowUpFinals = 0
     let selfCheck = followUp === 'self_check'
+    const progress = this.tools.progress
+    if (progress) {
+      signal = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)])
+      executionContext = { ...executionContext, signal }
+    }
     await using deferredCalls = new DeferredCalls(signal)
     executionContext = { ...executionContext, deferredCalls, onHumanAskAnswer: () => { selfCheck = false } }
     this.boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
@@ -614,7 +619,13 @@ export abstract class BaseSession {
     this.trustedLearningTask = trustedLearning
     if (trustedLearning && this.tools.inferenceRequestLimit !== null) this.tools.reserveReceipt('learning_result')
     const encapsulating = trustedLearning && this.state.agentType === 'encapsulator' && this.tools.hasPublicationReserve
+    const organizing = !!progress && this.boundedSystemTask
+    if (organizing) this.tools.reserveReceipt('organization_finish')
+    const receiptName = organizing ? 'organization_finish' : 'learning_result'
+    const saveTools = organizing ? ['organization_patch', receiptName] : ['learned_skill', 'learning_memory', receiptName]
     let saving = false
+    let earlyFinal = false
+    let finishAttempts = 0
     // Keep the unattended check ceiling separate. A real ask answer leaves
     // self-check mode, but never resets or widens a host-imposed request cap.
     const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
@@ -685,18 +696,32 @@ export abstract class BaseSession {
         } : undefined,
       }
       if (!this.boundedSystemTask && this.state.workingContext !== undefined) await this.recordContextEvent('working-context', this.state.workingContext)
-      const receiptOnly = trustedLearning && budget.remaining === 1
+      // Progress runs close in one save round and at most two receipt attempts.
+      // A stricter explicit request ceiling always takes precedence.
+      const canSave = encapsulating || (organizing && this.tools.hasPublicationReserve)
+      const closing = earlyFinal || !!progress?.reason
+      const receiptOnly = (trustedLearning || organizing) && (budget.remaining === 1 || (!!progress && saving)
+        || (closing && !canSave))
+      const guard = progress?.reason ? ` [${progress.reason}]` : ''
       if (receiptOnly) {
-        this.tools.restrictToReceipt('learning_result')
-        await this.appendMessages(llm, { role: 'user', content: 'Host finish boundary: only learning_result is available now. Submit an honest receipt using evidence already read. Use partial or blocked for unread or unresolved scope; do not claim no_change merely because the budget is ending. No further writes or reads are allowed.' })
+        if (++finishAttempts > 2) break
+        this.tools.restrictToReceipt(receiptName)
+        const instruction = organizing
+          ? 'Host finish boundary: only organization_finish is available. Use partial:true for incomplete coverage; do not prune.'
+          : 'Host finish boundary: only learning_result is available now. Submit an honest receipt using evidence already read. Use partial or blocked for unread or unresolved scope; do not claim no_change merely because the budget is ending. No further writes or reads are allowed.'
+        await this.appendMessages(llm, { role: 'user', content: instruction + guard })
       }
-      if (!receiptOnly && encapsulating && !saving && (budget.remaining === 2 || this.tools.needsSaveBoundary)) {
+      if (!receiptOnly && canSave && !saving && (budget.remaining === 2 || (progress && budget.remaining === 3)
+        || closing || this.tools.needsSaveBoundary)) {
         this.tools.restrictToSaving()
         saving = true
-        await this.appendMessages(llm, { role: 'user', content: 'Host saving boundary: only learned_skill save/patch, learning_memory save and learning_result. Persist supported corrections now using already read revisions. No reads/checks. If insufficient evidence or unresolved work, report partial/blocked with remaining items.' })
+        const instruction = organizing
+          ? 'Host saving boundary: only organization_patch and organization_finish. Persist supported changes now; finish partial:true for incomplete coverage.'
+          : 'Host saving boundary: only learned_skill save/patch, learning_memory save and learning_result. Persist supported corrections now using already read revisions. No reads/checks. If insufficient evidence or unresolved work, report partial/blocked with remaining items.'
+        await this.appendMessages(llm, { role: 'user', content: instruction + guard })
       }
       const toolDefs = this.tools.getDefinitions().filter(def =>
-        (!receiptOnly || def.function.name === 'learning_result') && (!saving || ['learned_skill', 'learning_memory', 'learning_result'].includes(def.function.name))
+        (!receiptOnly || def.function.name === receiptName) && (!saving || saveTools.includes(def.function.name))
         && (!selfCheck || ['read', 'write', 'ask'].includes(def.function.name)))
       signal.throwIfAborted()
 
@@ -969,6 +994,11 @@ export abstract class BaseSession {
           content: 'The referenced goal changed during the previous inference. Re-evaluate the affected plan against its current context. The previous response is not evidence of completing the revised goal.' })
         continue
       }
+      if (done && progress && (trustedLearning || organizing)) {
+        // Text signals intent to finish, not a verified receipt or a tool stall.
+        earlyFinal = true
+        continue
+      }
       if (done && !this.acceptFinalResponse()) continue
       if (done && followUp && !this.followUpFinalAllowed()) {
         if (++rejectedFollowUpFinals > 2) throw new Error('Session follow-up did not settle: no followUp, completion marker, or pending user question.')
@@ -998,12 +1028,14 @@ export abstract class BaseSession {
         return response.content ?? ''
       }
 
-    const { terminal, requestedHandoff } = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
+      const { terminal, requestedHandoff } = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
       if (terminal !== undefined) return terminal
+      if (!saving && !receiptOnly) progress?.endRound()
       if (requestedHandoff) {
         await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
       }
     }
+    if (progress?.reason || earlyFinal) throw new Error(`${progress?.reason ?? 'missing_receipt'}: no accepted ${receiptName} after host finish boundary`)
     this.tools.onBudgetExhausted?.('inference request')
     throw new Error(selfCheck ? 'Session self-check did not settle within its inference budget.' : 'Session turn exceeded the maximum number of iterations')
   }
@@ -1048,6 +1080,13 @@ export abstract class BaseSession {
       // needed to turn its successful tool result into session completion.
       if (this.trustedLearningTask && call.name === 'learning_result'
         && result === LEARNING_RECEIPT_RECORDED) terminal = result
+      if (this.tools.progress && terminal === undefined) {
+        const output = toolResultText(result)
+        const failed = (typeof result !== 'string' && !!result.isError) || isToolUncertaintyResult(result)
+          || /^(Error:|Error executing |Blocked:|Not executed:|Tool execution aborted:)/.test(output)
+          || call.name === 'organization_finish' || call.name === 'learning_result'
+        this.tools.progress.observe(toolInvocationKey(call, executionContext), output, failed)
+      }
       const transient = transientToolSummary(result)
       // Prepare before closing the durable tool pair: cancellation/validation
       // errors must not append a second result after a summary was persisted.

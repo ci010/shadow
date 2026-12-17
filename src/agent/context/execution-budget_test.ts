@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { InferenceBudget, SESSION_ITERATION_LIMIT } from './execution-budget.ts'
+import { ExecutionProgress, InferenceBudget, SESSION_ITERATION_LIMIT } from './execution-budget.ts'
 
 test('default turn budget allows exactly 1000 inference requests', () => {
   assert.equal(SESSION_ITERATION_LIMIT, 1000)
@@ -44,4 +44,22 @@ test('explicitly unbudgeted execution does not inherit the ordinary iteration ce
   }
   assert(budget.hasRemaining)
   assert.equal(budget.remaining, undefined)
+})
+
+test('progress counts rounds, not sibling calls; a new observation resets failures and identical spill previews stall', () => {
+  const progress = new ExecutionProgress()
+  const spill = (id: number) => `preview\nFull output saved to: v:output/tool-result-check-${id}.txt\nUse read with path=...`
+  for (let i = 0; i < 2; i++) {
+    progress.observe('save', `rejected ${i}`, true)
+    progress.endRound()
+  }
+  for (let i = 0; i < 6; i++) progress.observe('read', spill(i), false)
+  progress.observe('save', 'rejected again', true)
+  progress.endRound()
+  assert.equal(progress.reason, undefined)
+  for (let i = 0; i < 3; i++) {
+    progress.observe('read', spill(10 + i), false)
+    progress.endRound()
+    assert.equal(progress.reason, i === 2 ? 'no_progress:repeated' : undefined)
+  }
 })

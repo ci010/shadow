@@ -46,3 +46,10 @@ test('explicit enable converts legacy pause without enabling siblings; interval 
   assert.deepEqual(updateLearningEnabled(restored.current().learning, 'learning:encapsulator', true).pipelines, { reflector: true, encapsulator: true, soulReflector: false })
   assert.throws(() => learningInterval(initial, 'learning:unknown'), /Unknown/)
 }))
+
+test('larger reflection windows use hourly checks without replacing saved preferences', () => {
+  const policy = ConfigSchema.parse({}).learning
+  assert.equal(policy.reflectIntervalMs, 3_600_000)
+  assert.equal(policy.encapsulateIntervalMs, 7_200_000)
+  assert.equal(ConfigSchema.parse({ learning: { reflectIntervalMs: 1_800_000 } }).learning.reflectIntervalMs, 1_800_000)
+})

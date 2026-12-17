@@ -197,3 +197,96 @@ test('empty automatic checks publish organization status only, never sessions', 
     publisher.close(); hub.close(); scope.close()
   }
 })
+
+
+test('production deadlines: quiet, bounded burst, idle, busy, backlog and manual reconciliation', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  const scope = createProjectScope('fixture')
+  let busy = 0, pending = 0, checks = 0
+  const calls: string[] = []
+  const controller = new OrganizationController({ scope, changed() {},
+    preflight: () => ({ busy, cooling: 0 }),
+    hasDelta: async () => { checks++; return pending > 0 && !busy },
+    organize: async mode => { calls.push(mode); if (mode === 'delta') pending-- },
+  })
+  const advance = async (seconds: number) => {
+    t.mock.timers.tick(seconds * 1000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  const next = () => (Date.parse(controller.status().nextAutomaticAt!) - Date.now()) / 1000
+  try {
+    controller.start()
+    assert.equal(next(), 120)
+    await advance(120)
+    assert.equal(next(), 900)
+    await advance(899)
+    assert.equal(checks, 1)
+    controller.notify()
+    for (let i = 0; i < 9; i++) { await advance(60); controller.notify() }
+    assert.equal(checks, 1)
+    assert.equal(next(), 60)
+    busy = 1; pending = 2
+    await advance(60)
+    assert.equal(checks, 2)
+    assert.equal(next(), 60)
+    assert.deepEqual(calls, [])
+    busy = 0
+    await advance(60); await advance(60); await advance(60)
+    assert.deepEqual(calls, ['delta', 'delta'])
+    assert.equal(next(), 900)
+    await controller.organize(new AbortController().signal)
+    assert.equal(next(), 60)
+    pending++
+    await advance(60)
+    assert.deepEqual(calls, ['delta', 'delta', 'full', 'delta'])
+  } finally { await controller.stop(); scope.close() }
+})
+
+
+test('disable and re-enable discard a preflight already in progress; real hints cannot bypass failure backoff', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  const scope = createProjectScope('fixture')
+  let calls = 0, checks = 0
+  const gate = Promise.withResolvers<boolean>()
+  const controller = new OrganizationController({ scope, changed() {},
+    hasDelta: async () => ++checks === 1 ? gate.promise : true,
+    organize: async () => { if (++calls <= 2) throw new Error('fixture') },
+  })
+  const advance = async (seconds: number) => {
+    t.mock.timers.tick(seconds * 1000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  try {
+    controller.start()
+    await advance(120)
+    controller.update(false); controller.update(true)
+    gate.resolve(true)
+    await advance(0)
+    assert.equal(calls, 0)
+    await advance(120); await advance(120)
+    assert.equal(calls, 2)
+    controller.notify()
+    await advance(120)
+    assert.equal(calls, 2)
+    await advance(120)
+    assert.equal(calls, 3)
+  } finally { await controller.stop(); scope.close() }
+})
+
+test('organizer outer emergency deadline allows extended progress and respects earlier parent cancellation', async t => {
+  const scope = createProjectScope('deadline')
+  const deadline = new AbortController(), parent = new AbortController()
+  const timer = t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+  const controller = new OrganizationController({ scope, changed() {}, organize: async (_mode, signal) => {
+    await new Promise<void>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  } })
+  try {
+    const run = controller.organize(parent.signal)
+    assert.equal(timer.mock.calls[0].arguments[0], 30 * 60_000)
+    parent.abort(new Error('parent cancelled'))
+    await assert.rejects(run, /parent cancelled/)
+    const retry = controller.organize(new AbortController().signal)
+    deadline.abort(new Error('deadline'))
+    await assert.rejects(retry, /deadline/)
+  } finally { await controller.stop(); scope.close() }
+})

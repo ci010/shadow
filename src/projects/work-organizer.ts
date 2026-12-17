@@ -7,7 +7,7 @@ import { sourceIdentity, validatePresentation, type PresentationSource } from '.
 import type { ExecutionContext } from '../tools/context.ts'
 import type { Tool } from '../tools/tool.ts'
 
-export type OrganizationTopic = { key: string; sequence: number; changedAt: string; title: string; definition: string; parentKey?: string; summary?: string; observation?: { sessionId: string }; sessionCompleted?: boolean }
+export type OrganizationTopic = { key: string; sequence: number; legacySequence?: number; changedAt: string; title: string; definition: string; parentKey?: string; summary?: string; observation?: { sessionId: string }; sessionCompleted?: boolean }
 
 export type OrganizationMode = 'full' | 'delta'
 const CAPACITY = 200
@@ -71,6 +71,12 @@ export class WorkOrganizer {
     projectId:string; evidence(id:string,signal:AbortSignal):Promise<{sources:PresentationSource[];partial:boolean}>;
     busy?(id:string):boolean; lastHumanAt?(id:string):string|undefined; now?():number; sessionForWork?(key:string):string|undefined; activity(id:string):string; physical?(id:string):string|undefined; changed(sessionId:string):void;
   }) {}
+  staleCount() { return this.run?.stale.size ?? 0 }
+  /** Only a successful explicit finish is terminal. end() can also synthesize
+   * partial for an interruption, which is not a receipt. */
+  finishReceipt(): 'completed' | 'partial' | undefined {
+    if (this.run?.finished && (this.last?.status === 'completed' || this.last?.status === 'partial')) return this.last.status
+  }
   status() {
     if (this.last) return this.last
     const persisted = this.store.projectFocus()?.organization
@@ -78,7 +84,9 @@ export class WorkOrganizer {
     return persisted ? { ...persisted, status: persisted.status === 'running' ? 'partial' as const : persisted.status } : undefined
   }
   private preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; hierarchyPending: boolean }
-  lastPreflight() { return this.preflight && { ...this.preflight } }
+  lastPreflight() {
+    return this.preflight && { ...this.preflight, ...(this.hierarchyRetryAt > this.now() ? { hierarchyCooling: true } : {}) }
+  }
   /** Read-only admission shares exactly the manifest selector; no model or writes. */
   hasDelta(topics: OrganizationTopic[] = []): boolean {
     const hierarchyPending = this.hierarchyPending()
@@ -102,9 +110,24 @@ export class WorkOrganizer {
     if (record.key === `session:${id}` && at === Date.parse(record.changedAt)) return at
   }
 
+  // Only bridge exact legacy matches; an unknown mismatch could be a real
+  // change. Remember the verified semantic baseline across activity-only turns
+  // until this source is replaced. Never rewrite snapshots during admission.
+  private legacy = new Map<string, { saved: number; semantic: number }>()
+  private sourceSequence(key: string, saved: number) {
+    const baseline = this.legacy.get(key)
+    return baseline?.saved === saved ? baseline.semantic : saved
+  }
   private candidates(mode: OrganizationMode, topics: OrganizationTopic[]) {
     const previous = this.store.projectFocus(), observations = this.store.workObservations()
     const saved = new Map(previous?.sources.map(s => [s.key, s.sequence]))
+    for (const [key, baseline] of this.legacy) if (saved.get(key) !== baseline.saved) this.legacy.delete(key)
+    for (const topic of topics) {
+      if (topic.legacySequence !== undefined && topic.legacySequence === saved.get(topic.key) && !this.legacy.has(topic.key)) {
+        this.legacy.set(topic.key, { saved: topic.legacySequence, semantic: topic.sequence })
+      }
+    }
+    for (const [key, baseline] of this.legacy) saved.set(key, baseline.semantic)
     const records: OrganizationTopic[] = this.store.workRecords().map(record => {
       const linked = this.deps.sessionForWork?.(record.key)
       // For a capacity bid prefer the newest eligible linked human conversation
@@ -133,7 +156,7 @@ export class WorkOrganizer {
       if (!id || victim.key !== `session:${id}` || saved.get(victim.key) !== victim.sequence || protectedIds?.has(id)) return []
       const victimAt = this.humanTime(victim, now)
       if (!victimAt || now - victimAt <= PROTECTED_MS) return []
-      return [{ victim, victimAt, activity: this.deps.activity(id) }]
+      return [{ victim, victimAt, activity: this.evidenceVersion(id) }]
     }).sort((a,b) => a.victimAt - b.victimAt || a.victim.key.localeCompare(b.victim.key))
     let nextVictim = 0
     const reserved = new Set<string>()
@@ -155,7 +178,7 @@ export class WorkOrganizer {
         if (!incomingAt || now - incomingAt > RECENT_MS || reserved.has(oldKey) || protectedIds?.has(sid)
           || candidates.some(r => r.key === oldKey)) { excluded.atCapacity++; return false }
         const victim = { ...record, key: oldKey, sequence: oldSequence }
-        rotations.set(record.key, { conversion: true, incomingAt, victim, victimAt: incomingAt, activity: this.deps.activity(sid) })
+        rotations.set(record.key, { conversion: true, incomingAt, victim, victimAt: incomingAt, activity: this.evidenceVersion(sid) })
         reserved.add(oldKey)
         return true
       }
@@ -213,16 +236,22 @@ export class WorkOrganizer {
     this.run!.stale.add(key)
     throw new WorkConflict(JSON.stringify({code:'ORGANIZATION_STALE_TOPIC',key,reason,retryable:false,action:'Skip topic in this run; finish with partial:true to preserve committed progress.'}))
   }
+  // A rollover or background turn is not intent, but it still invalidates
+  // evidence already being read and capacity reservations in a running job.
+  private evidenceVersion(id: string) {
+    const activity = this.deps.activity(id)
+    return this.deps.physical ? JSON.stringify([activity, this.deps.physical(id)]) : activity
+  }
   private async loadEvidence(record:OrganizationTopic) {
     const run=this.run!
     if(run.stale.has(record.key))this.stale(record.key,'Already invalidated')
     const known=record.observation?.sessionId
-    if(known&&run.versions.has(known)&&this.deps.activity(known)!==run.versions.get(known))this.stale(record.key,'Conversation changed')
+    if(known&&run.versions.has(known)&&this.evidenceVersion(known)!==run.versions.get(known))this.stale(record.key,'Conversation changed')
     if(run.evidence.has(record.key))return
-    const sessionId=record.observation?.sessionId, activity=sessionId?this.deps.activity(sessionId):''
+    const sessionId=record.observation?.sessionId, activity=sessionId?this.evidenceVersion(sessionId):''
     const history=sessionId?await this.deps.evidence(sessionId,run.signal):{sources:[],partial:true}
     run.signal.throwIfAborted()
-    if(sessionId && this.deps.activity(sessionId)!==activity)this.stale(record.key,'Conversation changed while reading')
+    if(sessionId && this.evidenceVersion(sessionId)!==activity)this.stale(record.key,'Conversation changed while reading')
     if(sessionId)run.versions.set(sessionId,activity)
     // Latest semantic evidence first, but never lose the original human goal.
     const original=history.sources.find(s=>s.kind==='human')
@@ -262,7 +291,7 @@ export class WorkOrganizer {
       if(sources.length<all.length)payload.omissions.push({kind:'evidence',key:record.key,next:sources.length,reason:'source_or_byte_budget',read:{key:record.key,offset:sources.length}})
     }
     if((this.store.projectFocus()?.revision??0)!==base.revision)throw new WorkConflict('Presentation revision changed during preload')
-    for(const record of run.manifest){const sessionId=record.observation?.sessionId;if(sessionId&&this.deps.activity(sessionId)!==run.versions.get(sessionId))throw new WorkConflict('Conversation changed during preload')}
+    for(const record of run.manifest){const sessionId=record.observation?.sessionId;if(sessionId&&this.evidenceVersion(sessionId)!==run.versions.get(sessionId))throw new WorkConflict('Conversation changed during preload')}
     const text=JSON.stringify(payload)
     if(Buffer.byteLength(text,'utf8')>48000)throw new Error('Initial context exceeds 48,000 UTF-8 bytes')
     return text
@@ -319,7 +348,7 @@ export class WorkOrganizer {
         const grounded = group.cards?.some(card => card.sources.some(ref => ref.sessionId === sessionId && run.read.get(sourceIdentity(ref))?.kind === 'human'))
         if (!grounded) throw new Error('Include a card citing this topic’s human evidence or leave it uncovered and finish partial: ' + key)
       }
-      if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed')
+      if(sessionId && this.evidenceVersion(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed')
       if(sessionId){const current=await this.deps.evidence(sessionId,run.signal);for(const ref of cited){const source=run.read.get(ref)!;if(source.sessionId===sessionId&&!current.sources.some(s=>sourceIdentity(s)===ref&&s.text.slice(0,4000)===source.text&&s.kind===source.kind))this.stale(key,'Evidence changed')}}
     }
     // Consume free slots first; commit the oldest N reservations irrespective
@@ -346,8 +375,8 @@ export class WorkOrganizer {
       }
       for (const { victim, victimAt, activity } of exchanges) {
         const sid = victim.observation!.sessionId
-        if (this.humanTime(victim, now) !== victimAt || this.deps.activity(sid) !== activity || protectedIds.has(sid)
-          || !snapshot!.sources.some(s => s.key === victim.key && s.sequence === victim.sequence)) throw new WorkConflict('Reserved conversation changed')
+        if (this.humanTime(victim, now) !== victimAt || this.evidenceVersion(sid) !== activity || protectedIds.has(sid)
+          || !snapshot!.sources.some(s => s.key === victim.key && this.sourceSequence(s.key, s.sequence) === victim.sequence)) throw new WorkConflict('Reserved conversation changed')
       }
       const replacedCards = new Set(groups.flatMap(g => (g.cards ?? []).filter(c => c.sources.some(s => removedIds.has(s.sessionId))).map(c => c.id)))
       if (patch.groups.some(g => g.cards?.some(c => replacedCards.has(c.id)))) throw new Error('Cannot reuse an unrelated card ID')
@@ -399,7 +428,7 @@ export class WorkOrganizer {
     run.signal.throwIfAborted()
     for(const key of impacted) {
       const sessionId=run.manifest.find(r=>r.key===key)!.observation?.sessionId
-      if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed while validating')
+      if(sessionId && this.evidenceVersion(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed while validating')
     }
     // The same SQLite CAS verifies both sides (including new Work links).
     // A converted slot is no longer a standalone live topic. The snapshot CAS
@@ -424,7 +453,7 @@ export class WorkOrganizer {
     if(pruneTopicKeys.length) {
       for(const key of pruneTopicKeys) {
         const sessionId=run.manifest.find(r=>r.key===key)!.observation?.sessionId
-        if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))throw new WorkConflict('Pruned conversation changed')
+        if(sessionId && this.evidenceVersion(sessionId)!==run.versions.get(sessionId))throw new WorkConflict('Pruned conversation changed')
       }
       const {snapshot,groups,nodes}=this.keyed()
       if(!snapshot)throw new Error('Nothing to prune')

@@ -4,7 +4,7 @@ import { InitiativeStore } from '../initiatives/store.ts'
 import { WorkAlignment } from '../sessions/work-alignment.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
-import { isLightweightTopic, sessionTopicKey, sessionTopicSequence } from '../sessions/lightweight-topic.ts'
+import { isLightweightTopic, sessionTopicKey, sessionTopicSequence, legacySessionTopicSequence } from '../sessions/lightweight-topic.ts'
 import { SessionTool } from '../tools/session.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { visibleProjectFocus, projectWorkOverviewSchema } from './work-overview.ts'
@@ -68,6 +68,14 @@ test('organizer accepts lightweight conversation identities without creating Wor
     const manifest = organizer.begin(ctx.sessionId, 'full', ctx.signal, [topic()])
     assert.equal(JSON.parse(manifest).manifest[0].key, key)
     await organizer.initialContext(manifest)
+    const old = topic().sequence
+    conversation.lastActivityAt = '2026-10-16T00:01:00Z'
+    assert.equal(topic().sequence, old)
+    await assert.rejects(organizer.patch(patch('activity'), ctx), /conversation changed/i)
+    assert.equal(organizer.staleCount(), 1)
+    organizer.end()
+    assert.equal(organizer.staleCount(), 0)
+    await organizer.initialContext(organizer.begin(ctx.sessionId, 'full', ctx.signal, [topic()]))
     conversation.completed = true
     await assert.rejects(organizer.patch(patch('stale'), ctx), /Topics changed/)
     assert.equal(store.workRecords().length, 0)
@@ -100,4 +108,29 @@ test('saved standalone presentation does not duplicate a subsequently associated
   assert.deepEqual(focus.result.hierarchy?.map(node => [node.id, node.groupIndexes]), [['root', []], ['free', [0]]])
   assert.equal(data.focus?.result.groups.length, 2, 'projection never deletes persisted organization evidence')
   projectWorkOverviewSchema.parse({ ...data, focus })
+})
+
+
+test('semantic deltas survive restart; exact legacy matches absorb background-only activity without writes', () => {
+  const s = state('web:chat-fixture', { topic: 'Stable', lastActivityAt: '2026-10-16T00:01:00Z', lastUserMessageAt: '2026-10-16T00:00:00Z' })
+  const key = sessionTopicKey(s.sessionId)
+  const topic = () => ({ key, sequence: sessionTopicSequence(s), legacySequence: legacySessionTopicSequence(s), changedAt: s.lastUserMessageAt!, title: 'Stable', definition: 'Stable', observation: { sessionId: s.sessionId } })
+  const semantic = topic().sequence
+  let sequence = topic().legacySequence!
+  const open = () => new WorkOrganizer({
+    workRecords: () => [], workObservations: () => [], saveProjectFocus: () => assert.fail('preflight wrote'),
+    projectFocus: () => ({ sources: [{ key, sequence }], result: { groups: [] } }) as never,
+  }, { projectId: 'fixture', activity: () => s.lastActivityAt!, evidence: async () => ({ sources: [], partial: false }), changed() {} })
+  const organizer = open()
+  assert.equal(organizer.hasDelta([topic()]), false)
+  s.segmentIndex++; s.lastActivityAt = '2026-10-16T00:02:00Z'
+  assert.notEqual(topic().legacySequence, sequence)
+  assert.equal(organizer.hasDelta([topic()]), false)
+  assert.equal(open().hasDelta([topic()]), true, 'unknown legacy mismatch is not guessed away')
+  sequence = semantic
+  assert.equal(open().hasDelta([topic()]), false)
+  s.lastUserMessageAt = '2026-10-16T00:03:00Z'
+  assert.equal(topic().legacySequence, undefined)
+  assert.equal(open().hasDelta([topic()]), true)
+  assert.equal(organizer.hasDelta([topic()]), true)
 })

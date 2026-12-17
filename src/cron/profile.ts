@@ -14,6 +14,7 @@ interface BatchSnapshot {
 }
 interface ProfileSources {
   batches?(pipeline: Pipeline): BatchSnapshot[]
+  efficiency?(id: string, from: number, asOf: number): AutomationProfile['efficiency']
   schedule?(id: string, from: number, asOf: number): ScheduleActivity | undefined
 }
 
@@ -143,6 +144,7 @@ export class AutomationProfileService {
       frequency, enabled: job ? job.enabled !== false : frequency.organizer?.enabled, sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
       ...totals, daily: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)), usage, executionOutcomes,
       learningBatches, organizationOutcomes, organizationScopes, scheduleActivity,
+      efficiency: this.sources.efficiency?.(featureId, from, asOf),
       coverage: usage.coverage === 'partial' || usage.scanLimitReached || usage.untrackedSessions || usage.unknownUsageCalls ? 'partial' : usage.trackedSessions ? 'complete' : 'unknown',
       limitations: [...(usage.scanLimitReached ? ['Source scan capped at 100,000 records; all displayed counts and known tokens are lower bounds.'] : []), 'Provider calls are persisted provider.chat completions, including failures; transport retries are not separate calls.',
         'Tool calls count distinct persisted tool result IDs; interrupted calls without a result and nested direct tool invocations may be absent.',
