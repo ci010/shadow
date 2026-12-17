@@ -64,6 +64,7 @@ function controlledProvider() {
     messages: ChatMessage[]
     signal: AbortSignal
     model: string | undefined
+    reasoningEffort?: ExecutionContext['reasoningEffort']
     resolve: (response: LLMResponse) => void
     reject: (error: Error) => void
   }> = []
@@ -75,7 +76,7 @@ function controlledProvider() {
       const signal = options!.signal!
       const abort = () => pending.reject(signal.reason)
       signal.addEventListener('abort', abort, { once: true })
-      calls.push({ messages: structuredClone(messages), signal, model: options?.model, ...pending })
+      calls.push({ messages: structuredClone(messages), signal, model: options?.model, reasoningEffort: options?.reasoningEffort, ...pending })
       try {
         signal.throwIfAborted()
         return await pending.promise
@@ -478,11 +479,13 @@ test('next-step arriving during a final inference retains a later wake without c
   try {
     f.session.dispatch(userInput('initial'), llm)
     await waitFor(() => f.calls.length === 1)
-    f.session.dispatch(input('completion-after-last-checkpoint', 'next-step'), llm)
+    f.session.dispatch(input('completion-after-last-checkpoint', 'next-step'), { ...llm, model: 'later', reasoningEffort: 'low' })
     assert.equal(f.calls[0].signal.aborted, false)
     f.calls[0].resolve(done('Original result'))
     await waitFor(() => f.calls.length === 2)
     assert.match(JSON.stringify(f.calls[1].messages), /completion-after-last-checkpoint/)
+    assert.equal(f.calls[1].model, 'later')
+    assert.equal(f.calls[1].reasoningEffort, 'low')
     f.calls[1].resolve(done('Processed completion'))
     await waitFor(() => f.facts.length === 2)
     assert.deepEqual(f.facts.map(fact => fact.content), ['Original result', 'Processed completion'])
@@ -490,6 +493,42 @@ test('next-step arriving during a final inference retains a later wake without c
 })
 
 for (const storage of ['jsonl', 'sqlite'] as const) {
+  test(`${storage}: config PATCH affects future inputs, not active tool continuations or queued turns`, async () => {
+    const sessionId = 'web:owner'
+    const f = await fixture({ manager: true, storage, state: { sessionId, config: { model: 'A', reasoningEffort: 'low' } } })
+    const app = new Hono()
+    sessionsApiPlugin(f.manager)(app)
+    const tool = Promise.withResolvers<string>()
+    let started = false
+    f.tools.register({ name: 'hold', description: '', parameters: { type: 'object', properties: {} },
+      execute: async () => { started = true; return tool.promise } })
+    try {
+      await f.manager.deliver(sessionId, userInput('first'))
+      await waitFor(() => f.calls.length === 1)
+      f.calls[0].resolve({ content: '', toolCalls: [{ id: 'tool', name: 'hold', arguments: {} }] })
+      await waitFor(() => started)
+      for (const [model, reasoningEffort] of [['B', 'medium'], ['C', 'high']]) {
+        const response = await app.request(`/api/sessions/${encodeURIComponent(sessionId)}/config`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, reasoningEffort }),
+        })
+        assert.equal(response.status, 200)
+        await f.manager.deliver(sessionId, userInput(`queued-${model}`))
+      }
+      await f.manager.deliver(sessionId, userInput('active-guidance', 'next-step'))
+      tool.resolve('ready')
+      for (let i = 1; i <= 3; i++) {
+        await waitFor(() => f.calls.length === i + 1)
+        f.calls[i].resolve(done())
+      }
+      await waitFor(() => f.facts.length === 3)
+      assert.match(JSON.stringify(f.calls[1].messages), /active-guidance/)
+      assert.deepEqual(f.facts.map(fact => fact.inputId), ['first', 'queued-B', 'queued-C'])
+      assert.deepEqual(f.calls.map(call => [call.model, call.reasoningEffort]), [
+        ['A', 'low'], ['A', 'low'], ['B', 'medium'], ['C', 'high'],
+      ])
+    } finally { tool.resolve('cleanup'); await f.close() }
+  })
+
   test(`${storage}: turn provenance changes do not inject audience snapshots`, async () => {
     const f = await fixture({ manager: true, storage })
     try {

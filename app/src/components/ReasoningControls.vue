@@ -15,10 +15,10 @@
 import { t } from '../i18n.ts'
 import { computed } from 'vue'
 import { currentEffort, effortOptionsForModel, reasoningSettingsForEffort, type ReasoningSettings } from '../session-settings.ts'
-const props = defineProps<{ settings: ReasoningSettings; inheritedSettings?: ReasoningSettings; model: string; disabled: boolean; busy?: boolean; conversationDefaults?: boolean }>()
+const props = defineProps<{ settings: ReasoningSettings; inheritedSettings?: ReasoningSettings; supported?: readonly string[]; disabled: boolean; busy?: boolean; conversationDefaults?: boolean }>()
 const emit = defineEmits<{ change: [patch: ReasoningSettings] }>()
 const selected = computed(() => currentEffort(props.settings))
-const options = computed(() => effortOptionsForModel(props.model))
+const options = computed(() => effortOptionsForModel(props.supported, props.inheritedSettings))
 </script>
 
 <style scoped>

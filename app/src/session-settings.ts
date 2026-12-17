@@ -1,7 +1,7 @@
 import { t } from './i18n.ts'
 import { isRecord, type SidebarSession } from './folders-sidebar.ts'
 import { apiUrl } from './api-url.ts'
-import { isGptModel, isReasoningEffort, isContextWindow, type ReasoningEffort } from '../../src/agent/llm-config.ts'
+import { isReasoningEffort, isContextWindow, type ReasoningEffort } from '../../src/agent/llm-config.ts'
 
 export interface ReasoningSettings {
   contextWindow?: number | null
@@ -35,10 +35,19 @@ export const effortOptions = [
 
 export type EffortChoice = typeof effortOptions[number]['value']
 
-export function effortOptionsForModel(model: string) {
-  return isGptModel(model)
-    ? effortOptions
-    : effortOptions.filter(option => option.value !== 'medium' && option.value !== 'xhigh')
+export function effortOptionsForModel(supported: readonly string[] | undefined, inherited: ReasoningSettings = {}) {
+  const fallback = currentEffort(inherited)
+  return effortOptions.filter(({ value }) => value === 'default'
+    ? supported === undefined || fallback === 'default' || supported.includes(fallback)
+    : supported?.includes(value))
+}
+
+// Preserve an override when possible. Otherwise inherit, or explicitly pin a
+// supported level if resetting the override would restore an incompatible one.
+export function compatibleEffort(supported: readonly string[] | undefined, choice: EffortChoice, inherited: ReasoningSettings) {
+  const options = effortOptionsForModel(supported, inherited)
+  if (options.some(option => option.value === choice)) return choice
+  return options.find(option => option.value !== 'none')?.value ?? options[0]?.value
 }
 
 export function currentEffort(settings: ReasoningSettings): EffortChoice {
@@ -52,22 +61,18 @@ export function reasoningSettingsForEffort(effort: EffortChoice): ReasoningSetti
 }
 
 export function stepEffortChoice(
-  model: string,
+  supported: readonly string[] | undefined,
   settings: ReasoningSettings,
   inherited: ReasoningSettings,
   direction: 'up' | 'down',
 ): EffortChoice | undefined {
-  const options = effortOptionsForModel(model)
+  // Inheritance is a menu action, not a level below the lowest supported one.
+  const options = effortOptionsForModel(supported).filter(option => option.value !== 'default')
   const explicit = currentEffort(settings)
   const effective = explicit === 'default' ? currentEffort(inherited) : explicit
-  const currentIndex = options.findIndex(option => option.value === effective)
-  const fallbackIndex = currentIndex >= 0 ? currentIndex : options.findIndex(option => option.value === explicit)
-  if (fallbackIndex < 0) return options[0]?.value
-  const nextIndex = direction === 'up'
-    ? Math.min(options.length - 1, fallbackIndex + 1)
-    : Math.max(0, fallbackIndex - 1)
-  const next = options[nextIndex]?.value
-  return next && next !== explicit ? next : undefined
+  const index = options.findIndex(option => option.value === effective)
+  if (index < 0) return effective === 'default' && direction === 'down' ? undefined : options[0]?.value
+  return options[index + (direction === 'up' ? 1 : -1)]?.value
 }
 
 export async function updateSessionSettings(

@@ -10,10 +10,11 @@
       </label>
       <p v-if="modelsError" class="settings-error" role="alert">{{ modelsError }}</p>
       <label class="settings-field">{{ t('Default effort') }}
-        <UiSelect v-model="effort">
-          <option v-for="option in effortOptionsForModel(model || state?.inherited.model || '')" :key="option.value" :value="option.value">{{ option.value === 'default' ? t('Follow {parentLabel} · {inheritedEffort}', { parentLabel: parentLabel, inheritedEffort: inheritedEffort }) : option.label }}</option>
+        <UiSelect v-model="effort" :disabled="!options.length">
+          <option v-for="option in options" :key="option.value" :value="option.value">{{ option.value === 'default' ? t('Follow {parentLabel} · {inheritedEffort}', { parentLabel: parentLabel, inheritedEffort: inheritedEffort }) : option.label }}</option>
         </UiSelect>
       </label>
+      <p v-if="state && !loading && !validEffort" class="settings-error" role="alert">{{ t('The saved effort is not offered for this model. Select an available level or Default.') }}</p>
       <label class="settings-field">{{ t('Context window') }}
         <UiSelect v-model="contextWindow">
           <option value="">{{ t('Use inherited values') }} · {{ contextWindowLabel(state?.inherited.contextWindow) }}</option>
@@ -24,7 +25,7 @@
         <input v-model="temperature" type="number" step="0.1" :placeholder="t('Follow {parentLabel}: {value2}', { parentLabel: parentLabel, value2: state?.inherited.temperature ?? '' })" />
       </label>
       <div class="settings-actions">
-        <button class="btn save-defaults" type="submit">{{ saving ? t('Saving...') : t('Save model defaults') }}</button>
+        <button class="btn save-defaults" :disabled="!validEffort" type="submit">{{ saving ? t('Saving...') : t('Save model defaults') }}</button>
         <button class="btn" type="button" @click="model = ''; effort = 'default'; temperature = ''; contextWindow = ''; notice = ''">{{ t('Use inherited values') }}</button>
       </div>
     </fieldset>
@@ -42,14 +43,26 @@ import { t } from '../i18n.ts'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { createModelDefaultsClient, type ModelDefaultsState } from '../model-defaults.ts'
 import { readProjectModelCatalog } from '../project-settings.ts'
-import { contextWindowLabel, currentEffort, effortOptionsForModel, reasoningSettingsForEffort, type EffortChoice } from '../session-settings.ts'
+import { compatibleEffort, contextWindowLabel, currentEffort, effortOptionsForModel, reasoningSettingsForEffort, type EffortChoice } from '../session-settings.ts'
 
 const props = defineProps<{ apiBase: string; scope: 'app' | 'project'; projectId?: string }>()
 
 const parentLabel = computed(() => props.scope === 'app' ? t('built-in defaults') : t('App defaults'))
 const state = ref<ModelDefaultsState>()
 const model = ref('')
-const effort = ref<EffortChoice>('default')
+const chosen = ref<EffortChoice>('default')
+const chosenFor = ref('')
+const efforts = ref(new Map<string, readonly string[]>())
+const supported = computed(() => efforts.value.get(model.value.trim() || state.value?.inherited.model || ''))
+const options = computed(() => effortOptionsForModel(supported.value, state.value?.inherited))
+// The combobox emits every keystroke: don't discard the user's choice while
+// typing a partial model id, or silently rewrite stale saved overrides on load.
+const effort = computed({
+  get: () => model.value.trim() === chosenFor.value ? chosen.value
+    : compatibleEffort(supported.value, chosen.value, state.value?.inherited ?? {}) ?? chosen.value,
+  set: (value: EffortChoice) => { chosen.value = value; chosenFor.value = model.value.trim() },
+})
+const validEffort = computed(() => options.value.some(option => option.value === effort.value))
 const contextWindow = ref('')
 const temperature = ref<string | number>('')
 const inheritedEffort = computed(() => currentEffort(state.value?.inherited ?? {}))
@@ -74,17 +87,18 @@ async function load() {
   request?.abort()
   const controller = request = new AbortController()
   loading.value = true
+  efforts.value.clear()
   error.value = modelsError.value = notice.value = ''
   await Promise.all([
     client.load(controller.signal).then(value => { if (!controller.signal.aborted) accept(value) })
       .catch(cause => { if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : t('Could not load defaults.') }),
-    readProjectModelCatalog(props.apiBase, controller.signal).then(value => { if (!controller.signal.aborted) { models.value = value.models; providers.value = value.providers } })
+    readProjectModelCatalog(props.apiBase, controller.signal).then(value => { if (!controller.signal.aborted) { models.value = value.models; providers.value = value.providers; efforts.value = value.efforts } })
       .catch(cause => { if (!controller.signal.aborted) modelsError.value = cause instanceof Error ? cause.message : t('Could not load model choices.') }),
   ])
   if (request === controller) loading.value = false
 }
 async function save() {
-  if (!state.value || saving.value || loading.value) return
+  if (!state.value || saving.value || loading.value || !validEffort.value) return
   const controller = request = new AbortController()
   saving.value = true
   error.value = notice.value = ''

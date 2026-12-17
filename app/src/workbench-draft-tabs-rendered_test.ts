@@ -63,7 +63,7 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
             {path:'/projects',name:'projects',component:{render:()=>null}},
             {path:'/settings/:section?',name:'settings',component:{render:()=>null}},
           ]});
-          window.fixture={router,sends:[],allocations:[],missingFolder:false};
+          window.fixture={router,sends:[],allocations:[],patches:[],missingFolder:false};
           const request=window.fetch.bind(window);
           window.fetch=async(url,init)=>{
             const path=new URL(url, location.href).pathname;
@@ -80,8 +80,16 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
               window.fixture.allocations.push(path);
               return Response.json({sessionId:'web:chat-repo',chatId:'chat-repo'});
             }
+            if(path.includes('/api/sessions/') && path.endsWith('/config') && init.method==='PATCH') {
+              const patch=JSON.parse(init.body), key=decodeURIComponent(path.split('/').at(-2));
+              window.fixture.patches.push({key,patch});
+              const config=window.fixture.config ??= {};
+              for(const [name,value] of Object.entries(patch)) { if(value===null) delete config[name]; else config[name]=value; }
+              return Response.json({key,config});
+            }
             if(path.endsWith('/api/chat/send')) {
               const payload=JSON.parse(init.body);window.fixture.sends.push({path,payload});
+              window.fixture.config={...payload.config};
               return Response.json({chatId:payload.chatId,requestId:'accepted-'+window.fixture.sends.length});
             }
             return request(url,init);
@@ -113,7 +121,12 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
           if (path.endsWith('/api/sessions/summary')) return json({ sessions, nodes: [] })
           if (path.endsWith('/api/sessions/stages')) return json({ activity: {} })
           if (path.endsWith('/api/config')) return json({ agent: { model: 'fixture', workspace: '/synthetic/home', temperature: 0.5 } })
-          if (path.endsWith('/api/models')) return json({ models: path.startsWith('/projects/a/') ? ['fixture', 'alt@demo'] : ['fixture', 'alt@demo', 'other@demo'], providers: [{ id: 'demo', type: 'openai', name: 'Fixture' }] })
+          if (path.endsWith('/api/models')) {
+            const models = ['fixture', 'alt@demo', 'app-default@demo', 'gpt-6.3-astra@demo']
+            if (!path.startsWith('/projects/a/')) models.push('other@demo')
+            return json({ models, providers: [{ id: 'demo', type: 'openai', name: 'Fixture' }],
+              infos: models.map(id => ({ id, reasoningEfforts: id === 'gpt-6.3-astra@demo' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'low', 'high'] })) })
+          }
           if (path.endsWith('/api/service-groups')) return json({ revision: 'r1', agents: [], groups: [] })
           if (path.endsWith('/api/chat/session')) return json({
             revision: 'a'.repeat(64), historyRevision: 'a'.repeat(64),
@@ -158,7 +171,20 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
   assert.match(output, /DRAFT_TABS_OPTION_A_OK/)
 }
 
-test('Ctrl+wheel adjusts new chat effort before choosing a project and carries it into the first send', options, t => runDraftFixture(t, `
+test('a project handoff keeps the draft instead of sending an unavailable model or effort', options, t => runDraftFixture(t, `
+      await run('document.querySelector(".compose-trigger").click()');
+      await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+      await run('document.activeElement.textContent="Keep this";document.activeElement.dispatchEvent(new Event("input",{bubbles:true}))');
+      for(const [settings,reason] of [[{model:'other@demo'},'model is unavailable'],[{thinking:{type:'enabled'},reasoningEffort:'xhigh'},'saved effort']]) {
+        await run('window.ws.setupState.composeSettings='+JSON.stringify(settings)+';undefined');
+        await run('document.querySelector(".compose-first .composer-send").click()');
+        await wait('document.querySelector(".compose-first .composer-error")?.textContent.includes('+JSON.stringify(reason)+')');
+        assert.equal(await run('document.querySelector(".compose-first .reference-composer").textContent'),'Keep this');
+        assert.equal(await run('window.fixture.sends.length'),0);
+      }
+`))
+
+test('Ctrl+wheel filters supported levels and a running chat accepts model and effort changes for the next turn', options, t => runDraftFixture(t, `
       await run('window.ws.setupState.projects.push({id:"b",name:"Second",createdAt:"2026-01-02"})');
       await wait('document.querySelectorAll(".project-toggle").length===2');
       const wheel=(deltaY,ctrlKey=true)=>run('document.activeElement.dispatchEvent(new WheelEvent("wheel",'+JSON.stringify({deltaY,ctrlKey,cancelable:true,bubbles:true})+'))');
@@ -190,6 +216,43 @@ test('Ctrl+wheel adjusts new chat effort before choosing a project and carries i
       await run('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
       await wait('window.fixture.sends.length===1');
       assert.deepEqual(await run('window.fixture.sends[0].payload.config'),{thinking:{type:'enabled'},reasoningEffort:'high'});
+
+      // The fixture admits the first message but never completes it. Configure
+      // the next turn without stopping the current one or changing its payload.
+      await wait('!document.querySelector(".compose-first") && !!document.querySelector(".composer-stop")');
+      const focusInput=()=>run('[...document.querySelectorAll(".reference-composer")].find(el=>el.getClientRects().length).focus()');
+      const click=selector=>run('document.querySelector('+JSON.stringify(selector)+').click()');
+      const openPage=async page=>{
+        await wait('!document.querySelector(".composer-popover-backdrop")');
+        await run('[...document.querySelectorAll(".chat-composer .model-label")].find(el=>el.getClientRects().length).closest("button").click()');
+        await wait('document.querySelector(".model-menu-effort") && !document.querySelector(".model-menu-effort").disabled');
+        assert.equal(await run('document.querySelector(".model-menu-context").disabled'),true);
+        await click('.model-menu-'+page);
+      };
+      await focusInput();
+      assert.equal(await wheel(100),false);
+      await wait('window.fixture.config.reasoningEffort==="low"');
+      await wait('document.querySelector(".chat-composer .effort-meter strong")?.textContent==="Low"');
+      assert.equal(await wheel(100),false);
+      await wait('window.fixture.config.thinking.type==="disabled"');
+      await openPage('model');
+      await wait('document.querySelector(".model-option[title*=astra]")');
+      await click('.model-option[title*=astra]');
+      await wait('window.fixture.config.model==="gpt-6.3-astra@demo"');
+      assert.notEqual(await run('window.fixture.config.thinking?.type'),'disabled');
+      assert.equal(await run('window.fixture.patches.length'),3,'model and effort change together');
+      await openPage('effort');
+      await wait('document.querySelector(".effort-option")');
+      assert.deepEqual(await run('[...document.querySelectorAll(".effort-option .setting-option-copy > span")].map(el=>el.textContent)'),['Default','Low','Medium','High','XHigh','Max']);
+      await run('[...document.querySelectorAll(".effort-option")].find(el=>el.textContent.trim()==="Medium").click()');
+      await wait('window.fixture.config.reasoningEffort==="medium" && !document.querySelector(".composer-popover-backdrop")');
+      await focusInput();
+      assert.equal(await wheel(100),false);
+      await wait('window.fixture.config.reasoningEffort==="low" && document.querySelectorAll(".chat-composer .effort-meter .segments span").length===5');
+      assert.equal(await wheel(100),false);
+      assert.equal(await run('window.fixture.patches.length'),5,'lower limit cannot wrap to None or Default');
+      assert.equal(await run('!!document.querySelector(".composer-stop")'),true);
+      assert.equal(await run('window.fixture.sends[0].payload.config.reasoningEffort'),'high');
 `))
 
 test('Option A draft lifecycle: single reusable empty draft per Project, sidebar replacement, close disposal, and isolated composer text', options, t => runDraftFixture(t, `

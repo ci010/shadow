@@ -27,7 +27,7 @@ import ChatWorkspace from './ChatWorkspace.vue'
 import { createProjectSettingsClient, configReasoning, type ProjectConfig } from '../project-settings.ts'
 import { scopedModelCatalog } from '../model-catalog.ts'
 import { isRecord } from '../folders-sidebar.ts'
-import type { ReasoningSettings } from '../session-settings.ts'
+import type { ConversationSettings, ReasoningSettings } from '../session-settings.ts'
 import { provideModelSelection, type ProviderInstanceLabel } from '../model-selection.ts'
 import type { FolderRecord } from '../folders-client.ts'
 import type { KnowledgeTabRequest, ProjectTab } from '../file-workbench.ts'
@@ -63,6 +63,7 @@ let previousDefault: string | undefined
 provideModelSelection({
   current, defaultReasoning, options, providers, error, loading, disabled: computed(() => loading.value),
   catalogRevision: computed(() => catalog.value?.revision.value ?? 0),
+  effortsForModel: model => catalog.value?.value.value?.efforts.get(model),
   async loadCatalog(signal) { await catalog.value?.read(signal) },
   async select(model) {
     if (!model.trim()) { error.value = t('Choose a model for this conversation.'); return }
@@ -132,7 +133,7 @@ onActivated(activate)
 onDeactivated(deactivate)
 watch(() => [props.visible, props.apiBase], bind)
 onUnmounted(() => { deactivate(); window.removeEventListener('shadow:config-changed', defaultsChanged) })
-async function prepareFirstMessage(signal: AbortSignal) {
+async function prepareFirstMessage(signal: AbortSignal, settings?: ConversationSettings) {
   // Join the normal Project model load, never send with another tab's defaults.
   if (!client || !mounted || !props.visible || signal.aborted) return false
   // Retrying from the global draft should also retry the Project config.
@@ -144,6 +145,13 @@ async function prepareFirstMessage(signal: AbortSignal) {
       signal.addEventListener('abort', done, { once: true })
       if (signal.aborted) done()
     })
+  }
+  if (settings?.model || settings?.thinking || settings?.reasoningEffort) {
+    if (!catalog.value || signal.aborted || !props.visible || !props.selectedOwner || error.value) return false
+    const { models } = await catalog.value.read(signal)
+    if (settings.model && !models.includes(settings.model)) {
+      throw new Error(t('This model is unavailable in this project. Choose another model or follow the project default.'))
+    }
   }
   return !signal.aborted && mounted && props.visible && props.selectedOwner && !loading.value && !error.value
 }

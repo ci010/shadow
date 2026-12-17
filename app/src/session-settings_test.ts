@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentEffort, effortOptions, effortOptionsForModel, isChannelConversation, reasoningSettingsForEffort, stepEffortChoice, updateSessionSettings } from './session-settings.ts'
+import { compatibleEffort, currentEffort, effortOptions, effortOptionsForModel, isChannelConversation, reasoningSettingsForEffort, stepEffortChoice, updateSessionSettings } from './session-settings.ts'
 import { parseSessionGraph } from './folders-sidebar.ts'
 import { readFile } from 'node:fs/promises'
 import { compileScript, compileStyle, compileTemplate, parse } from 'vue/compiler-sfc'
@@ -114,17 +114,20 @@ test('GPT effort levels survive PATCH responses and refreshed session graphs', a
   }
 })
 
-test('GPT effort options include every requested level without changing non-GPT menus', () => {
-  for (const model of ['gpt-6-astra', 'gpt-6-astra@copilot', 'gpt-5.4@openai', 'openai/gpt-5.4@custom', 'GPT-5']) {
-    assert.deepEqual(effortOptionsForModel(model).map(option => option.label),
-      ['Default', 'None', 'Low', 'Medium', 'High', 'XHigh', 'Max'])
-  }
-  for (const model of ['', 'deepseek-flash', 'deepseek-v4-pro@deepseek', 'claude-opus', 'not-gpt-5', 'model@gpt']) {
-    assert.deepEqual(effortOptionsForModel(model).map(option => option.value),
-      ['default', 'none', 'low', 'high', 'max'])
-  }
+test('menus intersect advertised levels with known choices and reject incompatible inheritance', () => {
+  const astra = ['high', 'low', 'future', 'high']
+  const disabled = reasoningSettingsForEffort('none')
+  assert.deepEqual(effortOptionsForModel(astra).map(o => o.value), ['default', 'low', 'high'])
+  assert.deepEqual(effortOptionsForModel(astra, disabled).map(o => o.value), ['low', 'high'])
+  assert.deepEqual(effortOptionsForModel(undefined).map(o => o.value), ['default'])
+  assert.equal(compatibleEffort(astra, 'none', {}), 'default')
+  assert.equal(compatibleEffort(astra, 'none', disabled), 'low')
+  assert.equal(compatibleEffort(astra, 'default', disabled), 'low')
+  assert.equal(compatibleEffort(astra, 'high', disabled), 'high')
+  assert.equal(compatibleEffort(undefined, 'high', disabled), 'default')
+  assert.equal(compatibleEffort([], 'default', disabled), undefined)
+  assert.equal(compatibleEffort(['none'], 'low', disabled), 'default')
 })
-
 
 test('context choices PATCH only the selected conversation and retain null inheritance', async () => {
   for (const contextWindow of [256000, 512000, 1000000, null]) {
@@ -138,11 +141,17 @@ test('context choices PATCH only the selected conversation and retain null inher
   }
 })
 test('stepEffortChoice steps up and down through model effort options using effective inherited effort', () => {
-  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'up'), 'high')
-  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'down'), 'low')
-  assert.equal(stepEffortChoice('gpt-5.4@openai', { thinking: { type: 'enabled' }, reasoningEffort: 'max' }, {}, 'up'), undefined)
-  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, {}, 'down'), undefined)
-  assert.equal(stepEffortChoice('gpt-5.4@openai', {}, {}, 'up'), 'none')
-  assert.equal(stepEffortChoice('claude-opus', { thinking: { type: 'enabled' }, reasoningEffort: 'low' }, {}, 'up'), 'high')
-  assert.equal(stepEffortChoice('claude-opus', { thinking: { type: 'enabled' }, reasoningEffort: 'high' }, {}, 'down'), 'low')
+  const gpt = ['none', 'low', 'medium', 'high', 'max']
+  const astra = ['low', 'high']
+  assert.equal(stepEffortChoice(astra, {}, {}, 'up'), 'low')
+  assert.equal(stepEffortChoice(astra, { reasoningEffort: 'low' }, { reasoningEffort: 'high' }, 'down'), undefined)
+  assert.equal(stepEffortChoice(astra, {}, { reasoningEffort: 'low' }, 'down'), undefined)
+  assert.equal(stepEffortChoice(undefined, {}, {}, 'up'), undefined)
+  assert.equal(stepEffortChoice(gpt, {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'up'), 'high')
+  assert.equal(stepEffortChoice(gpt, {}, { thinking: { type: 'enabled' }, reasoningEffort: 'medium' }, 'down'), 'low')
+  assert.equal(stepEffortChoice(gpt, { thinking: { type: 'enabled' }, reasoningEffort: 'max' }, {}, 'up'), undefined)
+  assert.equal(stepEffortChoice(gpt, {}, {}, 'down'), undefined)
+  assert.equal(stepEffortChoice(gpt, {}, {}, 'up'), 'none')
+  assert.equal(stepEffortChoice(['low', 'high'], { thinking: { type: 'enabled' }, reasoningEffort: 'low' }, {}, 'up'), 'high')
+  assert.equal(stepEffortChoice(['low', 'high'], { thinking: { type: 'enabled' }, reasoningEffort: 'high' }, {}, 'down'), 'low')
 })

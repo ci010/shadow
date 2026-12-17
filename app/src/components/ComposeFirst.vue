@@ -219,6 +219,7 @@ function editorKeydown(event: KeyboardEvent) {
     <div class="compose-heading">
       <DraftHeading />
       <ComposerEffort v-if="active" :key="project?.id" ref="effort" :model="modelSelector?.current ?? ''"
+        :load-catalog="modelSelector?.loadCatalog" :efforts-for-model="modelSelector?.effortsForModel"
         :inherited="modelSelector?.defaults" :settings="settings" :disabled="busy" :apply="applyEffort" />
     </div>
     <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy" @select="selectProject" />

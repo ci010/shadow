@@ -353,7 +353,17 @@ connections belong to **App settings**, while Project defaults belong to
 With the message input focused, hold **Ctrl** and scroll up or down over the
 input to raise or lower reasoning effort. A temporary meter shows the level for
 that model. This works even before choosing a Project in **New chat** and only
-changes the draft or current conversation, not the defaults.
+changes the draft or current conversation, not the defaults. The meter and
+menu use the effort levels advertised for the selected model and account.
+**None** disables thinking and is offered only when supported. **Default**
+removes the conversation override; it is not an extra step below the lowest
+level. With no advertised levels, the wheel does not guess.
+
+You can change the model and effort while a reply is running. Each new turn
+uses the settings in effect when its input was accepted. Changing them does
+not interrupt the running response or retarget messages already in the queue.
+Use **Ctrl+Enter** to queue a separate turn. Guidance merged into the current
+turn continues with that turn’s settings.
 
 In **App settings → Models → Agent version defaults**, select the built-in Agent
 versions independently of model preferences. General V2 is the default for new

@@ -57,3 +57,36 @@ test('invalidation discards an older in-flight response and failures can be retr
   await tick()
   assert.deepEqual(catalog.value.value?.models, ['fresh'])
 })
+
+test('efforts are keyed by the exact model and account, never inferred from model names', async t => {
+  const catalog = createModelCatalog('https://main.test', undefined, async () => Response.json({
+    models: ['gpt-6.3-astra@one', 'gpt-6.3-astra@two', 'deepseek@native', 'deepseek@one', 'unknown'],
+    providers: [{ id: 'one', type: 'copilot' }, { id: 'native', type: 'deepseek' }],
+    infos: [
+      { id: 'gpt-6.3-astra@one', reasoningEfforts: ['low', 'high', 'other'] },
+      { id: 'gpt-6.3-astra@two', reasoningEfforts: ['none', 'medium'] },
+      { id: 'deepseek@one', reasoningEfforts: ['high'] },
+      { id: 'deepseek@native', reasoningEfforts: ['high'] },
+      { id: 'unknown', reasoningEfforts: ['none', 42] },
+    ],
+  }))
+  t.after(catalog.dispose)
+  const { efforts } = await catalog.read()
+  assert.deepEqual(efforts.get('gpt-6.3-astra@one'), ['low', 'high'])
+  assert.deepEqual(efforts.get('gpt-6.3-astra@two'), ['none', 'medium'])
+  assert.deepEqual(efforts.get('deepseek@one'), ['high'])
+  assert.deepEqual(efforts.get('deepseek@native'), ['high', 'none'])
+  assert.equal(efforts.get('gpt-6.3-astra'), undefined)
+  assert.equal(efforts.get('unknown'), undefined)
+})
+
+test('bare model IDs follow the routing provider, not the first matching account', async t => {
+  const catalog = createModelCatalog('https://main.test', undefined, async () => Response.json({
+    models: ['astra@first', 'astra@primary'], primaryProviderId: 'primary',
+    infos: [{ id: 'astra@first', reasoningEfforts: ['none'] }, { id: 'astra@primary', reasoningEfforts: ['low', 'medium'] }],
+  }))
+  t.after(catalog.dispose)
+  const { efforts } = await catalog.read()
+  assert.deepEqual(efforts.get('astra'), ['low', 'medium'])
+  assert.deepEqual(efforts.get('astra@first'), ['none'])
+})

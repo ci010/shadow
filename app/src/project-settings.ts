@@ -2,7 +2,7 @@ import { coalescedRead, configResource } from './settings-resource.ts'
 import { apiUrl } from './api-url.ts'
 import { diagnosticFetch } from './frontend-network-log.ts'
 import type { ResourceLivePool } from './live-resource-refresh.ts'
-import type { ProviderInstanceLabel } from './model-selection.ts'
+import { modelDisplayName, modelProvider, type ProviderInstanceLabel } from './model-selection.ts'
 import { t } from './i18n.ts'
 import { isRecord } from './folders-sidebar.ts'
 import { projectJson } from './projects.ts'
@@ -85,11 +85,25 @@ export async function fetchModelCatalog(base: string, request: typeof fetch, sig
   return parseModelCatalog(await projectJson(base, '/api/models', { signal }, request))
 }
 
-function parseModelCatalog(result: unknown): { models: string[]; providers: ProviderInstanceLabel[] } {
+function parseModelCatalog(result: unknown) {
   if (!isRecord(result) || !Array.isArray(result.models) || !result.models.every(model => typeof model === 'string')
     || (result.providers !== undefined && (!Array.isArray(result.providers) || !result.providers.every(item =>
       isRecord(item) && typeof item.id === 'string' && typeof item.type === 'string' && (item.name === undefined || typeof item.name === 'string'))))) {
     throw new Error(t('Main returned invalid models. Check App provider connections and retry.'))
   }
-  return { models: result.models, providers: (result.providers ?? []) as ProviderInstanceLabel[] }
+  const providers = (result.providers ?? []) as ProviderInstanceLabel[]
+  const efforts = new Map<string, readonly string[]>()
+  for (const info of Array.isArray(result.infos) ? result.infos : []) {
+    if (!isRecord(info) || typeof info.id !== 'string' || !Array.isArray(info.reasoningEfforts)
+      || !info.reasoningEfforts.every(value => typeof value === 'string')) continue
+    const account = modelProvider(info.id)
+    const provider = providers.find(item => item.id === account)
+    // Both native DeepSeek adapters handle thinking.disabled separately from effort.
+    const levels = info.reasoningEfforts.filter(value => value === 'none' || isReasoningEffort(value))
+    if ((provider?.type === 'deepseek' || provider?.type === 'deepseek-account') && !levels.includes('none')) levels.push('none')
+    efforts.set(info.id, levels)
+    // Bare IDs route to the primary account even when other accounts list the same model.
+    if (account && account === result.primaryProviderId) efforts.set(modelDisplayName(info.id), levels)
+  }
+  return { models: result.models as string[], providers, efforts }
 }

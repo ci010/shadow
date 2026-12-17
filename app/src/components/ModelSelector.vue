@@ -18,13 +18,14 @@
           <span v-else-if="usage?.kind === 'deepseek-balance'">{{ usage.balances.map(({ total, currency }) => t('API balance: {amount} {currency}', { amount: total, currency })).join(' · ') }}</span>
           <span v-if="deepSeekRates">{{ t('DeepSeek API reference (off-peak, USD / 1M tokens): input {input} · cached {cached} · output {output}', { input: formatNumber(deepSeekRates[0]), cached: formatNumber(deepSeekRates[1]), output: formatNumber(deepSeekRates[2]) }) }}</span>
         </div>
+        <span v-if="contextDisabled" class="model-scope">{{ t('For new turns') }}</span>
         <button ref="modelRow" type="button" class="model-setting-row model-menu-model" @click="openPage('model')" @keydown.right.prevent="openPage('model')">
           <span>{{ t('Model') }}</span><span class="model-menu-value">{{ modelLabel }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
         </button>
         <button ref="effortRow" type="button" class="model-setting-row model-menu-effort" :disabled="settingsDisabled" @click="openPage('effort')" @keydown.right.prevent="openPage('effort')">
           <span>{{ t('Effort') }}</span><span class="model-menu-value">{{ effortLabel }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
         </button>
-        <button v-if="settings" ref="contextRow" type="button" class="model-setting-row model-menu-context" :disabled="settingsDisabled" @click="openPage('context')" @keydown.right.prevent="openPage('context')">
+        <button v-if="settings" ref="contextRow" type="button" class="model-setting-row model-menu-context" :disabled="settingsDisabled || contextDisabled" @click="openPage('context')" @keydown.right.prevent="openPage('context')">
           <span>{{ t('Context window') }}</span><span class="model-menu-value">{{ contextLabel }}</span><span class="model-chevron i-lucide-chevron-right" aria-hidden="true" />
         </button>
       </template>
@@ -33,7 +34,7 @@
         <button v-if="settings" type="button" class="model-menu-back" :aria-label="t('Back to model settings')" @click="back">
           <span class="model-chevron i-lucide-chevron-left" aria-hidden="true" /><span>{{ page === 'model' ? t('Model') : page === 'context' ? t('Context window') : t('Effort') }}</span>
         </button>
-        <span v-else>{{ t('Model') }}</span><span class="model-scope">{{ page === 'model' ? t(futureRuns ? 'For future runs' : 'For new turns') : t('This conversation') }}</span>
+        <span v-else>{{ t('Model') }}</span><span class="model-scope">{{ page === 'model' ? t(futureRuns ? 'For future runs' : 'For new turns') : contextDisabled && page === 'effort' ? t('For new turns') : t('This conversation') }}</span>
       </div>
       <template v-if="page === 'model'">
       <input ref="search" v-model="query" class="model-search" type="search" :placeholder="t('Search models...')" :aria-label="t('Search models')" />
@@ -47,10 +48,10 @@
         <button type="button" class="model-provider-tag" :disabled="resultPage === pageCount - 1" @click="changeResultPage(1)">{{ t('Next models') }}</button>
       </div>
       <div ref="modelOptions" class="model-options" role="group" :aria-label="t('Available models')">
-        <button v-if="selection.inherited && resultPage === 0 && !query.trim() && !activeProvider" class="model-option" :aria-pressed="selection.inheriting?.value" @click="choose('', close)">
+        <button v-if="selection.inherited && resultPage === 0 && !query.trim() && !activeProvider" class="model-option" :disabled="!choiceFor('')" :aria-pressed="selection.inheriting?.value" @click="choose('', close)">
           <span class="model-option-copy"><span>{{ conversationDefaults ? t('Follow configured default') : t('Follow project default') }}</span><small>{{ modelDisplayName(selection.inherited.value) }}</small></span>
         </button>
-        <button v-for="model in visibleOptions" :key="model" class="model-option" :aria-pressed="!selection.inheriting?.value && model === selection.current.value" :title="model" @click="choose(model, close)">
+        <button v-for="model in visibleOptions" :key="model" class="model-option" :disabled="!choiceFor(model)" :aria-pressed="!selection.inheriting?.value && model === selection.current.value" :title="model" @click="choose(model, close)">
           <span class="model-option-copy"><span>{{ modelDisplayName(model) }}</span><small v-if="modelProvider(model)">{{ modelCompactAccountLabel(model, selection.providers?.value) }}</small></span>
           <span v-if="!selection.inheriting?.value && model === selection.current.value" class="model-check i-lucide-check" aria-hidden="true" />
         </button>
@@ -62,10 +63,14 @@
       </div>
       </template>
       <div v-else-if="page === 'context'" class="model-options" role="group" :aria-label="t('Context window')">
-        <button class="model-option" :aria-pressed="settings?.contextWindow == null" @click="chooseEffort({ contextWindow: null }, close)">{{ conversationDefaults ? t('Follow configured default') : t('Follow project default') }} · {{ contextWindowLabel(selection.defaultReasoning?.value.contextWindow) }}</button>
-        <button v-for="window in CONTEXT_WINDOWS" :key="window" class="model-option" :aria-pressed="settings?.contextWindow === window" @click="chooseEffort({ contextWindow: window }, close)">{{ window === 1000000 ? '1M' : `${window / 1000}K` }} · {{ t('This conversation') }}</button>
+        <button class="model-option" :disabled="settingsDisabled || contextDisabled" :aria-pressed="settings?.contextWindow == null" @click="chooseEffort({ contextWindow: null }, close)">{{ conversationDefaults ? t('Follow configured default') : t('Follow project default') }} · {{ contextWindowLabel(selection.defaultReasoning?.value.contextWindow) }}</button>
+        <button v-for="window in CONTEXT_WINDOWS" :key="window" class="model-option" :disabled="settingsDisabled || contextDisabled" :aria-pressed="settings?.contextWindow === window" @click="chooseEffort({ contextWindow: window }, close)">{{ window === 1000000 ? '1M' : `${window / 1000}K` }} · {{ t('This conversation') }}</button>
       </div>
-      <ReasoningControls v-else-if="settings" :settings="settings" :inherited-settings="selection.defaultReasoning?.value" :conversation-defaults="conversationDefaults" :model="selection.current.value" :disabled="unavailable || !!settingsDisabled" :busy="pending" @change="chooseEffort($event, close)" />
+      <p v-else-if="catalogLoading" class="model-empty" role="status">{{ t('Loading models...') }}</p>
+      <p v-else-if="catalogError" class="model-empty" role="alert">{{ catalogError }}
+        <button type="button" class="model-provider-tag" @click="catalogRetry++">{{ t('Retry models') }}</button>
+      </p>
+      <ReasoningControls v-else-if="settings" :settings="settings" :inherited-settings="selection.defaultReasoning?.value" :conversation-defaults="conversationDefaults" :supported="selection.effortsForModel?.(selection.current.value)" :disabled="unavailable || !!settingsDisabled" :busy="pending" @change="chooseEffort($event, close)" />
       </template>
       <p v-if="selection.error.value" class="model-error" role="alert">{{ selection.error.value }}</p>
       </div>
@@ -84,9 +89,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ComposerPopover from './ComposerPopover.vue'
 import ReasoningControls from './ReasoningControls.vue'
 import { filterModelOptions, modelProviderFilters, modelProviderGroup, modelCompactAccountLabel, modelDisplayName, modelProvider, useModelSelection } from '../model-selection.ts'
-import { contextWindowLabel, currentEffort, effortOptions, type ReasoningSettings } from '../session-settings.ts'
+import { compatibleEffort, contextWindowLabel, currentEffort, effortOptions, reasoningSettingsForEffort, type ReasoningSettings } from '../session-settings.ts'
 
-const props = defineProps<{ usageApiBase?: string; settings?: ReasoningSettings; settingsDisabled?: boolean; busy?: boolean; conversationDefaults?: boolean; futureRuns?: boolean; catalogOnly?: boolean }>()
+const props = defineProps<{ usageApiBase?: string; settings?: ReasoningSettings; settingsDisabled?: boolean; contextDisabled?: boolean; busy?: boolean; conversationDefaults?: boolean; futureRuns?: boolean; catalogOnly?: boolean }>()
 const emit = defineEmits<{ 'change-settings': [patch: ReasoningSettings] }>()
 const selection = useModelSelection()
 const opened = ref(false)
@@ -218,7 +223,7 @@ function resetMenu() {
   opened.value = true
 }
 async function openPage(next: 'model' | 'effort' | 'context') {
-  if (next !== 'model' && props.settingsDisabled) return
+  if ((next !== 'model' && props.settingsDisabled) || (next === 'context' && props.contextDisabled)) return
   page.value = next
   await nextTick()
   if (next === 'model') search.value?.focus({ preventScroll: true })
@@ -243,14 +248,26 @@ function submenuKey(event: KeyboardEvent) {
   event.stopPropagation()
   void back()
 }
+function choiceFor(model: string) {
+  if (!props.settings) return 'default'
+  if (catalogLoading.value || catalogError.value) return
+  const target = model || selection?.inherited?.value || ''
+  return compatibleEffort(selection?.effortsForModel?.(target), effortChoice.value, selection?.defaultReasoning?.value ?? {})
+}
 function choose(model: string, close: () => void) {
-  if (unavailable.value || pending.value) return
+  const choice = choiceFor(model)
+  if (unavailable.value || pending.value || !choice) return
   close()
   query.value = ''
-  void selection?.select(model)
+  void selection?.select(model, choice === effortChoice.value ? undefined : reasoningSettingsForEffort(choice))
 }
 function chooseEffort(patch: ReasoningSettings, close: () => void) {
-  if (unavailable.value || pending.value || props.settingsDisabled) return
+  if (unavailable.value || pending.value || props.settingsDisabled || ('contextWindow' in patch && props.contextDisabled)) return
+  if (!('contextWindow' in patch)) {
+    const supported = selection?.effortsForModel?.(selection.current.value)
+    const choice = currentEffort(patch)
+    if (catalogLoading.value || catalogError.value || compatibleEffort(supported, choice, selection?.defaultReasoning?.value ?? {}) !== choice) return
+  }
   close()
   emit('change-settings', patch)
 }
@@ -288,7 +305,8 @@ function chooseEffort(patch: ReasoningSettings, close: () => void) {
 .model-pagination button:disabled { opacity: .5; cursor: default; }
 .model-options { overflow-y: auto; min-height: 0; max-height: 280px; }
 .model-option { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; padding: 9px 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--c-text); text-align: left; cursor: pointer; }
-.model-option:hover { background: var(--c-bg-muted); }
+.model-option:disabled { opacity: .5; cursor: not-allowed; }
+.model-option:hover:not(:disabled) { background: var(--c-bg-muted); }
 .model-option[aria-pressed="true"] { background: var(--c-selection-bg); color: var(--c-primary); }
 .model-option-copy { display: flex; flex-direction: column; min-width: 0; gap: 3px; font-size: 13px; overflow-wrap: anywhere; }
 .model-option small { color: var(--c-text-secondary); font-size: 11px; }

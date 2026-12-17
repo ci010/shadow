@@ -208,8 +208,8 @@ export class Session extends BaseSession {
     if (changed) this.bus.emit('session.web-input.changed', { sessionId: this.id })
   }
 
-  private steerInput(turn: SessionTurn, input: SessionMessageInput): void {
-    turn.steerQueue.push(input)
+  private steerInput(turn: SessionTurn, input: SessionMessageInput, llm: LlmRuntimeConfig): void {
+    turn.steerQueue.push({ type: 'message', msg: input, llm })
     this.trackWebInput(input, 'steer')
   }
 
@@ -277,7 +277,7 @@ export class Session extends BaseSession {
     }
 
     if (msg.policy === 'next-step') {
-      this.steerInput(this.turn, msg)
+      this.steerInput(this.turn, msg, llm)
       return
     }
 
@@ -296,7 +296,7 @@ export class Session extends BaseSession {
       console.log(
         `[session-loop] Steering ${this.id} declared-urgent event into active turn`,
       )
-      this.steerInput(this.turn, msg)
+      this.steerInput(this.turn, msg, llm)
       return
     }
 
@@ -305,7 +305,7 @@ export class Session extends BaseSession {
       console.log(
         `[session-loop] Steering ${this.id} message into active turn during tool phase (elapsed ${elapsed}ms)`,
       )
-      this.steerInput(this.turn, msg)
+      this.steerInput(this.turn, msg, llm)
       return
     }
 
@@ -359,7 +359,7 @@ export class Session extends BaseSession {
               session: this.id,
             },
           )
-          this.steerInput(capturedTurn, msg)
+          this.steerInput(capturedTurn, msg, llm)
         }
       })
       .catch((err) => {
@@ -369,7 +369,7 @@ export class Session extends BaseSession {
           errMsg(err),
         )
         if (!this.compacting && this.turn === capturedTurn) {
-          this.steerInput(capturedTurn, msg)
+          this.steerInput(capturedTurn, msg, llm)
         } else {
           this.pushEvent({ type: 'message', msg, llm })
         }
@@ -516,10 +516,8 @@ export class Session extends BaseSession {
             // Steering admitted while a provider/tool was aborting still needs
             // its own turn if it was never consumed by the active one.
             if (this.accepting && turn) {
-              for (const msg of turn.steerQueue) this.trackWebInput(msg, 'queue')
-              this.inbox.unshift(...turn.steerQueue.map((msg): LoopEvent => ({
-                type: 'message', msg, llm: event.llm,
-              })))
+              for (const { msg } of turn.steerQueue) this.trackWebInput(msg, 'queue')
+              this.inbox.unshift(...turn.steerQueue)
             }
             this.turn = null
             this.activityChanged()
@@ -609,7 +607,7 @@ export class Session extends BaseSession {
     await this.store.saveState(this.id, this.state)
   }
 
-  protected override hasPendingContext(): boolean { return !!this.turn?.steerQueue.some(input => input.source.kind === 'session') }
+  protected override hasPendingContext(): boolean { return !!this.turn?.steerQueue.some(({ msg }) => msg.source.kind === 'session') }
 
   protected override async drainPendingMessages(
     llm: LlmRuntimeConfig,
@@ -630,7 +628,8 @@ export class Session extends BaseSession {
       ? locations.workdir.path
       : locations.sessionDataDir
     while (this.turn.steerQueue.length > 0) {
-      const queued = this.turn.steerQueue
+      // Consumed guidance joins the active turn and does not switch its model.
+      const queued = this.turn.steerQueue.map(({ msg }) => msg)
       this.turn.steerQueue = []
       const steerQueue: SessionMessageInput[] = []
       try {
@@ -871,13 +870,8 @@ export class Session extends BaseSession {
     if (prefix && !prefix.history.every((message, index) => this.messages[index] === message)) {
       return undefined // History was replaced; do not resurrect superseded input.
     }
-    const options = prefix?.options ?? {
-      model: this.state.config?.model ?? llm.model,
-      temperature: this.state.config?.temperature ?? llm.temperature,
-      maxTokens: this.state.config?.maxTokens ?? llm.maxTokens,
-      thinking: this.state.config?.thinking ?? llm.thinking,
-      reasoningEffort: this.state.config?.reasoningEffort ?? llm.reasoningEffort,
-    }
+    const { model, temperature, maxTokens, thinking, reasoningEffort } = llm
+    const options = prefix?.options ?? { model, temperature, maxTokens, thinking, reasoningEffort }
     const suffix = await this.projectModelHistory(signal, prefix?.legacyQQ ?? this.id.startsWith('qq:'), undefined,
       this.messages.slice(prefix?.history.length ?? 0))
     const messages = [...prefix?.messages ?? [], ...suffix, compactEvent(id, timestamp)]
@@ -1021,7 +1015,7 @@ export class Session extends BaseSession {
 
 class SessionTurn {
   abortController: AbortController = new AbortController()
-  steerQueue: SessionMessageInput[] = []
+  steerQueue: Array<{ type: 'message'; msg: SessionMessageInput; llm: LlmRuntimeConfig }> = []
   toolStartedAt?: number
   message: SessionInput
   classifyAbortController: AbortController | null = null

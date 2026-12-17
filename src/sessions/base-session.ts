@@ -528,7 +528,7 @@ export abstract class BaseSession {
   }
 
   /** Record a provider failure diagnostic event in history so the model sees it on the next turn/retry. */
-  protected async recordProviderFailureEvent(error: unknown, llm: LlmRuntimeConfig, model: string): Promise<void> {
+  protected async recordProviderFailureEvent(error: unknown, llm: LlmRuntimeConfig): Promise<void> {
     const kind = providerFailureKind(error)
     const status = error instanceof ProviderHttpError ? error.status : undefined
     const code = error instanceof ProviderHttpError ? error.code : (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
@@ -545,7 +545,7 @@ export abstract class BaseSession {
     const lines = [
       `- Error: ${errMsg(error)}`,
       `- Kind: ${kind}${status !== undefined ? ` (HTTP ${status})` : ''}${code ? `, code=${code}` : ''}`,
-      `- Provider/Model: ${provider} / ${model}`,
+      `- Provider/Model: ${provider} / ${llm.model}`,
       `- History messages: ${this.messages.length}`,
     ]
     if (usedTokens > 0) {
@@ -1536,11 +1536,6 @@ export abstract class BaseSession {
         tools: this.tools,
         signal,
         defaultExecShell: this.state.config?.defaultShell,
-        model: this.state.config?.model,
-        temperature: this.state.config?.temperature,
-        maxTokens: this.state.config?.maxTokens,
-        thinking: this.state.config?.thinking,
-        reasoningEffort: this.state.config?.reasoningEffort,
       }
 
       signal.throwIfAborted()
@@ -1569,7 +1564,7 @@ export abstract class BaseSession {
       const toolOutcomeUnknown = err instanceof ToolOutcomeUnknownError
       if (!toolOutcomeUnknown && this.state.mode === 'session' && this.messages.some(message => message.role !== 'system')) {
         try {
-          await this.recordProviderFailureEvent(err, llm, this.state.config?.model ?? llm.model)
+          await this.recordProviderFailureEvent(err, llm)
         } catch (recordErr) {
           console.error(errDetail(recordErr), `[${this.id}] Failed to record provider failure event`)
         }

@@ -48,7 +48,7 @@ export class AggregatedProvider implements LLMProvider {
 
   constructor(
     private readonly providers: Map<string, LLMProvider>,
-    private readonly primaryProviderName: string,
+    readonly primaryProviderName: string,
     readonly instances: ReadonlyArray<{ id: string; type: string; name?: string }> = [],
   ) {}
 

@@ -17,7 +17,8 @@ export interface ModelSelection {
   error: Readonly<Ref<string>>
   catalogRevision?: Readonly<Ref<number>>
   loadCatalog?(signal?: AbortSignal): Promise<void>
-  select(model: string): Promise<void>
+  effortsForModel?(model: string): readonly string[] | undefined
+  select(model: string, patch?: ReasoningSettings): Promise<void>
 }
 
 const modelSelectionKey: InjectionKey<ModelSelection> = Symbol('model-selection')

@@ -194,7 +194,6 @@ import ComposeFirst from './ComposeFirst.vue'
 import NewConversationRow from './NewConversationRow.vue'
 import type { ComposeTarget } from '../compose-first.ts'
 import type { ConversationSettings } from '../session-settings.ts'
-import { readProjectModelCatalog } from '../project-settings.ts'
 import { projectNavigationShortcut } from '../project-navigation-shortcut.ts'
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
 import { DEFAULT_PROJECT_SIDEBAR, projectSidebarStorageKey, restoreProjectSidebarPreferences } from '../project-sidebar.ts'
@@ -941,14 +940,6 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
   try {
     if (!targetExists() || folder?.projectId && folder.projectId !== projectId) throw unavailable()
     const base = projectBase(props.apiBase, projectId)
-    // A model can be chosen before addressing the message. Never silently
-    // substitute another provider or default if the destination lacks it.
-    if (settings.model) {
-      const catalog = await readProjectModelCatalog(base, signal)
-      if (!catalog.models.includes(settings.model)) {
-        throw new Error(t('This model is unavailable in this project. Choose another model or follow the project default.'))
-      }
-    }
     if (folder) {
       const folderId = folder.id
       const current = (await createFoldersClient(base).list(signal)).find(item => item.id === folderId)
@@ -984,7 +975,7 @@ async function routeFirstMessage({ projectId, folder }: ComposeTarget) {
     if (!destinationFocused()) throw new Error(t('The owning conversation draft is unavailable.'))
     const cancelOnNavigation = watch([() => route.fullPath, selected, destinationFocused], () => controller.abort(), { flush: 'sync' })
     try {
-      if (!await instance.prepareFirstMessage(signal)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
+      if (!await instance.prepareFirstMessage(signal, settings)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
     } finally { cancelOnNavigation() }
     if (signal.aborted || route.fullPath !== path || !targetExists() || !destinationFocused() || selected.value !== resource || resource.sessionId
       || instance !== instances.get(resource.key) || !instance.submitFirstMessage({ text, files, folderId: folder?.id, settings })) {

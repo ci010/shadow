@@ -324,7 +324,7 @@
           <div class="channel-settings-row">
             <ModelSelector :key="activeSessionId" :settings="reasoningSettings"
               :conversation-defaults="channelConversation" :usage-api-base="apiBase"
-              :settings-disabled="requestBusy || pickingContext" :busy="savingSettings" @change-settings="changeReasoningSettings" />
+              :context-disabled="requestBusy" :busy="savingSettings" @change-settings="changeReasoningSettings" />
             <span class="channel-settings-scope">{{ t(channelConversation ? 'This conversation only · Applies to new turns' : 'This automation conversation · Applies to new turns') }}</span>
           </div>
           <p v-if="savingSettings" class="channel-settings-note" role="status">{{ t('Saving conversation settings...') }}</p>
@@ -440,7 +440,7 @@
             </span>
           </div>
           <ComposerEffort ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
-            :inherited="inheritedReasoning" :disabled="requestBusy || pickingContext || savingSettings || submissionBusy"
+            :inherited="inheritedReasoning" :disabled="inferenceLocked || savingSettings"
             :apply="changeReasoningSettings" />
           <div class="composer-input">
             <ReferenceComposer
@@ -491,13 +491,13 @@
                     {{ t('Upload image / file') }}
                   </button>
                   <div v-if="mobileLayout" class="mobile-message-settings">
-                    <ModelSelector :settings="reasoningSettings" :settings-disabled="requestBusy || pickingContext" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
+                    <ModelSelector :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
 
                     <button v-if="requestBusy && !answeringQuestion" class="context-action" :disabled="!canSend" @click="close(); sendMessage()">{{ t('Send guidance to running agent') }}</button>
                   </div>
                 </template>
               </ComposerPopover>
-              <ModelSelector v-if="!mobileLayout" :settings="reasoningSettings" :settings-disabled="requestBusy || pickingContext" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
+              <ModelSelector v-if="!mobileLayout" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
 
             </div>
             <div class="composer-submit">
@@ -698,7 +698,7 @@ import { groupSenderNames, parseSessionMessage, sessionMessageTitle, sessionMess
 import SessionHeading from './SessionHeading.vue'
 import IoRequestCard from './io/IoRequestCard.vue'
 import { useIoConversation } from '../io/conversation.ts'
-import { isChannelConversation, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
+import { currentEffort, effortOptionsForModel, isChannelConversation, updateSessionSettings, type ReasoningSettings, type ConversationSettings } from '../session-settings.ts'
 import { canReplaceIdleConversation } from '../sidebar-conversation-tabs.ts'
 import { draftSettingsKey as createDraftSettingsKey, loadDraftSettings, saveDraftSettings } from '../draft-settings.ts'
 import { useConversationNavigation } from '../composables/useConversationNavigation.ts'
@@ -847,15 +847,17 @@ function readinessForModel(model: string) {
 }
 const providerNotice = computed(() => readinessForModel(conversationModel.value))
 const providerSendBlocked = computed(() => providerBlocksSubmission(providerNotice.value, answeringQuestion.value, queueModifier.value))
+// Only admission itself must be serialized with a settings write. A running
+// turn (including one waiting for a call) already owns its inference settings.
+const inferenceLocked = computed(() => !!modelSelection?.disabled.value || submissionBusy.value || pickingContext.value
+  || isExecution.value || !!viewingPhysicalId.value || (channelConversation.value && !activeSession.value?.inferenceDefaults))
 if (modelSelection) provideModelSelection({
   ...modelSelection, current: conversationModel,
   inherited: inheritedModel,
   defaultReasoning: inheritedReasoning,
   inheriting: computed(() => !explicitModel.value),
-  disabled: computed(() => modelSelection.disabled.value ||
-    pickingContext.value || isExecution.value || awaitingCall.value || !!viewingPhysicalId.value ||
-    channelConversation.value && !activeSession.value?.inferenceDefaults),
-  select: model => changeConversationSettings({ model: model.trim() || null }),
+  disabled: inferenceLocked,
+  select: (model, patch) => changeConversationSettings({ model: model.trim() || null, ...patch }),
 })
 const foldersClient = createFoldersClient(props.apiBase)
 const draftFolder = shallowRef<FolderRecord | undefined>(props.initialFolder)
@@ -1219,10 +1221,7 @@ async function changeReasoningSettings(patch: ReasoningSettings): Promise<void> 
 const effort = ref<InstanceType<typeof ComposerEffort>>()
 
 async function changeConversationSettings(patch: ConversationSettings): Promise<void> {
-  if (isExecution.value || awaitingCall.value || viewingPhysicalId.value ||
-    channelConversation.value && !activeSession.value?.inferenceDefaults) return
-  const modelOnly = Object.keys(patch).length === 1 && 'model' in patch
-  if (savingSettings.value || (!modelOnly && requestBusy.value) || pickingContext.value) return
+  if (inferenceLocked.value || savingSettings.value || ('contextWindow' in patch && requestBusy.value)) return
   if ((!('model' in patch) || (patch.model ?? null) === (explicitModel.value || null))
     && (!('thinking' in patch) || (patch.thinking?.type ?? null) === (reasoningSettings.value.thinking?.type ?? null))
     && (!('contextWindow' in patch) || (patch.contextWindow ?? null) === (reasoningSettings.value.contextWindow ?? null))
@@ -2890,7 +2889,16 @@ function submitFirstMessage({ text, files, folderId, settings }: import('../comp
     || (draftRemote.value && !folderId) || answeringQuestion.value || awaitingAskSnapshot.value || isExecution.value
     || modelSelection?.loading.value || modelSelection?.error.value
     || (!text.trim() && !files.length) || (files.length && !canAttachFiles.value)) return false
-  const notice = readinessForModel(settings.model || inheritedModel.value)
+  // A choice made before picking a Project may target a different default
+  // model here. Leave the global draft intact instead of sending a substitute.
+  const model = settings.model || inheritedModel.value
+  if (settings.model || settings.thinking || settings.reasoningEffort) {
+    const options = effortOptionsForModel(modelSelection?.effortsForModel?.(model), inheritedReasoning.value)
+    if (!options.some(option => option.value === currentEffort(settings))) {
+      throw new Error(t('The saved effort is not offered for this model. Select an available level or Default.'))
+    }
+  }
+  const notice = readinessForModel(model)
   if (providerBlocksSubmission(notice, false, false)) throw new Error(notice)
   if (remoteConversation.value) assertRemoteChatMedia(files)
   const attachments = appendChatAttachments([], files)

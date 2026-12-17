@@ -96,6 +96,7 @@ test('model catalog exposes only safe instance labels and rename keeps model IDs
   assert.equal((await app.request('/debug/models')).status, 404)
   assert.equal((await app.request('/v1/models')).status, 200)
   const before = await (await app.request('/api/models')).json()
+  assert.equal(before.primaryProviderId, 'personal')
   assert.deepEqual(before.providers, [
     { id: 'personal', type: 'deepseek', name: 'Personal' }, { id: 'work', type: 'deepseek', name: 'Work' },
   ])

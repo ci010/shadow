@@ -1554,8 +1554,10 @@ export class SessionManager {
           }
         }
         beforeDispatch?.()
+        // Activation may have created the state. Snapshot its settings once per
+        // admitted input; subsequent config patches must not retarget queued work.
         const inference = resolveInferenceSettings(
-          config, this.deps.conversationPolicies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined), state?.config,
+          config, this.deps.conversationPolicies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined), this.sessionStates[sessionId]?.config,
         )
         if (kickoff) {
           if (!(session instanceof Session)) throw new Error('Automatic kickoff requires a durable session loop')
@@ -3724,7 +3726,7 @@ export class SessionManager {
       source: { kind: 'session', sessionId },
       kind: 'control',
       command: { type: 'compact' },
-    }, llm)
+    }, resolveInferenceSettings(llm, undefined, this.sessionStates[sessionId]?.config))
     return true
   }
 

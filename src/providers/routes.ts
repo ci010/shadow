@@ -22,7 +22,8 @@ export function providerPlugin(
       const infos = provider?.listModelInfos
         ? await provider.listModelInfos()
         : models.map((id) => ({ id }))
-      return c.json({ models, infos, ...(provider instanceof AggregatedProvider ? { providers: provider.instances } : {}) }, 200)
+      return c.json({ models, infos, ...(provider instanceof AggregatedProvider
+        ? { providers: provider.instances, primaryProviderId: provider.primaryProviderName } : {}) }, 200)
     })
 
     // ── OpenAI-compatible LLM API ────────────────────────────────────────────

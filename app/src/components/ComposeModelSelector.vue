@@ -4,7 +4,8 @@ import { hostBase, projectBase } from '../api-url.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { provideModelSelection } from '../model-selection.ts'
 import { createModelDefaultsClient, type ModelDefaults } from '../model-defaults.ts'
-import { configReasoning, createProjectSettingsClient, readProjectModelCatalog } from '../project-settings.ts'
+import { configReasoning, createProjectSettingsClient } from '../project-settings.ts'
+import { createModelCatalog, scopedModelCatalog } from '../model-catalog.ts'
 import type { ConversationSettings } from '../session-settings.ts'
 import { t } from '../i18n.ts'
 import ModelSelector from './ModelSelector.vue'
@@ -18,11 +19,16 @@ const base = props.projectId ? projectBase(host, props.projectId) : host
 const pool = useLiveClientPool()
 // Defaults are presentation state, never an explicit override in the first send.
 const defaults = shallowRef<ModelDefaults>()
-const catalog = shallowRef<Awaited<ReturnType<typeof readProjectModelCatalog>>>()
+const catalog = props.projectId ? scopedModelCatalog(base, pool) : createModelCatalog(base)
+const effortsForModel = (model: string) => catalog.value.value?.efforts.get(model)
+async function loadCatalog(signal?: AbortSignal) {
+  if (error.value) void refreshDefaults()
+  await catalog.read(signal)
+}
 const error = ref('')
 const inherited = computed(() => defaults.value?.model ?? '')
 const current = computed(() => settings.value.model || inherited.value)
-defineExpose({ current, defaults })
+defineExpose({ current, defaults, effortsForModel, loadCatalog })
 const project = props.projectId ? createProjectSettingsClient(base, fetch, pool) : undefined
 const app = project ? undefined : createModelDefaultsClient(host, 'app')
 const stop = project?.subscribe(value => {
@@ -57,21 +63,19 @@ onScopeDispose(() => {
   request?.abort()
   stop?.()
   project?.release()
+  if ('release' in catalog) catalog.release()
+  else catalog.dispose()
 })
 provideModelSelection({
   current, inherited, error, loading: ref(false),
   inheriting: computed(() => !settings.value.model),
   defaultReasoning: computed(() => defaults.value ?? {}),
-  options: computed(() => catalog.value?.models ?? []),
-  providers: computed(() => catalog.value?.providers ?? []),
+  options: computed(() => catalog.value.value?.models ?? []),
+  providers: computed(() => catalog.value.value?.providers ?? []),
   disabled: computed(() => props.busy),
-  async loadCatalog(signal) {
-    if (error.value) void refreshDefaults()
-    const result = await readProjectModelCatalog(base, signal)
-    if (!signal?.aborted) catalog.value = result
-  },
-  async select(model) {
-    if (!props.busy) settings.value = { ...settings.value, model: model || null }
+  catalogRevision: catalog.revision, loadCatalog, effortsForModel,
+  async select(model, patch) {
+    if (!props.busy) settings.value = { ...settings.value, model: model || null, ...patch }
   },
 })
 </script>
