@@ -1,6 +1,6 @@
 <template>
   <section class="bot-connection" :aria-label="t('Platform connection')">
-    <p v-if="!enabled" role="status">{{ t('Private connection setup requires an authorized Main administrator and HTTPS or loopback access.') }}</p>
+    <p v-if="!enabled" role="status">{{ !available ? t('Main is unavailable') : t('Use the connected desktop workspace, HTTPS or loopback access to configure connections.') }}</p>
     <template v-else>
       <p v-if="!compact && legacyConnectionsDetected" class="legacy-notice" role="status">{{ t('Legacy connections were not imported. Select “Create a new connection” to set them up again, then review and republish any BOT inbox bindings you still need.') }}</p>
       <div v-if="!compact && channels.length" class="connection-cards" :aria-label="t('Configured connections')">
@@ -85,13 +85,14 @@ import { RouterLink } from 'vue-router'
 import UiSelect from './UiSelect.vue'
 import BotServiceStatus from './BotServiceStatus.vue'
 import { t } from '../i18n.ts'
-import { privateCredentialTransport } from '../credential-requests.ts'
+import { useBotSetupTransport } from '../composables/useBotSetupTransport.ts'
 import { channelDefinitions, channelStateLabel, type ChannelDraft } from '../channel-settings.ts'
 import { botChannel, botConnectionDraft, botConnectionFields, botConnectionPatch, createBotSettingsClient, wechatLoginQr, type BotInstanceStatus } from '../bot-settings.ts'
 import type { ChannelId } from '../../../src/channels/setup-contract.ts'
 
 const props = defineProps<{ apiBase: string; projectId: string; active: boolean; available: boolean; compact?: boolean; requestedConnectionId?: string }>()
-const enabled = computed(() => props.active && props.available && !!props.projectId && privateCredentialTransport(props.apiBase))
+const transport = useBotSetupTransport(props)
+const enabled = computed(() => props.active && props.available && !!props.projectId && transport.value)
 const channels = ref<BotInstanceStatus[]>([])
 const platform = ref<ChannelId | ''>('')
 const selection = ref('')

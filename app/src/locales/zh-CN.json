@@ -4517,7 +4517,7 @@
   "View previous segment": "查看上一分段",
   "History": "历史",
   "Platform connection": "平台连接",
-  "Private connection setup requires an authorized Main administrator and HTTPS or loopback access.": "私密连接设置需要 Main 管理员授权，并通过 HTTPS 或本机回环地址访问。",
+  "Use the connected desktop workspace, HTTPS or loopback access to configure connections.": "请在已连接的桌面工作区中配置连接，或通过 HTTPS 或本机回环地址访问。",
   "Choose a platform": "选择平台",
   "Connection in this Project": "此项目的连接",
   "Choose an existing connection or create one": "复用已有连接或新建",

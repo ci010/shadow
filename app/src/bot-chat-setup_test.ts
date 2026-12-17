@@ -19,7 +19,7 @@ test('Chat mounts only compact private setup, keeps credentials out of ordinary 
   assert.match(chat, /<BotChatSetup :api-base="apiBase"/)
   assert.match(card, /<BotConnectionSetup v-if="request && !busy" :key="request.id".* compact/)
   assert.doesNotMatch(card, /ChannelsView|BotPackage|DiscordAccess/)
-  assert.match(card, /privateCredentialTransport\(props.apiBase\)/)
+  assert.match(card, /useBotSetupTransport\(props\)/)
   assert.match(card, /next.projectId === props.projectId && next.sessionId === props.sessionId/)
   assert.match(card, /onBeforeUnmount\(stop\)/)
   assert.doesNotMatch(editor, /Bind platform user|Start owner pairing/)
@@ -152,3 +152,35 @@ test('socket opens and restores the private card only for a matching invitation 
   await settleBotUi(); assert.equal(reads(), 3)
   assert.match(view.text(), /Private Bot connection/)
 })
+
+for (const mode of ['main', 'child'] as const) {
+  test(`${mode} desktop opens QQ setup in chat and settings only at its configured LAN Project`, async t => {
+    const { installationContextKey } = createRequire(import.meta.url)('./composables/useInstallationContext.ts')
+    const host = 'http://192.168.1.10:3000/shadow'
+    const scope = { apiBase: `${host}/projects/p/`, sessionId: 'web:topic' }
+    const start = shallowRef<ConversationStartState>({ ...scope, phase: 'socket', data: { botSetup: { pending: true } } })
+    const provide = new Map<symbol, unknown>([
+      [installationContextKey, shallowRef({ mode, mainWorkspace: mode === 'child', apiBase: host, mainConnection: 'connecting' })],
+      [conversationStartKey, start],
+      [Symbol.for('shadow.live-client-pool'), {}],
+    ])
+    const calls: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: URL | RequestInfo) => {
+      calls.push(String(url))
+      return Response.json(String(url).includes('/api/channels') ? { channels: [bot] } : { request: invitation() })
+    })
+    const props = { ...scope, projectId: 'p', active: true }
+    const chatView = mountBotUi(t, 'BotChatSetup.vue', { ...props, canSubmit: true }, { provide })
+    const settings = mountBotUi(t, 'BotConnectionSetup.vue', { ...props, available: true }, { provide })
+    await settleBotUi()
+    assert.match(chatView.text(), /Private Bot connection/)
+    assert.match(settings.text(), /Existing connection/)
+    assert.equal(calls.filter(url => url.includes('/api/channels')).length, 2)
+    assert.ok(calls.every(url => url.startsWith(scope.apiBase)))
+    const before = calls.length
+    settings.state.apiBase = `${host}/projects/other/`
+    await settleBotUi()
+    assert.equal(calls.length, before)
+    assert.doesNotMatch(settings.text(), /Existing connection/)
+  })
+}

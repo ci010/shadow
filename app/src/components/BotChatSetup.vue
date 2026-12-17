@@ -13,11 +13,12 @@ import { conversationStartKey } from '../conversation-start-context.ts'
 import { acquireInteractionRead } from '../interaction-resource.ts'
 import { isRecord } from '../folders-sidebar.ts'
 import { apiUrl } from '../api-url.ts'
-import { privateCredentialTransport } from '../credential-requests.ts'
+import { useBotSetupTransport } from '../composables/useBotSetupTransport.ts'
 import BotConnectionSetup from './BotConnectionSetup.vue'
 import { t } from '../i18n.ts'
 const props = defineProps<{ apiBase: string; projectId: string; sessionId: string; active: boolean; canSubmit: boolean }>()
-const enabled = computed(() => props.active && props.canSubmit && props.sessionId.startsWith('web:') && privateCredentialTransport(props.apiBase))
+const transport = useBotSetupTransport(props)
+const enabled = computed(() => props.active && props.canSubmit && props.sessionId.startsWith('web:') && transport.value)
 const start = inject(conversationStartKey, undefined)
 const scopedStart = computed(() => {
   const state = start?.value

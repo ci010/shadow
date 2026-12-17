@@ -4517,7 +4517,7 @@
   "View previous segment": "View previous segment",
   "History": "History",
   "Platform connection": "Platform connection",
-  "Private connection setup requires an authorized Main administrator and HTTPS or loopback access.": "Private connection setup requires an authorized Main administrator and HTTPS or loopback access.",
+  "Use the connected desktop workspace, HTTPS or loopback access to configure connections.": "Use the connected desktop workspace, HTTPS or loopback access to configure connections.",
   "Choose a platform": "Choose a platform",
   "Connection in this Project": "Connection in this Project",
   "Choose an existing connection or create one": "Choose an existing connection or create one",

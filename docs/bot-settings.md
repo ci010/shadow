@@ -40,7 +40,10 @@ See [directory BOTs](bots.md) for the source contract and deployment lifecycle.
 The existing `bot_setup.open` tool can invite an authorized owner/administrator
 **Web chat** to a scoped, expiring private connection card. Its fields submit to
 the authenticated Project API, not the model or ordinary conversation history.
-The card requires HTTPS or loopback transport. It is not an ordinary `ask` reply.
+Main and paired Child desktops can use both the card and Project Settings → Connections.
+In addition to HTTPS and loopback, the card accepts the exact desktop Project endpoint
+on a trusted LAN/VPN approved during pairing. HTTP does not encrypt credentials;
+prefer HTTPS. The card is not an ordinary `ask` reply.
 Do not request secrets in chat, ordinary questions, tool arguments, BOT source
 files, or invite URLs. QQ and Discord conversations cannot open the private card;
 continue credential entry in the owner's Web client instead. No channel owner
