@@ -1,22 +1,23 @@
 <template>
   <div ref="root" class="audio-input" @pointerenter="hoverEnter" @pointerleave="hoverLeave" @focusin="focusIn" @focusout="focusOut" @keydown.esc.stop="closePopup">
-    <button type="button" data-composer-microphone :data-keyboard-active="visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord" :disabled="disabled || loading || phase === 'processing'" :aria-label="canRecord && autoSend ? t(phase === 'idle' ? 'Record and send' : 'Stop and send') : t(phase === 'idle' ? 'Audio input' : 'Stop and transcribe')" :aria-expanded="panel || popup" aria-haspopup="dialog" :aria-controls="popupId" aria-keyshortcuts="Control+Shift" @click="click" @pointerdown="pointerDown" @pointercancel="cancel">
+    <button ref="microphone" type="button" data-composer-microphone :data-keyboard-active="visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord" :disabled="disabled || phase === 'processing'" :aria-disabled="disabled || loading || phase === 'processing'" :aria-busy="loading" :aria-label="canRecord && autoSend ? t(phase === 'idle' ? 'Record and send' : 'Stop and send') : t(phase === 'idle' ? 'Audio input' : 'Stop and transcribe')" :aria-expanded="panel || popup" aria-haspopup="dialog" :aria-controls="popupId" aria-keyshortcuts="Control+Shift" @click="click" @pointerdown="pointerDown" @pointercancel="cancel">
       <span v-if="canRecord && autoSend" class="audio-auto-send i-lucide-send" aria-hidden="true" />
       <span class="audio-mic-indicator" :class="`audio-mic-${phase}`" :data-audio-phase="phase" :style="{ '--audio-level': level }" aria-hidden="true"><span class="i-lucide-mic w-5 h-5" /></span>
     </button>
     <button v-if="entry !== 'setup' && phase === 'idle'" class="audio-touch-settings" type="button" :disabled="disabled" :aria-label="t('Change audio setup')" @click="openSettings"><span class="i-lucide-settings-2 w-3 h-3" aria-hidden="true" /></button>
-    <span v-if="loading" role="status">{{ t('Checking Project audio status…') }}</span>
+    <span v-if="loading && !panel" class="audio-state-sr" role="status">{{ t('Checking Project audio status…') }}</span>
     <span v-if="phase !== 'idle'" class="audio-state-sr" role="status" aria-live="polite">{{ t(phase === 'acquiring' ? 'Waiting for microphone…' : phase === 'recording' ? 'Recording…' : 'Processing audio…') }}</span>
     <button v-if="phase !== 'idle'" type="button" @click="cancel">{{ t('Cancel') }}</button>
     <span v-if="error" role="alert">{{ error }}</span>
     <span v-if="notice" role="status">{{ notice }}</span>
     <div v-if="provisional" class="audio-provisional" role="status"><small>{{ t('Provisional · buffered local transcription') }}</small><p>{{ provisional }}</p></div>
     <div v-if="panel || popup" :id="popupId" class="audio-setup" role="dialog" :aria-label="t('Audio input')">
+      <p v-if="loading" role="status">{{ t('Checking Project audio status…') }}</p>
       <template v-if="entry === 'remote-ready'">
         <p>{{ t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status?.asr.target, model: status?.asr.model }) }}</p>
-        <label><input type="checkbox" :checked="canRecord" @change="canRecord ? resetChoices() : (approvedRoute = status?.asr.routeToken)" />{{ t('Allow this service for this chat') }}</label>
+        <label @mousedown.self.prevent><input type="checkbox" :checked="canRecord" @change="canRecord ? resetChoices() : (approvedRoute = status?.asr.routeToken)" />{{ t('Allow this service for this chat') }}</label>
       </template>
-      <label v-if="canRecord"><input type="checkbox" :checked="autoSend" @change="autoSend = !autoSend" />{{ t('Send final text automatically in this chat') }}</label>
+      <label v-if="canRecord" @mousedown.self.prevent><input type="checkbox" :checked="autoSend" @change="autoSend = !autoSend" />{{ t('Send final text automatically in this chat') }}</label>
       <p v-if="canRecord && autoSend">{{ t('Busy chat or existing draft? Text stays in the composer.') }}</p>
       <template v-if="!panel">
         <p>{{ t('Click to record; click again to transcribe. Hold microphone or Ctrl+Shift to talk.') }}</p>
@@ -65,7 +66,15 @@ function hoverLeave() {
 }
 function focusIn() { clearTimeout(closeTimer); if (canPopup()) { popup.value = true; if (!canRecord.value) panel.value = true } }
 function focusOut(e: FocusEvent) { if (!root.value?.contains(e.relatedTarget as Node)) closePopup() }
-function openSettings() { if (!canPopup()) return; clearTimeout(hoverTimer); popup.value = false; panel.value = true; void refresh(true, true) }
+const microphone = ref<HTMLButtonElement>()
+function openSettings() {
+  if (!canPopup()) return
+  // Settings triggers may disappear during refresh. Keep focus on a stable, enabled
+  // control; click, hold and keyboard handlers already reject input while loading.
+  microphone.value?.focus?.({ preventScroll: true })
+  clearTimeout(hoverTimer); popup.value = false; panel.value = true
+  void refresh(true, true)
+}
 const level = ref(0), provisional = ref('')
 let stream: Awaited<ReturnType<typeof openAudioStream>> | undefined
 let streaming: Promise<void> | undefined

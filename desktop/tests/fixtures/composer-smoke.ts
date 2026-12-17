@@ -53,10 +53,24 @@ async function main() {
       assert.equal(await execute(`window.__composerFixture.sent.length`), 0)
       await type('')
       const mic = `document.querySelector('[data-composer-microphone]')`
-      await wait(`${mic}?.disabled === false`)
-      await execute(`${mic}.click()`)
-      await wait(`document.querySelector('.audio-setup')?.textContent.includes('test-asr')`)
-      await execute(`document.querySelector('.audio-setup input').click()`)
+      await wait(`${mic}?.getAttribute('aria-disabled') === 'false'`)
+      // DOM .click() bypasses the native pointer focus/blur sequence on refresh.
+      const clickControl = async (selector: string) => {
+        const point = await execute(`(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)} })()`)
+        window.webContents.sendInputEvent({ type: 'mouseMove', ...point })
+        window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point })
+        window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point })
+      }
+      // Offscreen Electron does not normally dispatch focusout when disabling a button.
+      window.webContents.debugger.attach('1.3')
+      await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      await execute(`${mic}.focus()`)
+      await clickControl('[data-composer-microphone]')
+      await wait(`${mic}.getAttribute('aria-busy') === 'true'`)
+      await wait(`${mic}.getAttribute('aria-busy') === 'false'`)
+      assert.equal(await execute(`document.activeElement === ${mic}`), true, 'a status refresh must not blur the microphone')
+      assert.equal(await execute(`document.querySelector('.audio-setup')?.textContent.includes('test-asr')`), true, 'the authorization panel must remain open')
+      await clickControl('.audio-setup label')
       await wait(`document.querySelectorAll('.audio-setup input').length === 2`)
       await execute(`document.querySelectorAll('.audio-setup input')[1].click()`)
       await execute(`${mic}.click()`)

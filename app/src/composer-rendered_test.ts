@@ -95,7 +95,10 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             const url=new URL(String(input),location.origin);
             if (!url.pathname.includes('/api/')) return nativeFetch(input,init);
             const json=(data,status=200) => Promise.resolve(Response.json(data,{status}));
-            if (${voice} && url.pathname.includes('/api/audio/')) return nativeFetch(input,init);
+            if (${voice} && url.pathname.includes('/api/audio/')) {
+              if (url.pathname.endsWith('/status')) await new Promise(resolve => setTimeout(resolve, 120));
+              return nativeFetch(input,init);
+            }
             if (url.pathname.endsWith('/audio/status')) return json({asr:{ready:true,route:'local'},tts:{ready:false,route:'local'}})
             if (url.pathname.endsWith('/summary')) return json({nodes:[],sessions:[
               {sessionId,mode:'session',segmentIndex:0,label:'Composer fixture'},
