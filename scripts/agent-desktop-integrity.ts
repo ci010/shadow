@@ -51,7 +51,7 @@ export async function verifyAgentDesktopAssets(root: string, platform = process.
   for (const file of target.files) {
     const path = join(directory, file)
     const entry = await lstat(path)
-    if (!entry.isFile() || entry.size === 0 || (platform !== 'win32' && (entry.mode & 0o111) === 0)
+    if (!entry.isFile() || entry.size === 0 || (process.platform !== 'win32' && platform !== 'win32' && (entry.mode & 0o111) === 0)
       || !/^[a-f0-9]{64}$/.test(manifest.files[file]) || agentDesktopHash(await readFile(path)) !== manifest.files[file]) {
       throw new Error(`Missing or invalid agent-desktop CLI asset: ${file}`)
     }

@@ -52,13 +52,14 @@ test('pnpm runner executes native and script entrypoints and propagates failures
 
 test('desktop development loads the optional root env file and passes it to child processes', async (t) => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  const args = manifest.scripts.dev.split(' ')
-  assert.deepEqual(args.slice(2), ['--import', 'tsx', 'scripts/desktop.ts', 'dev'])
+  assert.equal(manifest.scripts.dev, 'node scripts/dev.ts')
+  const { desktopDevArgs } = await import('./dev.ts')
+  const [envFlag, ...args] = desktopDevArgs(['--example'])
+  assert.deepEqual(args, ['--import', 'tsx', 'scripts/desktop.ts', 'dev', '--example'])
   for (const script of ['dev:server', 'dev:app', 'dev:docker', 'dev:docker:compose', 'desktop:dev']) {
     assert.equal(manifest.scripts[script], undefined, `${script} must not duplicate the dev entrypoint`)
   }
-  assert.equal(args[0], 'node')
-  assert.equal(args[1], '--env-file-if-exists=.env')
+  assert.equal(envFlag, '--env-file-if-exists=.env')
   await mkdir('.test-data', { recursive: true })
   const cwd = await mkdtemp(join(process.cwd(), '.test-data', 'desktop-env-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
@@ -70,14 +71,14 @@ test('desktop development loads the optional root env file and passes it to chil
     process.exit(child.status ?? 1);
   `
   await writeFile(join(cwd, '.env'), 'SHADOW_DOTENV_FIXTURE=synthetic-file-value\n')
-  assert.equal(await waitForExit(startNode([args[1], '-e', checkChild, 'synthetic-file-value'], {
+  assert.equal(await waitForExit(startNode([envFlag, '-e', checkChild, 'synthetic-file-value'], {
     cwd, env: { SHADOW_DOTENV_FIXTURE: undefined },
   })), 0)
-  assert.equal(await waitForExit(startNode([args[1], '-e', checkChild, 'synthetic-shell-value'], {
+  assert.equal(await waitForExit(startNode([envFlag, '-e', checkChild, 'synthetic-shell-value'], {
     cwd, env: { SHADOW_DOTENV_FIXTURE: 'synthetic-shell-value' },
   })), 0, 'Explicit environment values take precedence over .env')
   await rm(join(cwd, '.env'))
-  assert.equal(await waitForExit(startNode([args[1], '-e', 'process.exit(0)'], { cwd })), 0)
+  assert.equal(await waitForExit(startNode([envFlag, '-e', 'process.exit(0)'], { cwd })), 0)
 })
 
 test('Node subprocess launcher preserves the environment and reports failures', async () => {

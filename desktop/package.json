@@ -61,6 +61,7 @@
       "icon": "assets/icon.png",
       "category": "public.app-category.productivity",
       "identity": "-",
+      "signIgnore": ["/Contents/Resources/backend/dist/integrations/agent-desktop/artifacts/darwin-(arm64|x64)/agent-desktop(-macos-helper)?$"],
       "entitlements": "assets/entitlements.mac.plist",
       "entitlementsInherit": "assets/entitlements.mac.plist",
       "notarize": false,

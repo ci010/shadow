@@ -18,10 +18,13 @@ export async function prepareDevelopment(root: string, operations = {
   await operations.prepareDesktop(root)
 }
 
+export function desktopDevArgs(extra: string[]) {
+  return ['--env-file-if-exists=.env', '--import', 'tsx', 'scripts/desktop.ts', 'dev', ...extra]
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = fileURLToPath(new URL('../', import.meta.url))
   process.chdir(root)
   await prepareDevelopment(root)
-  await manageChildren([startNode(['--env-file-if-exists=.env', '--import', 'tsx',
-    'scripts/desktop.ts', 'dev', ...process.argv.slice(2)])]).wait()
+  await manageChildren([startNode(desktopDevArgs(process.argv.slice(2)))]).wait()
 }

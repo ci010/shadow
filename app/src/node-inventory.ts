@@ -1,3 +1,4 @@
+import type { ShadowDesktopApi } from './desktop-bootstrap.ts'
 import { t } from './i18n.ts'
 import type { NodeInventoryEntry, NodeInventoryResponse } from '../../src/cluster/node-inventory.ts'
 import { validateExecutionSupport, validateWorkdirAdvertisement, type WorkdirAdvertisement } from '../../src/execution/workdir-contracts.ts'
@@ -52,7 +53,7 @@ export async function fetchNodeInventory(
   mode: 'main' | 'child' | 'client',
   signal: AbortSignal,
   request: typeof fetch = fetch,
-  childControl = globalThis.window?.shadowDesktop?.childLocal,
+  childControl: ShadowDesktopApi['childLocal'] = globalThis.window?.shadowDesktop?.childLocal,
 ): Promise<NodeInventoryResponse> {
   if (mode === 'client') throw new Error(t('Device administration is not available to mobile clients.'))
   if (mode === 'child') {

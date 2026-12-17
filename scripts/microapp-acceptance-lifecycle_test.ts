@@ -89,7 +89,7 @@ test('isolated JavaScript-only fixture reaches separate review and explicit owne
       })
       assert.doesNotMatch(policy, /Execution Budget|ends CREATION|ends AUTHOR TESTING/)
       const testingReady = messages.some(message => message.role === 'user' &&
-        contentText(message.content).includes('The post-review testing question selected continue'))
+        contentText(message.content).includes('microapp.testing.ready'))
       if (testingReady) {
         assert.equal(calls, 8)
         return { content: 'Synthetic author turn ended without tests. No runtime pass or report is claimed.', toolCalls: [] }
@@ -193,17 +193,11 @@ test('isolated JavaScript-only fixture reaches separate review and explicit owne
       const testingRequest = JSON.parse(await readFile(join(output, 'testing-request.json'), 'utf8'))
       assert.equal(testing.phase, 'testing')
       assert.equal(Date.parse(testing.deadlineAt) - Date.parse(testingRequest.requestedAt), 10 * 60_000)
-      const [asking] = await waitFile('apps.json', appRecordSchema.strip().array(), apps =>
-        apps[0]?.acceptance?.status === 'asking' && !!apps[0].acceptance.decisionRequestId)
-      assert.equal(calls, 7, 'Requesting testing alone never resumes the author')
-      const answer = { ...exact, requestId: asking.acceptance!.decisionRequestId, option: 'Continue runtime testing' }
-      const staleAnswer = await control('answer-testing', { ...answer, requestId: 'stale-request' })
-      assert.equal(staleAnswer.done, false)
-      assert.match(staleAnswer.error ?? '', /stale/)
-      assert.equal(calls, 7, 'A stale question never grants testing permission')
-      assert.equal((await control('answer-testing', answer)).done, true)
+      // The owner's exact-revision testing request grants permission directly, without a second question.
       const apps = await waitFile('apps.json', appRecordSchema.strip().array(), apps => !!apps[0]?.acceptance?.authorTurn?.finishedAt)
+      assert.equal(apps[0].id, exact.appId)
       const acceptance = apps[0].acceptance
+      assert.equal(acceptance?.revision, exact.revision)
       assert.ok(acceptance?.authorTurn)
       assert.equal(acceptance.decision, 'user')
       assert.equal(acceptance.authorTurn.outcome, 'completed')

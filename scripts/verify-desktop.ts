@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { cp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { verifyAgentDesktopAssets } from './agent-desktop-integrity.ts'
 import { verifyReleaseManifest } from './release-manifest.ts'
 import { ARIA2_VERSION, aria2Executable } from './aria2-package.ts'
 import { desktopTarget } from './desktop-target.ts'
@@ -41,6 +42,8 @@ async function inspectBackendTree(sample: string): Promise<void> {
 
 try {
   // Never execute an unverified package, including the Node-mode runtime probe.
+  // Signing must preserve the official CLI and helper hashes checked at runtime.
+  await verifyAgentDesktopAssets(join(packaged, target.resourcesRelativePath, 'backend', 'dist'), target.platform, target.arch)
   await verifyReleaseManifest(packaged, repository)
   if (target.platform === 'darwin') {
     stage = 'macOS small-icon encoding'

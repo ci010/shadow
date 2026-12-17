@@ -23,7 +23,8 @@ test('Electron main bundle loads without startup and sandbox preload stays stand
     const names = ['app', 'BrowserWindow', 'clipboard', 'desktopCapturer', 'dialog', 'ipcMain', 'Menu',
       'nativeImage', 'Notification', 'powerMonitor', 'session', 'shell', 'Tray', 'utilityProcess']
     const electron = pathToFileURL(join(root, 'electron-mock.js')).href
-    await writeFile(join(root, 'electron-mock.js'), names.map(name => `export const ${name} = {};`).join('\n'))
+    await writeFile(join(root, 'electron-mock.js'), [...names.map(name => `export const ${name} = {};`),
+      'export const protocol = { registerSchemesAsPrivileged() {} };'].join('\n'))
     execFileSync(process.execPath, ['--input-type=module', '-e', `
       import { registerHooks } from 'node:module';
       registerHooks({ resolve(specifier, context, next) {
