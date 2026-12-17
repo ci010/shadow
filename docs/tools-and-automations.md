@@ -248,8 +248,17 @@ Workflows or Automations update the feature and the Workflow together. Inspect
 effective enablement, pending runs, check times, safe errors and the latest delta
 selection counts. These are current runtime facts, not historical model usage.
 A missing preflight means there is no sample yet. At the 200-source snapshot
-limit, automatic deltas can update existing topics but skip additions that won't
-fit (`atCapacity`); they never discard unrelated evidence to make room.
+limit, `rotations` counts eligible replacements (not commits); `atCapacity` counts
+sources still unable to fit. An incoming standalone chat or linked Work with
+verified human activity within 21 days can replace an unchanged idle chat
+inactive for more than seven days and at least a day older. When a standalone
+chat becomes Work the host can reuse that same unprotected slot. Work already
+in the snapshot, busy sessions, ambiguous or
+shared evidence, planned/in-progress cards and missing human timestamps are
+protected. The host checks both sides at commit and swaps only as part of a
+validated presentation patch. It never deletes a conversation, Work record or
+local preference. Client-only preferences are not visible to the server: a
+hidden or renamed group is not guaranteed to retain its identity if it disappears.
 
 Standalone candidates are live, evidence-readable Web chat roots in this Project,
 not cold history, delegated executions or bot conversations. Explicit Work remains
@@ -1355,9 +1364,13 @@ view does not rewrite historical records or inspect prompts to classify them.
 
 ### Read-only automation profiling
 
-Selected Automation details show a refreshable rolling 24-hour measurement and current frequency policy. Ordinary conversations expose on-demand Statistics in the conversation diagnosis panel: rolling 24 hours and conversation total, own versus including exact descendants (overlapping, not additive). `GET /api/sessions/:key/profile` and `GET /api/automations/:id/profile` adapt the same persisted source-event usage aggregation. Existing read/search tools expose `v:stats/project`, `v:stats/sessions/<URL-encoded logical ID>` and `v:stats/automations/<URL-encoded feature ID>` in the owning Project; discovery lists metadata without scanning logs. Read `v:skills/profiling` for interpretation and examples. There is no dedicated profiling tool or mandatory agent prompt injection. Reads do not invoke a provider, change frequency, schedule work, or run a profiling agent.
+Automation statistics in Workflows show rolling 24-hour, 7-day or 30-day measurements and current frequency policy. The automation profile endpoint accepts `?period=24h` (default), `?period=7d` or `?period=30d`. The same windows are available through a path suffix, e.g. `v:stats/automations/learning%3Aencapsulator/7d`. Nonempty daily rows use UTC start dates; the first and last days may be partial. Ordinary conversations expose on-demand Statistics in the conversation diagnosis panel: rolling 24 hours and conversation total, own versus including exact descendants (overlapping, not additive). `GET /api/sessions/:key/profile` and `GET /api/automations/:id/profile` adapt the same persisted source-event usage aggregation. Existing read/search tools expose `v:stats/project`, `v:stats/sessions/<URL-encoded logical ID>` and `v:stats/automations/<URL-encoded feature ID>` in the owning Project; discovery lists metadata without scanning logs. Read `v:skills/profiling` for interpretation and examples. There is no dedicated profiling tool or mandatory agent prompt injection. Reads do not invoke a provider, change frequency, schedule work, or run a profiling agent.
 
-The UTC half-open window is `[asOf - 24h, asOf)`. Run counts use exact persisted automation metadata (or explicitly recognized legacy source addresses), run start time and current execution/organization status. Full/delta run counts distinguish organizer modes. Provider/token counts use persisted `model_usage` source events completed within that window, including exact child lineage in the same Project. Every distinct provider-chat event counts once; failure or missing usage remains an unknown-usage call. Known zero is zero; no known usage is null. Assistant context snapshots and cached-token breakdowns are not added to usage. Provider transport retries are not separate provider-chat calls.
+The UTC half-open window is `[asOf - period, asOf)`. Run counts use exact persisted automation metadata (or explicitly recognized legacy source addresses), run start time and current execution/organization status. Full/delta run counts distinguish organizer modes. Provider/token counts use persisted `model_usage` source events completed within that window, including exact child lineage in the same Project. Every distinct provider-chat event counts once; failure or missing usage remains an unknown-usage call. Known zero is zero; no known usage is null. Assistant context snapshots and cached-token breakdowns are not added to usage. Provider transport retries are not separate provider-chat calls.
+
+`executionOutcomes` is independent of `learningOutcomes` (one receipt per attempt, or unknown), and of organizer outcomes including committed partial runs. `runs` retains the legacy mixed status for compatibility. `learningBatches` joins selected attempts to distinct non-excluded Project ledger batches; it reports their current acknowledgement, retry/recovery and saved artifact, event and evaluation counts. Recovered means acknowledged after more than one attempt. These are current snapshots of batches touched in the period, not a count of new files, publications or successful reuse. A file updated in two batches can count twice. Backlog is current across all dates, with parked included in pending. Counts across overlapping periods are not additive.
+
+`scheduleActivity` observes scheduler handlers on return, error or cancellation, including manual triggers and retries, not timer ticks or unique Workflow runs. A normal return may be idle; `delivered` and `buffered` are subsets, not independent model runs. Existing-session turns share that conversation's usage; never attribute the entire chat to the schedule. The Project's `stats.sqlite` retains these small counters (feature, time, result only) for 31 days with hourly cleanup on write. This supplemental history starts on upgrade or index rebuild, not from the bounded Workflow list. `since` and `partial` flag incomplete observation; missing data cannot prove inactivity. It does not change admission, retry or cancellation.
 
 Tool counts are distinct persisted tool-result IDs, not every nested or interrupted tool invocation. Historical missing telemetry, unreported usage, missing cached/reasoning breakdowns, durations and costs are explicit limitations. Totals are known subtotals, not estimated budgets or quality scores. Source reads stop at 100,000 records and visibly mark lower-bound counts if capped. No prompt, raw error or private configuration fields are returned.
 

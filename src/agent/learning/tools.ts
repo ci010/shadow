@@ -1,3 +1,4 @@
+import { remaining as remainingWork, dispositions, remainingParameter, dispositionsParameter } from './encapsulation.ts'
 import { artifactReconciliations } from './ledger.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { LEARNING_RECEIPT_RECORDED } from './receipt.ts'
@@ -71,6 +72,7 @@ const resultSchema = z.object({
   status: z.enum(['applied', 'no_change', 'partial', 'blocked', 'draft_only']), summary: text,
   pendingCandidates: pendingCandidates.optional(), resolutions: candidateResolutions.optional(),
   artifactReconciliations: artifactReconciliations.optional(),
+  remaining: remainingWork.optional(), dispositions: dispositions.optional(),
 }).strict()
 
 const pendingParameter = { type: 'array', maxItems: 4, items: { type: 'object', properties: { path: { type: 'string' }, correction: { type: 'string', maxLength: 1200 }, action: { type: 'string', maxLength: 1200 }, conditions: { type: 'string', maxLength: 1200 }, evidence: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'object', properties: { sessionId: { type: 'string' }, physicalId: { type: 'string' }, offset: { type: 'integer' }, end: { type: 'integer' } }, required: ['sessionId', 'physicalId', 'offset', 'end'], additionalProperties: false } } }, required: ['path', 'correction', 'action', 'conditions', 'evidence'], additionalProperties: false }, description: 'Reflector partial/blocked/draft_only only: bounded unsaved corrections, next action, conditions and exact assigned message evidence. Not published content. Omission retains earlier candidates.' }
@@ -78,6 +80,15 @@ const resolutionsParameter = { type: 'array', maxItems: 4, items: { type: 'objec
 
 export class LearningTools {
   private readonly wikiReads = new Map<string, Map<string, string>>()
+  private readonly targetReads = new Map<string, Map<string, string>>()
+  private rememberTarget(batch: LearningBatch, sessionId: string, path: string, revision: string): void {
+    if (batch.pipeline !== 'encapsulator' || !batch.encapsulationPending?.some(item => item.path === path)) return
+    for (const id of this.targetReads.keys()) if (id !== sessionId) this.targetReads.delete(id)
+    const reads = this.targetReads.get(sessionId) ?? new Map<string, string>()
+    if (revision) reads.set(path, revision)
+    else reads.delete(path)
+    this.targetReads.set(sessionId, reads)
+  }
   private tail: Promise<unknown> = Promise.resolve()
   constructor(private readonly runtime: LearningRuntime) {}
   private serial<T>(action: () => Promise<T>): Promise<T> {
@@ -191,7 +202,10 @@ export class LearningTools {
       const file = projectStoragePath(this.runtime.sessions.workspace, path)
       const current = existsSync(file) ? readFileSync(file, 'utf8') : ''
       const currentRevision = current ? fingerprint(current) : ''
-      if (args.action === 'read') return JSON.stringify({ path, revision: currentRevision, content: current })
+      if (args.action === 'read') {
+        this.rememberTarget(batch, context.sessionId, path, current.trim() ? currentRevision : '')
+        return JSON.stringify({ path, revision: currentRevision, content: current })
+      }
       const sources = batch.sources.length ? batch.sources.map(source => source.sessionId) : batch.inputEvents.map(log => log.origin)
       if (args.evidence.some(id => !sources.includes(id))) throw new Error('Decision evidence must come from the assigned learning batch.')
       if (args.evaluation !== 'new' && !current) throw new Error('Read an existing decision before evaluating it.')
@@ -243,6 +257,7 @@ export class LearningTools {
       const store = this.runtime.skillStore
       const current = store.read(args.name)
       const currentContent = current.files['SKILL.md']?.toString() ?? ''
+      if (args.action === 'read') this.rememberTarget(batch, context.sessionId, `skills/${args.name}/SKILL.md`, currentContent.trim() ? current.revision ?? '' : '')
       if (args.action === 'read') return JSON.stringify({ name: args.name, revision: current.revision ?? '', content: currentContent,
         contentLength: currentContent.length, limits: skillLimits,
         maintenance: { headroom: LEARNED_SKILL_MAX_LENGTH - currentContent.trim().length,
@@ -282,6 +297,7 @@ export class LearningTools {
     description: 'Submit the learning outcome once all work is finished. Runtime verifies recorded artifacts/logs. no_change needs a reason and no effects. Session completion alone does not acknowledge learning.',
     parameters: { type: 'object', properties: {
       status: { type: 'string', enum: ['applied', 'no_change', 'partial', 'blocked', 'draft_only'] },
+      remaining: remainingParameter, dispositions: dispositionsParameter,
       pendingCandidates: pendingParameter,
       resolutions: resolutionsParameter,
       artifactReconciliations: { type: 'array', maxItems: 4, description: 'Reflector only: after fresh read_wiki, explicitly attest a historical Wiki artifact is retained or superseded by current content. Never restores old content. Supply exact memory/path, priorRevision, currentRevision, outcome and source-grounded reason.', items: { type: 'object', properties: { path: { type: 'string' }, priorRevision: { type: 'string' }, currentRevision: { type: 'string' }, outcome: { type: 'string', description: 'retained or superseded' }, reason: { type: 'string' } }, required: ['path', 'priorRevision', 'currentRevision', 'outcome', 'reason'], additionalProperties: false } },
@@ -332,9 +348,17 @@ export class LearningTools {
       if (args.status === 'applied' && batch.pipeline === 'reflector' && batch.artifacts.length && !batch.events.length) {
         throw new Error('Record a provenance-bearing log for the direct memory changes before reporting applied.')
       }
-      if (args.status === 'applied' || args.status === 'no_change' || reconciliations.length) await this.runtime.verify({ ...batch, artifactReconciliations: reconciliations }, false, context.signal)
+      const attested = args.dispositions?.map(entry => {
+        if (entry.outcome === 'published') return entry
+        const readRevision = this.targetReads.get(context.sessionId)?.get(entry.path)
+        if (!readRevision) throw new Error('Disposition requires fresh target read of the exact nonempty skill or decision in this attempt.')
+        return { ...entry, readRevision }
+      })
+      if (args.status === 'applied' || args.status === 'no_change' || reconciliations.length) await this.runtime.verify({ ...batch, encapsulationDispositions: attested, artifactReconciliations: reconciliations }, false, context.signal)
       context.signal.throwIfAborted()
-      this.runtime.ledger.propose(batch.id, args.status, args.summary, candidates, resolutions, reconciliations)
+      this.runtime.ledger.propose(batch.id, args.status, args.summary, candidates, resolutions, reconciliations,
+        { remaining: args.remaining, dispositions: attested })
+      this.targetReads.delete(context.sessionId)
       this.wikiReads.delete(context.sessionId)
       return LEARNING_RECEIPT_RECORDED
     }),

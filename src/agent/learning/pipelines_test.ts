@@ -1093,6 +1093,7 @@ for (const oldStatus of ['partial', 'blocked'] as const) test(`explicit correcti
   assert.throws(() => f.runtime.queueCorrection(request), /already queued/)
   const restarted = new LearningLedger(workspace, 'a')
   assert.equal(restarted.batch(batch.id).correctionRecovery?.admitted, false)
+  assert.equal(restarted.profileBatches('encapsulator')[0].parked, false)
   assert.equal(restarted.batch(batch.id).proposal!.status, oldStatus)
   assert.deepEqual(restarted.logsFor('encapsulator', batch.inputEvents), [])
   assert.equal(restarted.pending('soulReflector', true), undefined)
@@ -1181,4 +1182,181 @@ test('queued target revision drift closes visibly without dispatch or fabricated
   assert.match(retained.correctionRecovery!.closedReason!, /review required/)
   assert.equal(retained.state, 'pending')
   assert.equal(retained.attempts.length, 0)
+}))
+
+
+test('encapsulation reserves publication and corrective receipt after a read burst; retry resolves exactly the unsaved target', async () => withTempWorkspace(async workspace => {
+  const skills = new SkillsManager(workspace)
+  const f = fixture(workspace, 0, skills)
+  const log = { id: 'input', path: 'memory/events/day.jsonl', origin: 'fixture', when: 'then', who: 'fixture', what: 'Correction' }
+  const batch = f.runtime.ledger.create('encapsulator', [], [log])
+  const path = 'skills/first/SKILL.md'
+  const item = { inputId: log.id, path, next: 'Fix the exception for silent responses' }
+  const draft = (name: string) => ({ name, action: 'save', revision: '', content: `---\nname: ${name}\ndescription: Experimental example\n---\nVerify response. Source: synthetic.` })
+  const id = 'cron:burst'
+  f.runtime.ledger.bind(batch.id, id)
+  f.records.set(id, { sessionId: id, projectId: 'a', segmentIndex: 0 })
+  const base = new Tools(workspace)
+  base.register(f.tools.skill); base.register(f.tools.result)
+  const ctx = f.context(id)
+  const tools = ctx.tools = new SessionTools(base, workspace, ['learned_skill', 'learning_result'])
+  tools.setTrustedLimits(LEARNING_LIMITS.encapsulator)
+  tools.reserveReceipt('learning_result')
+  for (let i = 0; i < 20; i++) assert.match(String(await tools.execute('learned_skill', { action: 'read', name: 'first' }, ctx)), /headroom/)
+  assert(tools.needsSaveBoundary)
+  assert.match(String(await tools.execute('learned_skill', { action: 'check', name: 'first' }, ctx)), /Exploration limit/)
+  tools.restrictToSaving()
+  assert.match(String(await tools.execute('learned_skill', { action: 'read', name: 'first' }, ctx)), /saving boundary/)
+  for (const name of ['first', 'second']) assert.match(String(await tools.execute('learned_skill', draft(name), ctx)), /discoverable/)
+  assert.match(String(await tools.execute('learned_skill', draft('third'), ctx)), /receipt capacity/)
+  assert.match(String(await tools.execute('learning_result', { status: 'no_change', summary: 'wrong' }, ctx)), /persisted effects/)
+  tools.restrictToReceipt('learning_result')
+  const receipt = await tools.execute('learning_result', { status: 'partial', summary: 'Still missing one exception', remaining: [item] }, ctx)
+  assert.equal(f.runtime.ledger.complete(batch.id).status, 'partial', String(receipt))
+  const runtime = new LearningRuntime(f.sessions, 'a', skills)
+  const retry = new LearningTools(runtime)
+  const view = runtime.ledger.profileBatches('encapsulator')[0]
+  assert.equal(view.artifacts, 2)
+  view.attempts.pop()
+  assert.deepEqual(runtime.ledger.profileBatches('encapsulator')[0].attempts, [id])
+  const dispositions = [{ path, outcome: 'published', reason: 'New exception verified' }]
+  f.onRun(async attempt => {
+    const context = f.context(attempt)
+    assert.match(f.started.at(-1)!.task!, /Fix the exception/)
+    await assert.rejects(retry.result.execute({ status: 'applied', summary: 'already saved' }, context), /Unresolved encapsulation/)
+    await assert.rejects(retry.result.execute({ status: 'applied', summary: 'wrong revision', dispositions }, context), /new same-target/)
+    await assert.rejects(retry.result.execute({ status: 'partial', summary: 'duplicate', remaining: [item] }, context), /retained automatically/)
+    await assert.rejects(retry.result.execute({ status: 'partial', summary: 'bad id', remaining: [{ ...item, inputId: 'unknown' }] }, context), /assigned inputId/)
+    const read = JSON.parse(await retry.skill.execute({ action: 'read', name: 'first' }, context))
+    await retry.skill.execute({ action: 'patch', name: 'first', revision: read.revision, match: 'Verify response.', replacement: 'Verify response except silent mode.' }, context)
+    await retry.result.execute({ status: 'applied', summary: 'Done', dispositions }, context)
+  })
+  await runtime.run('encapsulator', signal())
+  const done = runtime.ledger.batch(batch.id)
+  assert.equal(done.state, 'done')
+  assert.equal(done.artifacts.length, 2)
+  assert.equal(done.encapsulationPending, undefined)
+  assert.deepEqual(done.encapsulationDispositions, dispositions)
+  assert.deepEqual(runtime.ledger.logsFor('encapsulator', [log]), [])
+}))
+
+
+test('receiptless interruption rebuilds deduplicated audit gaps; crashed admissions never renew the cap', async t => withTempWorkspace(async workspace => {
+  const f = fixture(workspace, 0)
+  const batch = f.runtime.ledger.create('encapsulator', [], [])
+  f.runtime.ledger.bind(batch.id, 'cron:lost')
+  f.records.set('cron:lost', { sessionId: 'cron:lost', projectId: 'a', segmentIndex: 0 })
+  const calls = [1, 2].flatMap((i): ChatMessage[] => [
+    { role: 'assistant', content: '', tool_calls: [{ id: String(i), type: 'function', function: { name: 'learned_skill', arguments: JSON.stringify({ action: 'save', name: 'missing', content: 'not-for-replay' }) } }] },
+    { role: 'tool', tool_call_id: String(i), content: 'Error: Learning work budget exhausted' },
+  ])
+  t.mock.method(f.sessions, 'getHistory', async (id: string) => id === 'cron:lost' ? { messages: calls, total: calls.length } : { messages: [], total: 0 })
+  const runtime = new LearningRuntime(f.sessions, 'a')
+  await runtime.recover()
+  const tools = new LearningTools(runtime)
+  f.onRun(async attempt => {
+    assert.equal(f.started[0].task!.match(/learned_skill:missing/g)?.length, 1)
+    assert.doesNotMatch(f.started[0].task!, /not-for-replay/)
+    await assert.rejects(tools.result.execute({ status: 'no_change', summary: 'all done' }, f.context(attempt)), /Unresolved learning tool failure/)
+    await tools.result.execute({ status: 'partial', summary: 'Still missing' }, f.context(attempt))
+  })
+  await assert.rejects(runtime.run('encapsulator', signal()), /partial: Still missing/)
+  assert.equal(runtime.ledger.profileBatches('encapsulator')[0].parked, false)
+  runtime.ledger.bind(batch.id, 'cron:third')
+  const restarted = new LearningRuntime(f.sessions, 'a')
+  await restarted.recover()
+  const view = restarted.ledger.profileBatches('encapsulator')[0]
+  assert.equal(view.parked, true)
+  assert.equal(view.attempts.length, 3)
+  assert.equal(restarted.ledger.pending('encapsulator', true), undefined)
+  assert.throws(() => restarted.ledger.queueCorrection({ batchId: batch.id, target: 'missing', revision: 'a'.repeat(64),
+    correction: 'Synthetic correction', evidence: ['v:memory/topics/fixture.md'], changed: 'New evidence' }), /three deferrals/)
+  restarted.ledger.exclude(batch.id, 'fixture')
+  assert.deepEqual(restarted.ledger.profileBatches('encapsulator'), [])
+}))
+
+
+test('interrupted success does not retire carried items or turn partial into acknowledgement', async () => withTempWorkspace(async workspace => {
+  const ledger = new LearningLedger(workspace, 'a')
+  const path = 'skills/unfinished/SKILL.md'
+  const input = { id: 'one', path: 'memory/events/day.jsonl', origin: 'fixture', when: 'then', who: 'fixture', what: 'Correction' }
+  const batch = ledger.create('encapsulator', [], [input])
+  ledger.bind(batch.id, 'cron:initial')
+  ledger.propose(batch.id, 'partial', 'deferred target', undefined, undefined, undefined,
+    { remaining: [{ inputId: input.id, path, next: 'Check current evidence' }] })
+  ledger.complete(batch.id)
+  ledger.bind(batch.id, 'cron:proposed')
+  const dispositions = [{ path, outcome: 'duplicate' as const, reason: 'Same current guidance' }]
+  assert.throws(() => ledger.propose(batch.id, 'no_change', 'Already covered', undefined, undefined, undefined, { dispositions }), /fresh target read/)
+  ledger.propose(batch.id, 'no_change', 'Already covered', undefined, undefined, undefined,
+    { dispositions: [{ ...dispositions[0], readRevision: 'a'.repeat(64) }] })
+  const f = fixture(workspace, 0)
+  await f.runtime.recover()
+  const reopened = f.runtime.ledger
+  assert.equal(reopened.outcome('cron:initial')?.status, 'partial')
+  assert.equal(reopened.outcome('cron:proposed')?.status, 'blocked')
+  assert.equal(reopened.batch(batch.id).state, 'pending')
+  reopened.bind(batch.id, 'cron:retry')
+  assert.equal(reopened.batch(batch.id).encapsulationPending?.[0].path, path)
+  assert.throws(() => reopened.propose(batch.id, 'no_change', 'Omitted pending work'), /Unresolved encapsulation/)
+}))
+
+for (const kind of ['skill', 'decision'] as const) test(`encapsulation ${kind}: exact fresh read required, drift blocks proposal and restart acknowledgement`, async () => withTempWorkspace(async workspace => {
+  const skills = new SkillsManager(workspace)
+  const f = fixture(workspace, 0, skills)
+  const name = 'test-target'
+  const path = kind === 'skill' ? `skills/${name}/SKILL.md` : `memory/decisions/${name}.md`
+  const input = { id: 'source', path: 'memory/events/day.jsonl', origin: 'fixture', when: 'then', who: 'fixture', what: 'Correction' }
+  const ledger = f.runtime.ledger
+  const batch = ledger.create('encapsulator', [], [input])
+  const tool = kind === 'skill' ? f.tools.skill : f.tools.memory
+  const update = async (value: string) => {
+    if (kind === 'skill') {
+      const store = f.runtime.skillStore!
+      await store.save(name, { 'SKILL.md': `---\nname: ${name}\ndescription: Synthetic example\n---\n${value}` }, store.read(name).revision, false, signal())
+    } else {
+      await mkdir(projectStoragePath(workspace, 'memory/decisions'), { recursive: true })
+      await writeFile(projectStoragePath(workspace, path), value)
+    }
+  }
+  const initial = 'cron:old', attempt = 'cron:current'
+  for (const sessionId of [initial, attempt]) f.records.set(sessionId, { sessionId, projectId: 'a', segmentIndex: 0, executionStatus: 'completed' })
+  ledger.bind(batch.id, initial)
+  await f.tools.result.execute({ status: 'partial', summary: 'Target pending', remaining: [{ path, next: 'Recheck earlier guidance', inputId: input.id }] }, f.context(initial))
+  ledger.complete(batch.id)
+  ledger.bind(batch.id, attempt)
+  const ctx = f.context(attempt)
+  const entry = { path, outcome: 'duplicate', reason: 'Covered by earlier guidance' }
+  const result = (override = {}) => f.tools.result.execute({ status: 'no_change', summary: 'No change', dispositions: [{ ...entry, ...override }] }, ctx)
+  await assert.rejects(result(), /fresh target read/)
+  await assert.rejects(result({ readRevision: 'a'.repeat(64) }), /readRevision/)
+  await tool.execute({ action: 'read', name }, ctx)
+  await assert.rejects(result({ outcome: 'unsupported' }), /fresh target read/)
+  await update('first version')
+  await tool.execute({ action: 'read', name: 'other' }, ctx)
+  await assert.rejects(result({ outcome: 'superseded' }), /fresh target read/)
+  await tool.execute({ action: 'read', name }, ctx)
+  await update('second version')
+  await assert.rejects(result(), /Disposition target changed/)
+  await tool.execute({ action: 'read', name }, ctx)
+  await result()
+  assert(ledger.batch(batch.id).encapsulationDispositions?.[0].readRevision)
+  await update('third version')
+  const restarted = new LearningRuntime(f.sessions, 'a', skills)
+  await restarted.recover()
+  assert.equal(restarted.ledger.batch(batch.id).state, 'pending')
+  assert.equal(restarted.ledger.batch(batch.id).encapsulationPending?.[0].path, path)
+  assert.match(restarted.ledger.outcome(attempt)!.summary, /Disposition target changed/)
+  const retry = new LearningTools(restarted)
+  const final = 'cron:retry'
+  f.records.set(final, { sessionId: final, projectId: 'a', segmentIndex: 0, executionStatus: 'completed' })
+  restarted.ledger.bind(batch.id, final)
+  const receipt = { status: 'no_change', summary: 'Already covered', dispositions: [entry] }
+  await assert.rejects(retry.result.execute(receipt, f.context(final)), /fresh target read/)
+  await (kind === 'skill' ? retry.skill : retry.memory).execute({ action: 'read', name }, f.context(final))
+  await retry.result.execute(receipt, f.context(final))
+  const stable = new LearningRuntime(f.sessions, 'a', skills)
+  await stable.recover()
+  assert.equal(stable.ledger.batch(batch.id).state, 'done')
+  assert.equal(stable.ledger.outcome(final)!.status, 'no_change')
 }))

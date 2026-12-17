@@ -1,3 +1,4 @@
+import { checkpoint, attestedDispositions, prepareCheckpoint, remaining } from './encapsulation.ts'
 import { MaintenanceGate } from './maintenance-gate.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { correctionRequest, correctionRecovery, type CorrectionRequest } from './recovery.ts'
@@ -52,6 +53,8 @@ const batchSchema = z.object({
   candidateResolutions: candidateResolutions.optional(),
   artifactReconciliations: artifactReconciliations.optional(),
   correctionRecovery: correctionRecovery.optional(),
+  encapsulationPending: checkpoint.optional(),
+  encapsulationDispositions: attestedDispositions.optional(),
   excluded: z.string().optional(),
   retry: z.object({ attempts: z.number().int().nonnegative(), notBefore: z.number().nonnegative(), paused: z.string().optional() }).optional(),
   proposal: outcomeSchema.optional(), evaluated: z.array(z.string()), error: z.string().optional(),
@@ -139,7 +142,7 @@ export class LearningLedger {
     new MaintenanceGate(this.workspace).assertReadable(`skills/${request.target}/SKILL.md`)
     const batch = this.required(request.batchId)
     if (batch.pipeline !== 'encapsulator' || batch.state !== 'pending' || batch.excluded
-      || (batch.retry?.attempts ?? 0) < 3) throw new Error('Correction recovery requires a parked encapsulator batch')
+      || (batch.retry?.attempts ?? 0) < 3) throw new Error('Correction recovery requires a parked encapsulator batch with three deferrals')
     if (this.state.batches.some(b => b.pipeline === 'encapsulator' && b.state === 'running')) throw new Error('Encapsulator is running; queue after it settles')
     if (batch.correctionRecovery) throw new Error('Correction recovery already queued or spent; retained for review')
     const allowed = new Set(batch.inputEvents.flatMap(log => log.refs ?? []))
@@ -160,9 +163,22 @@ export class LearningLedger {
   private correctionDue(batch: LearningBatch): boolean {
     return batch.pipeline === 'encapsulator' && !!batch.correctionRecovery && !batch.correctionRecovery.admitted && !batch.correctionRecovery.closedReason
   }
+  private exhausted(batch: LearningBatch): boolean {
+    // Count admissions too: abort, crash or lost defer must not renew a run.
+    return (batch.retry?.attempts ?? 0) >= 3 || batch.pipeline === 'encapsulator' && batch.attempts.length >= 3
+  }
+  private parked(batch: LearningBatch): boolean {
+    return batch.state === 'pending' && this.exhausted(batch) && !this.canContinueCandidates(batch) && !this.correctionDue(batch)
+  }
+  profileBatches(pipeline: Pipeline) {
+    return this.state.batches.filter(batch => batch.pipeline === pipeline && !batch.excluded).map(batch => ({
+      createdAt: batch.createdAt, attempts: [...batch.attempts], state: batch.state, parked: this.parked(batch),
+      artifacts: batch.artifacts.length, events: batch.events.length, evaluated: batch.evaluated.length,
+    }))
+  }
   pending(pipeline: Pipeline, dueOnly = false, predicate: (batch: LearningBatch) => boolean = () => true): LearningBatch | undefined {
     return structuredClone(this.state.batches.filter(batch => batch.pipeline === pipeline && batch.state !== 'done' && !batch.excluded && predicate(batch)
-      && (!dueOnly || batch.state === 'running' || (((batch.retry?.attempts ?? 0) < 3 || this.canContinueCandidates(batch) || this.correctionDue(batch)) && (batch.retry?.notBefore ?? 0) <= Date.now())))
+      && (!dueOnly || batch.state === 'running' || (!this.parked(batch) && (batch.retry?.notBefore ?? 0) <= Date.now())))
       .sort((a, b) => Number(this.correctionDue(b)) - Number(this.correctionDue(a)) || (a.retry?.notBefore ?? 0) - (b.retry?.notBefore ?? 0))[0])
   }
   /** Selection frontier reserves failed work without acknowledging it. */
@@ -175,7 +191,7 @@ export class LearningLedger {
     const attempts = (batch.retry?.attempts ?? 0) + 1
     batch.retry = { attempts, notBefore: Date.now() + (retryable
       ? Math.min(3_600_000, 60_000 * 2 ** Math.min(attempts - 1, 6)) : 3_600_000) }
-    if (attempts >= 3 && !this.canContinueCandidates(batch)) {
+    if (this.parked(batch)) {
       batch.retry.paused = 'Automatic retry limit reached; evidence and effects retained. Manual /learn may retry.'
     }
     this.save()
@@ -243,7 +259,7 @@ export class LearningLedger {
     const batch = this.required(id)
     if (batch.excluded) throw new Error('Learning batch is excluded')
     if (batch.correctionRecovery?.admitted || batch.correctionRecovery?.closedReason) throw new Error('Correction recovery admission already spent; review required')
-    this.core().claim(id, sessionId); delete batch.proposal
+    this.core().claim(id, sessionId); delete batch.proposal; delete batch.encapsulationDispositions
     if (batch.correctionRecovery) batch.correctionRecovery.admitted = true
     // Spend at admission, including manual admission, so interruption/restart cannot
     // renew the extra opportunity. Selection alone (before dispatch) spends nothing.
@@ -264,8 +280,15 @@ export class LearningLedger {
     if (!batch.events.some(item => item.id === log.id)) batch.events.push(logSchema.parse(log))
     this.save()
   }
-  propose(id: string, status: LearningOutcome['status'], summary: string, candidates?: z.infer<typeof pendingCandidates>, resolutions?: z.infer<typeof candidateResolutions>, reconciliations?: z.infer<typeof artifactReconciliations>): void {
+  propose(id: string, status: LearningOutcome['status'], summary: string, candidates?: z.infer<typeof pendingCandidates>, resolutions?: z.infer<typeof candidateResolutions>, reconciliations?: z.infer<typeof artifactReconciliations>,
+    work?: { remaining?: z.infer<typeof remaining>; dispositions?: z.infer<typeof attestedDispositions> }): void {
     const batch = this.required(id)
+    const success = status === 'applied' || status === 'no_change'
+    const pending = prepareCheckpoint(batch, success, work?.remaining, work?.dispositions)
+    // A proposed success can still fail audit or be interrupted. Retain its
+    // pending items until verified completion, including across restart.
+    if (!success && pending?.length) batch.encapsulationPending = pending
+    if (work?.dispositions?.length) batch.encapsulationDispositions = work.dispositions
     if (reconciliations !== undefined) batch.artifactReconciliations = artifactReconciliations.parse(reconciliations)
     if (resolutions !== undefined) batch.candidateResolutions = candidateResolutions.parse(resolutions)
     if (candidates !== undefined) batch.pendingCandidates = pendingCandidates.parse(candidates)
@@ -279,8 +302,11 @@ export class LearningLedger {
     if (!outcome) throw new Error('Learning result was not submitted')
     const sessionId = batch.attempts.at(-1)
     if (!sessionId) throw new Error('Learning batch has no execution')
+    const success = outcome.status === 'applied' || outcome.status === 'no_change'
+    if (success) prepareCheckpoint(batch, true, undefined, batch.encapsulationDispositions)
     this.state.outcomes[sessionId] = outcome
-    if (outcome.status === 'applied' || outcome.status === 'no_change') {
+    if (success) {
+      delete batch.encapsulationPending
       if (batch.pipeline !== 'reflector') {
         this.state.consumed[batch.pipeline] = [...new Set([
           ...this.state.consumed[batch.pipeline], ...batch.inputEvents.map(log => log.id),

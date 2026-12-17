@@ -1,13 +1,75 @@
 import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionState } from '../sessions/session-store.ts'
 import type { CronService } from './service.ts'
-import { resolveAutomationSession, SYSTEM_AUTOMATIONS, type LearningOutcome } from './contracts.ts'
-import type { AutomationProfile, AutomationProfilePolicy } from './profile-contract.ts'
+import { LEARNING_AUTOMATIONS, resolveAutomationSession, SYSTEM_AUTOMATIONS, type AutomationSessionRef, type LearningOutcome } from './contracts.ts'
+import type { AutomationPeriod, AutomationProfile, AutomationProfilePolicy, LearningBatches, LearningReceipts, ScheduleActivity } from './profile-contract.ts'
+
+export const PERIOD_DAYS = { '24h': 1, '7d': 7, '30d': 30 } as const
+export function isAutomationPeriod(value: string): value is AutomationPeriod { return Object.hasOwn(PERIOD_DAYS, value) }
+
+type Pipeline = keyof typeof LEARNING_AUTOMATIONS
+interface BatchSnapshot {
+  createdAt: string; attempts: string[]; state: 'pending' | 'running' | 'done'; parked: boolean
+  artifacts: number; events: number; evaluated: number
+}
+interface ProfileSources {
+  batches?(pipeline: Pipeline): BatchSnapshot[]
+  schedule?(id: string, from: number, asOf: number): ScheduleActivity | undefined
+}
+
+function batchTotals(rows: BatchSnapshot[], selected: Set<string>): LearningBatches {
+  const totals: LearningBatches = {
+    touched: 0, acknowledged: 0, retried: 0, recovered: 0, artifacts: 0, events: 0, evaluated: 0,
+    unfinishedWithWrites: 0, backlog: { pending: 0, running: 0, parked: 0 },
+  }
+  const { backlog } = totals
+  for (const row of rows) {
+    if (row.state !== 'done') {
+      backlog[row.state]++
+      if (row.parked) backlog.parked++
+      if (!backlog.oldestAt || Date.parse(row.createdAt) < Date.parse(backlog.oldestAt)) backlog.oldestAt = row.createdAt
+    }
+    if (!row.attempts.some(id => selected.has(id))) continue
+    totals.touched++
+    if (row.state === 'done') totals.acknowledged++
+    else if (row.artifacts || row.events) totals.unfinishedWithWrites++
+    if (row.attempts.length > 1) {
+      totals.retried++
+      if (row.state === 'done') totals.recovered++
+    }
+    // The ledger replaces revisions by path within a batch. Attempt receipts are cumulative, never additive.
+    totals.artifacts += row.artifacts
+    totals.events += row.events
+    totals.evaluated += row.evaluated
+  }
+  return totals
+}
+
+const emptyRuns = (): AutomationProfile['runs'] => ({ total: 0, completed: 0, failed: 0, partial: 0, cancelled: 0, running: 0, unknown: 0, full: 0, delta: 0 })
+const emptyReceipts = (): LearningReceipts => ({ applied: 0, no_change: 0, partial: 0, blocked: 0, draft_only: 0, unknown: 0 })
+type Day = NonNullable<AutomationProfile['daily']>[number]
+
+/** Preserve the original mixed run counts for older clients; receipt and execution axes are independent. */
+function countRun(bucket: Pick<Day, 'runs' | 'learningOutcomes'>, ref: AutomationSessionRef,
+  execution: SessionState['executionStatus'], receipt: LearningOutcome | undefined) {
+  const { runs, learningOutcomes } = bucket
+  runs.total++
+  if (ref.config?.organizationMode) runs[ref.config.organizationMode]++
+  if (learningOutcomes) learningOutcomes[receipt?.status ?? 'unknown']++
+  if (ref.legacy) runs.unknown++
+  else if (execution === 'failed' || execution === 'cancelled') runs[execution]++
+  else if (ref.organization?.status === 'partial' || receipt?.status === 'partial') runs.partial++
+  else if (execution === 'completed' && ref.config?.source === 'learning' && !receipt) runs.unknown++
+  else if (execution === 'completed') runs.completed++
+  else if (['running', 'waiting', 'pending'].includes(execution ?? '')) runs.running++
+  else runs.unknown++
+}
 
 /** Automation adapter over the shared persisted session usage source; HTTP and virtual reads agree. */
 export class AutomationProfileService {
   constructor(private cron: CronService, private sessions: SessionManager, readonly projectId: string,
     private policy?: AutomationProfilePolicy, private now: () => number = Date.now,
-    private learningOutcome?: (sessionId: string) => LearningOutcome | undefined) {}
+    private learningOutcome?: (sessionId: string) => LearningOutcome | undefined, private sources: ProfileSources = {}) {}
   async featureIds(): Promise<string[]> {
     const ids = new Set([...this.cron.listJobs().map(job => job.id), ...Object.values(SYSTEM_AUTOMATIONS).map(job => job.id)])
     for (const state of await this.sessions.automationFeatureStates()) {
@@ -16,53 +78,71 @@ export class AutomationProfileService {
     }
     return [...ids]
   }
-  async query(featureId: string, signal?: AbortSignal): Promise<AutomationProfile | undefined> {
+  async query(featureId: string, signal?: AbortSignal, period: AutomationPeriod = '24h'): Promise<AutomationProfile | undefined> {
     if (typeof featureId !== 'string' || !featureId.trim() || featureId.length > 128) throw new TypeError('Invalid automation feature')
+    if (!isAutomationPeriod(period)) throw new TypeError('Invalid automation period')
     if (featureId === 'system:work-observer') return undefined
+    signal?.throwIfAborted()
     const records = (await this.sessions.listHistoryStates({ jobId: featureId })).flatMap(state => {
       if (!state || state.projectId !== this.projectId) return []
       const automation = resolveAutomationSession(state)
       return automation?.jobId === featureId && automation.config?.agentType !== 'work-observer' ? [{ state, automation }] : []
     })
+    signal?.throwIfAborted()
     const job = this.cron.listJobs().find(job => job.id === featureId)
-    const system = Object.values(SYSTEM_AUTOMATIONS).some(job => job.id === featureId)
-    if (!job && !system && !records.length) return undefined
-    const asOf = this.now(), from = asOf - 86_400_000
-    const runs: AutomationProfile['runs'] = { total: 0, completed: 0, failed: 0, partial: 0, cancelled: 0, running: 0, unknown: 0, full: 0, delta: 0 }
-    const executionOutcomes:NonNullable<AutomationProfile['executionOutcomes']>={completed:0,failed:0,cancelled:0,running:0,unknown:0}
-    const organizationOutcomes:AutomationProfile['organizationOutcomes']=featureId===SYSTEM_AUTOMATIONS.organizer.id?{completed:0,partial:0,running:0,unknown:0,committedRuns:0,patches:0,coveredCount:0}:undefined
+    const organizer = featureId === SYSTEM_AUTOMATIONS.organizer.id
+    if (!job && !organizer && !records.length) return undefined
+    const asOf = this.now(), from = asOf - PERIOD_DAYS[period] * 86_400_000
+    const pipeline = (Object.keys(LEARNING_AUTOMATIONS) as Pipeline[]).find(key => LEARNING_AUTOMATIONS[key].id === featureId)
+    const selected = new Set<string>()
+    const totals = { runs: emptyRuns(), learningOutcomes: pipeline ? emptyReceipts() : undefined }
+    const days = new Map<string, Day>()
+    const executionOutcomes = { completed: 0, failed: 0, cancelled: 0, running: 0, unknown: 0 }
+    const organizationOutcomes = organizer ? { completed: 0, partial: 0, running: 0, unknown: 0, committedRuns: 0, patches: 0, coveredCount: 0 } : undefined
     for (const { state, automation } of records) {
       const started = Date.parse(automation.startedAt)
-      if (!(started >= from && started < asOf)) continue
-      runs.total++
-      const execution=state.executionStatus
-      if(execution==='completed'||execution==='failed'||execution==='cancelled')executionOutcomes[execution]++
-      else if(['running','waiting','pending'].includes(execution??''))executionOutcomes.running++
+      if (!(started >= from && started < asOf) || selected.has(state.sessionId)) continue
+      selected.add(state.sessionId)
+      const date = new Date(started).toISOString().slice(0, 10)
+      const day: Day = days.get(date) ?? { date, runs: emptyRuns(), ...(pipeline && { learningOutcomes: emptyReceipts() }), ...(organizer && { committedRuns: 0 }) }
+      days.set(date, day)
+      const execution = state.executionStatus
+      const receipt = !automation.legacy && automation.config?.source === 'learning' ? this.learningOutcome?.(state.sessionId) : undefined
+      countRun(totals, automation, execution, receipt)
+      countRun(day, automation, execution, receipt)
+      if (execution === 'completed' || execution === 'failed' || execution === 'cancelled') executionOutcomes[execution]++
+      else if (['running', 'waiting', 'pending'].includes(execution ?? '')) executionOutcomes.running++
       else executionOutcomes.unknown++
-      if(organizationOutcomes){
-        const outcome=automation.organization
-        organizationOutcomes[outcome?.status??'unknown']++
-        if(outcome){organizationOutcomes.patches+=outcome.patches;organizationOutcomes.coveredCount+=outcome.coveredCount;if(outcome.patches>0)organizationOutcomes.committedRuns++}
+      if (organizationOutcomes) {
+        const outcome = automation.organization
+        organizationOutcomes[outcome?.status ?? 'unknown']++
+        if (outcome) {
+          organizationOutcomes.patches += outcome.patches ?? 0
+          organizationOutcomes.coveredCount += outcome.coveredCount ?? 0
+          if (outcome.patches > 0) {
+            organizationOutcomes.committedRuns++
+            day.committedRuns = (day.committedRuns ?? 0) + 1
+          }
+        }
       }
-      if (automation.config?.organizationMode) runs[automation.config.organizationMode]++
-      if (automation.legacy) runs.unknown++
-      else if (state.executionStatus === 'failed' || state.executionStatus === 'cancelled') runs[state.executionStatus]++
-      else if (automation.organization?.status === 'partial' || automation.config?.source === 'learning' && this.learningOutcome?.(state.sessionId)?.status === 'partial') runs.partial++
-      else if (state.executionStatus === 'completed' && automation.config?.source === 'learning' && !this.learningOutcome?.(state.sessionId)) runs.unknown++
-      else if (state.executionStatus === 'completed') runs.completed++
-      else if (['running', 'waiting', 'pending'].includes(state.executionStatus ?? '')) runs.running++
-      else runs.unknown++
     }
+    const learningBatches = pipeline && this.sources.batches ? batchTotals(this.sources.batches(pipeline), selected) : undefined
+    const scheduleActivity = organizer ? undefined : this.sources.schedule?.(featureId, from, asOf)
     // Include events from older runs still active within the window, not only new runs.
     const usage = await this.sessions.getAutomationUsage(records.map(record => record.state.sessionId), from, asOf, signal)
-    const organizationScopes: AutomationProfile['organizationScopes'] = featureId === SYSTEM_AUTOMATIONS.organizer.id ? {} : undefined
+    const organizationScopes: AutomationProfile['organizationScopes'] = organizer ? {} : undefined
     if (organizationScopes) for (const mode of ['full', 'delta'] as const) {
-      const selected = records.filter(record => record.automation.config?.organizationMode === mode)
-      organizationScopes[mode] = await this.sessions.getAutomationUsage(selected.map(record => record.state.sessionId), from, asOf, signal)
+      const scoped = records.filter(record => record.automation.config?.organizationMode === mode)
+      organizationScopes[mode] = await this.sessions.getAutomationUsage(scoped.map(record => record.state.sessionId), from, asOf, signal)
     }
-    const frequency = this.policy?.(featureId) ?? (job ? { kind: 'schedule' as const, description: job.schedule, scope: 'configured_job' as const, schedule: job.schedule }
-      : { kind: 'unknown' as const, description: 'Current runtime policy unavailable; historical snapshots are not current frequency.', scope: 'historical_unknown' as const })
-    return { featureId, window: { from: new Date(from).toISOString(), asOf: new Date(asOf).toISOString(), timezone: 'UTC', semantics: 'events_completed_in_window_runs_started_in_window' }, frequency, runs, usage, executionOutcomes, ...(organizationOutcomes?{organizationOutcomes}:{}), ...(organizationScopes ? { organizationScopes } : {}),
+    const frequency: AutomationProfile['frequency'] = this.policy?.(featureId) ?? (job
+      ? { kind: 'schedule', scope: 'configured_job', description: job.schedule, schedule: job.schedule }
+      : { kind: 'unknown', scope: 'historical_unknown', description: 'Current runtime policy unavailable; historical snapshots are not current frequency.' })
+    return {
+      featureId, period, window: { from: new Date(from).toISOString(), asOf: new Date(asOf).toISOString(), timezone: 'UTC', semantics: 'events_completed_in_window_runs_started_in_window' },
+      frequency, enabled: job ? job.enabled !== false : frequency.organizer?.enabled, sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
+      ...totals, daily: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)), usage, executionOutcomes,
+      learningBatches, organizationOutcomes, organizationScopes, scheduleActivity,
       coverage: usage.coverage === 'partial' || usage.scanLimitReached || usage.untrackedSessions || usage.unknownUsageCalls ? 'partial' : usage.trackedSessions ? 'complete' : 'unknown',
       limitations: [...(usage.scanLimitReached ? ['Source scan capped at 100,000 records; all displayed counts and known tokens are lower bounds.'] : []), 'Provider calls are persisted provider.chat completions, including failures; transport retries are not separate calls.',
         'Tool calls count distinct persisted tool result IDs; interrupted calls without a result and nested direct tool invocations may be absent.',

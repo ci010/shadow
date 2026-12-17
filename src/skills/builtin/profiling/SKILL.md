@@ -13,7 +13,8 @@ Use existing read/search capabilities only, when someone requests statistics. Th
 - `search({handler: "glob", path: "v:stats", query: "**"})` lists metadata without scanning event history.
 - `read("v:stats/project")` gives the Project total and rolling 24h summary.
 - Read a returned `v:stats/sessions/<URL-encoded logical session ID>` for this conversation's own and including-descendants statistics. Use the logical ID, not a physical segment ID. For example `web:example` becomes `web%3Aexample`.
-- Read `v:stats/automations/<URL-encoded feature ID>` for an automation's aggregation, frequency and run outcomes, such as `system%3Awork-organizer`.
+- Read `v:stats/automations/<URL-encoded feature ID>` for rolling 24h, or append `/7d` or `/30d`, e.g. `v:stats/automations/learning%3Aencapsulator/7d`. Daily buckets use UTC run start dates; partial edge dates and overlapping windows are not separate whole days.
+- Compare execution status with organizer commits or learning receipts separately. Batch totals count current results once per batch touched by those attempts; backlog spans all dates. Neither persistence nor a receipt proves later use. `scheduleActivity` counts scheduler handler returns/errors since instrumentation, including idle checks; delivery to an existing conversation is not a model completion. Do not attribute the entire conversation to the schedule.
 
 Reads compute bounded source-record aggregates on demand. Normal read line paging applies. Discovery and grep expose path descriptions, not computed totals; read the exact returned path for metrics.
 

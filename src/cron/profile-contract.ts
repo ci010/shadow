@@ -9,15 +9,40 @@ export interface AutomationFrequency {
     registered: boolean; enabled: boolean; running: boolean; pendingRuns: number
     lastCheckedAt?: string; nextAutomaticAt?: string
     lastAutomaticError?: 'organization_delta_check_failed' | 'organization_execution_failed'
-    preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; hierarchyPending: boolean }
+    preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; hierarchyPending: boolean }
   }
 }
 export type { UsageMetrics as AutomationUsageMetrics } from '../sessions/profile-contract.ts'
 import type { UsageMetrics as AutomationUsageMetrics } from '../sessions/profile-contract.ts'
+export type AutomationPeriod = '24h' | '7d' | '30d'
+/** Receipt counts are per attempt; missing receipts are not no-change. */
+export interface LearningReceipts {
+  applied: number; no_change: number; partial: number; blocked: number; draft_only: number; unknown: number
+}
+/** One current ledger snapshot per distinct non-excluded batch with an attempt in the period. */
+export interface LearningBatches {
+  touched: number; acknowledged: number; retried: number; recovered: number
+  artifacts: number; events: number; evaluated: number; unfinishedWithWrites: number
+  /** Current backlog across all dates, not limited to the selected period. */
+  backlog: { pending: number; running: number; parked: number; oldestAt?: string }
+}
+/** Completed scheduler handler attempts only, measured since instrumentation, not model sessions. */
+export interface ScheduleActivity {
+  since: string; partial: boolean; attempts: number; returned: number; failed: number; cancelled: number
+  delivered: number; buffered: number; lastAt?: string
+}
 export interface AutomationProfile {
   featureId: string
   window: { from: string; asOf: string; timezone: 'UTC'; semantics: 'events_completed_in_window_runs_started_in_window' }
   frequency: AutomationFrequency
+  period?: AutomationPeriod
+  enabled?: boolean
+  sessionMode?: 'existing' | 'fresh'
+  scheduleActivity?: ScheduleActivity
+  learningOutcomes?: LearningReceipts
+  learningBatches?: LearningBatches
+  /** Nonempty UTC start-date buckets only. First and last dates can be partial. */
+  daily?: Array<{ date: string; runs: AutomationProfile['runs']; committedRuns?: number; learningOutcomes?: LearningReceipts }>
   runs: { total: number; completed: number; failed: number; partial: number; cancelled: number; running: number; unknown: number; full: number; delta: number }
   usage: AutomationUsageMetrics
   /** Independent of execution failure/cancellation; committed progress is never a success-rate rewrite. */

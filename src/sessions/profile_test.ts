@@ -45,6 +45,15 @@ test('stats discovery is cheap, aggregate-only, encoded and Project-authorized',
   const content = await handlers.read('sessions/web%3Aroot', context)
   assert.equal(JSON.parse(content).sessionId, 'web:root')
   assert.ok(!content.includes('configuration'))
+  const stats = createStatsHandler(f.manager, () => topics, service, {
+    query: async (featureId: string, _signal: AbortSignal, period: string) => ({ featureId, period }),
+  } as unknown as AutomationProfileService)
+  const week = await stats.read('automations/learning%3Areflector/7d', context)
+  assert.deepEqual(JSON.parse(week), { featureId: 'learning:reflector', period: '7d' })
+  for (const path of ['sessions/web%3Aroot/7d', 'automations/id/365d', 'automations/id/7d/extra']) {
+    await assert.rejects(async () => stats.read(path, context), /Invalid/)
+  }
+  await assert.rejects(async () => stats.read('automations/id/30d', { ...context, projectId: 'other' }), /Project/)
 })
 
 test('session profile HTTP uses context authorization, escaped IDs and Project isolation', async () => {

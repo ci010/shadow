@@ -1,4 +1,20 @@
 import type { AutomationSummary } from './automations.ts'
+import type { WorkflowDefinition } from './workflows.ts'
+import { scheduleNodeDelivery } from '../../src/cron/delivery.ts'
+
+/** Existing-session schedules have no fresh automation catalog entry. Require the
+ * current host definition, its source and its admitted job to agree. */
+export function existingScheduleId(definition: WorkflowDefinition, jobs: readonly AutomationSummary[]): string | undefined {
+  const { id, source, nodes } = definition
+  const jobId = source.id
+  if (source.kind !== 'schedule' || id !== `schedule:${jobId}` || nodes.length !== 1
+    || !jobId.trim() || jobId === '.' || jobId === '..' || jobId.length > 128 || /[\u0000-\u001f\u007f]/.test(jobId)) return
+  const node = nodes[0]!
+  const job = node.job as Record<string, unknown> | undefined
+  if (scheduleNodeDelivery(node)?.kind !== 'session' || job?.id !== jobId || job.program || job.botWake) return
+  if (jobs.some(item => automationWorkflowId(item) === id || item.id === jobId && automationWorkflowId(item))) return
+  return jobId
+}
 
 /** Catalog identity, not titles, run-session targets or a recent-runs approximation. */
 export function automationWorkflowId(job: AutomationSummary): string | undefined {

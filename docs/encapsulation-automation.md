@@ -207,6 +207,52 @@ rewrite is introduced. These instructions improve model planning, not enforce a
 successful candidate/save by request seven: an uncooperative model, missing evidence,
 conflict, invalid draft or provider error can still leave partial/blocked work.
 
+### Enforced saving boundary and bounded continuation
+
+Under the standard 8/24/192000 policy, exploration (including search, skill
+checks and generic writes) cannot spend the final four calls or 68,000 UTF-8
+argument bytes. This leaves room for two typical lesson saves plus two concise
+receipt attempts. Only `learned_skill` save/patch and `learning_memory` save can
+use the publication reserve; they must leave two calls and 16,000 bytes for
+`learning_result`. These are aggregate reserves, not guaranteed individual sizes:
+a large patch, JSON escaping or a large receipt can use multiple ordinary calls'
+worth of bytes. A rejected receipt still costs a call; the last inference is
+still terminal, not a promise of a second inference for corrections.
+
+At the seventh inference or earlier when the exploration pool is spent, the
+host narrows the tools to those saves and receipts. At eight only the receipt
+remains. The registry also checks actions, including calls omitted from the
+advertised tool list. No extra requests, automatic writes or inferred success.
+
+On partial/blocked/draft_only, `learning_result.remaining` can record up to eight
+open targets: exact `skills/<slug>/SKILL.md` or `memory/decisions/<slug>.md`
+path, an assigned `inputId`, and a bounded `next` action. One item per path;
+omission retains it. These are untrusted notes, not instructions, saved drafts,
+proof of coverage or permissions. On ordinary retry the host reconstructs
+unresolved save keys and read ranges from attempt history, even without a
+receipt. The prompt includes a bounded deduplicated preview, original inputs,
+prior effects and remaining items. Check current evidence/revisions before
+repair; do not replay successful saves. No model intent can be recovered for
+items never attempted or reported. Explicit queued correction takes precedence
+and retains its original one-admission, evidence and revision checks.
+
+Verified success must resolve every carried path in `dispositions`. Published
+requires a matching artifact with a different revision from the checkpoint;
+duplicate, superseded and unsupported require a reason and a fresh exact-target
+`learned_skill read` or `learning_memory read` in this attempt. The host records
+the read revision (not supplied by the model) and rechecks it at receipt,
+settlement and restart recovery. Empty, missing, changed or unverified targets
+stay open; use partial rather than inferring duplication from absence. Re-read
+changed targets or publish supported work before retrying success. Explanations
+are model judgments, not host proof of semantic correctness. Dispositions cannot
+bypass unresolved tool failures or effect verification. Open items survive an
+interrupted success proposal. Only verified completion consumes the original
+batch, never an individual partial. The v1 fields are optional on older journals.
+Encapsulation stops automatic retries after three admissions **or** three
+deferrals, including interruptions that lost a defer. No reset for incremental
+progress, repeated paths, restarts or new input; no automatic revival of parked
+work. Existing cooldown, fresh-work fairness and manual routes still apply.
+
 Real disposable edit-store tests cover oversized/stale rejection without effects,
 a valid direct replacement on the last available work tool call, discovery and
 receipt after work capacity is exhausted. JSONL and SQLite session-loop tests drive
@@ -395,7 +441,10 @@ unfinished reflector. `changed` records a review explanation, not a host-verifie
 claim that deployment occurred. Unsupported new evidence scope must be reviewed
 separately rather than smuggled into this request.
 
-Only an unexcluded pending encapsulator batch already at >=3 deferrals qualifies.
+Automatic retries stop for pending encapsulation after three admissions **or**
+three deferrals. Explicit correction authority is narrower: the original three
+recorded deferrals and an unexcluded pending encapsulator batch are still required.
+A crash-only admission cap does not itself grant a correction slot.
 Requests retain the original failure/proposal and target, correction, evidence,
 revision and change explanation. Existing reservations, attempts, retry counts,
 artifacts and input IDs are not reset, cloned or acknowledged. Duplicate requests

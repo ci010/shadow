@@ -1,7 +1,7 @@
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { TopicService } from '../sessions/topics.ts'
 import type { SessionProfileService } from '../sessions/profile.ts'
-import type { AutomationProfileService } from '../cron/profile.ts'
+import { isAutomationPeriod, type AutomationProfileService } from '../cron/profile.ts'
 import { resolveAutomationSession } from '../cron/contracts.ts'
 import type { VirtualFsHandler, VirtualFsListHandler } from './virtual-fs.ts'
 /** Aggregate-only Project metadata. Discovery never scans event logs. */
@@ -15,7 +15,7 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
     const rows = (await sessions.listHistoryStates()).filter(row => row.projectId === profiles.projectId)
     const ids = new Set(await automations.featureIds())
     for (const row of rows) { const state = row; const automation = state && resolveAutomationSession(state); if (automation) ids.add(automation.jobId) }
-    return [{ name: 'usage', content: 'Calendar usage and first streamed answer text latency.' }, { name: 'project', content: 'Current Project aggregate usage: rolling 24h and total.' }, ...rows.map(row => ({ name: `sessions/${encodeURIComponent(row.sessionId)}`, content: 'Logical conversation usage: own and including descendants, rolling 24h and total.' })), ...[...ids].map(id => ({ name: `automations/${encodeURIComponent(id)}`, content: 'Automation feature aggregate, rolling 24h.' }))]
+    return [{ name: 'usage', content: 'Calendar usage and first streamed answer text latency.' }, { name: 'project', content: 'Current Project aggregate usage: rolling 24h and total.' }, ...rows.map(row => ({ name: `sessions/${encodeURIComponent(row.sessionId)}`, content: 'Logical conversation usage: own and including descendants, rolling 24h and total.' })), ...[...ids].map(id => ({ name: `automations/${encodeURIComponent(id)}`, content: 'Automation outcomes and usage, rolling 24h; append /7d or /30d for history.' }))]
   }
   return {
     list: async (context) => {
@@ -37,7 +37,7 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
           ...(context.admin && indexed ? ['- `v:stats/memory-recall` — Top successful Memory reads, split by source (admin only).'] : []),
           '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage summary (tokens, cache hit rate, tool calls), e.g. `v:stats/sessions/web%3Aexample`.',
           '- `v:stats/sessions/<URL-encoded logical ID>/requests` — Recent per-request model call metrics (time, model, input/cached/output tokens, cacheHitRate, durationMs).',
-          '- `v:stats/automations/<URL-encoded feature ID>` — Automation feature aggregate (rolling 24h), e.g. `v:stats/automations/system%3Awork-organizer`.',
+          '- `v:stats/automations/<URL-encoded feature ID>` — Rolling 24h. Append `/7d` or `/30d` for history, e.g. `v:stats/automations/learning%3Areflector/7d`. Daily rows use UTC session starts; scheduler attempts count handler returns/errors, not model sessions. Learning receipts count attempts; batch totals count current results of distinct touched batches; backlog is current, all dates.',
         ]
         return lines.join('\n')
       }
@@ -60,15 +60,17 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
         if (!requests) throw new Error('Unknown current-Project statistics.')
         return JSON.stringify({ sessionId: id, limit: 50, requests }, null, 2)
       }
-      const match = /^(sessions|automations)\/([^/]+)$/.exec(path)
-      if (!match) throw new Error('Invalid stats path.')
+      const match = /^(sessions|automations)\/([^/]+)(?:\/([^/]+))?$/.exec(path)
+      const period = match?.[3] ?? '24h'
+      if (!match || (match[1] === 'sessions' && match[3]) || !isAutomationPeriod(period)) throw new Error('Invalid stats path.')
       let id: string
       try { id = decodeURIComponent(match[2]!) } catch { throw new Error('Invalid encoded stats ID.') }
       if (!id || /[\/\\\x00-\x1f]/.test(id) || id === '.' || id === '..') throw new Error('Invalid stats ID.')
-      const result = match[1] === 'sessions' ? await profiles.query(id, context.signal) : await automations.query(id, context.signal)
+      const result = match[1] === 'sessions' ? await profiles.query(id, context.signal) : await automations.query(id, context.signal, period)
       if (!result) throw new Error('Unknown current-Project statistics.')
       const { limitations: _limitations, ...compactResult } = result
-      return JSON.stringify(compactResult, null, 2)
+      // Long daily series otherwise hide the totals above the default 200-line read window.
+      return JSON.stringify(compactResult, null, period === '24h' ? 2 : undefined)
     },
   }
 }

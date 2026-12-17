@@ -10,6 +10,32 @@ import type { Tool } from '../tools/tool.ts'
 export type OrganizationTopic = { key: string; sequence: number; changedAt: string; title: string; definition: string; parentKey?: string; summary?: string; observation?: { sessionId: string }; sessionCompleted?: boolean }
 
 export type OrganizationMode = 'full' | 'delta'
+const CAPACITY = 200
+const DAY = 86_400_000
+const RECENT_MS = 21 * DAY
+const PROTECTED_MS = 7 * DAY
+// This is a host-only reservation, not a prune selector exposed to the model.
+type Rotation = { incomingAt: number; victim: OrganizationTopic; victimAt: number; activity: string; conversion?: boolean }
+
+/** Never split shared evidence or remove a card from an unrelated group.
+ * Client-local pins, hides and aliases aren't observable here. Keep identities
+ * on surviving groups/nodes; the backing sessions and preferences are untouched. */
+function protectedSessions(snapshot: ProjectFocusSnapshot) {
+  const protectedIds = new Set<string>()
+  for (const group of snapshot.result.groups) for (const card of group.cards ?? []) {
+    const sessions = new Set(card.sources.map(source => source.sessionId))
+    for (const id of sessions) {
+      if (!group.topicKeys.includes(`session:${id}`)) {
+        // Legacy or Work-backed evidence: mapping the card to a removable
+        // member is ambiguous. Neither side of this reference can be rotated.
+        protectedIds.add(id)
+        for (const key of group.topicKeys) if (key.startsWith('session:')) protectedIds.add(key.slice(8))
+      }
+      if (sessions.size > 1 || card.state === 'in_progress' || card.state === 'planned') protectedIds.add(id)
+    }
+  }
+  return protectedIds
+}
 export const ORGANIZATION_TOOLS = ['organization_read', 'organization_patch', 'organization_finish'] as const
 const readSchema=z.object({key:z.string().optional(),offset:z.number().int().min(0).optional(),rootOffset:z.number().int().min(0).optional(),memberOffset:z.number().int().min(0).optional()}).strict()
 const finishSchema=z.object({partial:z.boolean().optional(),pruneTopicKeys:z.array(z.string().min(1).max(600)).max(30).default([])}).strict()
@@ -33,7 +59,7 @@ const stableId = (keys: string[]) => `topic-${createHash('sha256').update([...ke
  * Evidence contains own human/semantic reports, never tools or child traces.
  */
 export class WorkOrganizer {
-  private run?: { phase:'evidence'|'hierarchy'; startRevision:number; sessionId: string; signal: AbortSignal; mode: OrganizationMode; manifest: OrganizationTopic[]; candidates: number; stale: Set<string>; evidence: Map<string,PresentationSource[]>; omissions: Map<string,{historyPartial:boolean;available:number;retained:number;textTruncated:number}>; read: Map<string,PresentationSource>; covered: Set<string>; versions: Map<string,string>; receipts: Map<string,{body:string;revision:number}>; patches:number; finished:boolean; bytes:number }
+  private run?: { phase:'evidence'|'hierarchy'; startRevision:number; revision:number; sessionId: string; signal: AbortSignal; mode: OrganizationMode; manifest: OrganizationTopic[]; rotations: Map<string, Rotation>; candidates: number; stale: Set<string>; evidence: Map<string,PresentationSource[]>; omissions: Map<string,{historyPartial:boolean;available:number;retained:number;textTruncated:number}>; read: Map<string,PresentationSource>; covered: Set<string>; versions: Map<string,string>; receipts: Map<string,{body:string;revision:number}>; patches:number; finished:boolean; bytes:number }
   private restored=false
   private failures = new Map<string,{sequence:number;attempts:number;retryAt:number}>()
   private hierarchyChecked?: string
@@ -43,7 +69,7 @@ export class WorkOrganizer {
   private last?: { phase?:'evidence'|'hierarchy'; mode:OrganizationMode; status:'running'|'completed'|'partial'; coveredCount:number; manifestCount:number; patches:number }
   constructor(private store: Pick<InitiativeStore,'workRecords'|'workObservations'|'projectFocus'|'saveProjectFocus'>, private deps: {
     projectId:string; evidence(id:string,signal:AbortSignal):Promise<{sources:PresentationSource[];partial:boolean}>;
-    busy?(id:string):boolean; now?():number; sessionForWork?(key:string):string|undefined; activity(id:string):string; physical?(id:string):string|undefined; changed(sessionId:string):void;
+    busy?(id:string):boolean; lastHumanAt?(id:string):string|undefined; now?():number; sessionForWork?(key:string):string|undefined; activity(id:string):string; physical?(id:string):string|undefined; changed(sessionId:string):void;
   }) {}
   status() {
     if (this.last) return this.last
@@ -51,13 +77,13 @@ export class WorkOrganizer {
     // A persisted running snapshot is interrupted, not an active execution after restart.
     return persisted ? { ...persisted, status: persisted.status === 'running' ? 'partial' as const : persisted.status } : undefined
   }
-  private preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; hierarchyPending: boolean }
+  private preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; hierarchyPending: boolean }
   lastPreflight() { return this.preflight && { ...this.preflight } }
   /** Read-only admission shares exactly the manifest selector; no model or writes. */
   hasDelta(topics: OrganizationTopic[] = []): boolean {
     const hierarchyPending = this.hierarchyPending()
-    const { candidates, eligible, excluded } = this.candidates('delta', topics)
-    this.preflight = { candidates: candidates.length, eligible: eligible.length, ...excluded, hierarchyPending }
+    const { candidates, eligible, excluded, rotations } = this.candidates('delta', topics)
+    this.preflight = { candidates: candidates.length, eligible: eligible.length, ...excluded, ...(rotations.size ? { rotations: rotations.size } : {}), hierarchyPending }
     return hierarchyPending || eligible.length > 0
   }
   private restoreAdmission() { if(this.restored)return;this.restored=true;const a=this.store.projectFocus()?.organizerAdmission;if(a){for(const f of a.failures)this.failures.set(f.key,f);this.hierarchyRetryAt=a.hierarchyRetryAt;this.hierarchyAttempts=a.hierarchyAttempts;this.hierarchyChecked=a.hierarchyChecked} }
@@ -66,39 +92,94 @@ export class WorkOrganizer {
   private hierarchyPending() { this.restoreAdmission();return this.now()>=this.hierarchyRetryAt && this.keyed().nodes.filter(n=>!n.parentId).length>5 && this.hierarchyFingerprint()!==(this.hierarchyChecked??this.store.projectFocus()?.organizerAdmission?.hierarchyChecked) }
   private saveAdmission() { const snapshot=this.store.projectFocus();if(snapshot)this.store.saveProjectFocus({...snapshot,organizerAdmission:{hierarchyChecked:this.hierarchyChecked??snapshot.organizerAdmission?.hierarchyChecked,failures:[...this.failures].map(([key,v])=>({key,...v})),hierarchyRetryAt:this.hierarchyRetryAt,hierarchyAttempts:this.hierarchyAttempts}},[],snapshot.revision??0) }
 
+  // Never use lastActivityAt (including autonomous work) for capacity priority.
+  private humanTime(record: OrganizationTopic, now: number) {
+    const id = record.observation?.sessionId
+    if (!id?.startsWith('web:chat-') || !this.deps.busy || this.deps.busy(id)) return
+    const at = Date.parse(this.deps.lastHumanAt?.(id) ?? '')
+    if (!(at > 0 && at <= now)) return
+    if (record.key.startsWith('work:')) return this.deps.sessionForWork?.(record.key) === id ? at : undefined
+    if (record.key === `session:${id}` && at === Date.parse(record.changedAt)) return at
+  }
+
   private candidates(mode: OrganizationMode, topics: OrganizationTopic[]) {
-    const records: OrganizationTopic[]=this.store.workRecords().map(record => ({...record, observation: record.observation ?? (this.deps.sessionForWork?.(record.key) ? {sessionId:this.deps.sessionForWork(record.key)!} : undefined)})), observations=this.store.workObservations(), previous=this.store.projectFocus()
+    const previous = this.store.projectFocus(), observations = this.store.workObservations()
+    const saved = new Map(previous?.sources.map(s => [s.key, s.sequence]))
+    const records: OrganizationTopic[] = this.store.workRecords().map(record => {
+      const linked = this.deps.sessionForWork?.(record.key)
+      // For a capacity bid prefer the newest eligible linked human conversation
+      // over a historical observation. Work timestamps may be autonomous edits.
+      if (saved.size === CAPACITY && !saved.has(record.key)) {
+        return { ...record, observation: linked ? { sessionId: linked } : record.observation,
+          changedAt: linked ? this.deps.lastHumanAt?.(linked) ?? '' : '' }
+      }
+      return { ...record, observation: record.observation ?? (linked ? { sessionId: linked } : undefined) }
+    })
     const candidates=[...records, ...topics].filter(r=>!r.parentKey && !observations.find(o=>o.sessionId===r.observation?.sessionId)?.parentSessionId)
       .sort((a,b)=>b.changedAt.localeCompare(a.changedAt)||a.key.localeCompare(b.key))
     this.restoreAdmission()
     for(const [key,f] of this.failures)if(!candidates.some(r=>r.key===key&&r.sequence===f.sequence)||previous?.sources.some(s=>s.key===key&&s.sequence===f.sequence))this.failures.delete(key)
     const excluded = { unchanged: 0, busy: 0, cooling: 0, atCapacity: 0 }
-    const saved = new Map(previous?.sources.map(s => [s.key, s.sequence]))
-    // A delta cannot prune. Reserve only available source slots, still admitting
-    // updates to existing topics when the persisted snapshot is full.
-    let available = 200 - saved.size
-    const eligible = mode === 'full' ? candidates : candidates.filter(record => {
+    const now = this.now(), rotations = new Map<string, Rotation>()
+    let available = CAPACITY - saved.size
+    const protectedIds = previous && protectedSessions(previous)
+    // Only unchanged, identifiable, idle conversation entries. In particular,
+    // no missing/legacy guesses, Work (even completed Work), or pending updates.
+    // Fill free slots first. Don't pre-authorize evictions against a snapshot
+    // with room: partial/out-of-order commits could otherwise evict needlessly.
+    const saturated = available === 0 && candidates.some(r => !saved.has(r.key))
+    const victims = !saturated ? [] : candidates.flatMap(victim => {
+      const id = victim.observation?.sessionId
+      if (!id || victim.key !== `session:${id}` || saved.get(victim.key) !== victim.sequence || protectedIds?.has(id)) return []
+      const victimAt = this.humanTime(victim, now)
+      if (!victimAt || now - victimAt <= PROTECTED_MS) return []
+      return [{ victim, victimAt, activity: this.deps.activity(id) }]
+    }).sort((a,b) => a.victimAt - b.victimAt || a.victim.key.localeCompare(b.victim.key))
+    let nextVictim = 0
+    const reserved = new Set<string>()
+    const admitted = candidates.filter(record => {
       const sequence = saved.get(record.key)
-      if (sequence === record.sequence) { excluded.unchanged++; return false }
+      if (mode === 'delta' && sequence === record.sequence) { excluded.unchanged++; return false }
+      if (mode === 'full' && sequence !== undefined) return true
       if (record.observation?.sessionId && this.deps.busy?.(record.observation.sessionId)) { excluded.busy++; return false }
       const failure = this.failures.get(record.key)
-      if (failure?.sequence === record.sequence && failure.retryAt > this.now()) { excluded.cooling++; return false }
-      if (sequence === undefined) {
-        if (!available) { excluded.atCapacity++; return false }
-        available--
+      if (mode === 'delta' && failure?.sequence === record.sequence && failure.retryAt > now) { excluded.cooling++; return false }
+      if (sequence !== undefined) return true
+      if (available > 0) { available--; return true }
+      const incomingAt = this.humanTime(record, now), oldest = victims[nextVictim]
+      // When a conversation has become Work it disappears from the standalone
+      // inventory. Reuse its own cache slot, never another Work or shared card.
+      const sid = record.observation?.sessionId, oldKey = `session:${sid}`
+      const oldSequence = saved.get(oldKey)
+      if (saturated && sid && record.key.startsWith('work:') && oldSequence !== undefined) {
+        if (!incomingAt || now - incomingAt > RECENT_MS || reserved.has(oldKey) || protectedIds?.has(sid)
+          || candidates.some(r => r.key === oldKey)) { excluded.atCapacity++; return false }
+        const victim = { ...record, key: oldKey, sequence: oldSequence }
+        rotations.set(record.key, { conversion: true, incomingAt, victim, victimAt: incomingAt, activity: this.deps.activity(sid) })
+        reserved.add(oldKey)
+        return true
       }
+      // Every replacement strictly advances human recency, even across restart,
+      // partial patches, busy/cooldown changes and ties. No stale backlog swaps.
+      if (!incomingAt || now - incomingAt > RECENT_MS || !oldest || incomingAt - oldest.victimAt < DAY) {
+        excluded.atCapacity++; return false
+      }
+      nextVictim++
+      rotations.set(record.key, { incomingAt, ...oldest })
+      reserved.add(oldest.victim.key)
       return true
     })
-    return { candidates, eligible, previous, excluded }
+    const eligible = mode === 'full' ? admitted.filter(r => !reserved.has(r.key)) : admitted
+    return { candidates, eligible, previous, excluded, rotations }
   }
   begin(sessionId:string, mode:OrganizationMode, signal:AbortSignal, topics: OrganizationTopic[] = []): string {
     if(this.run) throw new WorkConflict('Organization already running')
     signal.throwIfAborted()
-    const { candidates, eligible, previous } = this.candidates(mode, topics)
+    const { candidates, eligible, previous, rotations } = this.candidates(mode, topics)
     const phase=mode==='delta'&&this.hierarchyPending()?'hierarchy':'evidence'
     const manifest=phase==='hierarchy'?[]:eligible.slice(0,mode==='delta'?3:30)
     this.shownRoots.clear()
-    this.run={phase,startRevision:previous?.revision??0,sessionId,signal,mode,manifest,candidates:candidates.length,stale:new Set(),evidence:new Map(),omissions:new Map(),read:new Map(),covered:new Set(),versions:new Map(),receipts:new Map(),patches:0,finished:false,bytes:0}
+    this.run={phase,startRevision:previous?.revision??0,revision:previous?.revision??0,sessionId,signal,mode,manifest,rotations,candidates:candidates.length,stale:new Set(),evidence:new Map(),omissions:new Map(),read:new Map(),covered:new Set(),versions:new Map(),receipts:new Map(),patches:0,finished:false,bytes:0}
     this.last={phase,mode,status:'running',coveredCount:0,manifestCount:manifest.length,patches:0};this.deps.changed(sessionId)
     return JSON.stringify({mode,phase,manifest:manifest.map(r=>({key:r.key,sequence:r.sequence,title:r.title,sessionCompleted:r.sessionCompleted,definition:r.definition.slice(0,800),summary:r.summary?.slice(0,800)})),revision:previous?.revision??0,
       instruction:'Read bounded evidence, then commit valid small patches immediately. Do not wait for a complete project response. Finish explicitly. Manifest is fixed; omission is not deletion. Delta only reclassifies manifest keys, preserving unrelated groups/cards/hierarchy identities except explicit rootRegroup display edges. Prefer few coherent macro roots (3–5 soft target), subthemes and evidence groups; reuse existing hierarchy, never force Other. Existing hierarchy is display interpretation, never authority.'})
@@ -217,7 +298,7 @@ export class WorkOrganizer {
     if((run.phase==='evidence'&&!patch.groups.length)||patch.groups.length>30||patch.groups.some(g=>!g.id))throw new Error('Patch requires 1–30 keyed groups')
     if(run.patches>=(run.mode==='delta'?4:16) || run.bytes+Buffer.byteLength(body)>(run.mode==='delta'?96000:192000))throw new Error('Organization patch budget exhausted')
     const {snapshot,groups,nodes}=this.keyed(),revision=snapshot?.revision??0
-    if(patch.expectedRevision!==revision)throw new WorkConflict('Presentation revision changed')
+    if(patch.expectedRevision!==revision || revision!==run.revision)throw new WorkConflict('Presentation revision changed')
     if(run.phase==='hierarchy' && (patch.groups.length||patch.hierarchy.length||!patch.rootRegroup?.length||run.patches||revision!==run.startRevision))throw new Error('Hierarchy phase permits one fixed-revision rootRegroup only')
     if(run.phase==='hierarchy'&&nodes.filter(n=>!n.parentId).some(n=>this.shownRoots.get(n.id)!==revision))throw new Error('Read all root pages before hierarchy patch')
     const impacted=patch.groups.flatMap(g=>g.topicKeys)
@@ -241,15 +322,52 @@ export class WorkOrganizer {
       if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed')
       if(sessionId){const current=await this.deps.evidence(sessionId,run.signal);for(const ref of cited){const source=run.read.get(ref)!;if(source.sessionId===sessionId&&!current.sources.some(s=>sourceIdentity(s)===ref&&s.text.slice(0,4000)===source.text&&s.kind===source.kind))this.stale(key,'Evidence changed')}}
     }
+    // Consume free slots first; commit the oldest N reservations irrespective
+    // of patch order. A failed/omitted/repeated topic never consumes a slot.
+    if (this.bound(context) !== run) throw new WorkConflict('Organization run ended')
+    const additions = run.manifest.filter(r => impacted.includes(r.key) && !snapshot?.sources.some(s => s.key === r.key))
+    const needed = Math.max(0, (snapshot?.sources.length ?? 0) + additions.length - CAPACITY)
+    const consumed = [...run.covered].filter(k => run.rotations.has(k) && !run.rotations.get(k)!.conversion).length
+    const incoming = additions.filter(r => run.rotations.has(r.key))
+    const conversions = incoming.map(r => run.rotations.get(r.key)!).filter(r => r.conversion)
+    const ordinary = [...run.rotations.values()].filter(r => !r.conversion).slice(consumed, consumed + needed - conversions.length)
+    const exchanges = [...ordinary, ...conversions]
+    if (exchanges.length !== needed || incoming.length < needed) throw new WorkConflict('Capacity reservation changed')
+    const removed = new Set(exchanges.map(r => r.victim.key))
+    const removedIds = new Set(exchanges.map(r => r.victim.observation!.sessionId))
+    if (needed) {
+      const now = this.now(), protectedIds = protectedSessions(snapshot!)
+      for (const record of incoming) {
+        const at = this.humanTime(record, now), sid = record.observation!.sessionId
+        const reservation = run.rotations.get(record.key)!
+        if (!at || at !== reservation.incomingAt || now - at > RECENT_MS || (!reservation.conversion && at - ordinary.at(-1)!.victimAt < DAY)) this.stale(record.key, 'Capacity priority changed')
+        const group = patch.groups.find(g => g.topicKeys.includes(record.key))!
+        if (!group.cards?.some(c => c.sources.some(ref => ref.sessionId === sid && run.read.get(sourceIdentity(ref))?.kind === 'human'))) throw new Error('Capacity replacement requires human evidence')
+      }
+      for (const { victim, victimAt, activity } of exchanges) {
+        const sid = victim.observation!.sessionId
+        if (this.humanTime(victim, now) !== victimAt || this.deps.activity(sid) !== activity || protectedIds.has(sid)
+          || !snapshot!.sources.some(s => s.key === victim.key && s.sequence === victim.sequence)) throw new WorkConflict('Reserved conversation changed')
+      }
+      const replacedCards = new Set(groups.flatMap(g => (g.cards ?? []).filter(c => c.sources.some(s => removedIds.has(s.sessionId))).map(c => c.id)))
+      if (patch.groups.some(g => g.cards?.some(c => replacedCards.has(c.id)))) throw new Error('Cannot reuse an unrelated card ID')
+    }
     const impactedSessions=new Set(run.manifest.filter(r=>impacted.includes(r.key)).map(r=>r.observation?.sessionId))
     const retained=run.phase==='hierarchy'?groups:groups.map(g=>({...g,topicKeys:g.topicKeys.filter(k=>!impacted.includes(k)),cards:g.topicKeys.some(k=>impacted.includes(k))?(g.cards??[]).filter(c=>c.sources.some(s=>!impactedSessions.has(s.sessionId))):g.cards})).filter(g=>g.topicKeys.length)
-    const merged=[...retained,...patch.groups.map(g=>({...g,id:g.id!}))]
+    // Check hierarchy edits against the pre-rotation tree, then strip only
+    // emptied edges. Mixed groups retain their identity and unrelated cards.
+    const survivors = retained.flatMap(group => {
+      if (!group.topicKeys.some(key => removed.has(key))) return [group]
+      const topicKeys = group.topicKeys.filter(key => !removed.has(key))
+      return topicKeys.length ? [{ ...group, topicKeys, cards: group.cards?.filter(c => !c.sources.some(s => removedIds.has(s.sessionId))) }] : []
+    })
+    const merged=[...survivors,...patch.groups.map(g=>({...g,id:g.id!}))]
     const mergedNodes=nodes.map(n=>({...n,groupIds:n.groupIds.filter(g=>retained.some(v=>v.id===g))}))
     for(const node of patch.hierarchy){const old=mergedNodes.find(n=>n.id===node.id)
       if(node.groupIds.some(g=>!patch.groups.some(v=>v.id===g)))throw new Error('Hierarchy patch may place only patched groups')
       if(old){const subtree=new Set([old.id]);let grew=true;while(grew){grew=false;for(const n of mergedNodes)if(n.parentId&&subtree.has(n.parentId)&&!subtree.has(n.id)){subtree.add(n.id);grew=true}}
       const unrelated=mergedNodes.some(n=>subtree.has(n.id)&&n.groupIds.length)
-      if(run.mode==='delta'&&(old.title!==node.title||old.purpose!==node.purpose||old.parentId!==node.parentId)&&unrelated)throw new Error('Delta cannot reclassify unrelated hierarchy');Object.assign(old,{...node,groupIds:[...old.groupIds,...node.groupIds]})}
+      if((run.mode==='delta'||run.rotations.size)&&(old.title!==node.title||old.purpose!==node.purpose||old.parentId!==node.parentId)&&unrelated)throw new Error('Delta cannot reclassify unrelated hierarchy');Object.assign(old,{...node,groupIds:[...old.groupIds,...node.groupIds]})}
       else mergedNodes.push(node)
     }
     // The sole exception to unrelated-ancestor protection: preserve entire root
@@ -269,8 +387,9 @@ export class WorkOrganizer {
         moved.add(rootId);root.parentId=parent.id
       }
     }
+    if (needed) for (const node of mergedNodes) node.groupIds = node.groupIds.filter(id => merged.some(g => g.id === id))
     let changed=true;while(changed){changed=false;for(let i=mergedNodes.length-1;i>=0;i--)if(!mergedNodes[i]!.groupIds.length&&!mergedNodes.some(n=>n.parentId===mergedNodes[i]!.id)){mergedNodes.splice(i,1);changed=true}}
-    const sources=[...(snapshot?.sources??[]).filter(s=>!impacted.includes(s.key)),...run.manifest.filter(r=>impacted.includes(r.key)).map(r=>({key:r.key,sequence:r.sequence}))]
+    const sources=[...(snapshot?.sources??[]).filter(s=>!impacted.includes(s.key)&&!removed.has(s.key)),...run.manifest.filter(r=>impacted.includes(r.key)).map(r=>({key:r.key,sequence:r.sequence}))]
     const used=new Set(merged.flatMap(g=>(g.cards??[]).flatMap(c=>[...c.sources,...c.stateSources].map(sourceIdentity))))
     const evidence=new Map((snapshot?.evidence??[]).map(s=>[sourceIdentity(s),s]));for(const ref of cited)evidence.set(ref,run.read.get(ref)!)
     const covered=new Set([...run.covered,...impacted])
@@ -282,8 +401,17 @@ export class WorkOrganizer {
       const sessionId=run.manifest.find(r=>r.key===key)!.observation?.sessionId
       if(sessionId && this.deps.activity(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed while validating')
     }
-    this.store.saveProjectFocus(value,impacted,revision)
-    run.covered=covered;run.patches++;run.bytes+=Buffer.byteLength(body);run.receipts.set(patch.patchId,{body,revision:revision+1})
+    // The same SQLite CAS verifies both sides (including new Work links).
+    // A converted slot is no longer a standalone live topic. The snapshot CAS
+    // checks its old identity; validate the live Work link instead of demanding
+    // that a deliberately superseded session still be unlinked.
+    const validated = needed ? [
+      ...value.sources.filter(s => impacted.includes(s.key)).map(s => ({ ...s, linkedSessionId: s.key.startsWith('work:')
+        ? incoming.find(r => r.key === s.key)?.observation?.sessionId : undefined })),
+      ...ordinary.map(({ victim }) => ({ key: victim.key, sequence: victim.sequence })),
+    ] : undefined
+    this.store.saveProjectFocus(value,impacted,revision,validated)
+    run.revision=revision+1;run.covered=covered;run.patches++;run.bytes+=Buffer.byteLength(body);run.receipts.set(patch.patchId,{body,revision:revision+1})
     this.last=value.organization;this.deps.changed(run.sessionId);return JSON.stringify({revision:revision+1,committed:true,coveredCount:covered.size})
   }
   async finish(args:Record<string,unknown>,context:ExecutionContext):Promise<string> {
@@ -292,6 +420,7 @@ export class WorkOrganizer {
     if(pruneTopicKeys.length && (run.mode!=="full" || pruneTopicKeys.some(key=>!run.covered.has(key)||!run.manifest.some(r=>r.key===key))))throw new Error("Pruning requires full mode and explicitly covered manifest sources")
     if(!partial && run.covered.size!==run.manifest.length)throw new Error('Finish requires coverage of every manifest topic; no pruning by omission')
     if(partial && pruneTopicKeys.length)throw new Error('Partial finish cannot prune')
+    if ((this.store.projectFocus()?.revision ?? 0) !== run.revision) throw new WorkConflict('Presentation revision changed')
     if(pruneTopicKeys.length) {
       for(const key of pruneTopicKeys) {
         const sessionId=run.manifest.find(r=>r.key===key)!.observation?.sessionId
@@ -308,7 +437,8 @@ export class WorkOrganizer {
       const used=new Set(retained.flatMap(g=>(g.cards??[]).flatMap(c=>[...c.sources,...c.stateSources].map(sourceIdentity))))
       const value=projectFocusSnapshotSchema.parse({...snapshot,revision:(snapshot.revision??0)+1,inputCount:sources.length,sources,omittedCount:Math.max(0,run.candidates-sources.length),evidence:snapshot.evidence?.filter(s=>used.has(sourceIdentity(s))),result:{groups:retained,hierarchy:keptNodes.map(n=>({id:n.id,title:n.title,purpose:n.purpose,...(n.parentId?{parentId:n.parentId}:{}),groupIndexes:n.groupIds.map(id=>retained.findIndex(g=>g.id===id))}))}})
       const validated=run.manifest.filter(r=>pruneTopicKeys.includes(r.key)).map(r=>({key:r.key,sequence:r.sequence}))
-      this.store.saveProjectFocus(value,pruneTopicKeys,snapshot.revision??0,validated)
+      this.store.saveProjectFocus(value,pruneTopicKeys,run.revision,validated)
+      run.revision++
       this.deps.changed(run.sessionId)
     }
     if(run.phase==='hierarchy'&&!partial) {
@@ -324,12 +454,20 @@ export class WorkOrganizer {
     const snapshot=this.store.projectFocus();if(snapshot&&(run.patches||run.phase==='hierarchy'))this.store.saveProjectFocus({...snapshot,organization:this.last},[],snapshot.revision??0)
     this.deps.changed(run.sessionId)
   }
-  end(){if(!this.run)return;try{if(!this.run.finished)this.persistStatus('partial')
+  end(){if(!this.run)return;try{
+    // A superseded full/delta run must not stamp the winner's status/backoff.
+    if ((this.store.projectFocus()?.revision ?? 0) !== this.run.revision) {
+      const receipt = this.last && { ...this.last, status: this.run.finished ? this.last.status : 'partial' as const }
+      this.last = undefined; this.restored = false; this.failures.clear()
+      return receipt
+    }
+    if(!this.run.finished)this.persistStatus('partial')
     const run=this.run
     if(run.phase==='hierarchy'&&this.last?.status!=='completed'){this.hierarchyAttempts=Math.min(16,this.hierarchyAttempts+1);this.hierarchyRetryAt=this.now()+Math.min(3_600_000,30_000*2**(this.hierarchyAttempts-1))}
     for(const r of run.manifest){const old=this.failures.get(r.key);this.failures.delete(r.key);if(!run.covered.has(r.key)){const attempts=Math.min(16,(old?.sequence===r.sequence?old.attempts:0)+1);this.failures.set(r.key,{sequence:r.sequence,attempts,retryAt:this.now()+Math.min(3_600_000,30_000*2**(attempts-1))})}}
     while(this.failures.size>200)this.failures.delete(this.failures.keys().next().value!)
     this.saveAdmission()
+    return this.last && { ...this.last }
   }finally{this.run=undefined}}
   tools():Tool[]{return ORGANIZATION_TOOLS.map<Tool>(name=>({name,optIn:true,description:name==='organization_read'?'Fallback for omitted fixed manifest semantic evidence (two sources per page) or placement; initial context sources already authorize citations. No tool traces.':name==='organization_patch'?'Atomically save presentation. In hierarchy phase only: groups:[], hierarchy:[], rootRegroup (one patch, all roots read first). Evidence phase requires nonempty groups and read citations.':'Explicitly finish and lock writes after covering manifest; omission never deletes.',parameters:name==='organization_read'?readParameters:name==='organization_patch'?patchParameters:finishParameters,execute:(args,context)=>name==='organization_read'?this.read(args,context):name==='organization_patch'?this.patch(args,context):this.finish(args,context)}))}
 }

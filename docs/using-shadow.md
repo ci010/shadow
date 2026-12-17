@@ -232,6 +232,15 @@ When the app becomes visible again, this list keeps its last loaded state while
 refreshing. An already-empty section stays hidden unless loading fails; the
 loading placeholder appears only before the first successful load in a Project.
 
+Under **Workflows**, open the statistics for an automation to compare the last
+24 hours, 7 days or 30 days. A schedule can return without starting a model,
+and delivery to an existing conversation does not mean a reply completed.
+For learning, compare execution counts with individual receipts and distinct
+batches: a retry can complete a batch without creating another artifact. The
+backlog includes older unfinished batches, even outside the selected period.
+For topic organization, compare completed runs with actual saved patches and
+check the latest capacity preflight separately from the historical counts.
+
 Learning runs show **Applied**, **No change**, **Partial**, **Blocked**, or
 **Draft only** independently of their execution status. Opening a run shows the
 reason and recorded artifact/event/evaluation counts (artifacts are verified for

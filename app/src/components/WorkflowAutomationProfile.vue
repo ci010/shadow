@@ -1,6 +1,6 @@
 <template>
   <section class="workflow-automation-profile" :aria-label="t('Automation statistics')">
-    <AutomationProfile v-if="automation && !catalog.error.value" :key="automation.id" :api-base="apiBase" :feature-id="automation.id" :active="active" />
+    <AutomationProfile v-if="featureId && !catalog.error.value" :key="featureId" :api-base="apiBase" :feature-id="featureId" :existing="existing" :active="active" />
     <template v-else>
       <header class="profile-fallback-header">
         <strong>{{ t('Rolling 24h') }}</strong>
@@ -15,11 +15,19 @@
 import { computed } from 'vue'
 import { t } from '../i18n.ts'
 import { useAutomationCatalog } from '../composables/useAutomationCatalog.ts'
-import { workflowAutomation } from '../workflow-automation.ts'
+import { existingScheduleId, workflowAutomation } from '../workflow-automation.ts'
+import { scheduleNodeDelivery } from '../../../src/cron/delivery.ts'
+import type { WorkflowDefinition } from '../workflows.ts'
 import AutomationProfile from './AutomationProfile.vue'
-const props = defineProps<{ apiBase: string; workflowId: string; active: boolean }>()
+const props = defineProps<{ apiBase: string; definition: WorkflowDefinition; active: boolean }>()
 const catalog = useAutomationCatalog(() => props.apiBase, () => props.active)
-const automation = computed(() => workflowAutomation(catalog.jobs.value, props.workflowId))
+const existing = computed(() => props.definition.source.kind === 'schedule'
+  && props.definition.nodes.some(node => scheduleNodeDelivery(node)?.kind === 'session'))
+const featureId = computed(() => {
+  if (!catalog.loaded.value) return
+  return existing.value ? existingScheduleId(props.definition, catalog.jobs.value)
+    : workflowAutomation(catalog.jobs.value, props.definition.id)?.id
+})
 </script>
 <style scoped>
 .workflow-automation-profile {

@@ -59,6 +59,11 @@ test('profile HTTP reads only mounted Project feature and returns sanitized aggr
   assert.equal(body.profile.coverage, 'unknown'); assert.equal(body.profile.usage.inputTokens, null)
   assert.equal(JSON.stringify(body).includes('prompt'), false)
   assert.equal((await app.request('/api/automations/another-project-feature/profile')).status, 404)
+  assert.equal(body.profile.period, '24h')
+  const path = '/api/automations/system%3Awork-organizer/profile?period='
+  for (const value of ['', '7', '1y', '7d&period=30d']) assert.equal((await app.request(path + value)).status, 400)
+  const month = (await (await app.request(path + '30d')).json()).profile
+  assert.equal(Date.parse(month.window.asOf) - Date.parse(month.window.from), 30 * 86400000)
 })
 
 test('foreground source scan is bounded and exposes lower-bound telemetry', async () => {
@@ -112,4 +117,39 @@ test('organizer business progress and execution failure remain independent aggre
   assert.deepEqual(profile?.organizationOutcomes,{completed:0,partial:2,running:0,unknown:1,committedRuns:2,patches:2,coveredCount:2})
   assert.equal(profile?.runs.failed,1)
   assert.equal(profile?.runs.cancelled,1)
+})
+
+test('history splits execution and receipts; retries never multiply cumulative batch artifacts', async () => {
+  const now = Date.parse('2026-12-17T01:00:00Z'), day = 86_400_000
+  const feature = 'learning:encapsulator'
+  const statuses = ['partial', 'applied', 'blocked', 'draft_only', 'no_change', 'partial'] as const
+  const states = [7 * day, day, 1, 2, 3, 4, 7 * day + 1, 0].map((age, i) => ({
+    sessionId: `private-${i}`, projectId: 'p', executionStatus: i === 2 ? 'failed' : 'completed',
+    automation: { jobId: feature, runId: `private-${i}`, startedAt: new Date(now - age).toISOString(), config: { source: 'learning' } },
+  }))
+  const sessions = {
+    listHistoryStates: async () => [...states, states[0], { ...states[0], projectId: 'other', sessionId: 'foreign' }],
+    getAutomationUsage: async () => ({ trackedSessions: 0 }),
+  } as unknown as SessionManager
+  const createdAt = new Date(now - 30 * day).toISOString()
+  const row = { createdAt, state: 'pending' as const, parked: false, artifacts: 1, events: 0, evaluated: 1 }
+  const profiles = new AutomationProfileService({ listJobs: () => [] } as unknown as CronService, sessions, 'p', undefined, () => now, id => {
+    const status = statuses[Number(id.split('-')[1])]
+    return status && { status, summary: 'secret', artifacts: 1, events: 0, evaluated: 1 }
+  }, { batches: pipeline => {
+    assert.equal(pipeline, 'encapsulator')
+    return [{ ...row, attempts: ['private-0', 'private-1'], state: 'done' }, { ...row, attempts: ['private-5'], parked: true },
+      { ...row, attempts: ['private-6'] }]
+  } })
+  const profile = (await profiles.query(feature, undefined, '7d'))!
+  assert.equal(profile.window.from, '2026-12-10T01:00:00.000Z')
+  assert.deepEqual(profile.daily?.map(d => [d.date, d.runs.total]), [['2026-12-17', 4], ['2026-12-16', 1], ['2026-12-10', 1]])
+  assert.deepEqual(profile.learningOutcomes, { applied: 1, partial: 2, blocked: 1, draft_only: 1, no_change: 1, unknown: 0 })
+  assert.equal(profile.executionOutcomes?.failed, 1)
+  assert.deepEqual(profile.learningBatches, { touched: 2, acknowledged: 1, retried: 1, recovered: 1, artifacts: 2, evaluated: 2,
+    events: 0, unfinishedWithWrites: 1, backlog: { pending: 2, running: 0, parked: 1, oldestAt: createdAt } })
+  assert.doesNotMatch(JSON.stringify(profile), /private-|secret|foreign/)
+  assert.equal((await profiles.query(feature))?.runs.total, 5)
+  assert.equal((await profiles.query(feature, undefined, '30d'))?.learningOutcomes?.unknown, 1)
+  await assert.rejects(profiles.query(feature, AbortSignal.abort()), /abort/i)
 })

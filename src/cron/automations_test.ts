@@ -36,6 +36,7 @@ import { cronContextMode } from './service.ts'
 import { CronDispatcher } from './dispatch.ts'
 import { watchAutomationSessions } from './notifications.ts'
 import { registerAutomationRoutes } from './routes.ts'
+import { AutomationProfileService } from './profile.ts'
 import { LEARNING_AUTOMATIONS, resolveAutomationSession } from './contracts.ts'
 
 const input = (content: string): SessionMessageInput => ({
@@ -587,6 +588,13 @@ test('invalid modes and incompatible arguments are rejected before persistence',
   })
 })
 
+// A completed model turn alone does not admit an active conversation to learning.
+async function markLearningSourceQuiet(manager: SessionManager) {
+  await until(() => !manager.isSessionBusy('web:origin'))
+  const source = manager.getSessionState('web:origin')!
+  source.lastActivityAt = new Date(Date.now() - 25 * 3_600_000).toISOString()
+}
+
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}: learning persists verified outcomes, skips empty downstream work and resumes bounded progress`, async () => {
     await withTempWorkspace(async workspace => {
       const store = new Store(join(workspace, 'sessions'))
@@ -612,6 +620,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
         assert.equal(f.requests.length, 0)
         await f.manager.deliver('web:origin', input('User activity'))
         await until(() => f.manager.getSessionState('web:origin')?.executionStatus === 'completed')
+        assert.deepEqual(await runtime.sources(new AbortController().signal), [])
+        await markLearningSourceQuiet(f.manager)
         const initialCount = (await runtime.sources(new AbortController().signal))[0].end
         await f.cron.runNow('learning:reflector')
         // A successful learning_result is terminal: no extra model inference follows the receipt.
@@ -634,13 +644,21 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
         const result = await (await outcomeApp.request('/api/automations/learning:reflector/runs')).json()
         assert.equal(result.runs[0].status, 'completed')
         assert.equal(result.runs[0].learning.status, 'no_change')
-        assert.equal(new LearningRuntime(f.manager, 'org-a').ledger.outcome(learningRuns[0].sessionId)?.status, 'no_change')
+        const restored = new LearningRuntime(f.manager, 'org-a').ledger
+        assert.equal(restored.outcome(learningRuns[0].sessionId)?.status, 'no_change')
+        const profiles = new AutomationProfileService(f.cron, f.manager, 'org-a', undefined, Date.now,
+          id => restored.outcome(id), { batches: pipeline => restored.profileBatches(pipeline) })
+        const profile = await profiles.query('learning:reflector', undefined, '7d')
+        assert.equal(profile?.learningOutcomes?.no_change, 1)
+        assert.equal(profile?.learningBatches?.acknowledged, 1)
+        assert.equal(profile?.learningBatches?.artifacts, 0)
         const command = createLearnCommand(f.manager, pipeline => learning.trigger(pipeline))
         const ctx = {} as Parameters<typeof command.execute>[0]
         assert.match(await command.execute(ctx, 'reflector'), /No new activity/)
         assert.equal(f.requests.length, 2)
         await f.manager.deliver('web:origin', input('More user activity'))
         await until(() => f.requests.length === 3 && f.manager.getSessionState('web:origin')?.executionStatus === 'completed')
+        await markLearningSourceQuiet(f.manager)
         assert.match(await command.execute(ctx, 'reflector'), /Session: cron:/)
         await until(() => !learning.status().pipelines.reflector.dispatching)
         assert.match(JSON.stringify(f.requests.at(-1)!.messages), new RegExp(`messages \\[${initialCount},`))
@@ -670,6 +688,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await f.manager.start()
         await f.manager.deliver('web:origin', input('Review an explicit user goal'))
         await until(() => f.manager.getSessionState('web:origin')?.executionStatus === 'completed')
+        await markLearningSourceQuiet(f.manager)
         await assert.rejects(runtime.run('reflector', new AbortController().signal), /Unresolved learning tool failure/)
         const batch = runtime.ledger.pending('reflector')!
         const id = batch.attempts.at(-1)!
@@ -684,7 +703,18 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           error instanceof LearningRunError && !error.retryable && error.message.includes('model_not_supported'))
         const failed = runtime.ledger.pending('reflector')!.attempts.at(-1)!
         assert.match((await f.manager.getExecutionResult(failed))?.error ?? '', /model_not_supported/)
-        assert.match(new LearningRuntime(f.manager, 'org-a').ledger.outcome(failed)?.summary ?? '', /model_not_supported/)
+        const restored = new LearningRuntime(f.manager, 'org-a').ledger
+        assert.match(restored.outcome(failed)?.summary ?? '', /model_not_supported/)
+        const profiles = new AutomationProfileService(f.cron, f.manager, 'org-a', undefined, Date.now,
+          id => restored.outcome(id), { batches: pipeline => restored.profileBatches(pipeline) })
+        const profile = await profiles.query('learning:reflector')
+        assert.equal(profile?.executionOutcomes?.completed, 1)
+        assert.equal(profile?.executionOutcomes?.failed, 1)
+        assert.equal(profile?.learningOutcomes?.blocked, 2)
+        assert.equal(profile?.learningBatches?.touched, 1)
+        assert.equal(profile?.learningBatches?.retried, 1)
+        assert.equal(profile?.learningBatches?.backlog.pending, 1)
+        assert.doesNotMatch(JSON.stringify(profile), /model_not_supported|Synthetic failed memory write/)
       } finally { await f.manager.stop(); store.close?.() }
     })
   })

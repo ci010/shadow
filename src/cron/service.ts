@@ -1,5 +1,6 @@
 import type { WorkflowRuntime } from '../workflows/runtime.ts'
-import type { Run } from '../workflows/contracts.ts'
+import { ScheduleExecutionFailure, type Run } from '../workflows/contracts.ts'
+import type { HandlerResult, ScheduleActivityIndex } from './schedule-activity.ts'
 import { canonical } from '../workflows/json.ts'
 import { isReasoningEffort, type ReasoningEffort } from '../agent/llm-config.ts'
 import { intervalRuns, startTimer, timing, validateSchedule, validTimingFields, type ScheduledTimer, type SchedulePreview } from './timing.ts'
@@ -175,6 +176,8 @@ export class CronService {
   private scheduledJobs = new Map<string, ScheduledTimer>()
   private jobsPath: string
   private handler: CronJobHandler | null = null
+  private activity?: ScheduleActivityIndex
+  setActivityIndex(index: ScheduleActivityIndex): void { this.activity = index }
   private onJobRemovedCb: ((jobId: string) => void) | null = null
   private timezone: string
   private stopped = false
@@ -298,7 +301,19 @@ export class CronService {
         if (!handler) throw new Error('Schedule handler unavailable')
         const execute = async () => {
           let output: void | ScheduleOutput
-          const invoke = async (abort: AbortSignal) => { output = await handler(raw, abort, { trial }) }
+          const invoke = async (abort: AbortSignal) => {
+            let result: HandlerResult = 'failed'
+            try {
+              output = await handler(raw, abort, { trial })
+              const status = output?.execution
+              result = status === 'delivered' || status === 'buffered' ? status : 'returned'
+            } catch (error) {
+              if (abort.aborted || (error instanceof ScheduleExecutionFailure && error.output.execution === 'cancelled')) result = 'cancelled'
+              throw error
+            } finally {
+              this.activity?.record(raw.id, result)
+            }
+          }
           if (this.executing.has(raw.id)) await invoke(signal)
           // Recovered/retried Workflow runs still participate in cron cancellation/projection.
           else await this.runOwned(raw.id, invoke, signal, raw)

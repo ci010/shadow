@@ -1,7 +1,7 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { workDispatchConfigSchema, WORK_DISPATCH_ID, type WorkDispatchConfig } from './work-dispatch-contract.ts'
-import { AutomationProfileService } from './profile.ts'
+import { AutomationProfileService, isAutomationPeriod } from './profile.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { CronService } from './service.ts'
 import { cronContextMode } from './service.ts'
@@ -18,7 +18,9 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
     const id = c.req.param('id')
     if (!id.trim() || id.length > 128) return c.json({ error: 'invalid_automation_feature' }, 400)
     if (id === 'system:work-observer') return c.json({ error: 'automation_not_found' }, 404)
-    const profile = await profiler.query(id)
+    const period = c.req.query('period') ?? '24h'
+    if (!isAutomationPeriod(period) || (c.req.queries('period')?.length ?? 0) > 1) return c.json({ error: 'invalid_automation_period' }, 400)
+    const profile = await profiler.query(id, c.req.raw.signal, period)
     return profile ? c.json({ profile }) : c.json({ error: 'automation_not_found' }, 404)
   })
   const records = async () => (await sessions.automationFeatureStates()).flatMap(state => {

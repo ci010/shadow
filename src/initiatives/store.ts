@@ -176,7 +176,7 @@ export class InitiativeStore {
     }, undefined, true)
   }
 
-  saveProjectFocus(value: ProjectFocusSnapshot, impactedKeys?: readonly string[], expectedRevision?: number, validatedSources?: readonly {key:string;sequence:number}[]): void {
+  saveProjectFocus(value: ProjectFocusSnapshot, impactedKeys?: readonly string[], expectedRevision?: number, validatedSources?: readonly {key:string;sequence:number;linkedSessionId?:string}[]): void {
     const snapshot = projectFocusSnapshotSchema.parse(value)
     this.#transaction('work-organizer', () => {
       if (expectedRevision !== undefined) {
@@ -189,6 +189,17 @@ export class InitiativeStore {
         if (source.key.startsWith('session:') && this.#all('SELECT work_key FROM work_session_links WHERE session_id=?', [source.key.slice(8)]).length) throw new WorkConflict('Conversation was associated with Work during organization.')
         const sequence = source.key.startsWith('session:') ? this.#options.sessionTopicSequence?.(source.key.slice(8)) : Number(row?.sequence)
         if (sequence !== source.sequence) throw new WorkConflict('Topics changed during organization; retry with current notes.')
+        if ('linkedSessionId' in source && typeof source.linkedSessionId === 'string') {
+          const id = source.linkedSessionId
+          const work = row && parseStoredWorkRecord(JSON.parse(String(row.data)))
+          // A capacity bid based on linked human activity (including conversion
+          // of a standalone cache slot) requires live eligibility and a real link.
+          if (!work || !this.#options.sessionTopicSequence?.(id) ||
+            (![work.manager, work.assignee, work.observation?.sessionId].includes(id) &&
+              !this.#all('SELECT work_key FROM work_session_links WHERE session_id=? AND work_key=?', [id, source.key]).length)) {
+            throw new WorkConflict('Linked conversation changed during organization.')
+          }
+        }
       }
       this.#write('INSERT INTO project_focus_summary (id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
         ['current', JSON.stringify(snapshot)])

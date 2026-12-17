@@ -304,6 +304,10 @@ export type TrustedExecutionLimits = { allowedTools: readonly string[] } & (
   | { inferenceRequests: null; toolCalls?: never; argumentBytes?: never }
 )
 
+// Two typical complete non-ASCII lessons (8000 UTF-16 units + JSON),
+// then two concise receipt attempts. Oversize calls still hit the hard cap.
+const publicationReserve = { calls: 4, bytes: 2 * 26000 + 2 * 8000 }
+
 /**
  * Per-session tool overlay.
  *
@@ -322,6 +326,26 @@ export class SessionTools extends Tools {
   reserveReceipt(name: string): void {
     if (!this.trustedAllowlist?.includes(name)) throw new Error('Receipt is outside trusted limits')
     this.reservedReceipt = name
+  }
+  get hasPublicationReserve(): boolean {
+    const limits = this.trustedBudgets
+    return this.reservedReceipt === 'learning_result' && !!this.trustedAllowlist?.includes('learned_skill')
+      && !!limits && limits.toolCalls > publicationReserve.calls && limits.argumentBytes > publicationReserve.bytes
+  }
+  private savingOnly = false
+  /** Keep a write opportunity even when an exploration round issues many calls. */
+  get needsSaveBoundary(): boolean {
+    const limits = this.trustedBudgets
+    return this.hasPublicationReserve && !!limits && (this.savingOnly || limits.toolCalls - this.trustedCalls <= publicationReserve.calls
+      || limits.argumentBytes - this.trustedBytes <= publicationReserve.bytes)
+  }
+  restrictToSaving(): void {
+    if (!this.hasPublicationReserve) throw new Error('Saving boundary requires trusted encapsulation')
+    this.savingOnly = true
+  }
+  private isPublication(name: string, args: Record<string, unknown>): boolean {
+    return name === 'learned_skill' && (args.action === 'save' || args.action === 'patch')
+      || name === 'learning_memory' && args.action === 'save'
   }
   private receiptOnly?: string
   /** Host loop may narrow a bounded task at its final inference boundary. */
@@ -616,6 +640,9 @@ export class SessionTools extends Tools {
       return this.rejectExecution('Deferred calls allow only read-only read and search operations.')
     }
     if (this.receiptOnly && name !== this.receiptOnly) return this.rejectExecution('Only the learning receipt is allowed at this finish boundary.')
+    if (this.savingOnly && name !== this.reservedReceipt && !this.isPublication(name, args)) {
+      return this.rejectExecution('Only learned_skill save/patch, learning_memory save or learning_result at the saving boundary. Report unread scope as partial.')
+    }
     if (this.trustedAllowlist && !this.trustedAllowlist.includes(name)) return this.rejectExecution("Tool is outside the trusted one-shot allowlist.")
     if (this.trustedAllowlist && name === 'import_tool' &&
       (typeof args.source !== 'string' || !args.source.startsWith('v:tools/') ||
@@ -798,8 +825,17 @@ export class SessionTools extends Tools {
       const denial = this.executionDenial(name, args)
       if (denial) return denial
       const bytes = Buffer.byteLength(JSON.stringify(args), 'utf8')
-      const reserve = name === this.reservedReceipt ? 0 : 1
-      const byteReserve = reserve ? Math.min(8000, Math.floor(this.trustedBudgets.argumentBytes / 4)) : 0
+      const receipt = name === this.reservedReceipt
+      // On the normal 24-call path, leave a second receipt for a rejected
+      // success claim. Preserve tiny custom budgets' original single reserve.
+      const full = this.hasPublicationReserve
+      const reserve = receipt ? 0 : full ? 2 : 1
+      const byteReserve = reserve * Math.min(8000, Math.floor(this.trustedBudgets.argumentBytes / 4))
+      if (full && !receipt && !this.isPublication(name, args)
+        && (this.trustedCalls + 1 > this.trustedBudgets.toolCalls - publicationReserve.calls
+          || this.trustedBytes + bytes > this.trustedBudgets.argumentBytes - publicationReserve.bytes)) {
+        return this.rejectExecution('Exploration limit: preserve save and receipt capacity. Use learned_skill save/patch or learning_memory save for supported work now; report partial with remaining items.')
+      }
       if (this.trustedCalls + 1 > this.trustedBudgets.toolCalls - reserve
         || this.trustedBytes + bytes > this.trustedBudgets.argumentBytes - byteReserve) {
         return this.rejectExecution('Learning work budget exhausted; submit learning_result using remaining receipt capacity.')

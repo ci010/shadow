@@ -249,6 +249,7 @@ import { canManageSchedule } from '../../cron/schedule-owner.ts'
 import { registerAutomationRoutes } from '../../cron/routes.ts'
 import { SYSTEM_AUTOMATIONS, systemAutomationRef } from '../../cron/contracts.ts'
 import { AutomationProfileService } from '../../cron/profile.ts'
+import { ScheduleActivityIndex } from '../../cron/schedule-activity.ts'
 import { SessionProfileService } from '../../sessions/profile.ts'
 import { createStatsHandler } from '../../vfs/stats.ts'
 import { createRuntimeHandler } from '../../vfs/runtime.ts'
@@ -1155,6 +1156,10 @@ export async function createProjectRuntime(
   const workOrganizer = new WorkOrganizer(initiatives, {projectId:project.id,
     busy: id => { const stage=sessionActivityReadModel(sessions,id).stage; return stage!=='idle' && stage!=='inactive' },
     sessionForWork: key => organizationSessionsByWork.get(key),
+    lastHumanAt: id => {
+      const state = sessions.getSessionState(id)
+      return state && isPresentationTopic(state, project.id) ? state.lastUserMessageAt : undefined
+    },
     evidence:(id,signal)=>sessions.getPresentationEvidence(id,signal),
     activity:id=>sessions.getSessionState(id)?.lastActivityAt??'', physical:id=>{const state=sessions.getSessionState(id);return state?physicalSessionId(state):undefined},
     // Presentation commits do not mutate source sessions or their lineage.
@@ -1202,7 +1207,11 @@ export async function createProjectRuntime(
       if(result?.status!=='completed') { problem='execution_failed'; throw organizationExecutionError(result?.error) }
       if(workOrganizer.status()?.status!=='completed') { problem='unfinished'; throw new Error('Organization ended without explicit finish; saved patches retained') }
       return { sessionId: id }
-    } finally { workOrganizer.end(); await sessions.updateAutomationOrganization(sessionId,workOrganizer.status(),problem); await sessions.finalizeAutomation(sessionId) }
+    } finally {
+      const outcome = workOrganizer.end()
+      await sessions.updateAutomationOrganization(sessionId, outcome, problem)
+      await sessions.finalizeAutomation(sessionId)
+    }
   }
   const organizationController = new OrganizationController({
     scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'safe', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), organizationStatus: () => workOrganizer.status(),
@@ -1744,6 +1753,8 @@ export async function createProjectRuntime(
 
   // ── Cron service ──────────────────────────────────────────────────
   const cronService = new CronService(workspace, workflows, config.cron.timezone)
+  const scheduleActivity = new ScheduleActivityIndex(stats.db)
+  cronService.setActivityIndex(scheduleActivity)
   let workDispatchReady = false
   const validateWorkProgram = async (settings: WorkDispatchConfig, signal: AbortSignal) => {
     signal.throwIfAborted()
@@ -1937,7 +1948,10 @@ export async function createProjectRuntime(
         description: 'Checks for pending eligible learning evidence; an empty batch does not invoke the model.' }
     }
     return undefined
-  }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId))
+  }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId), {
+    batches: pipeline => learningRuntime.ledger.profileBatches(pipeline),
+    schedule: (id, from, asOf) => scheduleActivity.summary(id, from, asOf),
+  })
   const sessionProfiles = new SessionProfileService(sessions, project.id)
   const statsVfs = createStatsHandler(sessions, () => topics, sessionProfiles, automationProfiles, {
     memoryRecall: () => stats.recall.memorySummary(), modelRequests: () => stats.requestSummary(Date.now()),

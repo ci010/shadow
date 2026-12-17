@@ -48,6 +48,7 @@ export class ReadCoverage {
       return cursor < Math.min(failure.end, failure.total + 1)
     })
   }
+  gaps(): string[] { return this.failures.map(item => `${item.path} lines [${item.start}, ${item.end})`) }
   errors(): string[] { return this.failures.map(item => `${item.path} lines [${item.start}, ${item.end}): ${item.error}. Recover by reading this exact resource with explicit positive offset in complete pages; different views/aliases do not prove coverage.`) }
 }
 

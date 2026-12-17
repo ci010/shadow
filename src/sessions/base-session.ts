@@ -613,6 +613,8 @@ export abstract class BaseSession {
       && this.tools.inferenceRequestLimit !== undefined
     this.trustedLearningTask = trustedLearning
     if (trustedLearning && this.tools.inferenceRequestLimit !== null) this.tools.reserveReceipt('learning_result')
+    const encapsulating = trustedLearning && this.state.agentType === 'encapsulator' && this.tools.hasPublicationReserve
+    let saving = false
     // Keep the unattended check ceiling separate. A real ask answer leaves
     // self-check mode, but never resets or widens a host-imposed request cap.
     const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
@@ -688,8 +690,14 @@ export abstract class BaseSession {
         this.tools.restrictToReceipt('learning_result')
         await this.appendMessages(llm, { role: 'user', content: 'Host finish boundary: only learning_result is available now. Submit an honest receipt using evidence already read. Use partial or blocked for unread or unresolved scope; do not claim no_change merely because the budget is ending. No further writes or reads are allowed.' })
       }
+      if (!receiptOnly && encapsulating && !saving && (budget.remaining === 2 || this.tools.needsSaveBoundary)) {
+        this.tools.restrictToSaving()
+        saving = true
+        await this.appendMessages(llm, { role: 'user', content: 'Host saving boundary: only learned_skill save/patch, learning_memory save and learning_result. Persist supported corrections now using already read revisions. No reads/checks. If insufficient evidence or unresolved work, report partial/blocked with remaining items.' })
+      }
       const toolDefs = this.tools.getDefinitions().filter(def =>
-        (!receiptOnly || def.function.name === 'learning_result') && (!selfCheck || ['read', 'write', 'ask'].includes(def.function.name)))
+        (!receiptOnly || def.function.name === 'learning_result') && (!saving || ['learned_skill', 'learning_memory', 'learning_result'].includes(def.function.name))
+        && (!selfCheck || ['read', 'write', 'ask'].includes(def.function.name)))
       signal.throwIfAborted()
 
       // Hook: drain pending messages (e.g. steer queue in Session).
@@ -809,7 +817,7 @@ export abstract class BaseSession {
                   // Native continuations are not agent iterations. Explicit host
                   // ceilings, unattended checks and reserved receipts still apply.
                   if (selfCheck) checkBudget.take()
-                  if (this.tools.inferenceRequestLimit != null) budget.take(trustedLearning ? 1 : 0)
+                  if (this.tools.inferenceRequestLimit != null) budget.take(encapsulating ? 2 : trustedLearning ? 1 : 0)
                 } } : {}),
             })
             const request = draft ? draft.observe(dispatch) : dispatch()

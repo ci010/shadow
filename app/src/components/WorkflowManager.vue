@@ -92,7 +92,7 @@
 
             <p class="workflow-explanation">{{ t('A workflow run is not a model session. Deterministic actions can finish without starting a conversation.') }}</p>
 
-            <WorkflowAutomationProfile :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :workflow-id="definition.id" :active="enabled" />
+            <WorkflowAutomationProfile :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :definition="definition" :active="enabled" />
 
             <section class="inspector-section">
               <div class="workflow-map-heading">

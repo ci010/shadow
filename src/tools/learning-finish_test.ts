@@ -21,3 +21,24 @@ test('learning finish preserves receipt tool/argument capacity and denies hidden
   assert.equal(await tools.execute('learning_result', { summary: 'honest partial' }, context), 'ok')
   assert.deepEqual(executed, ['read', 'learning_result'])
 }))
+
+
+test('encapsulation checks UTF-8 bytes before charging exploration; only targeted saves may use the write reserve', async () => withTempWorkspace(async workspace => {
+  const base = new Tools(workspace)
+  const allowedTools = ['read', 'search', 'write', 'learned_skill', 'learning_memory', 'learning_result']
+  for (const name of allowedTools) base.register({ name, description: name,
+    parameters: { type: 'object', properties: {}, additionalProperties: true }, execute: async () => 'ok' })
+  const tools = new SessionTools(base, workspace)
+  tools.setTrustedLimits({ allowedTools, inferenceRequests: 8, toolCalls: 24, argumentBytes: 192000 })
+  tools.reserveReceipt('learning_result')
+  const ctx = { sessionId: 'fixture', tools, signal: new AbortController().signal } as ExecutionContext
+  assert.equal(await tools.execute('search', { q: 'a'.repeat(123992) }, ctx), 'ok')
+  assert(tools.needsSaveBoundary)
+  for (const name of ['read', 'search', 'write', 'learned_skill', 'learning_memory']) {
+    assert.match(String(await tools.execute(name, { action: 'read' }, ctx)), /Exploration limit/)
+  }
+  assert.match(String(await tools.execute('learned_skill', { action: 'save', content: '字'.repeat(18000) }, ctx)), /receipt capacity/)
+  assert.equal(await tools.execute('learned_skill', { action: 'patch', replacement: '字'.repeat(8000) }, ctx), 'ok')
+  assert.equal(await tools.execute('learning_memory', { action: 'save', guidance: '字'.repeat(8000) }, ctx), 'ok')
+  assert.equal(await tools.execute('learning_result', { summary: '字'.repeat(2600) }, ctx), 'ok')
+}))
