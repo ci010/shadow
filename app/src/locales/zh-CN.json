@@ -4553,6 +4553,7 @@
   "Read means seen, not accepted. It does not change Work or notify agents.": "已读仅表示知悉，不代表验收，不改变 Work 状态，也不会通知 agent。",
   "No matching completed work": "没有匹配的已完成工作",
   "Unread": "未读",
+  "Unread replies: {count}": "未读回复：{count}",
   "Completion time unavailable": "完成时间不可用",
   "Channel content": "频道内容",
   "Choose a post or thread to open its original history.": "选择帖子或讨论串，打开原始历史记录。",

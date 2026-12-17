@@ -33,6 +33,7 @@ export interface SidebarSession {
   title?: string
   lastActivityAt?: string
   lastUserMessageAt?: string
+  finalReplyTimes?: string[]
   description?: string
   folderId?: string
   touchedFolderIds?: string[]
@@ -181,6 +182,9 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
     return {
       sessionId: session.sessionId,
       projectId: session.projectId as string | undefined,
+      ...(Array.isArray(session.finalReplyTimes) && session.finalReplyTimes.length <= 100
+        && session.finalReplyTimes.every(time => typeof time === 'string' && time.length <= 32 && Number.isFinite(Date.parse(time)))
+        ? { finalReplyTimes: [...new Set<string>(session.finalReplyTimes)] } : {}),
       channelAddress,
       channelSource,
       discordChannel: session.discordChannel === undefined ? undefined : DiscordChannelNavigationSchema.parse(session.discordChannel),

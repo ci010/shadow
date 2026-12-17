@@ -53,7 +53,7 @@ import {
   resolveSessionLocations,
   type WorkdirLookup,
 } from './locality.ts'
-import type { SessionState, StoredMessage } from './session-store.ts'
+import { FINAL_REPLY_LIMIT, type SessionState, type StoredMessage } from './session-store.ts'
 import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { ReadTool } from '../tools/read.ts'
@@ -305,6 +305,9 @@ export abstract class BaseSession {
 
   private directInputs = new WeakMap<ChatMessage, NonNullable<StoredMessage['direct_input']>>()
   private recordedChannelMessages = new WeakMap<ChatMessage, string>()
+  // A no-tool message can still be rejected by the turn loop after persistence.
+  private readonly savedAssistantTimes = new WeakMap<ChatMessage, string>()
+  private acceptedReplyAt?: string
 
   private async persistMessages(
     llm: LlmRuntimeConfig,
@@ -397,6 +400,7 @@ export abstract class BaseSession {
       const publishSaved = (index: number) => {
         const message = stampedMessages[index]!
         savedCount++
+        if (message.role === 'assistant' && !message.tool_calls?.length) this.savedAssistantTimes.set(inputs[index]!, stored[index]!.timestamp)
         if (message.role !== 'user') return
         const admitted = attachments.get(inputs[index]!)
         if (admitted) this.pendingWebUploads.push({ message, ...admitted })
@@ -465,6 +469,11 @@ export abstract class BaseSession {
         userInvolved: this.responseContext?.userInvolved ?? false, pendingToolCalls: pendingToolCalls(this.messages).length,
         ...(fact.status === 'failed' && this.providerFailure ? { providerFailure: this.providerFailure } : {}) }
     } else delete this.state.recovery
+    const at = this.acceptedReplyAt
+    this.acceptedReplyAt = undefined
+    if (at && fact.status === 'completed') {
+      this.state.finalReplyTimes = [...this.state.finalReplyTimes ?? [], at].slice(-FINAL_REPLY_LIMIT)
+    }
     this.beforeTurnStateSaved(fact)
     await this.store.saveState(this.id, this.state)
     if (this.state.mode && this.state.mode !== 'session') {
@@ -920,7 +929,7 @@ export abstract class BaseSession {
       // Appending the response can compact and reset context usage.
       const responseUsage = response.usage ?? this.usage
 
-      await this.appendMessages(llm, {
+      const assistant: ChatMessage = {
         role: 'assistant',
         content: response.content,
         reasoning_content: response.reasoningContent,
@@ -933,7 +942,8 @@ export abstract class BaseSession {
           function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
         })),
         usage: responseUsage,
-      })
+      }
+      await this.appendMessages(llm, assistant)
 
       const done = response.toolCalls.length === 0
       if (!done && this.hasPendingContext()) {
@@ -975,6 +985,7 @@ export abstract class BaseSession {
       }
 
       if (done) {
+        if (!this.suppressWakeOutput && response.content?.trim()) this.acceptedReplyAt = this.savedAssistantTimes.get(assistant)
         console.log(`[${this.id}] LLM response complete, exiting loop`)
         return response.content ?? ''
       }

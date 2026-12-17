@@ -3098,6 +3098,7 @@ export class SessionManager {
       focus: state.focus,
       description: state.mode === 'task' || state.mode === 'call' ? state.description : undefined,
       segmentIndex: state.segmentIndex, lastActivityAt: state.lastActivityAt,
+      finalReplyTimes: state.finalReplyTimes?.slice(),
       folderId: state.folderId, initiativeId: state.initiativeId, automation: state.automation,
       agentType: state.agentType, mode: state.mode, completed: state.completed, executionStatus: state.executionStatus,
       createdBySessionId: state.createdBySessionId,
@@ -3713,7 +3714,7 @@ export class SessionManager {
   }
 
   listSessions(): Array<
-    Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'folderId' | 'sessionKind' | 'createdBySessionId'
+    Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId'
       | 'initiativeId' | 'automation' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
   > {
     return Object.values(this.sessionStates).filter(s => !s.retirement).map((s) => ({
@@ -3726,6 +3727,7 @@ export class SessionManager {
       description: s.mode === 'task' || s.mode === 'call' ? s.description : undefined,
       segmentIndex: s.segmentIndex,
       lastActivityAt: s.lastActivityAt,
+      finalReplyTimes: s.finalReplyTimes?.slice(),
       folderId: s.folderId,
       initiativeId: s.initiativeId,
       automation: s.automation,

@@ -1,4 +1,10 @@
 import type { AttentionSnapshot } from '../../src/projects/attention.ts'
+import type { SidebarSession } from './folders-sidebar.ts'
+
+export function isAttentionChat(row: SidebarSession, projectId: string) {
+  return row.isDirectChat && !row.automation && !row.createdBySessionId && !row.parentSessionId
+    && !row.channelAddress && (!row.projectId || row.projectId === projectId)
+}
 
 export type AttentionDirection = {
   key: string
@@ -111,16 +117,23 @@ function compare(a: string, b: string) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** Do not confuse continuation of a chat with sustained interest in a theme.
- * Single-day conversations are strong candidates here, independent of model output. */
-export function resumeChats<T extends { projectId: string; sessionId: string; lastUserMessageAt?: string }>(
+/** Never hide unread chats behind the recency window or the shortcut quota. */
+export function resumeChats<T extends { projectId: string; sessionId: string; lastUserMessageAt?: string; latestUnreadAt?: string }>(
   rows: T[], now: number, limit = 4,
 ): T[] {
-  return rows.flatMap(row => {
+  let unreadCount = 0
+  const candidates = rows.flatMap(row => {
+    const unread = Date.parse(row.latestUnreadAt ?? '')
+    if (Number.isFinite(unread)) {
+      unreadCount++
+      return [{ row, at: unread, priority: 1 }]
+    }
     const at = Date.parse(row.lastUserMessageAt ?? '')
-    return at <= now && now - at < 7 * DAY ? [{ row, at }] : []
-  }).sort((a, b) => b.at - a.at || compare(a.row.projectId, b.row.projectId) || compare(a.row.sessionId, b.row.sessionId))
-    .slice(0, limit).map(item => item.row)
+    return at <= now && now - at < 7 * DAY ? [{ row, at, priority: 0 }] : []
+  })
+  return candidates.sort((a, b) => b.priority - a.priority || b.at - a.at
+    || compare(a.row.projectId, b.row.projectId) || compare(a.row.sessionId, b.row.sessionId))
+    .slice(0, Math.max(limit, unreadCount)).map(item => item.row)
 }
 
 /** Local choices are resolved against current navigation, not the organizer.

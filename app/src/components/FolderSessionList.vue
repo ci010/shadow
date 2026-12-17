@@ -12,7 +12,7 @@
       :info-disabled="!showInfo"
       :label="session.label"
       :subtitle="sessionSubtitle?.(session)"
-      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
+      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
       :current="activeSessionId === session.sessionId ? 'page' : undefined"
       :title="[session.label, session.sessionId, session.description, session.completed ? t('Completed') : '', session.parentSessionId ? t('Parent: {parentSessionId}', { parentSessionId: session.parentSessionId }) : session.contextParentSessionId ? t('Forked from: {contextParentSessionId}', { contextParentSessionId: session.contextParentSessionId }) : ''].filter(Boolean).join('\n')"
       separate-toggle
@@ -26,7 +26,10 @@
       <template #default><SessionListItem :session="session" part="title" /></template>
       <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" /></template>
       <template #icon><SessionListItem :session="session" part="icon" :stage="activityStage(session)" :has-background-tasks="hasBackgroundTasks(session)" :subagents="delegatedActivity(session)" /></template>
-      <template #meta><WorkingWave v-if="isAnimating(session)" class="session-working-wave" /></template>
+      <template #meta>
+        <WorkingWave v-if="isAnimating(session)" class="session-working-wave" />
+        <span v-if="unread.get(session.sessionId)" class="reply-count" aria-hidden="true">{{ unread.get(session.sessionId) }}</span>
+      </template>
       <template v-if="$slots.actions || (allowDelete && !isDisplayOnlyConversation(session.sessionId))" #actions>
         <slot name="actions" :session="session">
           <HoverInfo v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
@@ -74,6 +77,7 @@ import { computed } from 'vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
 import SessionListItem from './SessionListItem.vue'
+import { unreadReplies } from '../reply-reads.ts'
 import WorkingWave from './WorkingWave.vue'
 import TreeRow from './TreeRow.vue'
 import HoverInfo from './HoverInfo.vue'
@@ -99,6 +103,7 @@ defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }
 const parents = computed(() => new Set(props.sessions.map(sessionNavigationParent)))
 const families = computed(() => rootSessionFamilies(props.sessions))
 const displayedSessions = computed(() => props.rail ? families.value.map(family => family[0]) : visibleSessions(props.sessions, props.collapsed))
+const unread = computed(() => new Map(displayedSessions.value.map(session => [session.sessionId, unreadReplies(session).size])))
 function family(session: SidebarSession) { return families.value.find(items => items[0].sessionId === session.sessionId) ?? [session] }
 function descendants(session: SidebarSession) {
   return family(session).slice(1).map(item => ({ ...item, depth: Math.max(0, item.depth - session.depth - 1) }))
@@ -126,6 +131,7 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 
 <style scoped>
 .session-working-wave { color: var(--c-text-secondary); }
+.session-working-wave + .reply-count { margin-inline-start: 4px; }
 .folder-session-list { list-style: none; padding: 0; margin: 0; }
 /* Animate keyed reordering only; initial rendering and enter/leave stay immediate. */
 .sidebar-session-move { transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }

@@ -22,7 +22,7 @@ import type {
 } from './session-store.ts'
 import { parseWorkdirRef } from './locality.ts'
 import { isExecutionMode } from './execution-mode.ts'
-import { parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
+import { parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
 import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId, InitiativeMetadataError } from './initiative-metadata.ts'
 import { validateOwnership, OwnershipValidationError } from '../projects/ownership.ts'
@@ -48,6 +48,7 @@ interface SessionPrototypeV1 {
 
 const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'lastUserMessageAt',
+  'finalReplyTimes',
   'executionInference',
   'retirement',
   'channelBoundary',
@@ -127,6 +128,7 @@ function parseMetadata(value: unknown): SessionMetadata | null {
 
   const metadata: SessionMetadata = { ownershipVersion: 2, ...parseTopicSessionFields(value), ...parseStoredSessionFollowUp(value) }
   if (value.lastUserMessageAt !== undefined) metadata.lastUserMessageAt = parseContextResetAt(value.lastUserMessageAt)
+  if (value.finalReplyTimes !== undefined) metadata.finalReplyTimes = parseFinalReplyTimes(value.finalReplyTimes)
   if (value.retirement !== undefined) metadata.retirement = retirementReceiptSchema.parse(value.retirement)
   if (value.serviceGeneration !== undefined) metadata.serviceGeneration = parseServiceGeneration(value.serviceGeneration)
   if (value.channelIdentityMigration !== undefined) {
@@ -444,6 +446,7 @@ export class SqliteSessionStore implements SessionStore {
       metadata: {
         ...this.prototypeMetadataExtras.get(sessionKey),
         lastUserMessageAt: parseContextResetAt(state.lastUserMessageAt),
+        finalReplyTimes: parseFinalReplyTimes(state.finalReplyTimes),
         retirement: state.retirement === undefined ? undefined : retirementReceiptSchema.parse(state.retirement),
         workPolicy: parseWorkPolicy(state.workPolicy),
         automaticWork: state.automaticWork === undefined ? undefined : automaticWorkSessionSchema.parse(state.automaticWork),

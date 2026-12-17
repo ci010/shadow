@@ -16,7 +16,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const scenario of ['timeline', 'streaming']) test(scenario === 'timeline'
+for (const scenario of ['timeline', 'streaming', 'unread']) test(scenario === 'unread'
+  ? 'ChatTab reads individual final replies only as their cards enter the viewport'
+  : scenario === 'timeline'
   ? 'continuous ChatTab prepends, preserves boundaries and handles live rollover while reading'
   : 'ChatTab streaming preserves DOM identity, selection and bottom following', {
   timeout: 90_000,
@@ -28,7 +30,9 @@ for (const scenario of ['timeline', 'streaming']) test(scenario === 'timeline'
   let rejectSend = false
   let rollover = false
   let extraLive = false
-  const initial = Array.from({length:30}, (_, i) => ({role:'assistant', content:'Current message '+i+'. '.repeat(40)}))
+  const finalReplyTimes = scenario === 'unread' ? ['2026-03-01T00:00:00.000Z', '2026-03-01T00:01:00.000Z'] : undefined
+  const initial = Array.from({length:30}, (_, i) => ({role:'assistant', content:'Current message '+i+'. '.repeat(40),
+    ...(finalReplyTimes && (i === 17 || i === 29) ? {timestamp:finalReplyTimes[i === 17 ? 0 : 1]} : {})}))
   initial.push({role:'assistant',content:'',tool_calls:[{id:'current-tool-one',type:'function',function:{name:'exec',arguments:'{"script":"first tool"}'}}]} as never,
     {role:'tool',tool_call_id:'current-tool-one',content:'First tool result'} as never,
     {role:'assistant',content:'',reasoning_content:'Unique-current-tool-search-result',tool_calls:[{id:'current-tool-two',type:'function',function:{name:'exec',arguments:'{"script":"second tool"}'}}]} as never,
@@ -91,7 +95,7 @@ for (const scenario of ['timeline', 'streaming']) test(scenario === 'timeline'
             response.setHeader('Content-Type', 'text/html')
             response.end('<!doctype html><html><body style="margin:0"><div id="app"></div><script type="module" src="/persistence.ts"></script></body></html>')
           } else if (path === '/fixture-reject') { rejectSend = url.searchParams.get('value') === 'true'; json({ ok: true }) }
-          else if (path.endsWith('/api/sessions/summary')) json({ sessions: ['web:chat-one', 'web:chat-two'].map(sessionId => ({ sessionId, mode: 'session' })), nodes: [] })
+          else if (path.endsWith('/api/sessions/summary')) json({ sessions: ['web:chat-one', 'web:chat-two'].map(sessionId => ({ sessionId, mode: 'session', finalReplyTimes })), nodes: [] })
           else if (path.endsWith('/api/sessions/stages')) json({ activity: {} })
           else if (path === '/fixture-append') { extraLive = true; json({ok:true}) }
           else if (path === '/fixture-sleep') { extraLive = false; json({ok:true}) }
@@ -247,6 +251,19 @@ async function main(){
  try {
  await win.loadURL(new URL('projects/a/chat/web:chat-one',process.env.PERSISTENCE_URL).href);
  await wait("document.body.innerText.includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
+ if (process.env.SCENARIO === 'unread') {
+   const readTimes = 'JSON.parse(localStorage.getItem("shadow.reply-reads.v1:"+JSON.stringify(["a","web:chat-one"])) || "[]")';
+   await wait(readTimes + '.length > 0');
+   assert.deepEqual(await run(readTimes), ['2026-03-01T00:01:00.000Z'], 'only the visible final reply is read');
+   // Progressive history mounts a suffix first. Wait for prepends and their
+   // scroll restoration before moving the viewport to the older reply.
+   await wait("document.querySelectorAll('.chat-assistant').length >= 30");
+   await run("const c=document.querySelector('.chat-messages'); const older=[...c.querySelectorAll('.chat-assistant')].find(x=>x.textContent.includes('Current message 17')); older.scrollIntoView({block:'center',behavior:'instant'}); c.dispatchEvent(new Event('scroll'))");
+   await wait("older.getBoundingClientRect().top >= c.getBoundingClientRect().top && older.getBoundingClientRect().top < c.getBoundingClientRect().bottom");
+   await wait(readTimes + '.length === 2');
+   console.log('TIMELINE_SMOKE_OK');
+   return;
+ }
  if (process.env.SCENARIO === 'streaming') {
    const exercise = ${JSON.stringify(`((__name) => (${exerciseStream.toString()})())(fn => fn)`)};
    await run(exercise);

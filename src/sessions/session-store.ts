@@ -33,6 +33,15 @@ export function parseContextResetAt(value: unknown): string | undefined {
   return value
 }
 
+export const FINAL_REPLY_LIMIT = 100
+
+/** A derived index, not a source of history. Ignore malformed entries on restore. */
+export function parseFinalReplyTimes(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.slice(-FINAL_REPLY_LIMIT).filter(at => typeof at === 'string' && at.length === 24
+    && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at)
+}
+
 export interface SessionRecovery {
   id: string
   reason: 'stopped' | 'interrupted' | 'failed'
@@ -163,6 +172,8 @@ export interface SessionState {
   automaticWork?: import('../cron/work-dispatch-contract.ts').AutomaticWorkSession
   /** Human input admission time, independent of assistant/event activity. Legacy unknown is protected. */
   lastUserMessageAt?: string
+  /** Persisted final assistant card timestamps, oldest to newest; absent on legacy sessions. */
+  finalReplyTimes?: string[]
   /** Closeout receipt: legacy live entries are reversible; cold archive snapshots are immutable. */
   retirement?: import('./retirement-contract.ts').RetirementReceipt
   /** Future-only opt-in. Never inferred from historical agent names or addresses. */

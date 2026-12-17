@@ -336,6 +336,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         inferenceOverrides, inferenceDefaults, executionInference,
         lastActivityAt: state?.lastActivityAt ?? session.lastActivityAt ?? null,
         lastUserMessageAt: state?.lastUserMessageAt,
+        finalReplyTimes: session.finalReplyTimes,
         contextParentSessionId,
       } : {
         ...session,

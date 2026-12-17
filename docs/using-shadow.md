@@ -107,6 +107,10 @@ source conversation; **Send to** names the target. An outgoing message retains
 its delivery status: **Queued** is not completed work, and **Recorded silently**
 does not wake the recipient.
 
+## Unread replies
+
+The conversation list shows how many final assistant replies you haven't seen. Even a partial view of a reply card marks that reply read. Opening a conversation doesn't clear replies outside the viewport, and hidden tabs, streaming previews and tool activity don't count. The list tracks the latest 100 final replies per conversation starting with this feature; it doesn't backfill older history. Read receipts stay in this browser or desktop profile and aren't synced across devices.
+
 ## Completion notifications
 
 In Electron, a successfully completed conversation turn produces a native system
@@ -153,7 +157,7 @@ run with the backend user's permissions.
 
 Each Project shows one recent chat list across workspaces. The **+** next to a Project offers **Open folder** and **Clone repository**. To move or remove a registered folder, expand **Folders** in **Open folder**. To start a chat, use **New conversation** and optionally choose a workspace.
 
-Above the Project groups, **Needs your reply** lists direct chats paused for your input, not agent calls. **In focus** keeps your pins. **Pick up a conversation** offers four chats from the last week ordered by your own last message, not background activity. It also includes an older current chat opened from search so you can pin it without sending a message. A direct pin or pending reply already has its own shortcut. These sections use ordinary navigation and do not need a successful automation run. Chats use the same status icon, folder label and last activity time as the Project list. Cross-Project rows also show the Project name on the second line. The displayed time is not the sorting key: a background update can change it without moving a chat up.
+Above the Project groups, **Needs your reply** lists direct chats paused for your input, not agent calls. **In focus** keeps your pins. **Pick up a conversation** puts all unread direct chats first, newest unread reply first, even if you last wrote more than a week ago. If fewer than four chats are unread, the remaining slots show chats from the past week ordered by your last message. The current chat stays available even if it falls outside those rules. Direct pins and chats awaiting your reply already have shortcuts and aren't duplicated. Each Project heading counts unread replies across these direct chats, including pins, pending replies and chats outside the ten visible rows, even when collapsed. These sections use ordinary navigation and do not need a successful automation run. Chats use the same status icon, folder label and last activity time as the Project list. Cross-Project rows also show the Project name on the second line. The displayed time is not the sorting key: a background update can change it without moving a chat up.
 
 **Suggested focus** is a separate, initially collapsed list of up to four inferred directions. Use **…** to pin, rename or hide one. Pinning a direction saves its label and current chat IDs locally; later regrouping or missing organizer data cannot rewrite the set. Only chats still in the same Project's live navigation are shown. Older direction pins that stored only an ID require a matching organizer result once to capture the list. **Hidden** restores hidden entries. Changes are local to this client and host, not shared instructions. Hiding never archives a chat or changes Work. Each expanded Project shows up to ten recent conversations directly in its ungrouped list, keeping the current chat within that limit. Use **Go to session** (Ctrl/Command+Shift+R) to search across Projects. Bot channels and passive inboxes appear in their own sidebar sections, not in this dialog’s recent sessions or search results.
 

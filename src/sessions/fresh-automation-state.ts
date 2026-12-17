@@ -1,4 +1,4 @@
-import { parseSessionRecovery, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
+import { parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseWorkPolicy } from './work-policy.ts'
 import { parseTopicSessionFields } from './topic-contract.ts'
 import { parseSessionName } from './session-name.ts'
@@ -36,6 +36,7 @@ export function validateFreshAutomationState(state: SessionState): SessionState 
   if (state.workdir && !parseWorkdirRef(state.workdir)) throw new Error('Invalid fresh automation workdir')
   parseSessionRecovery(state.recovery)
   parseContextResetAt(state.contextResetAt)
+  if (state.finalReplyTimes !== undefined) state.finalReplyTimes = parseFinalReplyTimes(state.finalReplyTimes)
   parseDecisionOwner(state.decisionOwnerSessionId)
   parseWorkPolicy(state.workPolicy)
   parseTopicSessionFields(state)

@@ -109,3 +109,14 @@ test('resume uses only recent user turns, not agent churn or a history of repeat
   assert.deepEqual(resumeChats(chats, time(10), 10).map(c => c.sessionId), ['10', '9', '8', '7', '6'])
   assert.deepEqual(resumeChats([{ projectId: 'p', sessionId: 'legacy' }], time(10)), [])
 })
+
+test('all unread conversations lead across projects, then recent user turns fill vacant slots', () => {
+  const unread = [1, 4, 3, 2, 5].map(day => ({ projectId: day % 2 ? 'a' : 'b', sessionId: String(day),
+    latestUnreadAt: new Date(time(day)).toISOString() }))
+  const recent = [8, 10, 9, 7].map(day => ({ projectId: 'a', sessionId: String(day),
+    lastUserMessageAt: new Date(time(day)).toISOString() }))
+  const ids = (n: number) => resumeChats([...recent, ...unread.slice(0, n)], time(10)).map(row => row.sessionId)
+  assert.deepEqual(ids(5), ['5', '4', '3', '2', '1'])
+  assert.deepEqual(ids(2), ['4', '1', '10', '9'])
+  assert.deepEqual(ids(0), ['10', '9', '8', '7'])
+})

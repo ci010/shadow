@@ -30,6 +30,7 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
   const sessions = [
     { sessionId: 'web:chat-existing', title: 'Existing chat', mode: 'session', lastActivityAt: '2026-01-20T00:00:00Z' },
     ...Array.from({ length: 11 }, (_, i) => ({ sessionId: `web:chat-recent-${i}`, title: `Recent ${i}`, mode: 'session',
+      finalReplyTimes: i === 0 ? ['2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'] : i === 10 ? ['2026-01-11T00:00:00.000Z'] : [],
       lastActivityAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString() })),
   ]
   const server = await createServer({
@@ -183,6 +184,7 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       const [full,closing,closed]=await toggle();
       assert.ok(full>closing && closing>0 && closed===0,'project content slides up to zero height');
       assert.equal(await run('document.querySelector(".project-disclosure").inert'),true);
+      assert.equal(await run('document.querySelector(".project-toggle .reply-count")?.textContent'),'3','collapsed project includes replies outside the ten visible rows');
       assert.equal(await run('document.querySelector(".legacy-chats .session-select").focus();!!document.activeElement.closest(".project-disclosure")'),false);
       await wait('!('+overflowing+')');
       assert.deepEqual(await geometry(),expanded);

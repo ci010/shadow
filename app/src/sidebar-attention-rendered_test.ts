@@ -44,7 +44,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         res.setHeader('Content-Type', 'application/json')
         if (path.endsWith('/folders')) res.end(JSON.stringify({ folders: [{ id: 'code', name: a ? 'shadow' : 'fixture', path: '/fixture', createdAt: at }] }))
         else if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
-          { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', lastUserMessageAt: at, lastActivityAt: at, folderId: 'code', completed: a },
+          { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', finalReplyTimes: a ? [at] : [], lastUserMessageAt: a ? '2025-01-01' : at, lastActivityAt: at, folderId: 'code', completed: a },
           { sessionId: 'task:child', mode: 'task', parentSessionId: 'web:chat-extra', executionStatus: 'running' },
           { sessionId: 'web:chat-two', title: 'Blocked' },
           { sessionId: 'web:chat-legacy', title: 'Old chat' },
@@ -72,9 +72,12 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await wait('document.querySelector(".recent")?.textContent.includes("shadow") && document.querySelector(".recent")?.textContent.includes("fixture")');
       const details=selector=>run('Array.from(document.querySelectorAll('+JSON.stringify(selector+' .session-list-row')+'),row=>[".session-item-title",".session-project-label",".session-folder-chip","time"].map(s=>row.querySelector(s)?.textContent))');
       const rows=await details('.recent');
+      assert.equal(rows[0][0],'Design study','unread chat leads even after the seven-day window');
       assert.deepEqual(rows.find(r=>r[0]==='Design study').slice(1,3),['Alpha','shadow']);
       assert.deepEqual(rows.find(r=>r[0]==='Resume test').slice(1,3),['Beta','fixture']);
       assert.ok(rows.find(r=>r[0]==='Design study')[3]);
+      assert.equal(await run('document.querySelector(".recent .reply-count")?.textContent'),'1');
+      assert.ok(await run('document.querySelector(".recent .reply-count").closest(".session-list-row").querySelector(".tree-select").ariaLabel.includes("Unread replies: 1")'));
       assert.equal(await run('document.querySelectorAll(".recent .session-list-row .tree-icon .session-activity").length'),5);
       assert.equal(await run('document.querySelectorAll(".recent .session-working-wave").length'),2);
       assert.equal(await run('document.querySelectorAll(".attention .needs-reply .i-lucide-message-circle-question").length'),1);

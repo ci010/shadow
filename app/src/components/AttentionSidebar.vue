@@ -64,6 +64,7 @@ import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 
 import { hostBase, sessionKey } from '../api-url.ts'
 import { readAttention, attentionPreferences, type AttentionPreference } from '../attention-reader.ts'
 import { localFocus, rankAttention, resumeChats, type AttentionDirection } from '../sidebar-attention.ts'
+import { unreadReplies } from '../reply-reads.ts'
 import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import type { ProjectRecord } from '../projects.ts'
@@ -111,7 +112,9 @@ const recent = computed(() => {
   for (const item of pins.value) if (item.id.startsWith('chat:')) omit.add(sessionKey({ projectId: item.projectId, sessionId: item.sessionIds[0]! }))
   const rows = [...chats.value].flatMap(([projectId, entries]) => [...entries.values()].flatMap(chat => {
     const { sessionId, lastUserMessageAt, label } = chat
-    return omit.has(sessionKey({ projectId, sessionId })) ? [] : [{ projectId, sessionId, label, lastUserMessageAt }]
+    if (omit.has(sessionKey({ projectId, sessionId }))) return []
+    const latestUnreadAt = [...unreadReplies(chat).keys()].at(-1)
+    return [{ projectId, sessionId, label, lastUserMessageAt, latestUnreadAt }]
   }))
   const list = resumeChats(rows, Math.max(now.value, Date.now()))
   // Search may have opened a much older conversation, including legacy records.

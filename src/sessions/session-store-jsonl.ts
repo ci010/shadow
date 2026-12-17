@@ -26,7 +26,7 @@ import { normalizeInitiativeMetadata } from './initiative-metadata.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields } from './topic-contract.ts'
 import { parsePhysicalIdVersion, SessionIdentityError } from './session-identity.ts'
 import { parseWorkPolicy } from './work-policy.ts'
-import { parseContextResetAt, parseDecisionOwner } from './session-store.ts'
+import { parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
 
 async function readStateFile(path: string): Promise<string | undefined> {
@@ -60,6 +60,7 @@ function parseStoredState(raw: string): SessionState {
   parsePhysicalIdVersion(state.physicalIdVersion)
   parseContextResetAt(state.contextResetAt)
   parseContextResetAt(state.lastUserMessageAt)
+  if (state.finalReplyTimes !== undefined) state.finalReplyTimes = parseFinalReplyTimes(state.finalReplyTimes)
   parseContextResetAt(state.completedAt)
   if (state.retirement !== undefined) retirementReceiptSchema.parse(state.retirement)
   parseServiceGeneration(state.serviceGeneration)
@@ -133,6 +134,7 @@ export class JsonlSessionStore implements SessionStore {
     parsePhysicalIdVersion(state.physicalIdVersion)
     parseContextResetAt(state.contextResetAt)
     parseContextResetAt(state.lastUserMessageAt)
+    if (state.finalReplyTimes !== undefined) state.finalReplyTimes = parseFinalReplyTimes(state.finalReplyTimes)
     parseContextResetAt(state.completedAt)
     if (state.retirement !== undefined) retirementReceiptSchema.parse(state.retirement)
     parseServiceGeneration(state.serviceGeneration)

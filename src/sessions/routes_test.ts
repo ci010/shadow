@@ -875,6 +875,10 @@ test('summary reuses rows without N+1 reads and refreshes live dependencies with
   states[0].completed = true
   assert.equal((await load())[0].completed, true)
   assert.equal(messageReads, 21, 'single row mutation only assembles that row')
+  assert.equal((await load())[0].finalReplyTimes, undefined)
+  states[0].finalReplyTimes = ['2026-02-02T00:00:00.001Z']
+  assert.deepEqual((await load())[0].finalReplyTimes, states[0].finalReplyTimes)
+  assert.equal(messageReads, 22, 'reply metadata alone refreshes only its own cached row')
   jobs.push({ id: 'job', schedule: 'every 1h', createdAt: '2026-01-01', target: { sessionId: 's0' } })
   assert.equal((await load())[0].hasCron, true)
   jobs[0].enabled = false; assert.equal((await load())[0].hasCron, false)

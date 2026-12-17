@@ -134,7 +134,7 @@
             </div>
           </details>
           <template v-for="{ msg, idx } in presentationRows" :key="historyRowKey({ msg, idx })">
-          <div v-if="msg.liveView || toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <div v-if="msg.liveView || toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -663,6 +663,7 @@ import AutomationResultMessage from './AutomationResultMessage.vue'
 import { automationResult } from '../automation-result.ts'
 import { provideModelSelection, useModelSelection } from '../model-selection.ts'
 import { isRecord, type SidebarSession } from '../folders-sidebar.ts'
+import { unreadReplies, vReplyRead } from '../reply-reads.ts'
 import { liveProjectId, useLiveClientPool } from '../composables/useLiveClient.ts'
 import { timelineCanPrepend, retainTimelineRollover, timelineBoundaryPositions, reconcileTimelineKeys, mergeLiveHistoryAppend, limitFollowingTimeline, type TimelineSegment } from '../conversation-timeline.ts'
 import { useChatResourceStore } from '../stores/chat.ts'
@@ -1725,6 +1726,14 @@ function deliveryLabel(status: BubbleDelivery): string {
     case 'failed': return t('Message not delivered')
     case 'unconfirmed': return t('Delivery not confirmed')
   }
+}
+
+const pendingReads = computed(() => paneActive.value && conversationDocumentVisible.value && chatRouteActive.value && !diagnosisOpen.value
+  ? unreadReplies(activeSession.value) : undefined)
+function replyReadTarget(msg: ChatMsg) {
+  if (msg.role !== 'assistant' || msg.event || msg.liveView || !msg.timestamp) return
+  const key = pendingReads.value?.get(msg.timestamp)
+  if (key) return { key, time: msg.timestamp }
 }
 
 interface ChatMsg {
