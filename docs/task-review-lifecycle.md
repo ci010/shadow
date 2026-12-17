@@ -43,6 +43,7 @@ as a duplicate of the previous failure. Restart alone never starts a retry.
 - Worker completion becomes an in-review submission. Agent mode does not send intermediate submissions or reviewer finals as parent success completions.
 - Changes automatically admit a new run into the same worker session, preserving its history and logical identity. Each reviewer run has a separate identity and only current-reviewer authority.
 - PASS closes the task and emits one `subagent-complete` containing the accepted worker submission, not the reviewer prose.
+- Before a queued notification enters the model context, the runtime rechecks the live task. It skips superseded or already decided parent requests and the unchanged accepted submission sent back to the parent who approved that revision. The task record and event publication remain intact. Independent-review results, results redirected to another session, and failures still reach their recipients.
 - Worker/reviewer failure, missing structured verdict, blocked verdict or exhausted review rounds emits `subagent-failed`. Execution/provider iteration budgets remain enforced by the existing session loop.
 - Parent-review never automatically accepts or closes. It resumes only when the parent explicitly supplies a structured verdict; returning changes requires no separate run command.
 

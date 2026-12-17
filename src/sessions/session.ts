@@ -132,6 +132,7 @@ export class Session extends BaseSession {
   workNotificationFinished?: (input: SessionInput) => void
   prepareWorkNotification?: (input: SessionMessageInput) => Promise<SessionMessageInput | null>
 
+  redundantTaskNotice?: (input: SessionMessageInput) => boolean
   prepareSessionFollowUp?: (input: SessionInput) => Promise<boolean>
   settleFollowUpTurn?: (fact: SessionTurnFact) => void
   isFollowUpSettled?: () => boolean
@@ -148,6 +149,8 @@ export class Session extends BaseSession {
   }
 
   private async prepareQueuedInput(input: SessionInput): Promise<SessionInput | null> {
+    if (input.kind === 'message' && input.source.kind === 'event' && input.source.source === 'subagent'
+      && this.redundantTaskNotice?.(input)) return null
     if (followUpPhase(input.source) && !await this.prepareSessionFollowUp?.(input)) return null
     if (input.kind === 'message' && input.source.kind === 'event' && input.source.type === 'work-notification-wake') {
       return this.prepareWorkNotification ? this.prepareWorkNotification(input) : null

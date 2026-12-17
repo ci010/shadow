@@ -1018,6 +1018,30 @@ export class SessionManager {
     return result
   }
 
+  // A parent can read and decide a submission while its notification waits behind
+  // the active turn. Check the live task at consumption, not display attributes.
+  private redundantTaskNotice(target: string, input: SessionMessageInput): boolean {
+    const source = input.source
+    if (source.kind !== 'event' || source.coalesced || !source.origin || input.media?.length) return false
+    const worker = source.origin.sessionId
+    const task = this.sessionStates[worker]?.task
+    const workflow = task?.workflow
+    if (!task || workflow?.mode !== 'parent' || task.creatorSessionId !== target) return false
+    const prefix = `task-review:${worker}:`
+    if (!source.eventId.startsWith(prefix)) return false
+    if (source.type === 'subagent-review-requested') {
+      const match = /^(\d+):review$/.exec(source.eventId.slice(prefix.length))
+      if (!match) return false
+      const revision = Number(match[1])
+      return revision < task.revision || (revision === task.revision &&
+        (task.status !== 'in_review' || !!workflow.terminal || workflow.decision?.revision === revision))
+    }
+    const receipt = task.reviewReceipt
+    return source.type === 'subagent-complete' && source.eventId === `${prefix}${task.revision}:passed`
+      && workflow.terminal === 'passed' && receipt?.actorSessionId === target && receipt.revision === task.revision
+      && workflow.submission?.revision === task.revision && workflow.submission.content === input.content
+  }
+
   private async emitReviewOutcome(state: SessionState, kind: 'review' | 'passed' | 'failed', content: string): Promise<void> {
     const task = state.task!
     const w = task.workflow!
@@ -1797,6 +1821,7 @@ export class SessionManager {
       )
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
       sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
+      sess.redundantTaskNotice = input => this.redundantTaskNotice(sessionId, input)
       if (ctx.state.automaticWork) sess.onIdle = () => this.wakeAutomaticWorkKickoffs()
       else if (this.canFollowUp(ctx.state)) {
         sess.onIdle = () => this.armSessionFollowUps()
