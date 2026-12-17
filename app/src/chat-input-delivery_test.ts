@@ -21,3 +21,16 @@ test('failed and unconfirmed submissions remain distinct without guessing a text
   const inMemoryHistory = { ...failed, delivery: undefined }
   assert.deepEqual(mergeInputDelivery([saved, inMemoryHistory], undefined, [failed, uncertain]), [saved, failed, uncertain])
 })
+
+test('queue A keeps its identity as steer B moves into history ahead of it', () => {
+  const a = { role: 'user', requestId: 'a', content: 'same', delivery: 'queue', timelineKey: 'row-a' }
+  const b = { ...a, requestId: 'b', delivery: 'steer', timelineKey: 'row-b' }
+  const saved = { ...b, delivery: undefined, timelineKey: undefined }
+  const previous = [a, b]
+  const waiting = mergeInputDelivery<typeof a | typeof saved>([saved], [a, b], previous)
+  assert.deepEqual(waiting, previous)
+  const rows = reconcileTimelineKeys(mergeInputDelivery<typeof a | typeof saved>([saved], [a], waiting), waiting)
+  assert.deepEqual(rows.map(row => [row.requestId, row.delivery, row.timelineKey]), [
+    ['b', undefined, 'row-b'], ['a', 'queue', 'row-a'],
+  ])
+})

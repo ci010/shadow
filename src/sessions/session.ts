@@ -31,7 +31,7 @@ import type { PromptCaptureStore } from './prompt-capture.ts'
 import { recoveryTranscript, retainRecoveryImages } from './recovery-images.ts'
 
 type LoopEvent =
-  | { type: 'message'; msg: SessionInput; llm: LlmRuntimeConfig }
+  | { type: 'message'; msg: SessionInput; llm: LlmRuntimeConfig; immediate?: boolean }
   | { type: 'sleep'; llm: LlmRuntimeConfig }
   | { type: 'compact'; llm: LlmRuntimeConfig }
   | { type: 'realign'; apply: () => Promise<void> }
@@ -276,7 +276,11 @@ export class Session extends BaseSession {
       console.log(
         `[session-loop] Aborting ${this.id} turn for new message during llm request phase`,
       )
-      this.pushEvent({ type: 'message', msg, llm })
+      // An interrupting Web prompt owns the next turn, not the oldest queued prompt.
+      if (msg.policy === 'interactive' && msg.source.kind === 'user' && msg.source.sender.channel === 'web') {
+        this.inbox.splice(this.afterImmediate(), 0, { type: 'message', msg, llm, immediate: true })
+        this.trackWebInput(msg, 'sending')
+      } else this.pushEvent({ type: 'message', msg, llm })
       return
     }
 
@@ -355,6 +359,31 @@ export class Session extends BaseSession {
     this.bus.emit('session.handoff', { sessionId: this.id, sourceSessionId: previous, targetSessionId: target })
   }
 
+  /** Promote the original admission, never replay its text or rebuild its model snapshot.
+   * A steer already draining into history is no longer movable, even if still visible. */
+  sendWebInputNow(requestId: string): boolean {
+    const status = this.webInputs.get(requestId)?.status
+    if (!this.accepting || (status !== 'queue' && status !== 'steer')) return false
+    const source = status === 'queue' ? this.inbox : this.turn?.steerQueue
+    if (!source) return false
+    const index = source.findIndex(event => event.type === 'message' && event.msg.kind === 'message'
+      && event.msg.source.kind === 'user' && event.msg.source.sender.channel === 'web'
+      && event.msg.replyTo?.platformMessageId === requestId)
+    if (index < 0) return false
+    const event = source[index]!
+    if (event.type !== 'message') return false
+    source.splice(index, 1)
+    this.inbox.splice(this.afterImmediate(), 0, { ...event, immediate: true })
+    this.trackWebInput(event.msg, 'sending')
+    this.cancel()
+    return true
+  }
+
+  private afterImmediate(): number {
+    const index = this.inbox.findIndex(event => event.type !== 'message' || !event.immediate)
+    return index < 0 ? this.inbox.length : index
+  }
+
   /** Cancel only the active turn; already queued inputs remain admitted. */
   cancel(): void {
     this.turn?.abort()
@@ -424,7 +453,7 @@ export class Session extends BaseSession {
             // its own turn if it was never consumed by the active one.
             if (this.accepting && turn) {
               for (const { msg } of turn.steerQueue) this.trackWebInput(msg, 'queue')
-              this.inbox.unshift(...turn.steerQueue)
+              if (turn.steerQueue.length) this.inbox.splice(this.afterImmediate(), 0, ...turn.steerQueue)
             }
             this.turn = null
             this.activityChanged()

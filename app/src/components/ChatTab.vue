@@ -237,7 +237,17 @@
                 >{{ option }}</button>
               </div>
               <div class="chat-footer">
-              <span v-if="msg.delivery" class="chat-delivery-label" role="status">{{ deliveryLabel(msg.delivery) }}</span>
+              <span v-if="sendNow && waitingInput(msg) && sendNow.states.get(msg.requestId) === 'stale'" class="chat-delivery-label" role="status">{{ t('This message is no longer waiting.') }}</span>
+              <span v-else-if="msg.delivery" class="chat-delivery-label" role="status">{{ deliveryLabel(msg.delivery) }}</span>
+              <template v-if="sendNow && waitingInput(msg) && sendNow.states.get(msg.requestId) !== 'stale'">
+                <HoverInfo :text="t('Interrupt the current turn and handle this message first without sending a duplicate.')" v-slot="{ triggerProps }">
+                  <button v-bind="triggerProps" type="button" class="send-now"
+                    :disabled="sendNow.states.has(msg.requestId) && sendNow.states.get(msg.requestId) !== 'error'"
+                    @click.stop="sendWaitingInput(msg)"
+                  >{{ t('Send immediately') }}</button>
+                </HoverInfo>
+                <span v-if="sendNow.states.get(msg.requestId) === 'error'" class="composer-error" role="alert">{{ t('Could not send immediately. Check the message status and retry.') }}</span>
+              </template>
               <div v-if="msg.usage" class="usage-info">
                 <span class="usage-badge">{{ formatNumber(msg.usage.promptTokens) }} {{ t('prompt') }}</span>
                 <span class="usage-badge">{{ formatNumber(msg.usage.completionTokens) }} {{ t('completion') }}</span>
@@ -561,6 +571,7 @@ import { createMarkdown } from '../markdown.ts'
 import { t, formatNumber } from '../i18n.ts'
 import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.ts'
 import { mergeInputDelivery } from '../chat-input-delivery.ts'
+import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
@@ -1715,6 +1726,24 @@ watch(diagnosisNavigation.requested, requested => {
   }
 }, { immediate: true })
 type BubbleDelivery = ChatInputDelivery['status'] | 'unconfirmed'
+
+const sendNow = computed(() => {
+  if (!isDirectChat.value || !sessionReadable.value || viewingPhysicalId.value || props.automationRun) return
+  const sessionId = activeSessionId.value
+  const apiBase = props.apiBase
+  const generation = sessionSelectionGeneration
+  return createSendNow(sessionId, path => apiUrl(apiBase, path).toString(), () => {
+    if (disposed || generation !== sessionSelectionGeneration || sessionId !== activeSessionId.value
+      || apiBase !== props.apiBase || !isDirectChat.value || viewingPhysicalId.value) return
+    deferFreshHistory()
+    resumeHistory()
+  })
+})
+
+function sendWaitingInput(row: ChatMsg): void {
+  if (!paneActive.value || !waitingInput(row) || !messages.value.some(msg => msg.requestId === row.requestId && waitingInput(msg))) return
+  void sendNow.value?.send(row)
+}
 
 function deliveryLabel(status: BubbleDelivery): string {
   switch (status) {
@@ -4688,6 +4717,21 @@ function resendLastMessage() {
 .chat-user.chat-delivery-failed { border-color: var(--c-error); background: var(--c-error-bg); }
 .chat-user.chat-delivery-unconfirmed { border-style: dashed; border-color: var(--c-warn); background: var(--c-warn-bg); }
 .chat-delivery-label { color: var(--c-text-secondary); font-size: 12px; }
+.send-now {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-card);
+  color: var(--c-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.send-now:hover:not(:disabled) { background: var(--c-bg-muted); }
+.send-now:disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 768px), (pointer: coarse) {
+  .send-now { min-height: 44px; }
+}
 .chat-delivery-failed .chat-delivery-label { color: var(--c-error); }
 .chat-delivery-unconfirmed .chat-delivery-label { color: var(--c-warn); }
 

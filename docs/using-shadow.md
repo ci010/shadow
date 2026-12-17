@@ -886,6 +886,16 @@ to cancel the targeted request. On desktop, **Enter** sends immediately,
 interrupting or steering it, and **Shift+Enter** inserts a new line.
 Holding **Ctrl** changes the send button to a distinct queue icon; clicking
 it also queues the message. Queued messages remain after stopping a request.
+During tool execution, ordinary guidance joins the next inference, ahead of
+queued turns. During model generation, an interrupting Web message starts the
+next turn before previously queued messages. The queue keeps its own FIFO order.
+
+Choose **Send immediately** on a waiting **Queue** or **Steer** bubble to request
+cancellation of the current turn and run that original message as a separate
+priority turn. This keeps its attachments and original model settings. Running
+tools may need time to stop. Other pending messages are retained. If the message
+is already being consumed, the action does not interrupt or send it again.
+
 A dashed message bubble means the input is still waiting to be included in a model request.
 **Queue** waits for the current turn to finish; **Steer** waits for its next
 step. The bubble becomes solid when Main passes a request containing that

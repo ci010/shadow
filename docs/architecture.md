@@ -1117,9 +1117,13 @@ Graph parentage comes from delegation ownership, not a historical context parent
 - `Session` owns an inbox, active turn, abort controller, steering queue,
   compaction, and inactivity timer. Different logical sessions can operate
   concurrently in one backend.
-- Interactive human input during an LLM request aborts that request and queues the
-  message. During tool work it steers into the next model iteration regardless of
-  elapsed time, without a classifier call. Explicitly queued input waits for its own turn.
+- Interactive human input during an LLM request aborts that request. Web interruptions
+  take priority over ordinary queued messages. During tool work, guidance steers into
+  the next model iteration regardless of elapsed time, without a classifier call.
+  Explicitly queued input waits for its own turn. The owner can promote a pending Web
+  input by request ID via `POST /api/sessions/:key/input-delivery/:requestId/send-now`.
+  This moves the existing admission ahead of fallback guidance and ordinary queued turns
+  before requesting cancellation; a consumed or already promoted input returns 409.
 - Content has an explicit `interactive`, `queue`, `steering`, `next-step`, or `silent` policy.
   General event defaults and trailing-debounce flushes are explicitly queued, including
   during LLM/tool work; they cannot accidentally take the human-interruption path.

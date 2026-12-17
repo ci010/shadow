@@ -451,6 +451,17 @@ export function sessionsApiPlugin(
       }
       return next()
     })
+    app.post('/api/sessions/:key/input-delivery/:requestId/send-now', async c => {
+      if (!await options.authorizeOwnerDecision?.(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)
+      const key = c.req.param('key')
+      const requestId = c.req.param('requestId')
+      if (!key.startsWith('web:') || !/^[a-f0-9-]{36}$/.test(requestId)) return c.json({ error: 'invalid_request' }, 400)
+      const session = sessions?.getActiveSession(key)
+      if (!(session instanceof Session) || session.id !== key || !session.sendWebInputNow(requestId)) {
+        return c.json({ error: 'input_not_pending' }, 409)
+      }
+      return c.json({ sessionId: key, requestId, status: 'requested' })
+    })
     app.get('/api/sessions/:key/input-delivery', async c => {
       c.header('Cache-Control', 'no-store')
       if (!await options.authorizeContext?.(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)

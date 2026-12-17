@@ -317,6 +317,61 @@ test('queued web messages neither interrupt nor steer the current turn and run F
 })
 
 for (const storage of ['jsonl', 'sqlite'] as const) {
+  for (const selected of ['queue', 'steer', 'interrupt'] as const) {
+    test(`${storage}: ${selected} takes priority without swapping queued and interactive Web identities`, async () => {
+      const f = await fixture({ storage, state: { sessionId: 'web:owner' } })
+      const tool = Promise.withResolvers<string>()
+      const started = Promise.withResolvers<AbortSignal>()
+      f.tools.register({ name: 'fixture_wait', description: '', parameters: { type: 'object', properties: {} },
+        execute: async (_args, ctx) => { started.resolve(ctx.signal); return tool.promise } })
+      const send = (id: string, queue: boolean) => f.session.dispatch(channelMessageInput({ channel: 'web', chatId: 'owner',
+        senderId: 'owner', messageId: id, platformMessageId: id, timestamp: new Date().toISOString(),
+        content: 'Same text', ...(queue ? { delivery: 'queue' } : {}) }), { ...llm, model: id })
+      const app = new Hono()
+      sessionsApiPlugin({ getActiveSession: () => f.session } as unknown as SessionManager,
+        { authorizeOwnerDecision: req => req.headers.has('x-owner') })(app)
+      const promote = (id: string, owner = true) => app.request(`/api/sessions/web%3Aowner/input-delivery/${id}/send-now`, {
+        method: 'POST', headers: owner ? { 'x-owner': 'yes' } : {},
+      })
+      const [first, a, b, c] = Array.from({ length: 4 }, () => crypto.randomUUID())
+      try {
+        send(first, false)
+        await waitFor(() => f.calls.length === 1)
+        let signal = f.calls[0].signal
+        if (selected !== 'interrupt') {
+          f.calls[0].resolve({ content: '', toolCalls: [{ id: 'tool', name: 'fixture_wait', arguments: {} }] })
+          signal = await started.promise
+        }
+        send(a, true)
+        send(c, true)
+        send(b, false)
+        const target = selected === 'queue' ? c : b
+        if (selected !== 'interrupt') {
+          assert.deepEqual(f.session.webInputDelivery.map(e => [e.requestId, e.status]), [[a, 'queue'], [c, 'queue'], [b, 'steer']])
+          assert.equal((await promote(target, false)).status, 401)
+          assert.equal((await promote(first)).status, 409)
+          assert.equal(signal.aborted, false)
+          assert.equal((await promote(target)).status, 200)
+          assert.equal((await promote(target)).status, 409)
+        }
+        assert.equal(signal.aborted, true)
+        tool.resolve('cancelled')
+        const order = selected === 'queue' ? [c, b, a] : [b, a, c]
+        for (const [index, id] of order.entries()) {
+          await waitFor(() => f.calls.length === index + 2)
+          const call = f.calls[index + 1]
+          assert.equal(call.model, id)
+          assert.deepEqual(call.messages.map(m => webInputRequestId(m.content)).filter(Boolean), [first, ...order.slice(0, index + 1)])
+          assert.equal((await promote(id)).status, 409)
+          assert.equal(call.signal.aborted, false)
+          call.resolve(done())
+        }
+        await waitFor(() => f.facts.length === 4)
+        assert.deepEqual(f.session.webInputDelivery, [])
+      } finally { tool.resolve('cleanup'); await f.close() }
+    })
+  }
+
   test(`${storage}: web delivery snapshot keeps a persisted steer pending until provider dispatch`, async () => {
     const f = await fixture({ storage, state: { sessionId: 'web:owner' } })
     const tool = Promise.withResolvers<string>()
@@ -355,6 +410,8 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       tool.resolve('done')
       await blocked.promise
       assert.equal(f.calls.length, 1, 'the next model request has not been dispatched')
+      assert.equal(f.session.sendWebInputNow(steer), false, 'a persisted steer cannot be replayed before dispatch')
+      assert.equal(f.calls[0].signal.aborted, false)
       const refreshed = await app.request('/api/sessions/web%3Aowner/input-delivery')
       const snapshot = await refreshed.json() as { requestId: string; status: string }[]
       assert.deepEqual(Object.fromEntries(snapshot.map(entry => [entry.requestId, entry.status])), { [queued]: 'queue', [steer]: 'steer' })
