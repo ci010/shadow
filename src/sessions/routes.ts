@@ -297,7 +297,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         reasoningEffort: state.config.reasoningEffort, contextWindow: state.config.contextWindow,
       } : undefined
       const discordChannel = state && sessions.projectId ? discordChannelNavigation(state, sessions.projectId) : undefined
-      const navigationAutomation = graphAutomation(automation)
+      // A live task may expose its terminal status before the caller has consumed the receipt.
+      const navigationAutomation = graphAutomation(automation, !state?.statePersistence || !!state.automationCallerSettled)
       const executionInference = execution.mode === 'session' ? undefined : state?.executionInference
       const touchedFolderIds = state?.touchedFolderIds?.length ? state.touchedFolderIds : undefined
       const fingerprint = summary ? [state && stateIdentities.get(state), { ...session, automation: navigationAutomation }, execution, namedTitle,

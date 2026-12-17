@@ -88,3 +88,31 @@ test('only explicitly fresh automation owners are pruned; existing and unknown l
     'unknown-under-fresh', 'unknown-descendant',
   ])
 })
+
+test('navigation retains a window per job by attention time, not run start, lineage or later silent activity', async () => {
+  const { app, states } = summaryFixture(automationInventory(110))
+  for (let i = 0; i < 108; i++) {
+    const state = states[i]!
+    const ref = state.automation!
+    ref.jobId = i === 107 ? 'other' : 'daily'
+    ref.config = { source: 'cron', schedule: 'every 1h', attention: { mode: 'auto', criteria: 'not for navigation' } }
+    ref.attentionAt = new Date(1_750_100_000_000 + (i === 0 ? 500 : i) * 1000).toISOString()
+    if (i === 106) state.executionStatus = 'failed'
+  }
+  states[108]!.automation!.jobId = 'daily'
+  states[109]!.automation!.jobId = 'daily'
+  states[109]!.executionStatus = 'running'
+  const read = async (scope: string) => {
+    const result = await (await app.request('/api/sessions/summary?scope=' + scope)).json()
+    assert.ok(!JSON.stringify(result).includes('not for navigation'))
+    return parseSessionSummary(result, 'a')
+  }
+  const rows = await read('navigation')
+  const ids = rows.filter(row => row.automation?.attentionAt).map(row => row.sessionId)
+  assert.equal(ids.length, 101)
+  assert.ok(['run:0', 'run:106', 'run:107'].every(id => ids.includes(id)))
+  assert.ok(rows.some(row => row.sessionId === 'run:109'))
+  assert.ok(rows.some(row => row.sessionId === 'run:3'), 'ancestor of active child retained')
+  assert.ok(!ids.includes('run:3'))
+  assert.equal((await read('full')).filter(row => row.automation?.attentionAt).length, 108)
+})

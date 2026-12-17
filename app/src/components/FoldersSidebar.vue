@@ -132,8 +132,7 @@ import { activeSubagentsByOwner, summarizeSubagents } from '../subagent-executio
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
 import { createFoldersClient, type CloneView, type FolderRecord } from '../folders-client.ts'
 import { automationSessionOwners, groupFolderSessions, sortSidebarChats, FOLDER_ACTIONS, type SidebarSession } from '../folders-sidebar.ts'
-import { isAttentionChat } from '../sidebar-attention.ts'
-import { unreadReplies } from '../reply-reads.ts'
+import { projectUnreadCount } from '../sidebar-attention.ts'
 import { botPlatformLabel, groupBotConversations, restoreCollapsedBots, saveCollapsedBots, type SidebarBot } from '../bot-sidebar.ts'
 
 const props = defineProps<{
@@ -190,8 +189,7 @@ watch(() => folderLease.value?.state.value, state => {
 const groups = computed(() => groupFolderSessions(folders.value, props.sessions, props.grouped
   ? { activeSessionId: props.activeSessionId, draftActivity: draftActivity.value } : undefined))
 // Count the full project inventory, not just the ten rows shown below the heading.
-const projectUnread = computed(() => props.sessions.reduce((total, session) =>
-  total + (isAttentionChat(session, props.projectId ?? '') ? unreadReplies(session).size : 0), 0))
+const projectUnread = computed(() => projectUnreadCount(props.sessions, props.projectId ?? ''))
 const executionsByOwner = computed(() => activeSubagentsByOwner(props.sessions, props.stages))
 const folderNames = computed(() => sidebarFolderLabels(folders.value, nodes.value, t('This computer')))
 const chatGroups = computed(() => groupBotConversations(groups.value.unified, props.projectId, props.bots))

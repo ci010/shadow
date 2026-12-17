@@ -255,7 +255,7 @@
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
           </div>
           </template>
-          <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
+          <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" v-reply-read="pendingFailure" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
           <InlineAskRound v-for="round in askRounds.unlinked" :key="round.requestId" :round="round"
               :editable="canEditAskRound(round)" :drafts="inlineDraft?.answers ?? []" :target="inlineDraft?.focused ?? -1"
               :busy="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0" :loading="yieldQuestion?.loading"
@@ -663,7 +663,7 @@ import AutomationResultMessage from './AutomationResultMessage.vue'
 import { automationResult } from '../automation-result.ts'
 import { provideModelSelection, useModelSelection } from '../model-selection.ts'
 import { isRecord, type SidebarSession } from '../folders-sidebar.ts'
-import { unreadReplies, vReplyRead } from '../reply-reads.ts'
+import { unreadAutomationResult, unreadReplies, vReplyRead } from '../reply-reads.ts'
 import { liveProjectId, useLiveClientPool } from '../composables/useLiveClient.ts'
 import { timelineCanPrepend, retainTimelineRollover, timelineBoundaryPositions, reconcileTimelineKeys, mergeLiveHistoryAppend, limitFollowingTimeline, type TimelineSegment } from '../conversation-timeline.ts'
 import { useChatResourceStore } from '../stores/chat.ts'
@@ -1730,8 +1730,12 @@ function deliveryLabel(status: BubbleDelivery): string {
   }
 }
 
-const pendingReads = computed(() => paneActive.value && conversationDocumentVisible.value && chatRouteActive.value && !diagnosisOpen.value
-  ? unreadReplies(activeSession.value) : undefined)
+const canReadReplies = computed(() => paneActive.value && conversationDocumentVisible.value && chatRouteActive.value && !diagnosisOpen.value)
+const pendingReads = computed(() => canReadReplies.value ? unreadReplies(activeSession.value) : undefined)
+// Successful runs use the exact final message timestamp as usual. A failed
+// run may have only a status card, with no assistant reply to observe.
+const pendingFailure = computed(() => canReadReplies.value && runResult.value?.run.status === 'failed'
+  ? unreadAutomationResult(activeSession.value) : undefined)
 function replyReadTarget(msg: ChatMsg) {
   if (msg.role !== 'assistant' || msg.event || msg.liveView || !msg.timestamp) return
   const key = pendingReads.value?.get(msg.timestamp)
@@ -2110,8 +2114,23 @@ const automationConversation = useAutomationConversation(() => activeSessionId.v
 const hideRunFocus = computed(() => isDedicatedRun(activeSession.value)
   || !!automationConversation.value && (automationConversation.value.loading.value
     || automationConversation.value.run.value?.sessionId === activeSessionId.value))
-const runResult = computed(() => automationResult(automationConversation.value?.run.value,
-  activeSessionId.value, displayMessages.value, !!viewingPhysicalId.value, loadingHistory.value || !!composerError.value, timelinePrefixLength.value))
+const runResult = computed(() => {
+  const session = activeSession.value
+  const ref = session?.automation
+  const timedOut = ref?.attentionFailure === 'timeout'
+  const status = timedOut ? 'failed' : session?.executionStatus
+  // Published runs can be opened before their page of history loads, or after
+  // a one-shot job has disappeared. Use the settled run, not the newest job.
+  const run = session && ref?.attentionAt && (status === 'completed' || status === 'failed')
+    ? { id: ref.runId, sessionId: session.sessionId, startedAt: ref.startedAt, status }
+    : automationConversation.value?.run.value
+  // Never promote a pre-failure progress message to a final reply.
+  const failure = ref?.attentionAt && status === 'failed'
+  const result = automationResult(run, activeSessionId.value, failure ? [] : displayMessages.value, !!viewingPhysicalId.value,
+    loadingHistory.value || !!composerError.value, timelinePrefixLength.value)
+  if (result && failure) return { ...result, timestamp: ref.attentionAt, summary: timedOut ? t('Timed out') : result.summary }
+  return result
+})
 const conversationTitle = computed(() => dedicatedRunTitle(activeSession.value) || activeSessionName.value)
 watch(() => [props.automationRun, props.visible] as const, ([run, visible]) => {
   if (run && visible) {

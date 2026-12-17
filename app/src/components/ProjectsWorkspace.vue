@@ -35,7 +35,7 @@
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
       <div id="project-groups" class="project-groups">
         <AttentionSidebar :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
-          :selected-session-id="selected?.sessionId ?? ''" @select="selectSession" />
+          :selected-session-id="selected?.sessionId ?? ''" @select="openAttentionItem" />
         <div class="project-section-heading">
           <h1><span class="i-lucide-layers w-4 h-4" aria-hidden="true" />{{ t('Projects') }}</h1>
           <HoverInfo :text="t('Add project')"><template #default="{ triggerProps }">
@@ -100,7 +100,7 @@
       <EditorGroupHost v-if="appDocuments.length" v-show="appEditorActive" :project-id="APP_EDITOR_SCOPE"
         project-name="Shadow" :active="appEditorActive" :other-project-tabs="projectOnlyTabGroups"
         @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" />
-      <AutomationDetail v-show="!appTab" :enabled="!!automation && route.name === 'chat'" :api-base="automation ? projectBase(apiBase, automation.projectId) : apiBase" :automation-id="automation?.id ?? ''" :active="visible && !appTab" :selected-session-id="selected?.sessionId" :pending-editor="pendingAutomationEditor" :pending-side="pendingAutomationSide" @open="openAutomationRun">
+      <AutomationDetail v-show="!appTab" :enabled="!!automation && route.name === 'chat'" :api-base="automation ? projectBase(apiBase, automation.projectId) : apiBase" :automation-id="automation?.id ?? ''" :active="visible && !appTab" :selected-session-id="selected?.sessionId" :attention-run="route.query.attentionRun === '1' && route.params.sessionId === selected?.sessionId" :pending-editor="pendingAutomationEditor" :pending-side="pendingAutomationSide" @open="openAutomationRun">
       <EditorGroupHost :project-name="project.name" :other-project-tabs="otherProjectTabGroups" @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" @quote="quoteExplorer(project.id, $event)" :api-base="projectBase(apiBase, project.id)" :folder-revision="folderRevision" v-for="project in projects" v-show="visible && !appTab && selectedProjectId === project.id" :key="project.id" :project-id="project.id" :active="visible && !appTab && selectedProjectId === project.id" />
       </AutomationDetail>
       <!-- Controllers stay mounted here; EditorViewHost owns their sole visible views. -->
@@ -485,6 +485,12 @@ const sidebarOpen = computed({
 })
 const sessionSearchOpen = ref(false)
 function openSessionSearch() { sessionSearchOpen.value = true }
+function openAttentionItem(projectId: string, sessionId: string, automationId?: string) {
+  if (!automationId) return selectSession(projectId, sessionId)
+  closeSidebar()
+  const target = automationChatLocation(projectId, automationId, sessionId)
+  void router.push({ ...target, query: { ...target.query, attentionRun: '1' } })
+}
 function quickOpenSession(projectId: string, sessionId: string, automationId?: string) {
   sessionSearchOpen.value = false
   if (automationId) {

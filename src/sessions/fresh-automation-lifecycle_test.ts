@@ -1,5 +1,8 @@
 import { backgroundTasksPlugin } from '../agent/background-task-routes.ts'
 import { automationDispatchInference } from '../cron/automation-model.ts'
+import { CronDispatcher } from '../cron/dispatch.ts'
+import { parseSessionSummary } from '../../app/src/session-summary-snapshot.ts'
+import { createReplyReads } from '../../app/src/reply-reads.ts'
 import { organizationConfigSchema } from '../projects/organization-controller.ts'
 import { projectWorkOverview } from '../projects/work-routes.ts'
 import assert from 'node:assert/strict'
@@ -39,6 +42,40 @@ function fixture(root: string, store: SessionStore, emit: () => Promise<void> = 
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: fresh result attention survives archival, a later quiet run and restart`, async () => {
+    await withTempWorkspace(async root => {
+      const store = new Store(join(root, 'sessions')); await store.init()
+      const { manager } = fixture(root, store)
+      try {
+        await manager.start()
+        const dispatcher = new CronDispatcher(manager, async () => assert.fail('not an existing chat'))
+        const ids: string[] = []
+        for (const mode of ['always', 'always', 'auto', 'never'] as const) {
+          ids.push(await dispatcher.dispatch({ id: 'daily', session: 'fresh', name: 'Daily report',
+            independent: true, originSessionId: 'web:owner', ownerProjectId: 'fixture-project',
+            schedule: '0 8 * * *', task: 'Report', attention: { mode }, createdAt: new Date().toISOString(),
+          }, new AbortController().signal))
+        }
+        await manager.stop()
+        await manager.start()
+        const app = new Hono(); sessionsApiPlugin(manager)(app)
+        const data = await (await app.request('/api/sessions/summary?scope=navigation')).json()
+        const rows = parseSessionSummary(data, 'fixture-project')
+        const reads = createReplyReads(() => { throw Error('isolated') })
+        const unread = () => rows.filter(row => reads.unreadAutomationResult(row))
+        assert.deepEqual(unread().map(row => row.sessionId).sort(), ids.slice(0, 2).sort())
+        const first = unread()[0]!
+        const { key, time } = reads.unreadAutomationResult(first)!
+        assert.deepEqual(first.finalReplyTimes, [time])
+        assert.ok((await manager.getHistory(first.sessionId)).messages.some(msg => msg.role === 'assistant' && msg.timestamp === time))
+        reads.mark(key, time)
+        assert.equal(unread().length, 1)
+        assert.notEqual(unread()[0]!.sessionId, first.sessionId)
+        assert.ok(ids.every(id => !manager.getSessionState(id)))
+      } finally { await manager.stop(); store.close() }
+    })
+  })
+
   test(`${Store.name}: explicit caller barrier, historical APIs and indexed execution-key replay after restart`, async () => {
     await withTempWorkspace(async root => {
       const store = new Store(join(root, 'sessions')); await store.init()

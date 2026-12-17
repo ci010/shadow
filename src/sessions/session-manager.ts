@@ -18,6 +18,7 @@ import { UserPresence, resolveUserWaitPolicy, type UserWaitPolicy } from './pres
 import { createTaskLifecycle, transitionTaskLifecycle, type TaskLifecycleAction } from './task-lifecycle.ts'
 import { parseTaskRecord, type TaskRecord } from './task-record.ts'
 import { validateFreshAutomationState } from './fresh-automation-state.ts'
+import { AutomationPublishTool, cronAttention } from '../tools/automation-publish.ts'
 import { createHash } from 'node:crypto'
 import { retirementReceiptSchema, type RetirementReceipt } from './retirement-contract.ts'
 import { trace } from '@opentelemetry/api'
@@ -169,6 +170,7 @@ export interface SessionManagerDeps {
   bus: Bus
   provider: LLMProvider
   tools: Tools
+  createAutomationPublisher?: (criteria?: string) => AutomationPublishTool
   toolLoader?: Pick<ImportTool, 'importSource'>
   identity: IdentityManager
   context: ContextBuilder
@@ -2166,6 +2168,9 @@ export class SessionManager {
       this.assertFolderAccess(topicFields.createdBySessionId)
     }
     const automation = parseAutomationSessionRef(stateFields?.automation)
+    if (automation?.attentionAt !== undefined || automation?.attentionFailure !== undefined) {
+      throw new TypeError('Only a settled automation can have an attention receipt')
+    }
     if (automation?.config?.originSessionId && this.alignment?.required(automation.config.originSessionId)) {
       throw new Error('Fresh automation cannot preserve required Work bindings. Schedule an existing managed session instead.')
     }
@@ -3141,7 +3146,7 @@ export class SessionManager {
   }
 
   /** Caller has durably consumed status/outcome. Pending callbacks keep the pointer live. */
-  async finalizeAutomation(sessionId: string): Promise<boolean> {
+  async finalizeAutomation(sessionId: string, failure?: 'timeout'): Promise<boolean> {
     sessionId = this.resolveSessionIdentity(sessionId)
     await this.sessions[sessionId]?.completion
     await this.reporting.get(sessionId)
@@ -3150,8 +3155,20 @@ export class SessionManager {
       if (!state?.statePersistence) return false
       if (state.task && !['closed', 'cancelled'].includes(state.task.status)) return false
       if (!state.automationCallerSettled) {
+        // The dispatcher's deadline may supersede an accepted reply. Admission can
+        // also fail without a turn. Commit the caller's outcome and barrier together.
+        const mode = cronAttention(state)?.mode
+        const automation = state.automation && { ...state.automation }
+        if (mode && automation && (failure === 'timeout' || state.executionStatus === 'failed')) {
+          delete automation.attentionAt
+          if (mode === 'always' || mode === 'on-failure') {
+            automation.attentionAt = new Date().toISOString()
+            if (failure === 'timeout') automation.attentionFailure = failure
+          }
+        }
+        await this.store.saveState(sessionId, { ...state, automation, automationCallerSettled: true })
+        state.automation = automation
         state.automationCallerSettled = true
-        await this.store.saveState(sessionId, state)
       }
       if (this.sessions[sessionId] || this.deps.hasPendingExternalExecution?.(sessionId) || this.ownedCreations.get(sessionId)?.size || state.recovery
         || !['completed', 'failed', 'cancelled'].includes(state.executionStatus ?? '')
@@ -4472,6 +4489,11 @@ export class SessionManager {
     const executionPolicy = this.deps.tools.getExecutionPolicy()
     if (executionPolicy) sessionTools.setExecutionPolicy(executionPolicy)
     sessionTools.restrictChannelTools(msg.channel, sessionId)
+    const attention = cronAttention(state)
+    if (attention?.mode === 'auto' && msg.channel === 'cron' && !conversationPolicy && !this.calls.has(sessionId)) {
+      sessionTools.enableAutomationPublish(this.deps.createAutomationPublisher?.(attention.criteria)
+        ?? new AutomationPublishTool(attention.criteria))
+    }
     if (automatic) sessionTools.restrictAutomaticWorkTools()
     if (!conversationPolicy) promptCtx.offeredTools = new Set(sessionTools.getDefinitions().map(def => def.function.name))
     const basePrompt = this.runtimeSystemPrompt(sessionId, promptCtx, conversationPolicy, state)

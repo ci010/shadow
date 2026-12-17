@@ -44,3 +44,20 @@ test('reading backwards never drops a newer card when the summary window advance
   for (const [time, key] of reads.unread(next)) reads.mark(key, time)
   assert.equal(reads.unread(next).size, 0)
 })
+
+test('a deadline has a result receipt without a final answer, unlike a manual cancellation', () => {
+  const reads = createReplyReads(() => { throw Error('blocked') })
+  const at = times[2]!
+  const automation = { jobId: 'daily', runId: 'one', name: 'Daily', contextMode: 'fresh', startedAt: times[0],
+    attentionAt: at, config: { source: 'cron', schedule: 'every 1h' } }
+  const [manual, timeout] = parseSessionSummary({ sessions: [
+    { sessionId: 'cron:a', mode: 'task', executionStatus: 'cancelled', automation },
+    { sessionId: 'cron:b', mode: 'task', executionStatus: 'cancelled', automation: { ...automation, runId: 'two', attentionFailure: 'timeout' } },
+  ] }, 'a')
+  assert.equal(reads.unreadAutomationResult(manual), undefined)
+  assert.equal(reads.unread(timeout).size, 0)
+  const receipt = reads.unreadAutomationResult(timeout)!
+  assert.equal(receipt.time, at)
+  reads.mark(receipt.key, at)
+  assert.equal(reads.unreadAutomationResult(timeout), undefined)
+})

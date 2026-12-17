@@ -1,7 +1,8 @@
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { cronContextMode, type CronJob } from './service.ts'
 import type { ReasoningEffort } from '../agent/llm-config.ts'
-import type { AutomationSessionRef } from './contracts.ts'
+import { isAutomationAttention, type AutomationSessionRef } from './contracts.ts'
+import { supportsScheduleAttention } from './delivery.ts'
 
 class AutomationFailure extends Error {
   constructor(readonly kind: 'timeout' | 'budget' | 'cancelled', message: string) { super(message) }
@@ -28,6 +29,7 @@ function withDeadline(parent: AbortSignal, timeoutMs: number) {
   return {
     signal,
     check: () => controller.signal.throwIfAborted(),
+    get timedOut() { return controller.signal.aborted },
     clear: () => clearTimeout(timer),
   }
 }
@@ -43,6 +45,9 @@ export class CronDispatcher {
   async dispatch(job: CronJob, signal: AbortSignal, task = job.task ?? '', onAccepted?: (sessionId: string) => void, executionLimits?: NonNullable<Parameters<SessionManager['startSession']>[0]['executionLimits']>, inference?: { model?: string; reasoningEffort?: ReasoningEffort }): Promise<string> {
     signal.throwIfAborted()
     if (job.program) throw new Error('Program automation requires its host handler; agent dispatch is forbidden.')
+    if (job.attention !== undefined && (executionLimits || !supportsScheduleAttention(job) || !isAutomationAttention(job.attention))) {
+      throw new TypeError('Invalid schedule attention')
+    }
     const mode = cronContextMode(job)
     if (mode === 'existing') {
       const target = job.target?.sessionId
@@ -61,6 +66,7 @@ export class CronDispatcher {
       startedAt: new Date().toISOString(), contextMode: 'fresh',
       config: {
         source: job.source ?? 'cron', schedule: job.schedule, task,
+        ...(job.attention && { attention: structuredClone(job.attention) }),
         agentType: job.agentType ?? 'general', originSessionId: job.originSessionId,
       },
     }
@@ -95,7 +101,7 @@ export class CronDispatcher {
       throw error
     } finally {
       deadline?.clear()
-      try { if (job.source !== 'learning') await this.sessions.finalizeAutomation(sessionId) }
+      try { if (job.source !== 'learning') await this.sessions.finalizeAutomation(sessionId, deadline?.timedOut ? 'timeout' : undefined) }
       finally { this.changed(sessionId) }
     }
   }

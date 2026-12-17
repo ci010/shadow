@@ -5,7 +5,7 @@ import { projectBase } from './api-url.ts'
 import { createSnapshot, type ProjectLiveState } from './project-live-state.ts'
 import { projectJson } from './projects.ts'
 import { affectsSessionResource } from './session-invalidation.ts'
-import { isAttentionChat } from './sidebar-attention.ts'
+import { automationShortcuts, isAttentionChat } from './sidebar-attention.ts'
 import { activeSubagentsByOwner } from './subagent-executions.ts'
 import { sessionListMetadata } from './session-list-metadata.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
@@ -36,7 +36,9 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
       else if (active && reason !== 'subscription') snapshot.reset()
     },
   })
-  const chats = computed(() => new Map((removed.value || lease.sessions.state.error ? [] : lease.sessions.state.value ?? [])
+  const rows = computed(() => removed.value || lease.sessions.state.error ? [] : lease.sessions.state.value ?? [])
+  const automations = computed(() => automationShortcuts(rows.value, projectId))
+  const chats = computed(() => new Map(rows.value
     .filter(row => isAttentionChat(row, projectId))
     .map(row => [row.sessionId, row])))
   const waiting = computed(() => {
@@ -56,7 +58,7 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
     directions: snapshot.state.error || snapshot.state.revision <= beforeRefresh.value ? [] : snapshot.state.value?.directions ?? [] }))
   const stages = computed<Record<string, string>>(() => lease.activity.state.value?.stages ?? {})
   const executions = computed(() => activeSubagentsByOwner(lease.sessions.state.value ?? [], stages.value))
-  return { input, chats, waiting, stages, executions, metadata,
+  return { input, chats, automations, waiting, stages, executions, metadata,
     dispose() { stop(); snapshot.dispose(); lease.release(); folders.release(); nodes.release() } }
 }
 

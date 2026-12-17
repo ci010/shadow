@@ -32,12 +32,27 @@ import { sessionsApiPlugin } from '../sessions/routes.ts'
 import type { SessionMessageInput } from '../sessions/input.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { TestCronService as CronService } from './testing.ts'
-import { cronContextMode } from './service.ts'
+import { cronContextMode, parseStoredCronJobs } from './service.ts'
 import { CronDispatcher } from './dispatch.ts'
 import { watchAutomationSessions } from './notifications.ts'
 import { registerAutomationRoutes } from './routes.ts'
 import { AutomationProfileService } from './profile.ts'
 import { LEARNING_AUTOMATIONS, resolveAutomationSession } from './contracts.ts'
+
+test('stored attention requires a fresh user job and a valid policy', () => {
+  const job = { id: 'daily', createdAt: new Date().toISOString(), session: 'fresh', task: 'Check CI', schedule: '0 9 * * *',
+    originSessionId: 'web:owner', attention: { mode: 'auto', criteria: 'Release blocked' } }
+  const parse = (patch: object) => parseStoredCronJobs({ version: 1, ownershipVersion: 2, jobs: [{ ...job, ...patch }] }).jobs[0]
+  assert.deepEqual(parse({}).attention, job.attention)
+  for (const mode of ['always', 'on-failure', 'never', 'auto']) assert.deepEqual(parse({ attention: { mode } }).attention, { mode })
+  assert.equal(parse({ attention: undefined }).attention, undefined)
+  for (const patch of [
+    { session: 'existing', target: { sessionId: 'web:owner' } }, { source: 'learning' }, { originSessionId: undefined },
+    { id: 'system:organizer' }, { id: 'default:cleanup' }, { executionLimits: { allowedTools: [], inferenceRequests: 1, toolCalls: 1, argumentBytes: 100 } },
+    { attention: null }, { attention: { mode: 'on-change' } }, { attention: { mode: 'always', criteria: 'x' } },
+    { attention: { mode: 'auto', criteria: '  ' } }, { attention: { mode: 'auto', criteria: 'x'.repeat(2001) } },
+  ]) assert.throws(() => parse(patch), /Invalid/)
+})
 
 const input = (content: string): SessionMessageInput => ({
   kind: 'message', id: crypto.randomUUID(), timestamp: new Date().toISOString(), content, policy: 'queue',
@@ -218,17 +233,22 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await manager.start(); await cron.start()
         await manager.buildSession(ctx.sessionId); await manager.buildSession(peer.sessionId)
         const due = new Date(Date.now() + 3_600_000).toISOString()
-        const config = { task: 'Summarize', schedule: 'at ' + due, session: 'fresh', workspace: 'Windows',
+        const attention = { mode: 'auto', criteria: 'Release blocked' }
+        const config = { task: 'Summarize', attention, schedule: 'at ' + due, session: 'fresh', workspace: 'Windows',
           maxInferenceRequests: 2, maxToolCalls: 3, timeoutMs: 30000, notification: { mode: 'always', sessionId: peer.sessionId } }
         const preview = await invoke('schedule-preview', config)
         assert.equal(preview.saved, false); assert.deepEqual(preview.preview.nextRuns, [due])
         assert.equal(preview.effective.workspace, 'folder-a'); assert.equal(preview.effective.independent, true)
-        for (const invalid of [{ maxToolCalls: -1 }, { timeoutMs: 0 }, { maxInferenceRequests: 1.5 }, { notification: { mode: 'always', sessionId: 'web:absent' } }]) {
+        assert.deepEqual(preview.effective.attention, attention)
+        await assert.rejects(invoke('schedule-preview', { task: 'tick', schedule: 'every 1h', attention }), /only for fresh/)
+        for (const invalid of [{ attention: null }, { attention: { mode: 'always', criteria: 'x' } }, { maxToolCalls: -1 }, { timeoutMs: 0 }, { maxInferenceRequests: 1.5 }, { notification: { mode: 'always', sessionId: 'web:absent' } }]) {
           await assert.rejects(invoke('schedule-create', { ...config, ...invalid }))
         }
         assert.equal(requests.length + cron.listJobs().length + cron.workflow.inspect().definitions.length, 0)
         const { id, revision } = await invoke('schedule-create', config)
         const ref = { id, expectedRevision: revision }
+        const read = async (id: string, context = ctx) => JSON.parse(await tool.execute({ action: 'read', id }, context))
+        assert.deepEqual((await read('schedule:' + id)).nodes[0].job.attention, attention)
         assert.equal(cron.workflow.inspect().sources.find(s => s.id === id)?.nextAt, Date.parse(due))
         await assert.rejects(invoke('schedule-run', ref, { ...peer, admin: false }), /ownership/)
         const trial = await invoke('schedule-trial', ref, peer)
@@ -237,6 +257,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(trialRun.output?.execution, 'completed'); assert.equal(trialRun.output?.notification, undefined)
         assert.equal(cron.nextJobRun(id), due); assert.equal(requests.length, 1)
         const archived = await store.readArchivedState!(trialRun.output!.sessionId!)
+        assert.equal(archived?.automation?.config?.attention, undefined)
+        assert.deepEqual((await read(trial.runId)).definition.nodes[0].job.attention, attention)
         assert.equal(archived?.workdir?.nodeId, 'child'); assert.notEqual(archived?.workspaceRoot, ctx.sessionId)
         const flowId = 'schedule:' + id
         const paused = JSON.parse(await tool.execute({ action: 'pause', id: flowId }, peer))
@@ -250,12 +272,22 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(cron.nextJobRun(id), due)
         const updated = await invoke('schedule-update', change, peer)
         assert.equal(updated.effective.maxToolCalls, 3)
+        assert.deepEqual(updated.effective.attention, attention)
+        const reset = { id, expectedRevision: updated.revision, attention: null }
+        assert.deepEqual((await invoke('schedule-preview', reset, peer)).effective.attention, { mode: 'never' })
         const run = await invoke('schedule-run', { id, expectedRevision: updated.revision }, peer)
         await until(() => !cron.isRunning(id))
-        assert.equal(cron.workflow.inspect().runs.find(r => r.id === run.runId)?.output?.notification?.status, 'delivered')
+        const output = cron.workflow.inspect().runs.find(r => r.id === run.runId)?.output
+        assert.equal(output?.notification?.status, 'delivered')
+        assert.deepEqual((await store.readArchivedState!(output!.sessionId!))?.automation?.config?.attention, attention)
         assert.equal(requests.length, 2)
         await manager.deleteSession(ctx.sessionId)
-        const edited = await invoke('schedule-update', { id, expectedRevision: updated.revision, task: 'Still independent', notification: null }, peer)
+        const cleared = await invoke('schedule-update', reset, peer)
+        assert.equal(cron.listJobs()[0].attention, undefined)
+        assert.deepEqual(cleared.effective.attention, { mode: 'never' })
+        assert.deepEqual(cleared.effective.notification, config.notification)
+        assert.deepEqual((await read(run.runId, peer)).definition.nodes[0].job.attention, attention)
+        const edited = await invoke('schedule-update', { id, expectedRevision: cleared.revision, task: 'Still independent', notification: null }, peer)
         await cron.runNow(id)
         assert.equal(requests.length, 3)
         assert.equal(cron.workflow.inspect().runs.at(-1)?.output?.execution, 'completed')
@@ -349,12 +381,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(f.cron.listJobs().length, 0)
         const fresh = JSON.parse(requireToolText(await invoke('cron_add', {
           schedule: '0 9 * * *', timezone: 'Asia/Shanghai', session: 'fresh', task: 'Daily report', model: 'scheduled-model', effort: 'high',
-          timeoutMs: 10000, maxToolCalls: 3, maxInferenceRequests: 2, notification: { mode: 'on-failure' },
+          timeoutMs: 10000, maxToolCalls: 3, maxInferenceRequests: 2, attention: { mode: 'always' }, notification: { mode: 'on-failure' },
         })))
         assert.equal(fresh.effective.model, 'scheduled-model')
         assert.equal(fresh.effective.effort, 'high')
         assert.equal(fresh.effective.maxToolCalls, 3)
         assert.equal(fresh.effective.notification.mode, 'on-failure')
+        assert.equal(fresh.effective.attention.mode, 'always')
         assert.equal(fresh.preview.timezone, 'Asia/Shanghai')
         assert.equal(fresh.preview.nextRuns.length, 3)
         assert.match(String(await invoke('cron_remove', { id: fresh.id, expectedRevision: fresh.revision })), /removed/)

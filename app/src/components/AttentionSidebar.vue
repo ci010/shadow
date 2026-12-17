@@ -17,7 +17,16 @@
         <button v-if="hidden.length" type="button" :aria-expanded="reveal" @click="reveal = !reveal">{{ t('Hidden ({count})', { count: hidden.length }) }}</button>
       </h2>
       <template v-for="item in group.items" :key="item.key">
-        <FolderSessionList v-if="item.id.startsWith('chat:')" v-bind="conversationRows(item.projectId, item.sessionIds, item.title)"
+        <TreeRow v-if="'jobId' in item" class="automation-shortcut" :label="item.title"
+          :selected="isCurrent(item.projectId, item.sessionId)" :current="isCurrent(item.projectId, item.sessionId) ? 'page' : undefined"
+          :title="`${names.get(item.projectId)} · ${t('Automation workflows')} · ${item.title}`"
+          :ariaLabel="`${names.get(item.projectId)} · ${t('Automation workflows')} · ${item.title} (${t('Unread')}: ${item.count})`"
+          @select="emit('select', item.projectId, item.sessionId, item.jobId)">
+          <template #icon><span class="i-lucide-workflow w-4 h-4" /></template>
+          <template #subtitle>{{ t('Automation workflows') }} · {{ formatSidebarActivity(item.latestUnreadAt, now, i18n.global.locale.value) }} · {{ names.get(item.projectId) }}</template>
+          <template #meta><span class="reply-count" aria-hidden="true">{{ item.count }}</span></template>
+        </TreeRow>
+        <FolderSessionList v-else-if="item.id.startsWith('chat:')" v-bind="conversationRows(item.projectId, item.sessionIds, item.title)"
           @select="emit('select', item.projectId, $event)">
           <template #actions>
             <FocusEditButton v-if="group.kind === 'recent'" pin :name="item.title" @click="change(item, { pinned: true, hidden: false })" />
@@ -32,7 +41,7 @@
             <FocusEditButton :name="item.title" :expanded="editing === item.key" @click="edit(item)" />
           </template>
         </TreeRow>
-        <form v-if="editing === item.key" @submit.prevent="change(item, { title: draft.trim() || undefined })" @keydown.esc.stop.prevent="editing = ''">
+        <form v-if="!('jobId' in item) && editing === item.key" @submit.prevent="change(item, { title: draft.trim() || undefined })" @keydown.esc.stop.prevent="editing = ''">
           <UiInput v-model="draft" :aria-label="t('Focus name')" maxlength="160" autocomplete="off" />
           <div class="actions">
             <button type="submit">{{ t('Save') }}</button>
@@ -41,7 +50,7 @@
             <button type="button" @click="editing = ''">{{ t('Cancel') }}</button>
           </div>
         </form>
-        <template v-if="expanded(item)">
+        <template v-if="!('jobId' in item) && expanded(item)">
           <FolderSessionList :depth="1" v-bind="conversationRows(item.projectId, children(item))" @select="emit('select', item.projectId, $event)" />
           <button v-if="item.sessionIds.length > 3" type="button" class="more" :aria-expanded="showAll.has(item.key)" @click="showAll.has(item.key) ? showAll.delete(item.key) : showAll.add(item.key)">
             {{ showAll.has(item.key) ? t('Show fewer conversations') : t('Show all {count} conversations', { count: item.sessionIds.length }) }}
@@ -68,7 +77,8 @@ import { unreadReplies } from '../reply-reads.ts'
 import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import type { ProjectRecord } from '../projects.ts'
-import { t } from '../i18n.ts'
+import { i18n, t } from '../i18n.ts'
+import { formatSidebarActivity } from '../sidebar-chat-time.ts'
 import { useCatalogResourceStore } from '../stores/catalog.ts'
 import { requireResourcePinia } from '../stores/app.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
@@ -79,7 +89,7 @@ import TreeRow from './TreeRow.vue'
 import UiInput from './UiInput.vue'
 
 const props = defineProps<{ apiBase: string; projects: ProjectRecord[]; selectedProjectId: string; selectedSessionId: string }>()
-const emit = defineEmits<{ select: [projectId: string, sessionId: string] }>()
+const emit = defineEmits<{ select: [projectId: string, sessionId: string, automationId?: string] }>()
 const owner = useProjectLiveState()
 const catalog = useCatalogResourceStore(requireResourcePinia()).owner
 const pool = useLiveClientPool()
@@ -116,14 +126,19 @@ const recent = computed(() => {
     const latestUnreadAt = [...unreadReplies(chat).keys()].at(-1)
     return [{ projectId, sessionId, label, lastUserMessageAt, latestUnreadAt }]
   }))
-  const list = resumeChats(rows, Math.max(now.value, Date.now()))
+  const automations = [...readers.values()].flatMap(reader => reader.automations.value)
+  const list = resumeChats([...rows, ...automations], Math.max(now.value, Date.now()))
   // Search may have opened a much older conversation, including legacy records.
   const current = rows.find(row => isCurrent(row.projectId, row.sessionId))
   if (current && !list.includes(current)) list.push(current)
-  return list.map(({ projectId, sessionId, label }): AttentionDirection => ({
-    key: JSON.stringify([projectId, `chat:${sessionId}`]), id: `chat:${sessionId}`, projectId,
-    sessionIds: [sessionId], title: label, purpose: '', pinned: false, hidden: false,
-  }))
+  return list.map(row => {
+    if ('jobId' in row) return row
+    const { projectId, sessionId, label } = row
+    return {
+      key: JSON.stringify([projectId, `chat:${sessionId}`]), id: `chat:${sessionId}`, projectId,
+      sessionIds: [sessionId], title: label, purpose: '', pinned: false, hidden: false,
+    } satisfies AttentionDirection
+  })
 })
 const ranked = computed(() => rankAttention([...readers.values()].map(reader => {
   const input = reader.input.value

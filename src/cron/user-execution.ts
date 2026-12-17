@@ -9,7 +9,9 @@ export function userScheduleHandler(sessions: SessionManager, dispatcher: CronDi
   return async (job, signal, context) => {
     let accepted: string | undefined
     let notification: ResultNotificationOutcome | undefined
-    const dispatch = () => dispatcher.dispatch(job, signal, job.task, id => { accepted = id })
+    // Retain the admitted Workflow definition but never grant a trial session attention.
+    const execution = context?.trial && job.attention ? { ...job, attention: undefined } : job
+    const dispatch = () => dispatcher.dispatch(execution, signal, job.task, id => { accepted = id })
     try {
       if (job.session !== 'fresh') return {
         sessionId: await dispatch(), execution: job.event?.delivery?.urgency === 'debounce' ? 'buffered' : 'delivered',

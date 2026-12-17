@@ -31,7 +31,7 @@ const values = (rows: ReturnType<typeof scheduleDetails>) => Object.fromEntries(
 test('current schedule uses live timing; admitted settings never borrow the current clock or target overrides', () => {
   const source = { kind: 'schedule', id: 'clock', enabled: true, nextAt: Date.parse('2030-01-01T01:00:00Z'), timezone: 'Asia/Shanghai', timingKind: 'cron' }
   const fresh = scheduled({ session: 'fresh', model: 'provider/model', folderId: 'folder', timeoutMs: 2500, maxInferenceRequests: 3, maxToolCalls: 0,
-    originSessionId: 'web:origin', notification: { mode: 'on-change' } })
+    task: 'Check CI', originSessionId: 'web:origin', notification: { mode: 'on-change' }, attention: { mode: 'auto', criteria: 'Release blocked' } })
   const rows = values(scheduleDetails(fresh, source))
   assert.equal(rows['Time zone'], 'Asia/Shanghai')
   assert.match(rows['Next run'], /9:00:00/)
@@ -42,6 +42,8 @@ test('current schedule uses live timing; admitted settings never borrow the curr
   assert.equal(rows['Maximum inference requests'], '3')
   assert.equal(rows['Maximum tool calls'], '0')
   assert.equal(rows['Notification target'], 'web:origin')
+  assert.equal(rows['Attention policy'], 'Automatic')
+  assert.equal(rows['Attention criteria'], 'Release blocked')
   assert.equal(values(scheduleDetails(fresh, { ...source, enabled: false }))['Next run'], 'Paused')
   const fixed = scheduled({ target: { sessionId: 'web:t' }, model: 'ignore', reasoningEffort: 'high' })
   const admitted = values(scheduleDetails(fixed))

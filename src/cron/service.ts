@@ -10,7 +10,7 @@ import { mkdir } from 'node:fs/promises'
 import { writePrivateFile } from '../utils/private-file.ts'
 import { readFileIfExists, workspacePath } from '../utils/paths.ts'
 import { getProjectScope, type ProjectScope } from '../projects/scope.ts'
-import type { CronContextMode } from './contracts.ts'
+import { isAutomationAttention, type AutomationAttention, type CronContextMode } from './contracts.ts'
 import { parseWorkdirRef, type WorkdirRefV2 } from '../sessions/locality.ts'
 import { validateOwnership } from '../projects/ownership.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId } from '../sessions/initiative-metadata.ts'
@@ -21,7 +21,7 @@ import {
   type CronEventTarget,
 } from './events.ts'
 
-import { scheduleDelivery } from './delivery.ts'
+import { scheduleDelivery, supportsScheduleAttention } from './delivery.ts'
 import { isResultNotification, type ResultNotification } from './result-notifications.ts'
 
 const JOBS_FILE = '.cron/jobs.json'
@@ -45,6 +45,7 @@ export interface CronJobDef {
   maxInferenceRequests?: number
   maxToolCalls?: number
   notification?: ResultNotification
+  attention?: AutomationAttention
   folderId?: string
   initiativeId?: string
   workspaceRoot?: string
@@ -86,6 +87,7 @@ function isCronJob(value: unknown): value is CronJob {
   if (!validTimingFields(value as CronJobDef)) return false
   if (v.ownerProjectId !== undefined && (typeof v.ownerProjectId !== 'string' || !v.ownerProjectId.trim() || !v.originSessionId)) return false
   if (v.independent !== undefined && (v.independent !== true || !v.ownerProjectId || v.workspaceRoot !== undefined)) return false
+  if (v.attention !== undefined && (!supportsScheduleAttention(v) || !isAutomationAttention(v.attention))) return false
   if (v.notification !== undefined && (!isResultNotification(v.notification) || !v.originSessionId)) return false
   for (const key of ['timeoutMs', 'maxInferenceRequests', 'maxToolCalls']) {
     const n = v[key]
@@ -215,7 +217,7 @@ export class CronService {
     if (this.stopped) throw new Error('CronService is stopped')
     if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647) throw new TypeError('Invalid job interval')
     const job = { ...structuredClone(def), id, createdAt: this.managed.get(id)?.job.createdAt ?? new Date().toISOString() }
-    if (!isCronJob(job) || this.jobs.has(id) || this.maintenance.has(id)) throw new TypeError('Invalid managed cron job')
+    if (!isCronJob(job) || job.attention !== undefined || this.jobs.has(id) || this.maintenance.has(id)) throw new TypeError('Invalid managed cron job')
     const previous = this.managed.get(id)
     this.managed.set(id, { job, intervalMs, handler, nextAt: previous?.nextAt })
     this.syncWorkflow(job)

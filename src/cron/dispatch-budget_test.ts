@@ -73,13 +73,20 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await run({ maxInferenceRequests: 2, maxToolCalls: 1, timeoutMs: 2_147_483_648 })
         assert.equal(requests, 2)
         hold = true
-        await assert.rejects(run({ timeoutMs: 250 }), error => automationFailureKind(error) === 'timeout')
+        const notify = { independent: true as const, originSessionId: 'web:owner', attention: { mode: 'on-failure' as const } }
+        await assert.rejects(run({ ...notify, timeoutMs: 250 }), error => automationFailureKind(error) === 'timeout')
         assert.equal(cancelled, true)
         assert.equal(manager.getActiveSession(id), undefined)
-        assert.equal((await store.readArchivedState?.(id))?.executionStatus, 'cancelled')
+        const timeout = await store.readArchivedState?.(id)
+        assert.equal(timeout?.executionStatus, 'cancelled')
+        assert.equal(timeout?.automation?.attentionFailure, 'timeout')
+        assert.ok(timeout?.automation?.attentionAt)
         cancelParent = new AbortController()
-        await assert.rejects(dispatcher.dispatch({ ...job, timeoutMs: 10_000 }, cancelParent.signal),
+        await assert.rejects(dispatcher.dispatch({ ...job, ...notify, timeoutMs: 10_000 }, cancelParent.signal, job.task, accepted => { id = accepted }),
           error => automationFailureKind(error) === 'cancelled')
+        const manual = await store.readArchivedState?.(id)
+        assert.equal(manual?.executionStatus, 'cancelled')
+        assert.equal(manual?.automation?.attentionAt, undefined)
         assert.equal(automationFailureKind(new Error('Automation tool budget exhausted')), 'failed')
       } finally { await manager.stop(); store.close?.() }
     })

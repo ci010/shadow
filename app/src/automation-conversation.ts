@@ -18,11 +18,13 @@ export function createAutomationConversation(
   history: AutomationRunHistory,
   options: {
     selected: () => string | undefined
+    attentionRun?: () => boolean
     open: (sessionId: string, replace: boolean) => void
     loadMore: () => void
   },
 ) {
   let selected = options.selected()
+  let locked = false
   let followLatest = !selected
   let initialized = false
   let requested: string | undefined
@@ -35,6 +37,12 @@ export function createAutomationConversation(
   }
   function reconcile() {
     const id = options.selected()
+    const attention = !!id && !!options.attentionRun?.()
+    if (locked !== attention) {
+      locked = attention
+      initialized = false
+      pendingPrevious = requested = undefined
+    }
     if (id !== selected) {
       followLatest = id === requested ? followLatest : !id || id === history.runs[0]?.sessionId
       selected = id
@@ -47,6 +55,9 @@ export function createAutomationConversation(
       followLatest = !id || id === history.runs[0]?.sessionId
     }
     const position = automationRunPosition(history, id)
+    // Attention links render from the navigation summary. Never chase the latest
+    // run or scan history for an older result; explicit Previous still pages.
+    if (locked && pendingPrevious !== id) return
     if (followLatest && position.current) { open(position.current, true); return }
     if (pendingPrevious === id && position.previous) {
       pendingPrevious = undefined
@@ -81,7 +92,8 @@ export function createAutomationConversation(
       if (history.loading) return
       followLatest = true
       const id = history.runs[0]?.sessionId
-      if (id) open(id)
+      if (id && locked && id === options.selected()) options.open(id, false)
+      else if (id) open(id)
     },
   }
 }

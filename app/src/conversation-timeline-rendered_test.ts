@@ -16,7 +16,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const scenario of ['timeline', 'streaming', 'unread']) test(scenario === 'unread'
+for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(scenario === 'automation'
+  ? 'ChatTab reads fresh success and failure cards separately even without a job catalog'
+  : scenario === 'unread'
   ? 'ChatTab reads individual final replies only as their cards enter the viewport'
   : scenario === 'timeline'
   ? 'continuous ChatTab prepends, preserves boundaries and handles live rollover while reading'
@@ -31,6 +33,12 @@ for (const scenario of ['timeline', 'streaming', 'unread']) test(scenario === 'u
   let rollover = false
   let extraLive = false
   const finalReplyTimes = scenario === 'unread' ? ['2026-03-01T00:00:00.000Z', '2026-03-01T00:01:00.000Z'] : undefined
+  const attentionAt = '2026-03-01T00:02:00.000Z'
+  const runs = ['completed', 'failed'].map(status => ({ sessionId: 'cron:' + status, mode: 'task', executionStatus: status,
+    automation: { jobId: 'daily', runId: status, name: 'Daily', startedAt: '2026-03-01T00:00:00Z', contextMode: 'fresh',
+      config: { source: 'cron', schedule: 'every 1h' }, attentionAt },
+    finalReplyTimes: status === 'completed' ? [attentionAt] : [],
+  }))
   const initial = Array.from({length:30}, (_, i) => ({role:'assistant', content:'Current message '+i+'. '.repeat(40),
     ...(finalReplyTimes && (i === 17 || i === 29) ? {timestamp:finalReplyTimes[i === 17 ? 0 : 1]} : {})}))
   initial.push({role:'assistant',content:'',tool_calls:[{id:'current-tool-one',type:'function',function:{name:'exec',arguments:'{"script":"first tool"}'}}]} as never,
@@ -95,7 +103,7 @@ for (const scenario of ['timeline', 'streaming', 'unread']) test(scenario === 'u
             response.setHeader('Content-Type', 'text/html')
             response.end('<!doctype html><html><body style="margin:0"><div id="app"></div><script type="module" src="/persistence.ts"></script></body></html>')
           } else if (path === '/fixture-reject') { rejectSend = url.searchParams.get('value') === 'true'; json({ ok: true }) }
-          else if (path.endsWith('/api/sessions/summary')) json({ sessions: ['web:chat-one', 'web:chat-two'].map(sessionId => ({ sessionId, mode: 'session', finalReplyTimes })), nodes: [] })
+          else if (path.endsWith('/api/sessions/summary')) json({ sessions: scenario === 'automation' ? runs : ['web:chat-one', 'web:chat-two'].map(sessionId => ({ sessionId, mode: 'session', finalReplyTimes })), nodes: [] })
           else if (path.endsWith('/api/sessions/stages')) json({ activity: {} })
           else if (path === '/fixture-append') { extraLive = true; json({ok:true}) }
           else if (path === '/fixture-sleep') { extraLive = false; json({ok:true}) }
@@ -126,6 +134,9 @@ for (const scenario of ['timeline', 'streaming', 'unread']) test(scenario === 'u
           else if (path.endsWith('/v1/query/session-spans')) json({ sessionId: url.searchParams.get('sessionId'), physicalSessionId: 'segment', hasMore: false, entries: [] })
           else if (/\/api\/sessions\/[^/]+$/.test(path)) {
             const id = decodeURIComponent(path.split('/').at(-1)!)
+            if (runs.some(run => run.sessionId === id)) return json({ currentPhysicalId: id + '-0', previousPhysicalId: null,
+              messages: id === 'cron:completed' ? [{ role: 'assistant', timestamp: attentionAt, content: 'Published report' }]
+                : [{ role: 'user', content: 'Report' }] })
             if (id === 'old-zero') await new Promise(resolve => setTimeout(resolve, 350))
             json({currentPhysicalId:id,previousPhysicalId:id==='old-one'?'old-zero':null,messages:id==='closed-current'?initial:id==='old-one'?[{role:'user',name:'__compaction_summary__',content:'Older actual summary'},...old('Old one')]:old('Old zero')})
           }
@@ -249,6 +260,19 @@ async function main(){
  const run=s=>win.webContents.executeJavaScript(s);
  const wait=async s=>{for(let i=0;i<350;i++){if(await run(s)) return;await delay(50)} throw Error('Timeout '+s+' '+await run('document.body.innerText'))};
  try {
+ if (process.env.SCENARIO === 'automation') {
+   const receipt = id => 'localStorage.getItem(' + JSON.stringify('shadow.reply-reads.v1:'+JSON.stringify(['a','cron:'+id])) + ')';
+   await win.loadURL(new URL('projects/a/chat/cron:completed',process.env.PERSISTENCE_URL).href);
+   await wait("document.querySelector('.automation-result-message')?.textContent.includes('Published report')");
+   await wait(receipt('completed'));
+   assert.equal(await run(receipt('failed')), null);
+   await run("window.__navigate('/projects/a/chat/cron:failed')");
+   await wait("document.querySelector('.automation-result-message .failed')?.textContent.includes('Failed')");
+   await wait(receipt('failed'));
+   assert.deepEqual(JSON.parse(await run(receipt('failed'))), ['2026-03-01T00:02:00.000Z']);
+   console.log('TIMELINE_SMOKE_OK');
+   return;
+ }
  await win.loadURL(new URL('projects/a/chat/web:chat-one',process.env.PERSISTENCE_URL).href);
  await wait("document.body.innerText.includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
  if (process.env.SCENARIO === 'unread') {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { rankAttention, resumeChats } from './sidebar-attention.ts'
+import { automationShortcuts, isAttentionChat, projectUnreadCount, rankAttention, resumeChats } from './sidebar-attention.ts'
+import type { SidebarSession } from './folders-sidebar.ts'
 
 const time = (day: number, hour = 12) => Date.UTC(2026, 0, day, hour)
 const member = (sessionId: string, day: number, days = 1, hour = 10) => ({
@@ -119,4 +120,30 @@ test('all unread conversations lead across projects, then recent user turns fill
   assert.deepEqual(ids(5), ['5', '4', '3', '2', '1'])
   assert.deepEqual(ids(2), ['4', '1', '10', '9'])
   assert.deepEqual(ids(0), ['10', '9', '8', '7'])
+})
+
+test('automation shortcuts count unread runs per project and job without joining focus or ordinary chat receipts', () => {
+  const at = (day: number) => new Date(time(day)).toISOString()
+  function run(day: number, jobId = 'daily', projectId = 'p'): SidebarSession {
+    return { projectId, sessionId: `cron:${day}`, mode: 'task', executionStatus: 'completed', label: 'Run', isCurrent: false, isDirectChat: false,
+      depth: 0, parentSessionId: null, finalReplyTimes: [at(8), at(9)], automation: {
+        jobId, name: `Report ${day}`, runId: String(day), startedAt: at(day), attentionAt: at(day),
+        contextMode: 'fresh', config: { source: 'cron', schedule: 'daily' },
+      } }
+  }
+  const silent = run(7)
+  delete silent.automation!.attentionAt
+  const rows = [run(1), run(5), run(2), run(3, 'other'), run(4, 'daily', 'q'), silent,
+    { ...run(6), parentSessionId: 'cron:5' }]
+  assert.equal(rows.some(row => isAttentionChat(row, 'p')), false)
+  const shortcuts = automationShortcuts(rows, 'p')
+  assert.deepEqual(shortcuts.map(row => [row.jobId, row.title, row.sessionId, row.count]),
+    [['daily', 'Report 5', 'cron:5', 3], ['other', 'Report 3', 'cron:3', 1]])
+  const [other] = automationShortcuts(rows, 'q')
+  assert.notEqual(other!.key, shortcuts[0]!.key)
+  const chat = { ...run(8), sessionId: 'web:chat-example', automation: undefined, mode: 'session' as const, isDirectChat: true }
+  assert.equal(projectUnreadCount([...rows, chat], 'p'), 6)
+  assert.equal(projectUnreadCount([...rows, chat], 'q'), 1)
+  assert.deepEqual(resumeChats([...shortcuts, other!, { projectId: 'p', sessionId: chat.sessionId, latestUnreadAt: at(9) }], time(10), 1)
+    .map(row => row.sessionId), [chat.sessionId, 'cron:5', 'cron:4', 'cron:3'])
 })
