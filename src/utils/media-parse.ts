@@ -54,6 +54,26 @@ export function parseMediaFromContent(raw: string): ParsedContent {
   return { text, media: media.size ? [...media] : undefined }
 }
 
+/** Preserve the position of each explicit attachment, including repeated files. */
+export function parseOrderedMedia(raw: string) {
+  const parts: ({ type: 'text'; text: string } | { type: 'media'; path: string })[] = []
+  let start = 0
+  function appendText(end: number) {
+    const text = raw.slice(start, end).replace(/^\s*\n|\r?\n\s*$/g, '')
+    if (text.trim()) parts.push({ type: 'text', text })
+  }
+  for (const match of raw.matchAll(MEDIA_DIRECTIVE_PATTERN)) {
+    if (match[3] === undefined) continue
+    const path = extractMediaPath(match[3])
+    if (!path) continue
+    appendText(match.index)
+    parts.push({ type: 'media', path })
+    start = match.index + match[0].length
+  }
+  appendText(raw.length)
+  return parts
+}
+
 /**
  * Rewrite `MEDIA:` directive targets outside code spans/fences using `rewrite`.
  * Directives whose target is unchanged or maps to undefined remain untouched.

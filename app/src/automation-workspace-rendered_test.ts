@@ -126,7 +126,8 @@ for (const variant of [
             holdHistory = false
             pendingHistory.splice(0).forEach(send => send())
             json({ ok: true })
-          } else if (path === '/api/projects') json({ projects: [{ id: 'fixture', name: 'Fixture project', createdAt: '' }] })
+          } else if (path === '/api/inbox') json({ threads: [] })
+          else if (path === '/api/projects') json({ projects: [{ id: 'fixture', name: 'Fixture project', createdAt: '' }] })
           else if (path === '/api/workflows') json({ version: 1, kind: 'full', cursor: 'fixture',
             snapshot: { projectId: 'fixture', definitions: [workflow], runs: [] } })
           else if (path === '/api/automations') {
