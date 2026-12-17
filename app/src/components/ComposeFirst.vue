@@ -15,6 +15,9 @@ import type { ImagePreview } from '../image-viewer.ts'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
 import ReferenceComposer from './ReferenceComposer.vue'
+import SessionReferenceMenu from './SessionReferenceMenu.vue'
+import { projectBase } from '../api-url.ts'
+import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import HoverInfo from './HoverInfo.vue'
 import ImageViewer from './ImageViewer.vue'
 
@@ -57,18 +60,43 @@ function pickProject() {
   choosing.value = true
   nextTick(() => { if (props.active) search.value?.focus() })
 }
-let selection: [number, number] | undefined
+const references = ref<InstanceType<typeof SessionReferenceMenu>>()
+const focused = ref(false)
+const live = useProjectLiveState()
+const base = computed(() => project.value && projectBase(props.apiBase, project.value.id))
+const lease = shallowRef<ReturnType<typeof live.acquireProject>>()
+watch([() => references.value?.open, base], ([open, url], _, cleanup) => {
+  lease.value = undefined
+  if (!open || !url || !project.value) return
+  const current = lease.value = live.acquireProject(url, project.value.id)
+  cleanup(() => current.release())
+})
+const referenceStatus = computed(() => {
+  if (!project.value) return t('Choose a project')
+  const state = lease.value?.sessions.state
+  if (!state?.value) return state?.error ? t('Could not load sessions for {project}', { project: project.value.name }) : t('Loading…')
+})
+async function completeReference(text: string, caret: number) {
+  emit('update:modelValue', text)
+  await nextTick()
+  editor.value?.focus({ preventScroll: true })
+  editor.value?.setSelectionRange(caret, caret)
+  rememberSelection()
+}
+const selection = shallowRef<[number, number]>()
 function rememberSelection() {
   const input = editor.value
-  if (input && !input.disabled && !choosing.value) selection = [input.selectionStart, input.selectionEnd]
+  if (input && !input.disabled && !choosing.value) selection.value = [input.selectionStart, input.selectionEnd]
 }
 function focus() {
   if (!props.active || props.busy) return
   if (choosing.value) return (search.value ?? menu.value)?.focus()
   if (editor.value?.closest('.reference-composer') === document.activeElement) return
+  const saved = selection.value
   editor.value?.focus()
   editor.value?.closest('.reference-composer')?.scrollIntoView({ block: 'nearest' })
-  if (selection) editor.value?.setSelectionRange(...selection)
+  if (saved) editor.value?.setSelectionRange(...saved)
+  rememberSelection()
 }
 defineExpose({ focus })
 function edit() {
@@ -170,8 +198,11 @@ function keydown(event: KeyboardEvent) {
   }
 }
 function editorKeydown(event: KeyboardEvent) {
+  if (references.value?.handleKeyDown(event)) return
   if (event.key !== 'Enter' || event.shiftKey || composing.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
+  // Never route an unfinished reference through the send-on-project-choice flow.
+  if (references.value?.open && referenceStatus.value) return
   if (!event.repeat) submit()
 }
 </script>
@@ -187,9 +218,17 @@ function editorKeydown(event: KeyboardEvent) {
           @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
         <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
         <div class="composer-input">
-          <ReferenceComposer ref="editor" :model-value="modelValue" :disabled="busy" role="textbox"
+          <SessionReferenceMenu ref="references" :api-base="base" :project-id="project?.id ?? ''" session-id=""
+            :sessions="lease?.sessions.state.value ?? []" :empty-status="referenceStatus"
+            :text="modelValue" :input="editor" :focused="focused" :active="active && !busy && !choosing && !composing"
+            :selection-start="selection?.[0] ?? 0" :selection-end="selection?.[1] ?? 0" @complete="completeReference" />
+          <ReferenceComposer ref="editor" :model-value="modelValue" :disabled="busy" role="combobox"
+            aria-autocomplete="list" aria-haspopup="listbox" :aria-expanded="!!references?.open"
+            :aria-controls="references?.open ? references.listId : undefined" :aria-activedescendant="references?.activeId"
+            @focus="focused = true; rememberSelection()" @input="rememberSelection" @click="rememberSelection"
+            @keyup="rememberSelection" @select="rememberSelection" @compositionend="rememberSelection"
             :aria-label="t('Message')" :placeholder="t('Write a message…')" @update:model-value="emit('update:modelValue', $event)"
-            @keydown="editorKeydown" @blur="rememberSelection" @paste.capture="paste" />
+            @keydown="editorKeydown" @blur="focused = false; rememberSelection()" @paste.capture="paste" />
         </div>
         <div class="composer-toolbar">
           <div class="composer-controls">

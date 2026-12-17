@@ -6,6 +6,10 @@ excluded; the menu shows up to 20 matches. Continue typing to narrow the list.
 Use Up/Down and Enter/Tab, or click an option; Escape dismisses completion.
 Email addresses do not trigger the menu, and IME composition is not intercepted.
 
+The New chat screen also supports `@` before the first send. With multiple
+Projects, select a Project card to search its sessions. A single Project is
+selected automatically. Enter on a match inserts the reference without sending.
+
 Selection replaces only the token before the caret, preserving following text.
 It inserts ordinary Markdown with only the human title as the visible link label.
 The stable logical session ID stays in the same-Project href and the

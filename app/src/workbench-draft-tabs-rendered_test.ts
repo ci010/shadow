@@ -296,7 +296,18 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       const modelLabel='document.querySelector(".compose-first .model-label").textContent';
       await wait(modelLabel+'==="app-default"');
       assert.match(await run('document.querySelector(".compose-first .model-effort").textContent'),/high/i);
+      await fill('@Existing');
+      await run('window.getSelection().collapse(document.activeElement.firstChild,9);document.activeElement.dispatchEvent(new KeyboardEvent("keyup"))');
+      // Hidden Electron windows set activeElement without firing native focus.
+      await run('document.activeElement.dispatchEvent(new FocusEvent("focus"))');
+      await wait('document.querySelector(".session-ref-status")?.textContent==="Choose a project"');
       await click('.project-card');await wait(modelLabel+'==="fixture"');
+      await wait('document.querySelector(".session-ref-option")?.textContent.includes("Existing chat")');
+      await key('Enter');
+      await wait('document.querySelector(".compose-first .composer-reference-source")?.getAttribute("href")==="/projects/a/chat/web%3Achat-existing"');
+      assert.equal(await run(composing),true);
+      assert.equal(await run('window.ws.setupState.resources.length'),tabCount);
+      await fill('');
       await click('.project-card[aria-pressed=true]');await wait(modelLabel+'==="app-default"');
       await run('window.fixture.appModel="updated@demo";window.dispatchEvent(new CustomEvent("shadow:config-changed"))');
       await wait(modelLabel+'==="updated"');

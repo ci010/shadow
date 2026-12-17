@@ -2,7 +2,7 @@
   <Teleport to="body">
     <OverlayTransition>
     <div v-if="open" class="session-reference-menu" :style="position" @pointerdown.prevent>
-      <div v-if="!matches.length" class="session-ref-status" role="status">{{ t('No matching conversations.') }}</div>
+      <div v-if="!matches.length" class="session-ref-status" role="status">{{ emptyStatus || t('No matching conversations.') }}</div>
       <div :id="listId" class="session-ref-options" role="listbox" :aria-label="t('Reference a conversation')">
         <button v-for="(command, index) in matches" :id="optionId(index)" :key="command.sessionId"
           type="button" role="option" tabindex="-1" :aria-selected="index === selected"
@@ -38,7 +38,8 @@ import { activeSubagentsByOwner, summarizeSubagents } from '../subagent-executio
 
 const props = defineProps<{
   projectId: string
-  sessions: SidebarSession[]
+  sessions: readonly SidebarSession[]
+  emptyStatus?: string
   apiBase?: string
   stages?: Record<string, string>
   sessionId: string
