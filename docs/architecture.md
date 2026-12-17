@@ -1117,9 +1117,9 @@ Graph parentage comes from delegation ownership, not a historical context parent
 - `Session` owns an inbox, active turn, abort controller, steering queue,
   compaction, and inactivity timer. Different logical sessions can operate
   concurrently in one backend.
-- New human input during an LLM request aborts that request and queues the
-  message. During tool work it can steer into the next model iteration; longer
-  tool work can use `quickModel` to classify steer versus abort.
+- Interactive human input during an LLM request aborts that request and queues the
+  message. During tool work it steers into the next model iteration regardless of
+  elapsed time, without a classifier call. Explicitly queued input waits for its own turn.
 - Content has an explicit `interactive`, `queue`, `steering`, `next-step`, or `silent` policy.
   General event defaults and trailing-debounce flushes are explicitly queued, including
   during LLM/tool work; they cannot accidentally take the human-interruption path.
@@ -1661,9 +1661,8 @@ credentials after their removal or send them to a newly selected host. Arbitrary
 self-hosted GitHub Enterprise Server domains are not supported.
 
 Context windows come from `model-registry.ts` plus provider-specific overrides.
-`quickModel` is used for lightweight steering classification; it does not create
-an independent scheduler. Generic provider config fields do not guarantee every
-specialized adapter consumes all of them.
+Generic provider config fields do not guarantee every specialized adapter
+consumes all of them.
 
 ## Tools, skills, and MCP
 

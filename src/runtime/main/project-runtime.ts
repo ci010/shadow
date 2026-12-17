@@ -803,7 +803,6 @@ export async function createProjectRuntime(
 
   // ── Create agent services ───────────────────────────────────────────
   const primaryProvider = resolvePrimaryProviderName(config.agent.model)
-  const quickModel = config.agent.quickModel
   let llm = createLlmRuntimeConfig(config)
 
   const memory = new MemoryStore(workspace)
@@ -933,7 +932,6 @@ export async function createProjectRuntime(
     toolLoader: importTool,
     identity,
     context,
-    quickModel,
     defaultExecShell: execConfig?.defaultShell,
     execNodeOnly: execConfig?.nodeOnly,
     honoApp: app,
@@ -2084,7 +2082,6 @@ export async function createProjectRuntime(
         throw new Error('A2A configuration changes require a Project backend restart; edit the Project configuration while stopped.')
       }
       const newProvider = createAggregatedProvider(newConfig, copilotAuth, dependencies.accountHome)
-      const newQuickModel = newConfig.agent.quickModel
       const newLlm = createLlmRuntimeConfig(newConfig)
       try {
         await mcpManager.load(newConfig.mcp.servers)
@@ -2102,7 +2099,7 @@ export async function createProjectRuntime(
       }
       learning.update(newConfig.learning)
       organizationController.update(organizerEnabled(newConfig.organization.enabled))
-      sessions.updateProvider(newProvider, newQuickModel)
+      sessions.updateProvider(newProvider)
       provider = newProvider
       llm = newLlm
       const automationsChanged = automationCatalogConfigChanged(activeConfig, newConfig)

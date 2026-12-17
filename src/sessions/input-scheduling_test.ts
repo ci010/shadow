@@ -93,7 +93,6 @@ async function fixture(options: {
   ephemeral?: boolean
   manager?: boolean
   state?: Partial<SessionState>
-  quickModel?: string
   sleepInactivityMs?: number
   handoff?: HandoffManager
   buildSystemPrompt?: () => Promise<string>
@@ -131,7 +130,6 @@ async function fixture(options: {
     workspace, store, bus, provider, tools, handoffManager: handoff,
     sleep: { inactivityMs: options.sleepInactivityMs ?? 15 * 60_000 },
     getLlmRuntimeConfig: () => llm,
-    quickModel: options.quickModel,
     events: { emit: async (event: Record<string, any>) => { reports.push(event) } },
     context: {
       buildSystemPrompt: async (_context: unknown) => {
@@ -147,7 +145,7 @@ async function fixture(options: {
   await manager?.start()
   const session = manager ? undefined : new Session(
     workspace, state.sessionId, state, [], provider, new SessionTools(tools, workspace), bus, store,
-    handoff, () => {}, options.quickModel, options.sleepInactivityMs,
+    handoff, () => {}, options.sleepInactivityMs,
   )
   return {
     workspace, bus, facts, calls, provider, tools, store, state, session: session!, manager: manager!, agentTypes,
@@ -416,7 +414,7 @@ test('web delivery read is authorized and exposes a history write failure before
 
 for (const phase of ['llm', 'tool'] as const) {
   test(`background completion during ${phase} joins the next inference without aborts or an unnecessary later turn`, async () => {
-    const f = await fixture({ quickModel: 'fixture' })
+    const f = await fixture()
     const work = Promise.withResolvers<string>()
     const started = Promise.withResolvers<void>()
     const events = new EventService(f.workspace, f.bus, async (sessionId, message) => {
@@ -936,7 +934,7 @@ for (const outcome of ['tools', 'failure', 'cancel'] as const) {
 // queue projection omitting eventMeta.urgency and aborting an active provider.
 for (const origin of ['explicit-queue', 'default-event', 'debounced-event']) {
   test(`${origin}: admitted queue does not abort the active LLM`, async () => {
-    const f = await fixture({ quickModel: 'quick' })
+    const f = await fixture()
     try {
       f.session.dispatch(input('first'), llm)
       await waitFor(() => f.calls.length === 1)
@@ -975,7 +973,7 @@ for (const policy of ['interactive', 'steering'] as const) {
 
 for (const policy of ['queue', 'silent', 'interactive', 'steering'] as const) {
   test(`${policy}: active tool preserves queue/steering semantics and tool pairs`, async () => {
-    const f = await fixture({ quickModel: 'quick' })
+    const f = await fixture()
     const tool = Promise.withResolvers<string>()
     const started = Promise.withResolvers<AbortSignal>()
     f.tools.register({
@@ -987,11 +985,6 @@ for (const policy of ['queue', 'silent', 'interactive', 'steering'] as const) {
       await waitFor(() => f.calls.length === 1)
       f.calls[0].resolve({ content: null, toolCalls: [{ id: 'tool-1', name: 'fixture_wait', arguments: {} }] })
       const signal = await started.promise
-      ;(f.session as any).turn.toolStartedAt = Date.now() - 21_000
-      if (policy === 'interactive') {
-        // Short tools follow the human heuristic without quickModel.
-        ;(f.session as any).turn.toolStartedAt = Date.now()
-      }
       f.session.dispatch(input('next', policy), llm)
       assert.equal(signal.aborted, false)
       tool.resolve('Tool done')
@@ -1301,7 +1294,7 @@ test('retry aborts the active provider and replays history without another promp
 })
 
 test('retry during a tool waits for paired results rather than becoming a steerable prompt', async () => {
-  const f = await fixture({ quickModel: 'quick' })
+  const f = await fixture()
   const tool = Promise.withResolvers<string>()
   f.tools.register({
     name: 'fixture_wait', description: '', parameters: { type: 'object', properties: {} },
@@ -1312,7 +1305,6 @@ test('retry during a tool waits for paired results rather than becoming a steera
     await waitFor(() => f.calls.length === 1)
     f.calls[0].resolve({ content: null, toolCalls: [{ id: 'wait', name: 'fixture_wait', arguments: {} }] })
     await waitFor(() => f.session.phase === 'tool')
-    ;(f.session as any).turn.toolStartedAt = Date.now() - 21_000
     f.session.dispatch(control('retry', 'retry'), llm)
     assert.equal(f.calls[0].signal.aborted, false)
     assert.equal((f.session as any).turn.steerQueue.length, 0)
@@ -1425,8 +1417,8 @@ for (const phase of ['provider', 'tool'] as const) {
   })
 }
 
-test('stop aborts active provider and classifier; inbox listeners are released', async () => {
-  const f = await fixture({ quickModel: 'quick' })
+test('stop aborts active turn with pending guidance; inbox listeners are released', async () => {
+  const f = await fixture()
   const tool = Promise.withResolvers<string>()
   f.tools.register({
     name: 'fixture_wait', description: '', parameters: { type: 'object', properties: {} },
@@ -1437,18 +1429,15 @@ test('stop aborts active provider and classifier; inbox listeners are released',
     await waitFor(() => f.calls.length === 1)
     f.calls[0].resolve({ content: null, toolCalls: [{ id: 'tool-1', name: 'fixture_wait', arguments: {} }] })
     await waitFor(() => f.session.phase === 'tool')
-    ;(f.session as any).turn.toolStartedAt = Date.now() - 21_000
     f.session.dispatch(input('interactive', 'interactive'), llm)
-    await waitFor(() => f.calls.length === 2)
-    assert.equal(f.calls[1].model, 'quick')
+    assert.equal(f.calls.length, 1)
     f.session.stop()
     assert.equal(f.calls[0].signal.aborted, true)
-    assert.equal(f.calls[1].signal.aborted, true)
     tool.resolve('Stopped')
     await f.session.completion
     assert.equal(f.facts.length, 1)
     assert.equal(f.facts[0].status, 'cancelled')
-    assert.equal(f.calls.length, 2)
+    assert.equal(f.calls.length, 1)
     assert.equal(getEventListeners((f.session as any).stopController.signal, 'abort').length, 0)
   } finally { tool.resolve('cleanup'); await f.close() }
 })
@@ -1947,38 +1936,31 @@ test('manager shutdown propagates lifecycle cleanup errors after stopping active
 })
 
 describe('session lifecycle edge cases', () => {
-  for (const intent of ['abort', 'steer'] as const) {
-    test(`long-running tool: quickModel ${intent} preserves interactive routing`, async () => {
-      const f = await fixture({ quickModel: 'quick' })
-      const tool = Promise.withResolvers<string>()
-      f.tools.register({
-        name: 'fixture_wait', description: '', parameters: { type: 'object', properties: {} },
-        execute: async () => tool.promise,
-      })
-      try {
-        f.session.dispatch(input('first'), llm)
-        await waitFor(() => f.calls.length === 1)
-        f.calls[0].resolve({ content: null, toolCalls: [{ id: 'wait', name: 'fixture_wait', arguments: {} }] })
-        await waitFor(() => f.session.phase === 'tool')
-        ;(f.session as any).turn.toolStartedAt = Date.now() - 21_000
-        f.session.dispatch(input('next', 'interactive'), llm)
-        await waitFor(() => f.calls.length === 2)
-        assert.equal(f.calls[1].model, 'quick')
-        f.calls[1].resolve(done(intent))
-        await waitFor(() => intent === 'abort'
-          ? f.calls[0].signal.aborted
-          : (f.session as any).turn.steerQueue.length === 1)
-        assert.equal(f.calls[0].signal.aborted, intent === 'abort')
-        tool.resolve('tool finished')
-        await waitFor(() => f.calls.length === 3)
-        assert(JSON.stringify(f.calls[2].messages.filter(message => message.name !== 'runtime-context').at(-1)?.content).includes('next'))
-        f.calls[2].resolve(done())
-        await waitFor(() => f.facts.length === (intent === 'abort' ? 2 : 1))
-        assert.deepEqual(f.facts.map((fact) => fact.status),
-          intent === 'abort' ? ['cancelled', 'completed'] : ['completed'])
-      } finally { tool.resolve('cleanup'); await f.close() }
-    })
-  }
+  test('long tools accept consecutive guidance in order without an extra provider call', async t => {
+    const f = await fixture()
+    const tool = Promise.withResolvers<string>()
+    f.tools.register({ name: 'fixture_wait', description: '', parameters: { type: 'object', properties: {} },
+      execute: async () => tool.promise })
+    try {
+      f.session.dispatch(input('first'), llm)
+      await waitFor(() => f.calls.length === 1)
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+      f.calls[0].resolve({ content: null, toolCalls: [{ id: 'wait', name: 'fixture_wait', arguments: {} }] })
+      await waitFor(() => f.session.phase === 'tool')
+      t.mock.timers.tick(60_000)
+      f.session.dispatch(input('guide-one', 'interactive'), llm)
+      f.session.dispatch(input('guide-two', 'interactive'), llm)
+      t.mock.timers.reset()
+      assert.equal(f.calls.length, 1)
+      assert.equal(f.calls[0].signal.aborted, false)
+      tool.resolve('Tool finished')
+      await waitFor(() => f.calls.length === 2)
+      assert.match(JSON.stringify(f.calls[1].messages), /Tool finished.*guide-one.*guide-two/)
+      f.calls[1].resolve(done())
+      await waitFor(() => f.facts.length === 1)
+      assert.equal(f.facts[0].status, 'completed')
+    } finally { tool.resolve('cleanup'); await f.close() }
+  })
 
   test('silent input bypasses automatic hot compaction; compact control never becomes a prompt', async () => {
     let compactions = 0

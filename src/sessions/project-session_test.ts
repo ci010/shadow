@@ -375,7 +375,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
             prompt: 'Compacted folder fixture',
           }),
         } as unknown as HandoffManager,
-        () => stopped.resolve(), undefined, undefined, lookup,
+        () => stopped.resolve(), undefined, lookup,
       )
       const timeout = setTimeout(() => persisted.reject(new Error('Compaction did not persist')), 5_000)
       try {

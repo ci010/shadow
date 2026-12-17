@@ -3,7 +3,7 @@ import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { cleanupTempFiles } from '../utils/paths.ts'
 import { physicalSessionId } from './session-identity.ts'
-import { inputContent, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
+import { sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
 import { followUpPhase } from './session-follow-up.ts'
 import { isContextSizeError, type ChatMessage, type LLMProvider, type LLMProviderOptions, type LLMResponseUsage } from '../providers/provider.ts'
 import { estimateTokens } from '../utils/estimate-tokens.ts'
@@ -29,18 +29,6 @@ import {
 import { pendingToolCalls, SessionResumeError } from './recovery.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
 import { recoveryTranscript, retainRecoveryImages } from './recovery-images.ts'
-
-/** Tracks whether the LLM loop is calling the provider or executing tools. */
-export type TurnPhase = 'llm' | 'tool'
-
-export interface PhaseRef {
-  current: TurnPhase
-  /** Timestamp (Date.now()) when the current tool execution started. */
-  toolStartedAt?: number
-}
-
-/** Tool execution shorter than this (ms) always steers; longer triggers quickModel classification. */
-const TOOL_STEER_THRESHOLD_MS = 20_000 // 20 seconds
 
 type LoopEvent =
   | { type: 'message'; msg: SessionInput; llm: LlmRuntimeConfig }
@@ -95,7 +83,6 @@ export class Session extends BaseSession {
     store: SessionStore,
     private readonly handoffManager: HandoffManager,
     private readonly onStopped: (sessionId: string) => void,
-    private readonly quickModel?: string,
     private readonly sleepInactivityMs?: number,
     workdirLookup?: WorkdirLookup,
     remoteExecutor?: Executor,
@@ -219,7 +206,7 @@ export class Session extends BaseSession {
   /** Current turn phase: idle (no turn), llm (waiting on LLM), or tool (executing tools). */
   get phase(): 'idle' | 'llm' | 'tool' {
     if (!this.turn) return 'idle'
-    return this.turn.toolStartedAt ? 'tool' : 'llm'
+    return this.turn.executingTools ? 'tool' : 'llm'
   }
 
   /** Channel correlation or event input ID, never inferred from a session ID. */
@@ -258,7 +245,7 @@ export class Session extends BaseSession {
       else {
         // Retry replays history, never a steerable prompt. Interrupt an active
         // provider request, but let running tools finish/persist their results.
-        if (this.turn && !this.turn.toolStartedAt) this.turn.abort()
+        if (this.turn && !this.turn.executingTools) this.turn.abort()
         this.pushEvent({ type: 'message', msg, llm })
       }
       return
@@ -284,7 +271,7 @@ export class Session extends BaseSession {
       return
     }
 
-    if (!this.turn.toolStartedAt) {
+    if (!this.turn.executingTools) {
       this.turn.abort()
       console.log(
         `[session-loop] Aborting ${this.id} turn for new message during llm request phase`,
@@ -293,90 +280,8 @@ export class Session extends BaseSession {
       return
     }
 
-    // Tool phase. A declared `steering` event skips the quickModel classifier
-    // and steers into the active turn deterministically.
-    if (msg.policy === 'steering') {
-      console.log(
-        `[session-loop] Steering ${this.id} declared-urgent event into active turn`,
-      )
-      this.steerInput(this.turn, msg, llm)
-      return
-    }
-
-    const elapsed = Date.now() - this.turn.toolStartedAt
-    if (elapsed < TOOL_STEER_THRESHOLD_MS || !this.quickModel) {
-      console.log(
-        `[session-loop] Steering ${this.id} message into active turn during tool phase (elapsed ${elapsed}ms)`,
-      )
-      this.steerInput(this.turn, msg, llm)
-      return
-    }
-
-    // Long-running tool with quickModel — classify intent.
-    // Abort any in-flight classification so the newest message wins.
-    if (this.turn.classifyAbortController) {
-      this.turn.classifyAbortController.abort()
-    }
-    this.trackWebInput(msg, 'sending')
-    const controller = new AbortController()
-    this.turn.classifyAbortController = controller
-    const capturedTurn = this.turn
-
-    console.log(
-      `[session-loop] Classifying message intent with quickModel during tool phase (elapsed ${elapsed}ms):`,
-      {
-        session: this.id,
-        elapsed,
-      },
-    )
-    this.classifyToolIntent(
-      msg,
-      capturedTurn.message,
-      controller.signal,
-    )
-      .then((intent) => {
-        if (!this.accepting) return
-        if (this.compacting || this.turn?.classifyAbortController !== controller) {
-          console.log(
-            `[session-loop] Turn unavailable for steering after intent classification — defaulting to inbox for message:`,
-            {
-              session: this.id,
-            },
-          )
-          this.pushEvent({ type: 'message', msg, llm })
-          return
-        }
-        if (intent === 'abort') {
-          this.turn.abort()
-          console.log(
-            `[session-loop] Classified intent as ABORT — aborting turn for message:`,
-            {
-              session: this.id,
-            },
-          )
-          this.pushEvent({ type: 'message', msg, llm })
-        } else {
-          console.log(
-            `[session-loop] Classified intent as STEER — steering into active turn for message:`,
-            {
-              session: this.id,
-            },
-          )
-          this.steerInput(capturedTurn, msg, llm)
-        }
-      })
-      .catch((err) => {
-        if (!this.accepting) return
-        console.warn(
-          '[session-loop] classifyToolIntent error, falling back to normal admission:',
-          errMsg(err),
-        )
-        if (!this.compacting && this.turn === capturedTurn) {
-          this.steerInput(capturedTurn, msg, llm)
-        } else {
-          this.pushEvent({ type: 'message', msg, llm })
-        }
-      })
+    // Interactive guidance joins the next inference regardless of tool duration.
+    this.steerInput(this.turn, msg, llm)
   }
 
   /** Archive channel context at a mailbox boundary, never as a turn. In particular,
@@ -514,7 +419,6 @@ export class Session extends BaseSession {
             kickoff?.finished()
             this.workNotificationFinished?.(event.msg)
             const turn = this.turn
-            turn?.finish()
             this.trackWebInput(event.msg, 'failed')
             // Steering admitted while a provider/tool was aborting still needs
             // its own turn if it was never consumed by the active one.
@@ -653,12 +557,12 @@ export class Session extends BaseSession {
   }
 
   protected override onToolPhaseStart(): void {
-    if (this.turn) this.turn.toolStartedAt = Date.now()
+    if (this.turn) this.turn.executingTools = true
     this.activityChanged()
   }
 
   protected override onToolPhaseEnd(): void {
-    if (this.turn) this.turn.toolStartedAt = undefined
+    if (this.turn) this.turn.executingTools = false
     this.activityChanged()
   }
 
@@ -767,66 +671,6 @@ export class Session extends BaseSession {
         `[session-loop] sleepSession failed for ${this.id}:`,
         errMsg(err),
       )
-    }
-  }
-
-  // ── Long-running tool intent classification ─────────────────────────────
-
-  private async classifyToolIntent(
-    msg: SessionMessageInput,
-    previousMsg: SessionInput | undefined,
-    signal: AbortSignal,
-  ): Promise<'steer' | 'abort'> {
-    const model = this.quickModel
-    if (!model) return 'steer'
-
-    const systemPrompt = [
-      'You are a concurrency router for a chat bot.',
-      'A tool call is currently running. A new user message has arrived.',
-      'Decide: should the new message be injected into the current turn (steer),',
-      'or should the current work be aborted to handle the new message (abort)?',
-      '',
-      'Respond with exactly one word: steer or abort.',
-    ].join('\n')
-
-    const content = [
-      ...(previousMsg
-        ? [
-          `Previous message (currently being processed): ${inputContent(previousMsg)}`,
-          '',
-        ]
-        : []),
-      `New message: ${msg.content}`,
-    ].join('\n')
-
-    const combined = AbortSignal.any([signal, AbortSignal.timeout(5000)])
-
-    try {
-      const response = await this.provider.chat(
-        [{ role: 'system', content: systemPrompt }, { role: 'user', content }],
-        [],
-        {
-          model,
-          maxTokens: 10,
-          temperature: 0,
-          signal: combined,
-        },
-      )
-      const word = (response.content ?? '').trim().toLowerCase().replace(
-        /[^a-z]/g,
-        '',
-      )
-      if (word === 'abort' || word === 'steer') return word
-      console.warn(
-        `[session-loop] classifyToolIntent unexpected: "${response.content}", falling back to steer`,
-      )
-      return 'steer'
-    } catch (err) {
-      console.warn(
-        '[session-loop] classifyToolIntent failed, falling back to steer:',
-        errMsg(err),
-      )
-      return 'steer'
     }
   }
 
@@ -1019,22 +863,14 @@ export class Session extends BaseSession {
 class SessionTurn {
   abortController: AbortController = new AbortController()
   steerQueue: Array<{ type: 'message'; msg: SessionMessageInput; llm: LlmRuntimeConfig }> = []
-  toolStartedAt?: number
+  executingTools = false
   message: SessionInput
-  classifyAbortController: AbortController | null = null
 
   constructor(currentMsg: SessionInput) {
     this.message = currentMsg
   }
 
-  finish(): void {
-    if (this.classifyAbortController) {
-      this.classifyAbortController.abort()
-    }
-  }
-
   abort(): void {
-    this.classifyAbortController?.abort()
     this.abortController.abort()
   }
 }

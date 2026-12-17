@@ -174,7 +174,6 @@ export interface SessionManagerDeps {
   toolLoader?: Pick<ImportTool, 'importSource'>
   identity: IdentityManager
   context: ContextBuilder
-  quickModel?: string
   defaultExecShell?: ExecShell
   execNodeOnly?: boolean
   honoApp?: Hono
@@ -830,9 +829,8 @@ export class SessionManager {
    * Provider changes affect new sessions; LLM defaults are supplied per
    * message, so active sessions use the latest defaults on their next turn.
    */
-  updateProvider(provider: LLMProvider, quickModel?: string): void {
+  updateProvider(provider: LLMProvider): void {
     this.deps.provider = provider
-    this.deps.quickModel = quickModel
     console.info('[session-manager] Provider hot-swapped')
   }
 
@@ -1814,7 +1812,6 @@ export class SessionManager {
         this.deps.store,
         this.deps.handoffManager,
         onStopped,
-        this.deps.quickModel,
         this.sleepInactivityMs,
         this.deps.workdirLookup,
         this.deps.remoteExecutor,
