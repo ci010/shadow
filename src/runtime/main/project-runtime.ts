@@ -19,7 +19,6 @@ import { observeSessionInvalidations } from './session-realtime.ts'
 import { learningInterval, updateLearningInterval, updateLearningEnabled } from '../../cron/learning-controls.ts'
 import { InputRouter } from '../../input/router.ts'
 import { createBotsHandler } from '../../vfs/bots.ts'
-import { mountInbox } from '../../vfs/inbox.ts'
 import { createConnectionsHandler } from '../../vfs/connections.ts'
 import { createDevicesHandler } from '../../vfs/devices.ts'
 import { createResourceConfigVfsHandler, createResourcesVfsHandler } from '../../vfs/resources.ts'
@@ -2221,7 +2220,6 @@ export async function createProjectRuntime(
   })
   vfs.mount('v:connections', 'read-only current Project transport Connections and common receipt sinks; read v:connections/overview', connectionsVfs.read, connectionsVfs.list, undefined, connectionsVfs.directory)
   const botsVfs = createBotsHandler({ projectId: project.id, store: botStore, channels, directory: directoryBots, assertSession: assertBotSession })
-  mountInbox(vfs, id => isOwnerSession(sessions.getSessionState(id), project.id) && !sessions.isManagedConversation(id))
   vfs.mount('v:bots', 'read-only current Project Bot connections/deployments/listeners; owner durable Web management only; read v:bots/overview', botsVfs.read, botsVfs.list)
   const channelStreamDeps: ConstructorParameters<typeof ChannelStreamTool>[3] = {
     authorized: id => canAuthor(id) && !sessions.getSessionState(id)?.parentSessionId,

@@ -11,7 +11,6 @@ import { workKeySchema } from '../initiatives/work-key.ts'
 import { parseWorkRoot } from '../sessions/initiative-metadata.ts'
 import type { WorkStamp } from '../initiatives/work-contract.ts'
 import type { A2aSessions } from '../a2a/sessions.ts'
-import { sendInboxMessage } from './message-inbox.ts'
 
 const coordinationSchema = z.object({
   intent: z.enum(['request', 'question', 'progress', 'handoff', 'acknowledgement']).default('request'),
@@ -33,8 +32,7 @@ export class MessageTool implements Tool {
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {
-      content: { type: 'string', description: 'Message text to send. Provide exactly one of sessionId or target.' },
-      target: { type: 'string', description: 'Configured LAN inbox shadow:<IPv4>:<port> (explicit port). Direct private owner Web only. Send only target + content; up to 64 KiB text and 16 MEDIA:workspace-relative/path files (16 MiB total, forward slashes, no URLs or LayerFS).' },
+      content: { type: 'string', description: 'Message text to send.' },
       delivery: { type: 'string', enum: ['next-step', 'queue', 'silent'], description: 'Default next-step: context for current work. queue: a later request after the turn. silent: FYI archive only. Running tasks only accept next-step from their actual parent.' },
       sessionId: {
         type: 'string',
@@ -47,8 +45,7 @@ export class MessageTool implements Tool {
       itemId: { type: 'string', description: 'Optional existing work item in workRoot; context only.' },
       work: { type: 'object', description: 'Explicit assignment kickoff: {key, assignmentRevision}. Current manager to current assignee only. One durable admission per assignment; unconfirmed attempts are not replayed.' },
     },
-    required: ['content'],
-    additionalProperties: false,
+    required: ['content', 'sessionId'],
   }
 
   constructor(
@@ -65,7 +62,7 @@ export class MessageTool implements Tool {
   ) {}
 
   getChatTextDisplay(args: Record<string, unknown>): string {
-    const target = String(args.sessionId ?? args.target ?? '')
+    const target = String(args.sessionId ?? '')
     const content = String(args.content ?? '')
     const preview = content.length > 40 ? content.slice(0, 40) + '…' : content
     return `💬 → ${target}: ${preview}`
@@ -78,17 +75,6 @@ export class MessageTool implements Tool {
     context.signal.throwIfAborted()
     const denied = context.tools?.executionDenial?.('message', args)
     if (denied) return denied
-    if (Object.hasOwn(args, 'target') === Object.hasOwn(args, 'sessionId')) {
-      throw new Error('Provide exactly one of sessionId or target.')
-    }
-    if (Object.hasOwn(args, 'target')) {
-      return sendInboxMessage(args, context, () => {
-        if (this.getSessionParent(context.sessionId)) throw new Error('Delegated sessions cannot send inbox messages.')
-        if (context.workStamps?.length && !this.workIsCurrent?.(context.workStamps)) {
-          throw new Error('Work basis changed or unavailable; inbox message not sent.')
-        }
-      })
-    }
     const rawContent = String(args.content ?? '')
     if (!rawContent) return 'Error: content is required'
 

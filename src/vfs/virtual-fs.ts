@@ -34,13 +34,11 @@ export interface VirtualReadOptions {
   offset?: number
 }
 
-export type VirtualContent = string | { image: Uint8Array; mime?: string }
-
-export type VirtualFsHandler<T = string> = (
+export type VirtualFsHandler = (
   subpath: string,
   context: ExecutionContext,
   options?: VirtualReadOptions,
-) => Promise<T> | T
+) => Promise<string> | string
 
 /**
  * Lists all entries under a virtual mount.
@@ -70,8 +68,7 @@ export function isVirtualPath(path: string): boolean {
 /** A registered virtual mount with its handlers. */
 interface VirtualMount {
   description: string
-  read: VirtualFsHandler<VirtualContent>
-  notice?: string
+  read: VirtualFsHandler
   list?: VirtualFsListHandler
   write?: VirtualFsWriteHandler
   directory?: VirtualDirectoryHandler
@@ -94,18 +91,12 @@ export class VirtualFs {
   mount(
     prefix: string,
     description: string,
-    read: VirtualFsHandler<VirtualContent>,
+    read: VirtualFsHandler,
     list?: VirtualFsListHandler,
     write?: VirtualFsWriteHandler,
     directory?: VirtualDirectoryHandler,
-    notice?: string,
   ): void {
-    this.mounts.set(prefix, { description, read, list, write, directory, notice })
-  }
-
-  /** Render outside line/item paging so attribution survives every page and grep. */
-  notice(path: string): string {
-    return this.mounts.get(this.parse(path).prefix)?.notice ?? ''
+    this.mounts.set(prefix, { description, read, list, write, directory })
   }
 
   /** All registered mount prefixes with descriptions. */
@@ -123,18 +114,6 @@ export class VirtualFs {
     context: ExecutionContext,
     options?: VirtualReadOptions,
   ): Promise<string> | null {
-    const result = this.resolveContent(relativePath, context, options)
-    return result && result.then(content => {
-      if (typeof content !== 'string') throw new Error('Use read directly for virtual images.')
-      return content
-    })
-  }
-
-  resolveContent(
-    relativePath: string,
-    context: ExecutionContext,
-    options?: VirtualReadOptions,
-  ): Promise<VirtualContent> | null {
     if (context.memoryAccess) throw new Error('Channel memory leases cannot access the Project virtual filesystem. Use the scoped conversation tools.')
     const { prefix, subpath } = this.parse(relativePath)
     const mount = prefix ? this.mounts.get(prefix) : undefined

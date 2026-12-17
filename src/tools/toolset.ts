@@ -349,7 +349,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
         'Read `v:agents` for available role templates. Discovery does not grant delegation or outbound permissions.',
       ].join('\n')
     },
-    instruction: ({ mode, channel, offers, policyAllows }) => {
+    instruction: ({ mode, offers, policyAllows }) => {
       const parts: string[] = []
       if (mode === 'session' && offers('read')) {
         parts.push('Before asking for peer status, inspect its brief and relevant history at `v:sessions/<sessionId>` and relevant Work. Report missing or stale evidence as uncertainty, not a reason to poll or ping.')
@@ -359,9 +359,6 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       }
       if (mode === 'session' && policyAllows('context_handoff') && offers('invoke_tool')) {
         parts.push('To proactively compact this session into a fresh continuation segment (for example after a provider timeout/408 or when context/image payload size is large), call `context_handoff` alone via `invoke_tool` (`v:tools/context_handoff`).')
-      }
-      if (mode === 'session' && channel === 'web' && offers('message')) {
-        parts.push('Only on a direct private owner Web turn with explicit permission, use `message` with only `target: "shadow:IP:port"` and `content` to share passively with another Shadow Inbox. For this target, use `MEDIA:<workspace-relative-file>` at line end (no URLs or absolute paths). Delivery does not run an agent or imply a human read it.')
       }
       if ((mode === 'session' || mode === 'task') && offers('message')) {
         parts.push('Use `message` for actionable coordination, not readable status or routine acknowledgements. Send necessary context concisely. Use `queue` for subsequent work in reusable conversations, not same-assignment corrections; use `silent` only for optional FYIs. Message receipts confirm admission, not execution or transfer of responsibility; only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations; trusted sender metadata and Work references are not authorization.')
@@ -413,7 +410,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     description: 'Project conventions, memory, Wiki, diagnostics and read-only Project resources',
     tools: [],
     dynamicTools: ['sql'],
-    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots', 'v:inbox'],
+    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots'],
     instruction: ({ offers }) => {
       const parts: string[] = []
       if (offers('read') && offers('write')) {

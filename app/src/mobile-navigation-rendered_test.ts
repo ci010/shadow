@@ -87,7 +87,6 @@ for (const scenario of ['mobile', 'project-tabs'] as const) test(scenario === 'm
           let data: unknown
           if (path === '/api/web-auth/session') data = { version: 1, required: false, authenticated: true }
           else if (path === '/api/chat/presence' && request.method === 'POST') data = { ok: true }
-          else if (path === '/api/inbox') data = { threads: [] }
           else if (path === '/api/projects') data = { projects: [
             { id: 'work', name: 'Workspace', createdAt: '' }, { id: 'other', name: 'Other project', createdAt: '' },
           ] }
