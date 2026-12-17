@@ -88,6 +88,27 @@ async function main() {
     await execute(`Array.from(document.querySelectorAll('.selection-menu button')).find(button=>button.textContent.includes('Copy')).click()`)
     await wait(`!document.querySelector('.selection-menu')`)
     assert.match(await execute(`window.__selectionFixture.copied`), /Response bold/, 'Copy selection uses the selected content')
+    // Capture the native command's selection without modifying the host clipboard.
+    await execute(`{
+      navigator.clipboard.writeText = async () => { throw new DOMException('Write permission denied.', 'NotAllowedError') }
+      document.execCommand = command => {
+        if (command !== 'copy') return false
+        window.__selectionFixture.nativeCopy = window.getSelection().toString()
+        return true
+      }
+      void 0
+    }`)
+    for (const action of ['click', 'key']) {
+      const selected = await drag('#response')
+      assert.match(selected, /Response bold/)
+      await wait(`!!document.querySelector('.selection-menu')`)
+      await execute(`window.__selectionFixture.nativeCopy = null`)
+      if (action === 'click') await execute(`document.querySelector('.selection-menu [aria-keyshortcuts="C"]').click()`)
+      else await execute(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`)
+      await wait(`!document.querySelector('.selection-menu')`)
+      assert.equal(await execute(`window.__selectionFixture.nativeCopy`), selected)
+    }
+    await execute(`delete document.execCommand`)
     const quoted = await drag('#response')
     await wait(`!!document.querySelector('.selection-menu')`)
     await execute(`Array.from(document.querySelectorAll('.selection-menu button')).find(button=>button.textContent.includes('Quote')).click()`)

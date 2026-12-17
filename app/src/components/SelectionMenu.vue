@@ -62,10 +62,19 @@ async function copy(): Promise<void> {
   copying.value = true
   error.value = ''
   try {
-    await navigator.clipboard.writeText(current.text)
+    try {
+      await navigator.clipboard.writeText(current.text)
+    } catch {
+      // Native selection copy can still work when async clipboard writes are unavailable.
+      if (selection.value !== current) return
+      if (window.getSelection()?.toString() !== current.text || !document.execCommand('copy')) {
+        error.value = t('Could not copy. Select the value and copy it manually.')
+        return
+      }
+    }
     if (selection.value === current) finish()
-  } catch (cause) {
-    if (selection.value === current) error.value = cause instanceof Error ? cause.message : t('Could not copy text. Try again.')
+  } catch {
+    if (selection.value === current) error.value = t('Could not copy. Select the value and copy it manually.')
   } finally { copying.value = false }
 }
 function capture(): void {
