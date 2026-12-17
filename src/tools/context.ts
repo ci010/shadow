@@ -52,6 +52,8 @@ export interface ExecutionContext extends MessageContext {
   folderId?: string
   /** Host-stamped sole top-level call; not authority and never trusted from tool args. */
   soleDirectToolCall?: boolean
+  /** Only on the original single direct publish call; not a durable receipt. */
+  stageAutomationReply?: (content: string) => void
   /** Host-only sole-call boundary; never available to nested scripts or parallel batches. */
   switchProjectFolder?: (prepared: { folderId: string; workdir: import('../sessions/locality.ts').WorkdirRefV2; content: string }) => Promise<string>
   /** Host-only sole-call boundary to schedule a session context handoff after the tool result is persisted. */

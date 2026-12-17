@@ -1339,6 +1339,17 @@ New private owner Web `fresh` jobs retain an independent execution binding, not 
 
 `fresh` supports additional per-run `timeoutMs`, `maxInferenceRequests` and `maxToolCalls` caps (positive integers up to 2147483647). These do not expand the role's tools or override stricter host limits. Use `notification: {mode: "on-change", sessionId: "web:…"}` for an ordinary authorized conversation; omit `sessionId` to use the origin. Modes: `always`, `on-success`, `on-failure`, `on-change` (compare status and final text against the last delivered digest), `silent` (default). Delivery records a bounded result in the conversation without requesting another model turn. It is not an outbound Bot or channel send. Notification failures are recorded separately and never cause a replay. On update, `null` clears an optional cap or notification; `workspace:null` binds the editing conversation's inherited locality.
 
+For user-created `fresh` schedules, `attention` controls whether a result appears as unread in **Pick up a conversation**. This does not send a message to another session or trigger another model turn. It is independent of `notification`.
+
+| `attention` | What appears in the sidebar |
+| --- | --- |
+| `{mode: "always"}` | Each final reply or failed run, e.g. a daily report. |
+| `{mode: "auto", criteria: "Only new issues that need a release decision"}` | Only results the executing agent chooses to publish. The optional `criteria` is a nonblank string of at most 2,000 UTF-16 units. |
+| `{mode: "on-failure"}` | Failed runs only, e.g. a backup failure. |
+| `{mode: "never"}` | Nothing. This is the default, including for older schedules. |
+
+Only `auto` offers the running agent `automation_publish({content: "…"})`. Call it alone with the complete final reply to finish the run without another inference. A normal final reply stays in history without a badge. The tool cannot specify a destination. Only a settled result can add a badge. A scheduler timeout counts as a failure even though it cancels the underlying execution. Manual cancellations, trials and errors before a run exists do not add a badge. An update affects future runs; omit `attention` to keep it or set it to `null` to reset. No historical results are reclassified.
+
 Selecting an Automation opens its latest run in the normal conversation layout.
 Previous, Next and Current use the same history navigation as compacted chats;
 they switch between independent run conversations, without combining their

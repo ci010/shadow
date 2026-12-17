@@ -4,6 +4,7 @@ import { isRecordedChannelInput } from '../channels/recorded-input.ts'
 import { LEARNING_RECEIPT_RECORDED } from '../agent/learning/receipt.ts'
 import { resolveExplicitToolTarget, resolveWorkdirToolTarget } from '../execution/tool-target.ts'
 import { resolveAutomationSession } from '../cron/contracts.ts'
+import { cronAttention, PUBLICATION_ACCEPTED } from '../tools/automation-publish.ts'
 import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -308,6 +309,7 @@ export abstract class BaseSession {
   // A no-tool message can still be rejected by the turn loop after persistence.
   private readonly savedAssistantTimes = new WeakMap<ChatMessage, string>()
   private acceptedReplyAt?: string
+  private publishedAutomationReply = false
 
   private async persistMessages(
     llm: LlmRuntimeConfig,
@@ -470,16 +472,39 @@ export abstract class BaseSession {
         ...(fact.status === 'failed' && this.providerFailure ? { providerFailure: this.providerFailure } : {}) }
     } else delete this.state.recovery
     const at = fact.status === 'completed' ? this.acceptedReplyAt : undefined
+    const previousReplyTimes = this.state.finalReplyTimes
     this.acceptedReplyAt = undefined
     if (at) {
       this.state.finalReplyTimes = [...this.state.finalReplyTimes ?? [], at].slice(-FINAL_REPLY_LIMIT)
     }
     this.beforeTurnStateSaved(fact)
-    await this.store.saveState(this.id, this.state)
-    if (this.state.mode && this.state.mode !== 'session') {
-      await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
+    const mode = cronAttention(this.state)?.mode
+    const published = this.publishedAutomationReply
+    this.publishedAutomationReply = false
+    if (fact.status === 'completed' && at && this.state.automation && (mode === 'always' || mode === 'auto' && published)) {
+      // Do not expose an attention marker on the shared live object until both writes succeed.
+      const automation = { ...this.state.automation, attentionAt: at }
+      try {
+        await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
+        await this.store.saveState(this.id, { ...this.state, automation })
+        this.state.automation = automation
+      } catch (error) {
+        // Ephemeral completion resolves even when persistence throws. Fail closed for
+        // the dispatcher before any further I/O; the last receipt is authoritative.
+        this.state.executionStatus = fact.status = 'failed'
+        this.state.finalReplyTimes = previousReplyTimes
+        fact.content = ''
+        fact.error = `Failed to settle automation reply: ${errMsg(error)}`
+        await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
+        await this.store.saveState(this.id, this.state)
+      }
+    } else {
+      await this.store.saveState(this.id, this.state)
+      if (this.state.mode && this.state.mode !== 'session') {
+        await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
+      }
     }
-    this.bus.emit('session.turn.finished', at ? { ...fact, finalReply: true } : fact)
+    this.bus.emit('session.turn.finished', at && fact.status === 'completed' ? { ...fact, finalReply: true } : fact)
   }
   /** Called when tool execution starts in the LLM loop. No-op by default. */
   protected onToolPhaseStart(): void {}
@@ -1005,9 +1030,9 @@ export abstract class BaseSession {
         await this.appendMessages(llm, { role: 'user', name: '__session_follow_up__', content: FOLLOW_UP_FINAL_REQUIRED })
         continue
       }
-      if (response.content || done) {
+      const emitResponse = async (content: string, done: boolean) => {
         await this.tools.boundary?.beforeOutput(signal)
-        const { text, media } = parseMediaFromContent(response.content ?? '')
+        const { text, media } = parseMediaFromContent(content)
         this.emitOutbound({
           event: 'response',
           channel: executionContext.channel,
@@ -1022,18 +1047,32 @@ export abstract class BaseSession {
         })
       }
 
-      if (done) {
-        if (!this.suppressWakeOutput && response.content?.trim()) this.acceptedReplyAt = this.savedAssistantTimes.get(assistant)
-        console.log(`[${this.id}] LLM response complete, exiting loop`)
-        return response.content ?? ''
+      let finalMessage = assistant
+      let content = response.content ?? ''
+      if (!done) {
+        if (content) await emitResponse(content, false)
+        const { terminal, requestedHandoff, publication } = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
+        if (terminal !== undefined) return terminal
+        if (!saving && !receiptOnly) progress?.endRound()
+        if (requestedHandoff) await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
+        if (publication === undefined) continue
+        signal.throwIfAborted()
+        if (this.messagePersistenceFailed) throw new Error('Automation tool history could not be saved.')
+        if (staleInference || workChanged()) throw new Error('Work changed before automation publication.')
+        if (!this.acceptFinalResponse()) continue
+        const locations = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
+        content = await normalizeAssistantMediaContent(publication, locations, signal)
+        finalMessage = { role: 'assistant', content, responseContext }
+        await this.appendMessages(llm, finalMessage)
+        if (this.messagePersistenceFailed) throw new Error('Automation reply could not be saved.')
+        this.publishedAutomationReply = true
       }
-
-      const { terminal, requestedHandoff } = await this.executeToolCalls(response.toolCalls, executionContext, llm, signal, transientResults, selfCheck)
-      if (terminal !== undefined) return terminal
-      if (!saving && !receiptOnly) progress?.endRound()
-      if (requestedHandoff) {
-        await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
-      }
+      if (this.state.statePersistence) signal.throwIfAborted()
+      await emitResponse(content, true)
+      if (this.state.statePersistence) signal.throwIfAborted()
+      if (!this.suppressWakeOutput && content.trim()) this.acceptedReplyAt = this.savedAssistantTimes.get(finalMessage)
+      console.log(`[${this.id}] LLM response complete, exiting loop`)
+      return content
     }
     if (progress?.reason || earlyFinal) throw new Error(`${progress?.reason ?? 'missing_receipt'}: no accepted ${receiptName} after host finish boundary`)
     this.tools.onBudgetExhausted?.('inference request')
@@ -1054,10 +1093,12 @@ export abstract class BaseSession {
     transientResults: Map<string, ContentPart[]>,
     selfCheck = false,
     native?: NativeOperation,
-  ): Promise<{ terminal?: string; requestedHandoff?: { reason?: string } }> {
+  ): Promise<{ terminal?: string; publication?: string; requestedHandoff?: { reason?: string } }> {
     if (native && (calls.length !== 1 || calls[0] !== native.call || selfCheck)) throw new Error('Native tool not available in this execution.')
     let nativeStart: string | undefined
     let terminal: string | undefined
+    let stagedReply: string | undefined
+    let publication: string | undefined
     let requestedHandoff: { reason?: string } | undefined
     const groups = groupTools(calls, this.tools)
     const pendingResults = new Map(calls.map(call => [call.id, call]))
@@ -1140,6 +1181,7 @@ export abstract class BaseSession {
       })
       for (const callback of publishedCallbacks.get(call.id) ?? []) callback()
       publishedCallbacks.delete(call.id)
+      if (call.name === 'automation_publish' && result === PUBLICATION_ACCEPTED) publication = stagedReply
     }
 
     this.onToolPhaseStart()
@@ -1185,6 +1227,9 @@ export abstract class BaseSession {
           const context: ExecutionContext = {
             ...executionContext, toolCallId: tc.id, toolCallName: executionName, videoSources: sources,
             soleDirectToolCall: calls.length === 1,
+            stageAutomationReply: calls.length === 1 && executionName === 'automation_publish'
+              && executionContext.channel === 'cron' && executionContext.offeredToolNames?.includes(executionName)
+              && cronAttention(this.state)?.mode === 'auto' ? content => { stagedReply = content } : undefined,
             resolveToolTarget: baseResolveToolTarget ? async (folder, operation) => {
               const resolved = await baseResolveToolTarget(folder, operation)
               if (resolved.fileChangeTarget?.folderId && resolved.fileChangeTarget.folderId !== this.state.folderId) {
@@ -1309,7 +1354,7 @@ export abstract class BaseSession {
     } finally {
       this.onToolPhaseEnd()
     }
-    return { terminal, requestedHandoff }
+    return { terminal, publication, requestedHandoff }
   }
 
   // ── Shared message processing ──────────────────────────────────────────

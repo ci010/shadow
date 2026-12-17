@@ -12,6 +12,7 @@ import type { NativeMedia, VideoSource } from '../providers/native-media.ts'
 import type { McpConnection } from '../mcp/client.ts'
 import { allowedSubagentModes, executionModeAllowsTool, type ExecutionMode } from '../sessions/execution-mode.ts'
 import { CallTool } from './call.ts'
+import type { AutomationPublishTool } from './automation-publish.ts'
 import { isDelegationToolAllowed } from '../utils/tool-allow.ts'
 import { MAX_CALL_TIMEOUT_MS } from '../sessions/execution-scope.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
@@ -72,6 +73,18 @@ export class Tools {
     }
     this.tools.set(tool.name, tool)
     console.debug(`[tool-registry] Registered tool: ${tool.name}`)
+  }
+
+  /** Add a run-local direct tool without mutating the shared registry or its hooks. */
+  withTool(tool: Tool): Tools {
+    const copy = new Tools(this.workspace, this.truncationThreshold)
+    copy.hooks = [...this.hooks]
+    copy.tools = new Map(this.tools)
+    copy.executionPolicy = this.executionPolicy
+    copy.workGuard = this.workGuard
+    copy.folderResolver = this.folderResolver
+    copy.register(tool)
+    return copy
   }
 
   unregister(name: string): boolean {
@@ -460,8 +473,21 @@ export class SessionTools extends Tools {
     this.allowedModules = allowedModules === undefined ? undefined : Object.freeze([...allowedModules])
   }
 
+  private automationPublisher?: AutomationPublishTool
+
+  /** A terminal reply format, not a dynamic tool or a capability inherited by leaf snapshots. */
+  enableAutomationPublish(tool: AutomationPublishTool): void {
+    if (this.scope?.mode !== 'task' || this.blocked?.has(tool.name)
+      || (this.trustedAllowlist && !this.trustedAllowlist.includes(tool.name))) return
+    this.base = this.base.withTool(tool)
+    this.automationPublisher = tool
+    this.allowed?.add(tool.name)
+  }
+
   /** Check if a tool name passes the allow/block policy. */
   private isToolAllowed(name: string): boolean {
+    if (name === 'automation_publish' && (this.scope?.mode !== 'task' || !this.automationPublisher
+      || this.base.get(name) !== this.automationPublisher)) return false
     if (this.scope?.deferred && name !== 'read' && name !== 'search') return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
@@ -604,7 +630,7 @@ export class SessionTools extends Tools {
   }
 
   private isDynamicToolAllowed(name: string): boolean {
-    if (this.scope?.deferred) return false
+    if (name === 'automation_publish' || this.scope?.deferred) return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
     if (isWorkTool(name)) return this.allowed

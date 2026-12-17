@@ -913,6 +913,7 @@ export async function createProjectRuntime(
   }, directoryBots)
   const sessions: SessionManager = new SessionManager({
     sessionIdentityAliases,
+    createAutomationPublisher: coordinator?.createAutomationPublisher,
     conversationPolicies: botConversationPolicies(botStore, combineConversationPolicies(discordIntegration, botPolicies), directoryBots),
     projectId: project.id,
     promptCaptures,

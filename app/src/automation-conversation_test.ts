@@ -9,21 +9,22 @@ const run = (index: number): AutomationRunSummary => ({
   startedAt: new Date(Date.UTC(2026, 8, 30, 0, -index)).toISOString(), status: 'completed',
 })
 const rows = Array.from({ length: 65 }, (_, index) => run(index))
-function fixture(initial?: string) {
+function fixture(initial?: string, attentionRun = false) {
   const history = emptyAutomationRunHistory()
   let selected = initial
   const opened: Array<{ id: string; replace: boolean }> = []
   let pages = 0
   const navigation = createAutomationConversation(history, {
     selected: () => selected,
-    open: (id, replace) => { opened.push({ id, replace }); selected = id },
+    attentionRun: () => attentionRun,
+    open: (id, replace) => { opened.push({ id, replace }); selected = id; attentionRun = false },
     loadMore: () => { pages++; history.loading = true },
   })
   function page(count: number) {
     Object.assign(history, { runs: rows.slice(0, count), loaded: true, loading: false, nextOffset: count, total: 65 })
     navigation.reconcile()
   }
-  return { history, navigation, opened, page, selected: () => selected, select: (id?: string) => { selected = id; navigation.reconcile() }, pages: () => pages }
+  return { history, navigation, opened, page, selected: () => selected, select: (id?: string, attention = false) => { selected = id; attentionRun = attention; navigation.reconcile() }, pages: () => pages }
 }
 
 test('an automation opens its latest independent conversation and follows new runs only in the current view', () => {
@@ -130,4 +131,47 @@ test('reopening an automation waits for refreshed history instead of opening a d
   view.navigation.reconcile()
   assert.deepEqual(view.opened, [])
   assert.equal(view.selected(), undefined)
+})
+
+test('attention locks even the latest run until explicit Current, including a marker-only route change', () => {
+  const view = fixture('cron:run-0')
+  view.page(30)
+  view.select('cron:run-0', true)
+  view.history.runs.unshift(run(-1))
+  view.navigation.reconcile()
+  assert.deepEqual(view.opened, [])
+  view.navigation.current()
+  view.navigation.reconcile()
+  assert.equal(view.selected(), 'cron:run--1')
+  view.history.runs.unshift(run(-2))
+  view.navigation.reconcile()
+  assert.equal(view.selected(), 'cron:run--2')
+  view.select('cron:run--2', true)
+  view.navigation.current()
+  assert.deepEqual(view.opened.at(-1), { id: 'cron:run--2', replace: false })
+  view.navigation.reconcile()
+  view.history.runs.unshift(run(-3))
+  view.navigation.reconcile()
+  assert.equal(view.selected(), 'cron:run--3')
+})
+
+test('attention bypasses silent run backfill; explicit history selection and Previous still page', () => {
+  const view = fixture('cron:run-10001', true)
+  view.history.total = 10002
+  Object.assign(view.history, { runs: rows.slice(0, 30), loaded: true, nextOffset: 30 })
+  view.navigation.reconcile()
+  view.history.runs.unshift(run(-1))
+  view.navigation.reconcile()
+  assert.equal(view.pages(), 0)
+  assert.deepEqual(view.opened, [])
+  view.select('cron:run-29', true)
+  view.navigation.previous()
+  assert.equal(view.pages(), 1)
+  view.page(60)
+  assert.equal(view.selected(), 'cron:run-30')
+  view.navigation.reconcile()
+  view.select('cron:run-64', true)
+  assert.equal(view.pages(), 1)
+  view.select('cron:run-64')
+  assert.equal(view.pages(), 2)
 })

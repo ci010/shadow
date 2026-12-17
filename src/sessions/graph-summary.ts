@@ -12,7 +12,7 @@ export function graphTitle(value: string | undefined): string | undefined {
 }
 
 /** Association and source classification only; settings/outcomes are fetched on demand. */
-export function graphAutomation(ref: AutomationSessionRef | undefined): AutomationSessionRef | undefined {
+export function graphAutomation(ref: AutomationSessionRef | undefined, settled = true): AutomationSessionRef | undefined {
   if (!ref) return undefined
   return {
     jobId: ref.jobId,
@@ -20,6 +20,9 @@ export function graphAutomation(ref: AutomationSessionRef | undefined): Automati
     runId: ref.runId,
     startedAt: ref.startedAt,
     contextMode: ref.contextMode,
+    ...(settled && ref.attentionAt && ref.config?.source === 'cron' ? {
+      attentionAt: ref.attentionAt, ...(ref.attentionFailure && { attentionFailure: ref.attentionFailure }),
+    } : {}),
     ...(ref.config ? { config: { source: ref.config.source, schedule: ref.config.schedule } } : {}),
     ...(ref.legacy !== undefined ? { legacy: ref.legacy } : {}),
   }

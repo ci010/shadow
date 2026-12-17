@@ -1,4 +1,5 @@
-import { scheduleNodeDelivery } from '../../src/cron/delivery.ts'
+import { isAutomationAttention } from '../../src/cron/contracts.ts'
+import { scheduleNodeDelivery, supportsScheduleAttention } from '../../src/cron/delivery.ts'
 import { isRecord } from './folders-sidebar.ts'
 import { formatDateTime, formatNumber, t } from './i18n.ts'
 import type { WorkflowDefinition, WorkflowRun, WorkflowSourceStatus } from './workflows.ts'
@@ -100,6 +101,11 @@ export function scheduleDetails(definition: WorkflowDefinition, source?: Workflo
     add(t('Model'), fixed ? t('Set by target session') : text(job.model) ?? t('Inherited'))
     add(t('Reasoning effort'), fixed ? t('Set by target session') : text(job.reasoningEffort) ?? t('Inherited'))
     add(t('Workspace'), fixed ? t('Set by target session') : text(job.folderId))
+  }
+  if (delivery?.kind === 'automation' && supportsScheduleAttention(job) && isAutomationAttention(job.attention)) {
+    const policies = { auto: 'Automatic', always: 'Always', 'on-failure': 'On failure', never: 'Never' } as const
+    add(t('Attention policy'), t(policies[job.attention.mode]))
+    if (job.attention.mode === 'auto') add(t('Attention criteria'), job.attention.criteria)
   }
   if (isRecord(job.notification)) {
     const { mode, sessionId } = job.notification

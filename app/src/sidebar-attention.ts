@@ -1,5 +1,40 @@
 import type { AttentionSnapshot } from '../../src/projects/attention.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
+import { unreadAutomationResult, unreadReplies } from './reply-reads.ts'
+
+function unreadRun(row: SidebarSession, projectId: string) {
+  if (!row.automation || row.projectId !== projectId) return
+  return unreadAutomationResult(row)
+}
+
+export function projectUnreadCount(rows: SidebarSession[], projectId: string) {
+  return rows.reduce((total, row) => total + (isAttentionChat(row, projectId)
+    ? unreadReplies(row).size : unreadRun(row, projectId) ? 1 : 0), 0)
+}
+
+type AutomationShortcut = {
+  key: string; projectId: string; jobId: string; title: string
+  sessionId: string; latestUnreadAt: string; count: number
+}
+
+/** Keep only the newest unread destination per job, independent of summary order. */
+export function automationShortcuts(rows: SidebarSession[], projectId: string) {
+  const jobs = new Map<string, AutomationShortcut>()
+  for (const row of rows) {
+    const unread = unreadRun(row, projectId)
+    if (!unread || !row.automation) continue
+    const { jobId, name } = row.automation
+    const previous = jobs.get(jobId)
+    if (previous) {
+      previous.count++
+      const delta = Date.parse(unread.time) - Date.parse(previous.latestUnreadAt)
+      if (delta < 0 || (!delta && previous.sessionId <= row.sessionId)) continue
+    }
+    jobs.set(jobId, { key: JSON.stringify([projectId, 'automation', jobId]), projectId, jobId,
+      title: name, sessionId: row.sessionId, latestUnreadAt: unread.time, count: previous?.count ?? 1 })
+  }
+  return [...jobs.values()]
+}
 
 export function isAttentionChat(row: SidebarSession, projectId: string) {
   return row.isDirectChat && !row.automation && !row.createdBySessionId && !row.parentSessionId

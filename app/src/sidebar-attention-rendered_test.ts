@@ -20,6 +20,14 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
   const dir = await mkdtemp(resolve(base, 'attention-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
   let unavailable = false
+  const chatTime = Date.now() - 2000
+  const runs = ['older', 'newer'].map((runId, index) => {
+    const at = new Date(chatTime + (index ? 1000 : -1000)).toISOString()
+    return { projectId: 'a', sessionId: `cron:${runId}`, mode: 'task', executionStatus: 'completed', title: 'Run title', automation: {
+      jobId: 'daily', name: 'Daily report', runId, contextMode: 'fresh', startedAt: at, attentionAt: at,
+      config: { source: 'cron', schedule: 'daily' },
+    } }
+  })
   const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error',
     cacheDir: resolve(dir, 'cache'), optimizeDeps: { noDiscovery: true, include: ['vue'] },
     server: { host: '127.0.0.1', port: 0, hmr: false },
@@ -30,6 +38,12 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         return `import {createResourceApp} from '/src/stores/app.ts'; import {h} from 'vue';
           import {liveTransportKey} from '/src/stores/live.ts'; import Sidebar from '/src/components/AttentionSidebar.vue';
           import '/src/styles.css'; import 'virtual:uno.css';
+          import {unreadAutomationResult} from '/src/reply-reads.ts';
+          window.readRun=index=>{
+            const {key,time}=unreadAutomationResult(${JSON.stringify(runs)}[index]);
+            localStorage.setItem(key,JSON.stringify([time]));
+            window.dispatchEvent(new StorageEvent('storage',{key}));
+          };
           const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'a',selectedSessionId:'web:chat-legacy',
             projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values})});
           app.provide(liveTransportKey,{client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})});app.mount('#app');`
@@ -40,10 +54,11 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         if (path === '/disable') { unavailable = true; res.end('OK'); return }
         if (!path.startsWith('/projects/')) return next()
         const a = path.startsWith('/projects/a/')
-        const at = new Date(Date.now() - 2000).toISOString()
+        const at = new Date(chatTime).toISOString()
         res.setHeader('Content-Type', 'application/json')
         if (path.endsWith('/folders')) res.end(JSON.stringify({ folders: [{ id: 'code', name: a ? 'shadow' : 'fixture', path: '/fixture', createdAt: at }] }))
         else if (path.endsWith('/sessions/summary')) res.end(JSON.stringify({ sessions: [
+          ...(a ? runs : []),
           { sessionId: 'web:chat-one', title: a ? 'Design study' : 'Resume test', finalReplyTimes: a ? [at] : [], lastUserMessageAt: a ? '2025-01-01' : at, lastActivityAt: at, folderId: 'code', completed: a },
           { sessionId: 'task:child', mode: 'task', parentSessionId: 'web:chat-extra', executionStatus: 'running' },
           { sessionId: 'web:chat-two', title: 'Blocked' },
@@ -68,6 +83,19 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       const click=async s=>{const q='document.querySelector('+JSON.stringify(s)+')';await wait(q);await run(q+'.click()')};
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
       await wait('document.querySelector(".suggestion-toggle") && document.querySelectorAll(".recent .tree-select").length===5 && document.body.textContent.includes("Blocked")');
+      const shortcut='.recent .automation-shortcut';
+      await wait('document.querySelector(".recent .automation-shortcut .reply-count")?.textContent==="2"');
+      assert.equal(await run('document.querySelectorAll(".automation-shortcut").length'),1);
+      assert.equal(await run('document.querySelector(".recent .tree-primary").textContent'),'Daily report');
+      assert.ok(await run('document.querySelector(".automation-shortcut .tree-subtitle").textContent.includes("Automation")'));
+      assert.equal(await run('document.querySelector(".automation-shortcut .tree-actions")'),null);
+      await click(shortcut+' .tree-select');assert.deepEqual(await run('window.selected'),['a','cron:newer','daily']);
+      await run('window.readRun(1)');
+      await wait('document.querySelector(".automation-shortcut .reply-count")?.textContent==="1"');
+      assert.equal(await run('document.querySelector(".recent .tree-primary").textContent'),'Design study');
+      await click(shortcut+' .tree-select');assert.deepEqual(await run('window.selected'),['a','cron:older','daily']);
+      await run('window.readRun(0)');
+      await wait('!document.querySelector(".automation-shortcut")');
       assert.equal(await run('document.body.textContent.includes("Improve design")'),false);
       await wait('document.querySelector(".recent")?.textContent.includes("shadow") && document.querySelector(".recent")?.textContent.includes("fixture")');
       const details=selector=>run('Array.from(document.querySelectorAll('+JSON.stringify(selector+' .session-list-row')+'),row=>[".session-item-title",".session-project-label",".session-folder-chip","time"].map(s=>row.querySelector(s)?.textContent))');

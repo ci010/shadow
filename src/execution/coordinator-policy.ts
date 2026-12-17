@@ -1,4 +1,5 @@
 import { ChildMcpTool } from '../mcp/remote-client.ts'
+import { AutomationPublishTool } from '../tools/automation-publish.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { Tool, ToolResult } from '../tools/tool.ts'
 import type { ToolExecutionPolicy } from '../tools/registry.ts'
@@ -11,6 +12,13 @@ export class CoordinatorExecutionPolicy {
   private readonly remoteShells = new WeakSet<object>()
   private remoteLayerFS?: (workspace: string) => boolean
   allowRemoteLayerFS(check: (workspace: string) => boolean): void { this.remoteLayerFS = check }
+
+  /** Register only the exact host-built terminal reply adapter, never a name or a caller-supplied instance. */
+  createAutomationPublisher = (criteria?: string): AutomationPublishTool => {
+    const publisher = new AutomationPublishTool(criteria)
+    this.allow(publisher)
+    return publisher
+  }
 
   allow(tool: object): void { this.allowed.add(tool) }
   allowRemoteShell(tool: object): void { this.remoteShells.add(tool) }

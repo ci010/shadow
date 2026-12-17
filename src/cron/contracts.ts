@@ -1,6 +1,16 @@
 /** Renderer-safe scheduling and persisted run contracts. */
 export type CronContextMode = 'existing' | 'fresh'
+/** Opt-in presentation of a fresh run. Independent of delivery to another session. */
+export type AutomationAttention = { mode: 'auto'; criteria?: string } | { mode: 'always' | 'never' | 'on-failure' }
+export function isAutomationAttention(value: unknown): value is AutomationAttention {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'mode')) return false
+  const { mode, criteria } = value as Record<string, unknown>
+  if (mode === 'auto') return Object.keys(value).every(key => key === 'mode' || key === 'criteria')
+    && (criteria === undefined || (typeof criteria === 'string' && criteria.length <= 2000 && !!criteria.trim()))
+  return (mode === 'always' || mode === 'never' || mode === 'on-failure') && Object.keys(value).length === 1
+}
 export interface AutomationConfigSnapshot {
+  attention?: AutomationAttention
   source: 'cron' | 'learning' | 'system'
   schedule: string
   task?: string
@@ -15,6 +25,10 @@ export interface AutomationSessionRef {
   startedAt: string
   contextMode: 'fresh'
   config?: AutomationConfigSnapshot
+  /** Result card receipt. Set by the host on settlement, never inferred from job settings on read. */
+  attentionAt?: string
+  /** The scheduler deadline cancelled the underlying execution. */
+  attentionFailure?: 'timeout'
   organizationProblem?: 'execution_failed' | 'unfinished'
   organization?: OrganizationOutcome
   legacy?: boolean
@@ -113,10 +127,16 @@ export function parseAutomationSessionRef(value: unknown): AutomationSessionRef 
     if (!v.config || typeof v.config !== 'object') throw new TypeError('Invalid automation snapshot')
     const c = v.config as Record<string, unknown>
     if ((c.source !== 'cron' && c.source !== 'learning' && c.source !== 'system') || typeof c.schedule !== 'string'
+      || (c.attention !== undefined && (c.source !== 'cron' || !isAutomationAttention(c.attention)))
       || (c.organizationMode !== undefined && c.organizationMode !== 'full' && c.organizationMode !== 'delta')
       || ['task', 'agentType', 'originSessionId'].some(k => c[k] !== undefined && typeof c[k] !== 'string')) {
       throw new TypeError('Invalid automation snapshot')
     }
+  }
+  if (v.attentionFailure !== undefined && (v.attentionFailure !== 'timeout' || !v.attentionAt)) throw new TypeError('Invalid automation attention failure')
+  if (v.attentionAt !== undefined && ((v.config as AutomationConfigSnapshot | undefined)?.source !== 'cron'
+    || typeof v.attentionAt !== 'string' || v.attentionAt.length > 32 || !Number.isFinite(Date.parse(v.attentionAt)))) {
+    throw new TypeError('Invalid automation result timestamp')
   }
   if (v.organizationProblem !== undefined && v.organizationProblem !== 'execution_failed' && v.organizationProblem !== 'unfinished') throw new TypeError('Invalid organization problem')
   parseOrganizationOutcome(v.organization)

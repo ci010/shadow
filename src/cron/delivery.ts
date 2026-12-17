@@ -6,6 +6,14 @@ export type ScheduleDelivery =
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
 
+/** Only user-authored fresh schedules can request attention. */
+export function supportsScheduleAttention(job: unknown): boolean {
+  return record(job) && text(job.id) && !/^(default|system|learning|bot-wake):/.test(job.id) &&
+    job.session === 'fresh' && text(job.originSessionId) && text(job.task) &&
+    (job.source === undefined || job.source === 'cron') && job.target === undefined && job.event === undefined &&
+    job.executionLimits === undefined && job.program === undefined && job.botWake === undefined
+}
+
 /** Legacy action labels are not evidence of delivery; the admitted job is. */
 export function scheduleDelivery(job: unknown): ScheduleDelivery | undefined {
   if (!record(job)) return undefined

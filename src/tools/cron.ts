@@ -1,5 +1,6 @@
 import type { WorkflowAuthorAdapters } from '../workflows/management.ts'
 import { isReasoningEffort, REASONING_EFFORTS, type InferenceSettings } from '../agent/llm-config.ts'
+import { isAutomationAttention } from '../cron/contracts.ts'
 import { validTimingFields } from '../cron/timing.ts'
 import { canManageSchedule, independentScheduleLocality, resolveScheduleWorkspace, scheduleOwnerProject } from '../cron/schedule-owner.ts'
 import { assertResultNotification, isResultNotification } from '../cron/result-notifications.ts'
@@ -30,6 +31,7 @@ export class CronAddTool implements Tool {
       timeoutMs: { type: 'integer', description: 'Fresh only. Wall-clock execution timeout in milliseconds, 1..2147483647.' },
       maxInferenceRequests: { type: 'integer', description: 'Fresh only. Positive maximum number of inference requests per execution.' },
       maxToolCalls: { type: 'integer', description: 'Fresh only. Positive maximum number of tool calls per execution.' },
+      attention: { type: 'object', description: 'Fresh only. Unread results in Pick up a conversation, independent of notification: {mode:always} for requested reports, {mode:auto,criteria?:string} for conditional alerts, {mode:on-failure} for failures only, {mode:never} for quiet jobs (default). Criteria: nonblank, max 2000 UTF-16 units. Trials stay quiet.' },
       notification: { type: 'object', description: 'Fresh result: {mode:always|on-success|on-failure|on-change|silent, sessionId?:authorized ordinary conversation}. Default silent; omit destination to notify origin.' },
       schedule: {
         type: 'string',
@@ -98,7 +100,7 @@ export class CronAddTool implements Tool {
     if (at && args.once !== undefined && args.once !== true) return 'Error: at schedules must be one-shot'
     const once = at || (args.once === undefined ? previous?.deleteAfterRun ?? false : args.once)
     if (typeof once !== 'boolean') return 'Error: once must be a boolean'
-    const incompatible = mode === 'fresh' ? ['targetSessionId', 'urgency', 'debounce_ms'] : ['agentType', 'model', 'effort', 'workspace', 'notification', 'timeoutMs', 'maxInferenceRequests', 'maxToolCalls']
+    const incompatible = mode === 'fresh' ? ['targetSessionId', 'urgency', 'debounce_ms'] : ['agentType', 'model', 'effort', 'workspace', 'notification', 'attention', 'timeoutMs', 'maxInferenceRequests', 'maxToolCalls']
     for (const key of incompatible) {
       if (args[key] !== undefined) return `Error: ${key} is supported only for ${mode === 'fresh' ? 'existing' : 'fresh'} jobs`
     }
@@ -144,7 +146,12 @@ export class CronAddTool implements Tool {
         recheck?.()
       }
       const resolved = this.sessions.getAutomationInference?.(agentType, overrides) ?? settings
-      delivery = { agentType, model: resolved.model, effort: resolved.reasoningEffort }
+      const attention = field('attention', prior?.attention)
+      if (attention !== undefined) {
+        if (!isAutomationAttention(attention)) throw new Error('Invalid schedule attention')
+        definition.attention = structuredClone(attention)
+      }
+      delivery = { agentType, model: resolved.model, effort: resolved.reasoningEffort, attention: definition.attention ?? { mode: 'never' } }
       if (origin.workPolicy?.mode === 'required') throw new Error('Fresh executions cannot preserve required Work bindings')
       const workspace = text('workspace')
       const inherited = prior && args.workspace === undefined ? prior : origin

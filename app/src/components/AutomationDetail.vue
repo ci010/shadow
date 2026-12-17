@@ -30,7 +30,7 @@ import type { EditorDescriptor, EditorSide } from '../editor-groups.ts'
 
 const props = withDefaults(defineProps<{
   apiBase: string; automationId: string; active: boolean; enabled?: boolean; selectedSessionId?: string
-  pendingEditor?: EditorDescriptor; pendingSide?: EditorSide
+  pendingEditor?: EditorDescriptor; pendingSide?: EditorSide; attentionRun?: boolean
 }>(), { enabled: true })
 const emit = defineEmits<{ open: [sessionId: string, replace: boolean] }>()
 // The route can outlive its editor during a tab switch. Without an owner,
@@ -58,7 +58,8 @@ const conversation: AutomationConversation = {
   sessionId: computed(() => props.enabled ? props.selectedSessionId : undefined),
   automation, run: computed(() => position.value.run), loading, error, historyError,
   hasPrevious: computed(() => position.value.hasPrevious),
-  historical: computed(() => position.value.historical),
+  // Current also exits an attention link when its run still heads the list.
+  historical: computed(() => position.value.historical || (props.attentionRun && !!position.value.current)),
   previous: () => navigation?.previous(),
   next: () => navigation?.next(),
   current: () => navigation?.current(),
@@ -76,6 +77,7 @@ watch(() => [props.apiBase, props.automationId, catalog.enabled.value] as const,
     Object.assign(history, historyCache.get(key) ?? emptyAutomationRunHistory())
     navigation = createAutomationConversation(history, {
       selected: () => props.selectedSessionId,
+      attentionRun: () => props.attentionRun,
       open: (sessionId, replace) => emit('open', sessionId, replace),
       loadMore: () => runHistory?.loadMore(),
     })
@@ -86,7 +88,7 @@ watch(() => [props.apiBase, props.automationId, catalog.enabled.value] as const,
   onCleanup(() => { current.dispose(); if (runHistory === current) runHistory = undefined })
 }, { immediate: true })
 watch(catalog.revision, () => runHistory?.refresh())
-watch(() => [props.selectedSessionId, history.runs, history.loading, props.active, props.enabled] as const, () => {
+watch(() => [props.selectedSessionId, props.attentionRun, history.runs, history.loading, props.active, props.enabled] as const, () => {
   if (catalog.enabled.value) navigation?.reconcile()
 }, { immediate: true })
 </script>
