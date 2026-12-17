@@ -72,7 +72,7 @@
             <span class="i-lucide-arrow-left w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <SessionHeading v-show="!mobileLayout" ref="sessionHeading" :key="activeSessionId" :api-base="apiBase" :session-id="activeSessionId"
-            :name="conversationTitle" :run-title="dedicatedRunTitle(activeSession)" :project-name="projectName" :topic="activeSession?.topic" :physical-id="viewingPhysicalId" :revision="detailsRevision"
+            :name="conversationTitle" :run-title="dedicatedRunTitle(activeSession)" :project-name="projectName" :topic="activeSession?.topic" :physical-id="viewingPhysicalId" :revision="detailsRevision" :turn-revision="turnRevision"
             :hide-focus="hideRunFocus" :can-rename="true" @renamed="loadSessionList()"
             :active="visible && chatRouteActive && !!activeSession" @workdir="currentWorkdir = $event" />
           <SegmentNavigation v-if="previousPhysicalId || viewingPhysicalId || automationConversation" :has-previous="viewingPhysicalId ? !!previousPhysicalId : canLoadOlder || !!automationConversation?.hasPrevious.value"
@@ -1186,6 +1186,7 @@ const activeSessionName = computed(() => {
   return messages.value.find(isUserMessage)?.content.trim().split('\n')[0] || t('Conversation')
 })
 const detailsRevision = ref(0)
+const turnRevision = ref(0)
 const settingsOverride = ref<ConversationSettings>()
 const pendingDraftSettings = ref<ConversationSettings>()
 const reasoningSettings = computed<ReasoningSettings>(() => settingsOverride.value ?? activeSession.value?.config ?? {})
@@ -1549,6 +1550,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
         }
         return
       }
+      if (isRecord(payload) && payload.event === 'turn_finished') turnRevision.value++
       if (readonlySessionId || isRecord(payload) && payload.event === 'conversation_history_changed') { snapshot.invalidate(); return }
       if (isRecord(payload) && payload.event === 'input_delivery_changed') {
         socketInputDelivery = undefined

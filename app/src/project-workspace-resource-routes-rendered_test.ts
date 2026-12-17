@@ -24,6 +24,8 @@ test('real workspace routes retain cross-project conversation and video owners',
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const projects = ['a', 'b'].map(id => ({ id, name: `Project ${id.toUpperCase()}`, createdAt: '2026-01-01' }))
   const requests: { path: string; method: string }[] = []
+  const thread = { id: 'mail:1', title: 'Daily report', source: 'Reporter', unread: true, count: 2, lastId: 'm1', updatedAt: 1700000000000 }
+  let receipt = ''
   let catalogReads = 0
   const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'cache'), optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-router', '@vue-flow/core'] }, plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
     name: 'workspace-resource-routes-fixture',
@@ -47,6 +49,27 @@ test('real workspace routes retain cross-project conversation and video owners',
       if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
       if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) { next(); return }
       requests.push({ path, method: req.method! })
+      if (path === '/api/inbox') { json({ threads: [thread] }); return }
+      if (path === '/api/inbox/mail%3A1') {
+        json({ thread, messages: [{ id: 'm0', createdAt: thread.updatedAt - 1, parts: [
+          { type: 'file', key: 'voice', name: 'voice.mp3', mime: 'audio/mpeg', size: 10 },
+          { type: 'file', key: 'clip', name: 'clip.mp4', mime: 'video/mp4', size: 10 },
+        ] }, { id: 'm1', createdAt: thread.updatedAt, parts: [
+          { type: 'text', text: '**Hello** <img src="/api/fake"> ![bad](/api/fake) [file](file:///private)' },
+          { type: 'file', key: 'pic', name: 'chart.png', mime: 'image/png', size: 68 },
+          { type: 'file', key: 'doc', name: 'report.txt', mime: 'text/plain', size: 10 },
+        ] }] }); return
+      }
+      if (path === '/api/inbox/mail%3A1/attachments/voice' || path === '/api/inbox/mail%3A1/attachments/clip') {
+        res.end(Buffer.alloc(10)); return
+      }
+      if (path === '/api/inbox/mail%3A1/attachments/pic') {
+        res.setHeader('Content-Type', 'application/octet-stream')
+        res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')); return
+      }
+      if (path === '/api/inbox/mail%3A1/read') {
+        req.on('data', chunk => { receipt += chunk }).on('end', () => { thread.unread = false; json({ ok: true }) }); return
+      }
       if (path === '/api/projects') {
         if (++catalogReads === 2) { res.statusCode = 503; json({ error: 'Temporary catalog failure' }); return }
         json({ projects }); return
@@ -117,6 +140,23 @@ test('real workspace routes retain cross-project conversation and video owners',
     // Folder drafts have a distinct key, despite sharing the no-session route.
     for(const projectId of ['a','b']) await run('window.workspace.setupState.startDraft('+JSON.stringify(projectId)+',{id:"folder-"+'+JSON.stringify(projectId)+',name:"Folder",path:"/synthetic/folder"})');
     assert.equal(await run('!window.preview.isUnmounted'),true);
+    await wait('document.querySelector(".inbox-heading .unread")?.textContent==="1"');
+    await run('document.querySelector(".inbox-heading").click()');
+    assert.equal(await run('!!document.querySelector(".inbox-section .tree-select")'),false);
+    await run('document.querySelector(".inbox-heading").click()');
+    await run('window.prior=window.workspace.setupState.selected; document.querySelector(".inbox-section .tree-select").click()');
+    await wait(visible('.inbox-chat'));
+    await wait('document.querySelector(".inbox-chat img")?.naturalWidth===1 && !document.querySelector(".inbox-heading .unread")');
+    assert.equal(await run('window.prior===window.workspace.setupState.selected && !window.preview.isUnmounted'),true);
+    assert.equal(await run('document.querySelector(".inbox-section .tree-meta").innerText.startsWith("2 ·") && document.querySelector(".inbox-chat strong")?.textContent==="Hello"'),true);
+    await wait('["audio","video"].every(tag=>document.querySelector(".inbox-chat "+tag+"[controls]")?.src.startsWith("blob:"))');
+    assert.equal(await run('document.querySelector(".inbox-chat").innerText.includes("report.txt") && document.querySelector(".inbox-chat").innerText.includes("file:///private")'),true);
+    assert.equal(await run('document.querySelectorAll(".inbox-chat img").length===1 && !document.querySelector(".inbox-chat a, .inbox-chat textarea")'),true);
+    assert.equal(await run('document.querySelector(".inbox-chat img").src.startsWith("blob:")'),true);
+    await run('window.fixture.router.push({name:"chat",params:{projectId:"b",sessionId:"web:one"}})');
+    await wait(visible('.project-editor-label .i-lucide-inbox'));
+    await run(visible('.project-editor-label .i-lucide-inbox')+'.closest("button").click()');
+    await wait('window.fixture.router.currentRoute.value.query.inbox==="mail:1" && document.querySelector(".inbox-chat img")');
     await win.close();console.log('WORKSPACE_RESOURCE_ROUTES_OK');app.exit(0)})().catch(e=>{console.error(e);app.exit(1)});`
   await build({ stdin: { contents: script, resolveDir: root, sourcefile: 'workspace-resource-routes.cjs', loader: 'js' }, outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
@@ -126,5 +166,7 @@ test('real workspace routes retain cross-project conversation and video owners',
   t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close'); assert.equal(code, 0, log); assert.match(log, /WORKSPACE_RESOURCE_ROUTES_OK/)
   assert.ok(catalogReads >= 3, 'catalog failure and recovery were exercised')
-  assert.deepEqual(requests.filter(request => request.method !== 'GET'), [], 'navigation does not create sessions or submit input')
+  assert.deepEqual(requests.filter(request => request.method !== 'GET'), [{ path: '/api/inbox/mail%3A1/read', method: 'POST' }], 'navigation only acknowledges the displayed thread')
+  assert.deepEqual(JSON.parse(receipt), { lastId: 'm1' })
+  assert.equal(requests.some(request => request.path === '/api/fake' || request.path.endsWith('/attachments/doc')), false)
 })

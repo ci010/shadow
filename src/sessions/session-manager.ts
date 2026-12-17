@@ -2627,6 +2627,26 @@ export class SessionManager {
     })
   }
 
+  publishedSessions() {
+    return Object.values(this.sessionStates).flatMap(state => state.exposureId && !state.retirement && state.sessionId.startsWith('web:')
+      ? [{ id: state.exposureId, sessionId: state.sessionId }] : [])
+  }
+
+  async setSessionExposure(sessionId: string, exposed: boolean): Promise<string | undefined> {
+    return this.withStateCreation(sessionId, async () => {
+      const state = this.sessionStates[sessionId]
+      if (!sessionId.startsWith('web:') || !state || state.sessionId !== sessionId || state.retirement ||
+          (this.deps.projectId && state.projectId !== this.deps.projectId)) throw new Error('session_not_found')
+      const exposureId = exposed ? state.exposureId ?? crypto.randomUUID() : undefined
+      if (state.exposureId !== exposureId) {
+        await this.store.saveState(sessionId, { ...state, exposureId })
+        state.exposureId = exposureId
+        this.deps.bus.emit('session.changed', { sessionId, metadataOnly: true })
+      }
+      return exposureId
+    })
+  }
+
   async renameSession(sessionId: string, value: string): Promise<string> {
     sessionId = this.resolveSessionIdentity(sessionId)
     const name = parseSessionName(value)

@@ -58,6 +58,23 @@
             @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"
             @automation="showAutomation(project.id, $event)" @session-automation="(session, job) => identifyAutomation(project.id, session, job)" />
         </div>
+        <section class="inbox-section" :aria-label="t('Inbox')">
+          <button class="inbox-heading" :aria-expanded="inboxExpanded" @click="inboxExpanded = !inboxExpanded">
+            <span class="i-lucide-inbox w-4 h-4" aria-hidden="true" />{{ t('Inbox') }}
+            <span v-if="unread" class="unread" :aria-label="`${t('Unread')}: ${unread}`">{{ unread }}</span>
+            <span class="caret w-3.5 h-3.5" :class="inboxExpanded ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" aria-hidden="true" />
+          </button>
+          <template v-if="inboxExpanded">
+            <p v-if="listError" class="project-note" role="alert">{{ t('Could not refresh inbox.') }} <button class="btn btn-sm" @click="retryInbox">{{ t('Retry') }}</button></p>
+            <p v-else-if="!threads?.length" class="project-note" role="status">{{ threads ? t('Inbox is empty.') : t('Loading...') }}</p>
+            <TreeRow v-for="thread in threads" :key="thread.id" :label="thread.title" :subtitle="thread.source"
+              :selected="thread.id === inboxId" :current="thread.id === inboxId ? 'page' : undefined" @select="openInbox(thread.id)">
+              <template #icon><span :class="thread.unread ? 'i-lucide-mail unread' : 'i-lucide-mail-open'" /></template>
+              <template #meta><span v-if="thread.count > 1">{{ thread.count }} ·&nbsp;</span>{{ formatDateTime(thread.updatedAt, { month: 'short', day: 'numeric' }) }}</template>
+              <template #subtitle><span v-if="thread.unread" class="unread">{{ t('Unread') }} · </span>{{ thread.source }}</template>
+            </TreeRow>
+          </template>
+        </section>
       </div>
       <p v-if="notice" class="project-notice" role="status">{{ notice }}</p>
     </aside>
@@ -109,6 +126,7 @@
         v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" v-model:settings="composeSettings"
         :api-base="apiBase" :projects="projects"
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
+      <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
         <slot name="app-settings" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
@@ -148,7 +166,10 @@ import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import { projectTopTabGroups } from '../project-top-tabs.ts'
 import EditorGroupHost from './EditorGroupHost.vue'
 import EditorViewHost from './EditorViewHost.vue'
-import { t } from '../i18n.ts'
+import { formatDateTime, t } from '../i18n.ts'
+import { useInbox } from '../composables/useInbox.ts'
+import InboxChat from './InboxChat.vue'
+import TreeRow from './TreeRow.vue'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectGroup from './ProjectGroup.vue'
@@ -249,10 +270,21 @@ const route = useRoute()
 const router = useRouter()
 const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
-const appTabs = ['usage', 'settings', 'compose'] as const
+const appTabs = ['usage', 'settings', 'compose', 'inbox'] as const
+const inboxExpanded = ref(true)
+const inboxId = computed(() => route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
+const { threads, unread, detail, listError, detailError, retry: retryInbox } = useInbox(
+  () => props.apiBase, () => props.visible, () => inboxId.value,
+)
+function openInbox(id: string) {
+  closeSidebar(false)
+  if (inboxId.value === id) retryInbox()
+  else void router.push({ name: 'projects', query: { inbox: id } })
+}
 type AppTab = typeof appTabs[number]
 const composeLocation = { name: 'projects', query: { compose: '1' } }
 const appTab = computed<AppTab | undefined>(() => {
+  if (inboxId.value) return 'inbox'
   if (route.name === 'projects' && route.query.compose === '1') return 'compose'
   return route.name === 'usage' || route.name === 'settings' ? route.name : undefined
 })
@@ -264,6 +296,8 @@ const appPaths: Partial<Record<AppTab, string>> = {}
 let previousWorkspacePath = '/chat'
 function openAppRoute(tab: AppTab, replace = false) {
   if (appTab.value === tab) return
+  // The Inbox is a host document on /projects; restore the full thread query, not a named route.
+  if (tab === 'inbox' && !appPaths.inbox) return
   const location = tab === 'compose' ? composeLocation : appPaths[tab] ?? { name: tab }
   void (replace ? router.replace(location) : router.push(location))
 }
@@ -279,8 +313,8 @@ function syncAppDocument() {
   const id = appEditorId(tab)
   const descriptor = appDocuments.value.find(item => item.id === id) ?? {
     id, projectId: APP_EDITOR_SCOPE, owner: APP_EDITOR_SCOPE, closable: true,
-    get label() { return tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
-    icon: tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
+    get label() { return tab === 'inbox' ? t('Inbox') : tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
+    icon: tab === 'inbox' ? 'i-lucide-inbox' : tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
     select: () => { if (!appTab.value) openAppRoute(tab) },
     close: () => {
       appDocuments.value = appDocuments.value.filter(item => item.id !== id)
@@ -1216,6 +1250,11 @@ onUnmounted(() => {
 .project-add:hover { background: var(--c-bg-muted); }
 .project-groups { display: flex; flex-direction: column; gap: var(--sidebar-group-gap); flex: 1; min-height: 0; padding-bottom: var(--sidebar-section-gap); overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .project-list { display: flex; flex-direction: column; flex: none; gap: var(--sidebar-project-gap); }
+.inbox-section { flex: none; padding: 0 var(--sidebar-gutter); --tree-row-inset: var(--sidebar-row-inset); --tree-icon-gap: var(--sidebar-icon-gap); }
+.inbox-heading { display: flex; align-items: center; width: 100%; min-height: var(--sidebar-row-height); gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-gutter); background: transparent; color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
+.inbox-heading:hover { background: var(--c-bg-muted); }
+.inbox-heading .caret { margin-left: auto; }
+.unread { color: var(--c-primary); font-weight: 600; }
 .project-notice { margin: 0; padding: 12px 16px; border-top: 1px solid var(--c-border); font-size: 12px; line-height: 1.6; color: var(--c-text-secondary); overflow-wrap: anywhere; }
 .project-conversations { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .project-empty { align-self: center; margin: auto; padding: 24px; max-width: 560px; }

@@ -81,7 +81,7 @@ function mount(t: TestContext, filename: string, props: Record<string, unknown>,
         if (id === 'vue' && ['ProjectGroup.vue', 'FoldersSidebar.vue'].includes(filename)) {
           return { ...Vue, onMounted() {}, onActivated() {}, onUnmounted() {} }
         }
-        if (id === './FoldersSidebar.vue') return { default: load(id.slice(2)) }
+        if (id === './FoldersSidebar.vue' || id === './CopyableId.vue') return { default: load(id.slice(2)) }
         return id.endsWith('.vue') ? { default: popover } : require(id)
       }, module, module.exports,
     )
@@ -197,4 +197,57 @@ test('Work chip uses pushed records and opens the original Work panel; HTTP only
   await new Promise(resolve => setTimeout(resolve, 70)); await settle()
   assert.equal(fetch.mock.callCount(), 1)
   assert.match(view.text(), /Pushed assignment/)
+})
+
+test('web session exposure is project scoped, copies the LAN address, and refreshes after agent turns', async t => {
+  const scope = { apiBase: 'http://fixture/projects/a', sessionId: 'web:one' }
+  const start = Vue.shallowRef<ConversationStartState>({ ...scope, phase: 'pending' })
+  const requests: Array<{ url: string; init: RequestInit; finish: (data: unknown) => void }> = []
+  t.mock.method(globalThis, 'fetch', (url: URL, init: RequestInit) => new Promise<Response>(resolve => {
+    requests.push({ url: String(url), init, finish: data => resolve(Response.json(data)) })
+  }))
+  const view = mount(t, 'SessionHeading.vue', { ...scope, name: 'Chat', physicalId: null, revision: 0, turnRevision: 0, active: true }, undefined, start)
+  const toggle = () => view.nodes().find(node => node.props.role === 'switch')!
+  const click = () => (toggle().props.onClick as () => void)()
+  assert.equal(requests[0].url, 'http://fixture/projects/a/api/session-expose?sessionId=web%3Aone')
+  requests[0].finish({ exposed: false }); await settle()
+  assert.equal(toggle().props['aria-checked'], false)
+  click(); await settle()
+  assert.equal(toggle().props.disabled, true)
+  assert.equal(requests[1].url, 'http://fixture/projects/a/api/session-expose')
+  assert.equal(requests[1].init.method, 'PUT')
+  assert.deepEqual(JSON.parse(String(requests[1].init.body)), { sessionId: scope.sessionId, exposed: true })
+  const address = 'shadow:192.168.1.2:1410/sessions/one'
+  const path = 'v:shadows/local/sessions/one'
+  requests[1].finish({ exposed: true, address, path }); await settle()
+  assert.equal(toggle().props['aria-checked'], true)
+  assert.ok(view.nodes().some(node => String(node.props.class).includes('i-lucide-network')))
+  assert.ok(view.text().includes(address) && !view.text().includes(path))
+  const copied: string[] = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => copied.push(value) } })
+  t.after(() => Reflect.deleteProperty(navigator, 'clipboard'))
+  const copy = view.nodes().find(node => node.props['aria-label'] === 'Copy LAN address')!
+  await (copy.props.onClick as () => Promise<void>)()
+  assert.deepEqual(copied, [address])
+  view.state.turnRevision = 1; await settle()
+  requests[2].finish({ exposed: true, path }); await settle()
+  assert.match(view.text(), /Local path only/)
+  assert.ok(view.text().includes(path) && !view.text().includes(address))
+  click(); await settle()
+  assert.deepEqual(JSON.parse(String(requests[3].init.body)), { sessionId: scope.sessionId, exposed: false })
+  view.state.turnRevision = 2; await settle()
+  assert.equal(requests.length, 4)
+  requests[3].finish({ exposed: false }); await settle()
+  assert.ok(!view.nodes().some(node => String(node.props.class).includes('i-lucide-network')))
+  requests[4].finish({ exposed: 'false' }); await settle()
+  assert.match(view.text(), /Could not confirm LAN visibility/)
+  const retry = view.nodes().find(node => node.tag === 'button' && node.text === 'Retry')!
+  ;(retry.props.onClick as () => void)()
+  view.state.active = false; await settle()
+  assert.equal(requests[5].init.signal?.aborted, true)
+  view.state.sessionId = 'cron:one'; view.state.active = true; await settle()
+  requests[5].finish({ exposed: true, address }); await settle()
+  assert.equal(toggle(), undefined)
+  assert.ok(!view.text().includes(address))
+  assert.ok(!requests.slice(6).some(request => request.url.includes('session-expose')))
 })

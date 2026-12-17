@@ -233,6 +233,8 @@ export interface SessionState {
   task?: TaskRecord
   /** Logical session key (e.g. "discord:123") */
   sessionId: string
+  /** Opaque public address for live LAN reads. Absent (including legacy sessions) is private. */
+  exposureId?: string
   /** V2 hashes the complete logical ID. Absent retains legacy physical log addresses. */
   physicalIdVersion?: 2
   /** 0-based index of the current segment (incremented on compaction or explicit clear). */

@@ -2,6 +2,8 @@
   <header class="session-heading">
     <ComposerPopover ref="detailsPopover" :label="t('Session details')" :disabled="!active" :sheet="mobileLayout" :title="`${name} · ${folder}`" :width="520" @opened="openDetails" @closed="closeDetails">
       <template #trigger>
+        <span v-if="exposure?.exposed" class="i-lucide-network w-4 h-4 shrink-0 text-[var(--c-primary)]" role="img"
+          :aria-label="exposure.address ? t('Visible on LAN') : t('Local path only')" />
         <span class="heading-name">{{ name }}</span>
         <span class="heading-separator" aria-hidden="true">&middot;</span>
         <span class="heading-folder">{{ folder }}</span>
@@ -44,6 +46,25 @@
               </template>
             </dd>
             <dt>{{ t('Session ID') }}</dt><dd class="detail-id"><CopyableId class="detail-copy" :value="sessionId" :label="t('Session ID')" wrap /></dd>
+            <template v-if="showExposure">
+              <dt>{{ t('Visible on LAN') }}</dt>
+              <dd :aria-busy="exposureBusy">
+                <button v-if="exposure" type="button" class="btn btn-sm" role="switch" :aria-label="t('Visible on LAN')"
+                  :aria-checked="exposure.exposed" :disabled="exposureBusy" @click="refreshExposure(!exposure.exposed)">
+                  <span :class="exposure.exposed ? 'i-lucide-toggle-right' : 'i-lucide-toggle-left'" class="w-4 h-4" aria-hidden="true" />
+                  {{ exposure.exposed ? t('Enabled') : t('Disabled') }}
+                </button>
+                <template v-else-if="exposureFailed">
+                  <span class="details-error" role="alert">{{ t('Could not confirm LAN visibility.') }}</span>
+                  <button type="button" class="btn btn-sm" @click="refreshExposure()">{{ t('Retry') }}</button>
+                </template>
+                <span v-else role="status">{{ t('Loading...') }}</span>
+              </dd>
+              <template v-if="exposure?.exposed && (exposure.address || exposure.path)">
+                <dt>{{ addressLabel }}</dt>
+                <dd><CopyableId class="detail-copy" :value="exposure.address || exposure.path || ''" :label="addressLabel" wrap /></dd>
+              </template>
+            </template>
           </dl>
           <div class="details-usage">
             <div class="token-header">
@@ -103,12 +124,15 @@ import { computed, inject, nextTick, onDeactivated, onUnmounted, ref, watch } fr
 import { parseSessionName, SESSION_NAME_MAX_LENGTH } from '../../../src/sessions/session-name.ts'
 import ComposerPopover from './ComposerPopover.vue'
 import CopyableId from './CopyableId.vue'
+import { useSessionExposure } from '../composables/useSessionExposure.ts'
 import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import { conversationStartKey } from '../conversation-start-context.ts'
 import { chatContextName } from '../chat-draft.ts'
 import { cacheRate, contextCapacity, contextPercent, formatTokenCount, parseSessionDetails, sessionDisplayFocus, type SessionDetails } from '../session-details.ts'
 
-const props = defineProps<{ apiBase: string; sessionId: string; name: string; runTitle?: string; hideFocus?: boolean; projectName?: string; topic?: string; physicalId: string | null; revision: number; active: boolean; canRename?: boolean }>()
+const props = defineProps<{ apiBase: string; sessionId: string; name: string; runTitle?: string; hideFocus?: boolean; projectName?: string; topic?: string; physicalId: string | null; revision: number; turnRevision?: number; active: boolean; canRename?: boolean }>()
+const { enabled: showExposure, state: exposure, busy: exposureBusy, failed: exposureFailed, refresh: refreshExposure } = useSessionExposure(props)
+const addressLabel = computed(() => exposure.value?.address ? t('LAN address') : t('Local path only'))
 const emit = defineEmits<{ workdir: [workdir: SessionDetails['workdir']]; renamed: [name: string] }>()
 const mobile = useMobileChrome()
 const mobileLayout = computed(() => !!mobile?.enabled.value)
@@ -239,7 +263,7 @@ async function loadDetails() {
     if (request === controller) { request = undefined; loading.value = false }
   }
 }
-function openDetails() { expanded.value = true; void loadDetails() }
+function openDetails() { expanded.value = true; void loadDetails(); void refreshExposure() }
 function closeDetails() {
   expanded.value = false
   if (phase.value !== 'http') cancel()

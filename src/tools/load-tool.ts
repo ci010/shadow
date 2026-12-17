@@ -969,7 +969,7 @@ export class ImportTool implements Tool {
     const workspace = this.loadable.get(toolName)
     if (['workspace_use', 'workspace_fork'].includes(toolName) && workspace && workspace === this.builtins.get(toolName) && !isMcpLoadable(workspace) && !isFactoryLoadable(workspace) && !isScriptLoadable(workspace) && workspace.supportsRemoteWorkdir === true) return true
     const entry = this.loadable.get(toolName)
-    return (toolName === 'session_create' || toolName === 'session' || toolName === 'context_handoff' || isWorkTool(toolName) || isResourcePoolTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
+    return (toolName === 'session_create' || toolName === 'session_expose' || toolName === 'session' || toolName === 'context_handoff' || isWorkTool(toolName) || isResourcePoolTool(toolName)) && entry !== undefined && entry === this.builtins.get(toolName) &&
       !isMcpLoadable(entry) && !isFactoryLoadable(entry) && !isScriptLoadable(entry) && entry.supportsRemoteWorkdir === true
   }
 

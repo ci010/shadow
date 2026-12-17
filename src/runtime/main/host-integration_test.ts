@@ -41,6 +41,10 @@ test('real Main starts and reopens fresh BOT metadata with healthy default Proje
         const status = await request('/api/projects/default/status')
         assert.equal(status.status, 200)
         assert.deepEqual(await status.json(), { state: 'ready' })
+        const inbox = await request('/api/inbox')
+        assert.equal(inbox.status, 200)
+        assert.deepEqual(await inbox.json(), { threads: [] })
+        assert.equal((await fetch(inbox.url)).status, 401)
         const globalUsage = await request('/api/usage')
         assert.equal(globalUsage.status, 200)
         assert.equal(globalUsage.headers.get('cache-control'), 'no-store')
@@ -210,6 +214,15 @@ test('real Main concurrently isolates Project folders, Home prompts, defaults, b
         a + `/api/sessions/${encodeURIComponent(coordinator.sessionId)}/context`)
       assert(!coordinatorContext.tools.some(tool => ['channel_config', 'project_config', 'authoring_change'].includes(tool.name)))
       assert(coordinatorContext.tools.some(tool => tool.name === 'invoke_tool'))
+      const { readExposed } = await import('../../inbox/expose.ts')
+      const publish = { sessionId: coordinator.sessionId, exposed: true }
+      assert.equal((await request(b + '/api/session-expose', 'PUT', publish)).status, 404)
+      const exposure = await json<{ exposed: boolean; id: string }>(a + '/api/session-expose', 'PUT', publish)
+      assert(exposure.exposed)
+      assert.deepEqual(await readExposed('self', { op: 'list' }), { op: 'list', sessions: [{ id: exposure.id, title: 'Administrator session' }] })
+      assert.equal((await readExposed('self', { op: 'read', id: exposure.id })).op, 'read')
+      await json(a + '/api/session-expose', 'PUT', { ...publish, exposed: false })
+      await assert.rejects(readExposed('self', { op: 'read', id: exposure.id }), /unavailable/)
       assert.doesNotMatch(coordinatorContext.systemPrompt, /For Discord, use `channel_config`|Coordinator Capability Boundary/)
       // Production has one Service source: old resource lifecycle calls cannot publish.
       for (const project of [a, b]) {
