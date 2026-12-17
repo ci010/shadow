@@ -8,6 +8,10 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createServer } from 'vite'
+import { Hono } from 'hono'
+import { getRequestListener } from '@hono/node-server'
+import { registerAudioRoutes } from '../../src/audio-cpp/routes.ts'
+import { AudioCppService } from '../../src/audio-cpp/service.ts'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 
@@ -15,26 +19,45 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('rendered composer distinguishes queue actions and routes custom question answers with attachments', {
+for (const voice of [true, false]) test(voice ? 'final voice transcript sends plain text only to the active session'
+  : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
   const directory = resolve(root, '.test-artifacts', `composer-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
+  const audio = new AudioCppService(directory)
+  const project = new Hono(), api = new Hono()
+  const routes = registerAudioRoutes(project, audio, directory, () => true, { localInferenceAllowed: false })
+  t.after(() => routes.close())
+  api.route('/projects/fixture', project)
+  let transcriptions = 0
+  api.post('/v1/audio/transcriptions', async c => {
+    const body = await c.req.formData(), file = body.get('file')
+    if (body.get('model') !== 'test-asr' || !(file instanceof File) || (await file.slice(0, 4).text()) !== 'RIFF') return c.text('invalid input', 400)
+    transcriptions++
+    return c.json({ text: '语音转写结果' })
+  })
   const server = await createServer({
     configFile: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
     optimizeDeps: { noDiscovery: true, include: [] },
     plugins: [{
       name: 'synthetic-composer', enforce: 'pre',
-      resolveId: id => id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
+      resolveId: id => voice && id === '../audio-input' ? '\0fixture-mic' : id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
       load(id) {
+        if (id === '\0fixture-mic') return `export * from '/src/audio-input.ts';
+          import {pcmWav} from '/src/audio-input.ts';
+          export async function recordMicrophone() {
+            const pcm = Float32Array.from({length:3200}, (_, i) => 0.1 * Math.sin(i / 10));
+            return {stop:async()=>pcmWav(pcm,16000), cancel(){}};
+          }`
         if (id.replaceAll('\\', '/').endsWith('/components/files/FileWorkbench.vue')) {
           return `<template><main style="display:flex;flex:1;min-height:0;flex-direction:column"><slot/><slot name="composer"/></main></template>
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
-          && !['ChatTab', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
+          && !['ChatTab', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
         if (id !== '\0composer-fixture') return
@@ -72,6 +95,8 @@ test('rendered composer distinguishes queue actions and routes custom question a
             const url=new URL(String(input),location.origin);
             if (!url.pathname.includes('/api/')) return nativeFetch(input,init);
             const json=(data,status=200) => Promise.resolve(Response.json(data,{status}));
+            if (${voice} && url.pathname.includes('/api/audio/')) return nativeFetch(input,init);
+            if (url.pathname.endsWith('/audio/status')) return json({asr:{ready:true,route:'local'},tts:{ready:false,route:'local'}})
             if (url.pathname.endsWith('/summary')) return json({nodes:[],sessions:[
               {sessionId,mode:'session',segmentIndex:0,label:'Composer fixture'},
               ...channelIds.map(id=>({sessionId:id,mode:'session',segmentIndex:0,label:'Channel fixture',inferenceOverrides:fixture.configs[id] ?? {},
@@ -126,6 +151,11 @@ test('rendered composer distinguishes queue actions and routes custom question a
           window.__composerFixture=fixture;`
       },
       configureServer(server) {
+        const listen = getRequestListener(api.fetch)
+        if (voice) server.middlewares.use((req, res, next) => {
+          if (req.url?.startsWith('/projects/fixture/api/audio/') || req.url === '/v1/audio/transcriptions') return listen(req, res)
+          next()
+        })
         server.middlewares.use((request, response, next) => {
           if (request.url !== '/__composer') return next()
           response.setHeader('Content-Type', 'text/html')
@@ -137,12 +167,13 @@ test('rendered composer distinguishes queue actions and routes custom question a
   })
   await server.listen()
   t.after(() => server.close())
+  if (voice) await audio.configureRemote('asr', { model: 'test-asr', baseUrl: new URL('/v1', server.resolvedUrls!.local[0]).href })
   await build({
     entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'composer-smoke.ts')],
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
-  const env: NodeJS.ProcessEnv = { COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
+  const env: NodeJS.ProcessEnv = { VOICE_ONLY: voice ? '1' : '0', COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }
@@ -156,4 +187,5 @@ test('rendered composer distinguishes queue actions and routes custom question a
   const [code] = await once(child, 'close')
   assert.equal(code, 0, output)
   assert.match(output, /COMPOSER_SMOKE_OK/)
+  if (voice) assert.equal(transcriptions, 1)
 })

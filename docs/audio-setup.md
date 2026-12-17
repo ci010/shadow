@@ -53,31 +53,44 @@ conversion retains phase/history across block boundaries. WAV remains the local 
 final path for new unsaved drafts or a backend without streaming routes (404/501 only,
 with an unavailable-streaming notice). Other streaming errors never silently fall back.
 
-For existing logical sessions the [stage-1 transport](audio-streaming-backend.md) creates
+For existing logical sessions with local ASR the [stage-1 transport](audio-streaming-backend.md) creates
 an authenticated local stream, subscribes with fetch/SSE, waits for `ready`, and uploads
 sequential bounded PCM chunks. SenseVoice fixed three-second windows yield accumulated
 **provisional snapshots**, not token-real-time text. The popup preview is visibly distinct
 from the draft; partials never mutate it. Stopping runs whole-clip offline correction,
 discards the preview and appends only final recognized text to the **current** draft.
 Manual edits made during capture/processing are preserved. Final text does not overwrite
-or insert the provisional wording, and nothing is automatically sent. Cancellation,
+or insert the provisional wording. Sending is manual by default. Cancellation,
 stream errors or stale revisions never insert partials. No duplex, TTS queue, acoustic
 endpointing or barge-in is provided by this stage. **Cancel**, Escape, window blur, hidden
 page, changing Project/draft, deactivation and unmount discard capture and abort
 requests, including pending microphone acquisition.
 Recordings are limited to 60 seconds (the limit cancels, rather than auto-uploading).
-The Project endpoint accepts at most 10 MiB, never caller-supplied paths, and deletes
-its private temporary WAV after inference. There is no silent remote fallback.
+The Project endpoint accepts at most 10 MiB and never caller-supplied paths. Local
+inference deletes its private temporary WAV; external transcription forwards the
+bounded WAV from memory. There is no silent fallback in either direction.
 
-TTS-only configuration still offers ASR setup. A configured remote ASR route is
-reported accurately, but Composer recording supports local ASR only. **Change
-audio setup** opens the local/remote setup guidance without sending a chat message
-or requesting microphone permission. Use the host command below, then select
-**Refresh audio status**. Status errors show retry instead of pretending audio is
-unconfigured. Configuration readiness does not claim inference verification.
-Recording can append to the current draft while the assistant is thinking, but
-never interrupts that turn or sends the draft. Capture is disabled for remote
-workdirs, pending questions and read-only conversations.
+### External transcription and direct send
+
+**Change audio setup** opens host setup instructions without starting capture or a
+conversation turn. After configuring the service on Main, choose **Refresh audio
+status**. TTS-only configurations still need ASR. Ready means configured, not that
+inference was tested. Review the displayed origin and model, then check **Allow
+this service for this chat**. Even a loopback service may forward audio to a third
+party. Changing the destination requires a new review. Clients send recordings to
+Main, never directly to the external service. Only after recording stops, Main
+checks the reviewed route snapshot and submits one WAV. There are no external
+provisional results. A stale or missing snapshot cannot trigger an external upload.
+
+For local or external ASR, the microphone popup offers **Send final text automatically
+in this chat**. A send glyph marks this mode. Both choices are in-memory and reset
+when switching Project, draft or session. By default only the text is inserted.
+With direct send enabled the final transcript goes through the normal user-message
+path, without an agent tool call or audio attachment. A busy chat, staged content
+(including files or context), slash command or blocked send leaves text for review.
+Capture remains disabled for remote workdirs, pending questions and read-only
+conversations. A client connecting to Main from another device is not itself a
+remote workdir.
 
 Implementation checks use synthetic PCM, mocked capture lifecycle, rendered state
 transitions, and authenticated endpoint fixtures. They do not exercise a real
@@ -171,6 +184,24 @@ keys in chat or settings files. New credential provisioning remains host-side; t
 iteration does not introduce a secure credential input form. A localhost API may
 need no key. Configuration makes no network request and proves no remote readiness.
 
+For example, run an independently installed compatible service on Main (Windows,
+macOS or Linux), and save the following as `asr.json`, substituting the service's
+actual base URL and model name. No `audio.cpp` binary or local weights are needed.
+
+```json
+{"task":"asr","remote":{"baseUrl":"http://127.0.0.1:8000/v1","model":"wetype"}}
+```
+
+```sh
+node dist/src/index.js project-audio configure-remote "<absolute Project Home>" asr.json
+node dist/src/index.js project-audio transcribe "<absolute Project Home>" "<approved test WAV>"
+```
+
+The second command sends the sample to the selected service. Verify that the
+response has a nonempty `text` string before using the microphone. Shadow does not
+install, launch or supervise the HTTP provider. `127.0.0.1` means Main, not the
+recording client. Keep private endpoints on loopback or use authenticated HTTPS.
+
 `transcribe` posts multipart model/file to `/audio/transcriptions` (25 MiB input
 limit); `speak` posts to `/audio/speech` requesting WAV and default voice alloy.
 Responses are bounded; errors suppress provider body/transport diagnostics to avoid
@@ -184,8 +215,11 @@ configure selects remote. Existing `.audio-cpp.json` v1 configs remain readable.
 Focused setup tests use synthetic ZIP/GGUF data, a mock downloader/CLI and mocked
 HTTP responses. They exercise verification/extraction, registration,
 route selection, idempotent config and failure behavior, **not** real model inference.
-UI fixtures check the Composer setup guidance and capture behavior, not browser
-acceptance on a specific machine.
+The Electron `final voice transcript` case in `app/src/composer-rendered_test.ts`
+uses synthetic PCM and a loopback ASR stub. It exercises the microphone controls,
+Project HTTP routes, multipart upload, one final text-only chat submission and
+staged-content guards. It stops at the chat request boundary; no real microphone,
+third-party ASR service or LLM is used.
 
 ### Live source-service acceptance (2026-10-12)
 

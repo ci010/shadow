@@ -254,6 +254,16 @@ test('LAN HTTP Main requires explicit opt-in and rejects public hosts and peers'
   } finally { access.close() }
 })
 
+test('mobile audio preflight allows the ASR snapshot but does not grant transcription access', async () => {
+  const f = fixture()
+  const path = '/api/audio/transcribe'
+  const headers = { 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'X-Shadow-ASR-Route, Content-Type, Authorization' }
+  const preflight = await f.client(path, undefined, { method: 'OPTIONS', headers })
+  assert.equal(preflight.status, 204)
+  assert.ok(preflight.headers.get('Access-Control-Allow-Headers')?.includes('x-shadow-asr-route'))
+  assert.equal((await f.client(path, undefined, { method: 'POST', headers: { 'X-Shadow-ASR-Route': 'fixture' } })).status, 401)
+})
+
 test('mobile conditional reads permit validators but preserve origin, header and actual authorization checks', async () => {
   const f = fixture()
   const headers = { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'If-None-Match, Authorization' }

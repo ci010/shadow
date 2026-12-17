@@ -99,13 +99,14 @@ function environment(t: TestContext) {
   let resolveCapture: ((v: unknown) => void) | undefined
   let audio = new Blob(['fixture']), signalError = false
   const recording = () => ({ cancel: () => { cancels++ }, stop: async () => { stops++; if (signalError) throw new actual.NoAudioSignalError(); return audio } })
-  globalThis.fetch = async url => {
-    if (String(url).endsWith('/transcribe')) { uploads++; return transcriptionReply ? transcriptionReply() : Response.json({ text }) }
+  let uploadHeaders: Headers | undefined, autoSent = false
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/transcribe')) { uploads++; uploadHeaders = new Headers(init?.headers); return transcriptionReply ? transcriptionReply() : Response.json({ text }) }
     statusReads++; return statusReply ? statusReply() : Response.json({ asr: { ready, route: 'local' }, tts: { ready: true, route: 'local' } })
   }
 
   const actual = createRequire(import.meta.url)('./audio-input.ts') as typeof import('./audio-input.ts')
-  const view = mount(t, 'AudioSetupButton.vue', { disabled: false, apiBase: 'http://localhost/a/', draftKey: 'a', onTranscript: (v: string) => { transcripts++; draft = v }, onRequest: () => { requests++ } }, {
+  const view = mount(t, 'AudioSetupButton.vue', { disabled: false, apiBase: 'http://localhost/a/', draftKey: 'a', onTranscript: (v: string, send: boolean) => { transcripts++; draft = v; autoSent = send }, onRequest: () => { requests++ } }, {
     '../audio-input': { ...actual, prepareMicrophone: () => { reservations++; return { cancel() { releasedReservations++ } } }, recordMicrophone: (_signal: unknown, _options: unknown, prepared: unknown) => { if (prepared) claimedReservations++; starts++; return pending ? new Promise(resolve => { resolveCapture = resolve }) : Promise.resolve(recording()) } },
   })
   t.after(() => Object.assign(globalThis, { window: originalWindow, document: originalDocument, fetch: originalFetch }))
@@ -118,6 +119,7 @@ function environment(t: TestContext) {
     await settle()
   }
   return { view, event, key, wait, waitForStatusReads, doc,
+    upload: () => ({ token: uploadHeaders?.get('X-Shadow-ASR-Route'), autoSent }),
     overrideStatus: (reply: () => Response) => { statusReply = reply },
     overrideTranscription: (reply: () => Promise<Response>) => { transcriptionReply = reply }, stats: () => ({ statusReads, reservations, releasedReservations, claimedReservations, starts, stops, cancels, uploads, draft, transcripts, requests }), draft: (v: string) => { draft = v }, noSignal: () => { signalError = true }, zeroAudio: () => { audio = actual.pcmWav(new Float32Array(1600), 16000) }, ready: (v: boolean) => { ready = v }, text: (v: string) => { text = v }, pending: () => { pending = true }, resolve: () => resolveCapture?.(recording()) }
 }
@@ -302,7 +304,7 @@ test('focus, Escape, touch settings and arming/recording suppression preserve di
 test('microphone is immediately before Send and shares the composer theme breathing', () => {
   const chat = readFileSync(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
   const submit = chat.slice(chat.indexOf('<div class="composer-submit">'), chat.indexOf('</div>', chat.indexOf('<div class="composer-submit">')))
-  assert.match(submit, /<AudioSetupButton[\s\S]*@transcript="[^"]+"[^>]*\/>\s*<button\s+v-if="showComposerSend"/)
+  assert.match(submit, /<AudioSetupButton[\s\S]*@transcript="[^"]+"[^>]*\/>\s*<button\s+v-if="showComposerSend(?: && \(!inlineAsk \|\| inlineTarget >= 0\))?"/)
   assert.doesNotMatch(chat.slice(chat.indexOf('<div class="composer-controls">'), chat.indexOf('<div class="composer-submit">')), /AudioSetupButton/)
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
   assert.match(css, /@keyframes input-breathe/); assert.match(css, /var\(--c-blue\)/); assert.match(css, /var\(--c-purple\)/)
@@ -392,4 +394,53 @@ test('audio capability shares the visible owner across sessions and releases it 
   const change = e.view.nodes().find(n => n.props['aria-label'] === 'Change audio setup')!
   ;(change.props.onClick as () => void)()
   await e.waitForStatusReads(3)
+})
+
+test('external ASR requires destination approval, uses one WAV without streaming, and resets on chat changes', async t => {
+  const e = environment(t); await settle()
+  e.view.state.sessionId = 'web:first'; await settle()
+  e.overrideStatus(() => Response.json({ asr: { route: 'remote', ready: true, target: 'https://asr.test', model: 'wetype', routeToken: 'reviewed' }, tts: { route: 'local', ready: false } }))
+  await e.view.button('Change audio setup').click(); await e.waitForStatusReads(2)
+  assert.match(e.view.text(), /https:\/\/asr.test.*wetype/)
+  assert.equal(e.view.button().props['data-keyboard-active'], false)
+  assert.equal(e.stats().starts, 0)
+  const toggle = async (index: number) => {
+    const input = e.view.nodes().filter(n => n.tag === 'input')[index]!
+    ;(input.props.onChange as () => void)(); await settle()
+  }
+  await toggle(0); await toggle(1)
+  assert.equal(e.view.button().props['data-keyboard-active'], true)
+  await e.view.button().click(); await settle(); await e.view.button().click(); await settle()
+  assert.equal(e.stats().statusReads, 2, 'no local stream requests')
+  assert.equal(e.stats().uploads, 1); assert.equal(e.stats().transcripts, 1)
+  assert.deepEqual(e.upload(), { token: 'reviewed', autoSent: true })
+  let late!: (response: Response) => void
+  e.overrideTranscription(() => new Promise(resolve => { late = resolve }))
+  await e.view.button().click(); await settle(); await e.view.button().click(); await settle()
+  e.view.state.sessionId = 'web:second'; await settle()
+  late(Response.json({ text: 'wrong chat' })); await settle()
+  assert.equal(e.stats().transcripts, 1)
+  assert.equal(e.view.button().props['data-keyboard-active'], false)
+  await e.view.button().click(); await e.waitForStatusReads(3)
+  await toggle(0)
+  const autoChecked = () => e.view.nodes().filter(n => n.tag === 'input')[1]!.props.checked
+  assert.equal(autoChecked(), false)
+  await toggle(1); await toggle(0); await toggle(0)
+  assert.equal(autoChecked(), false, 'revocation also resets auto send')
+  await toggle(1)
+  e.overrideStatus(() => Response.json({ asr: { route: 'remote', ready: true, target: 'https://asr.test', model: 'other', routeToken: 'changed' }, tts: { route: 'local', ready: false } }))
+  await e.view.button('Refresh audio status').click(); await e.waitForStatusReads(4)
+  assert.equal(e.view.button().props['data-keyboard-active'], false)
+  await toggle(0)
+  assert.equal(autoChecked(), false, 'auto send cannot carry over to a new route')
+})
+
+test('a reused scratch key cannot deliver late text after the destination folder changes', async t => {
+  const e = environment(t); await settle()
+  let late!: (response: Response) => void
+  e.overrideTranscription(() => new Promise(resolve => { late = resolve }))
+  await e.view.button().click(); await settle(); await e.view.button().click(); await settle()
+  e.view.state.draftRevision = 2; await settle()
+  late(Response.json({ text: 'previous folder' })); await settle()
+  assert.equal(e.stats().transcripts, 0)
 })

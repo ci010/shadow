@@ -513,7 +513,7 @@
             >
               <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <AudioSetupButton :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" @transcript="inputText = [inputText, $event].filter(Boolean).join('\n')" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote" />
+            <AudioSetupButton :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
             <button
               v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
               class="composer-send"
@@ -976,6 +976,9 @@ const streamingToolCallData = ref<{ name: string; arguments: Record<string, unkn
 const scratchComposerKey = computed(() => composerDraftKey(props.apiBase, props.projectId ?? '', props.managed && editorOwner ? `draft:${editorOwner}` : (props.takeOtioReference ? `draft:${editorOwner}` : '')))
 const composerKey = computed(() => activeSessionId.value
   ? composerDraftKey(props.apiBase, props.projectId ?? '', activeSessionId.value) : scratchComposerKey.value)
+// Replacing a scratch draft or switching its folder may reuse the same composer storage key.
+const audioDraftRevision = ref(0)
+watch([draft, () => props.draftRevision], () => { if (!activeSessionId.value) audioDraftRevision.value++ }, { flush: 'sync' })
 const composerDraft = useComposerDraft(composerKey, () => window.localStorage)
 const referenceDraft = useInputReferenceDraft(composerKey)
 const inputReferences = referenceDraft.items
@@ -3702,6 +3705,19 @@ function resetStreamPresentation() {
   streamTimestamp.value = undefined
   streamResponseContext.value = undefined
   streamMedia.value = []
+}
+
+function acceptTranscript(text: string, autoSend: boolean) {
+  // Never submit staged content, commands, answers, or guidance as a side effect of dictation.
+  const empty = !inputText.value && !pendingAttachments.value.length && !contextItems.value.length
+    && !inputReferences.value.length && !selectedWorkflowReference.value && !manuallyAttachedReferences.value.length
+    && !otioReferences.value.length && !gltfReferences.value.length
+  inputText.value = [inputText.value, text].filter(Boolean).join('\n')
+  if (autoSend && empty && !text.trimStart().startsWith('/') && canSend.value && !requestBusy.value
+    && !inlineAsk.value && !answeringQuestion.value && !awaitingCall.value && !composerComposing.value
+    && paneActive.value && props.keyboardActive && chatRouteActive.value && !loadingHistory.value && !viewingPhysicalId.value) {
+    void sendMessage()
+  }
 }
 
 async function sendMessage(overrideContent?: string, opts?: {

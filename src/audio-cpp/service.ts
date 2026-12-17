@@ -1,7 +1,7 @@
 import { localToolRoot, discoverLocalToolBinary } from '../utils/local-tool-paths.ts'
 import { openCliStream } from './cli-stream.ts'
 import { AudioCppInstaller, setupSchema, type SetupRequest, type ArtifactDownloader } from './install.ts'
-import { RemoteAudio, remoteSchema, type RemoteConfig } from './remote.ts'
+import { AsrRouteChanged, RemoteAudio, remoteAsrRoute, remoteSchema, type RemoteConfig } from './remote.ts'
 import { assessCandidate, detectHardware, type Candidate } from './assessment.ts'
 import { spawn } from 'node:child_process'
 import { access, mkdir, mkdtemp, open, readFile, realpath, rm, stat } from 'node:fs/promises'
@@ -264,6 +264,21 @@ export class AudioCppService {
     return operation
   }
 
+  /** After upload, pin the reviewed remote config through dispatch. No local file or CLI fallback. */
+  async transcribeRemoteWav(input: File, routeToken: string, signal: AbortSignal): Promise<string> {
+    const release = this.acquireInference()
+    try {
+      const pending = this.pending
+      await pending.catch(() => {})
+      signal.throwIfAborted()
+      const config = await this.read()
+      if (pending !== this.pending || config.routes?.asr !== 'remote' || !config.remoteAsr ||
+          remoteAsrRoute(config.remoteAsr).routeToken !== routeToken) throw new AsrRouteChanged()
+      // The in-memory File path performs no async I/O between this check and fetch.
+      return await this.remote.transcribe(config.remoteAsr, input, signal)
+    } finally { release() }
+  }
+
   async transcribe(input: string, signal?: AbortSignal, expectedRoute?: 'local' | 'remote'): Promise<string> {
     const release = this.acquireInference()
     try { return await this.transcribeImpl(input, signal, expectedRoute) } finally { release() }
@@ -271,7 +286,7 @@ export class AudioCppService {
 
   private async transcribeImpl(input: string, signal?: AbortSignal, expectedRoute?: 'local' | 'remote'): Promise<string> {
     const config = await this.read()
-    if (expectedRoute && (config.routes?.asr ?? 'local') !== expectedRoute) throw new Error('ASR route changed; retry after reviewing audio settings')
+    if (expectedRoute && (config.routes?.asr ?? 'local') !== expectedRoute) throw new AsrRouteChanged()
     if (config.routes?.asr === 'remote') {
       if (!config.remoteAsr) throw new Error('Remote ASR is not configured')
       return this.remote.transcribe(config.remoteAsr, await existingFile(input), signal)

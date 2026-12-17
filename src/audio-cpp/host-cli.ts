@@ -19,7 +19,7 @@ export async function runProjectAudioCli(args: readonly string[], open = (home: 
   const [file, output] = params
   const json = async () => {
     if (!file || params.length !== 1) throw new Error('Provide one JSON settings file.')
-    return JSON.parse(await readFile(file, 'utf8')) as unknown
+    return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as unknown
   }
   switch (command) {
     case 'status':

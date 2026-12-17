@@ -12,6 +12,11 @@ function parseStatus(value: unknown): AudioStatus {
     || !['local', 'remote'].includes(String(value.asr.route)) || !['local', 'remote'].includes(String(value.tts.route))) {
     throw new Error(t('Invalid audio status response.'))
   }
+  const { route, ready, target, model, routeToken } = value.asr
+  if (route === 'remote' && ready && (typeof target !== 'string' || !target || typeof model !== 'string' || !model
+    || typeof routeToken !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(routeToken))) {
+    throw new Error(t('Invalid audio status response.'))
+  }
   return value as unknown as AudioStatus
 }
 

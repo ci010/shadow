@@ -8,7 +8,7 @@ import { AudioCppService, runAudioCpp } from './service.ts'
 
 test('audio.cpp remains optional and reports broken explicit configuration', async () => {
   await withTempWorkspace(async workspace => {
-    const service = new AudioCppService(workspace, async () => '{}')
+    const service = new AudioCppService(workspace, async () => '{}', undefined, undefined, join(workspace, 'empty-install'))
     const absent = await service.status()
     assert.equal(absent.configPath, projectStoragePath(workspace, '.audio-cpp.json'))
     assert.equal(absent.models.asr.status, 'not_configured')

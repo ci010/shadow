@@ -2,7 +2,10 @@ import { desktopMediaBridge } from './io/desktop.ts'
 import { createUuid } from './uuid.ts'
 import { AudioSignalMeter, resampleMono } from './audio-signal.ts'
 
-export interface AudioStatus { asr: { ready: boolean; route: 'local' | 'remote' }; tts: { ready: boolean; route: 'local' | 'remote' } }
+export interface AudioStatus {
+  asr: { ready: boolean; route: 'local' | 'remote'; target?: string; model?: string; routeToken?: string }
+  tts: { ready: boolean; route: 'local' | 'remote' }
+}
 export function audioEntry(status: AudioStatus): 'local-ready' | 'remote-ready' | 'setup' {
   return status.asr.ready ? status.asr.route === 'local' ? 'local-ready' : 'remote-ready' : 'setup'
 }

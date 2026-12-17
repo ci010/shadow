@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 export const remoteSchema = z.object({
@@ -12,19 +13,34 @@ export const remoteSchema = z.object({
   if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) || url.username || url.password || url.search || url.hash) ctx.addIssue({ code: 'custom', message: 'Audio API requires HTTPS (HTTP only on loopback), no URL credentials/query/hash' })
 })
 export type RemoteConfig = z.infer<typeof remoteSchema>
+
+/** Consent snapshot, not authorization. Hash only schema-parsed configuration, never key values. */
+export function remoteAsrRoute(config: RemoteConfig) {
+  return {
+    target: new URL(config.baseUrl).origin,
+    model: config.model,
+    routeToken: createHash('sha256').update(JSON.stringify(config)).digest('base64url'),
+  }
+}
+
+export class AsrRouteChanged extends Error {
+  constructor() { super('ASR route changed; retry after reviewing audio settings') }
+}
+
 export class RemoteAudio {
   constructor(private readonly transport: typeof fetch = fetch, private readonly env: NodeJS.ProcessEnv = process.env) {}
-  async request(config: RemoteConfig, task: 'asr' | 'tts', value: string, signal?: AbortSignal): Promise<Response> {
+  async request(config: RemoteConfig, task: 'asr' | 'tts', value: string | File, signal?: AbortSignal): Promise<Response> {
     signal?.throwIfAborted()
     const key = config.apiKeyEnv && this.env[config.apiKeyEnv]
     if (config.apiKeyEnv && !key) throw new Error('Configured audio API key environment variable is unavailable')
     const headers: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {}
     let body: BodyInit
     if (task === 'asr') {
-      if ((await stat(value)).size > 25 * 1024 ** 2) throw new Error('Audio API input exceeds 25 MiB')
+      const size = typeof value === 'string' ? (await stat(value)).size : value.size
+      if (size > 25 * 1024 ** 2) throw new Error('Audio API input exceeds 25 MiB')
       const form = new FormData()
       form.set('model', config.model)
-      form.set('file', new Blob([new Uint8Array(await readFile(value))]), basename(value))
+      form.set('file', typeof value === 'string' ? new File([new Uint8Array(await readFile(value))], basename(value)) : value)
       body = form
     } else {
       headers['Content-Type'] = 'application/json'
@@ -36,10 +52,13 @@ export class RemoteAudio {
         method: 'POST', headers, body, redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
       })
     } catch { signal?.throwIfAborted(); throw new Error('Audio API transport failed (details withheld to protect credentials)') }
-    if (!response.ok) throw new Error(`Audio API request failed: HTTP ${response.status}`)
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`Audio API request failed: HTTP ${response.status}`)
+    }
     return response
   }
-  async transcribe(config: RemoteConfig, input: string, signal?: AbortSignal): Promise<string> {
+  async transcribe(config: RemoteConfig, input: string | File, signal?: AbortSignal): Promise<string> {
     const response = await this.request(config, 'asr', input, signal)
     const body = await boundedBody(response, 1024 * 1024)
     try {
