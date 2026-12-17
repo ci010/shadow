@@ -6,15 +6,17 @@ test('sound preferences validate input, persist on this device, and follow stora
   const values = new Map<string, string>()
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
   const sounds = createNotificationSounds({ storage })
-  assert.deepEqual(sounds.preferences.value, { enabled: true, yield: true, reply: true, tone: 'classic', volume: 0.35 })
-  sounds.setPreferences({ volume: 0.6, tone: 'felt' })
+  assert.deepEqual(sounds.preferences.value, { enabled: true, yield: true, reply: true, tone: 'felt', volume: 0.35 })
+  sounds.setPreferences({ volume: 0.6, tone: 'classic' })
+  sounds.load()
+  assert.equal(sounds.preferences.value.tone, 'classic')
   assert.deepEqual(JSON.parse(values.get(SOUND_PREFERENCES_KEY)!), sounds.preferences.value)
   values.set(SOUND_PREFERENCES_KEY, JSON.stringify({ enabled: false, yield: false, idle: true, volume: 0 }))
   sounds.load()
   assert.equal(sounds.preferences.value.enabled, false)
   assert.equal(sounds.preferences.value.volume, 0)
   assert.deepEqual(parseSoundPreferences({ enabled: true, idle: false, yield: true, volume: 0.4 }),
-    { enabled: true, yield: true, reply: false, tone: 'classic', volume: 0.4 })
+    { enabled: true, yield: true, reply: false, tone: 'felt', volume: 0.4 })
   for (const invalid of [null, {}, { ...sounds.preferences.value, volume: 1.1 }, { ...sounds.preferences.value, tone: 'toString' }]) {
     assert.throws(() => parseSoundPreferences(invalid), /Invalid/)
   }
@@ -72,7 +74,7 @@ test('previewing each reply tone leaves the selected sound unchanged', async () 
     tones.length = 0
     await sounds.preview(tone)
     assert.equal(tones[0]?.frequency, { felt: 440, wood: 523.25, glass: 987.77 }[tone])
-    assert.equal(sounds.preferences.value.tone, 'classic')
+    assert.equal(sounds.preferences.value.tone, 'felt')
   }
   sounds.dispose()
 })

@@ -5,13 +5,13 @@ import { questionTones, replyTones, type ReplyTone } from './reply-tones.ts'
 export type NotificationSound = 'yield' | 'reply'
 export interface SoundPreferences { enabled: boolean; yield: boolean; reply: boolean; tone: ReplyTone; volume: number }
 export const SOUND_PREFERENCES_KEY = 'shadow:notification-sounds:v1'
-const defaults: SoundPreferences = { enabled: true, yield: true, reply: true, tone: 'classic', volume: 0.35 }
+const defaults: SoundPreferences = { enabled: true, yield: true, reply: true, tone: 'felt', volume: 0.35 }
 
 export function parseSoundPreferences(value: unknown): SoundPreferences {
   if (!value || typeof value !== 'object') throw new Error(t('Invalid notification sound preferences.'))
   const prefs = value as Record<string, unknown>
   // v1 stored the completion preference as 'idle'. Keep the user's two switches independent.
-  const tone = prefs.tone === undefined ? 'classic' : prefs.tone
+  const tone = prefs.tone === undefined ? defaults.tone : prefs.tone
   const reply = prefs.reply === undefined ? prefs.idle : prefs.reply
   if (typeof prefs.enabled !== 'boolean' || typeof prefs.yield !== 'boolean' || typeof reply !== 'boolean'
     || typeof tone !== 'string' || !Object.hasOwn(replyTones, tone)

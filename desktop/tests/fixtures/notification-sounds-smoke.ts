@@ -77,7 +77,7 @@ async function main() {
     for (const [label, count] of [['felt piano', 17], ['wood tap', 22], ['glass chime', 30]] as const) {
       await execute(`document.querySelector('[aria-label="Preview ${label} sound"]').click()`)
       await wait(`fixture.tones.length === ${count}`)
-      assert.equal(await execute('fixture.sounds.preferences.value.tone'), 'classic')
+      assert.equal(await execute(`document.querySelector('.sound-event input[type=radio]:checked').value`), 'felt')
     }
     await execute(`document.querySelector('input[value="wood"]').click()`)
     await delay(1550)

@@ -58,10 +58,10 @@ const sounds = useNotificationSounds()
 const browserNotifications = useBrowserTaskNotifications()
 const volumeId = `sound-volume-${useId()}`
 const toneGroup = useId()
-const preferences = computed(() => sounds?.preferences.value ?? { enabled: false, yield: false, reply: false, tone: 'classic', volume: 0 })
+const preferences = computed(() => sounds?.preferences.value ?? { enabled: false, yield: false, reply: false, tone: 'felt', volume: 0 })
 const tones = computed<{ tone: ReplyTone; label: string; description: string }[]>(() => [
-  { tone: 'classic', label: t('Classic'), description: t('Two short descending notes') },
   { tone: 'felt', label: t('Felt piano'), description: t('A warm, gently rising pair') },
+  { tone: 'classic', label: t('Classic'), description: t('Two short descending notes') },
   { tone: 'wood', label: t('Wood tap'), description: t('One short, rounded tap') },
   { tone: 'glass', label: t('Glass chime'), description: t('Bright notes with a shimmering tail') },
 ])
