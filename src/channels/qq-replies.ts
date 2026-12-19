@@ -1,6 +1,7 @@
 /** Conservative ordinary GROUP/C2C passive replies; not the C2C streaming API. */
 const WINDOW_MS = 5 * 60_000
 const MAX_SOURCES = 500
+const MAX_GATEWAY_LEAD_MS = 10_000
 
 export type QQFailureKind = 'expired' | 'quota' | 'duplicate' | 'invalid_source' | 'rate' | 'permission' | 'unknown'
 
@@ -68,11 +69,13 @@ export class QQPassiveReplies {
       if (source.deadline <= now) { source.settle(); this.sources.delete(key) }
     }
     // Ingress still works when tracking cannot safely establish a reply window.
-    if (!Number.isFinite(received) || received < this.epoch || received > now
+    if (!Number.isFinite(received) || received < this.epoch || received > now + MAX_GATEWAY_LEAD_MS
       || received + WINDOW_MS <= now || this.sources.size >= MAX_SOURCES) return admit()
+    // A small gateway clock lead must neither drop the reply nor grant extra time.
+    const deadline = Math.min(received, now) + WINDOW_MS
     let settle!: () => void
     const source: Source = {
-      deadline: received + WINDOW_MS, limit: chatId.startsWith('group:') ? 5 : 4,
+      deadline, limit: chatId.startsWith('group:') ? 5 : 4,
       used: 0, accepted: false, ready: new Promise(resolve => { settle = resolve }),
       settle: () => settle(), tail: Promise.resolve(), blocked: false,
     }

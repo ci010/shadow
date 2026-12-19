@@ -536,8 +536,10 @@ A question answered later does not extend the originating message's window;
 the conversation can complete in Shadow while QQ delivery fails. Attempts
 are not refunded after a platform rejection or unknown send outcome, and
 Shadow will not blindly retry a source that may have partly delivered.
-Tracking is in memory and clears when the bot stops or is replaced. Missing,
-skewed, or pre-restart timestamps cannot mint a new reply window.
+Tracking is in memory and clears when the bot stops or is replaced.
+A gateway clock up to 10 seconds ahead is tolerated, with the deadline
+capped at five minutes from local admission. Missing, invalid, further-ahead,
+or pre-restart timestamps cannot mint a new reply window.
 
 See the platform's [GROUP endpoint](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)
 and [C2C endpoint](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
