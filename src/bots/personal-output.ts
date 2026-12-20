@@ -9,6 +9,9 @@ export function stampPersonalOutput(message: OutboundMessage, assertCurrent: () 
   leases.set(stamped, assertCurrent)
   return stamped
 }
+export function hasPersonalOutputLease(message: OutboundMessage): boolean {
+  return leases.has(message)
+}
 export function assertPersonalOutput(message: OutboundMessage): void {
   const check = leases.get(message)
   if (!check) throw new Error('Current personal output lease required')

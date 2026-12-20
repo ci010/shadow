@@ -31,6 +31,15 @@ const MAX_BUFFER_SIZE = 200
 
 export interface BusTopics {
   'message.outbound': OutboundMessage
+  'channel.delivery.failed': {
+    projectId: string
+    channelAddress?: OutboundMessage['channelAddress']
+    channel: string
+    chatId: string
+    error: string
+    kind?: string
+    outcome?: 'rejected' | 'unknown'
+  }
   'system.event': SystemEvent
   'session.handoff': { sessionId: string; sourceSessionId: string; targetSessionId: string }
   'app.lifecycle': { action: 'start' | 'stop' }

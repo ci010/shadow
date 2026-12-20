@@ -515,13 +515,24 @@ and [C2C push-enabled event](https://bot.q.qq.com/wiki/develop/api-v2/autogen/ev
 Shadow does not require observing that event after startup: the send endpoint
 checks the user's current preference, including when it was enabled earlier.
 
-An explicitly supplied passive source never falls back to proactive sending,
-including after expiry, quota exhaustion, platform rejection or an ambiguous
-network result. Shadow does not borrow an unrelated recent group message or
-automatically retry proactive sends. QQ delivery failures retain their sanitized
+For a **Personal BOT private C2C final text answer** that is already late when
+its first send starts, Shadow selects active push once instead of issuing an
+expired passive request. This requires the original accepted source, an active
+Personal execution lease, no previous send reservation for that source and the
+recipient's QQ active push permission. Shadow keeps up to 500 expired sources
+separate from live allowances for this purpose; eligibility ends one hour after
+passive expiry, or sooner on eviction or bot replacement. This does not renew
+`msg_id`. Groups, service bots, attachments, questions and errors do not use
+this exception. No fallback follows a failed passive request, quota exhaustion,
+platform rejection or an ambiguous network result. Shadow never borrows another
+message or automatically retries a push. QQ delivery failures retain their sanitized
 kind, outcome and available HTTP/platform codes in backend logs and the
 `channel.delivery.failed` event, rather than being labeled as a disconnected Bot.
-Saved assistant output is not a platform delivery receipt.
+Saved assistant output is not a platform delivery receipt. For a failed final
+QQ response the original Shadow conversation also shows a persistent,
+localized delivery warning. This display-only record is not a new model input,
+does not retransmit the answer and omits raw errors, platform IDs and content.
+If delivery is uncertain, check QQ before asking for another copy.
 
 For each accepted incoming message ID, Shadow conservatively allows up to
 **5 GROUP** or **4 C2C** passive replies within **5 minutes** of the

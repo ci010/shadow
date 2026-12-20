@@ -1,3 +1,4 @@
+import { assertPersonalOutput, hasPersonalOutputLease } from '../bots/personal-output.ts'
 import { passiveAttachmentReferences } from './passive-contract.ts'
 import { ingressDispatchEvent, ingressErrorDetail } from './ingress-diagnostic.ts'
 /**
@@ -370,9 +371,17 @@ export class QQChannel extends AbstractChannel {
       if (!count) return null
       // Session handoffs have no QQ source: GROUP and C2C both support proactive
       // notifications. QQ enforces the recipient's push preference and quotas.
-      // An explicit passive source never falls back after rejection or expiry.
       if (passiveMsgId === undefined) return deliver()
-      return this.passiveReplies.send(msg.chatId, passiveMsgId, count, deliver)
+      // Only a leased Personal direct answer can start as a late notification.
+      // Never re-route a failed API request, prompt, group reply or partial batch.
+      const lateResult = target.kind === 'c2c' && msg.event === 'response' && msg.done && msg.finalAnswer
+        && !msg.inferenceError && !msg.media?.length && hasPersonalOutputLease(msg)
+        ? async () => {
+          assertPersonalOutput(msg)
+          console.info('[qq] Sending delayed Personal C2C answer as active notification')
+          return this.sendText(target, msg.content, undefined)
+        } : undefined
+      return this.passiveReplies.send(msg.chatId, passiveMsgId, count, deliver, lateResult)
     }
     // Retain legacy guild failure/fallback behavior.
     try { return await deliver() } catch {
@@ -882,7 +891,7 @@ export class QQChannel extends AbstractChannel {
 
     // Log wire shape only: message bodies, sender IDs and signed URLs stay private.
     console.info('[qq] Gateway dispatch', {
-      event: /^[A-Z_]{1,64}$/.test(event) ? event : 'unknown',
+      event: ingressDispatchEvent(event),
       ...qqInboundDiagnostics(data),
     })
 

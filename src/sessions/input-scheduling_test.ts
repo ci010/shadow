@@ -1,4 +1,5 @@
 import { physicalSessionId } from './session-identity.ts'
+import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 import { webInputRequestId } from '../shared/chat-input-delivery.ts'
 import { withProviderRetry, type RateLimitWait } from '../providers/retry.ts'
 import { ProviderHttpError } from '../providers/provider.ts'
@@ -1117,6 +1118,8 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     const address = { projectId: 'project', botInstanceId: 'qq-bot', platform: 'qq', conversationId: 'group:group' }
     const f = await fixture({ storage, state: {
       sessionId: channelSessionId(address), projectId: address.projectId, physicalIdVersion: 2,
+      channelSource: { version: 1, projectId: address.projectId, connectionId: address.botInstanceId,
+        platform: 'qq', conversationId: address.conversationId, kind: 'group' },
     } })
     const channel = new QQChannel(f.bus, { appId: 'synthetic', secret: 'synthetic' })
     const sent: Array<{ path: string; body: unknown }> = []
@@ -1167,7 +1170,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         message_scene: { ext: ['msg_idx=sticker-index'] },
         attachments: [{ filename: 'face.jpg', content_type: 'image/gif', url: 'https://multimedia.nt.qq.com.cn/face' }],
       })
-      await waitFor(() => f.session.history.length === 1 && f.session.quiescent)
+      await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === 1 && f.session.quiescent)
       assert.equal(f.calls.length, 0)
       const saved = await Array.fromAsync(f.store.readSessionLog(SessionManager.currentPhysicalId(f.state)))
       assert.match(JSON.stringify(saved), /image_url/)
@@ -1240,7 +1243,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
           filename: 'report (16).zip', content_type: 'file', url: 'https://multimedia.nt.qq.com.cn/download',
         }],
       })
-      await waitFor(() => f.session.history.length === 1 && f.session.quiescent)
+      await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === 1 && f.session.quiescent)
       assert.equal(f.calls.length, 0)
       const records = await Array.fromAsync(f.store.readSessionLog(SessionManager.currentPhysicalId(f.state)))
       assert.match(JSON.stringify(records), /report__16_\.zip/)
@@ -1278,7 +1281,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     )
     try {
       await incoming('background', 'The launch date is October 20.')
-      await waitFor(() => f.session.history.length === 1 && f.session.phase === 'idle')
+      await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === 1 && f.session.phase === 'idle')
       assert.equal(f.calls.length, 0)
       assert.equal(f.facts.length, 0)
       assert.equal(f.outboundMessages.length, 0)
@@ -1295,6 +1298,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       assert.equal(f.calls.length, 1)
       assert.equal(f.facts.length, 1)
       assert.match(JSON.stringify(f.session.history), /The venue is the main hall/)
+      assert.deepEqual(f.outboundMessages.filter(m => m.finalAnswer).map(m => m.replyTo), ['mention'])
       await incoming('next-mention', 'Where is the launch?', true)
       await waitFor(() => f.calls.length === 2)
       assert.match(JSON.stringify(f.calls[1].messages), /The venue is the main hall/)

@@ -1,6 +1,8 @@
 /** Conservative ordinary GROUP/C2C passive replies; not the C2C streaming API. */
 const WINDOW_MS = 5 * 60_000
 const MAX_SOURCES = 500
+// Keep a separate bounded provenance cache for long turns; never extend passive validity.
+const LATE_RESULT_MS = 60 * 60_000
 const MAX_GATEWAY_LEAD_MS = 10_000
 
 export type QQFailureKind = 'expired' | 'quota' | 'duplicate' | 'invalid_source' | 'rate' | 'permission' | 'unknown'
@@ -46,10 +48,29 @@ interface Source {
 
 export class QQPassiveReplies {
   private sources = new Map<string, Source>()
+  private expired = new Map<string, Source>()
   private epoch = Date.now()
+
+  private lookup(key: string) { return this.sources.get(key) ?? this.expired.get(key) }
+
+  private prune(now: number): void {
+    for (const [key, source] of this.sources) {
+      if (source.deadline > now) continue
+      this.sources.delete(key)
+      this.expired.set(key, source)
+    }
+    for (const [key, source] of this.expired) {
+      if (source.deadline + LATE_RESULT_MS <= now || this.expired.size > MAX_SOURCES) {
+        source.settle()
+        this.expired.delete(key)
+      }
+    }
+  }
 
   clear(): void {
     for (const source of this.sources.values()) source.settle()
+    for (const source of this.expired.values()) source.settle()
+    this.expired.clear()
     this.sources.clear()
     this.epoch = Date.now()
   }
@@ -64,13 +85,18 @@ export class QQPassiveReplies {
     const now = Date.now()
     const received = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN
     const key = this.key(chatId, id)
-    if (this.sources.has(key)) return undefined
-    for (const [key, source] of this.sources) {
-      if (source.deadline <= now) { source.settle(); this.sources.delete(key) }
-    }
+    this.prune(now)
+    if (this.lookup(key)) return undefined
     // Ingress still works when tracking cannot safely establish a reply window.
-    if (!Number.isFinite(received) || received < this.epoch || received > now + MAX_GATEWAY_LEAD_MS
-      || received + WINDOW_MS <= now || this.sources.size >= MAX_SOURCES) return admit()
+    const reason = !Number.isFinite(received) ? 'timestamp_invalid'
+      : received < this.epoch ? 'before_start'
+      : received > now + MAX_GATEWAY_LEAD_MS ? 'clock_lead'
+      : received + WINDOW_MS <= now ? 'already_expired'
+      : this.sources.size >= MAX_SOURCES ? 'capacity' : undefined
+    if (reason) {
+      console.warn(`[qq] Passive reply unavailable: ${reason}`)
+      return admit()
+    }
     // A small gateway clock lead must neither drop the reply nor grant extra time.
     const deadline = Math.min(received, now) + WINDOW_MS
     let settle!: () => void
@@ -90,18 +116,28 @@ export class QQPassiveReplies {
     }
   }
 
-  async send<T>(chatId: string, id: string | undefined, count: number, operation: (next: () => number) => Promise<T>): Promise<T> {
+  async send<T>(chatId: string, id: string | undefined, count: number,
+    operation: (next: () => number) => Promise<T>, lateResult?: () => Promise<T>): Promise<T> {
     const key = this.key(chatId, id ?? '')
-    const source = id ? this.sources.get(key) : undefined
+    const source = id ? this.lookup(key) : undefined
     if (!source) throw new QQDeliveryError('invalid_source', 'rejected')
     await source.ready
     const check = (required: number) => {
-      if (this.sources.get(key) !== source || !source.accepted) throw new QQDeliveryError('invalid_source', 'rejected')
-      if (Date.now() >= source.deadline) throw new QQDeliveryError('expired', 'rejected')
+      if (this.lookup(key) !== source || !source.accepted) throw new QQDeliveryError('invalid_source', 'rejected')
+      if (this.expired.has(key) || Date.now() >= source.deadline) throw new QQDeliveryError('expired', 'rejected')
       if (source.blocked) throw new QQDeliveryError('unknown', 'unknown')
       if (source.used + required > source.limit) throw new QQDeliveryError('quota', 'rejected')
     }
     const task = source.tail.then(async () => {
+      // Select the route once, under the same lock as msg_seq. No retry after
+      // any passive reservation, ambiguous network result or platform refusal.
+      const now = Date.now()
+      if (lateResult && count === 1 && chatId.startsWith('c2c:') && this.lookup(key) === source
+        && source.accepted && !source.blocked && source.used === 0
+        && now >= source.deadline && now < source.deadline + LATE_RESULT_MS) {
+        source.blocked = true
+        return lateResult()
+      }
       check(count)
       try {
         return await operation(() => {

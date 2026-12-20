@@ -104,6 +104,8 @@ export interface InboundMessage extends MessageContext {
 export interface OutboundMessage {
   /** Host-generated inference failure; visible in WebChat but not delivered by service bots. */
   inferenceError?: boolean
+  /** Completed model answer, not a decision prompt, progress update or failure. */
+  finalAnswer?: boolean
   /** Runtime-issued lease; plain JSON copies cannot authorize a platform delivery. */
   boundary?: {
     access: import('../memory/contracts.ts').MemoryAccess

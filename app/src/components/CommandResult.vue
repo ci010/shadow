@@ -1,21 +1,25 @@
 <template>
-  <article class="command-result" :class="{ 'command-failed': receipt.failed }" :data-command-id="receipt.id" :aria-label="t('Command result')">
+  <article class="command-result" :class="{ 'command-failed': receipt.failed }" :data-command-id="receipt.id" :aria-label="delivery ? t('QQ delivery issue') : t('Command result')">
     <header class="command-header">
       <code>{{ receipt.command }}</code>
       <MessageTimestamp :timestamp="receipt.timestamp" />
     </header>
-    <p class="command-caption">{{ receipt.failed ? t('Command error') : t('Command result') }} {{ t('· Not sent to AI') }}</p>
-    <div class="command-output" tabindex="0" role="region" :aria-label="t('Command output')">
-      <slot />
+    <p class="command-caption">{{ delivery ? t('QQ delivery issue') : receipt.failed ? t('Command error') : t('Command result') }} {{ t('· Not sent to AI') }}</p>
+    <div class="command-output" tabindex="0" role="region" :aria-label="delivery ? t('QQ delivery issue') : t('Command output')">
+      <template v-if="delivery">{{ delivery }}</template>
+      <slot v-else />
     </div>
   </article>
 </template>
 
 <script setup lang="ts">
 import { t } from '../i18n.ts'
-import type { CommandReceipt } from '../../../src/slash-commands/receipt.ts'
+import { computed } from 'vue'
+import { isQQDeliveryKind, qqDeliveryMessages, type CommandReceipt } from '../../../src/slash-commands/receipt.ts'
 import MessageTimestamp from './MessageTimestamp.vue'
-defineProps<{ receipt: CommandReceipt }>()
+const props = defineProps<{ receipt: CommandReceipt }>()
+const delivery = computed(() => props.receipt.command === 'QQ' && isQQDeliveryKind(props.receipt.output)
+  ? t(qqDeliveryMessages[props.receipt.output]) : undefined)
 </script>
 
 <style scoped>

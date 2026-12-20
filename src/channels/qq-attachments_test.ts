@@ -7,6 +7,7 @@ import { channelSessionId, type InboundMessage } from '../bus/events.ts'
 import { buildMediaParts } from '../agent/message-builder.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
+import { projectDataPaths } from '../utils/data-paths.ts'
 import { QQChannel } from './qq.ts'
 import { once } from 'node:events'
 import { WebSocketServer } from 'ws'
@@ -105,7 +106,7 @@ test('QQ attachments stay in the owning Bot session and use safe filenames and M
       }
     }
     assert.equal(new Set(paths).size, 8)
-    assert.equal((await readdir(workspace)).length, 2)
+    assert.equal((await readdir(projectDataPaths(workspace).workdirs)).length, 2)
   })
 })
 

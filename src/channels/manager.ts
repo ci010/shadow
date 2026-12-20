@@ -11,7 +11,8 @@ import { ChannelAdmissionError, ChannelConnectionError, type BaseChannel } from 
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
 import { YieldError } from '../sessions/input-request.ts'
 import { channelAddressFromSessionId, channelSessionId, type ChannelAddress, type OutboundMessage } from '../bus/events.ts'
-import type { Bus } from '../bus/bus.ts'
+import type { Bus, BusTopics } from '../bus/bus.ts'
+import { isQQDeliveryKind } from '../slash-commands/receipt.ts'
 import type { Config } from '../config/schema.ts'
 import type { Hono } from 'hono'
 import type { SessionManager } from '../sessions/session-manager.ts'
@@ -93,6 +94,8 @@ export class ChannelManager {
   }
   private dispatchController?: AbortController
   private dispatchTask?: Promise<void>
+  private failureSubscription?: string
+  private readonly deliveryReceipts = new Set<Promise<void>>()
   private transportsStopping = false
   private app?: Hono
   private closing = false
@@ -973,6 +976,16 @@ export class ChannelManager {
       void this.refreshFailedDiscordConnections().catch(() => console.error('[channel-manager] Discord network refresh failed'))
     })
 
+    // Keep the observer alive through the outbound drain, even after the agent stops.
+    if (this.options) this.failureSubscription = this.bus.on('channel.delivery.failed', fact => {
+      if (fact?.channel !== 'qq') return
+      const write = this.inScope(() => this.recordDeliveryFailure(fact)).catch(() => {
+        console.error('[channel-manager] Could not record QQ delivery failure')
+      })
+      this.deliveryReceipts.add(write)
+      void write.then(() => this.deliveryReceipts.delete(write))
+    })
+
     // Start outbound dispatcher
     this.dispatchController = new AbortController()
     this.dispatchTask = this.dispatchOutbound(this.dispatchController.signal)
@@ -1029,6 +1042,9 @@ export class ChannelManager {
     this.running = false
     this.dispatchController?.abort()
     await this.dispatchTask
+    if (this.failureSubscription) this.bus.off(this.failureSubscription)
+    this.failureSubscription = undefined
+    await Promise.all(this.deliveryReceipts)
     this.dispatchTask = undefined
     this.dispatchController = undefined
     this.transportsStopping = true
@@ -1070,6 +1086,23 @@ export class ChannelManager {
     verify?.()
     if (this.availableChannel(channelName, address) !== ch) throw new YieldError('unavailable', 'The source bot connection has changed.')
     return thread
+  }
+
+  private async recordDeliveryFailure(fact: BusTopics['channel.delivery.failed']): Promise<void> {
+    const address = fact.channelAddress
+    if (!this.projectId || fact.projectId !== this.projectId || address?.projectId !== this.projectId
+      || address.platform !== 'qq' || address.conversationId !== fact.chatId) return
+    const id = channelSessionId(address)
+    const state = this.sessionManager.getSessionState(id)
+    if (state?.projectId !== this.projectId || state.sessionId !== id) return
+
+    // Display-only timeline receipt. Never copy error text, reply IDs or message content.
+    await this.sessionManager.recordCommandResult(id, {
+      id: crypto.randomUUID(), command: 'QQ', failed: true, timestamp: new Date().toISOString(),
+      output: isQQDeliveryKind(fact.kind) ? fact.kind : 'unknown',
+    })
+    this.options?.realtime?.invalidateSessions(id, undefined, ['history'])
+    this.options?.realtime?.chat(id, { event: 'conversation_history_changed' })
   }
 
   async deliver(msg: OutboundMessage): Promise<void> {
@@ -1133,9 +1166,14 @@ export class ChannelManager {
             console.error(safeDeliveryError
               ? `[channel-manager] ${reason}`
               : '[channel-manager] Source bot delivery unavailable')
+            if (msg.channel === 'qq' && (msg.event !== 'response' || !msg.done)) continue
             this.bus.emit('channel.delivery.failed', {
-              projectId: this.projectId, channelAddress: msg.channelAddress,
+              projectId: this.options.projectId, channelAddress: msg.channelAddress,
               channel: msg.channel, chatId: msg.chatId, error: reason,
+              ...(msg.channel === 'qq' ? {
+                kind: error instanceof QQDeliveryError ? error.kind : 'unknown',
+                outcome: error instanceof QQDeliveryError ? error.outcome : 'unknown',
+              } : {}),
             })
           }
           continue

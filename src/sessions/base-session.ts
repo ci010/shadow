@@ -1042,6 +1042,7 @@ export abstract class BaseSession {
           content: text,
           media,
           done,
+          ...(done && executionContext.channel === 'qq' ? { finalAnswer: true } : {}),
           usage: done ? responseUsage : undefined,
           responseContext,
         })

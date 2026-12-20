@@ -49,3 +49,16 @@ test('invalid command wire data fails visibly rather than becoming chat output',
   assert.equal(isCommandReceipt({ ...receipt, id: '' }), false)
   assert.equal(isCommandReceipt({ ...receipt, output: {} }), false)
 })
+
+test('QQ failure receipts preserve the answer and cannot carry arbitrary error text', () => {
+  const answer = { role: 'assistant', content: 'Retained answer', timestamp: '2026-09-16T10:00:00Z' }
+  const failure = { ...receipt, command: 'QQ', output: 'expired', failed: true }
+  const history = mergeCommandResults([answer], [failure])
+  assert.deepEqual(history[0], answer)
+  assert.deepEqual(history[1].commandReceipt, failure)
+  assert.equal(resendableUserMessage(history), undefined)
+  for (const output of ['arbitrary text', 'constructor', '__proto__']) {
+    assert.equal(isCommandReceipt({ ...failure, output }), false)
+  }
+  assert.equal(isCommandReceipt({ ...failure, failed: false }), false)
+})
