@@ -127,3 +127,43 @@ test('recover an interrupted installation of the disabled legacy Work template',
     assert.equal(installed.createdAt, job.createdAt)
   } finally { await cron.stop() }
 }))
+
+test('a saved one-minute schedule keeps cheap checks but coalesces only proven idle fallback Workflows', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-01-01T00:00:00Z') })
+  await withTempWorkspace(async dir => {
+    const cron = new TestCronService(dir)
+    let calls = 0, idle: boolean | undefined = true
+    cron.setHandler(async () => { calls++ })
+    cron.setWorkIdleCheck(() => { if (idle === undefined) throw new Error('unknown'); return idle })
+    const tick = async (ms = 60_000) => {
+      t.mock.timers.tick(ms)
+      while (cron.isRunning(id)) await new Promise(resolve => setImmediate(resolve))
+    }
+    try {
+      await cron.start()
+      await cron.ensureDefaultJob(key, { ...template, agentType: 'general', schedule: 'every 60s', enabled: true })
+      await cron.runAutomaticWork('startup')
+      for (let i = 0; i < 9; i++) await tick()
+      assert.equal(calls, 1)
+      assert.equal(cron.workIdleStatus()?.skipped, 9)
+      await tick()
+      assert.equal(calls, 2)
+      idle = false
+      await tick()
+      assert.equal(calls, 3)
+      idle = undefined
+      await tick()
+      assert.equal(calls, 4)
+      idle = true
+      await cron.runNow(id)
+      cron.notifyWorkDispatch(work)
+      await tick(2000)
+      assert.equal(calls, 6)
+      assert.equal(cron.listJobs().find(j => j.id === id)?.schedule, 'every 60s')
+      await cron.setJobEnabled(id, false)
+      await tick()
+      assert.equal(calls, 6)
+      assert.equal(cron.workIdleStatus()?.skipped, 9)
+    } finally { await cron.stop() }
+  })
+})

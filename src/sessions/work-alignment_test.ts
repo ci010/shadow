@@ -36,6 +36,23 @@ function fixture(home: string) {
 }
 const childNotes = { kind: 'task' }
 
+test('Work audit stamps only host-confirmed cron turns, never model data, recovered calls or human steering', async () => withTempWorkspace(async home => {
+  const f = fixture(home)
+  try {
+    const { key } = await f.create()
+    const ctx: ExecutionContext = { ...f.context(), inputSource: 'event', isCronWorkTurn: () => true }
+    const update = { action: 'update', key, version: 1, data: { summary: 'Scheduled update' } }
+    await assert.rejects(f.tool.execute({ ...update, data: { ...update.data, cron: true } }, ctx))
+    await f.tool.execute(update, ctx)
+    await f.tool.execute({ ...update, version: 2 }, { ...ctx, recoveringToolCall: true })
+    await f.tool.execute({ ...update, version: 3 }, { ...ctx, isCronWorkTurn: () => false })
+    await f.tool.execute({ ...update, version: 4 }, { ...ctx, inputSource: 'user' })
+    const notes = f.store.workHistory(key).filter(e => e.kind === 'note').map(e => e.data as { sequence: number; eventDetails: unknown })
+    assert.equal(notes.length, 4)
+    for (const note of notes) assert.deepEqual(note.eventDetails, { fields: ['summary'], ...(note.sequence === 2 ? { cron: true } : {}) })
+  } finally { f.store.close() }
+}))
+
 test('work mutations are small receipts, schema is opt-in, and notes are current, not repeated in mutation receipts', async () => withTempWorkspace(async home => {
   const f = fixture(home)
   try {

@@ -226,6 +226,10 @@ test('mixed membership placement includes complete keys and ancestor chain; shar
     const initial=JSON.parse(await organizer.initialContext(organizer.begin(ctx.sessionId,'delta',ctx.signal)))
     assert.deepEqual(initial.placement[0].topicKeys,[organizerRecord(1).key,organizerRecord(2).key])
     assert(initial.placement[0].hierarchy.some((n:{id:string})=>n.id==='shared'))
+    assert.deepEqual(initial.subthemes, [{ id:'root-1', parentId:'shared', title:'Purpose 1', purpose:'Shared benefit', offset:0 }])
+    assert.match(initial.instruction, /most specific fitting child/)
+    assert.match(initial.instruction, /Similar symptoms alone never establish a common cause/)
+    assert.match(initial.instruction, /keeping separate groups, cards and citations/)
     await assert.rejects(organizer.patch(organizerPatch(1,1),ctx),/unrelated group members/)
     const move=organizerPatch(1,1);move.groups[0]!.id='new-group';move.hierarchy=[{id:'shared',title:'Renamed',purpose:'Shared ancestor',groupIds:['new-group']}]
     await assert.rejects(organizer.patch(move,ctx),/unrelated hierarchy/)
@@ -353,7 +357,9 @@ test('delta explicitly converges old roots and reuses the macro root across batc
     const beforeBatch=next
     await organizer.finish({},ctx);organizer.end()
     store.saveWork(organizerRecord(4),0,'fixture','created')
-    await organizer.initialContext(organizer.begin(ctx.sessionId,'delta',ctx.signal))
+    const fresh=JSON.parse(await organizer.initialContext(organizer.begin(ctx.sessionId,'delta',ctx.signal)))
+    assert.equal(fresh.placement.length,0)
+    assert.deepEqual(fresh.subthemes, [1,2].map(i=>({ id:`root-${i}`, parentId:'macro', title:`Purpose ${i}`, purpose:'Shared benefit', offset:i-1 })))
     // Attach manifest evidence directly to a known existing macro, and fold the
     // previous batch's remaining flat root into that same parent.
     const batch=organizerPatch(4,3)
@@ -543,4 +549,73 @@ test('a category or another conversation’s citation cannot silently cover a hu
     await organizer.patch({ ...patch, patchId: 'corrected' }, ctx)
     assert.equal(JSON.parse(await organizer.finish({}, ctx)).coveredCount, 2)
   } finally { organizer.end(); store.close() }
+}))
+
+
+test('delta suppresses only continuous cron summary edits after a committed Work version; full and CAS stay strict', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home)
+  const ctx = context(new SessionTools(new Tools(home), home))
+  const id = 'web:chat-1', original = organizerRecord(1)
+  let human: string | undefined = '2000-01-01T00:00:00Z'
+  const deps = { projectId:'fixture', activity:()=>'', changed(){}, lastHumanAt:()=>human, sessionForWork:()=>id,
+    evidence:async()=>({sources:[organizerSource(1)],partial:false}) }
+  const cron = { cron:true, fields:['summary'] }
+  try {
+    store.saveWork(original, 0, id, 'created')
+    const organizer = new WorkOrganizer(store, deps)
+    const full = () => organizer.initialContext(organizer.begin(ctx.sessionId, 'full', ctx.signal))
+    await full()
+    await organizer.patch(organizerPatch(1,0),ctx)
+    await organizer.finish({},ctx); organizer.end()
+    const edit = (version:number) => store.saveWork({ ...original, sequence:version, summary:`Report ${version}` },version-1,id,'note',cron)
+    edit(2); edit(3)
+    assert.equal(organizer.hasDelta([], true), false)
+    assert.equal(organizer.lastPreflight()?.suppressedUpdates, 1)
+    assert.equal(organizer.hasDelta(), true, 'legacy workflow inputs default to manual')
+    assert.equal(organizer.hasDelta([], false), true, 'explicit manual delta bypasses suppression')
+    assert.equal(JSON.parse(organizer.begin(ctx.sessionId,'delta',ctx.signal,[],true)).manifest.length,0)
+    organizer.end()
+    const manual = new WorkOrganizer(store,deps)
+    assert.equal(JSON.parse(manual.begin(ctx.sessionId,'delta',ctx.signal,[],false)).manifest[0].sequence,3)
+    assert.equal(store.projectFocus()!.sources[0]!.sequence, 1)
+    assert.equal(new WorkOrganizer(store,deps).hasDelta([], true), false)
+    human = undefined
+    assert.equal(organizer.hasDelta([], true), true)
+    human = '2099-01-01T00:00:00Z'
+    assert.equal(organizer.hasDelta([], true), true)
+    human = '2000-01-01T00:00:00Z'
+    assert.equal(JSON.parse(await full()).manifest[0].sequence, 3)
+    edit(4)
+    await assert.rejects(organizer.patch(organizerPatch(1,1),ctx), /Topics changed/)
+    organizer.end()
+    assert.equal(organizer.hasDelta([], true), false)
+    store.saveWork({ ...original, sequence:5, revision:2, definition:'Different desired outcome' },4,id,'note',{cron:true,fields:['definition']})
+    store.saveWork({ ...original, sequence:6, revision:2, definition:'Different desired outcome', summary:'Report' },5,id,'note',cron)
+    assert.equal(organizer.hasDelta([], true), true)
+    assert.equal(JSON.parse(organizer.begin(ctx.sessionId,'delta',ctx.signal,[],true)).manifest[0].definition, 'Different desired outcome')
+  } finally { store.close() }
+}))
+
+test('missing audit baseline, legacy notes, ordinary updates and mixed fields remain eligible', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home)
+  const ctx = context(new SessionTools(new Tools(home), home))
+  const id = 'web:chat-1', record = organizerRecord(1)
+  const organizer = new WorkOrganizer(store, { projectId:'fixture', activity:()=>'', changed(){}, sessionForWork:()=>id,
+    lastHumanAt:()=> '2000-01-01T00:00:00Z', evidence:async()=>({sources:[organizerSource(1)],partial:false}) })
+  try {
+    store.saveWork(record,0,id,'created')
+    await organizer.initialContext(organizer.begin(ctx.sessionId,'full',ctx.signal))
+    await organizer.patch(organizerPatch(1,0),ctx); await organizer.finish({},ctx); organizer.end()
+    store.saveWork({ ...record, sequence:2, summary:'Report' },1,id,'note',{cron:true,fields:['summary']})
+    const history = store.workHistory(record.key)
+    const note = history.find(e=>e.kind==='note')!, baseline = history.find(e=>e.kind==='created')!
+    assert.equal(organizer.hasDelta([],true),false)
+    const data = note.data as object
+    for (const events of [[note], [baseline], [baseline, { ...note, actor:'human' }],
+      ...[undefined, {fields:['summary']}, {cron:true,fields:['status','summary']}, {cron:true,fields:['artifacts']}]
+        .map(eventDetails=>[baseline, { ...note, data:{...data,eventDetails} }])]) {
+      store.workHistory = () => events
+      assert.equal(organizer.hasDelta([],true),true)
+    }
+  } finally { store.close() }
 }))

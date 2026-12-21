@@ -1532,8 +1532,14 @@ and managed fresh jobs on its existing `CronService`:
   numeric coordinates from the same per-segment snapshot, not retained transcripts.
   Consumption cursors still count messages. If an excluded mixed batch leaves a
   gap, selection stops at the next reservation and only contiguous verified
-  ranges advance the cursor. Exhausted segment hints store no content, expire
-  after six hours and invalidate on source changes. For VFS pagination during a
+  ranges advance the cursor. A bounded in-memory hint remembers segment size
+  and version, never contents. Selection can skip parsing only when the frontier
+  has reached that size and source state is unchanged. It checks the live tail's
+  file metadata (JSONL) or last append sequence (SQLite) at each poll, older
+  segments every six hours. Without a stamp it falls back to six-hour checks.
+  Force a full parse on the first eligible check after 24 hours, on a changed
+  version, and on manual selection. Retries still reconstruct pinned coordinates.
+  For VFS pagination during a
   private reflection, only the last assigned physical overview (up to 2 MiB) is
   reused in memory, checking actor, eligibility and source version. No full view
   or overview is retained by this cache across attempts.

@@ -1,5 +1,6 @@
 import { remaining as remainingWork, dispositions, remainingParameter, dispositionsParameter } from './encapsulation.ts'
 import { artifactReconciliations } from './ledger.ts'
+import { mediaGaps, mediaParameter, verifyMediaGaps } from './media-gaps.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { LEARNING_RECEIPT_RECORDED } from './receipt.ts'
 import { validateLogSummary } from '../log-summary.ts'
@@ -71,7 +72,7 @@ function wikiBody(content: string): { body: string; references: string[] } {
 const resultSchema = z.object({
   status: z.enum(['applied', 'no_change', 'partial', 'blocked', 'draft_only']), summary: text,
   pendingCandidates: pendingCandidates.optional(), resolutions: candidateResolutions.optional(),
-  artifactReconciliations: artifactReconciliations.optional(),
+  artifactReconciliations: artifactReconciliations.optional(), mediaGaps: mediaGaps.optional(),
   remaining: remainingWork.optional(), dispositions: dispositions.optional(),
 }).strict()
 
@@ -298,7 +299,7 @@ export class LearningTools {
     parameters: { type: 'object', properties: {
       status: { type: 'string', enum: ['applied', 'no_change', 'partial', 'blocked', 'draft_only'] },
       remaining: remainingParameter, dispositions: dispositionsParameter,
-      pendingCandidates: pendingParameter,
+      pendingCandidates: pendingParameter, mediaGaps: mediaParameter,
       resolutions: resolutionsParameter,
       artifactReconciliations: { type: 'array', maxItems: 4, description: 'Reflector only: after fresh read_wiki, explicitly attest a historical Wiki artifact is retained or superseded by current content. Never restores old content. Supply exact memory/path, priorRevision, currentRevision, outcome and source-grounded reason.', items: { type: 'object', properties: { path: { type: 'string' }, priorRevision: { type: 'string' }, currentRevision: { type: 'string' }, outcome: { type: 'string', description: 'retained or superseded' }, reason: { type: 'string' } }, required: ['path', 'priorRevision', 'currentRevision', 'outcome', 'reason'], additionalProperties: false } },
       summary: { type: 'string', description: 'What changed and why, or why no durable change is justified. Include unresolved blockers.' },
@@ -341,7 +342,14 @@ export class LearningTools {
       const remaining = pending.filter(p => !resolutions.some(r => r.path === p.path))
       const candidates = pendingCandidates.parse([...remaining.filter(p => !args.pendingCandidates?.some(n => n.path === p.path)), ...(args.pendingCandidates ?? [])])
       if ((args.status === 'applied' || args.status === 'no_change') && candidates.length) throw new Error('Unresolved candidates require partial, blocked or draft_only; resolve explicitly after rereading.')
-      batch = await this.runtime.inspectEffects(batch, true, args.status === 'applied' || args.status === 'no_change', context.signal)
+      if (args.mediaGaps && (batch.pipeline !== 'reflector' || !['partial', 'blocked'].includes(args.status))) {
+        throw new Error('mediaGaps is only for reflector partial/blocked receipts.')
+      }
+      // Mixed receipts retain their normal pending work, never a shortcut to parking.
+      const media = args.mediaGaps && !candidates.length && !resolutions.length && !reconciliations.length
+        ? await verifyMediaGaps(this.runtime.sessions, this.runtime.projectId, batch, args.mediaGaps, context.signal) : undefined
+      const success = args.status === 'applied' || args.status === 'no_change'
+      batch = await this.runtime.inspectEffects(batch, true, success || !!media, context.signal)
       const effects = batch.artifacts.length + batch.events.length
       if (args.status === 'applied' && !effects) throw new Error('No verified learning effects. Use no_change, blocked or draft_only instead.')
       if (args.status === 'no_change' && effects) throw new Error('This batch has persisted effects; report applied or partial instead.')
@@ -354,10 +362,11 @@ export class LearningTools {
         if (!readRevision) throw new Error('Disposition requires fresh target read of the exact nonempty skill or decision in this attempt.')
         return { ...entry, readRevision }
       })
-      if (args.status === 'applied' || args.status === 'no_change' || reconciliations.length) await this.runtime.verify({ ...batch, encapsulationDispositions: attested, artifactReconciliations: reconciliations }, false, context.signal)
+      const verifiedMedia = batch.artifacts.length && !batch.events.length ? undefined : media
+      if (success || verifiedMedia || reconciliations.length) await this.runtime.verify({ ...batch, encapsulationDispositions: attested, artifactReconciliations: reconciliations }, false, context.signal)
       context.signal.throwIfAborted()
       this.runtime.ledger.propose(batch.id, args.status, args.summary, candidates, resolutions, reconciliations,
-        { remaining: args.remaining, dispositions: attested })
+        { remaining: args.remaining, dispositions: attested, verifiedMedia, ...this.runtime.mediaCoverage(context.sessionId) })
       this.targetReads.delete(context.sessionId)
       this.wikiReads.delete(context.sessionId)
       return LEARNING_RECEIPT_RECORDED

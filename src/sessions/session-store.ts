@@ -383,6 +383,10 @@ export interface SessionStore {
   /** Delete a physical session log. */
   deleteSessionLog(sessionId: string): Promise<void>
 
+  /** Cheap live physical log hint for negative scans. Not an authorization,
+   * message count, archival identity or durable watermark. */
+  liveLogStamp?(physicalId: string): Promise<string | undefined>
+
   /** Count the number of records in a physical session log. */
   countSessionLog(sessionId: string): Promise<number>
 

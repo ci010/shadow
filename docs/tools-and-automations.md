@@ -249,12 +249,27 @@ is unseen, not necessarily new. Restarts, aliases and eviction can undercount.
 Reverification is not automatically waste. Only counters, categories and check
 times persist; no read content, paths or fingerprints. `scheduleActivity.triggers`
 separates Work dispatch event, startup and fallback checks when available.
+`scansByKind` groups the entire reflection check by its **final** admission:
+empty, first attempt, retry, or other (e.g. failed before admission). A retry can
+include the cost of looking for fresh sources; this is not causal attribution.
+`scanHints` is available only for instrumented scans in the window: `since` is
+the first sample shown, `cacheHits` counts avoided segment parses, and `rechecks`
+counts covered segments probed again (a matching stamp can also be a hit).
+Older rows do not receive synthetic zero hints. `learningBatches.backlog.mediaParked`
+when present is a subset of parked work, not a successful acknowledgement.
 
 Automatic topic organization reuses existing session metadata/rename, topic
 creation/update and turn-finished/context-ended notifications. Ordinary session
 hints are deduplicated; internal automation and temporary workers do not feed
 back into the trigger. The delta signal ignores activity timestamps alone but
-tracks user input, semantic metadata and completion. Changes coalesce for two
+tracks user input, semantic metadata and completion. An automatic delta can skip
+an already covered Work when the complete audited change sequence consists only
+of that linked conversation's scheduled summary edits, with no later human input.
+The latest preflight exposes `suppressedUpdates` for these skipped candidates,
+not a cumulative trigger count. Missing provenance, manual runs, human steering
+and edits to goals or status do not qualify. The organizer can reuse an existing
+child purpose from bounded placement labels without merging distinct incidents.
+Changes coalesce for two
 minutes (ten minutes maximum). Idle reconciliation is every fifteen minutes;
 busy, cooling or remaining work is rechecked after a minute. After runtime
 recovery, and on re-enable, a delta check reconciles
@@ -324,7 +339,18 @@ not display lines. This targets manageable source batches without capping
 aggregate execution. A single oversized atomic message is isolated, not skipped;
 partial retains that batch for retry without blocking other available evidence.
 Existing pending batches preserve their scope and effects rather than silently
-shrinking or acknowledging unread evidence. Existing automatic retry caps stay in
+shrinking or acknowledging unread evidence.
+
+For a reflector `partial` or `blocked` receipt, `mediaGaps` may identify up to
+four essential inline images when they are the only unresolved evidence. This
+is a claim, not a success receipt. The host checks the pinned physical message,
+role and actual image part; plain placeholder text is not sufficient. A retry
+can check the exact `/full` ranges first. Two matching reports with observed
+complete focused reads on retry, no new writes, no outstanding Wiki candidate
+or unresolved audit failure can park the batch before a third automatic attempt.
+Any later success requires observed coverage of the assigned nonempty overview
+ranges in that attempt, plus the usual review and verification. A text read is
+not proof of image understanding. No media payload is copied to the ledger. Existing automatic retry caps stay in
 force; lifting per-attempt budgets does not authorize bulk retries.
 
 Writers need separate read, validated-write and learning_result/final stages and

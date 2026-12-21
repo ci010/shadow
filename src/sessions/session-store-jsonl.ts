@@ -11,7 +11,7 @@ import { retirementReceiptSchema } from './retirement-contract.ts'
 import { join } from 'node:path'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { readStatePool } from './state-read-pool.ts'
-import { appendFile, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { parseSessionName } from './session-name.ts'
 import type {
   SessionState,
@@ -303,6 +303,11 @@ export class JsonlSessionStore implements SessionStore {
 
   async deleteSessionLog(sessionId: string): Promise<void> {
     await rm(this.logPath(sessionId), { force: true })
+  }
+
+  async liveLogStamp(physicalId: string): Promise<string | undefined> {
+    const file = await lstat(this.logPath(physicalId), { bigint: true })
+    return file.isFile() ? `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}` : undefined
   }
 
   async countSessionLog(sessionId: string): Promise<number> {

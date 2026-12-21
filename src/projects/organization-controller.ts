@@ -34,7 +34,7 @@ export class OrganizationController {
   private nextAutomaticAt?: string
   constructor(private deps: {
     scope: ProjectScope
-    organize?(mode: 'full' | 'delta', signal: AbortSignal): Promise<void>
+    organize?(mode: 'full' | 'delta', signal: AbortSignal, automatic: boolean): Promise<void>
     hasDelta?(): Promise<boolean>
     preflight?(): { busy: number; cooling: number; hierarchyCooling?: boolean } | undefined
     idleMs?: number
@@ -98,7 +98,7 @@ export class OrganizationController {
       if (pending) {
         // Recheck persisted leftovers on the short cadence, not twice now.
         phase = 'execute'
-        await this.organizeNow(new AbortController().signal, 'delta')
+        await this.organizeNow(new AbortController().signal, 'delta', true)
       } else {
         const result = this.deps.preflight?.()
         this.idle = !!result && !result.busy && !result.cooling && !result.hierarchyCooling
@@ -145,7 +145,7 @@ export class OrganizationController {
     this.deps.changed()
     return job
   }
-  private async organizeNow(signal: AbortSignal, mode: 'full' | 'delta'): Promise<void> {
+  private async organizeNow(signal: AbortSignal, mode: 'full' | 'delta', automatic = false): Promise<void> {
     signal.throwIfAborted()
     if (!this.organizerEnabled) throw new OrganizationConflict('organization_disabled')
     if (this.stopped) throw new OrganizationConflict('organization_stopped')
@@ -154,7 +154,7 @@ export class OrganizationController {
     this.controller = new AbortController()
     // Match the guarded execution deadline; keep stricter parent and shutdown cancellation.
     const bounded = AbortSignal.any([signal, this.controller.signal, AbortSignal.timeout(30 * 60_000)])
-    this.running = this.deps.scope.run(() => this.deps.organize!(mode, bounded))
+    this.running = this.deps.scope.run(() => this.deps.organize!(mode, bounded, automatic))
     this.deps.changed()
     try { await this.running }
     finally { this.running = undefined; this.controller = undefined; this.deps.changed() }

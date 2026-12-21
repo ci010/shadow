@@ -17,7 +17,14 @@ The periodic check reconciles missed notifications. The old `every 60s`
 template is eligible for a one-time upgrade only when it matches the old
 policy apart from installation time and enablement and has no pending run.
 An explicitly saved identical legacy template cannot be distinguished from
-that default. Other saved fallback intervals are preserved. It belongs to the
+that default. Other saved fallback intervals are preserved. In particular an
+older `general` template is not silently rewritten. For `every 60s` or `every 1m`,
+the host still checks readiness at each tick. If no admission, automatic recovery
+or stopped-owner review is possible, it can omit the durable Workflow between
+full checks (about ten minutes). Events, startup, manual actions, pending runs
+and uncertain preflights retain their normal execution path. See the runtime-only
+`frequency.idleFallback.skipped` counter separately from handler attempts.
+The automation belongs to the
 **Project**, not a repository: it can be enabled and manually run with no registered
 Workspace. Empty projects with no eligible Work stay idle. A registered, available
 **repository-root Workspace** remains an optional default source. The dispatcher

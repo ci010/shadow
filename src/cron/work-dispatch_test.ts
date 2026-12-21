@@ -655,3 +655,33 @@ for (const phase of ['after-claim', 'final-admission'] as const) {
     }))
   }
 }
+
+test('negative fallback preflight cannot hide an admission, active recovery or owner review', async () => withTempWorkspace(async home => {
+  const f = fixture(home)
+  try {
+    assert.equal(f.dispatcher.idleForFallback(), true)
+    const work = f.create()
+    assert.equal(f.dispatcher.idleForFallback(), false)
+    await f.dispatcher.dispatch(job, abort())
+    assert(f.get(work).assignee)
+    assert.equal(f.dispatcher.idleForFallback(), false)
+    f.active.clear()
+    await f.dispatcher.recover()
+    assert.equal(f.get(work).status, 'blocked')
+    assert.equal(f.dispatcher.idleForFallback(), false)
+  } finally { f.store.close() }
+}))
+
+test('idle guard distinguishes owner review from inactive blocked work with no reviewer', async () => withTempWorkspace(async home => {
+  const f = fixture(home)
+  try {
+    f.create({ assignee: 'owner-a', status: 'blocked', blockedReason: 'waiting' })
+    assert.equal(f.dispatcher.idleForFallback(), true)
+    f.create({ assignee: 'owner-b', manager: 'coordinator', status: 'blocked', blockedReason: 'review' })
+    assert.equal(f.dispatcher.idleForFallback(), false)
+    f.active.add('owner-b')
+    assert.equal(f.dispatcher.idleForFallback(), true)
+    f.active.clear()
+    assert.equal(f.dispatcher.idleForFallback(), false)
+  } finally { f.store.close() }
+}))

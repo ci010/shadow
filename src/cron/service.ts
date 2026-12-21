@@ -75,7 +75,7 @@ export interface CronJob extends CronJobDef {
 type ScheduleOutput = Pick<NonNullable<Run['output']>, 'sessionId' | 'execution' | 'notification'>
 
 export interface CronJobHandler {
-  (job: CronJob, signal: AbortSignal, context?: { trial: boolean }): Promise<void | ScheduleOutput>
+  (job: CronJob, signal: AbortSignal, context?: { trial: boolean; scheduledTick?: true }): Promise<void | ScheduleOutput>
 }
 
 function isCronJob(value: unknown): value is CronJob {
@@ -202,6 +202,29 @@ export class CronService {
   private readonly workEvents = new WorkDispatchEvents(() => this.executing.has(WORK_DISPATCH_ID), () => {
     void this.runAutomaticWork('event').catch(error => console.error('[cron] Work event failed', error))
   })
+
+  private idleFallback?: { check: () => boolean; since: string; skipped: number; lastFull?: number }
+
+  /** Do not rewrite an explicit or ambiguous legacy schedule. Check eligibility
+   * at every tick, but avoid an empty durable Workflow on a busy timer. */
+  setWorkIdleCheck(check: () => boolean): void {
+    this.idleFallback = { check, since: new Date().toISOString(), skipped: 0 }
+  }
+  workIdleStatus() {
+    const state = this.idleFallback
+    return state && { since: state.since, skipped: state.skipped, maxIntervalMs: 600_000 }
+  }
+  private skipIdleFallback(): boolean {
+    const state = this.idleFallback
+    if (!state) return false
+    const now = Date.now()
+    if (state.lastFull === undefined || now < state.lastFull || now - state.lastFull >= 600_000) return false
+    try {
+      if (!state.check()) return false
+    } catch { return false } // Unknown is not idle; preserve the normal validation path.
+    state.skipped++
+    return true
+  }
 
   clearWorkEvents(): void { this.workEvents.clear() }
 
@@ -335,7 +358,12 @@ export class CronService {
           const invoke = async (abort: AbortSignal) => {
             let result: HandlerResult = 'failed'
             try {
-              output = await handler(raw, abort, { trial })
+              const started = Date.now()
+              const timer = !!data && typeof data === 'object' && 'trigger' in data && data.trigger === 'timer'
+              output = await handler(raw, abort, { trial, ...(timer && { scheduledTick: true as const }) })
+              if (raw.program && this.idleFallback && !trial && !abort.aborted && this.isCurrentJob(raw)) {
+                this.idleFallback.lastFull = started
+              }
               const status = output?.execution
               result = status === 'delivered' || status === 'buffered' ? status : 'returned'
             } catch (error) {
@@ -519,7 +547,10 @@ export class CronService {
       scheduled.stop()
       this.scheduledJobs.delete(id)
     }
-    if (id === WORK_DISPATCH_ID) this.workEvents.clear()
+    if (id === WORK_DISPATCH_ID) {
+      this.workEvents.clear()
+      if (this.idleFallback) this.idleFallback.lastFull = undefined
+    }
     const removed = this.jobs.delete(id)
     if (removed) {
       if (this.workflows.available && this.workflows.enabled(`schedule:${id}`) !== undefined) this.workflows.manage(`schedule:${id}`, 'pause')
@@ -687,6 +718,7 @@ export class CronService {
     try {
       this.scheduledJobs.get(job.id)?.stop()
       const plan = timing(job, this.timezone)
+      if (job.program && this.idleFallback) this.idleFallback.lastFull = undefined
       const scheduled = startTimer(plan, async () => {
         if (this.scheduledJobs.get(job.id) !== scheduled || job.enabled === false) return
         const workflow = `schedule:${job.id}`
@@ -696,7 +728,7 @@ export class CronService {
           // even if the trial spans this deadline. Further ticks coalesce normally.
           // The ordered lane cannot pass a blocked trial without explicit resolution.
           if (!this.workflows.enabled(workflow)) return
-          this.admitTick(job)
+          this.admitTick(job, job.program ? 'fallback' : 'timer')
           const active = this.executing.get(job.id)
           if (active) await Promise.allSettled([active])
           await this.workflows.settle([workflow])
@@ -706,7 +738,12 @@ export class CronService {
           return
         }
         if (this.executing.has(job.id) || pending.some(run => run.status === 'blocked')) return
-        const run = () => this.runJob(job, undefined, job.program ? 'fallback' : undefined)
+        const run = () => {
+          if (job.id === WORK_DISPATCH_ID && job.program && !pending.length && !job.deleteAfterRun
+            && /^every\s+(60s|1m)$/i.test(job.schedule) && this.workflows.enabled(workflow) === true
+            && this.skipIdleFallback()) return
+          return this.runJob(job, undefined, job.program ? 'fallback' : 'timer')
+        }
         return this.scope ? this.scope.run(run) : run()
       })
       this.scheduledJobs.set(job.id, scheduled)
@@ -718,7 +755,7 @@ export class CronService {
     }
   }
 
-  private async runJob(job: CronJob, signal?: AbortSignal, trigger?: WorkDispatchTrigger): Promise<void> {
+  private async runJob(job: CronJob, signal?: AbortSignal, trigger?: WorkDispatchTrigger | 'timer'): Promise<void> {
     return this.runOwned(job.id, abort => this.executeJob(structuredClone(job), abort, trigger), signal, job)
   }
 
@@ -748,13 +785,13 @@ export class CronService {
     }
   }
 
-  private admitTick(job: CronJob, trigger?: WorkDispatchTrigger): void {
+  private admitTick(job: CronJob, trigger?: WorkDispatchTrigger | 'timer'): void {
     this.syncWorkflow(job)
     this.workflows.admit([{ workflow: `schedule:${job.id}`, source: { kind: 'schedule', id: job.id },
       observations: [{ id: crypto.randomUUID(), data: { scheduledAt: new Date().toISOString(), ...(trigger && { trigger }) } }] }])
   }
 
-  private async executeJob(job: CronJob, signal: AbortSignal, trigger?: WorkDispatchTrigger): Promise<void> {
+  private async executeJob(job: CronJob, signal: AbortSignal, trigger?: WorkDispatchTrigger | 'timer'): Promise<void> {
     const handler = this.managed.get(job.id)?.handler ?? this.handler
     if (!handler) {
       console.warn(`[cron] No handler configured, skipping job: ${job.id}`)
@@ -771,7 +808,7 @@ export class CronService {
         const workflow = `schedule:${job.id}`
         if (this.workflows.enabled(workflow) === false) return
         // Drop overlapping ticks, including durable blocked/retry state after restart. No catch-up burst.
-        if (trigger && (signal.aborted || this.stopped || this.jobs.get(job.id)?.enabled === false || !this.isCurrentJob(job))) return
+        if (job.program && trigger && (signal.aborted || this.stopped || this.jobs.get(job.id)?.enabled === false || !this.isCurrentJob(job))) return
         if (!this.workflows.pending(workflow).length) this.admitTick(job, trigger)
         await this.workflows.drain(workflow, signal)
         if (this.workflows.pending(workflow).length) throw new Error('Workflow action pending or blocked; inspect v:workflows')

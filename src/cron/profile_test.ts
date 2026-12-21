@@ -153,3 +153,17 @@ test('history splits execution and receipts; retries never multiply cumulative b
   assert.equal((await profiles.query(feature, undefined, '30d'))?.learningOutcomes?.unknown, 1)
   await assert.rejects(profiles.query(feature, AbortSignal.abort()), /abort/i)
 })
+
+test('unresolved media is a subset of parked batches, not acknowledged progress', async () => {
+  const sessions = { listHistoryStates: async () => [], getAutomationUsage: async () => ({ trackedSessions: 0 }) } as unknown as SessionManager
+  const feature = 'learning:reflector'
+  const cron = { listJobs: () => [{ id: feature, enabled: true, schedule: 'every 30m' }] } as unknown as CronService
+  const row = { createdAt: '2026-01-01T00:00:00Z', attempts: ['private'], state: 'pending' as const, parked: true, artifacts: 1, events: 0, evaluated: 0 }
+  const profiles = new AutomationProfileService(cron, sessions, 'p', undefined, Date.now, undefined, {
+    batches: () => [row, { ...row, mediaParked: true }],
+  })
+  const batches = (await profiles.query(feature))!.learningBatches!
+  assert.deepEqual(batches.backlog, { pending: 2, running: 0, parked: 2, mediaParked: 1, oldestAt: row.createdAt })
+  assert.equal(batches.acknowledged, 0)
+  assert.doesNotMatch(JSON.stringify(batches), /private/)
+})

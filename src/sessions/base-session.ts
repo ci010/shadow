@@ -1547,6 +1547,10 @@ export abstract class BaseSession {
         channelAddress: msg.channelAddress,
         ...attributes,
         inputSource: input.source.kind,
+        ...(input.kind === 'message' && input.source.kind === 'event' && input.source.source === 'cron'
+          && input.source.type === 'cron-tick' && input.source.scheduledTick === true && !input.source.coalesced ? {
+            isCronWorkTurn: () => this.responseContext?.turnId === queryId && this.responseContext.userInvolved === false,
+          } : {}),
         recallInputSessionId: input.source.kind === 'session' ? input.source.sessionId : undefined,
         ...(input.kind === 'message' && input.source.kind === 'user' && msg.admin === true && !isGroup
           ? { workUserInput: input.content } : {}),

@@ -76,7 +76,8 @@ export class WorkTool implements Tool {
     } else {
       if (!key || version === undefined) throw new WorkConflict('Read Work first and provide its key and version.')
       if (action === 'update') {
-        record = await this.alignment.editNote(actor, key, version, data, context.signal)
+        record = await this.alignment.editNote(actor, key, version, data, context.signal,
+          context.inputSource === 'event' && !context.recoveringToolCall && context.isCronWorkTurn?.() === true ? 'cron' : undefined)
       } else if (action === 'assign') {
         const input = z.object({ assignee: z.string().min(1).max(512).nullable() }).strict().parse(data)
         record = await this.alignment.assignNote(actor, key, version, input.assignee, context.signal)

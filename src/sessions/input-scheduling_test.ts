@@ -693,6 +693,44 @@ for (const type of ['retry', 'resume'] as const) {
   })
 }
 
+test('Work cron audit ignores manual and legacy ticks even with scheduledTick in display attributes', async () => {
+  const f = await fixture()
+  const seen: boolean[] = []
+  f.tools.register({ name: 'fixture_manual_tick', description: '', parameters: { type: 'object', properties: {} },
+    execute: async (_args, ctx) => { seen.push(ctx.isCronWorkTurn?.() === true); return 'Done' } })
+  try {
+    f.session.dispatch({ ...input('manual'), source: { kind: 'event', eventId: 'manual', type: 'cron-tick', source: 'cron', attributes: { scheduledTick: true } } }, llm)
+    await waitFor(() => f.calls.length === 1)
+    f.calls[0].resolve({ content: null, toolCalls: [{ id: 'manual', name: 'fixture_manual_tick', arguments: {} }] })
+    await waitFor(() => f.calls.length === 2)
+    f.calls[1].resolve(done())
+    await waitFor(() => f.facts.length === 1)
+    assert.deepEqual(seen, [false])
+  } finally { await f.close() }
+})
+
+test('Work cron audit follows host event provenance and stops after human steering', async () => {
+  const f = await fixture()
+  const tool = Promise.withResolvers<string>()
+  const seen: boolean[] = []
+  f.tools.register({ name: 'fixture_cron', description: '', parameters: { type: 'object', properties: {} },
+    execute: async (_args, ctx) => { seen.push(ctx.isCronWorkTurn?.() === true); return tool.promise } })
+  try {
+    f.session.dispatch({ ...input('tick'), source: { kind: 'event', eventId: 'tick', type: 'cron-tick', source: 'cron', scheduledTick: true } }, llm)
+    await waitFor(() => f.calls.length === 1)
+    f.calls[0].resolve({ content: null, toolCalls: [{ id: 'before', name: 'fixture_cron', arguments: {} }] })
+    await waitFor(() => seen.length === 1)
+    f.session.dispatch(userInput('correction', 'steering'), llm)
+    tool.resolve('Done')
+    await waitFor(() => f.calls.length === 2)
+    f.calls[1].resolve({ content: null, toolCalls: [{ id: 'after', name: 'fixture_cron', arguments: {} }] })
+    await waitFor(() => f.calls.length === 3)
+    f.calls[2].resolve(done())
+    await waitFor(() => f.facts.length === 1)
+    assert.deepEqual(seen, [true, false])
+  } finally { tool.resolve('cleanup'); await f.close() }
+})
+
 test('event steering cannot remove user involvement from the current turn', async () => {
   const f = await fixture()
   const tool = Promise.withResolvers<string>()

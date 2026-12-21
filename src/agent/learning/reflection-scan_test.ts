@@ -158,3 +158,62 @@ for (const verified of [true, false]) test(`excluded mixed reservation reopens o
     assert.equal(restarted.ledger.cursor(a), 200)
   }
 }))
+
+test('48 half-hour checks: reuse selected tails and recheck at 6h when a live stamp is unavailable', async t => withTempWorkspace(async workspace => {
+  const state = { sessionId: 'source', segmentIndex: 3, total: 50 }
+  const f = fakeSessions(workspace, [state])
+  // Simulate a store with no reliable stamp for the current segment.
+  f.sessions.learningLogStamp = async (_, segment) => segment < state.segmentIndex ? 'closed' : undefined
+  const runtime = new LearningRuntime(f.sessions, 'a')
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const reads = t.mock.method(f.sessions, 'getHistory')
+  let messages = 0, hits = 0, rechecks = 0, selected = 0
+  for (let tick = 0; tick < 48; tick++) {
+    clock = tick * 1800000
+    const sources = await runtime.sources(signal(), true)
+    const stats = runtime.lastSourceScan!
+    messages += stats.messages
+    hits += stats.cacheHits ?? 0
+    rechecks += stats.rechecks ?? 0
+    assert.equal(stats.rechecks, tick > 0 && tick % 12 === 0 ? 4 : 0)
+    selected += stats.selectedMessages
+    if (!tick) {
+      const batch = runtime.ledger.create('reflector', sources, [])
+      runtime.ledger.bind(batch.id, 'attempt')
+      runtime.ledger.propose(batch.id, 'no_change', 'Reviewed')
+      runtime.ledger.complete(batch.id)
+    } else assert.deepEqual(sources, [])
+  }
+  // Old policy read all four segments at ticks 0 (selection), 1 (exhaustion), 13, 25, 37.
+  assert.deepEqual({ reads: reads.mock.callCount(), messages, hits, rechecks, selected },
+    { reads: 7, messages: 350, hits: 185, rechecks: 12, selected: 200 })
+  state.total++ // Silent growth without advancing the fingerprint.
+  clock = 24 * 3600000
+  const tails = await runtime.sources(signal(), true)
+  assert.equal(runtime.lastSourceScan!.rechecks, 4)
+  assert.deepEqual(tails.map(s => [s.offset, s.end]), Array(4).fill([50, 51]))
+  assert.deepEqual(await runtime.sources(signal(), true), tails, 'observed but unreserved tails remain selectable')
+}))
+
+test('manual checks bypass hints and automatic retries reload pinned coordinates on a cache hit', async () => withTempWorkspace(async workspace => {
+  const state = { sessionId: 'source', segmentIndex: 0, total: 2 }
+  const f = fakeSessions(workspace, [state])
+  const runtime = new LearningRuntime(f.sessions, 'a')
+  const original = await runtime.sources(signal())
+  const pending = runtime.ledger.create('reflector', original, [])
+  f.onRun(async id => {
+    const batch = runtime.ledger.batchFor(id)!
+    assert.deepEqual(batch.sources, batch.id === pending.id ? original : [{ ...original[0], offset: 2, end: 3 }])
+    runtime.ledger.propose(batch.id, 'no_change', 'Reviewed')
+  })
+  await runtime.run('reflector', signal())
+  assert.equal(runtime.lastSourceScan!.cacheHits, 1)
+  assert.equal(runtime.lastSourceScan!.messages, 2)
+  assert.equal(runtime.ledger.cursor(original[0]), 2)
+  state.total++
+  await runtime.run('reflector', signal(), undefined, undefined, undefined, true)
+  assert.equal(runtime.lastSourceScan!.cacheHits, 0)
+  assert.equal(runtime.lastSourceScan!.rechecks, 0)
+  assert.equal(runtime.ledger.cursor(original[0]), 3)
+}))

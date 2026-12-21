@@ -5,11 +5,13 @@ export interface AutomationFrequency {
   scope: 'current_runtime' | 'configured_job' | 'historical_unknown'
   intervalMs?: number
   schedule?: string
+  /** Runtime only; suppressed timer opportunities are not Workflow attempts. */
+  idleFallback?: { since: string; skipped: number; maxIntervalMs: number }
   organizer?: {
     registered: boolean; enabled: boolean; running: boolean; pendingRuns: number
     lastCheckedAt?: string; nextAutomaticAt?: string
     lastAutomaticError?: 'organization_delta_check_failed' | 'organization_execution_failed'
-    preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; hierarchyPending: boolean }
+    preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; suppressedUpdates?: number; hierarchyPending: boolean }
   }
 }
 export type { UsageMetrics as AutomationUsageMetrics } from '../sessions/profile-contract.ts'
@@ -24,7 +26,7 @@ export interface LearningBatches {
   touched: number; acknowledged: number; retried: number; recovered: number
   artifacts: number; events: number; evaluated: number; unfinishedWithWrites: number
   /** Current backlog across all dates, not limited to the selected period. */
-  backlog: { pending: number; running: number; parked: number; oldestAt?: string }
+  backlog: { pending: number; running: number; parked: number; mediaParked?: number; oldestAt?: string }
 }
 /** Completed scheduler handler attempts only, measured since instrumentation, not model sessions. */
 export interface ScheduleActivity {
@@ -34,6 +36,11 @@ export interface ScheduleActivity {
 }
 export interface SourceScan {
   segments: number; messages: number; selectedMessages: number; durationMs: number; overviewBytes: number
+  cacheHits?: number; rechecks?: number
+}
+export interface ScanBreakdown {
+  count: number; segments: number; messages: number; selectedMessages: number; durationMs: number; overviewBytes: number
+  readBytes: number; priorRunBytes: number
 }
 export type AutomationTrigger = 'manual' | 'poll' | 'delta' | 'full'
 export type AutomationStop = 'completed' | 'partial' | 'blocked' | 'draft_only' | 'failed' | 'cancelled' | 'timeout' | 'empty' | 'missing_receipt' | 'unfinished'
@@ -45,7 +52,10 @@ export interface AutomationEfficiency {
   staleTopics: number
   stalls: { repeated: number; failed: number }
   reads: { pages: number; bytes: number; withinRunBytes: number; priorRunBytes: number; crossPipelineBytes: number; unseenBytes: number; clippedPages: number }
-  scans: SourceScan & { count: number }
+  scans: Omit<SourceScan, 'cacheHits' | 'rechecks'> & { count: number }
+  scansByKind?: Record<'empty' | 'fresh' | 'retry' | 'other', ScanBreakdown>
+  /** New counters are sampled only where available, not backfilled as zero. */
+  scanHints?: { since: string; count: number; cacheHits: number; rechecks: number }
 }
 export interface AutomationProfile {
   featureId: string

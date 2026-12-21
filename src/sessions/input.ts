@@ -57,6 +57,8 @@ export interface EventInputSource {
   senderName?: string
   isGroup?: boolean
   origin?: InputOrigin
+  /** Host-confirmed automatic scheduler tick; never inferred from event attributes. */
+  scheduledTick?: true
   coalesced?: { count: number; eventIds: string[]; origins: InputOrigin[] }
   /** Display data only; never used for scheduling or authorization. */
   attributes?: Record<string, unknown>

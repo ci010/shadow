@@ -9,7 +9,7 @@ export function isAutomationPeriod(value: string): value is AutomationPeriod { r
 
 type Pipeline = keyof typeof LEARNING_AUTOMATIONS
 interface BatchSnapshot {
-  createdAt: string; attempts: string[]; state: 'pending' | 'running' | 'done'; parked: boolean
+  createdAt: string; attempts: string[]; state: 'pending' | 'running' | 'done'; parked: boolean; mediaParked?: boolean
   artifacts: number; events: number; evaluated: number
 }
 interface ProfileSources {
@@ -27,7 +27,10 @@ function batchTotals(rows: BatchSnapshot[], selected: Set<string>): LearningBatc
   for (const row of rows) {
     if (row.state !== 'done') {
       backlog[row.state]++
-      if (row.parked) backlog.parked++
+      if (row.parked) {
+        backlog.parked++
+        if (row.mediaParked) backlog.mediaParked = (backlog.mediaParked ?? 0) + 1
+      }
       if (!backlog.oldestAt || Date.parse(row.createdAt) < Date.parse(backlog.oldestAt)) backlog.oldestAt = row.createdAt
     }
     if (!row.attempts.some(id => selected.has(id))) continue

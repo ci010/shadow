@@ -314,6 +314,7 @@ test('direct writes and unresolved tool failures cannot masquerade as no-change,
         [['web:source', 1, 0, 5], ['web:source', 2, 0, 10]])
       f.onRun(async id => {
         total = 14
+        f.records.get('web:source')!.lastActivityAt = new Date(Date.now() - 24.5 * 3600000).toISOString()
         await tools.result.execute({ status: 'no_change', summary: 'No durable signal in the original ranges.' }, context(id))
       })
       await runtime.run('reflector', signal(), undefined, undefined, undefined, true)

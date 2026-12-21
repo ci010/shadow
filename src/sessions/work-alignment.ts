@@ -308,7 +308,7 @@ export class WorkAlignment implements WorkToolGuard {
     })
   }
 
-  async editNote(actor: WorkActor, key: string, version: number, data: unknown, signal?: AbortSignal): Promise<WorkRecord> {
+  async editNote(actor: WorkActor, key: string, version: number, data: unknown, signal?: AbortSignal, trigger?: 'cron'): Promise<WorkRecord> {
     const patch = z.object({
       title: z.string().trim().min(1).max(160).optional(),
       definition: workDefinitionSchema.optional(),
@@ -366,6 +366,7 @@ export class WorkAlignment implements WorkToolGuard {
     signal?.throwIfAborted()
     this.store.saveWork(record, version, this.actorName(actor), 'note', {
       fields: Object.keys(patch),
+      ...(actor.kind === 'session' && trigger === 'cron' ? { cron: true } : {}),
     })
     await this.publishNote(record, prior)
     return record

@@ -18,7 +18,7 @@ const DEFAULT_DEBOUNCE_MS = 30_000
 
 export function eventToInput(
   evt: SystemEvent,
-  delivery: { urgency: Exclude<EventUrgency, 'debounce'> },
+  delivery: { urgency: Exclude<EventUrgency, 'debounce'>; scheduledTick?: true },
 ): SessionMessageInput {
   return {
     kind: 'message',
@@ -32,6 +32,7 @@ export function eventToInput(
       senderName: evt.senderName,
       isGroup: evt.isGroup,
       origin: evt.origin,
+      ...(delivery.scheduledTick === true && evt.type === 'cron-tick' && evt.source === 'cron' && { scheduledTick: true as const }),
       attributes: { ...evt.meta },
     },
     content: evt.content ?? '',
@@ -234,7 +235,7 @@ export class EventService {
   }
 
   /** Resolves after directed acceptances (or router-side debounce buffering), not model completion. */
-  async emit(evt: Omit<SystemEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }): Promise<void> {
+  async emit(evt: Omit<SystemEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }, scheduledTick?: true): Promise<void> {
     const full: SystemEvent = {
       ...evt,
       id: evt.id ?? crypto.randomUUID(),
@@ -242,11 +243,11 @@ export class EventService {
       source: evt.source ?? 'system',
     }
 
-    await this.dispatch(full)
+    await this.dispatch(full, undefined, scheduledTick)
   }
 
-  private async dispatch(full: SystemEvent, excludedSessionId?: string): Promise<void> {
-    const operation = () => this.dispatchWithinScope(full, excludedSessionId)
+  private async dispatch(full: SystemEvent, excludedSessionId?: string, scheduledTick?: true): Promise<void> {
+    const operation = () => this.dispatchWithinScope(full, excludedSessionId, scheduledTick)
     await this.trackDelivery(this.scope ? this.scope.run(operation) : operation())
   }
 
@@ -256,7 +257,7 @@ export class EventService {
     return pending
   }
 
-  private async dispatchWithinScope(full: SystemEvent, excludedSessionId?: string): Promise<void> {
+  private async dispatchWithinScope(full: SystemEvent, excludedSessionId?: string, scheduledTick?: true): Promise<void> {
     this.assertRunning()
     if (full.type === 'channel.message' || full.source.startsWith('channel:'))
       throw new Error('External channel input belongs to input/router, not EventService')
@@ -274,7 +275,8 @@ export class EventService {
         event: full.type,
         createdAt: full.timestamp,
       }
-      acceptances.push(this.route(full, pseudo))
+      // Only the directed timer target, never subscribers, receives this host hint.
+      acceptances.push(this.route(full, pseudo, scheduledTick))
       delivered.add(full.targetSessionId)
     }
 
@@ -305,14 +307,14 @@ export class EventService {
   }
 
   /** Deliver an event to one session, honoring its effective urgency. */
-  private async route(evt: SystemEvent, sub: EventSubscription): Promise<void> {
+  private async route(evt: SystemEvent, sub: EventSubscription, scheduledTick?: true): Promise<void> {
     this.assertRunning()
     const delivery = this.resolveDelivery(evt, sub)
     if (delivery.urgency === 'debounce') {
       this.scheduleDebounced(evt, sub, delivery)
       return
     }
-    await this.deliver(sub.sessionId, eventToInput(evt, { urgency: delivery.urgency }))
+    await this.deliver(sub.sessionId, eventToInput(evt, { urgency: delivery.urgency, scheduledTick }))
   }
 
   /**

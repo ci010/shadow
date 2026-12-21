@@ -1,5 +1,6 @@
 import { checkpoint, attestedDispositions, prepareCheckpoint, remaining } from './encapsulation.ts'
 import { MaintenanceGate } from './maintenance-gate.ts'
+import { mediaReview } from './media-gaps.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { correctionRequest, correctionRecovery, type CorrectionRequest } from './recovery.ts'
 import { validateLogSummary } from '../log-summary.ts'
@@ -48,6 +49,9 @@ const batchSchema = z.object({
   id: z.string().uuid(), createdAt: z.string().datetime(), pipeline: z.enum(pipelines), sources: z.array(sourceSchema),
   inputEvents: z.array(logSchema), events: z.array(logSchema), artifacts: z.array(artifactSchema),
   attempts: z.array(z.string()), state: z.enum(['pending', 'running', 'done']),
+  mediaReview: mediaReview.optional(),
+  // Streaks can break on writes or interruption; the review obligation cannot.
+  mediaReviewRequired: z.literal(true).optional(),
   pendingCandidates: pendingCandidates.optional(),
   // One durable continuation per batch, not per candidate/path/rewording.
   candidateContinuationUsed: z.boolean().optional(),
@@ -168,8 +172,12 @@ export class LearningLedger {
     // Count admissions too: abort, crash or lost defer must not renew a run.
     return (batch.retry?.attempts ?? 0) >= 3 || batch.pipeline === 'encapsulator' && batch.attempts.length >= 3
   }
+  private mediaParked(batch: LearningBatch): boolean {
+    return batch.pipeline === 'reflector' && batch.state === 'pending' && !batch.pendingCandidates?.length
+      && !!batch.mediaReview?.repeated && (batch.proposal?.status === 'partial' || batch.proposal?.status === 'blocked')
+  }
   private parked(batch: LearningBatch): boolean {
-    return batch.state === 'pending' && this.exhausted(batch) && !this.canContinueCandidates(batch) && !this.correctionDue(batch)
+    return batch.state === 'pending' && (this.mediaParked(batch) || this.exhausted(batch)) && !this.canContinueCandidates(batch) && !this.correctionDue(batch)
   }
   /** Rotate fresh selection after the last reservation, independently of acknowledgement. */
   lastReflectionSource(): string | undefined {
@@ -189,6 +197,7 @@ export class LearningLedger {
   profileBatches(pipeline: Pipeline) {
     return this.state.batches.filter(batch => batch.pipeline === pipeline && !batch.excluded).map(batch => ({
       createdAt: batch.createdAt, attempts: [...batch.attempts], state: batch.state, parked: this.parked(batch),
+      ...(this.mediaParked(batch) ? { mediaParked: true } : {}),
       artifacts: batch.artifacts.length, events: batch.events.length, evaluated: batch.evaluated.length,
     }))
   }
@@ -223,7 +232,8 @@ export class LearningLedger {
     batch.retry = { attempts, notBefore: Date.now() + (retryable
       ? Math.min(3_600_000, 60_000 * 2 ** Math.min(attempts - 1, 6)) : 3_600_000) }
     if (this.parked(batch)) {
-      batch.retry.paused = 'Automatic retry limit reached; evidence and effects retained. Manual /learn may retry.'
+      batch.retry.paused = this.mediaParked(batch) ? 'Repeated missing image evidence; retained for manual /learn review.'
+        : 'Automatic retry limit reached; evidence and effects retained. Manual /learn may retry.'
     }
     this.save()
   }
@@ -306,18 +316,27 @@ export class LearningLedger {
   artifact(id: string, artifact: LearningArtifact, evaluation?: string): void {
     const batch = this.required(id)
     batch.artifacts = [...batch.artifacts.filter(item => item.path !== artifact.path), artifactSchema.parse(artifact)]
+    // Even a replacement at an existing path breaks a no-progress streak.
+    delete batch.mediaReview
     if (evaluation && !batch.evaluated.includes(evaluation)) batch.evaluated.push(evaluation)
     this.save()
   }
   log(id: string, log: LearningLog): void {
     const batch = this.required(id)
-    if (!batch.events.some(item => item.id === log.id)) batch.events.push(logSchema.parse(log))
+    if (!batch.events.some(item => item.id === log.id)) {
+      batch.events.push(logSchema.parse(log))
+      delete batch.mediaReview
+    }
     this.save()
   }
   propose(id: string, status: LearningOutcome['status'], summary: string, candidates?: z.infer<typeof pendingCandidates>, resolutions?: z.infer<typeof candidateResolutions>, reconciliations?: z.infer<typeof artifactReconciliations>,
-    work?: { remaining?: z.infer<typeof remaining>; dispositions?: z.infer<typeof attestedDispositions> }): void {
+    work?: { remaining?: z.infer<typeof remaining>; dispositions?: z.infer<typeof attestedDispositions>;
+      verifiedMedia?: z.infer<typeof mediaReview>['items']; mediaRechecked?: boolean; overviewReviewed?: boolean }): void {
     const batch = this.required(id)
     const success = status === 'applied' || status === 'no_change'
+    if (success && batch.mediaReviewRequired && !work?.overviewReviewed) {
+      throw new Error('Media recovery requires complete overview reads of all assigned physical ranges in this attempt. Otherwise report partial/blocked.')
+    }
     const pending = prepareCheckpoint(batch, success, work?.remaining, work?.dispositions)
     // A proposed success can still fail audit or be interrupted. Retain its
     // pending items until verified completion, including across restart.
@@ -326,6 +345,12 @@ export class LearningLedger {
     if (reconciliations !== undefined) batch.artifactReconciliations = artifactReconciliations.parse(reconciliations)
     if (resolutions !== undefined) batch.candidateResolutions = candidateResolutions.parse(resolutions)
     if (candidates !== undefined) batch.pendingCandidates = pendingCandidates.parse(candidates)
+    const items = work?.verifiedMedia
+    if (items && batch.pipeline === 'reflector' && (status === 'partial' || status === 'blocked')
+      && !batch.pendingCandidates?.length && !batch.candidateResolutions?.length && !batch.artifactReconciliations?.length) {
+      batch.mediaReview = mediaReview.parse({ items, repeated: !!work?.mediaRechecked && isDeepStrictEqual(batch.mediaReview?.items, items) })
+      batch.mediaReviewRequired = true
+    } else delete batch.mediaReview
     batch.proposal = outcomeSchema.parse({ status, summary, artifacts: batch.artifacts.length,
       events: batch.events.length, evaluated: batch.evaluated.length })
     this.save()
@@ -340,6 +365,7 @@ export class LearningLedger {
     if (success) prepareCheckpoint(batch, true, undefined, batch.encapsulationDispositions)
     this.state.outcomes[sessionId] = outcome
     if (success) {
+      delete batch.mediaReviewRequired
       delete batch.encapsulationPending
       if (batch.pipeline !== 'reflector') {
         this.state.consumed[batch.pipeline] = [...new Set([
@@ -373,7 +399,7 @@ export class LearningLedger {
       status: batch.artifacts.length || batch.events.length ? 'partial' : 'blocked',
       summary: error, artifacts: batch.artifacts.length, events: batch.events.length, evaluated: batch.evaluated.length,
     }
-    this.core().recover(id); batch.error = error; delete batch.proposal
+    this.core().recover(id); batch.error = error; delete batch.proposal; delete batch.mediaReview
     this.save()
   }
 }

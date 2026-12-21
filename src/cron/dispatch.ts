@@ -38,9 +38,19 @@ function withDeadline(parent: AbortSignal, timeoutMs: number) {
 export class CronDispatcher {
   constructor(
     private sessions: SessionManager,
-    private deliverEvent: (job: CronJob, targetSessionId: string, signal: AbortSignal) => Promise<void>,
+    private deliverEvent: (job: CronJob, targetSessionId: string, signal: AbortSignal, scheduledTick?: true) => Promise<void>,
     private changed: (sessionId?: string) => void = () => {},
   ) {}
+
+  async dispatchExisting(job: CronJob, signal: AbortSignal, scheduledTick?: true): Promise<string> {
+    signal.throwIfAborted()
+    if (job.program || job.botWake || job.attention !== undefined || cronContextMode(job) !== 'existing') throw new Error('Invalid existing-session cron delivery')
+    const target = job.target?.sessionId
+    if (!target) throw new Error('Existing-session cron requires a target session.')
+    this.sessions.assertCanScheduleSession(job.originSessionId ?? target, target)
+    await this.deliverEvent(job, target, signal, scheduledTick)
+    return target
+  }
 
   async dispatch(job: CronJob, signal: AbortSignal, task = job.task ?? '', onAccepted?: (sessionId: string) => void, executionLimits?: NonNullable<Parameters<SessionManager['startSession']>[0]['executionLimits']>, inference?: { model?: string; reasoningEffort?: ReasoningEffort }): Promise<string> {
     signal.throwIfAborted()
@@ -49,13 +59,7 @@ export class CronDispatcher {
       throw new TypeError('Invalid schedule attention')
     }
     const mode = cronContextMode(job)
-    if (mode === 'existing') {
-      const target = job.target?.sessionId
-      if (!target) throw new Error('Existing-session cron requires a target session.')
-      this.sessions.assertCanScheduleSession(job.originSessionId ?? target, target)
-      await this.deliverEvent(job, target, signal)
-      return target
-    }
+    if (mode === 'existing') return this.dispatchExisting(job, signal)
     // Revalidate the owning session and folder/capability through SessionManager.
     if (job.independent !== true && job.originSessionId && !this.sessions.getSessionState(job.originSessionId)) {
       throw new Error('Automation origin session is no longer available')

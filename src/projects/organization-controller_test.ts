@@ -6,7 +6,8 @@ import { createProjectScope } from './scope.ts'
 test('independent organizer has no automatic admission, and disable/stop abort explicit full or delta work', async () => {
   const scope = createProjectScope('fixture')
   let calls = 0
-  const controller = new OrganizationController({ scope, changed() {}, organize: async (_mode, signal) => {
+  const controller = new OrganizationController({ scope, changed() {}, organize: async (_mode, signal, automatic) => {
+    assert.equal(automatic, false)
     calls++
     await new Promise<void>((_resolve, reject) => {
       const abort = () => reject(signal.reason)
@@ -51,7 +52,8 @@ test('startup preflight skips unchanged candidates; debounce drains bounded delt
   let candidates = 0, calls = 0, checks = 0, fail = true
   const controller = new OrganizationController({ scope, changed() {}, debounceMs: 5, maxWaitMs: 15, retryMs: 5,
     hasDelta: async () => { checks++; return candidates > 0 },
-    organize: async mode => {
+    organize: async (mode, _signal, automatic) => {
+      assert.equal(automatic, true)
       assert.equal(mode, 'delta'); calls++
       if (fail) { fail = false; throw new Error('fixture failure') }
       candidates--

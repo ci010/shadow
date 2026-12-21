@@ -9,6 +9,7 @@ const day = 86_400_000
 const features = new Set<string>([SYSTEM_AUTOMATIONS.organizer.id, ...Object.values(LEARNING_AUTOMATIONS).map(job => job.id)])
 const reads = () => ({ pages: 0, bytes: 0, withinRunBytes: 0, priorRunBytes: 0, crossPipelineBytes: 0, unseenBytes: 0, clippedPages: 0 })
 const scan = () => ({ segments: 0, messages: 0, selectedMessages: 0, durationMs: 0, overviewBytes: 0 })
+const breakdown = () => ({ count: 0, ...scan(), readBytes: 0, priorRunBytes: 0 })
 
 /** Only complete lines at identical coordinates. Fingerprints never leave this Project's
  * bounded, volatile cache. Each byte is classified against the most recent match. */
@@ -28,7 +29,9 @@ export class AutomationEfficiencyIndex {
           stall TEXT, pages INTEGER, bytes INTEGER, withinRun INTEGER, priorRun INTEGER, crossPipeline INTEGER, clipped INTEGER,
           scanned INTEGER, segments INTEGER, messages INTEGER, selected INTEGER, duration INTEGER, overview INTEGER, stale INTEGER);
         CREATE INDEX IF NOT EXISTS automation_check_window ON automation_check(feature,at);
-        CREATE INDEX IF NOT EXISTS automation_check_age ON automation_check(at)`)
+        CREATE INDEX IF NOT EXISTS automation_check_age ON automation_check(at);
+        CREATE TABLE IF NOT EXISTS automation_scan_hints (feature TEXT, at INTEGER, hits INTEGER, rechecks INTEGER);
+        CREATE INDEX IF NOT EXISTS automation_scan_hints_age ON automation_scan_hints(at)`)
       db.prepare('INSERT OR IGNORE INTO automation_sampling VALUES(1,?)').run(this.since)
       this.since = Number(db.prepare('SELECT since FROM automation_sampling WHERE id=1').get()!.since)
     } catch { this.gap = true }
@@ -73,6 +76,7 @@ export class AutomationEfficiencyIndex {
         try {
           if (at >= this.pruneAt) {
             this.db.prepare('DELETE FROM automation_check WHERE at < ?').run(at - 31 * day)
+            this.db.prepare('DELETE FROM automation_scan_hints WHERE at < ?').run(at - 31 * day)
             this.pruneAt = at + 3_600_000
           }
           if (this.gap) {
@@ -84,6 +88,10 @@ export class AutomationEfficiencyIndex {
             feature, at, trigger, stop, Number(!!session), Number(retry), stall ?? null,
             r.pages, r.bytes, r.withinRunBytes, r.priorRunBytes, r.crossPipelineBytes, r.clippedPages,
             Number(!!source), s.segments, s.messages, s.selectedMessages, s.durationMs, s.overviewBytes, staleTopics)
+          // A separate, additive table leaves older builds' positional inserts valid.
+          if (source?.cacheHits !== undefined && source.rechecks !== undefined) {
+            this.db.prepare('INSERT INTO automation_scan_hints VALUES(?,?,?,?)').run(feature, at, source.cacheHits, source.rechecks)
+          }
         } catch { this.gap = true } // An unavailable stats index cannot fail or replay a check.
       },
     }
@@ -92,14 +100,23 @@ export class AutomationEfficiencyIndex {
   summary(feature: string, from: number, asOf: number): AutomationEfficiency | undefined {
     if (!features.has(feature)) return
     try {
-      const rows = this.db.prepare(`SELECT cause, stop, count(*) AS checks, sum(admitted) AS admitted, sum(retry) AS retries,
+      const rows = this.db.prepare(`SELECT cause, stop, admitted AS admittedFlag, retry AS retryFlag,
+        count(*) AS checks, sum(admitted) AS admitted, sum(retry) AS retries,
         count(*) FILTER (WHERE stall='repeated') AS repeated, count(*) FILTER (WHERE stall='failed') AS failed,
         sum(pages) AS pages, sum(bytes) AS bytes, sum(withinRun) AS withinRunBytes, sum(priorRun) AS priorRunBytes,
         sum(crossPipeline) AS crossPipelineBytes, sum(clipped) AS clippedPages, sum(scanned) AS count,
         sum(segments) AS segments, sum(messages) AS messages, sum(selected) AS selectedMessages, sum(duration) AS durationMs,
-        sum(overview) AS overviewBytes, sum(stale) AS staleTopics FROM automation_check WHERE feature=? AND at>=? AND at<? GROUP BY cause,stop`).all(feature, from, asOf)
+        sum(overview) AS overviewBytes, sum(stale) AS staleTopics FROM automation_check WHERE feature=? AND at>=? AND at<?
+        GROUP BY cause,stop,admittedFlag,retryFlag`).all(feature, from, asOf)
       const stats: AutomationEfficiency = { since: new Date(this.since).toISOString(), partial: from < this.since || this.gap,
         checks: 0, admitted: 0, retries: 0, staleTopics: 0, triggers: {}, stops: {}, stalls: { repeated: 0, failed: 0 }, reads: reads(), scans: { count: 0, ...scan() } }
+      if (feature === LEARNING_AUTOMATIONS.reflector.id) {
+        stats.scansByKind = { empty: breakdown(), fresh: breakdown(), retry: breakdown(), other: breakdown() }
+        const hints = this.db.prepare(`SELECT min(at) AS first, count(*) AS n, sum(hits) AS hits, sum(rechecks) AS rechecks
+          FROM automation_scan_hints WHERE feature=? AND at>=? AND at<?`).get(feature, from, asOf)!
+        if (hints.n) stats.scanHints = { since: new Date(Number(hints.first)).toISOString(), count: Number(hints.n),
+          cacheHits: Number(hints.hits), rechecks: Number(hints.rechecks) }
+      }
       for (const row of rows) {
         const trigger = String(row.cause) as AutomationTrigger, stop = String(row.stop) as AutomationStop
         if (!['manual','poll','delta','full'].includes(trigger) || !['completed','partial','blocked','draft_only','failed','cancelled','timeout','empty','missing_receipt','unfinished'].includes(stop)) return
@@ -110,6 +127,18 @@ export class AutomationEfficiencyIndex {
         stats.admitted += Number(row.admitted)
         stats.retries += Number(row.retries)
         stats.staleTopics += Number(row.staleTopics)
+        if (stats.scansByKind && Number(row.count)) {
+          const kind = stop === 'empty' ? 'empty' : row.retryFlag ? 'retry' : row.admittedFlag ? 'fresh' : 'other'
+          const bucket = stats.scansByKind[kind]
+          bucket.count += Number(row.count)
+          bucket.segments += Number(row.segments)
+          bucket.messages += Number(row.messages)
+          bucket.selectedMessages += Number(row.selectedMessages)
+          bucket.durationMs += Number(row.durationMs)
+          bucket.overviewBytes += Number(row.overviewBytes)
+          bucket.readBytes += Number(row.bytes)
+          bucket.priorRunBytes += Number(row.priorRunBytes)
+        }
         for (const group of [stats.stalls, stats.reads, stats.scans]) {
           for (const key of Object.keys(group)) if (key !== 'unseenBytes') (group as Record<string, number>)[key] += Number(row[key])
         }

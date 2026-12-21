@@ -259,7 +259,12 @@ continues to check every two hours by default. Neither check starts a private
 learning session without eligible material. To assess a frequency change, compare
 selected messages, retries, completion and backlog, not just the number of runs.
 The [automation profile](tools-and-automations.md#dedicated-project-automation-budgets)
-API and `v:stats/automations` also report sampled read overlap and stop reasons.
+API and `v:stats/automations` also report sampled read overlap, stop reasons and
+separate source scans for empty checks, fresh attempts and retries. Scanned
+messages are not model input counts. If required image evidence remains
+unavailable on a focused recheck, the batch can be parked for manual review
+without losing its writes or acknowledging unread work. The optional
+`learningBatches.backlog.mediaParked` count is included in the parked total.
 
 Learning runs show **Applied**, **No change**, **Partial**, **Blocked**, or
 **Draft only** independently of their execution status. Opening a run shows the

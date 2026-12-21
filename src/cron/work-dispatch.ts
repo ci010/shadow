@@ -65,7 +65,7 @@ export class WorkDispatcher {
         // Keep the definition and notes, not mirrored intake or observations.
         const { botSource: _bot, observation: _observation, ...current } = record
         return { ...current, detailsPath: `v:works/keys/${encodeURIComponent(record.key)}`,
-          eligible: automaticWorkEligible(record, records), needsReview: this.needsReview(record),
+          eligible: automaticWorkEligible(record, records), needsReview: this.needsReview(record, records),
           ownerState: record.assignee ? { available: !!owner, executionStatus: owner?.executionStatus,
             busy: this.busy(record.assignee), waiting: this.waiting(record.assignee) } : undefined,
           dependencies: record.dependencies.map(key => ({ key, status: records.find(item => item.key === key)?.status ?? 'missing' })) }
@@ -75,14 +75,14 @@ export class WorkDispatcher {
   /** Stopped blocked owners need coordinator reconciliation, never replacement admission.
    * Pending input/external waits and live executions are not stalled work.
    */
-  private needsReview(record: WorkRecord): boolean {
+  private needsReview(record: WorkRecord, records: readonly WorkRecord[]): boolean {
     return !!record.assignee && !!record.manager && record.status === 'blocked'
       && !this.busy(record.assignee)
-      && this.reviewAncestorsPermit(record)
+      && this.reviewAncestorsPermit(record, records)
   }
 
-  private reviewAncestorsPermit(record: WorkRecord): boolean {
-    const records = this.deps.store.workRecords(), seen = new Set<string>()
+  private reviewAncestorsPermit(record: WorkRecord, records: readonly WorkRecord[]): boolean {
+    const seen = new Set<string>()
     let current: WorkRecord | undefined = record
     while (current) {
       if (seen.has(current.key)
@@ -100,7 +100,7 @@ export class WorkDispatcher {
   reviewTarget(key: string, version: number): { record: WorkRecord; recipient: string } {
     const record = this.current(key), records = this.deps.store.workRecords()
     if (!record || record.sequence !== version) throw new WorkConflict('Work changed; read the current sequence before requesting review.')
-    if (!automaticWorkEligible(record, records) && !this.needsReview(record)) throw new WorkConflict('Work is not eligible for dispatch or stopped-owner review.')
+    if (!automaticWorkEligible(record, records) && !this.needsReview(record, records)) throw new WorkConflict('Work is not eligible for dispatch or stopped-owner review.')
     const recipient = record.manager
     const manager = recipient ? this.deps.sessions.getSessionState(recipient) : undefined
     if (!recipient || !manager || manager.mode !== 'session' || manager.projectId !== this.deps.projectId) {
@@ -311,6 +311,14 @@ export class WorkDispatcher {
     }
   }
 
+  /** A negative preflight only, never a grant. No provider/catalog checks or
+   * Workflow writes. Retain every possible recovery, review or admission path. */
+  idleForFallback(): boolean {
+    const records = this.deps.store.workRecords()
+    return !records.some(record => this.owned(record) && record.automaticExecution!.stage !== 'settled'
+      || this.needsReview(record, records) || automaticWorkEligible(record, records))
+  }
+
   dispatch(job: CronJob, signal: AbortSignal): Promise<void> {
     if (this.scanning) return this.scanning
     const pending = this.round(job, signal)
@@ -332,7 +340,7 @@ export class WorkDispatcher {
       const targets = this.deps.targets?.()
       const hasCapacity = targets?.length ? targets.some(target => target.supported && this.capacity({ ...config, folderId: target.folderId }).available) : this.capacity(config).available
       return hasCapacity && records.some(record => automaticWorkEligible(record, records))
-        || records.some(record => this.needsReview(record))
+        || records.some(record => this.needsReview(record, records))
     }, signal)
     if (!ready) return // no session and no inference when idle
     signal.throwIfAborted()

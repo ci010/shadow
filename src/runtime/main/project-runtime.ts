@@ -455,7 +455,10 @@ export async function createProjectRuntime(
   const tools = new Tools(workspace)
   const coordinator = dependencies.localExecutor === false ? new CoordinatorExecutionPolicy() : undefined
   if (coordinator) tools.setExecutionPolicy(coordinator.check)
-  tools.register(new ReadTool(workspace, vfs, (...args) => efficiency.page(...args)))
+  tools.register(new ReadTool(workspace, vfs, (id, path, start, lines, clipped) => {
+    learningRuntime.reportOverviewPage(id, path, start, lines.length)
+    efficiency.page(id, path, start, lines, clipped)
+  }))
   tools.register(
     new WriteTool(
       workspace,
@@ -1200,13 +1203,13 @@ export async function createProjectRuntime(
     }))
     return topics
   }
-  const runOrganization = async (mode:'full'|'delta',signal:AbortSignal) => {
+  const runOrganization = async (mode:'full'|'delta',signal:AbortSignal,automatic:boolean) => {
     const topics = await organizationTopics()
     signal.throwIfAborted()
     // A queued hint may be obsolete by execution time; delta never calls the model empty.
-    if (mode === 'delta' && !workOrganizer.hasDelta(topics)) return
+    if (mode === 'delta' && !workOrganizer.hasDelta(topics, automatic)) return
     const chatId = randomUUID(), sessionId = 'work-organizer:'+chatId
-    const manifest = workOrganizer.begin(sessionId,mode,signal,topics)
+    const manifest = workOrganizer.begin(sessionId,mode,signal,topics,automatic)
     const check = efficiency.begin('system:work-organizer', mode)
     let receipt: 'completed' | 'partial' | undefined
     let problem: 'execution_failed' | 'unfinished' | undefined
@@ -1241,7 +1244,8 @@ export async function createProjectRuntime(
     }
   }
   const organizationController = new OrganizationController({
-    scope, organize: (mode, signal) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode } }, 'safe', signal), hasDelta: async () => workOrganizer.hasDelta(await organizationTopics()), preflight: () => workOrganizer.lastPreflight(), organizationStatus: () => workOrganizer.status(),
+    scope, organize: (mode, signal, automatic) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode, automatic } }, 'safe', signal),
+    hasDelta: async () => workOrganizer.hasDelta(await organizationTopics(), true), preflight: () => workOrganizer.lastPreflight(), organizationStatus: () => workOrganizer.status(),
     changed: () => realtime.invalidateResource?.('organization'),
   }, config.organization.enabled)
   cleanup.push(() => organizationController.stop())
@@ -1712,9 +1716,11 @@ export async function createProjectRuntime(
   workflows.bindHost('work-organizer', {
     current: () => organizationController.status().enabled,
     execute: async (observation, signal) => {
-      const mode = (observation.data as { mode?: unknown })?.mode
+      const data = observation.data as { mode?: unknown; automatic?: unknown }
+      const mode = data?.mode
       if (mode !== 'full' && mode !== 'delta') throw new Error('Invalid organization source input')
-      return runOrganization(mode, signal)
+      // Older workflow records cannot distinguish manual from automatic delta.
+      return runOrganization(mode, signal, data.automatic === true)
     },
   })
   const workflowVfs = createWorkflowHandler(workflows)
@@ -1917,7 +1923,7 @@ export async function createProjectRuntime(
   registerRetirementRoutes(app, {
     sessions, authorize: dependencies.authorize,
   })
-  const cronDispatcher = new CronDispatcher(sessions, async (job, targetSessionId, signal) => {
+  const cronDispatcher = new CronDispatcher(sessions, async (job, targetSessionId, signal, scheduledTick) => {
     signal.throwIfAborted()
     const event = isCronEventPayload(job.event) ? job.event : {
       type: 'cron-tick',
@@ -1940,7 +1946,7 @@ export async function createProjectRuntime(
         'cron-id': job.id,
         schedule: job.schedule,
       },
-    })
+    }, scheduledTick)
   }, sessionId => { realtime.invalidateSessions(sessionId); publishActiveConversationSummaries(sessionId) })
   const workDispatchAgent = new WorkDispatchAgent(workDispatcher, sessions, cronDispatcher,
     dispatchFiles, () => cronService.listJobs().find(job => job.id === WORK_DISPATCH_ID), new WorkDispatchRoundState(workspace))
@@ -1976,7 +1982,8 @@ export async function createProjectRuntime(
     if (id === WORK_DISPATCH_ID) {
       const job = cronService.listJobs().find(job => job.id === id)
       if (job?.program) return { kind: 'event', scope: 'current_runtime', schedule: job.schedule,
-        description: 'Relevant Work changes coalesce for two seconds (maximum ten). The configured schedule is a fallback check; idle checks do not start the dispatcher model.' }
+        idleFallback: cronService.workIdleStatus(),
+        description: 'Relevant Work changes coalesce for two seconds (maximum ten). Minute timers check readiness at each tick; when idle, full fallback checks coalesce to about ten minutes. Skipped counts cover this runtime only.' }
     }
     if (id.startsWith('learning:')) {
       const policy = configStore.current().learning
@@ -2657,6 +2664,7 @@ export async function createProjectRuntime(
   sessions.wakeAutomaticWorkKickoffs()
   await sessions.recoverWorkNotifications()
   workDispatchReady = true
+  cronService.setWorkIdleCheck(() => workDispatcher.idleForFallback())
   signalProviders.start()
   workflows.activate()
   workDispatchEvents = cronService

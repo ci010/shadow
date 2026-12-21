@@ -14,7 +14,8 @@ export function userScheduleHandler(sessions: SessionManager, dispatcher: CronDi
     const dispatch = () => dispatcher.dispatch(execution, signal, job.task, id => { accepted = id })
     try {
       if (job.session !== 'fresh') return {
-        sessionId: await dispatch(), execution: job.event?.delivery?.urgency === 'debounce' ? 'buffered' : 'delivered',
+        sessionId: await dispatcher.dispatchExisting(execution, signal, context?.trial ? undefined : context?.scheduledTick),
+        execution: job.event?.delivery?.urgency === 'debounce' ? 'buffered' : 'delivered',
       }
       const sessionId = context?.trial ? await dispatch()
         : await dispatchWithResultNotification(sessions, job, signal, dispatch, outcome => { notification = outcome })

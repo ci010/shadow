@@ -29,7 +29,7 @@ export async function readChannelSessionAliases(directory: string, projectId: st
 /** Keep raw history readers and persisted external references on the same
  * coordinates as SessionManager. This does not bypass caller authorization. */
 export function withChannelSessionAliases(store: import('./session-store.ts').SessionStore, aliases: Readonly<Record<string, string>>): import('./session-store.ts').SessionStore {
-  const indexed = new Set(['getState', 'saveState', 'deleteState', 'readSessionLog', 'appendMessages', 'createSessionLog', 'appendRawEvents', 'deleteSessionLog', 'countSessionLog', 'readFirstRecord', 'isConversationArchived', 'readArchivedLogRange', 'readArchivedState'])
+  const indexed = new Set(['getState', 'saveState', 'deleteState', 'readSessionLog', 'appendMessages', 'createSessionLog', 'appendRawEvents', 'deleteSessionLog', 'countSessionLog', 'liveLogStamp', 'readFirstRecord', 'isConversationArchived', 'readArchivedLogRange', 'readArchivedState'])
   return new Proxy(store, { get(target, key) {
     const value = Reflect.get(target, key, target)
     if (typeof value !== 'function') return value

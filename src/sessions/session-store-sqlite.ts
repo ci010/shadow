@@ -645,6 +645,12 @@ export class SqliteSessionStore implements SessionStore {
     await withRetry('deleteSessionLog', () => this.stmtDeleteLog.run(sessionId))
   }
 
+  async liveLogStamp(physicalId: string): Promise<string | undefined> {
+    // Rows are append-only; recreation also advances the AUTOINCREMENT key.
+    const row = this.db.prepare('SELECT seq FROM session_logs WHERE session_id = ? ORDER BY seq DESC LIMIT 1').get(physicalId)
+    return row ? String(row.seq) : undefined
+  }
+
   async countSessionLog(sessionId: string): Promise<number> {
     const row = this.stmtCountLog.get(sessionId) as { cnt: number } | undefined
     return row?.cnt ?? 0

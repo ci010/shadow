@@ -3769,6 +3769,16 @@ export class SessionManager {
     return true
   }
 
+  /** Host-only hint for the current Project's live segments. Missing metadata,
+   * retired sessions or storage errors must fall back to normal history checks. */
+  async learningLogStamp(sessionId: string, segment: number): Promise<string | undefined> {
+    const state = this.getSessionState(sessionId)
+    if (!state || state.sessionId !== sessionId || state.retirement || state.projectId !== this.deps.projectId
+      || !Number.isSafeInteger(segment) || segment < 0 || segment > state.segmentIndex || this.historyConflict(sessionId)) return
+    try { return await this.store.liveLogStamp?.(physicalSessionId(state, segment)) }
+    catch { return undefined }
+  }
+
   /** Read the first record of a physical session log (e.g. the start event). */
   readFirstRecord(physicalId: string): Promise<Record<string, unknown> | null> {
     return this.store.readFirstRecord(physicalId)

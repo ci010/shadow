@@ -83,3 +83,42 @@ test('bounded termination labels never persist exception details or hide failure
   assert.deepEqual(index.summary(skills, 0, 300)?.stops, { missing_receipt: 1, timeout: 1, failed: 1 })
   assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM automation_check').all()), /private/)
 })
+
+test('scan costs separate idle checks, fresh admissions and retries without fabricating old hint samples', t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  let time = 1000
+  const index = new AutomationEfficiencyIndex(db, () => time)
+  const scan = { segments: 1, messages: 100, durationMs: 2, selectedMessages: 4, overviewBytes: 20 }
+  const first = index.begin(reflection, 'poll')
+  first.admit('private')
+  index.page('private', 'v:memory/example', 0, ['中文'], false)
+  first.finish('partial', scan)
+  assert.equal(index.summary(reflection, 0, time + 1)?.scanHints, undefined)
+  time++
+  const retry = index.begin(reflection, 'poll')
+  retry.admit('retry', true)
+  index.page('retry', 'v:memory/example', 0, ['中文'], false)
+  retry.finish('partial', { ...scan, cacheHits: 2, rechecks: 3 })
+  index.begin(reflection, 'poll').finish('empty', { ...scan, messages: 0, segments: 0, selectedMessages: 0, overviewBytes: 0, cacheHits: 20, rechecks: 0 })
+  index.begin(reflection, 'poll').finish('failed', scan)
+  const restored = new AutomationEfficiencyIndex(db, () => time)
+  const stats = restored.summary(reflection, 0, time + 1)!
+  assert.equal(stats.scans.count, 4)
+  assert.equal(stats.scans.messages, 300)
+  assert.deepEqual(stats.scanHints, { since: new Date(time).toISOString(), count: 2, cacheHits: 22, rechecks: 3 })
+  const parts = stats.scansByKind!
+  assert.equal(parts.fresh.priorRunBytes, 0)
+  assert.equal(parts.fresh.readBytes, 6)
+  assert.equal(parts.retry.priorRunBytes, 6)
+  assert.equal(parts.retry.selectedMessages, 4)
+  assert.equal(parts.empty.count, 1)
+  assert.equal(parts.empty.messages, 0)
+  assert.equal(parts.other.messages, 100)
+  assert.equal(index.summary(skills, 0, time + 1)?.scansByKind, undefined)
+  assert.equal(index.summary(reflection, 0, time)?.scanHints, undefined)
+  assert.equal(index.summary(reflection, time, time + 1)?.scansByKind?.fresh.count, 0)
+  time += 32 * 86400000
+  restored.begin(reflection, 'poll').finish('empty')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM automation_scan_hints').get()!.n, 0)
+})

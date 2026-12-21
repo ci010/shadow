@@ -24,9 +24,12 @@ export class ReflectionScan {
   private messages = 0
   private characters = 0
   private lines = 0
+  cacheHits = 0
+  rechecks = 0
   full = false
 
-  constructor(private readonly sessions: SessionManager, private readonly signal: AbortSignal, pending: LearningSource[]) {
+  constructor(private readonly sessions: SessionManager, private readonly signal: AbortSignal, pending: LearningSource[],
+    readonly manual = false) {
     for (const source of pending) {
       const indices = this.needed.get(key(source)) ?? new Set<number>()
       indices.add(source.offset).add(source.end)
@@ -34,8 +37,11 @@ export class ReflectionScan {
     }
   }
 
-  stats(sources: LearningSource[]) {
-    return { segments: this.segments, messages: this.messages,
+  stats(sources: LearningSource[]): {
+    segments: number; messages: number; selectedMessages: number; overviewBytes: number; durationMs: number
+    cacheHits?: number; rechecks?: number
+  } {
+    return { segments: this.segments, messages: this.messages, cacheHits: this.cacheHits, rechecks: this.rechecks,
       selectedMessages: sources.reduce((n, s) => n + s.end - s.offset, 0),
       overviewBytes: sources.reduce((n, s) => n + this.rangeFor(s).bytes, 0),
       durationMs: Math.round(performance.now() - this.started) }
