@@ -19,7 +19,7 @@ const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(scenario === 'automation'
   ? 'ChatTab reads fresh success and failure cards separately even without a job catalog'
   : scenario === 'unread'
-  ? 'ChatTab reads individual final replies only as their cards enter the viewport'
+  ? 'ChatTab opens at the first unloaded unread reply, tracks progress and jumps to latest'
   : scenario === 'timeline'
   ? 'continuous ChatTab prepends, preserves boundaries and handles live rollover while reading'
   : 'ChatTab streaming preserves DOM identity, selection and bottom following', {
@@ -32,7 +32,8 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
   let rejectSend = false
   let rollover = false
   let extraLive = false
-  const finalReplyTimes = scenario === 'unread' ? ['2026-03-01T00:00:00.000Z', '2026-03-01T00:01:00.000Z'] : undefined
+  const replyRows = [2, 14, 24, 29]
+  const finalReplyTimes = scenario === 'unread' ? replyRows.map((_, minute) => `2026-03-01T00:0${minute}:00.000Z`) : undefined
   const attentionAt = '2026-03-01T00:02:00.000Z'
   const runs = ['completed', 'failed'].map(status => ({ sessionId: 'cron:' + status, mode: 'task', executionStatus: status,
     automation: { jobId: 'daily', runId: status, name: 'Daily', startedAt: '2026-03-01T00:00:00Z', contextMode: 'fresh',
@@ -40,7 +41,7 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
     finalReplyTimes: status === 'completed' ? [attentionAt] : [],
   }))
   const initial = Array.from({length:30}, (_, i) => ({role:'assistant', content:'Current message '+i+'. '.repeat(40),
-    ...(finalReplyTimes && (i === 17 || i === 29) ? {timestamp:finalReplyTimes[i === 17 ? 0 : 1]} : {})}))
+    ...(finalReplyTimes && replyRows.includes(i) ? { timestamp: finalReplyTimes[replyRows.indexOf(i)] } : {})}))
   initial.push({role:'assistant',content:'',tool_calls:[{id:'current-tool-one',type:'function',function:{name:'exec',arguments:'{"script":"first tool"}'}}]} as never,
     {role:'tool',tool_call_id:'current-tool-one',content:'First tool result'} as never,
     {role:'assistant',content:'',reasoning_content:'Unique-current-tool-search-result',tool_calls:[{id:'current-tool-two',type:'function',function:{name:'exec',arguments:'{"script":"second tool"}'}}]} as never,
@@ -68,13 +69,15 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
           ]});
           const app = createApp({setup() {
             const sessionId = ref('');
+            const visible = ref(true);
+            window.__setVisible = value => { visible.value = value }
             watch(router.currentRoute, route => {
               if (route.name === 'chat') sessionId.value = route.params.sessionId || '';
             }, {immediate:true});
             return () => { const route = router.currentRoute.value;
               return h(Chat, {key:sessionId.value || 'draft', managed:true, projectId:route.params.projectId,
                 sessionId:sessionId.value, apiBase:location.origin + '/projects/' + route.params.projectId,
-                visible:true, style:'height:100vh',
+                visible:visible.value, style:'height:100vh',
                 knowledgeRequest:route.query.panel === 'knowledge' ? {entryId:route.query.entry} : undefined,
                 onPrepared:sessionId => router.replace({name:'chat',params:{projectId:route.params.projectId,sessionId}}),
                 onKnowledgeNavigation:(active, entry) => {
@@ -94,6 +97,7 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
         server.middlewares.use(async (request, response, next) => {
           const url = new URL(request.url!, 'http://127.0.0.1')
           const path = url.pathname
+          const historyStart = finalReplyTimes && !url.searchParams.has('historyFrom') ? 12 : 0
           const json = (value: unknown, status = 200) => {
             response.statusCode = status
             response.setHeader('Content-Type', 'application/json')
@@ -111,7 +115,7 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
           else if (path.endsWith('/input-delivery')) json([])
           else if (path.endsWith('/api/chat/session')) json({revision:(rollover?'b':'a').repeat(64), historyRevision:(rollover?'b':'a').repeat(64),
             metadataVersions:Object.fromEntries(['systemPrompt','tools','commandResults','decisionRecords'].map(field => [field,'c'.repeat(64)])),
-            data:{ chatId:'chat-one', segmentIndex:rollover?1:0, historyStart:0, commandResults:[], decisionRecords:[], history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, {role:'assistant',content:'New live answer'}, ...(extraLive ? old('Latest live') : [])] : initial, previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
+            data:{ chatId:'chat-one', segmentIndex:rollover?1:0, historyStart, commandResults:[], decisionRecords:[], history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, {role:'assistant',content:'New live answer'}, ...(extraLive ? old('Latest live') : [])] : initial.slice(historyStart), previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
           else if (path.endsWith('/static/layout.html')) {
             response.setHeader('Content-Type', 'text/html')
             response.end(html)
@@ -274,17 +278,46 @@ async function main(){
    return;
  }
  await win.loadURL(new URL('projects/a/chat/web:chat-one',process.env.PERSISTENCE_URL).href);
- await wait("document.body.innerText.includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
+ const bodyText = process.env.SCENARIO === 'unread' ? 'textContent' : 'innerText';
+ await wait('document.body.' + bodyText + ".includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
  if (process.env.SCENARIO === 'unread') {
    const readTimes = 'JSON.parse(localStorage.getItem("shadow.reply-reads.v1:"+JSON.stringify(["a","web:chat-one"])) || "[]")';
    await wait(readTimes + '.length > 0');
-   assert.deepEqual(await run(readTimes), ['2026-03-01T00:01:00.000Z'], 'only the visible final reply is read');
-   // Progressive history mounts a suffix first. Wait for prepends and their
-   // scroll restoration before moving the viewport to the older reply.
-   await wait("document.querySelectorAll('.chat-assistant').length >= 30");
-   await run("const c=document.querySelector('.chat-messages'); const older=[...c.querySelectorAll('.chat-assistant')].find(x=>x.textContent.includes('Current message 17')); older.scrollIntoView({block:'center',behavior:'instant'}); c.dispatchEvent(new Event('scroll'))");
-   await wait("older.getBoundingClientRect().top >= c.getBoundingClientRect().top && older.getBoundingClientRect().top < c.getBoundingClientRect().bottom");
-   await wait(readTimes + '.length === 2');
+   assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'], 'the visible suffix was not marked before paging')
+   await run("const c=document.querySelector('.chat-messages'); const divider=c.querySelector('.unread-divider'); const count=()=>document.querySelector('.timeline-latest.has-unread')?.textContent.trim();")
+   assert.equal(await run("divider.parentElement.textContent.includes('Current message 2.')"), true)
+   await wait("Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5 && count()?.startsWith('3')")
+   // Keep DOM connected, like an inactive cached pane. A programmatic scroll
+   // through later cards must not acknowledge them while hidden.
+   await run("window.__setVisible(false)")
+   await run("c.scrollTop=c.scrollHeight")
+   await run("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+   assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
+   await run("window.__setVisible(true)")
+   await wait("Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   await run("[...c.querySelectorAll('.chat-assistant')].find(el=>el.textContent.includes('Current message 14.')).scrollIntoView({block:'center',behavior:'instant'})")
+   await wait("count()?.startsWith('2')")
+   assert.equal(await run("divider===c.querySelector('.unread-divider')"), true)
+   await run("document.querySelector('.timeline-latest').click()")
+   await wait("!count() && c.scrollHeight-c.clientHeight-c.scrollTop < 2")
+   assert.ok((await run(readTimes)).includes('2026-03-01T00:03:00.000Z'))
+   assert.equal(await run("divider===c.querySelector('.unread-divider')"), true)
+   // Simulate an unread set appearing while the retained tab follows the tail.
+   await run("window.__setVisible(false)")
+   await run("localStorage.removeItem('shadow.reply-reads.v1:'+JSON.stringify(['a','web:chat-one'])); window.dispatchEvent(new StorageEvent('storage'))")
+   await wait("count()?.startsWith('4')")
+   await run("window.__setVisible(true)")
+   await wait("count()?.startsWith('3') && Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
+   // Browser-tab visibility changes independently of the workbench pane.
+   await run("document.querySelector('.timeline-latest').click()")
+   await wait("!count() && c.scrollHeight-c.clientHeight-c.scrollTop < 2")
+   await run("Object.defineProperty(document, 'hidden', { configurable:true, value:true }); document.dispatchEvent(new Event('visibilitychange'))")
+   await run("localStorage.removeItem('shadow.reply-reads.v1:'+JSON.stringify(['a','web:chat-one'])); window.dispatchEvent(new StorageEvent('storage'))")
+   await wait("count()?.startsWith('4')")
+   await run("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+   await wait("count()?.startsWith('3') && Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
    console.log('TIMELINE_SMOKE_OK');
    return;
  }

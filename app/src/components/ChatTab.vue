@@ -51,7 +51,7 @@
         <button v-if="embedded && executionParent" @click="close(); inspectExecution(executionParent.sessionId)">{{ t('Back to owning execution') }}</button>
         <details v-if="historyMarkers.length && conversationDocumentVisible" class="mobile-history">
           <summary>{{ t('Message history') }}</summary>
-          <MessageHistoryRail list :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && chatRouteActive" @navigate="browseHistory(); close()" />
+          <MessageHistoryRail list :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && chatRouteActive" @navigate="takeOverReading(); browseHistory(); close()" />
         </details>
       </template>
     </template>
@@ -105,12 +105,12 @@
 
         <!-- Messages -->
         <div :id="domId('conversation-panel')" class="chat-history" :class="{ 'has-history-rail': !mobileLayout }" role="region" :aria-label="t('Conversation history')" :aria-busy="loadingHistory">
-        <div ref="messagesContainer" class="chat-messages" tabindex="-1" @click="openConversationLink" @keydown="previewImageKeydown" @scroll="trackHistoryScroll">
+        <div ref="messagesContainer" class="chat-messages" tabindex="-1" @click="openConversationLink" @keydown="previewImageKeydown" @scroll="trackHistoryScroll" @wheel.passive="takeOverReading" @touchmove.passive="takeOverReading">
           <ChannelGroupContext v-if="/^(qq:|feishu:|bot:)/.test(activeSessionId) && !viewingPhysicalId" :key="activeSessionId" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :group-key="activeSession?.channelAddress ? serviceGroupKey(activeSession.channelAddress) : undefined" :session-id="activeSessionId" :active="visible && chatRouteActive" />
           <ChannelInboxNotice v-if="activeSession?.channelSource" :source="activeSession.channelSource" />
           <div class="chat-message-list">
           <div v-if="!viewingPhysicalId && (currentHistoryStart > 0 || oldestPhysicalId)" class="timeline-older">
-            <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="prependOlderSegment">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
+            <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="takeOverReading(); prependOlderSegment()">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
             <span v-if="loadingHistory" class="sr-only" role="status">{{ t('Loading older messages…') }}</span>
           </div>
@@ -135,6 +135,7 @@
           </details>
           <template v-for="{ msg, idx } in presentationRows" :key="historyRowKey({ msg, idx })">
           <div v-if="msg.liveView || toolActivity.has(idx) || inlineExecutions.entries.has(idx) || messageActions.entries.has(idx) || inputQuestions.entries.has(idx) || askRounds.entries.has(idx) || !(msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt) || ioAfter.get(idx)?.length" class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+            <div v-if="unreadBoundary && !viewingPhysicalId && isReplyAt(msg, unreadBoundary)" class="unread-divider" role="separator" :aria-label="t('Unread replies')">{{ t('Unread replies') }}</div>
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
@@ -285,10 +286,12 @@
           <p v-if="ioError" class="composer-error" role="alert">{{ t('Capture requests:') }} {{ ioError }}</p>
           </div>
         </div>
-        <div v-if="historyBrowsing && !viewingPhysicalId" class="timeline-latest-anchor"><HoverInfo :text="t('Return to latest')" v-slot="{ triggerProps }">
-          <button v-bind="triggerProps" type="button" class="timeline-latest" :aria-label="t('Return to latest')" @click="returnToLatest"><span class="i-lucide-arrow-down" aria-hidden="true" /></button>
+        <div v-if="(historyBrowsing || unreadCount) && !viewingPhysicalId" class="timeline-latest-anchor"><HoverInfo :text="t('Return to latest')" v-slot="{ triggerProps }">
+          <button v-bind="triggerProps" type="button" class="timeline-latest" :class="{ 'has-unread': unreadCount }" :aria-label="unreadCount ? t('{count} unread · Return to latest', { count: unreadCount }) : t('Return to latest')" @click="returnToLatest">
+            <span class="i-lucide-arrow-down" aria-hidden="true" />{{ unreadCount ? t('{count} unread', { count: unreadCount }) : '' }}
+          </button>
         </HoverInfo></div>
-        <MessageHistoryRail v-if="!mobileLayout" :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && conversationDocumentVisible && chatRouteActive" @navigate="browseHistory" />
+        <MessageHistoryRail v-if="!mobileLayout" :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && conversationDocumentVisible && chatRouteActive" @navigate="takeOverReading(); browseHistory()" />
         </div>
       </template>
     </div>
@@ -678,7 +681,7 @@ import AutomationResultMessage from './AutomationResultMessage.vue'
 import { automationResult } from '../automation-result.ts'
 import { provideModelSelection, useModelSelection } from '../model-selection.ts'
 import { isRecord, type SidebarSession } from '../folders-sidebar.ts'
-import { unreadAutomationResult, unreadReplies, vReplyRead } from '../reply-reads.ts'
+import { markReplyRead, unreadAutomationResult, unreadReplies, vReplyRead } from '../reply-reads.ts'
 import { liveProjectId, useLiveClientPool } from '../composables/useLiveClient.ts'
 import { timelineCanPrepend, retainTimelineRollover, timelineBoundaryPositions, reconcileTimelineKeys, mergeLiveHistoryAppend, limitFollowingTimeline, type TimelineSegment } from '../conversation-timeline.ts'
 import { useChatResourceStore } from '../stores/chat.ts'
@@ -1755,15 +1758,28 @@ function deliveryLabel(status: BubbleDelivery): string {
   }
 }
 
-const canReadReplies = computed(() => paneActive.value && conversationDocumentVisible.value && chatRouteActive.value && !diagnosisOpen.value)
-const pendingReads = computed(() => canReadReplies.value ? unreadReplies(activeSession.value) : undefined)
+const pageVisible = ref(!document.hidden)
+function pageVisibilityChanged() { pageVisible.value = !document.hidden }
+document.addEventListener('visibilitychange', pageVisibilityChanged)
+onUnmounted(() => document.removeEventListener('visibilitychange', pageVisibilityChanged))
+const canReadReplies = computed(() => pageVisible.value && paneActive.value && conversationDocumentVisible.value && chatRouteActive.value && !diagnosisOpen.value)
+const pendingReads = computed(() => unreadReplies(activeSession.value))
+const ordinaryConversation = computed(() => !props.inspection && !props.automationRun && !isExecution.value && !isDedicatedRun(activeSession.value))
+const unreadCount = computed(() => ordinaryConversation.value ? pendingReads.value.size : 0)
+const unreadBoundary = ref<string>()
+const opening = ref<'loading' | 'pending' | 'seeking' | 'blocked' | 'reading'>('loading')
+const allowRead = computed(() => canReadReplies.value && !viewingPhysicalId.value && !loadingHistory.value
+  && !searchOpen.value && opening.value === 'reading')
+function isReplyAt(msg: ChatMsg, time: string) {
+  return msg.role === 'assistant' && !msg.event && !msg.liveView && msg.timestamp === time
+}
 // Successful runs use the exact final message timestamp as usual. A failed
 // run may have only a status card, with no assistant reply to observe.
-const pendingFailure = computed(() => canReadReplies.value && runResult.value?.run.status === 'failed'
+const pendingFailure = computed(() => allowRead.value && runResult.value?.run.status === 'failed'
   ? unreadAutomationResult(activeSession.value) : undefined)
 function replyReadTarget(msg: ChatMsg) {
-  if (msg.role !== 'assistant' || msg.event || msg.liveView || !msg.timestamp) return
-  const key = pendingReads.value?.get(msg.timestamp)
+  if (!allowRead.value || msg.role !== 'assistant' || msg.event || msg.liveView || !msg.timestamp) return
+  const key = pendingReads.value.get(msg.timestamp)
   if (key) return { key, time: msg.timestamp }
 }
 
@@ -1852,6 +1868,11 @@ function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physi
   currentTimelinePrevious = previousId
   currentTimelinePhysicalId = physicalId
   currentHistoryStart.value = start
+  if (opening.value === 'loading') opening.value = 'pending'
+  // On reactivation the summary can already include a reply not yet in the
+  // cached history. Retry its reveal when the live snapshot catches up.
+  if (opening.value === 'blocked' && unreadBoundary.value
+    && items.some(item => isReplyAt(item, unreadBoundary.value!))) opening.value = 'seeking'
   if (!historyBrowsing.value) pruneFollowingTimeline()
   const anchorContext = `${activeSessionId.value}:${viewingPhysicalId.value ?? ''}:${route.fullPath}`
   const anchorVersion = historyScrollVersion
@@ -1912,6 +1933,12 @@ function pruneFollowingTimeline(): void {
   messages.value = [...retained.flatMap(segment => segment.messages), ...current]
 }
 function returnToLatest(): void {
+  if (unreadCount.value && canReadReplies.value && !viewingPhysicalId.value) {
+    const latest = [...pendingReads.value].at(-1)
+    if (latest) markReplyRead(latest[1], latest[0])
+  }
+  takeOverReading()
+  historyScrollVersion++
   conversationSearch.value?.close()
   pruneFollowingTimeline()
   historyBrowsing.value = false
@@ -2755,6 +2782,9 @@ async function sessionsDeleted(ids: string[]): Promise<void> {
 }
 
 function resetConversation(): void {
+  opening.value = 'loading'
+  unreadBoundary.value = undefined
+  attemptedWindows.clear()
   deletion.value = undefined
   activeAsk.value = null
   inlineConfirmation.value = null
@@ -3074,6 +3104,7 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     if (historyRequest === controller) {
       historyRequest = undefined
       loadingHistory.value = false
+      historySettled.value++
       if (!background || followBottom) scrollToBottom()
       resumeHistory()
     }
@@ -3129,6 +3160,7 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     if (historyRequest === controller) {
       historyRequest = undefined
       loadingHistory.value = false
+      historySettled.value++
       if (!background || followBottom) scrollToBottom()
       drainSocketHistory()
     }
@@ -3146,6 +3178,7 @@ async function selectHistorySegment(id: string | null, newer: (string | null)[])
 
 async function viewPreviousSegment(): Promise<void> {
   if (loadingHistory.value) return
+  takeOverReading()
   if (!viewingPhysicalId.value && canLoadOlder.value) await prependOlderSegment()
   else if (viewingPhysicalId.value && previousPhysicalId.value) await loadHistoricalSegment(previousPhysicalId.value, 'previous')
   else automationConversation.value?.previous()
@@ -3323,6 +3356,7 @@ async function loadSearchEntries(signal: AbortSignal): Promise<ConversationSearc
 
 async function revealSearchMatch(match: ConversationSearchMatch, query: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
+  takeOverReading()
   browseHistory()
   const segment = searchSegments.find(item => item.id === match.entry.segmentId)
   if (!segment) throw new Error(t('This search result is no longer available. Retry search.'))
@@ -3829,6 +3863,7 @@ async function sendMessage(overrideContent?: string, opts?: {
   }
   if (providerBlocksSubmission(providerNotice.value, false, !!opts?.queue)) return
   const followUp = requestBusy.value
+  takeOverReading()
   historyBrowsing.value = false
   historyLeftBottom = false
   submittingMessage.value = true
@@ -4067,6 +4102,68 @@ function flushStreamingTool(): void {
 let retainedHistoryScrollTop = 0
 watch([activeSessionId, viewingPhysicalId], () => { retainedHistoryScrollTop = 0 }, { flush: 'sync' })
 
+// Never observe the progressively mounted tail while finding the opening
+// boundary. Its timestamp belongs to this visit, not to the shrinking unread set.
+const attemptedWindows = new Set<string>()
+const historySettled = ref(0)
+// A retained tab can receive many replies while hidden. Re-arm before Vue
+// binds the old tail, but never displace a reader browsing older history.
+watch(canReadReplies, visible => {
+  if (!visible) {
+    if (opening.value === 'seeking') attemptedWindows.clear()
+    return
+  }
+  if (opening.value === 'reading' && !historyBrowsing.value && !searchOpen.value && !viewingPhysicalId.value && unreadCount.value) {
+    attemptedWindows.clear()
+    opening.value = 'pending'
+  }
+}, { flush: 'sync' })
+function takeOverReading(): void {
+  opening.value = 'reading'
+}
+watch([opening, canReadReplies, () => !!activeSession.value, messagesContainer, loadingHistory,
+  historySettled, searchOpen, viewingPhysicalId, () => route.fullPath], async (_, __, onCleanup) => {
+  if (opening.value !== 'pending' && opening.value !== 'seeking') return
+  const container = messagesContainer.value
+  if (!container || !canReadReplies.value || !activeSession.value || searchOpen.value || viewingPhysicalId.value) return
+  if (opening.value === 'pending') {
+    const first = unreadCount.value ? pendingReads.value.keys().next().value : undefined
+    if (!first) { takeOverReading(); return }
+    unreadBoundary.value = first
+    browseHistory()
+    opening.value = 'seeking'
+    return
+  }
+  if (historyRequest || loadingHistory.value) return
+  const time = unreadBoundary.value!
+  const index = messages.value.findIndex(message => isReplyAt(message, time))
+  if (index < 0) {
+    // Reuse normal bounded paging. Missing/deleted replies, errors and a
+    // non-advancing cursor must not silently read the latest visible cards.
+    const windowKey = JSON.stringify([currentTimelinePhysicalId, currentHistoryStart.value, oldestPhysicalId.value])
+    const newestTimestamp = messages.value.findLast(message => !!message.timestamp)?.timestamp
+    if (!canLoadOlder.value || attemptedWindows.has(windowKey)
+      || newestTimestamp && Date.parse(time) > Date.parse(newestTimestamp)) {
+      opening.value = 'blocked'
+      return
+    }
+    attemptedWindows.add(windowKey)
+    void prependOlderSegment()
+    return
+  }
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const revealed = await revealHistoryIndex(index, controller.signal)
+  if (controller.signal.aborted || opening.value !== 'seeking' || !canReadReplies.value) return
+  const divider = revealed && container.querySelector<HTMLElement>('.unread-divider')
+  if (!divider) { opening.value = 'blocked'; return }
+  container.scrollTop += divider.getBoundingClientRect().top - container.getBoundingClientRect().top - 12
+  progressiveScrollTop = retainedHistoryScrollTop = container.scrollTop
+  historyLeftBottom = container.scrollHeight - container.clientHeight - container.scrollTop > 1
+  historyBrowsing.value = historyLeftBottom
+  takeOverReading()
+})
+
 function browseHistory(): void {
   historyScrollVersion++
   historyBrowsing.value = true
@@ -4076,7 +4173,7 @@ function browseHistory(): void {
 function trackHistoryScroll(): void {
   // Replacing the loading skeleton/history can emit scroll events before the
   // final bottom jump. Those layout events are not deliberate history browsing.
-  if (loadingHistory.value || !progressiveActive()) return
+  if (loadingHistory.value || !progressiveActive() || opening.value === 'seeking') return
   const container = messagesContainer.value
   if (!container) return
   const movedUp = container.scrollTop + 1 < retainedHistoryScrollTop
@@ -4762,6 +4859,10 @@ function resendLastMessage() {
 .timeline-latest { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--c-border); background: var(--c-bg-card); color: var(--c-text-secondary); cursor: pointer; }
 .timeline-latest > span { width: 16px; height: 16px; }
 .timeline-latest:hover { background: var(--c-bg-muted); color: var(--c-text); }
+.unread-divider { display: flex; align-items: center; gap: 10px; margin-block: 6px; color: var(--c-info); font-size: 12px; font-weight: 500; }
+.unread-divider::before, .unread-divider::after { content: ''; flex: 1; border-top: 1px solid var(--c-selection-border); }
+.timeline-latest.has-unread { display: flex; align-items: center; gap: 6px; width: auto; padding-inline: 10px; background: var(--c-bg-card); color: var(--c-primary); border-color: var(--c-selection-border); font-size: 13px; font-variant-numeric: tabular-nums; }
+.timeline-latest.has-unread:hover { background: var(--c-selection-bg); color: var(--c-primary-hover); }
 .timeline-latest:focus-visible, .timeline-older button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 @container (max-width: 700px) { .timeline-latest-anchor { right: 12px; } .has-history-rail .timeline-latest-anchor { right: 40px; } .timeline-latest { width: 44px; height: 44px; } .timeline-older button { min-height: 44px; } }
 @media (pointer: coarse) { .timeline-latest { width: 44px; height: 44px; } .timeline-older button { min-height: 44px; } }

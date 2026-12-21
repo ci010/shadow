@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import type { WebSocket } from 'ws'
 import { RealtimeHub } from './hub.ts'
+import { SessionReadThrough } from '../sessions/read-through.ts'
 import { isRealtimeTopic, realtimeTopicKey } from './protocol.ts'
 import { parseRealtimeSubscription } from './subscription.ts'
 import { projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
@@ -88,6 +89,23 @@ test('subscribe ack contains authoritative snapshot, subsequent summary/io chang
     socket.subscribe(2, [summary, runs], true)
     assert.equal((await socket.frame()).projections[0].snapshot.event, 'snapshot')
   } finally { f.hub.close() }
+})
+
+test('read-through metadata pushes the same owner progress to both authorized summary subscribers', async () => {
+  const sessionId = 'web:shared'
+  const at = '2026-01-01T00:00:00.000Z'
+  const state = { sessionId, finalReplyTimes: [at] }
+  const progress = new SessionReadThrough(':memory:', id => f.publisher.invalidateSessions(id, undefined, ['metadata']))
+  const f = fixture(() => ({ sessions: [{ ...state, readThrough: progress.snapshot().get(sessionId) }] }))
+  try {
+    const clients = [f.open(), f.open()]
+    for (const client of clients) {
+      client.subscribe(1, [summary])
+      assert.deepEqual((await client.frame()).projections[0].snapshot.data.sessions, [state])
+    }
+    progress.advance(state, at)
+    for (const client of clients) assert.deepEqual((await client.frame()).payload.upsert, [{ ...state, readThrough: at }])
+  } finally { f.hub.close(); progress.close() }
 })
 
 test('snapshot races retry at a mutation watermark and reconnect always resnapshots even after journal expiry', async () => {

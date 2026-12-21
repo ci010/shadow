@@ -17,7 +17,9 @@ test('known session summaries patch the complete graph without dropping other ro
   const request: typeof fetch = async input => {
     const url = new URL(String(input)); urls.push(url)
     const value = graph(); value.sessions[0].title = title
-    if (title === 'Updated') Object.assign(value.sessions[0], { finalReplyTimes: ['2026-03-01T00:00:00.000Z'] })
+    if (title === 'Updated') Object.assign(value.sessions[0], {
+      finalReplyTimes: ['2026-03-01T00:00:00.000Z'], readThrough: '2026-03-01T00:00:00.000Z',
+    })
     const query = url.searchParams.get('sessionIds')
     if (!query) return Response.json(value)
     const ids = JSON.parse(query) as string[]
@@ -34,7 +36,8 @@ test('known session summaries patch the complete graph without dropping other ro
   assert.deepEqual(JSON.parse(urls[1].searchParams.get('sessionIds')!), ['web:root'])
   assert.equal(updated.find(row => row.sessionId === 'web:root')?.title, title)
   assert.deepEqual(updated.find(row => row.sessionId === 'web:root')?.finalReplyTimes, ['2026-03-01T00:00:00.000Z'])
-  assert.equal(urls.length, 2, 'reply timestamps are not a topology change')
+  assert.equal(updated.find(row => row.sessionId === 'web:root')?.readThrough, '2026-03-01T00:00:00.000Z')
+  assert.equal(urls.length, 2, 'reply timestamps and read progress are not topology changes')
   assert.equal(updated.find(row => row.sessionId === 'web:child')?.contextParentSessionId, 'web:root')
   assert.equal(updated.length, 2)
   loader.invalidate({ event: 'invalidate', sessionId: 'web:root', changes: ['metadata', 'activity', 'work', 'background-tasks', 'scheduled-tasks'] })

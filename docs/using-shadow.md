@@ -109,7 +109,9 @@ does not wake the recipient.
 
 ## Unread replies
 
-The conversation list shows how many final assistant replies you haven't seen. Even a partial view of a reply card marks that reply read. Opening a conversation doesn't clear replies outside the viewport, and hidden tabs, streaming previews and tool activity don't count. The list tracks the latest 100 final replies per conversation starting with this feature; it doesn't backfill older history. Read receipts stay in this browser or desktop profile and aren't synced across devices.
+The conversation list counts final assistant replies after your last read position, tracking the latest 100 per conversation. Opening a chat with unread replies takes you to the first unread reply. As you read down, seeing a reply marks it and all earlier replies read. Use the unread count button to jump to the latest reply and clear the backlog. Scrolling back never restores unread counts. Hidden tabs, streaming previews and tool activity don't count.
+
+Main saves reading progress and shares it with connected clients, including Child. If two clients read different amounts, the furthest position wins. On upgrade, the newest locally read reply still in the conversation's tracked history becomes that client's starting position. Fresh scheduled runs below keep separate, local result receipts.
 
 For a scheduled automation that starts a fresh conversation each time, ask Shadow to show every report, show only failures, or flag results that meet a condition (for example, “Only show me new issues that need a release decision”). [Attention](tools-and-automations.md#scheduled-conversations) is off by default. Each Project groups the latest 100 flagged results per automation into one shortcut in **Pick up a conversation**. Its count is the number of unseen results. Selecting it opens the newest unread run, not necessarily the last run. Seeing that result card marks only that run read. The shortcut disappears when the count reaches zero; the runs remain in automation history.
 

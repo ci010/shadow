@@ -98,6 +98,7 @@ import IoHost from './components/io/IoHost.vue'
 import { createIoBridge, ioBridgeKey } from './io/bridge.ts'
 import { projectChatLocation } from './projects.ts'
 import { projectBase } from './api-url.ts'
+import { connectReplyReads } from './reply-reads.ts'
 import { startFrontendLog } from './frontend-log.ts'
 import { watchFrontendLogScope } from './frontend-log-scope.ts'
 import { useLiveClientPool } from './composables/useLiveClient.ts'
@@ -137,6 +138,7 @@ const resolvedBase = computed(() => installationContext.value.apiBase)
 {
   const stop = watch(resolvedBase, (base, _previous, cleanup) => {
     const live = livePool.client(base)
+    cleanup(connectReplyReads(base))
     cleanup(startPresence(base, window, document, window.shadowDesktop?.presence, fetch, report =>
       live.reportPresence?.(typeof route.params.projectId === 'string' ? route.params.projectId : 'default', report) ?? false))
   }, { immediate: true })

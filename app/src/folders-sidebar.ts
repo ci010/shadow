@@ -34,6 +34,7 @@ export interface SidebarSession {
   lastActivityAt?: string
   lastUserMessageAt?: string
   finalReplyTimes?: string[]
+  readThrough?: string
   description?: string
   folderId?: string
   touchedFolderIds?: string[]
@@ -182,6 +183,9 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
     return {
       sessionId: session.sessionId,
       projectId: session.projectId as string | undefined,
+      ...(typeof session.readThrough === 'string' && session.readThrough.length === 24
+        && Number.isFinite(Date.parse(session.readThrough)) && new Date(session.readThrough).toISOString() === session.readThrough
+        ? { readThrough: session.readThrough } : {}),
       ...(Array.isArray(session.finalReplyTimes) && session.finalReplyTimes.length <= 100
         && session.finalReplyTimes.every(time => typeof time === 'string' && time.length <= 32 && Number.isFinite(Date.parse(time)))
         ? { finalReplyTimes: [...new Set<string>(session.finalReplyTimes)] } : {}),

@@ -3266,6 +3266,16 @@ close. Markdown image affordances are added after sanitization and support
 Enter/Space. Switching conversation, history segment, or active pane dismisses
 the preview; background message updates do not.
 
+Ordinary conversation badges count indexed final replies newer than `readThrough`.
+Main stores the shared Web owner's furthest observed reply per logical session in
+Project state (`session-read-through.sqlite`), independently of JSONL or SQLite
+session snapshots. The Project-scoped `POST /api/sessions/:key/read-through`
+accepts only a timestamp in that session's bounded `finalReplyTimes` index. A
+forward change invalidates metadata for the existing summary subscribers; it
+is not a completed turn. Renderers coalesce writes, retry temporary failures and
+import only matching local receipts. Fresh automation results remain independent
+local per-run receipts, including failures without an assistant reply.
+
 Notification sounds are owned once by the renderer application, not by individual
 chat panes or Electron business logic. After a user gesture unlocks Web Audio,
 the monitor observes the shared project catalog and session snapshots across

@@ -9,6 +9,7 @@ import { compress } from 'hono/compress'
 import { navigationSummary } from './summary-navigation.ts'
 import { createSummaryResponder } from './summary-delta.ts'
 import { SummaryRowCache } from './summary-read-model.ts'
+import type { SessionReadThrough } from './read-through.ts'
 import { readonlyHistorySnapshot } from './history-snapshot.ts'
 import { readLogicalConversationHistory } from './conversation-history.ts'
 import { projectHistoryMessages } from '../shared/history-wire.ts'
@@ -185,6 +186,7 @@ async function sessionFileBase(
 
 /** The same bounded DTO builder backs HTTP and trusted realtime projections. */
 export function createSessionInventoryReader(sessions: SessionManager, options: {
+  readProgress?: SessionReadThrough
   cron?: Pick<CronService, 'listJobs'> & Partial<Pick<CronService, 'nextJobRun'>>
   backgroundTasks?: Pick<BackgroundTaskManager, 'listTasks'>
   sidebarConnections?: () => ReadonlyArray<{ id: string; platform: string }>
@@ -214,6 +216,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       && (!selected || selected.has(state.sessionId))) : []
     const list = summary ? states.map(state => sessions.historySessionSummary(state))
       : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
+    const readProgress = options.readProgress?.snapshot()
     const statesById = new Map(states.map(state => [state.sessionId, state]))
     if (summary && !selected) summaryRows.retain(new Set(statesById.keys()))
 
@@ -301,7 +304,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       const navigationAutomation = graphAutomation(automation, !state?.statePersistence || !!state.automationCallerSettled)
       const executionInference = execution.mode === 'session' ? undefined : state?.executionInference
       const touchedFolderIds = state?.touchedFolderIds?.length ? state.touchedFolderIds : undefined
-      const fingerprint = summary ? [state && stateIdentities.get(state), { ...session, automation: navigationAutomation }, execution, namedTitle,
+      const readThrough = readProgress?.get(session.sessionId)
+      const fingerprint = summary ? [state && stateIdentities.get(state), readThrough, { ...session, automation: navigationAutomation }, execution, namedTitle,
         discordChannel, inferenceOverrides, inferenceDefaults, executionInference, touchedFolderIds, state?.lastUserMessageAt,
         cronTargets.has(session.sessionId), backgroundOwners.has(session.sessionId), contextParentSessionId] : undefined
       const cached = summary ? summaryRows.get(session.sessionId, fingerprint) : undefined
@@ -338,9 +342,11 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         lastActivityAt: state?.lastActivityAt ?? session.lastActivityAt ?? null,
         lastUserMessageAt: state?.lastUserMessageAt,
         finalReplyTimes: session.finalReplyTimes,
+        readThrough,
         contextParentSessionId,
       } : {
         ...session,
+        readThrough,
         ...execution,
         // The renderer prioritizes name over title, so bound both preview fields.
         name: graphTitle(session.name),
@@ -420,6 +426,7 @@ export function sessionsApiPlugin(
     authorizeContext?: (request: Request) => boolean | Promise<boolean>
     authorizeRename?: (request: Request) => boolean | Promise<boolean>
     authorizeOwnerDecision?: (request: Request) => boolean | Promise<boolean>
+    readProgress?: SessionReadThrough
   } = {},
 ): GatewayPlugin {
   const summaryResponse = createSummaryResponder(undefined, undefined, true)
@@ -436,7 +443,9 @@ export function sessionsApiPlugin(
       const key = c.req.param('key') ?? ''
       // Source editing checks historical access itself after the bounded PUT body.
       if (/^\/api\/sessions\/[^/]+\/(?:workspace\/)?files\/source$/.test(c.req.path)) return next()
-      const historicalRead = c.req.method === 'GET' || c.req.method === 'HEAD'
+      // Progress writes only touch the owner's read model, never activate archived sessions.
+      const markRead = c.req.method === 'POST' && /^\/api\/sessions\/[^/]+\/read-through$/.test(c.req.path)
+      const historicalRead = markRead || c.req.method === 'GET' || c.req.method === 'HEAD'
       if ((sessions?.projectId || /^\/api\/sessions\/[^/]+\/workspace\//.test(c.req.path)) && sessions && !(historicalRead ? await sessions.readSessionState(key) : sessions.getSessionState(key))) {
         return c.json({ error: 'session_not_found' }, 404)
       }
@@ -450,6 +459,17 @@ export function sessionsApiPlugin(
         }
       }
       return next()
+    })
+    app.post('/api/sessions/:key/read-through', async c => {
+      if (!await options.authorizeOwnerDecision?.(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)
+      if (!sessions || !options.readProgress) return c.json({ error: 'sessions_unavailable' }, 501)
+      const body = z.object({ readThrough: z.string().length(24) }).strict().safeParse(await c.req.json().catch(() => null))
+      if (!body.success) return c.json({ error: 'invalid_read_through' }, 400)
+      const state = await sessions.readSessionState(c.req.param('key'))
+      if (!state) return c.json({ error: 'session_not_found' }, 404)
+      const readThrough = options.readProgress.advance(state, body.data.readThrough)
+      if (!readThrough) return c.json({ error: 'invalid_read_through' }, 400)
+      return c.json({ readThrough })
     })
     app.post('/api/sessions/:key/input-delivery/:requestId/send-now', async c => {
       if (!await options.authorizeOwnerDecision?.(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)

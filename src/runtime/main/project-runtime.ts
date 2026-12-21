@@ -275,6 +275,7 @@ import { parseModelSpec } from '../../providers/aggregated.ts'
 import { MODEL_CONTEXT_WINDOWS, resolveContextWindow } from '../../providers/model-registry.ts'
 import { providerPlugin } from '../../providers/routes.ts'
 import { sessionsApiPlugin, createSessionInventoryReader } from '../../sessions/routes.ts'
+import { SessionReadThrough } from '../../sessions/read-through.ts'
 import { sessionDiagnosisPlugin } from '../../sessions/diagnosis-routes.ts'
 import { SearchTool } from '../../tools/search.ts'
 import { createLiveWebSearchTool } from '../../tools/web-provider.ts'
@@ -2392,7 +2393,10 @@ export async function createProjectRuntime(
     importTool.registerBuiltin(tool.name, tool)
     channelToolMap.set(tool.name, tool)
   }
-  const readSessionInventory = createSessionInventoryReader(sessions, { backgroundTasks, cron: cronService,
+  const readProgress = new SessionReadThrough(projectStoragePath(workspace, 'state', 'session-read-through.sqlite'),
+    sessionId => realtime.invalidateSessions(sessionId, undefined, ['metadata']))
+  cleanup.push(() => readProgress.close())
+  const readSessionInventory = createSessionInventoryReader(sessions, { readProgress, backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {
     switch (topic.kind) {
@@ -2500,7 +2504,7 @@ export async function createProjectRuntime(
       assertAccess: id => sessions.assertFolderAccess(id),
     }),
     topicsPlugin(topics, dependencies.authorize),
-    sessionsApiPlugin(sessions, { backgroundTasks, cron: cronService,
+    sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService,
       sidebarConnections: () => botStore.list(),
       recall: () => stats.recall.usageSummary(stats.complete),
       authorizeContext: dependencies.authorize, authorizeRename: dependencies.authorize, authorizeOwnerDecision: dependencies.authorize }),
@@ -2598,6 +2602,7 @@ export async function createProjectRuntime(
       () => viewerCapture?.close(),
       () => evalBridge.shutdown(),
       () => { conventions.close(); initiatives.close() },
+      () => readProgress.close(),
       () => skillRecall.close(),
       () => stats.close(),
       () => sessionStore.close?.(),
