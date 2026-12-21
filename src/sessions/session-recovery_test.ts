@@ -17,6 +17,7 @@ import { sessionsApiPlugin } from './routes.ts'
 import type { SessionMessageInput, SessionTurnFact } from './input.ts'
 import type { SessionState, SessionStore, StoredMessage } from './session-store.ts'
 import { hasNoAdmittedUserInput } from './response-context.ts'
+import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 import { ProviderTransportError } from '../providers/provider.ts'
 import { CopilotAuthError } from '../providers/copilot.ts'
 import { parseSessionRecovery } from './session-store.ts'
@@ -462,7 +463,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 
-  test(`${Store.name}: repeated failed continuations do not change API context or persisted messages`, async () => {
+  test(`${Store.name}: failed continuations append one diagnostic per failure without replaying input`, async () => {
     await withTempWorkspace(async workspace => {
       const store: SessionStore = new Store(join(workspace, 'sessions'))
       await store.init()
@@ -473,17 +474,29 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await f.sessions.deliver(id, input('original'))
         await waitFor(() => f.calls.length === 1)
         const before = await Array.fromAsync(store.readSessionLog(physicalSessionId(f.sessions.getSessionState(id)!)))
+        const diagnostics: ChatMessage[] = []
+        const eventTags = new Set<string>()
         for (let attempt = 0; attempt < 3; attempt++) {
           f.calls[attempt].reject(new Error('Synthetic API failure'))
           await waitFor(() => !!f.sessions.getSessionRecovery(id))
           const recovery = f.sessions.getSessionRecovery(id)!
           assert.equal((await post(f.app, id, 'resume', { recoveryId: recovery.id })).status, 202)
           await waitFor(() => f.calls.length === attempt + 2)
-          assert.deepEqual(f.calls[attempt + 1].messages, f.calls[0].messages)
+          const messages = f.calls[attempt + 1].messages
+          const diagnostic = messages.at(-1)!
+          assert(isRuntimeContextEvent(diagnostic) && Array.isArray(diagnostic.content))
+          const [tag, payload] = diagnostic.content
+          assert(tag?.type === 'text' && payload?.type === 'text')
+          assert.match(tag.text, /type="runtime-context-provider-failure"/)
+          assert.match(payload.text, /Synthetic API failure/)
+          eventTags.add(tag.text)
+          assert.equal(eventTags.size, attempt + 1, 'Each failure has its own event ID')
+          diagnostics.push(diagnostic)
+          assert.deepEqual(messages, [...f.calls[0].messages, ...diagnostics])
           const records = await Array.fromAsync(store.readSessionLog(physicalSessionId(f.sessions.getSessionState(id)!)))
-          assert.deepEqual(records.filter(record => record.type !== 'model_usage'), before)
+          assert.deepEqual(records.filter(record => record.type !== 'model_usage'), [...before, ...diagnostics])
           const usage = records.filter(record => record.type === 'model_usage')
-          assert.equal(usage.length, attempt + 1, 'Each failed call records its unknown usage without adding a message')
+          assert.equal(usage.length, attempt + 1, 'Each failed call records its unknown usage once')
           assert.equal(new Set(usage.map(record => record.id)).size, usage.length)
           for (const record of usage) {
             assert.equal(record.sessionId, id)
