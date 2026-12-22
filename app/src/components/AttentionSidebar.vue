@@ -173,13 +173,13 @@ const recent = computed(() => {
   return list.map(row => {
     if ('jobId' in row) return row
     const { projectId, sessionId, label } = row
-    return {
-      key: JSON.stringify([projectId, `chat:${sessionId}`]), id: `chat:${sessionId}`, projectId,
-      sessionIds: [sessionId], title: label, purpose: '', pinned: false, hidden: false,
-      source: row === appended ? undefined : 'recent' as const,
-    } satisfies AttentionDirection & { source?: 'recent' }
+    return { ...directChat(projectId, sessionId, label), source: row === appended ? undefined : 'recent' as const }
   })
 })
+function directChat(projectId: string, sessionId: string, title: string): AttentionDirection {
+  const id = `chat:${sessionId}`
+  return { key: JSON.stringify([projectId, id]), id, projectId, sessionIds: [sessionId], title, purpose: '', pinned: false, hidden: false }
+}
 const ranked = computed(() => rankAttention([...readers.values()].map(reader => {
   const input = reader.input.value
   return { ...input, directions: input.directions.filter(d => !preferences.get(JSON.stringify([input.projectId, d.id]))?.saved) }
@@ -234,6 +234,20 @@ function edit(item: AttentionDirection) {
   editing.value = editing.value === item.key ? '' : item.key
   draft.value = item.title
 }
+// Resolve against Attention's live inventory, even for older chats outside
+// the four recommended shortcuts. Missing or ineligible chats have no action.
+function pinned(projectId: string, sessionId: string) {
+  if (!chats.value.get(projectId)?.has(sessionId)) return undefined
+  const pref = preferences.get(JSON.stringify([projectId, `chat:${sessionId}`]))
+  return !!pref?.pinned && !pref.hidden
+}
+function togglePin(projectId: string, sessionId: string) {
+  const current = pinned(projectId, sessionId)
+  if (current === undefined) return
+  const chat = chats.value.get(projectId)?.get(sessionId)
+  if (chat) change(directChat(projectId, sessionId, chat.label), { pinned: !current, hidden: false })
+}
+defineExpose({ pinned, togglePin })
 function change(item: AttentionDirection, patch: AttentionPreference, migration = false) {
   if (editing.value === item.key) editing.value = ''
   const pref = { ...preferences.get(item.key), ...patch }

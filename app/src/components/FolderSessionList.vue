@@ -32,6 +32,9 @@
       </template>
       <template v-if="$slots.actions || (allowDelete && !isDisplayOnlyConversation(session.sessionId))" #actions>
         <slot name="actions" :session="session">
+          <FocusEditButton v-if="pinProject && pins && pins.pinned(pinProject, session.sessionId) !== undefined"
+            pin :name="session.label" :pinned="pins.pinned(pinProject, session.sessionId)"
+            @click="pins.togglePin(pinProject, session.sessionId)" />
           <HoverInfo v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
             <button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
           </template></HoverInfo>
@@ -73,7 +76,9 @@
 <script setup lang="ts">
 import { isDisplayOnlyConversation } from '../discord-navigation.ts'
 import { t } from '../i18n.ts'
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import { ChatPinsKey } from '../sidebar-attention.ts'
+import FocusEditButton from './FocusEditButton.vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
 import SessionListItem from './SessionListItem.vue'
@@ -85,7 +90,9 @@ import CopyableId from './CopyableId.vue'
 import { rootSessionFamilies } from '../folder-rail.ts'
 import { isAnimatingStage, isWorkingStage, prominentWorkingStage } from '../session-activity.ts'
 import { subagentActivityLabel, summarizeSubagents } from '../subagent-executions.ts'
+const pins = inject(ChatPinsKey, undefined)
 const props = withDefaults(defineProps<{
+  pinProject?: string
   sessionMetadata?: (session: SidebarSession) => { folder: string; node?: string; folderTitle?: string; folderTone?: number; time: string; absoluteTime: string }
   sessionSubtitle?: (session: SidebarSession) => string
   sessions: SidebarSession[]

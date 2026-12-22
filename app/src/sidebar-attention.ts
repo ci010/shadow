@@ -1,6 +1,13 @@
+import type { InjectionKey, Ref } from 'vue'
 import type { AttentionSnapshot } from '../../src/projects/attention.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
 import { unreadAutomationResult, unreadReplies } from './reply-reads.ts'
+
+// One owner for direct pins, including local aliases, hidden state and feedback.
+export const ChatPinsKey: InjectionKey<Readonly<Ref<{
+  pinned(projectId: string, sessionId: string): boolean | undefined
+  togglePin(projectId: string, sessionId: string): void
+} | null>>> = Symbol('ChatPins')
 
 function unreadRun(row: SidebarSession, projectId: string) {
   if (!row.automation || row.projectId !== projectId) return

@@ -34,7 +34,7 @@
       <p v-if="loading" class="project-note" role="status">{{ t('Loading projects...') }}</p>
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
       <div id="project-groups" class="project-groups">
-        <AttentionSidebar :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
+        <AttentionSidebar ref="attention" :key="apiBase" :api-base="apiBase" :projects="projects" :selected-project-id="appTab ? '' : selectedProjectId"
           :selected-session-id="selected?.sessionId ?? ''" @select="openAttentionItem" />
         <div class="project-section-heading">
           <h1><span class="i-lucide-layers w-4 h-4" aria-hidden="true" />{{ t('Projects') }}</h1>
@@ -162,6 +162,7 @@ import { closePreviousSidebarConversation } from '../sidebar-conversation-tabs.t
 import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
 import { automationChatLocation } from '../automations.ts'
 import AttentionSidebar from './AttentionSidebar.vue'
+import { ChatPinsKey } from '../sidebar-attention.ts'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import { projectTopTabGroups } from '../project-top-tabs.ts'
 import EditorGroupHost from './EditorGroupHost.vue'
@@ -212,6 +213,8 @@ import { projectTabKey, projectTabLabel, projectTabIcon, KNOWLEDGE_TAB_KEY, know
 
 defineOptions({ name: 'ProjectsWorkspace' })
 const props = withDefaults(defineProps<{ apiBase: string; visible?: boolean; projectsToggleTarget?: HTMLElement }>(), { visible: true })
+const attention = shallowRef<InstanceType<typeof AttentionSidebar> | null>(null)
+provide(ChatPinsKey, attention)
 const projectDocuments = createProjectDocuments()
 provide(ProjectDocumentsKey, projectDocuments)
 const editorGroups = createEditorGroups({

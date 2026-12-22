@@ -28,6 +28,7 @@
   "Could not copy totals.": "Could not copy totals.",
   "Attention feedback is unavailable. Check local storage or clear feedback.": "Attention feedback is unavailable. Check local storage or clear feedback.",
   "Pin chat: {name}": "Pin chat: {name}",
+  "Unpin chat: {name}": "Unpin chat: {name}",
   "Pick up a conversation": "Pick up a conversation",
   "In focus": "In focus",
   "Hidden ({count})": "Hidden ({count})",
