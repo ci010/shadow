@@ -14,6 +14,9 @@ export interface Meta {
   sourceLines?: number
   sourceBytes?: number
   rawHash?: string
+  partial?: boolean
+  turns?: number
+  paged?: boolean
   rawOnly?: boolean
   folderConflict?: boolean
   metadataWarning?: boolean
@@ -53,8 +56,8 @@ function meta(value: unknown): value is Meta {
   return record(value) && typeof value.id === 'string' && /^[a-f0-9]{64}$/.test(value.id)
     && typeof value.title === 'string' && typeof value.importedAt === 'string'
     && [value.folderId, value.sourceKey, value.sourceSessionId, value.sourceFolder, value.rawHash].every(v => v === undefined || typeof v === 'string')
-    && [value.rawOnly, value.folderConflict, value.metadataWarning].every(v => v === undefined || typeof v === 'boolean')
-    && [value.sourceLines, value.sourceBytes].every(n => n === undefined || (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
+    && [value.partial, value.paged, value.rawOnly, value.folderConflict, value.metadataWarning].every(v => v === undefined || typeof v === 'boolean')
+    && [value.turns, value.sourceLines, value.sourceBytes].every(n => n === undefined || (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
     && [value.count, value.skipped, value.incomplete, value.truncated].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
 }
 function event(value: unknown): value is ImportedEvent {
@@ -65,13 +68,13 @@ function event(value: unknown): value is ImportedEvent {
 }
 
 export function importClient(apiBase: string, projectId: string, signal: AbortSignal) {
-  async function request(path = '', method = 'GET', body?: Blob | string): Promise<unknown> {
+  async function request(path = '', method = 'GET', body?: Blob | string, cancel?: AbortSignal): Promise<unknown> {
     if (!projectId) throw new Error('project')
     const headers = new Headers({ 'X-Shadow-Import-Project': projectId })
     if (body) headers.set('Content-Type', typeof body === 'string' ? 'application/json'
       : body instanceof File ? 'text/plain;charset=utf-8' : body.type)
     const response = await fetch(apiUrl(apiBase, `/api/session-imports${path}`), {
-      method, headers, body, signal, cache: 'no-store', redirect: 'error',
+      method, headers, body, signal: cancel ? AbortSignal.any([signal, cancel]) : signal, cache: 'no-store', redirect: 'error',
     })
     if (response.status === 413) throw new Error('too_large')
     const result: unknown = await response.json()
@@ -94,17 +97,20 @@ export function importClient(apiBase: string, projectId: string, signal: AbortSi
       if (!record(data) || !Array.isArray(data.keys) || typeof data.indexPresent !== 'boolean') throw new Error('scan')
       const keys = data.keys.map(item => {
         if (!record(item) || typeof item.key !== 'string' || !item.key || typeof item.log !== 'boolean' || typeof item.workspace !== 'boolean') throw new Error('scan')
-        return { key: item.key, log: item.log, workspace: item.workspace }
+        if ((item.partial !== undefined && typeof item.partial !== 'boolean') || (item.partial && item.log)
+          || (item.turns !== undefined && (typeof item.turns !== 'number' || !Number.isSafeInteger(item.turns) || item.turns < 0))) throw new Error('scan')
+        return { key: item.key, log: item.log, workspace: item.workspace, partial: item.partial, turns: item.turns }
       })
-      return { keys, indexPresent: data.indexPresent }
+      if (data.indexWarning !== undefined && typeof data.indexWarning !== 'boolean') throw new Error('scan')
+      return { keys, indexPresent: data.indexPresent, indexWarning: data.indexWarning }
     },
-    async previewDevice(nodeId: string, path: string, key: string) {
-      const data = await request('/device', 'POST', JSON.stringify({ action: 'preview', nodeId, path, key }))
+    async previewDevice(nodeId: string, path: string, key: string, partial?: boolean) {
+      const data = await request('/device', 'POST', JSON.stringify({ action: 'preview', nodeId, path, key, partial }))
       if (!meta(data) || data.sourceKey !== key) throw new Error('preview')
       return data
     },
-    async saveDevice(nodeId: string, path: string, key: string, previewId: string, folderId?: string) {
-      const data = await request('/device', 'POST', JSON.stringify({ action: 'import', nodeId, path, key, previewId, folderId }))
+    async saveDevice(nodeId: string, path: string, key: string, previewId: string, folderId?: string, partial?: boolean) {
+      const data = await request('/device', 'POST', JSON.stringify({ action: 'import', nodeId, path, key, previewId, folderId, partial }))
       if (!meta(data) || data.id !== previewId || data.sourceKey !== key || !('duplicate' in data) || typeof data.duplicate !== 'boolean') throw new Error('save')
       return { archive: data, duplicate: data.duplicate }
     },
@@ -117,6 +123,11 @@ export function importClient(apiBase: string, projectId: string, signal: AbortSi
       const data = await request('/preview', 'POST', await sourceBody(file, source))
       if (!meta(data)) throw new Error('preview')
       return data
+    },
+    async pageForLine(id: string, line: number) {
+      const data = await request(`/${encodeURIComponent(id)}/line?line=${line}`)
+      if (!record(data) || typeof data.page !== 'number' || !Number.isSafeInteger(data.page) || data.page < 1) throw new Error('source')
+      return data.page
     },
     async source(id: string, page: number) {
       const data = await request(`/${encodeURIComponent(id)}/source?page=${page}`)
@@ -135,6 +146,16 @@ export function importClient(apiBase: string, projectId: string, signal: AbortSi
       const data = await request(`?${params}`, 'POST', await sourceBody(file, source))
       if (!meta(data) || !('duplicate' in data) || typeof data.duplicate !== 'boolean') throw new Error('save')
       return { archive: data, duplicate: data.duplicate }
+    },
+    async timeline(id: string, page: number, query: string, cancel?: AbortSignal) {
+      const data = await request(`/${encodeURIComponent(id)}/timeline`, 'POST', JSON.stringify({ page, query }), cancel)
+      if (!record(data) || !Array.isArray(data.events) || data.events.length > 20 || typeof data.total !== 'number'
+        || !Number.isSafeInteger(data.total) || data.total < data.events.length) throw new Error('timeline')
+      const events = data.events.map(item => {
+        if (!event(item) || !('index' in item) || typeof item.index !== 'number' || !Number.isSafeInteger(item.index) || item.index < 0) throw new Error('timeline')
+        return { ...item, index: item.index }
+      })
+      return { events, total: data.total }
     },
     async open(id: string) {
       const data = await request(`/${encodeURIComponent(id)}`)

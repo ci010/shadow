@@ -115,3 +115,31 @@ test('a v1 archive remains readable and reselecting the same file restores raw d
     assert.equal((await (await get('')).json()).archives.length, 1)
   } finally { close() }
 }))
+
+test('large saved v2 archives upgrade from tail-only to searchable pages without the original device', () => withTempWorkspace(async home => {
+  const projectId = 'default', id = 'a'.repeat(64)
+  const app = new Hono()
+  const close = registerSessionImports(app, { home, projectId, authorize: () => true, available: () => true })
+  const headers = { 'X-Shadow-Import-Project': projectId, 'Content-Type': 'application/json' }
+  const get = (suffix: string) => app.request('/api/session-imports/' + id + suffix, { headers })
+  try {
+    await get('')
+    const db = new DatabaseSync(join(home, 'state', 'session-imports.sqlite'))
+    const raw = Array.from({ length: 60 }, (_, i) => JSON.stringify({ type: 'user.message', data: { content: `message ${i}` } })).join('\n')
+    const meta = { id, source: 'github-copilot-jsonl-v2', rawHash: createHash('sha256').update(raw).digest('hex'),
+      title: 'tail', rawOnly: true, sourceLines: 60, count: 16, folderId: 'keep-me', importedAt: '2026-01-01' }
+    try {
+      db.prepare('INSERT INTO copilot_v1 VALUES (?,?,?,?)').run(projectId, id, JSON.stringify(meta), '[]')
+      db.prepare('INSERT INTO copilot_source_pages VALUES (?,?,?,?,?)').run(projectId, id, 1, 1, Buffer.from(raw))
+    } finally { db.close() }
+    const item = await (await get('')).json()
+    assert.equal(item.count, 60)
+    assert.equal(item.folderId, 'keep-me')
+    assert.equal(item.rawOnly, false)
+    assert.equal(item.paged, true)
+    const page = await (await app.request(`/api/session-imports/${id}/timeline`, { headers, method: 'POST', body: JSON.stringify({ page: 1, query: 'message 0' }) })).json()
+    assert.equal(page.events[0].line, 1)
+    assert.equal(page.total, 1)
+    assert.equal((await (await get('/source?page=1')).json()).text, raw)
+  } finally { close() }
+}))

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { Hono } from 'hono'
 import { withTempWorkspace } from '../testing/workspace.ts'
@@ -92,5 +93,66 @@ test('lazy session_import, automatic path, explicit confirmation, current Projec
     assert.equal(again.id, archives[0].id)
     assert.equal((await (await request('/device', { ...item, action: 'import', previewId: again.id })).json()).duplicate, true)
     assert.equal((await run({ action: 'list' })).items.length, 1)
+  } finally { close() }
+}))
+
+test('partial index history is isolated, searchable and deduplicated across tool and device imports', () => withTempWorkspace(async root => {
+  const projectId = 'second', home = join(root, 'project'), device = join(root, 'device')
+  const directory = join(device, '.copilot')
+  await mkdir(directory, { recursive: true })
+  const index = new DatabaseSync(join(directory, 'session-store.db'))
+  try {
+    index.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, cwd TEXT);
+      CREATE TABLE turns(id INTEGER PRIMARY KEY,session_id TEXT,turn_index INTEGER,user_message TEXT,assistant_response TEXT,timestamp TEXT);
+      INSERT INTO sessions VALUES ('fixture','/source'), ('missing',null)`)
+    const insert = index.prepare("INSERT INTO turns VALUES (?, 'fixture', ?, ?, ?, null)")
+    for (let i = 24; i >= 0; i--) insert.run(i, i, `question ${i}`, `reply ${i}`)
+  } finally { index.close() }
+  const options = {
+    projectId, home, available: () => true, authorize: () => true,
+    devices: () => [{ nodeId: 'win', name: 'Windows', role: 'main' as const, available: true }],
+    source: createImportDeviceSource({ home: device, mainNodeId: () => 'win', available: () => false, executor: {} as ProjectExecutor }),
+  }
+  const service = new SessionImportService(options)
+  const ctx = actor(home, projectId)
+  const tool = new SessionImportTool(service, id => id === sessionId)
+  const run = async (args: Record<string, unknown>) => {
+    const text = await tool.execute(args, ctx)
+    assert.doesNotMatch(text, /question |reply /)
+    return JSON.parse(text)
+  }
+  const app = new Hono()
+  const close = registerSessionImports(app, { ...options, service })
+  const request = (suffix: string, body?: object, method = body ? 'POST' : 'GET') => app.request(`/api/session-imports${suffix}`, {
+    method, headers: { 'X-Shadow-Import-Project': projectId, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body),
+  })
+  try {
+    const preview = await run({ action: 'preview', device: 'win' })
+    assert.equal(preview.counts.partial, 1)
+    assert.equal(preview.counts.missing, 1)
+    assert.equal(preview.items[0].turns, 25)
+    const result = await run({ action: 'import', confirmed: true, previewId: preview.previewId })
+    assert.equal(result.counts.imported, 1)
+    const id = result.items[0].id
+    const record = await (await request(`/${id}`)).json()
+    assert.equal(record.source, 'github-copilot-index-v1')
+    assert.equal(record.partial, true)
+    assert.equal(record.paged, true)
+    assert.equal(record.count, 50)
+    assert.equal(record.sourceFolder, '/source')
+    assert.deepEqual(record.events, [])
+    const timeline = `/${id}/timeline`
+    const page = await (await request(timeline, { page: 3, query: '' })).json()
+    assert.equal(page.events[9].text, 'reply 24')
+    assert.equal(page.events[9].index, 49)
+    const search = await (await request(timeline, { page: 1, query: 'QUESTION 0' })).json()
+    assert.equal(search.total, 1)
+    assert.equal(search.events[0].line, 2)
+    const item = { key: 'fixture', nodeId: 'win', path: defaultCopilotPath, partial: true }
+    const devicePreview = await (await request('/device', { action: 'preview', ...item })).json()
+    assert.equal(devicePreview.id, id)
+    assert.equal((await (await request('/device', { action: 'import', ...item, previewId: id })).json()).duplicate, true)
+    assert.equal((await request(`/${id}`, undefined, 'DELETE')).status, 200)
+    assert.equal((await request(timeline, { page: 1, query: '' })).status, 404)
   } finally { close() }
 }))

@@ -12,7 +12,7 @@ const PROJECTION_LIMIT = 8 * 1024 * 1024
 const SCAN_LINE_LIMIT = 256 * 1024
 
 type Projection = ReturnType<typeof parseCopilot>
-type Options = { sourceKey?: string; workspaceYaml?: string; signal: AbortSignal }
+type Options = { partial?: boolean; sourceKey?: string; workspaceYaml?: string; signal: AbortSignal }
 
 export function initSource(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS copilot_source_pages (
@@ -26,6 +26,21 @@ export function deleteSource(db: DatabaseSync, projectId: string, id: string) {
   db.prepare('DELETE FROM copilot_source_pages WHERE project_id=? AND import_id=?').run(projectId, id)
 }
 
+// The first page that starts on the requested line can already be a
+// continuation. Inspect its predecessor to find the actual beginning.
+export function pageForLine(db: DatabaseSync, projectId: string, id: string, line: number) {
+  if (line === 1) return 1
+  const row = db.prepare(`SELECT page, start_line, body FROM copilot_source_pages
+    WHERE project_id=? AND import_id=? AND start_line<? ORDER BY page DESC LIMIT 1`).get(projectId, id, line)
+  if (!row) return 1
+  const bytes = row.body as Uint8Array
+  let current = Number(row.start_line)
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 10 && ++current === line && i + 1 < bytes.length) return Number(row.page)
+  }
+  return Number(row.page) + 1
+}
+
 export function readSource(db: DatabaseSync, projectId: string, id: string, page: number) {
   if (!Number.isSafeInteger(page) || page < 1) return undefined
   const row = db.prepare(`SELECT start_line, body,
@@ -37,13 +52,14 @@ export function readSource(db: DatabaseSync, projectId: string, id: string, page
 
 // Re-read the staged file inside the caller's transaction. UTF-8 was validated
 // during staging. Keep BOMs and NULs, including at page boundaries.
-function persistPages(db: DatabaseSync, projectId: string, id: string, fd: number, size: number, signal: AbortSignal) {
+async function persistPages(db: DatabaseSync, projectId: string, id: string, fd: number, size: number, signal: AbortSignal) {
   const insert = db.prepare('INSERT INTO copilot_source_pages (project_id,import_id,page,start_line,body) VALUES (?,?,?,?,?)')
   const chunk = Buffer.alloc(PAGE)
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let offset = 0, page = 0, line = 1
   do {
     signal.throwIfAborted()
+    if (page && page % 64 === 0) await setImmediate(undefined, { signal })
     const length = readSync(fd, chunk, 0, Math.min(size - offset, PAGE), offset)
     if (!length && offset < size) throw new Error('Unexpected end of staged source')
     offset += length
@@ -86,6 +102,7 @@ class SourceScan {
   private tail: { line: number; row: string; clipped: boolean }[] = []
   private pending = ''
   private oversized = false
+  private turns?: number
   private lines = 0
   private records = 0
 
@@ -131,6 +148,7 @@ class SourceScan {
     const { type, data } = row
     // github/copilot-sdk StartEvent, not tool arguments or context changes.
     if (type === 'session.start') {
+      if (this.lines === 1 && Number.isSafeInteger(data.indexTurns) && data.indexTurns > 0) this.turns = data.indexTurns
       const folder = field(data.context?.cwd)
       const id = field(data.sessionId, 512)
       if (folder && this.folder && this.folder !== folder) this.folderConflict = true
@@ -150,6 +168,7 @@ class SourceScan {
     if (this.pending || this.oversized) this.consume()
     return {
       sourceLines: this.lines,
+      indexTurns: this.turns,
       sourceFolder: this.folderConflict ? undefined : this.folder,
       folderConflict: this.folderConflict || undefined,
       sourceSessionId: this.idConflict ? undefined : this.sessionId,
@@ -171,7 +190,7 @@ async function ingest(stream: ReadableStream<Uint8Array>, fd: number, projectId:
   const { sourceKey, signal } = opts
   const identity = createHash('sha256').update(projectId).update('\0')
   // Domain separation: 0xff cannot begin a valid UTF-8 single-file upload.
-  if (sourceKey !== undefined) identity.update(Buffer.from([255])).update(JSON.stringify([sourceKey, opts.workspaceYaml])).update('\0')
+  if (sourceKey !== undefined) identity.update(Buffer.from([opts.partial ? 254 : 255])).update(JSON.stringify([sourceKey, opts.workspaceYaml])).update('\0')
   const hash = createHash('sha256')
   const scan = new SourceScan(opts.workspaceYaml)
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -253,7 +272,7 @@ export async function stageSource(home: string, projectId: string, stream: Reada
       ...result, dispose,
       persist(db: DatabaseSync) {
         if (disposed) throw new Error('Disposed staged source')
-        persistPages(db, projectId, result.id, fd, result.info.sourceBytes, opts.signal)
+        return persistPages(db, projectId, result.id, fd, result.info.sourceBytes, opts.signal)
       },
     }
   } catch (error) {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { t } from '../i18n.ts'
 import { importClient, sourceSelection } from '../session-imports.ts'
 
-const props = defineProps<{ apiBase: string; projectId: string; id: string }>()
+const props = defineProps<{ apiBase: string; projectId: string; id: string; partial?: boolean; initialPage: number; initialLine: number }>()
 const emit = defineEmits<{ excerpt: [text: string, lines: number[]] }>()
-const page = ref(1)
+const page = ref(props.initialPage)
+const sourceText = ref<HTMLTextAreaElement>()
 const requested = ref(1)
 const result = ref<{ text: string; pages: number; startLine: number }>()
 const error = ref(false)
@@ -28,7 +29,17 @@ watch([() => props.id, page, reload], async (_, __, cleanup) => {
   tooLong.value = false
   try {
     const data = await importClient(props.apiBase, props.projectId, controller.signal).source(props.id, page.value)
-    if (!controller.signal.aborted) result.value = data
+    if (controller.signal.aborted) return
+    result.value = data
+    if (page.value === props.initialPage && props.initialLine > 1) {
+      await nextTick()
+      const field = sourceText.value
+      if (!field || controller.signal.aborted) return
+      let pos = 0
+      for (let i = data.startLine; i < props.initialLine; i++) pos = field.value.indexOf('\n', pos) + 1
+      field.focus()
+      field.setSelectionRange(pos, pos)
+    }
   } catch { if (!controller.signal.aborted) error.value = true }
 }, { immediate: true })
 </script>
@@ -38,9 +49,10 @@ watch([() => props.id, page, reload], async (_, __, cleanup) => {
     <button v-if="error" @click="reload++">{{ t('Retry') }}</button>
     <p v-else-if="!result" role="status">{{ t('Loading…') }}</p>
     <template v-else>
-      <p>{{ t('Original lines, including unrecognized records. Long lines continue on the next page with the same number.') }}</p>
+      <p v-if="partial">{{ t('JSONL reconstructed from the index') }}</p>
+      <p v-else>{{ t('Original lines, including unrecognized records. Long lines continue on the next page with the same number.') }}</p>
       <p>{{ t('Page starts at line {line}', { line: result.startLine }) }} <span v-if="selection">· #{{ selection.lines[0] }}–{{ selection.lines.at(-1) }}</span></p>
-      <textarea readonly spellcheck="false" :aria-label="t('Original JSONL')" :value="result.text" @select="selectText" @click="selectText" @keyup="selectText" />
+      <textarea ref="sourceText" readonly spellcheck="false" :aria-label="partial ? t('JSONL reconstructed from the index') : t('Original JSONL')" :value="result.text" @select="selectText" @click="selectText" @keyup="selectText" />
       <form @submit.prevent="page = requested">
         <button type="button" :disabled="page <= 1" @click="page--">{{ t('Previous') }}</button>
         <input v-model.number="requested" required :aria-label="t('Source page')" type="number" min="1" :max="result.pages" /> / {{ result.pages }}

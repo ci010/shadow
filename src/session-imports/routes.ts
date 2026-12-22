@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { deleteSource, readSource } from './source.ts'
+import { deleteTimeline, readTimeline } from './timeline.ts'
+import { deleteSource, pageForLine, readSource } from './source.ts'
 import { SessionImportService, transaction, type ImportOptions, ImportFailure } from './service.ts'
 
 const sourceHeader = z.object({
@@ -11,7 +12,7 @@ const sourceHeader = z.object({
 }).strict()
 
 const deviceLocation = z.object({ nodeId: z.string().min(1).max(512), path: z.string().max(4096) }).strict()
-const deviceItem = deviceLocation.extend({ key: sourceHeader.shape.sourceKey })
+const deviceItem = deviceLocation.extend({ key: sourceHeader.shape.sourceKey, partial: z.boolean().optional() })
 const deviceAction = z.discriminatedUnion('action', [
   deviceLocation.extend({ action: z.literal('scan') }),
   deviceItem.extend({ action: z.literal('preview') }),
@@ -62,6 +63,7 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
   const { projectId } = options
   const store = () => service.store()
   const routes = new Hono()
+  routes.onError((error, c) => failure(c, error))
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store')
     if (!await options.authorize(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)
@@ -85,8 +87,16 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
         return c.json(result)
       }
       return c.json(await service.fromDevice(input.nodeId, input.path, input.key, signal,
-        input.action === 'import' ? input : undefined, authorize))
+        input.action === 'import' ? input : undefined, authorize, input.partial))
     } catch (error) { return failure(c, error) }
+  })
+  routes.get('/:id/line', c => {
+    const line = Number(c.req.query('line'))
+    if (!Number.isSafeInteger(line) || line < 1) return c.json({ error: 'invalid_line' }, 400)
+    const db = store(), id = c.req.param('id')
+    const row = db.prepare('SELECT meta FROM copilot_v1 WHERE project=? AND id=?').get(projectId, id)
+    if (!row || !(JSON.parse(String(row.meta)).sourceLines >= line)) return c.json({ error: 'not_found' }, 404)
+    return c.json({ page: pageForLine(db, projectId, id, line) })
   })
   routes.get('/:id/source', c => {
     const page = Number(c.req.query('page'))
@@ -111,14 +121,24 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
     const rows = store().prepare('SELECT meta FROM copilot_v1 WHERE project=? ORDER BY rowid DESC').all(projectId)
     return c.json({ archives: rows.map(row => JSON.parse(String(row.meta))) })
   })
-  routes.get('/:id', c => {
-    const row = store().prepare('SELECT meta, events FROM copilot_v1 WHERE project=? AND id=?').get(projectId, c.req.param('id'))
-    return row ? c.json({ ...JSON.parse(String(row.meta)), events: JSON.parse(String(row.events)) })
-      : c.json({ error: 'not_found' }, 404)
+  routes.post('/:id/timeline', bodyLimit({ maxSize: 8192 }), async c => {
+    const input = z.object({ page: z.number().int().positive().max(100_000_000), query: z.string().max(1024) })
+      .strict().safeParse(await c.req.json().catch(() => null))
+    if (!input.success) return c.json({ error: 'invalid_page' }, 400)
+    if (!await options.authorize(c.req.raw) || !options.available()) return c.json({ error: 'unauthorized' }, 403)
+    const result = await readTimeline(store(), projectId, c.req.param('id'), input.data.page, input.data.query, c.req.raw.signal)
+    if (!await options.authorize(c.req.raw) || !options.available()) return c.json({ error: 'unauthorized' }, 403)
+    return result ? c.json(result) : c.json({ error: 'not_found' }, 404)
   })
-  routes.delete('/:id', c => {
+  routes.get('/:id', async c => {
+    const archive = await service.open(c.req.param('id'), c.req.raw.signal)
+    if (!await options.authorize(c.req.raw) || !options.available()) return c.json({ error: 'unauthorized' }, 403)
+    return archive ? c.json(archive) : c.json({ error: 'not_found' }, 404)
+  })
+  routes.delete('/:id', async c => {
     const database = store(), id = c.req.param('id')
-    const result = transaction(database, () => {
+    const result = await transaction(database, () => {
+      deleteTimeline(database, projectId, id)
       deleteSource(database, projectId, id)
       return database.prepare('DELETE FROM copilot_v1 WHERE project=? AND id=?').run(projectId, id)
     })

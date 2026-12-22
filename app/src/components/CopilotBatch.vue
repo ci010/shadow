@@ -24,6 +24,7 @@ const scanError = ref('')
 const canScan = computed(() => props.projectId && path.value.trim() && devices.value.some(d => d.available && d.nodeId === nodeId.value))
 let discovery: AbortController | undefined
 const indexPresent = ref(false)
+const indexWarning = ref(false)
 function archiveUnmapped() {
   for (const row of ready.value) {
     const key = groupKey(row)
@@ -74,7 +75,7 @@ function clear() {
   mappings.value.clear()
   browser.value = false
   scanError.value = current.value = ''
-  indexPresent.value = false
+  indexPresent.value = indexWarning.value = false
 }
 function changeDevice(id: string) {
   clear()
@@ -159,6 +160,7 @@ async function run(mode: BatchAction) {
         if (controller.signal.aborted) return
         rows.value = deviceSources(id, directory, result.keys)
         indexPresent.value = result.indexPresent
+        indexWarning.value = !!result.indexWarning
         selected.value = true
       } catch (cause) {
         if (!controller.signal.aborted) scanError.value = cause instanceof Error && cause.message || 'request'
@@ -213,8 +215,10 @@ async function run(mode: BatchAction) {
       <button v-if="browser" :disabled="!!action" @click="clear">{{ t('Use a source device') }}</button>
       <button v-else-if="selected" :disabled="!!action" @click="clear">{{ t('Reset preview') }}</button>
     </div>
-    <p>{{ t('Only session-state subfolders with files are counted. Indexes are ignored. Cloud history may be incomplete.') }}</p>
-    <p v-if="selected && indexPresent" class="warning">{{ t('Index detected but not read. Index-only sessions cannot be counted or restored.') }}</p>
+    <p v-if="!browser">{{ t('For missing logs, device preview reads the adjacent session-store.db in read-only mode and sends reconstructed messages to Main. Cloud history may be incomplete.') }}</p>
+    <p v-else>{{ t('Client browsing counts only nonempty session folders and never reads SQLite indexes.') }}</p>
+    <p v-if="indexWarning" class="warning" role="alert">{{ t('Could not read the index. Sessions without logs may be missing.') }}</p>
+    <p v-if="browser && indexPresent" class="warning">{{ t('Index detected but not read. Index-only sessions cannot be counted or restored.') }}</p>
     <p v-if="selected && !rows.length" role="status">{{ t('No session folders found.') }}</p>
     <p v-if="scanError" class="error" role="alert">{{ t('Could not scan the source directory.') }} <bdi>{{ scanError }}</bdi></p>
     <template v-if="!selected || rows.length">
@@ -223,6 +227,7 @@ async function run(mode: BatchAction) {
         <strong>{{ t('Sources') }} {{ counts.total }}</strong>
         <span>{{ t('New imports') }} {{ counts.imported }}</span>
         <span>{{ t('Already archived') }} {{ counts.existing }}</span>
+        <span v-if="counts.partial" class="warning">{{ t('Partial history') }} {{ counts.partial }}</span>
         <span>{{ t('Missing log') }} {{ counts.missing }}</span>
         <span>{{ t('Raw only') }} {{ counts.unsupported }}</span>
         <span :class="{ error: counts.failed }">{{ t('Failed') }} {{ counts.failed }}</span>
@@ -271,7 +276,9 @@ async function run(mode: BatchAction) {
             <bdi v-if="row.preview?.title">{{ row.preview.title }}</bdi>
             <span v-if="row.preview?.metadataWarning" class="warning">{{ t('Check workspace metadata') }}</span>
             <span v-if="row.preview?.rawOnly" class="warning">{{ t('Raw only') }}</span>
-            <span v-if="!row.log" class="warning">{{ t('Missing log') }}</span>
+            <span v-if="row.partial" class="warning">{{ t('Partial history') }} · {{ t('JSONL reconstructed from the index') }}</span>
+            <span v-if="(row.preview?.turns ?? row.turns) != null">{{ t('Turns: {count}', { count: row.preview?.turns ?? row.turns ?? 0 }) }}</span>
+            <span v-if="!row.log && !row.partial" class="warning">{{ t('Missing log') }}</span>
             <template v-else-if="row.saved">
               <span>{{ row.saved.duplicate ? t('Already archived') : t('New imports') }}</span>
               <button :disabled="!!action" @click="emit('open', row.saved.archive.id)">{{ t('Open') }}</button>

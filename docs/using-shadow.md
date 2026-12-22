@@ -75,17 +75,32 @@ For another location or an older device, browse on this client and choose
 Use a finished, stable copy. GitHub
 [documents local App and CLI storage](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data)
 under `~/.copilot/session-state/` and [describes the per-session file for CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
-The reader was tested on synthetic records, not a live installation. It cannot
-promise coverage of every App version, regular Chat, cloud-only sessions, IDEs
-or other Copilot products. Shadow does not connect to GitHub. The picker counts
-session directories containing files the browser exposes, not empty directories
-or rows in `session-store.db`. That index contains only a subset of history;
-it is not uploaded or queried. A directory without its log is reported missing.
+The device reader prefers each nonempty `events.jsonl`. For missing or empty
+logs it checks the adjacent `session-store.db` **on the selected device** when
+the source directory is named `session-state`. Session IDs are matched to the
+session subdirectory names. **Partial history** means only nonempty user and
+assistant text could be recovered from `turns`, ordered by turn index and row
+ID. Reconstructed JSONL preserves the available timestamps and turn indices;
+its line numbers and checksum describe the reconstruction, not an original
+log. There are no invented tool calls or missing replies. An ID with neither a
+log nor usable turns is reported missing. Index and log snapshots are distinct;
+an original that becomes available later can be imported alongside the earlier
+partial archive.
 
-**Check for sensitive data first.** Directory preview uploads only the immediate
-`<session>/events.jsonl` and optional `workspace.yaml` to Main. Single-file
-preview starts when you select the file. Main temporarily stages the log; only
-confirmation saves an archive. The original log can include prompts, secrets,
+The index is read-only. When needed, an active WAL is read using a temporary
+local snapshot. The whole database is never uploaded. A missing/incompatible
+schema, an unstable snapshot, a legacy Child or an index over 512 MiB including
+WAL can leave recovery unavailable. The index reader supports up to 50,000
+session IDs and up to 50,000 rows / 32 MiB per reconstructed session. Check
+warnings and retry from a stable source. **Browse this client** is log-only:
+it sees nonempty session folders exposed by the browser, never SQLite rows.
+There is no GitHub connection or guarantee for other App versions, regular
+Chat, IDE data, cloud-only sessions, or other Copilot products.
+
+**Check for sensitive data first.** Preview transfers the chosen logs, optional
+`workspace.yaml` and, in device mode, eligible reconstructed messages to Main.
+Single-file preview starts when you select the file. Main temporarily stages
+these inputs; only confirmation saves an archive. They can contain secrets,
 tool output and internal records. Do not import data you would not store in the
 selected Project. No model calls, tool replay or repository copies are involved.
 
@@ -105,11 +120,16 @@ selected Project. No model calls, tool replay or repository copies are involved.
 3. Find entries by title, source folder or ID. **Original JSONL** reads the full
    source in ~64 KiB pages, including blank, damaged, duplicate and unknown lines.
    Compare the source line count, byte count and SHA-256 with the original file.
-   Non-UTF-8 and empty logs are rejected. No attachment files are copied. The
-   searchable conversation view is a convenience: 8 MiB input/output, 100,000
-   records and 20,000 events are projection limits, not archive limits. If that
-   view is unavailable, up to 16 recent recognized messages are shown instead.
-   Legacy archives lack original bytes until the same single file is reimported.
+   Non-UTF-8 input is rejected. No attachment files are copied. Long archives
+   have a searchable, paged conversation view (20 events per page). Selections
+   survive navigation and searches. Large previews may only sample recent
+   messages until import completes. Previously limited archives with a saved
+   source are indexed when opened. Archives lacking source bytes require the
+   same original file to be reimported. Unknown records, generated prompts and
+   malformed lines stay in the source, not the timeline. Individual lines over
+   16 MiB are omitted from the structured view and counted as truncated.
+   Search covers the displayed text (up to 65,536 characters per event), tool
+   names and call IDs. Use the source link on shortened excerpts to read more.
 4. Select messages or original text and edit the summary (50 selections or raw
    lines, 6,000 characters). **Attach to new draft** selects the mapped Workspace.
    A missing mapping must be repaired or explicitly cleared. Send a new request
@@ -140,7 +160,7 @@ payloads, not shell commands:
 
 `discover` returns device availability and the default path without scanning.
 `preview` requires an exact node ID or unique name. Optional `path` overrides
-the default. Preview reads private logs into temporary storage on Main and
+the default. Preview reads private logs and recovered turns into temporary storage on Main and
 returns counts, source identifiers and folder hints, not message bodies. Review
 these before asking the Agent to confirm import. `confirmed` is the Agent's
 explicit commit flag, not a separate host approval dialog. The receipt is

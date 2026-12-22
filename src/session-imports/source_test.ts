@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { projectDataPaths } from '../utils/data-paths.ts'
-import { deleteSource, initSource, readSource, stageSource } from './source.ts'
+import { deleteSource, initSource, pageForLine, readSource, stageSource } from './source.ts'
 
 const message = JSON.stringify({ type: 'user.message', data: { content: 'hello 👋' } })
 const start = JSON.stringify({ type: 'session.start', data: { sessionId: 'external', context: { cwd: '/repo/sub' } } })
@@ -40,10 +40,10 @@ test('pages survive reopen including bad rows, blank rows, BOM, NUL, split UTF-8
   try {
     initSource(db)
     db.exec('BEGIN')
-    source.persist(db)
+    await source.persist(db)
     db.exec('ROLLBACK')
     assert.equal(readSource(db, 'p', id, 1), undefined)
-    source.persist(db)
+    await source.persist(db)
   } finally {
     db.close()
     source.dispose()
@@ -63,6 +63,8 @@ test('pages survive reopen including bad rows, blank rows, BOM, NUL, split UTF-8
       combined += page.text
     }
     assert.equal(combined, raw)
+    assert.equal(pageForLine(db, 'p', id, 3), 1)
+    assert.equal(pageForLine(db, 'p', id, 6), count)
     assert.equal(readSource(db, 'other', id, 1), undefined)
     assert.equal(readSource(db, 'p', id, 0), undefined)
     assert.equal(readSource(db, 'p', id, count + 1), undefined)
@@ -84,7 +86,7 @@ test('large files and excess events retain a bounded handoff tail with original 
     assert.equal(source.info.sourceFolder, '/repo/sub')
     assert.deepEqual(source.projection.events, [{ kind: 'user', text: 'hello 👋', line: 3 }])
     initSource(db)
-    source.persist(db)
+    await source.persist(db)
     const hash = createHash('sha256')
     let page = 1
     for (;;) {
@@ -139,7 +141,7 @@ test('empty input still has a page; invalid UTF-8 and aborted pending reads clea
   const db = new DatabaseSync(':memory:')
   try {
     initSource(db)
-    empty.persist(db)
+    await empty.persist(db)
     assert.equal(empty.info.sourceLines, 0)
     assert.deepEqual(readSource(db, 'p', empty.id, 1), { text: '', pages: 1, startLine: 1 })
   } finally { empty.dispose(); db.close() }

@@ -26,6 +26,16 @@ const archive = computed(() => preview.value?.archive ?? opened.value?.archive)
 const duplicate = ref(false)
 const batchBusy = ref(false)
 const showSource = ref(false)
+const initialPage = ref(1)
+const initialLine = ref(1)
+function showLine(line: number) {
+  const id = opened.value?.archive.id
+  if (id) run(async () => {
+    initialPage.value = await client.pageForLine(id, line)
+    initialLine.value = line
+    showSource.value = true
+  })
+}
 const rawReview = ref(false)
 const catalogQuery = ref('')
 const matching = computed(() => {
@@ -53,7 +63,7 @@ function registered(folder: FolderRecord) {
 async function openArchive(id: string) {
   const item = await client.open(id)
   mapping.value = item.archive.folderId ?? ''
-  showSource.value = !!item.archive.rawOnly && !item.events.length
+  showSource.value = !!item.archive.rawOnly && !(item.archive.paged ? item.archive.count : item.events.length)
   await loadFolders()
   opened.value = item
 }
@@ -69,7 +79,15 @@ function saveMapping() {
 const query = ref('')
 const page = ref(1)
 const pageSize = 20
-const selected = ref<number[]>([])
+type IndexedEvent = ImportedEvent & { index: number }
+const selected = ref(new Map<number, IndexedEvent>())
+function toggle(event: IndexedEvent) {
+  if (!selected.value.delete(event.index)) {
+    if (selected.value.size >= maxLines) return
+    selected.value.set(event.index, event)
+  }
+  changed.value = true
+}
 const reviewing = ref(false)
 const summary = ref('')
 const original = ref('')
@@ -85,9 +103,37 @@ const filtered = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return keyword ? events.filter(e => [e.text, e.tool, e.callId].some(text => text?.toLowerCase().includes(keyword))) : events
 })
-const pages = computed(() => Math.ceil(filtered.value.length / pageSize))
-const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const pagedId = computed(() => opened.value?.archive.paged ? opened.value.archive.id : undefined)
+const timeline = shallowRef<{ events: IndexedEvent[]; total: number }>()
+const timelineError = ref(false)
+const retry = ref(0)
+const total = computed(() => pagedId.value ? timeline.value?.total ?? 0 : filtered.value.length)
+const pages = computed(() => Math.ceil(total.value / pageSize))
+function jumpPage(input: HTMLInputElement) {
+  if (input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) page.value = input.valueAsNumber
+  input.value = String(page.value)
+}
+const visible = computed(() => pagedId.value ? timeline.value?.events ?? []
+  : filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 watch(query, () => { page.value = 1 })
+watch([pagedId, query, page, retry], ([id, keyword, number], previous, cleanup) => {
+  timeline.value = undefined
+  timelineError.value = false
+  if (!id) return
+  const request = new AbortController()
+  const load = async () => {
+    try {
+      const result = await client.timeline(id, number, keyword.trim(), request.signal)
+      if (!request.signal.aborted) timeline.value = result
+    } catch {
+      if (!request.signal.aborted) timelineError.value = true
+    }
+  }
+  // Debounce typing, not page navigation or retries.
+  const timer = keyword && previous[1] !== keyword ? setTimeout(load, 250) : undefined
+  if (!timer) void load()
+  cleanup(() => { clearTimeout(timer); request.abort() })
+})
 watch([query, page], () => { if (reader.value) reader.value.scrollTop = 0 })
 onMounted(() => dialog.value?.showModal())
 onBeforeUnmount(() => { controller.abort(); dialog.value?.close() })
@@ -153,19 +199,20 @@ function back() {
     reviewing.value = false
     return
   }
+  initialPage.value = initialLine.value = 1
   showSource.value = false
   opened.value = undefined
   preview.value = undefined
   error.value = undefined
   query.value = summary.value = original.value = ''
   duplicate.value = changed.value = false
-  selected.value = []
+  selected.value.clear()
   page.value = 1
 }
 function review() {
-  if (!opened.value || !selected.value.length || selected.value.length > maxLines) return
+  if (!opened.value || !selected.value.size || selected.value.size > maxLines) return
   if (changed.value) {
-    const draft = excerpts(indexed.value.filter(e => selected.value.includes(e.index)))
+    const draft = excerpts([...selected.value.values()].sort((a, b) => a.index - b.index))
     original.value = summary.value = draft.text
     clipped.value = draft.clipped
     lines.value = draft.lines
@@ -174,7 +221,7 @@ function review() {
   reviewing.value = true
 }
 const canAttach = computed(() => !!summary.value.trim() && summary.value.length <= maxLength
-  && mappingValid.value && (rawReview.value || selected.value.length > 0) && selected.value.length <= maxLines)
+  && mappingValid.value && (rawReview.value || selected.value.size > 0) && selected.value.size <= maxLines)
 function attach() {
   if (!opened.value || !reviewing.value || !canAttach.value || controller.signal.aborted) return
   emit('continue', { id: opened.value.archive.id, summary: summary.value, lines: [...lines.value], folder: mapped.value })
@@ -219,6 +266,7 @@ function attach() {
         <div v-for="item in matching" :key="item.id" class="row entry">
           <button class="grow name" :disabled="busy" @click="browse(item.id)">{{ item.title || item.id }}
             <small><bdi>{{ item.sourceKey || item.sourceSessionId || item.id.slice(0, 12) }}</bdi> · {{ formatDateTime(item.importedAt) }} · {{ item.id.slice(0, 8) }}</small>
+            <small v-if="item.partial" class="warning">{{ t('Partial history') }}</small>
             <small v-if="item.sourceFolder"><bdi>{{ item.sourceFolder }}</bdi></small>
           </button>
           <template v-if="deleting === item.id">
@@ -234,13 +282,15 @@ function attach() {
       <h3>{{ archive.title || archive.id }}</h3>
       <p><bdi>{{ archive.sourceKey || archive.sourceSessionId || archive.id.slice(0, 12) }}</bdi> · <bdi>{{ archive.sourceFolder || t('Unknown folder') }}</bdi></p>
       <p v-if="archive.folderConflict || archive.metadataWarning" class="warning">{{ t('Check workspace metadata') }}</p>
+      <p v-if="archive.partial" class="warning">{{ t('Partial history') }} · {{ t('JSONL reconstructed from the index') }}<br>{{ t('Line numbers refer to reconstructed messages. Original tool records are unavailable.') }}</p>
+      <p v-if="archive.turns != null">{{ t('Turns: {count}', { count: archive.turns }) }}</p>
       <details v-if="archive.rawHash">
-        <summary>{{ t('{lines} source lines · {bytes} bytes', { lines: archive.sourceLines ?? 0, bytes: archive.sourceBytes ?? 0 }) }}</summary>
+        <summary>{{ t(archive.partial ? '{lines} reconstructed lines · {bytes} bytes' : '{lines} source lines · {bytes} bytes', { lines: archive.sourceLines ?? 0, bytes: archive.sourceBytes ?? 0 }) }}</summary>
         <code>SHA-256: {{ archive.rawHash }}</code>
         <p v-if="archive.sourceSessionId">Session ID: <bdi>{{ archive.sourceSessionId }}</bdi></p>
       </details>
-      <p v-else class="warning">{{ t('Legacy archive: select the original single file again to restore source lines.') }}</p>
-      <p v-if="archive.rawOnly" class="warning">{{ t('Limited or unsupported timeline. Check the original JSONL for all records.') }}</p>
+      <p v-else-if="!archive.partial" class="warning">{{ t('Legacy archive: select the original single file again to restore source lines.') }}</p>
+      <p v-if="archive.rawOnly && !archive.partial" class="warning">{{ t('Limited or unsupported timeline. Check the original JSONL for all records.') }}</p>
       <div v-if="opened && !reviewing" class="row">
         <label class="grow">{{ t('Workspace') }}
           <select v-model="mapping" :disabled="busy">
@@ -255,6 +305,7 @@ function attach() {
       </div>
       <p v-if="opened && !mappingValid" class="warning">{{ t('Save or repair the workspace mapping before continuing.') }}</p>
       <p v-if="!reviewing">{{ t('{count} events · {skipped} skipped · {incomplete} incomplete · {truncated} truncated', { ...archive }) }}</p>
+      <p v-if="archive.truncated && !reviewing" class="warning">{{ t('Truncation can also mean an oversized line was omitted from the conversation view.') }}</p>
       <template v-if="preview">
         <p>{{ t('Preview') }} · {{ preview.file.name }}</p>
         <p class="warning">{{ t('Check for sensitive information before saving.') }}</p>
@@ -273,20 +324,28 @@ function attach() {
       </template>
       <template v-else-if="opened">
         <p v-if="duplicate" role="status">{{ t('This file is already archived. Showing the existing copy.') }}</p>
-        <button v-if="archive.rawHash" @click="showSource = !showSource">{{ showSource ? t('Conversation view') : t('Original JSONL') }}</button>
-        <ImportSource v-if="showSource" :api-base="apiBase" :project-id="projectId" :id="archive.id" @excerpt="reviewRaw" />
+        <button v-if="archive.rawHash" @click="showSource = !showSource">{{ showSource ? t('Conversation view') : archive.partial ? t('JSONL reconstructed from the index') : t('Original JSONL') }}</button>
+        <ImportSource v-if="showSource" :initial-page="initialPage" :initial-line="initialLine" :partial="archive.partial" :api-base="apiBase" :project-id="projectId" :id="archive.id" @excerpt="reviewRaw" />
         <template v-else>
         <input v-model="query" type="search" :aria-label="t('Search this archive')" :placeholder="t('Search this archive')">
-        <p v-if="!visible.length">{{ t('No matching events.') }}</p>
+        <div v-if="timelineError" class="row danger" role="alert">
+          {{ t('Archive request failed. Check the connection and try again.') }}
+          <button @click="retry++">{{ t('Retry') }}</button>
+        </div>
+        <p v-else-if="pagedId && !timeline" role="status">{{ t('Loading…') }}</p>
+        <p v-else-if="!visible.length">{{ t('No matching events.') }}</p>
         <div v-else ref="reader" class="list events">
           <div v-for="event in visible" :key="event.index" class="entry">
             <label class="row">
-              <input v-model="selected" type="checkbox" :value="event.index"
-                :disabled="selected.length >= maxLines && !selected.includes(event.index)" @change="changed = true">
+              <input type="checkbox" :checked="selected.has(event.index)" :value="event.index"
+                :disabled="selected.size >= maxLines && !selected.has(event.index)" @change="toggle(event)">
               #{{ event.line }} {{ t(kinds[event.kind]) }}
               <span v-if="event.status">{{ t(statuses[event.status]) }}</span>
               <code>{{ event.tool }} {{ event.callId }}</code>
             </label>
+            <button v-if="archive.rawHash && event.text.endsWith('…')" :disabled="busy" @click="showLine(event.line)">
+              {{ archive.partial ? t('JSONL reconstructed from the index') : t('Original JSONL') }} · #{{ event.line }}
+            </button>
             <div class="text" :class="{ mono: event.kind === 'call' || event.kind === 'result' }">{{ event.text }}</div>
           </div>
         </div>
@@ -294,10 +353,11 @@ function attach() {
         <div class="row">
           <template v-if="pages > 1">
             <button :disabled="page <= 1" @click="page--">{{ t('Previous') }}</button>
-            {{ page }}/{{ pages }}
+            <input type="number" class="timeline-page" :value="page" min="1" :max="pages" :aria-label="t('Go to page')"
+              @change="jumpPage($event.target as HTMLInputElement)" /> / {{ pages }}
             <button :disabled="page >= pages" @click="page++">{{ t('Next') }}</button>
           </template>
-          <button class="primary" :disabled="busy || !mappingValid || !selected.length" @click="review">{{ t('Review summary ({count}/50)', { count: selected.length }) }}</button>
+          <button class="primary" :disabled="busy || !mappingValid || !selected.size" @click="review">{{ t('Review summary ({count}/50)', { count: selected.size }) }}</button>
         </div>
         </template>
       </template>
@@ -336,6 +396,7 @@ button.primary:hover:not(:disabled) { background: var(--c-primary-bg-hover) }
 .danger { color: var(--c-error) }
 .list { max-height: 43dvh; overflow: auto; border-block: 1px solid var(--c-border) }
 .events { height: 40dvh }
+input.timeline-page[type=number] { width: 86px }
 .entry { padding: 8px; border-bottom: 1px solid var(--c-border-soft) }
 .entry:has(:checked) { background: var(--c-selection-bg) }
 .name { text-align: left; border: 0; flex-basis: 160px; color: var(--c-primary) }

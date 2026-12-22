@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { constants, type BigIntStats } from 'node:fs'
+import { constants } from 'node:fs'
+import { readIndex, regular, scanIndex, version } from './copilot-index.ts'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
@@ -11,12 +11,13 @@ const segment = z.string().min(1).max(255).refine(s => !/[\\/:*?"<>|\x00-\x1f\x7
 const path = z.string().max(4096)
 export const copilotArgs = z.discriminatedUnion('action', [
   z.object({ action: z.literal('scan'), path, after: segment.optional() }).strict(),
-  z.object({ action: z.literal('read'), path, key: segment, name: z.enum(['events.jsonl', 'workspace.yaml']),
+  z.object({ action: z.literal('read'), path, key: segment, name: z.enum(['events.jsonl', 'workspace.yaml', 'index.turns']),
     offset: z.number().int().nonnegative().safe() }).strict(),
 ])
 export const scanPage = z.object({
-  keys: z.array(z.object({ key: segment, log: z.boolean(), workspace: z.boolean() }).strict()).max(PAGE),
-  indexPresent: z.boolean(), next: segment.optional(),
+  keys: z.array(z.object({ key: segment, log: z.boolean(), workspace: z.boolean(), partial: z.boolean().optional(),
+    turns: z.number().int().positive().safe().optional() }).strict().refine(k => k.partial ? !k.log && !!k.turns : !k.turns)).max(PAGE),
+  indexPresent: z.boolean(), indexWarning: z.boolean().optional(), next: segment.optional(),
 }).strict()
 export const readPage = z.object({
   version: z.string().regex(/^[a-f0-9]{64}$/), size: z.number().int().nonnegative().safe(),
@@ -36,22 +37,14 @@ async function resolveDirectory(home: string, value: string) {
   const parts = (value || '.copilot/session-state').split(/[\\/]/)
   if (parts[0] === '~' || parts[0] === '.') parts.shift()
   if (parts.at(-1) === '') parts.pop()
-  for (const part of parts) current = await directory(current, part)
-  return { root, current }
-}
-
-async function regular(path: string) {
-  try {
-    const info = await lstat(path, { bigint: true })
-    if (info.isFile() && info.nlink === 1n && await realpath(path) === path) return info
-    return null
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  for (const [i, part] of parts.entries()) {
+    try { current = await directory(current, part) } catch (error) {
+      if (part !== 'session-state' || i !== parts.length - 1 || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return { current: join(current, part), index: join(current, 'session-store.db'), missing: true }
+    }
   }
-}
-
-function version(info: BigIntStats) {
-  return createHash('sha256').update(`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`).digest('hex')
+  const index = current !== root && basename(current) === 'session-state' ? join(dirname(current), 'session-store.db') : undefined
+  return { current, index, missing: false }
 }
 
 /** Both local and opted-in Child reads use the same narrow operation. No file
@@ -59,27 +52,49 @@ function version(info: BigIntStats) {
 export async function executeCopilotRead(home: string, input: unknown, signal: AbortSignal) {
   signal.throwIfAborted()
   const args = copilotArgs.parse(input)
-  const { root, current } = await resolveDirectory(home, args.path)
+  const { current, index, missing } = await resolveDirectory(home, args.path)
   if (args.action === 'scan') {
-    const entries = (await readdir(current, { withFileTypes: true }))
-      .filter(d => d.isDirectory() && (!args.after || d.name > args.after) && segment.safeParse(d.name).success)
-      .map(d => d.name).sort()
+    let indexed: Map<string, number> | undefined
+    let indexWarning = false
+    if (index) {
+      try { indexed = await scanIndex(index, signal) } catch {
+        signal.throwIfAborted()
+        indexWarning = true
+      }
+    }
+    if (missing && !indexed && !indexWarning) throw new Error('Missing Copilot directory')
+    const dirs = new Set(missing ? [] : (await readdir(current, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name))
+    const entries = [...new Set([...dirs, ...indexed?.keys() ?? []])]
+      .filter(key => (!args.after || key > args.after) && segment.safeParse(key).success).sort()
     const keys = []
     for (const key of entries) {
       if (keys.length === PAGE) break
       signal.throwIfAborted()
-      const dir = await directory(current, key)
-      const log = !!await regular(join(dir, 'events.jsonl'))
-      const workspace = !!await regular(join(dir, 'workspace.yaml'))
-      // Count incomplete session folders too, but do not expose unrelated home
-      // directories when a custom path points outside a session-state tree.
-      if (log || workspace || (basename(current) === 'session-state' && (await readdir(dir)).length)) {
-        keys.push({ key, log, workspace })
+      const dir = dirs.has(key) ? await directory(current, key) : undefined
+      const log = dir ? await regular(join(dir, 'events.jsonl')) : undefined
+      const workspace = !!dir && !!await regular(join(dir, 'workspace.yaml'))
+      const turns = indexed?.get(key)
+      if (turns && !log?.size) keys.push({ key, log: false, workspace, partial: true, turns })
+      else if (log || workspace || turns !== undefined || (index && dir && (await readdir(dir)).length)) {
+        keys.push({ key, log: !!log, workspace })
       }
     }
-    const indexPresent = current !== root && !!await regular(join(dirname(current), 'session-store.db'))
-    return { keys, indexPresent, next: keys.length === PAGE ? keys.at(-1)?.key : undefined }
+    return { keys, indexPresent: !!indexed || indexWarning, indexWarning, next: keys.length === PAGE ? keys.at(-1)?.key : undefined }
   }
+  if (args.name === 'index.turns') {
+    if (!index) throw new Error('Invalid index path')
+    // Recheck at read time, including imports submitted after a stale scan.
+    if (!missing) {
+      try {
+        const dir = await directory(current, args.key)
+        if ((await regular(join(dir, 'events.jsonl')))?.size) throw new Error('Prefer the original log; preview again')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    return readIndex(index, args.key, args.offset, COPILOT_CHUNK, signal)
+  }
+  if (missing) throw new Error('Missing Copilot directory')
   const file = join(await directory(current, args.key), args.name)
   const expected = await regular(file)
   if (expected === undefined && args.name === 'workspace.yaml' && !args.offset) {

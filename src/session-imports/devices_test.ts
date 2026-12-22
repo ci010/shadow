@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { appendFile, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { COPILOT_CHUNK } from '../execution/copilot-read.ts'
@@ -16,7 +17,7 @@ import { COPILOT_IMPORT_OPERATION, createImportDeviceSource } from './devices.ts
 const signal = new AbortController().signal
 const log = 'events.jsonl'
 const yaml = 'workspace.yaml'
-async function fixture(root: string, enabled = true) {
+async function fixture(root: string, enabled = true, legacy = false) {
   const home = join(root, 'main')
   const child = join(root, 'child')
   for (const path of [home, child]) {
@@ -31,7 +32,11 @@ async function fixture(root: string, enabled = true) {
   const remote = new RemoteExecutor({
     async dispatchJob(request, callbacks) {
       try {
-        for await (const event of local.execute(structuredClone(request), signal)) callbacks.onEvent(event)
+        for await (const event of local.execute(structuredClone(request), signal)) {
+          if (legacy && event.type === 'stdout') {
+            callbacks.onEvent({ ...event, chunk: JSON.stringify({ keys: [], indexPresent: true }) })
+          } else callbacks.onEvent(event)
+        }
       } catch { callbacks.onDisconnect('Child rejected request') }
     },
     dispatchCancellation(_node, id) { void local.cancel(id) },
@@ -56,7 +61,7 @@ test('Main and scoped Child scan only direct Copilot files and stream exact byte
     await writeFile(join(dir, '../session-store.db'), '')
     assert.deepEqual(await source.scan(node, '', signal), { keys: [
       { key: 'a', log: true, workspace: false }, { key: 'ignored', log: false, workspace: false },
-    ], indexPresent: true })
+    ], indexPresent: true, indexWarning: true })
     assert.equal(await new Response(await source.read(node, '', 'a', yaml, signal)).text(), '')
     const stream = await source.read(node, '~/.copilot/session-state', 'a', log, signal)
     assert.deepEqual(Buffer.from(await new Response(stream).arrayBuffer()), bytes)
@@ -126,4 +131,88 @@ test('Child pagination skips unrelated folders and never follows a linked file',
   assert.equal(keys.length, 131)
   assert.equal(new Set(keys.map(k => k.key)).size, 131)
   assert.ok(keys.every(k => k.log && !k.workspace))
+}))
+
+const schema = `CREATE TABLE sessions(id TEXT PRIMARY KEY,cwd TEXT);
+  CREATE TABLE turns(id INTEGER PRIMARY KEY,session_id TEXT,turn_index INTEGER,user_message TEXT,assistant_response TEXT,timestamp TEXT)`
+
+test('index-only and empty logs recover ordered text on both devices without touching db or WAL sidecars', () => withTempWorkspace(async root => {
+  const { source, home, child } = await fixture(root)
+  const content = '问😀'.repeat(80_000)
+  for (const [node, path] of [['main', home], ['child', child]] as const) {
+    const dir = join(path, '.copilot')
+    await mkdir(join(dir, 'session-state/b'))
+    await writeFile(join(dir, 'session-state/b', log), '')
+    await writeFile(join(dir, 'session-state/b/index.turns'), 'not a real source')
+    const db = new DatabaseSync(join(dir, 'session-store.db'))
+    try {
+      if (node === 'child') db.exec('PRAGMA journal_mode=WAL')
+      db.exec(schema)
+      db.exec(`INSERT INTO sessions VALUES ('a',null),('c','/work'),('d',null);
+        INSERT INTO turns VALUES (3,'a',0,'duplicate',null,null),(4,'b',0,null,'only',null),
+          (1,'c',1,null,'last','t1'),(7,'c',0,'  ','second','t0'),(8,'d',0,'  ',null,null)`)
+      db.prepare('INSERT INTO turns VALUES (6,?,0,?,null,?)').run('c', content, 't0')
+      async function snapshot() {
+        const names = (await readdir(dir)).filter(n => n.startsWith('session-store.db')).sort()
+        return Promise.all(names.map(async name => [name, await readFile(join(dir, name))]))
+      }
+      const before = await snapshot()
+      assert.deepEqual(await source.scan(node, '', signal), { keys: [
+        { key: 'a', log: true, workspace: false },
+        { key: 'b', log: false, workspace: false, partial: true, turns: 1 },
+        { key: 'c', log: false, workspace: false, partial: true, turns: 3 },
+        { key: 'd', log: false, workspace: false },
+      ], indexPresent: true })
+      const text = await new Response(await source.read(node, '', 'c', 'index.turns', signal)).text()
+      assert.deepEqual(text.trim().split('\n').map(line => JSON.parse(line)), [
+        { type: 'session.start', data: { sessionId: 'c', context: { cwd: '/work' }, indexTurns: 3 } },
+        { type: 'user.message', timestamp: 't0', data: { turn_index: 0, content } },
+        { type: 'assistant.message', timestamp: 't0', data: { turn_index: 0, content: 'second' } },
+        { type: 'assistant.message', timestamp: 't1', data: { turn_index: 1, content: 'last' } },
+      ])
+      assert.match(await new Response(await source.read(node, '', 'b', 'index.turns', signal)).text(), /"only"/)
+      await assert.rejects(source.read(node, '', 'd', 'index.turns', signal))
+      await assert.rejects(source.read(node, '', 'a', 'index.turns', signal))
+      assert.deepEqual(await snapshot(), before)
+    } finally { db.close() }
+  }
+}))
+
+test('bad schema, linked index and unrelated custom roots cannot expose data or suppress JSONL', () => withTempWorkspace(async root => {
+  const { source, home } = await fixture(root)
+  const db = new DatabaseSync(join(home, '.copilot/session-store.db'))
+  db.exec(`CREATE TABLE other(id,cwd); CREATE VIEW sessions AS SELECT * FROM other; CREATE TABLE turns(id)`)
+  db.close()
+  const scan = await source.scan('main', '', signal)
+  assert.equal(scan.indexWarning, true)
+  assert.equal(scan.keys[0].log, true)
+  await mkdir(join(home, 'archive/other'), { recursive: true })
+  const good = new DatabaseSync(join(home, 'archive/session-store.db'))
+  good.exec(schema + `; INSERT INTO turns VALUES (1,'c',0,'only',null,null)`)
+  good.close()
+  assert.equal((await source.scan('main', 'archive/session-state', signal)).keys[0].partial, true)
+  assert.equal((await source.scan('main', 'archive/other', signal)).indexPresent, false)
+  await assert.rejects(source.read('main', 'archive/other', 'c', 'index.turns', signal))
+  if (process.platform !== 'win32') {
+    await symlink(join(home, 'archive/session-store.db'), join(home, 'archive/session-store.db-wal'))
+    await assert.rejects(source.read('main', 'archive/session-state', 'c', 'index.turns', signal))
+  }
+}))
+
+test('legacy Child presence-only scans explicitly warn that index recovery is unavailable', () => withTempWorkspace(async root => {
+  const { source } = await fixture(root, true, true)
+  assert.deepEqual(await source.scan('child', '', signal), { keys: [], indexPresent: true, indexWarning: true })
+}))
+
+test('one oversized index turn does not hide other recoverable conversations', () => withTempWorkspace(async root => {
+  const { source, home } = await fixture(root)
+  const db = new DatabaseSync(join(home, '.copilot/session-store.db'))
+  try {
+    db.exec(schema + `; INSERT INTO turns VALUES (1,'large',0,cast(zeroblob(33554433) AS text),null,null),
+      (2,'small',0,'keep',null,null)`)
+  } finally { db.close() }
+  const scan = await source.scan('main', '', signal)
+  assert.deepEqual(scan.keys.filter(row => row.partial).map(row => row.key), ['large', 'small'])
+  await assert.rejects(source.read('main', '', 'large', 'index.turns', signal))
+  assert.match(await new Response(await source.read('main', '', 'small', 'index.turns', signal)).text(), /"keep"/)
 }))

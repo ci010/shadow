@@ -38,13 +38,17 @@ async function runDraftFixture(t: test.TestContext, scenario: string, childClien
       async scan(node, path) {
         assert.equal(node, 'fixture-child')
         assert.equal(path, '~/.copilot/session-state')
-        return { indexPresent: false, keys: [{ key: 'auto', log: true, workspace: false }] }
+        return { indexPresent: true, keys: [{ key: 'auto', log: false, workspace: false, partial: true, turns: 24 }] }
       },
       async read(node, path, key, name) {
         assert.equal(node, 'fixture-child')
         assert.equal(path, '~/.copilot/session-state')
         assert.equal(key, 'auto')
-        return new Blob([name === 'events.jsonl' ? JSON.stringify({ type: 'user.message', data: { content: 'Auto import' } }) : '']).stream()
+        assert.equal(name, 'index.turns')
+        return new Blob([[
+          { type: 'session.start', data: { sessionId: key, indexTurns: 24 } },
+          ...Array.from({ length: 24 }, (_, i) => ({ type: 'user.message', data: { content: `Auto import ${i}` } })),
+        ].map(row => JSON.stringify(row)).join('\n')]).stream()
       },
     },
   })
@@ -723,5 +727,17 @@ test('Copilot import preselects the actual Child and editable default path witho
   await run('const group=document.querySelector(".batch .group select");group.value="";group.dispatchEvent(new Event("change"))');
   await run('document.querySelector(".batch .primary").click()');
   await wait('document.querySelector("dialog fieldset .entry")?.textContent.includes("Auto import")');
+  await run('document.querySelector("dialog fieldset .name").click()');
+  await wait('document.querySelectorAll("dialog .events .entry").length===20');
+  assert.ok(await run('document.querySelector("dialog").innerText.includes("Partial history")'));
+  await run('document.querySelector("dialog .events input").click()');
+  await run('[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="Next").click()');
+  await wait('document.querySelectorAll("dialog .events .entry").length===4');
+  await run('const search=document.querySelector("dialog input[type=search]");search.value="import 23";search.dispatchEvent(new Event("input"))');
+  await wait('document.querySelectorAll("dialog .events .entry").length===1 && document.querySelector("dialog .events").textContent.includes("import 23")');
+  await run('document.querySelector("dialog .events input").click()');
+  await run('document.querySelector("dialog > .row > .primary").click()');
+  await wait('document.querySelector("dialog textarea")?.value.includes("Auto import 23")');
+  assert.ok(await run('document.querySelector("dialog textarea").value.includes("Auto import 0")'));
   assert.equal(await run('fixture.sends.length'),0);
 `, true))

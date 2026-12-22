@@ -5,10 +5,10 @@ import type { ProjectExecutor } from '../projects/executor.ts'
 
 export { COPILOT_IMPORT_OPERATION }
 
-type Key = { key: string; log: boolean; workspace: boolean }
+type Key = { key: string; log: boolean; workspace: boolean; partial?: boolean; turns?: number }
 export interface ImportDeviceSource {
-  scan(nodeId: string, path: string, signal: AbortSignal): Promise<{ keys: Key[]; indexPresent: boolean }>
-  read(nodeId: string, path: string, key: string, name: 'events.jsonl' | 'workspace.yaml', signal: AbortSignal): Promise<ReadableStream<Uint8Array>>
+  scan(nodeId: string, path: string, signal: AbortSignal): Promise<{ keys: Key[]; indexPresent: boolean; indexWarning?: boolean }>
+  read(nodeId: string, path: string, key: string, name: 'events.jsonl' | 'workspace.yaml' | 'index.turns', signal: AbortSignal): Promise<ReadableStream<Uint8Array>>
 }
 
 interface DeviceOptions {
@@ -60,6 +60,7 @@ export function createImportDeviceSource(options: DeviceOptions): ImportDeviceSo
       const execute = bind(nodeId)
       const keys: Key[] = []
       let after: string | undefined
+      let indexPresent = false, indexWarning = false
       for (;;) {
         const page = scanPage.parse(await execute({ action: 'scan', path, after }, signal))
         signal.throwIfAborted()
@@ -69,7 +70,10 @@ export function createImportDeviceSource(options: DeviceOptions): ImportDeviceSo
           keys.push(item)
           previous = item.key
         }
-        if (!page.next) return { keys, indexPresent: page.indexPresent }
+        indexPresent ||= page.indexPresent
+        // Legacy Children only reported the existence of session-store.db.
+        indexWarning ||= page.indexWarning ?? page.indexPresent
+        if (!page.next) return { keys, indexPresent, ...(indexWarning && { indexWarning }) }
         if (!page.keys.length || page.next !== previous) throw new Error('Invalid Copilot listing cursor')
         after = page.next
       }

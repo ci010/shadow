@@ -23,19 +23,72 @@ function identifier(value: unknown): string {
   return id.length <= 512 && id.trim() ? id : ''
 }
 
-function clip(text: string, limit: number): string {
+export function clipCopilot(text: string, limit: number): string {
   if (text.length <= limit) return text
   return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
 }
 
-function argumentsText(value: unknown): string {
+function argumentsText(value: unknown, onOversize?: () => void): string {
   if (value === undefined) return ''
   if (typeof value === 'string') return value
   try {
     return JSON.stringify(value)
   } catch {
     // JSON.parse can accept nesting beyond the serializer's stack limit.
-    throw new Error('too_large')
+    if (!onOversize) throw new Error('too_large')
+    onOversize()
+    return '…'
+  }
+}
+
+/** Project a single record without retaining other rows or executing requests. */
+export function projectCopilotRow(
+  row: unknown, line: number, add: (event: ImportedEvent) => void,
+  options: { maxRequests?: number; onOversize?: () => void } = {},
+) {
+  function call(data: unknown) {
+    if (!record(data)) return
+    const callId = identifier(data.toolCallId)
+    const tool = identifier(data.name) || identifier(data.toolName)
+    if (!tool && !callId) return
+    const event: ImportedEvent = { line, kind: 'call', text: argumentsText(data.arguments, options.onOversize) }
+    if (tool) event.tool = tool
+    if (callId) event.callId = callId
+    add(event)
+  }
+
+  if (!record(row) || row.checkpoint === true || !record(row.data)) return
+  const data = row.data
+  switch (row.type) {
+    case 'user.message':
+      // Exclude generated continuation, skill and inter-agent prompts.
+      if (data.isAutopilotContinuation === true || /^(skill-|agent-|system$)/i.test(string(data.source))) return
+      if (string(data.content).trim()) add({ line, kind: 'user', text: string(data.content) })
+      break
+    case 'assistant.message':
+      if (string(data.content).trim()) add({ line, kind: 'assistant', text: string(data.content) })
+      if (Array.isArray(data.toolRequests)) {
+        if (data.toolRequests.length > (options.maxRequests ?? Infinity)) throw new Error('too_large')
+        for (const request of data.toolRequests) call(request)
+      }
+      break
+    case 'tool.execution_start':
+      call(data)
+      break
+    case 'tool.execution_complete': {
+      const callId = identifier(data.toolCallId)
+      const error = record(data.error) ? string(data.error.message) : string(data.error)
+      const output = record(data.result) ? string(data.result.content) : string(data.result)
+      if (!callId && !error && !output) return
+      const failed = data.success === false || !!error
+      const event: ImportedEvent = {
+        line, kind: 'result', text: error || output,
+        status: failed ? 'failed' : data.success === true ? 'success' : 'unknown',
+      }
+      if (callId) event.callId = callId
+      add(event)
+      break
+    }
   }
 }
 
@@ -51,68 +104,22 @@ export function parseCopilot(text: string) {
   let line = 0
 
   function add(event: ImportedEvent) {
-    if (events.length >= 20_000) throw new Error('too_large')
-    events.push(event)
-  }
-
-  function call(data: unknown) {
-    if (!record(data)) return
-    const callId = identifier(data.toolCallId)
-    const tool = identifier(data.name) || identifier(data.toolName)
-    const prior = calls.get(callId)
-    if (prior) {
-      if (!prior.tool && tool) prior.tool = tool
-      if (!prior.text) prior.text = argumentsText(data.arguments)
-      return
-    }
-    if (!tool && !callId) return
-    const event: ImportedEvent = { line, kind: 'call', text: argumentsText(data.arguments) }
-    if (tool) event.tool = tool
-    if (callId) {
-      event.callId = callId
-      calls.set(callId, event)
-    }
-    add(event)
-  }
-
-  function consume(row: unknown) {
-    if (!record(row) || row.checkpoint === true || !record(row.data)) return
-    const data = row.data
-    switch (row.type) {
-      case 'user.message':
-        // Exclude generated continuation, skill and inter-agent prompts.
-        if (data.isAutopilotContinuation === true || /^(skill-|agent-|system$)/i.test(string(data.source))) return
-        if (string(data.content).trim()) add({ line, kind: 'user', text: string(data.content) })
-        break
-      case 'assistant.message':
-        if (string(data.content).trim()) add({ line, kind: 'assistant', text: string(data.content) })
-        if (Array.isArray(data.toolRequests)) {
-          if (data.toolRequests.length > 20_000) throw new Error('too_large')
-          for (const request of data.toolRequests) call(request)
+    if (event.callId) {
+      if (event.kind === 'call') {
+        const prior = calls.get(event.callId)
+        if (prior) {
+          if (!prior.tool && event.tool) prior.tool = event.tool
+          if (!prior.text) prior.text = event.text
+          return
         }
-        break
-      case 'tool.execution_start':
-        call(data)
-        break
-      case 'tool.execution_complete': {
-        const callId = identifier(data.toolCallId)
-        if (results.has(callId)) return
-        const error = record(data.error) ? string(data.error.message) : string(data.error)
-        const output = record(data.result) ? string(data.result.content) : string(data.result)
-        if (!callId && !error && !output) return
-        const failed = data.success === false || !!error
-        const event: ImportedEvent = {
-          line, kind: 'result', text: error || output,
-          status: failed ? 'failed' : data.success === true ? 'success' : 'unknown',
-        }
-        if (callId) {
-          event.callId = callId
-          results.set(callId, event)
-        }
-        add(event)
-        break
+        calls.set(event.callId, event)
+      } else if (event.kind === 'result') {
+        if (results.has(event.callId)) return
+        results.set(event.callId, event)
       }
     }
+    if (events.length >= 20_000) throw new Error('too_large')
+    events.push(event)
   }
 
   // Avoid splitting a newline-heavy file into millions of array entries.
@@ -129,13 +136,13 @@ export function parseCopilot(text: string) {
       continue
     }
     const before = events.length
-    consume(row)
+    projectCopilotRow(row, line, add, { maxRequests: 20_000 })
     if (before === events.length) skipped++
   }
 
   const message = events.find(e => e.kind === 'user') ?? events.find(e => e.kind === 'assistant')
   if (!message) throw new Error('unsupported_format')
-  const title = clip(message.text.trim().replace(/\s+/g, ' '), 100)
+  const title = clipCopilot(message.text.trim().replace(/\s+/g, ' '), 100)
   // Pair after reading to preserve source order even for out-of-order records.
   let bytes = Buffer.byteLength(JSON.stringify(title)) + 128
   for (const event of events) {
@@ -148,7 +155,7 @@ export function parseCopilot(text: string) {
       else if (request.tool) event.tool = request.tool
     }
     if (event.text.length > 65_536) {
-      event.text = clip(event.text, 65_536)
+      event.text = clipCopilot(event.text, 65_536)
       truncated++
     }
     bytes += Buffer.byteLength(JSON.stringify(event)) + 1

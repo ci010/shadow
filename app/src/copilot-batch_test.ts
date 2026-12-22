@@ -84,7 +84,7 @@ test('sequential preview and save preserve independent rows, retry failures only
   fail = false
   await run('save')
   assert.deepEqual(calls.slice(4), ['a', 'b', 'c', 'a'])
-  assert.deepEqual(sourceCounts(rows), { total: 3, imported: 2, existing: 1, missing: 0, unsupported: 1, failed: 0 })
+  assert.deepEqual(sourceCounts(rows), { total: 3, imported: 2, existing: 1, missing: 0, partial: 0, unsupported: 1, failed: 0 })
 })
 
 test('abort ignores a late response, keeps completed work and stops scheduling', async () => {
@@ -153,11 +153,11 @@ test('device batches pin the scan source, skip missing logs, and retry changed p
   const client = {
     async preview() { throw new Error('unexpected file') },
     async save() { throw new Error('unexpected file') },
-    async previewDevice(...args: string[]) {
+    async previewDevice(...args: unknown[]) {
       calls.push(args)
       return meta(changed ? 'new' : 'old')
     },
-    async saveDevice(...args: (string | undefined)[]) {
+    async saveDevice(...args: unknown[]) {
       calls.push(args)
       if (!changed) {
         changed = true
@@ -175,6 +175,35 @@ test('device batches pin the scan source, skip missing logs, and retry changed p
   await run('preview')
   await run('save')
   const source = ['child-A', 'custom/session-state', 'a']
-  assert.deepEqual(calls, [source, [...source, 'old', 'registered'], source, [...source, 'new', 'registered']])
-  assert.deepEqual(sourceCounts(rows), { total: 2, imported: 0, existing: 1, missing: 1, unsupported: 0, failed: 0 })
+  assert.deepEqual(calls, [
+    [...source, undefined], [...source, 'old', 'registered', undefined],
+    [...source, undefined], [...source, 'new', 'registered', undefined],
+  ])
+  assert.deepEqual(sourceCounts(rows), { total: 2, imported: 0, existing: 1, missing: 1, partial: 0, unsupported: 0, failed: 0 })
+})
+
+test('index-only sessions retain turn counts and request partial recovery for both preview and save', async () => {
+  const rows = deviceSources('main-A', defaultSourcePath, [
+    { key: 'indexed', log: false, workspace: false, partial: true, turns: 3 },
+    { key: 'missing', log: false, workspace: false },
+  ])
+  assert.equal(rows[0].turns, 3)
+  const calls: unknown[][] = []
+  const archive = { ...meta('rebuilt'), partial: true, turns: 3 }
+  const client = {
+    async preview() { throw new Error('unexpected file') },
+    async save() { throw new Error('unexpected file') },
+    async previewDevice(...args: unknown[]) { calls.push(args); return archive },
+    async saveDevice(...args: unknown[]) { calls.push(args); return { archive, duplicate: false } },
+  }
+  const mappings = new Map<string, string>()
+  const run = (mode: 'preview' | 'save') => runBatch(rows, mode, client, new AbortController().signal, mappings, () => {})
+  await run('preview')
+  await run('save')
+  assert.equal(rows[0].saved, undefined)
+  mappings.set(groupKey(rows[0]), '')
+  await run('save')
+  const source = ['main-A', defaultSourcePath, 'indexed']
+  assert.deepEqual(calls, [[...source, true], [...source, 'rebuilt', undefined, true]])
+  assert.deepEqual(sourceCounts(rows), { total: 2, imported: 1, existing: 0, missing: 1, partial: 1, unsupported: 0, failed: 0 })
 })
