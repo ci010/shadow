@@ -37,6 +37,8 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
         if (id !== '\0fixture') return
         return `import {createResourceApp} from '/src/stores/app.ts'; import {h, ref} from 'vue';
           import {attentionSubmission,attentionHistory} from '/src/attention-feedback.ts';
+          import { i18n } from '/src/i18n.ts';
+          window.setLanguage=lang=>{i18n.global.locale.value=lang};
           const current=ref('web:chat-legacy');
           window.move=id=>{current.value=id};
           window.send=()=>{
@@ -143,12 +145,20 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       };
       await hoverChat('.project-fixture .tree-select[aria-label="agent"]','agent');
       assert.equal(await run('document.querySelector(".session-info-pin")'),null);
+      const actionIcons=()=>run('[...document.querySelectorAll(".session-info-actions button")].map(b=>{const icon=b.querySelector("span[aria-hidden=true]");return icon?.offsetWidth===14&&getComputedStyle(icon).maskImage!=="none"?icon.className:null})');
       await hoverChat('.project-fixture .tree-select[aria-label="archive"]','archive');
       assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Pin','Delete conversation']);
+      assert.deepEqual(await actionIcons(),['i-lucide-message-square-text','i-lucide-pin','i-lucide-trash-2']);
+      for(const lang of ['zh-CN','en']) {
+        await run('window.setLanguage('+JSON.stringify(lang)+')');
+        await wait('document.querySelector(".session-info-pin")?.textContent==='+JSON.stringify(lang==='en'?'Pin':'固定'));
+        assert.ok(await run('document.querySelector(".session-info-actions").scrollWidth<=document.querySelector(".session-info-actions").clientWidth'));
+      }
       await click('.session-info-pin');
       await wait('document.querySelector(".project-fixture [aria-pressed=true]")');
       await hoverChat('.pins .tree-select','Alpha · Older A');
       assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Unpin']);
+      assert.deepEqual(await actionIcons(),['i-lucide-message-square-text','i-lucide-pin-off']);
       await click('.session-info-pin');
       await wait('!document.querySelector(".pins")');
       assert.deepEqual(await run('window.selected'),['a','cron:older','daily']);
