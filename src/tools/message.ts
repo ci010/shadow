@@ -2,6 +2,7 @@ import type { Tool, ToolParameters } from './tool.ts'
 import type { OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { ExecutionContext } from './context.ts'
+import { teamGuard } from '../identity/team.ts'
 import type { SessionParent } from '../sessions/session-store.ts'
 import { parseMediaFromContent } from '../utils/media-parse.ts'
 import { sessionReplyAddress, type DeliverInput, type SessionInputSource, type SessionMessageInput } from '../sessions/input.ts'
@@ -118,6 +119,9 @@ export class MessageTool implements Tool {
     if (this.canSendSessionMessage && !this.canSendSessionMessage(currentSessionId, targetSessionId)) {
       return 'Error: target does not admit this message. Only the actual parent may correct its running task. A failed send does not stop it or transfer its files.'
     }
+
+    // Check before Work admission, including silent messages and explicit kickoffs.
+    if (context.projectId) teamGuard(context.projectId, targetSessionId, currentSessionId)
 
     // Validate target is accessible: must be a child of this session or a common session
     const children = this.getChildSessions(currentSessionId)

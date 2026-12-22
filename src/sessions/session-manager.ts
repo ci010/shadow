@@ -11,7 +11,8 @@ import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type Chan
 import { localFolderWorkdirRef } from './locality.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { parseSessionFocus, parseSessionFollowUp, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
-import { isOwnerSession } from './owner-policy.ts'
+import { isPrivateWebConversation } from './owner-policy.ts'
+import { teamActor, teamClaim, teamGuard, teamOwner } from '../identity/team.ts'
 import { FOLLOW_UP_MAX_AGE, FOLLOW_UP_MAX_WAKES, FOLLOW_UP_SOURCE, followUpInput, followUpPhase, nextFollowUp, staleFollowUpNotice } from './session-follow-up.ts'
 import { parseFollowUpOptions } from '../utils/followup-options.ts'
 import { UserPresence, resolveUserWaitPolicy, type UserWaitPolicy } from './presence.ts'
@@ -98,6 +99,7 @@ import type { WorkRecord } from '../initiatives/work-contract.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import {
   channelMessageInput,
+  webPrincipal,
   inputContext,
   sessionReplyAddress,
   type DeliveryReceipt,
@@ -747,9 +749,8 @@ export class SessionManager {
   private readonly localPresence = new UserPresence()
 
   private presenceFor(id: string, user?: { channel: string; senderId: string }) {
-    // Web has one authenticated local-owner principal today. Channel identities
-    // are intentionally separate; Child/node liveness is never human presence.
-    return this.presence.state(user ? `${user.channel}:${user.senderId}` : id.startsWith('web:') ? 'web:web-user' : 'unknown')
+    const owner = !user && this.projectId && id.startsWith('web:') ? teamOwner(this.projectId, id) : undefined
+    return this.presence.state(user ? `${user.channel}:${user.senderId}` : owner ? `web:team:${owner}` : id.startsWith('web:') ? 'web:web-user' : 'unknown')
   }
 
   private userWaitPolicy(id: string): UserWaitPolicy {
@@ -845,6 +846,10 @@ export class SessionManager {
   canReceiveSessionMessage(sessionId: string, sourceId?: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
     if (this.deps.projectId && !this.sessionStates[sessionId]) return false
+    if (this.projectId && sourceId) {
+      try { teamGuard(this.projectId, sessionId, this.resolveSessionIdentity(sourceId)) }
+      catch { return false }
+    }
     const state = this.sessionStates[sessionId]
     if (state?.mode === 'task') return !!sourceId && delegationOwner(state) === sourceId
       && state.executionStatus === 'running' && this.sessions[sessionId]?.accepting === true
@@ -1351,9 +1356,30 @@ export class SessionManager {
     this.automaticWorkAdmission = handler
     this.automaticKickoffReconciled = reconciled
   }
+  private assertTeamInput(sessionId: string, { source }: SessionInput): void {
+    const project = this.projectId
+    if (!project) return
+    if (source.kind === 'user') {
+      if (source.sender.channel === 'web') teamGuard(project, sessionId)
+    } else if (source.kind === 'session') {
+      teamGuard(project, sessionId, this.resolveSessionIdentity(source.sessionId))
+    } else {
+      // Agents can choose event type/source. Check host provenance, including every
+      // buffered origin. Unattributed host maintenance is not a human submission.
+      if (source.origin) teamGuard(project, sessionId, this.resolveSessionIdentity(source.origin.sessionId))
+      for (const origin of source.coalesced?.origins ?? []) teamGuard(project, sessionId, this.resolveSessionIdentity(origin.sessionId))
+      if (!source.origin && source.source === 'user') teamGuard(project, sessionId)
+    }
+  }
+
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
+    try { this.assertTeamInput(sessionId, input) }
+    catch (error) { return Promise.reject(error) }
+    if (teamActor() && input.source.kind === 'user' && input.source.sender.channel === 'web') {
+      input = { ...input, source: { kind: 'user', sender: { ...input.source.sender, ...webPrincipal() } } }
+    }
     if (input.source.kind === 'event' && input.source.source === FOLLOW_UP_SOURCE && !this.sessionFollowUpInputs.has(input)) {
       return Promise.reject(new Error('Session follow-up delivery is host-owned'))
     }
@@ -1653,6 +1679,7 @@ export class SessionManager {
 
   authorizeConversationInput(sessionId: string, input: SessionInput): void {
     sessionId = this.resolveSessionIdentity(sessionId)
+    this.assertTeamInput(sessionId, input)
     this.assertChannelInput(sessionId, input)
     if (input.source.kind === 'user') input.source.sender.channelInputGuard?.()
     this.deps.conversationPolicies?.authorize(sessionId, input)
@@ -1857,7 +1884,7 @@ export class SessionManager {
   wakeSessionFollowUps(): void { this.armSessionFollowUps() }
 
   private canFollowUp(state: SessionState): boolean {
-    return !!this.deps.projectId && isOwnerSession(state, this.deps.projectId)
+    return !!this.deps.projectId && isPrivateWebConversation(state, this.deps.projectId)
       && !state.channelBoundary && !state.automaticWork && !this.isManagedConversation(state.sessionId)
   }
 
@@ -2356,6 +2383,10 @@ export class SessionManager {
       validateFreshAutomationState(state)
     }
 
+    // History forks reference another conversation but do not inherit its principal.
+    if (this.projectId && !automation && !state.channelSource && !state.channelBoundary && !state.serviceGeneration) {
+      teamClaim(this.projectId, sessionId, ownerId ?? topicFields.createdBySessionId)
+    }
     const settled = Promise.withResolvers<void>()
     const pending = ownerId ? this.ownedCreations.get(ownerId) ?? new Set<Promise<void>>() : undefined
     if (ownerId && pending) {
@@ -4407,6 +4438,7 @@ export class SessionManager {
 
     const agentType = this.isOrdinaryWebSession(sessionId) ? this.defaultBuiltinAgentType('general') : undefined
     const promptVersion = resolvePrompt(this.resolveAgentTypeTools(agentType).agentType, { fresh: true, defaultVersion: this.deps.getBuiltinPromptVersion?.() }).version
+    if (this.projectId) teamClaim(this.projectId, sessionId)
     await this.store.createSessionLog(physicalSessionId, [startEvent])
     const state: SessionState = {
       ownershipVersion: 2,

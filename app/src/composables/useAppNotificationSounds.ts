@@ -1,3 +1,4 @@
+import { storageKeyForUser } from '../team.ts'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '../i18n.ts'
@@ -14,8 +15,8 @@ export function useAppNotificationSounds(source: () => { base: string; allowed: 
   const desktop = window.shadowDesktop?.taskNotifications
   const sounds = createNotificationSounds({
     storage: {
-      getItem: key => localStorage.getItem(key),
-      setItem: (key, value) => localStorage.setItem(key, value),
+      getItem: key => localStorage.getItem(storageKeyForUser(key)),
+      setItem: (key, value) => localStorage.setItem(storageKeyForUser(key), value),
     },
   })
   provide(notificationSoundsKey, sounds)
@@ -65,7 +66,7 @@ export function useAppNotificationSounds(source: () => { base: string; allowed: 
     }) : undefined
   }, { immediate: true })
   function unlock(event: Event) { if (event.isTrusted && !sounds.ready.value && !sounds.error.value) void sounds.unlock() }
-  function stored(event: StorageEvent) { if (event.key === SOUND_PREFERENCES_KEY || event.key === null) sounds.load() }
+  function stored(event: StorageEvent) { if (event.key === storageKeyForUser(SOUND_PREFERENCES_KEY) || event.key === null) sounds.load() }
   onMounted(() => {
     stopActivation = desktop?.onActivated(openConversation)
     document.addEventListener('pointerdown', unlock, true)

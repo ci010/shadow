@@ -1,3 +1,4 @@
+import { teamGuard } from '../identity/team.ts'
 import { sessionTopic, parseSessionFocus } from './session-metadata.ts'
 import { pickFolder, type FolderPickerOptions } from '../folders/picker-service.ts'
 import { isLightweightTopic } from './lightweight-topic.ts'
@@ -7,7 +8,7 @@ import type { SessionManager } from './session-manager.ts'
 import type { SessionState } from './session-store.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { absoluteDirectoryPath, type FolderRegistry } from '../folders/registry.ts'
-import type { InputSource } from './input.ts'
+import { webPrincipal, type InputSource } from './input.ts'
 import { parseSessionName } from './session-name.ts'
 import { parseWorkRoot } from './initiative-metadata.ts'
 import { workBindingSchema } from './work-policy.ts'
@@ -204,7 +205,7 @@ export class TopicService {
           const inputId = randomUUID()
           const source: InputSource = createdBySessionId
             ? { kind: 'session', sessionId: createdBySessionId }
-            : { kind: 'user', sender: { channel: 'web', chatId: sessionId.slice(4), senderId: 'web-user', messageId: inputId } }
+            : { kind: 'user', sender: { channel: 'web', chatId: sessionId.slice(4), senderId: webPrincipal().senderId, messageId: inputId } }
           try {
             signal?.throwIfAborted()
             const input = {
@@ -236,6 +237,10 @@ export class TopicService {
       if (actorSessionId !== sessionId) {
         throw new TopicError('Only this session can change its metadata.', 403)
       }
+    }
+    if (!actorSessionId) {
+      try { teamGuard(this.options.projectId, state.sessionId) }
+      catch { throw new TopicError('Conversation belongs to another user.', 403) }
     }
     if (state.automation || (state.mode ?? 'session') !== 'session') {
       throw new TopicError('Only ordinary durable session metadata can be updated.')

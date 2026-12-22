@@ -1,4 +1,13 @@
 {
+  "Account": "账号管理",
+  "Project subscriptions": "项目订阅",
+  "Quote in new conversation": "引用到新会话",
+  "Follow": "关注",
+  "Following": "已关注",
+  "Last read: {time}": "上次已读：{time}",
+  "Could not sync member preferences.": "未能同步成员偏好。",
+  "Quoted from {session}:": "引用自 {session}：",
+  "Owner: {user}": "所有者：{user}",
   "Which project should receive this message?": "消息发给哪个项目？",
   "Selecting a project sends the message.": "选中项目后立即发送消息。",
   "Search projects": "搜索项目",

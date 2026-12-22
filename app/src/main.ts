@@ -1,3 +1,4 @@
+import { loadTeam, memberFetch, teamMode } from './team.ts'
 import { defineComponent, h, type Component } from 'vue'
 import { createResourceApp as createApp } from './stores/app.ts'
 import 'uno.css'
@@ -15,9 +16,21 @@ import {
 	type RendererBootstrapOutcome,
 	type ShadowDesktopApi,
 } from './desktop-bootstrap.ts'
-import type { InstallationContextV1 } from './installation-context.ts'
+import { createTeamClientContext, type InstallationContextV1 } from './installation-context.ts'
 import { i18n, initializeI18n } from './i18n.ts'
 
+if (teamMode) {
+  globalThis.fetch = memberFetch(globalThis.fetch.bind(globalThis), location.origin, () => location.replace('/account'))
+  try { await loadTeam() } catch (error) {
+    const account = document.createElement('a')
+    account.href = '/account'
+    account.textContent = '/account'
+    document.getElementById('app')?.replaceChildren(account)
+    throw error
+  }
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
+  window.addEventListener('focus', () => { void loadTeam().catch(() => {}) })
+}
 const stopLocalization = initializeI18n(window)
 if (import.meta.hot) import.meta.hot.dispose(stopLocalization)
 
@@ -98,7 +111,9 @@ async function startDesktopApp(api: ShadowDesktopApi): Promise<void> {
 }
 
 const desktopApi = window.shadowDesktop
-if (import.meta.env.MODE === 'mobile') {
+if (teamMode) {
+  mountMainApp(createTeamClientContext(location.origin))
+} else if (import.meta.env.MODE === 'mobile') {
 	const { startMobileClient } = await import('./mobile-bootstrap.ts')
 	const dispose = await startMobileClient()
 	if (import.meta.hot) import.meta.hot.dispose(dispose)

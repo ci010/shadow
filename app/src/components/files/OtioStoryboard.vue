@@ -91,6 +91,8 @@
 </template>
 
 <script setup lang="ts">
+import { userStorage } from '../../team.ts'
+
 import { VueFlow, useVueFlow, type Node } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -117,7 +119,7 @@ const key = computed(() => props.unlinked ? null : storyboardKey(props.apiBase, 
 function load() {
   const id = key.value
   try {
-    descriptions.value = id ? readStoryboardDescriptions(localStorage, id) : new Map()
+    descriptions.value = id ? readStoryboardDescriptions(userStorage(), id) : new Map()
     available.value = !!id
   } catch { descriptions.value = new Map(); available.value = false }
   if (!available.value) { missing.value = false; editing.value = null }
@@ -153,9 +155,9 @@ function save() {
   const id = key.value, clip = editing.value
   if (!id || clip === null || !props.active || !available.value) return
   try {
-    const next = readStoryboardDescriptions(localStorage, id), value = text.value.trim()
+    const next = readStoryboardDescriptions(userStorage(), id), value = text.value.trim()
     if (value) next.set(clip, value.slice(0, DESCRIPTION_LIMIT)); else next.delete(clip)
-    localStorage.setItem(id, JSON.stringify(Object.fromEntries(next)))
+    userStorage().setItem(id, JSON.stringify(Object.fromEntries(next)))
     descriptions.value = next; closeEditor()
   } catch { saveFailed.value = true }
 }

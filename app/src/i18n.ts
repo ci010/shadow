@@ -1,3 +1,4 @@
+import { storageKeyForUser } from './team.ts'
 import { readonly, ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from './locales/en.json' with { type: 'json' }
@@ -69,7 +70,7 @@ function applyPreference(value: unknown) {
 export function setLocalePreference(value: LocalePreference): void {
   applyPreference(value)
   try {
-    host?.localStorage.setItem(LOCALE_STORAGE_KEY, value)
+    host?.localStorage.setItem(storageKeyForUser(LOCALE_STORAGE_KEY), value)
     persistenceError.value = false
   } catch (error) {
     persistenceError.value = true
@@ -83,7 +84,7 @@ export function initializeI18n(window: LocalizationHost): () => void {
   let storage: LocalizationHost['localStorage'] | undefined
   try {
     storage = window.localStorage
-    applyPreference(storage.getItem(LOCALE_STORAGE_KEY))
+    applyPreference(storage.getItem(storageKeyForUser(LOCALE_STORAGE_KEY)))
     persistenceError.value = false
   } catch (error) {
     persistenceError.value = true
@@ -99,7 +100,7 @@ export function initializeI18n(window: LocalizationHost): () => void {
   }
   const storageChanged = (event: StorageEvent) => {
     if (event.storageArea !== null && event.storageArea !== storage) return
-    if (event.key === LOCALE_STORAGE_KEY || event.key === null) applyPreference(event.newValue)
+    if (event.key === storageKeyForUser(LOCALE_STORAGE_KEY) || event.key === null) applyPreference(event.newValue)
   }
   window.addEventListener('languagechange', languageChanged)
   window.addEventListener('storage', storageChanged)

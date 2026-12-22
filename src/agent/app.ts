@@ -10,7 +10,8 @@ import type { LlmRuntimeConfig } from './llm-config.ts'
 import type { McpManager } from '../mcp/manager.ts'
 import type { SkillsManager } from '../skills/loader.ts'
 import type { IdentityManager } from './identity.ts'
-import { channelMessageInput, type DeliveryReceipt } from '../sessions/input.ts'
+import { channelMessageInput, webPrincipal, type DeliveryReceipt } from '../sessions/input.ts'
+import { teamActor } from '../identity/team.ts'
 import { StartupTimings } from '../runtime/startup-timings.ts'
 
 export interface AgentOptions {
@@ -90,6 +91,8 @@ export class AgentApp {
       msg.channelAddress.projectId !== this.sessions.projectId) {
       throw new Error('Channel input belongs to another project')
     }
+    // Slash commands consume msg directly, before normal mailbox delivery.
+    if (msg.channel === 'web' && teamActor()) msg = { ...msg, ...webPrincipal() }
     const sessionId = deriveSessionId(msg)
     this.sessions.assertFolderAccess(sessionId)
     const input = channelMessageInput(msg)

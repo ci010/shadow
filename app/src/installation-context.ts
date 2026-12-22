@@ -16,6 +16,14 @@ export interface InstallationContextV1 {
   apiBase: string
 }
 
+export function createTeamClientContext(apiBase: string): InstallationContextV1 {
+  return {
+    version: 1, mode: 'client', localNodeId: 'team-client',
+    mainConnection: 'connected', mainLatencyMs: null,
+    apiBase,
+  }
+}
+
 export function createMobileClientContext(apiBase: string): InstallationContextV1 {
   return {
     version: 1, mode: 'client', localNodeId: 'mobile-client',

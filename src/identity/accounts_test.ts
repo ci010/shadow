@@ -98,3 +98,31 @@ test('tickets are instance-local, replaceable and expire; TOTP failure budget pe
     await assert.rejects(open(other).handle('setup', { ticket: expired }, ''))
   } finally { db.close(); other.close() }
 }))
+
+test('workbench renews an active session but does not renew a stream or resurrect a revoked binding', () => withTempWorkspace(async home => {
+  let now = Date.now()
+  const db = openIdentityStore(home)
+  try {
+    const accounts = new Accounts(db, randomBytes(32), 'https://team.example:8443', projects, () => now)
+    const ticket = invite(db, 'member')
+    const { secret } = (await accounts.handle('setup', { ticket }, '')).body as { secret: string }
+    const code = new TOTP({secret}).generate({ timestamp: now })
+    const first = jar((await accounts.handle('enroll', { ticket, label: 'browser', code }, '')).cookies)
+    const stream = accounts.admission(first)!
+    now += 31 * 60_000
+    assert.equal(accounts.admission(first)?.renewal, undefined)
+    assert.ok(accounts.admission(first, true)?.renewal)
+    now += 30 * 60_000
+    assert.equal(stream.live(), true)
+    now += 31 * 60_000
+    assert.equal(stream.live(), false)
+    assert.equal(accounts.admission(first, true), undefined)
+    const next = jar([first.split(';')[0], ...(await accounts.handle('resume', {}, first)).cookies!])
+    const resumed = accounts.admission(next)!
+    assert.equal(resumed.user, 'member')
+    const id = db.prepare('SELECT id FROM devices').get()!.id
+    await accounts.handle('revoke', {id}, next)
+    assert.equal(resumed.live(), false)
+    assert.equal(accounts.admission(next, true), undefined)
+  } finally { db.close() }
+}))

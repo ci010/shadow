@@ -66,6 +66,7 @@ const sections = computed(() => [
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
 ].filter(item => {
   if (item.id === 'live-connection') return true
+  if (context.value.mode === 'client' && context.value.localNodeId === 'team-client') return item.id === 'sounds' || item.id === 'language'
   if (item.id === 'nodes') return context.value.mode !== 'client'
   if (item.id === 'sounds' || item.id === 'language') return props.available || context.value.mode === 'child'
   return props.available

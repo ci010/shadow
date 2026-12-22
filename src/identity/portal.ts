@@ -1,5 +1,5 @@
 /** The gateway supplies a fresh CSP nonce with each response. */
-export function portal(nonce: string): string {
+export function portal(nonce: string, team = false): string {
   const attr = nonce.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
   return `<!doctype html>
 <html lang="zh-CN">
@@ -192,6 +192,10 @@ function passkeys(parent, state, register) {
 
 function signedIn(state) {
   const account = section('已登录');
+  if (${team}) {
+    add(account, 'p', '团队共享所有项目和 Web 会话历史。订阅只是个人偏好。你可以查看他人的会话，引用选段到自己的新会话。');
+    button(account, '进入共享工作台', () => location.assign('/'), 'primary');
+  }
   button(row(account, state.user), '退出登录', () => change('logout'));
   add(account, 'p', '退出只结束当前会话，不会解绑设备。使用共享设备时，请撤销当前设备的绑定。');
   const devices = section('已绑定设备');

@@ -14,17 +14,28 @@ export function openIdentityStore(home: string) {
   const db = new DatabaseSync(join(directory, 'users.sqlite'))
   try {
     db.exec('PRAGMA busy_timeout=2000')
+    // Serialize simultaneous CLI/server opens before reading the schema version.
+    // Closing this connection on error rolls back the entire migration.
+    db.exec('BEGIN IMMEDIATE')
     const version = db.prepare('PRAGMA user_version').get()!.user_version
-    if (version === 0) transaction(db, () => db.exec(`
+    if (version !== 0 && version !== 1 && version !== 2) throw new Error('Unsupported identity database version')
+    if (version === 0) db.exec(`
       CREATE TABLE invitations(user TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE users(user TEXT PRIMARY KEY, seed TEXT NOT NULL, recovery TEXT NOT NULL, lastStep INTEGER NOT NULL,
         keys TEXT NOT NULL DEFAULT '[]', failures INTEGER NOT NULL DEFAULT 0, untilMs INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE devices(id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(user), label TEXT NOT NULL,
         hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, session TEXT, deadline INTEGER);
       CREATE TABLE subscriptions(user TEXT NOT NULL REFERENCES users(user), project TEXT NOT NULL, PRIMARY KEY(user, project));
-      PRAGMA user_version=1;
-    `))
-    else if (version !== 1) throw new Error('Unsupported identity database version')
+    `)
+    if (version < 2) db.exec(`
+      CREATE TABLE team_settings(id INTEGER PRIMARY KEY CHECK(id=1), initial_user TEXT NOT NULL REFERENCES users(user));
+      CREATE TABLE team_owners(project TEXT NOT NULL, session TEXT NOT NULL, user TEXT NOT NULL REFERENCES users(user),
+        origin TEXT NOT NULL CHECK(origin IN ('member','legacy')), PRIMARY KEY(project, session));
+      CREATE TABLE team_personal(project TEXT NOT NULL, user TEXT NOT NULL REFERENCES users(user), session TEXT NOT NULL,
+        read_at INTEGER, following INTEGER CHECK(following IN (0,1)), PRIMARY KEY(project, user, session));
+      PRAGMA user_version=2;
+    `)
+    db.exec('COMMIT')
     return db
   } catch (error) { db.close(); throw error }
 }

@@ -2,9 +2,11 @@
   <Teleport to="body">
     <OverlayTransition>
     <div v-if="selection" ref="menu" class="selection-menu" role="menu" :aria-label="t('Text selection')" :style="position" @pointerdown.prevent>
-      <button role="menuitem" aria-keyshortcuts="Q" :disabled="!canQuote" :title="canQuote ? t('Insert quote into the message') : t('Quoting needs an editable conversation')" @click="quote">
-        <span class="i-lucide-quote" aria-hidden="true" /><span>{{ t('Quote') }}</span><kbd>q</kbd>
-      </button>
+      <HoverInfo v-slot="{ triggerProps }" :text="newConversation ? t('Quote in new conversation') : canQuote ? t('Insert quote into the message') : t('Quoting needs an editable conversation')">
+        <button v-bind="triggerProps" role="menuitem" aria-keyshortcuts="Q" :disabled="!canQuote" @click="quote">
+          <span class="i-lucide-quote" aria-hidden="true" /><span>{{ newConversation ? t('Quote in new conversation') : t('Quote') }}</span><kbd>q</kbd>
+        </button>
+      </HoverInfo>
       <button role="menuitem" aria-keyshortcuts="C" :disabled="copying" @click="copy">
         <span class="i-lucide-copy" aria-hidden="true" /><span>{{ t('Copy') }}</span><kbd>c</kbd>
       </button>
@@ -19,8 +21,9 @@ import { t } from '../i18n.ts'
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { selectionAction } from '../selection-actions.ts'
 import OverlayTransition from './OverlayTransition.vue'
+import HoverInfo from './HoverInfo.vue'
 
-const props = defineProps<{ container?: HTMLElement | null; active: boolean; canQuote: boolean }>()
+const props = defineProps<{ container?: HTMLElement | null; active: boolean; canQuote: boolean; newConversation?: boolean }>()
 const emit = defineEmits<{ quote: [text: string, range: Range] }>()
 const menu = ref<HTMLElement>()
 const selection = ref<{ text: string; range: Range; rect: DOMRect; origin: Element | null }>()

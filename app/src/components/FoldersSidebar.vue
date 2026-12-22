@@ -106,6 +106,8 @@
 </template>
 
 <script setup lang="ts">
+import { userStorage } from '../team.ts'
+
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { useCatalogResourceStore } from '../stores/catalog.ts'
 import { requireResourcePinia } from '../stores/app.ts'
@@ -199,7 +201,7 @@ const draftActivity = computed(() => {
   void storageRevision.value
   const activity = new Map<string, number>()
   for (const session of props.sessions) {
-    try { activity.set(session.sessionId, composerDraftEditedAt(window.localStorage,
+    try { activity.set(session.sessionId, composerDraftEditedAt(userStorage(),
       composerDraftKey(props.apiBase, props.projectId ?? '', session.sessionId))) } catch { /* Optional storage. */ }
   }
   return activity
@@ -222,14 +224,14 @@ function sessionMetadata(session: SidebarSession) {
 }
 const collapsedBots = ref(new Set<string>())
 watch(() => [props.apiBase, props.projectId], () => {
-  try { collapsedBots.value = props.projectId ? restoreCollapsedBots(window.localStorage, props.apiBase, props.projectId) : new Set() }
+  try { collapsedBots.value = props.projectId ? restoreCollapsedBots(userStorage(), props.apiBase, props.projectId) : new Set() }
   catch { collapsedBots.value = new Set() }
 }, { immediate: true })
 function toggleBot(id: string) {
   if (collapsedBots.value.has(id)) collapsedBots.value.delete(id)
   else collapsedBots.value.add(id)
   if (props.projectId) {
-    try { saveCollapsedBots(window.localStorage, props.apiBase, props.projectId, collapsedBots.value) }
+    try { saveCollapsedBots(userStorage(), props.apiBase, props.projectId, collapsedBots.value) }
     catch { /* Disclosure still works when browser storage is unavailable. */ }
   }
 }

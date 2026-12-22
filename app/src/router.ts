@@ -1,3 +1,4 @@
+import { teamMode } from './team.ts'
 import { createRouter, createWebHashHistory, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { agentDefinitionId } from './knowledge-definitions.ts'
 import { microAppNavigation } from './microapp-navigation.ts'
@@ -40,7 +41,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: import.meta.env.MODE === 'mobile' || location.protocol === 'file:' ? createWebHashHistory() : createWebHistory(),
+  history: teamMode || import.meta.env.MODE === 'mobile' || location.protocol === 'file:' ? createWebHashHistory() : createWebHistory(),
   routes,
 })
 

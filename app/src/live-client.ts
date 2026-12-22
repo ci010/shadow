@@ -1,3 +1,4 @@
+import { loadTeam, teamMode } from './team.ts'
 import { readLiveTimeouts } from './live-timeouts.ts'
 import { projectionKinds, type ProjectionTopic } from '../../src/realtime/projection-wire.ts'
 import type { PresenceReport } from '../../src/sessions/presence.ts'
@@ -76,7 +77,7 @@ export function createLiveClient(base: string, options: {
   let source: Source | undefined
   let pendingSseRemoval = false
   const socketUrl = () => apiUrl(hostBase(base), '/api/live/ws')
-  const mayUseSocket = () => !options.source && !mobileSource && (options.socket || (typeof window !== 'undefined' && typeof WebSocket !== 'undefined'))
+  const mayUseSocket = () => !teamMode && !options.source && !mobileSource && (options.socket || (typeof window !== 'undefined' && typeof WebSocket !== 'undefined'))
   let useSocket: boolean | undefined = mayUseSocket() ? undefined : false
   let probe: AbortController | undefined
   let socket: Socket | undefined
@@ -622,7 +623,13 @@ export function createLiveClient(base: string, options: {
           fail(new Error(t('Could not validate or apply live updates. Retry live updates to reload saved state.')))
         }
       })
-      current.addEventListener('error', () => { if (source === current) reconnect({ transport: 'sse', stage: ready ? 'stream' : 'open', code: 'error' }) })
+      current.addEventListener('error', () => {
+        if (source !== current) return
+        // EventSource hides HTTP status. Recheck the account over authenticated
+        // fetch so expired or switched cookies also trigger the 401 redirect.
+        if (teamMode) void loadTeam().catch(() => {})
+        reconnect({ transport: 'sse', stage: ready ? 'stream' : 'open', code: 'error' })
+      })
     } catch {
       fail(new Error(t('Could not open live updates. Check the Main address and retry.')))
     }

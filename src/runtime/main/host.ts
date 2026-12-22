@@ -1,3 +1,8 @@
+import { existsSync } from 'node:fs'
+import { bindTeam, authorizedTeamRequest, outsideTeamRequest } from '../../identity/team.ts'
+import { openIdentityStore } from '../../identity/store.ts'
+import { TeamStore } from '../../identity/team-store.ts'
+import { resolveUiDistDirectory } from './paths.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
 import { installChannelSessionsAtStartup } from '../../sessions/channel-session-startup.ts'
 import { UserPresence } from '../../sessions/presence.ts'
@@ -118,6 +123,15 @@ export async function startProjectHost(
 
   async function startHostServices(): Promise<MainRuntimeHandle> {
   const app = new Hono()
+  // Freeze the operator's opt-in at boot. Never activate a half-migrated live host.
+  // Retain attribution checks for existing teams even with the HTTPS listener offline.
+  let team: TeamStore | undefined
+  if (existsSync(resolve(hostHome, 'identity/users.sqlite'))) {
+    const candidate = new TeamStore(openIdentityStore(hostHome))
+    cleanup.push(() => { if (candidate.db.isOpen) candidate.db.close() })
+    if (candidate.initial()) team = candidate
+    else candidate.db.close()
+  }
   const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id) })
   cleanup.push(() => realtimeHub.close())
   cleanup.push(catalog.observeProjects(() => realtimeHub.invalidateProjects()))
@@ -144,7 +158,7 @@ export async function startProjectHost(
     deviceViewer: request => directUi?.captureSignal(request),
     delegated: request => !!directUi?.authorize(request) || mobileAccess.authorizeMain(request),
   })
-  const authorize = (request: Request) => !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || authorizeOwner(request)
+  const authorize = (request: Request) => authorizedTeamRequest(request) || !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || authorizeOwner(request)
   const presence = new UserPresence()
   const runtimes = new Map<string, ProjectRuntime>()
   const scopes = new Map<string, ReturnType<typeof createProjectScope>>()
@@ -247,7 +261,7 @@ export async function startProjectHost(
     if (runtimes.has(id)) return Promise.resolve()
     const pending = starts.get(id)
     if (pending) return pending
-    const work = (async () => {
+    const work = outsideTeamRequest(async () => {
       const project = catalog.get(id)
       if (!project) throw new Error('Project not found')
       const startupStates = startupSessionStates.get(id) ?? await inspectSessionOwnership(id)
@@ -262,6 +276,12 @@ export async function startProjectHost(
       })
       let runtime: ProjectRuntime | undefined
       try {
+        if (team) {
+          bindTeam(scope, team)
+          const states = [...Object.values(startupStates.jsonl ?? {}), ...Object.values(startupStates.sqlite ?? {})]
+          team.recordLegacy(id, states.filter(s => s.sessionId.startsWith('web:') && !s.automation &&
+            !s.channelSource && !s.channelBoundary && !s.serviceGeneration).map(s => s.sessionId))
+        }
         const projectStartup = new StartupTimings('project', id)
         const projectConfig = await projectStartup.measure('config', () => store.init())
         runtime = await scope.run(() => factory(projectConfig, {
@@ -290,7 +310,7 @@ export async function startProjectHost(
         failures.set(id, 'Project could not start. Check host diagnostics and retry.')
         console.error(`[projects:${id}] Startup failed`, error)
       }
-    })()
+    })
     starts.set(id, work)
     void work.finally(() => starts.delete(id)).catch(error => console.error('[projects] Startup failed', error))
     return work
@@ -318,7 +338,7 @@ export async function startProjectHost(
     delegatedViewer: { authorize: directUi.authorize, ownerSignal: directUi.ownerSignal,
       hasCredential: request => directUi!.hasCredential(request), allowsCrossOrigin: directDeviceUiPath, allowsCaptureBinding: directDeviceCapturePath },
     authorizeClient: request => {
-      if (mobileAccess?.authorizeMain(request) || directUi?.authorize(request)) return true
+      if (authorizedTeamRequest(request) || mobileAccess?.authorizeMain(request) || directUi?.authorize(request)) return true
       const projectId = a2aRequestProject(request)
       return projectId && !deletions.has(projectId) && !catalog.isDeleting(projectId)
         ? runtimes.get(projectId)?.authorizeA2a?.(request) ?? false : false
@@ -354,7 +374,7 @@ export async function startProjectHost(
     },
     ownerSignal: request => directUi?.ownerSignal(request),
     authorizeTopic: (request, topic) => authorizeLiveTopic(topic) &&
-      (!!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
+      (authorizedTeamRequest(request) || !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
   })
   const hostDiagnostics = new Hono()
   otelPlugin(hostOtelStore)(hostDiagnostics)
@@ -422,6 +442,7 @@ export async function startProjectHost(
     await clean(closeInbox)
     await clean(() => mainCluster.save())
     await clean(closeTelemetry)
+    await clean(() => team?.db.close())
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
   })()
   try {
@@ -441,7 +462,8 @@ export async function startProjectHost(
     if (process.env.SHADOW_IDENTITY_ORIGIN) {
       const { startIdentity } = await import('../../identity/server.ts')
       closeIdentity = await startIdentity(hostHome, () => catalog.list()
-        .filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name })), process.env)
+        .filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name })), process.env,
+        team ? { store: team, main: app, ui: resolveUiDistDirectory(import.meta.dirname)! } : undefined)
     }
     localControl.markReady()
     startup.ready()

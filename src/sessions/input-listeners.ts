@@ -4,7 +4,8 @@ import { matchesInput } from '../input/router.ts'
 import type { BotInstanceStore } from '../channels/bot-store.ts'
 import { assertChannelMessage, channelMessageEnvelope, type ChannelInputPayload, type ChannelInputResult } from '../channels/input.ts'
 import { ChannelAdmissionError } from '../channels/base.ts'
-import type { ReceiveChannelMessage } from './input.ts'
+import { webPrincipal, type ReceiveChannelMessage } from './input.ts'
+import { teamGuard } from '../identity/team.ts'
 import type { SessionManager } from './session-manager.ts'
 
 export type InputSessions = Pick<SessionManager, 'listSessions' | 'listRetiredSessions' | 'getSessionState' | 'assertFolderAccess'>
@@ -34,5 +35,7 @@ export async function handleSessionInput(id: string, input: InputEnvelope<Channe
     !sessionInputListeners(bots.projectId, sessions, bots).some(listener => listener.target.id === id && matchesInput(listener, input)))
     throw new ChannelAdmissionError('Session input listener no longer available', 403)
   sessions.assertFolderAccess(id)
-  return options.receive({ ...message, senderId: 'web-user', senderName: 'web-user', admin: true })
+  try { teamGuard(input.projectId, id) }
+  catch { throw new ChannelAdmissionError('Conversation belongs to another user', 403) }
+  return options.receive({ ...message, ...webPrincipal() })
 }

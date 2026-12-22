@@ -1,4 +1,13 @@
 {
+  "Account": "Account",
+  "Project subscriptions": "Project subscriptions",
+  "Quote in new conversation": "Quote in new conversation",
+  "Follow": "Follow",
+  "Following": "Following",
+  "Last read: {time}": "Last read: {time}",
+  "Could not sync member preferences.": "Could not sync member preferences.",
+  "Quoted from {session}:": "Quoted from {session}:",
+  "Owner: {user}": "Owner: {user}",
   "Which project should receive this message?": "Which project should receive this message?",
   "Selecting a project sends the message.": "Selecting a project sends the message.",
   "Search projects": "Search projects",

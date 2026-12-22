@@ -27,12 +27,15 @@
       <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" /></template>
       <template #icon><SessionListItem :session="session" part="icon" :stage="activityStage(session)" :has-background-tasks="hasBackgroundTasks(session)" :subagents="delegatedActivity(session)" /></template>
       <template #meta>
+        <span v-if="teamMode && !rail && sessionOwner(session.projectId, session.sessionId)" class="member-label">
+          {{ personal(session.projectId, session.sessionId).following ? '★ ' : '' }}{{ sessionOwner(session.projectId, session.sessionId) }}
+        </span>
         <WorkingWave v-if="isAnimating(session)" class="session-working-wave" />
         <span v-if="unread.get(session.sessionId)" class="reply-count" aria-hidden="true">{{ unread.get(session.sessionId) }}</span>
       </template>
-      <template v-if="$slots.actions || (allowDelete && !isDisplayOnlyConversation(session.sessionId))" #actions>
+      <template v-if="$slots.actions || (allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId))" #actions>
         <slot name="actions" :session="session">
-          <HoverInfo v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
+          <HoverInfo v-if="allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
             <button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
           </template></HoverInfo>
         </slot>
@@ -57,7 +60,7 @@
           <p v-if="delegatedLabel(session)">{{ delegatedLabel(session) }}</p>
           <div class="session-info-actions">
             <button type="button" class="session-info-open" @click="$emit('select', session.sessionId); close()">{{ t('Open conversation') }}</button>
-            <button v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
+            <button v-if="allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
           </div>
           <template v-if="descendants(session).length">
             <h4>{{ t('Related conversations') }}</h4>
@@ -73,6 +76,7 @@
 <script setup lang="ts">
 import { isDisplayOnlyConversation } from '../discord-navigation.ts'
 import { t } from '../i18n.ts'
+import { canWriteSession, personal, sessionOwner, teamMode } from '../team.ts'
 import { computed } from 'vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
@@ -130,6 +134,7 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 </script>
 
 <style scoped>
+.member-label { color: var(--c-text-secondary); max-width: 6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
 .session-working-wave { color: var(--c-text-secondary); }
 .session-working-wave + .reply-count { margin-inline-start: 4px; }
 .folder-session-list { list-style: none; padding: 0; margin: 0; }

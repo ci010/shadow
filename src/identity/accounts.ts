@@ -114,6 +114,26 @@ export class Accounts {
     return { body: { recovery }, cookies: result }
   }
 
+  /** Streams recheck both credentials without extending the idle timeout. */
+  admission(header: string, touch = false) {
+    const cookies = new Map(header.split(/;\s*/).map(part => {
+      const [name, value] = part.split('=')
+      return [name, value] as const
+    }))
+    const raw = cookies.get(sessionCookie), device = cookies.get(deviceCookie)
+    if (!raw || !device) return
+    const pair = [digest(device), digest(raw)]
+    const read = () => this.db.prepare(`SELECT user,deadline FROM devices WHERE hash=? AND session=?
+      AND expires>? AND deadline>?`).get(...pair, this.now(), this.now())
+    const row = read()
+    if (!row) return
+    const user = String(row.user)
+    const renew = touch && Number(row.deadline) < this.now() + 1800_000
+    if (renew) this.db.prepare('UPDATE devices SET deadline=? WHERE hash=? AND session=?').run(this.now() + 3600_000, ...pair)
+    return { user, live: () => this.db.isOpen && read()?.user === user,
+      renewal: renew ? cookie(sessionCookie, raw, 3600) : undefined }
+  }
+
   async handle(action: string, input: Record<string, unknown>, header: string): Promise<{ body: object; cookies?: string[] }> {
     const cookies = new Map(header.split(/;\s*/).map(part => {
       const [name, value] = part.split('=')
