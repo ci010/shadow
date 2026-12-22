@@ -137,6 +137,21 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       assert.equal(await run('document.querySelectorAll(".project-fixture .edit").length'),3,'agent-only chat excluded');
       await run('document.querySelector(".project-fixture .edit").focus()');
       assert.equal(await run('getComputedStyle(document.activeElement).opacity'),'1');
+      const hoverChat=async (selector,title)=>{
+        await run('document.querySelector('+JSON.stringify(selector)+').closest(".hover-info-anchor").dispatchEvent(new PointerEvent("pointerenter",{pointerType:"mouse"}))');
+        await wait('document.querySelector(".session-info-title")?.textContent==='+JSON.stringify(title));
+      };
+      await hoverChat('.project-fixture .tree-select[aria-label="agent"]','agent');
+      assert.equal(await run('document.querySelector(".session-info-pin")'),null);
+      await hoverChat('.project-fixture .tree-select[aria-label="archive"]','archive');
+      assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Pin','Delete conversation']);
+      await click('.session-info-pin');
+      await wait('document.querySelector(".project-fixture [aria-pressed=true]")');
+      await hoverChat('.pins .tree-select','Alpha · Older A');
+      assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Unpin']);
+      await click('.session-info-pin');
+      await wait('!document.querySelector(".pins")');
+      assert.deepEqual(await run('window.selected'),['a','cron:older','daily']);
       await click('.project-fixture [aria-label="Pin chat: archive"]');
       await wait('document.querySelector(".pins")?.textContent.includes("Older A")');
       assert.equal(await run('document.querySelector(".pins").textContent.includes("Older B")'),false);

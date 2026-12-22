@@ -60,6 +60,8 @@
           <p v-if="delegatedLabel(session)">{{ delegatedLabel(session) }}</p>
           <div class="session-info-actions">
             <button type="button" class="session-info-open" @click="$emit('select', session.sessionId); close()">{{ t('Open conversation') }}</button>
+            <button v-if="pinProject && pins && pins.pinned(pinProject, session.sessionId) !== undefined" type="button" class="session-info-pin"
+              @click="close(); pins.togglePin(pinProject, session.sessionId)">{{ pins.pinned(pinProject, session.sessionId) ? t('Unpin') : t('Pin') }}</button>
             <button v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
           </div>
           <template v-if="descendants(session).length">
@@ -168,8 +170,8 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 .session-info-related { max-height: min(204px, 30dvh); overflow: auto; overscroll-behavior: contain; }
 .session-info h4 { margin: 16px 0 6px; font-size: 12px; font-weight: 500; color: var(--c-text-secondary); }
 .session-info-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.session-info-open, .session-info-delete { padding: 6px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: transparent; color: var(--c-text); font: inherit; cursor: pointer; }
-.session-info-open:hover { background: var(--c-bg-muted); }
+.session-info-open, .session-info-pin, .session-info-delete { padding: 6px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: transparent; color: var(--c-text); font: inherit; cursor: pointer; }
+.session-info-open:hover, .session-info-pin:hover { background: var(--c-bg-muted); }
 .session-info-delete { color: var(--c-error); }
 .session-info-delete:hover { background: var(--c-error-bg); }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }

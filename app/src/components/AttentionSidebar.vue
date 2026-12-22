@@ -212,7 +212,7 @@ function conversationRows(projectId: string, ids: string[], title?: string) {
     return [title && title !== chat.label ? { ...chat, title, label: title } : chat]
   })
   return {
-    sessions, collapsed, allowDelete: false, projectLabel: names.value.get(projectId),
+    sessions, collapsed, allowDelete: false, pinProject: projectId, projectLabel: names.value.get(projectId),
     activeSessionId: props.selectedProjectId === projectId ? props.selectedSessionId : '',
     stages: reader.stages.value, executionsByOwner: reader.executions.value,
     sessionMetadata: (chat: SidebarSession) => reader.metadata(chat, now.value),

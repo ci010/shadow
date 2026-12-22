@@ -27,6 +27,7 @@
   "Feedback cleared": "已清除反馈",
   "Could not copy totals.": "无法复制汇总。",
   "Attention feedback is unavailable. Check local storage or clear feedback.": "关注推荐反馈暂不可用，请检查本机存储或清除反馈。",
+  "Pin": "固定",
   "Pin chat: {name}": "固定会话：{name}",
   "Unpin chat: {name}": "取消固定会话：{name}",
   "Pick up a conversation": "接着聊",
