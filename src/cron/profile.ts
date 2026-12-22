@@ -12,7 +12,11 @@ interface BatchSnapshot {
   createdAt: string; attempts: string[]; state: 'pending' | 'running' | 'done'; parked: boolean; mediaParked?: boolean
   artifacts: number; events: number; evaluated: number
 }
+export interface EncapsulationWindow {
+  selected: ReadonlySet<string>; lastActivity: ReadonlyMap<string, number>; asOf: number; days: number
+}
 interface ProfileSources {
+  encapsulation?(window: EncapsulationWindow): AutomationProfile['encapsulation']
   batches?(pipeline: Pipeline): BatchSnapshot[]
   efficiency?(id: string, from: number, asOf: number): AutomationProfile['efficiency']
   schedule?(id: string, from: number, asOf: number): ScheduleActivity | undefined
@@ -99,12 +103,18 @@ export class AutomationProfileService {
     const asOf = this.now(), from = asOf - PERIOD_DAYS[period] * 86_400_000
     const pipeline = (Object.keys(LEARNING_AUTOMATIONS) as Pipeline[]).find(key => LEARNING_AUTOMATIONS[key].id === featureId)
     const selected = new Set<string>()
+    const lastActivity = new Map<string, number>()
     const totals = { runs: emptyRuns(), learningOutcomes: pipeline ? emptyReceipts() : undefined }
     const days = new Map<string, Day>()
     const executionOutcomes = { completed: 0, failed: 0, cancelled: 0, running: 0, unknown: 0 }
     const organizationOutcomes = organizer ? { completed: 0, partial: 0, running: 0, unknown: 0, committedRuns: 0, patches: 0, coveredCount: 0 } : undefined
     for (const { state, automation } of records) {
       const started = Date.parse(automation.startedAt)
+      if (pipeline === 'encapsulator' && !automation.legacy && automation.config?.source === 'learning'
+        && state.executionStatus === 'completed' && state.lastActivityAt) {
+        const last = Date.parse(state.lastActivityAt)
+        if (last >= started && last < asOf) lastActivity.set(state.sessionId, last)
+      }
       if (!(started >= from && started < asOf) || selected.has(state.sessionId)) continue
       selected.add(state.sessionId)
       const date = new Date(started).toISOString().slice(0, 10)
@@ -131,6 +141,8 @@ export class AutomationProfileService {
       }
     }
     const learningBatches = pipeline && this.sources.batches ? batchTotals(this.sources.batches(pipeline), selected) : undefined
+    const encapsulation = pipeline === 'encapsulator'
+      ? this.sources.encapsulation?.({ selected, lastActivity, asOf, days: PERIOD_DAYS[period] }) : undefined
     const scheduleActivity = organizer ? undefined : this.sources.schedule?.(featureId, from, asOf)
     // Include events from older runs still active within the window, not only new runs.
     const usage = await this.sessions.getAutomationUsage(records.map(record => record.state.sessionId), from, asOf, signal)
@@ -146,7 +158,7 @@ export class AutomationProfileService {
       featureId, period, window: { from: new Date(from).toISOString(), asOf: new Date(asOf).toISOString(), timezone: 'UTC', semantics: 'events_completed_in_window_runs_started_in_window' },
       frequency, enabled: job ? job.enabled !== false : frequency.organizer?.enabled, sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
       ...totals, daily: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)), usage, executionOutcomes,
-      learningBatches, organizationOutcomes, organizationScopes, scheduleActivity,
+      learningBatches, encapsulation, organizationOutcomes, organizationScopes, scheduleActivity,
       efficiency: this.sources.efficiency?.(featureId, from, asOf),
       coverage: usage.coverage === 'partial' || usage.scanLimitReached || usage.untrackedSessions || usage.unknownUsageCalls ? 'partial' : usage.trackedSessions ? 'complete' : 'unknown',
       limitations: [...(usage.scanLimitReached ? ['Source scan capped at 100,000 records; all displayed counts and known tokens are lower bounds.'] : []), 'Provider calls are persisted provider.chat completions, including failures; transport retries are not separate calls.',

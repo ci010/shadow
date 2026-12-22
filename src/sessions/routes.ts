@@ -4,6 +4,7 @@ import { Session } from './session.ts'
 import { serveThreeSnapshot } from '../gateway/three-snapshot.ts'
 import { createHtmlPreview } from '../gateway/html-preview.ts'
 import { sessionTopic } from './session-metadata.ts'
+import { isPresentationTopic } from './presentation-evidence.ts'
 import { conditionalSessionJson } from './conditional-json.ts'
 import { compress } from 'hono/compress'
 import { navigationSummary } from './summary-navigation.ts'
@@ -305,8 +306,13 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       const executionInference = execution.mode === 'session' ? undefined : state?.executionInference
       const touchedFolderIds = state?.touchedFolderIds?.length ? state.touchedFolderIds : undefined
       const readThrough = readProgress?.get(session.sessionId)
+      // Do not expose channel ancestry in navigation, or repurpose the global
+      // lastUserMessageAt field. Only the owning host can confirm a takeover.
+      const attentionEligible = summary && state && (state.createdBySessionId !== undefined
+        || state.channelBoundary || state.serviceGeneration || state.automaticWork)
+        ? isPresentationTopic(state, sessions.projectId) : undefined
       const fingerprint = summary ? [state && stateIdentities.get(state), readThrough, { ...session, automation: navigationAutomation }, execution, namedTitle,
-        discordChannel, inferenceOverrides, inferenceDefaults, executionInference, touchedFolderIds, state?.lastUserMessageAt,
+        discordChannel, inferenceOverrides, inferenceDefaults, executionInference, touchedFolderIds, state?.lastUserMessageAt, attentionEligible,
         cronTargets.has(session.sessionId), backgroundOwners.has(session.sessionId), contextParentSessionId] : undefined
       const cached = summary ? summaryRows.get(session.sessionId, fingerprint) : undefined
       if (cached) { enrichedSessions.push(cached); continue }
@@ -341,6 +347,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         inferenceOverrides, inferenceDefaults, executionInference,
         lastActivityAt: state?.lastActivityAt ?? session.lastActivityAt ?? null,
         lastUserMessageAt: state?.lastUserMessageAt,
+        attentionEligible,
         finalReplyTimes: session.finalReplyTimes,
         readThrough,
         contextParentSessionId,

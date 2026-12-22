@@ -1176,7 +1176,14 @@ export async function createProjectRuntime(
       const state = sessions.getSessionState(id)
       return state && isPresentationTopic(state, project.id) ? state.lastUserMessageAt : undefined
     },
-    evidence:(id,signal)=>sessions.getPresentationEvidence(id,signal),
+    evidence: async (id, signal) => {
+      // Work records can also carry a persisted observation independent of
+      // sessionForWork. Don't adopt it as a standalone human conversation.
+      if (sessions.getSessionState(id)?.createdBySessionId && initiatives.workSessionKeys(id).length) {
+        return { sources: [], partial: true }
+      }
+      return sessions.getPresentationEvidence(id, signal)
+    },
     activity:id=>sessions.getSessionState(id)?.lastActivityAt??'', physical:id=>{const state=sessions.getSessionState(id);return state?physicalSessionId(state):undefined},
     // Presentation commits do not mutate source sessions or their lineage.
     // Keep Work readers notified, but probe only the owning run's graph row;
@@ -1195,10 +1202,16 @@ export async function createProjectRuntime(
     }).sort((a, b) => (b.lastUserMessageAt ?? '').localeCompare(a.lastUserMessageAt ?? ''))
     const associations = initiatives.topicWorkLinks(topicStates.map(state => state.sessionId))
     organizationSessionsByWork.clear()
-    for (const state of topicStates) for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
+    for (const state of topicStates) {
+      // A human reply to an agent-created topic doesn't endorse its Work brief.
+      if (state.createdBySessionId) continue
+      for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
+    }
     const topics = topicStates.filter(state => !associations.get(state.sessionId)!.size).map(state => ({
       key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), legacySequence: legacySessionTopicSequence(state), changedAt: state.lastUserMessageAt ?? state.lastActivityAt ?? '',
-      title: sessionTopicTitle(state), definition: sessionTopicFocus(state) || sessionTopicTitle(state),
+      // Creator-authored labels and later model summaries aren't human evidence.
+      title: state.createdBySessionId ? state.sessionId : sessionTopicTitle(state),
+      definition: state.createdBySessionId ? state.sessionId : sessionTopicFocus(state) || sessionTopicTitle(state),
       observation: { sessionId: state.sessionId },
     }))
     return topics
@@ -1995,6 +2008,8 @@ export async function createProjectRuntime(
     return undefined
   }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId), {
     batches: pipeline => learningRuntime.ledger.profileBatches(pipeline),
+    encapsulation: window => learningRuntime.ledger.profileEncapsulation(window,
+      (entry, from, until) => stats.recall.skillReadBetween(entry, from, until), stats.complete),
     schedule: (id, from, asOf) => scheduleActivity.summary(id, from, asOf),
     efficiency: (id, from, asOf) => efficiency.summary(id, from, asOf),
   })

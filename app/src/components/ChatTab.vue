@@ -576,6 +576,7 @@ import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.t
 import { mergeInputDelivery } from '../chat-input-delivery.ts'
 import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
+import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
@@ -3073,7 +3074,9 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     followBottom = from === undefined && (!container || container.scrollHeight - container.scrollTop - container.clientHeight < 32)
     const pending = delivery?.map(({ status, ...entry }): ChatMsg => ({ role: 'user', ...entry, delivery: status }))
     const previous = viewingPhysicalId.value ? [] : messages.value.slice(timelinePrefixLength.value)
-    let history = mergeCommandResults(collapseHistory(data.history ?? []), data.commandResults)
+    const persisted = collapseHistory(data.history ?? [])
+    if (!props.embedded && activeSessionId.value === sessionId) attentionHistory(props.apiBase, props.projectId || liveProjectId(props.apiBase), sessionId, persisted)
+    let history = mergeCommandResults(persisted, data.commandResults)
     if (physicalIdBefore && data.currentPhysicalId === physicalIdBefore) {
       // An older-page read must not discard live rows delivered after the
       // server built its snapshot. Retain only stable IDs absent from history.
@@ -3880,6 +3883,8 @@ async function sendMessage(overrideContent?: string, opts?: {
   const captureDraftKey = gltfDraftKey.value
   const captureApiBase = props.apiBase
   const captureProjectId = props.projectId || liveProjectId(captureApiBase)
+  const confirmResume = !startingDraft && !retry && !isCommand && !props.embedded && paneActive.value && !viewingPhysicalId.value
+    ? attentionSubmission(captureApiBase, captureProjectId, activeSessionId.value) : undefined
   preparingSend.value = startingDraft
   composerError.value = ''
   let accepted = false
@@ -4006,6 +4011,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
+    if (!admission.commandReceipt && generation === sessionSelectionGeneration) confirmResume?.(admission.requestId)
     if (!retry) referenceDraft.admitted(referenceDraftKey, references)
     if (sentOtioReferences.length) otioReferenceDraft.remove(referenceDraftKey, new Set(sentOtioReferences.map(item => item.key)))
     if (sentGltfReferences.length) gltfReferenceDraft.remove(referenceDraftKey, new Set(sentGltfReferences.map(item => item.key)))

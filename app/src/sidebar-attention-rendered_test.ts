@@ -35,7 +35,14 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       name: 'attention-fixture', resolveId: id => id === '/fixture.ts' ? '\0fixture' : undefined,
       load(id) {
         if (id !== '\0fixture') return
-        return `import {createResourceApp} from '/src/stores/app.ts'; import {h} from 'vue';
+        return `import {createResourceApp} from '/src/stores/app.ts'; import {h, ref} from 'vue';
+          import {attentionSubmission,attentionHistory} from '/src/attention-feedback.ts';
+          const current=ref('web:chat-legacy');
+          window.move=id=>{current.value=id};
+          window.send=()=>{
+            const args=[location.origin,'a',current.value];
+            attentionSubmission(...args)?.('req');attentionHistory(...args,[{role:'user',requestId:'req'}]);
+          };
           import {liveTransportKey} from '/src/stores/live.ts'; import Sidebar from '/src/components/AttentionSidebar.vue';
           import '/src/styles.css'; import 'virtual:uno.css';
           import {unreadAutomationResult} from '/src/reply-reads.ts';
@@ -44,7 +51,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
             localStorage.setItem(key,JSON.stringify([time]));
             window.dispatchEvent(new StorageEvent('storage',{key}));
           };
-          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'a',selectedSessionId:'web:chat-legacy',
+          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'a',selectedSessionId:current.value,
             projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values})});
           app.provide(liveTransportKey,{client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})});app.mount('#app');`
       },
@@ -113,7 +120,40 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       const recent=()=>run('[...document.querySelectorAll(".recent .tree-primary")].map(e=>e.textContent)');
       const original=await recent();assert.deepEqual(original.slice().sort(),['Design study','More A','More B','Old chat','Resume test']);
       await click('.recent [aria-label="Beta · Resume test"]');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
-      await click('.suggestion-toggle');await click('.suggestions .edit');await click('form button:nth-child(3)');
+      const feedback=()=>run('Object.keys(localStorage).filter(k=>k.startsWith("shadow:attention-feedback:")&&!k.endsWith(":opt-in")).map(k=>({...JSON.parse(localStorage[k]),enabled:localStorage[k+":opt-in"]==="yes"}))');
+      assert.deepEqual(await feedback(),[]);
+      await click('.suggestion-toggle');
+      await click('.suggestions .tree-select');
+      await click('.suggestions .rating [aria-label="This grouping fits"]');
+      await wait('document.querySelector(".suggestions .rating [aria-pressed=true]")');
+      assert.equal((await feedback())[0].enabled,false);
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,1);
+      assert.equal(await run('document.querySelector(".suggestions .rating [aria-pressed=true] span").offsetWidth'),15);
+      await click('.suggestions .rating [aria-label="This grouping needs work"]');
+      await wait('document.querySelector(".suggestions .rating [aria-pressed=true] .i-lucide-thumbs-down")');
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,0);
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.down,1);
+      await click('.feedback-toggle');
+      assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
+      assert.equal(await run('document.querySelectorAll(".recent .rating").length'),2,'no appended current chat or other Project');
+      await click('.feedback input[type=checkbox]');
+      await wait('document.querySelector(".feedback").textContent.includes("Shown 1")');
+      assert.equal((await feedback())[0].enabled,true);
+      await click('.feedback-toggle');
+      await click('.recent .tree-select[aria-label^="Alpha · More A"]');
+      await run('window.move("web:chat-extra")');
+      await wait('document.querySelector(".recent .rating")');
+      await click('.recent .tree-select[aria-label^="Alpha · More A"]');
+      await run('window.send();window.send()');
+      await click('.feedback-toggle');
+      await wait('document.querySelector(".feedback").textContent.includes("Opened 1 · Continued 1")');
+      await run('window.move("web:chat-legacy")');
+      await click('.feedback .controls button:nth-child(2)');await click('.feedback .controls button:nth-child(2)');
+      await wait('document.querySelector(".feedback").textContent.includes("Feedback cleared")');
+      assert.deepEqual(await feedback(),[]);
+      await click('.feedback-toggle');
+      await click('.suggestions .tree-select');
+      await click('.suggestions .edit');await click('form button:nth-child(3)');
       await click('.pins h2 button');await click('[aria-label^=Restore]');
       await click('.suggestions .edit');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
       await click('form button[type=submit]');await click('.suggestions .edit');await click('form button:nth-child(2)');

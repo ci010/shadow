@@ -33,6 +33,7 @@ export interface SidebarSession {
   title?: string
   lastActivityAt?: string
   lastUserMessageAt?: string
+  attentionEligible?: boolean
   finalReplyTimes?: string[]
   readThrough?: string
   description?: string
@@ -203,6 +204,7 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       topic,
       focus: session.focus as string | undefined,
       createdBySessionId: session.createdBySessionId as string | undefined,
+      ...(session.attentionEligible !== undefined ? { attentionEligible: session.attentionEligible === true } : {}),
       automation,
       title: displayTitle,
       label: displayTitle,

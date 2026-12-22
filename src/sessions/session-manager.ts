@@ -1528,6 +1528,7 @@ export class SessionManager {
       }
       const recovery = resume ? state!.recovery : undefined
       const previousStatus = state?.executionStatus
+      let pendingTakeover: { previous?: string; at: string } | undefined
       if (resume) {
         if (state!.recovery?.id !== resume.recoveryId) throw new SessionResumeError('This recovery is no longer current.')
         delete state!.recovery
@@ -1547,7 +1548,11 @@ export class SessionManager {
           await this.updateChannelConversationName(sessionId, input.source.sender)
           if (input.kind === 'message') {
             const current = this.sessionStates[sessionId]
-            current.lastUserMessageAt = new Date().toISOString()
+            const at = new Date().toISOString()
+            if (current.createdBySessionId && current.sessionId.startsWith('web:chat-') && (current.mode ?? 'session') === 'session') {
+              pendingTakeover = { previous: current.lastUserMessageAt, at }
+            }
+            current.lastUserMessageAt = at
             if (current.followUp === null && this.canFollowUp(current) && !input.source.sender.isGroup) delete current.followUp
             await this.store.saveState(sessionId, current)
           }
@@ -1596,6 +1601,15 @@ export class SessionManager {
         if (parentQuestion && session instanceof EphemeralSession) session.dispatchParentQuestion(deliveryInput, inference)
         else session.dispatch(deliveryInput, inference)
       } catch (error) {
+        // Still inside serialized admission. Restore only our tentative stamp,
+        // never undo an accepted dispatch when a later turn or observer fails.
+        const current = this.sessionStates[sessionId]
+        if (pendingTakeover && current?.lastUserMessageAt === pendingTakeover.at) {
+          if (pendingTakeover.previous === undefined) delete current.lastUserMessageAt
+          else current.lastUserMessageAt = pendingTakeover.previous
+          try { await this.store.saveState(sessionId, current) }
+          catch (restoreError) { console.error(`[${sessionId}] Failed to restore user admission time: ${errMsg(restoreError)}`) }
+        }
         if (resume) {
           state!.recovery = recovery
           state!.executionStatus = previousStatus

@@ -292,6 +292,33 @@ function userInput(id: string, policy: SessionMessageInput['policy'] = 'queue'):
   } } }
 }
 
+for (const storage of ['jsonl', 'sqlite'] as const) test(`${storage} failed dispatch cannot establish or advance a Web takeover`, async t => {
+  const sessionId = 'web:chat-created'
+  const f = await fixture({ manager: true, storage, state: { sessionId, createdBySessionId: 'web:chat-creator' } })
+  t.after(() => f.close())
+  await f.manager.deliver(sessionId, input('background'))
+  await waitFor(() => f.calls.length === 1)
+  const session = f.manager.getActiveSession(sessionId) as Session
+  const failure = new Error('dispatch rejected')
+  const send = (id: string) => f.manager.deliver(sessionId, { ...input(id), source: { kind: 'user', sender: {
+    channel: 'web', chatId: 'chat-created', senderId: 'web-user', messageId: id,
+  } } })
+  const reject = async (id: string, expected?: string) => {
+    const dispatch = t.mock.method(session, 'dispatch', () => { throw failure })
+    try { await assert.rejects(send(id), error => error === failure) }
+    finally { dispatch.mock.restore() }
+    assert.equal(f.manager.getSessionState(sessionId)?.lastUserMessageAt, expected)
+    assert.equal((await f.store.getState(sessionId))?.lastUserMessageAt, expected)
+    assert(!f.accepted.includes(id))
+  }
+  await reject('failed-first')
+  await send('accepted')
+  const at = f.manager.getSessionState(sessionId)?.lastUserMessageAt
+  assert.ok(at && f.accepted.includes('accepted'))
+  await waitFor(() => Date.now() > Date.parse(at))
+  await reject('failed-next', at)
+})
+
 test('queued web messages neither interrupt nor steer the current turn and run FIFO afterwards', async () => {
   const f = await fixture()
   try {

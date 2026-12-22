@@ -3,11 +3,34 @@ import { hasTruncatedLegacyHistory, physicalSessionId } from './session-identity
 import type { PresentationSource } from '../projects/presentation-contract.ts'
 import { isLightweightTopic } from './lightweight-topic.ts'
 
+// SessionManager stamps user message admission, not session/event delivery.
+// This admits a candidate; it does not establish authorship of any log record.
+function hasHumanAdmission(state: SessionState): boolean {
+  const at = state.lastUserMessageAt
+  return typeof at === 'string' && at.length === 24 && Date.parse(at) <= Date.now()
+    && new Date(at).toISOString() === at
+}
+
+// BaseSession persists this marker from the input source and original body,
+// separately from rendered text (which may include host-added context).
+function directWebText(record: Record<string, unknown>, sessionId: string): string | undefined {
+  const input = record.direct_input as import('./session-store.ts').StoredMessage['direct_input']
+  const source = input?.profileSource
+  if (input?.sessionId !== sessionId || typeof input.id !== 'string' || !input.id.trim()
+    || source?.channel !== 'web' || source.senderId !== 'web-user' || source.channelAddress !== undefined
+    || typeof input.text !== 'string' || typeof input.at !== 'string' || !Number.isFinite(Date.parse(input.at))) return
+  // Web appends resolved references before delivery. Their snapshots may
+  // contain other conversations' metadata; never attribute those to the user.
+  return input.text.split('\n\n<workflow-reference-context>', 1)[0]
+}
+
 /** The same live source must be admissible for selection, evidence and commit. */
 export function isPresentationTopic(state: SessionState, projectId: string | undefined): boolean {
   return !!projectId && state.projectId === projectId && state.sessionId.startsWith('web:chat-')
-    && isLightweightTopic(state) && !state.parentSessionId && !state.createdBySessionId
-    && !state.channelBoundary && !state.retirement && !hasTruncatedLegacyHistory(state)
+    && isLightweightTopic(state) && !state.parentSessionId && !state.automaticWork && !state.statePersistence
+    && !state.channelBoundary && !state.channelSource && !state.serviceGeneration
+    && !state.retirement && !hasTruncatedLegacyHistory(state)
+    && (state.createdBySessionId === undefined || (!!state.createdBySessionId && !state.parent && hasHumanAdmission(state)))
 }
 
 /** Own physical segments only, never inherited forks, reasoning, tool traces or child logs.
@@ -16,7 +39,7 @@ export function isPresentationTopic(state: SessionState, projectId: string | und
  */
 export async function readPresentationEvidence(store: Pick<SessionStore, 'readSessionLog'>, state: SessionState,
   signal: AbortSignal): Promise<{ sources: PresentationSource[]; partial: boolean }> {
-  if (state.parentSessionId || state.channelBoundary || state.automation || hasTruncatedLegacyHistory(state)) return { sources: [], partial: true }
+  if (!isPresentationTopic(state, state.projectId)) return { sources: [], partial: true }
   const selected: PresentationSource[] = []
   let partial = state.segmentIndex >= 8, scanned = 0
   const first = Math.max(0, state.segmentIndex - 7)
@@ -30,7 +53,14 @@ export async function readPresentationEvidence(store: Pick<SessionStore, 'readSe
       if (record.name && String(record.name).startsWith('__')) continue
       let kind: PresentationSource['kind'] | undefined
       let text = ''
-      if (record.role === 'user') {
+      if (state.createdBySessionId) {
+        // No takeover timestamp is persisted. Require per-record provenance
+        // even after the first human turn, never a textual sender imitation.
+        if (record.role !== 'user') continue
+        text = directWebText(record, state.sessionId) ?? ''
+        if (!text) { partial = true; continue }
+        kind = 'human'
+      } else if (record.role === 'user') {
         const content = record.content
         // Only a separate runtime-written human sender envelope establishes participation.
         if (!Array.isArray(content) || content[0]?.type !== 'text') continue
