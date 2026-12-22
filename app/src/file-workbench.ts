@@ -2,6 +2,8 @@ import { t } from './i18n.ts'
 import type { FileEntry } from './composables/useSessionFiles.ts'
 
 export interface OpenFile {
+  /** Exact attachment only; not a workdir-relative path or folder grant. */
+  attachmentPath?: string
   source?: { sessionWorkspace?: boolean; sessionId?: string; folderId?: string; remote?: boolean }
   path: string
   entry: FileEntry
@@ -10,6 +12,7 @@ export interface OpenFile {
 
 export function fileTabKey(file: OpenFile): string {
   if (file.source) { const { source, ...rest } = file; return `\0source:${JSON.stringify(source)}:${fileTabKey(rest)}` }
+  if (file.attachmentPath) return `\0attachment:${file.attachmentPath}`
   if (file.entry.archive) return `\0archive:${JSON.stringify([file.entry.archive.path, ...file.entry.archive.members])}`
   return file.view === 'diff' ? `\0diff:${file.path}` : file.path
 }

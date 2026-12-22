@@ -5,6 +5,10 @@
       <div class="file-modal-header">
         <HoverInfo :text="path" v-slot="{ triggerProps }"><span v-bind="triggerProps" class="file-modal-title" tabindex="0">{{ inline ? path : entry.name }}</span></HoverInfo>
         <div class="file-modal-actions">
+          <button v-if="isCanvas && !textMode && canQuote && canvas?.ready" type="button" class="file-modal-btn canvas-inspect"
+            :aria-pressed="canvas.picking" @click="canvas.inspect()">
+            <span class="i-lucide-mouse-pointer-square-dashed w-4 h-4" aria-hidden="true" />{{ canvas.picking ? t('Cancel picking') : t('Pick element') }}
+          </button>
           <label v-if="textMode && !editorOpen" class="file-encoding-control">{{ t('Encoding') }}
             <UiSelect v-model="encoding" :aria-label="t('Text encoding')" @change="loadText">
               <option v-for="option in textEncodings" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -59,8 +63,12 @@
       <p v-if="fullscreenError" class="file-download-error" role="alert">{{ fullscreenError }}</p>
       <p v-if="raw && downloads.errors.has(raw)" class="file-download-error" role="alert">{{ downloads.errors.get(raw) }}</p>
       <div ref="previewBody" class="file-modal-body" :class="{ 'editor-preview': editorOpen, 'video-preview': kind === 'video', 'viewer-preview': !!viewerFormat || ((isOtio || isModel) && !sourceView), 'html-preview': kind === 'html' && !textMode && !offline && (!remote || loaded) }">
+        <HtmlCanvas v-if="isCanvas && (previewUrl || attachmentUrl)" v-show="!textMode" ref="canvas" :key="frameNonce"
+          :name="entry.name" :path="path" :url="previewUrl" :attachment-url="attachmentUrl" :active="active && !textMode"
+          :can-quote="canQuote" @quote="emit('quote', $event)" />
         <FileSourceEditor v-if="editorOpen" ref="sourceEditor" :path="path" :read="readSource" :write="saveSource"
           :autofocus="editorChoice === 'editor'" @load-error="fallbackToPreview" />
+        <template v-else-if="isCanvas && !textMode && (previewUrl || attachmentUrl)" />
         <NodeOfflineState v-else-if="offline" :checking="loading" :description="t('This preview will be available when the owning node reconnects.')" @retry="loadText" />
         <div v-else-if="entry.archive && (!loaded || error)" class="file-modal-note" :role="error ? 'alert' : 'status'">
           {{ error || t('Reading archive entry...') }} <button v-if="error" class="file-modal-btn" @click="loadText">{{ t('Retry') }}</button>
@@ -142,6 +150,7 @@ import { t } from '../../i18n.ts'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { isGltfFile, isPlaygroundFile } from '../../gltf-file-source.ts'
 import FileSourceEditor from './FileSourceEditor.vue'
+import HtmlCanvas from './HtmlCanvas.vue'
 const GltfFilePreview = defineAsyncComponent(() => import('./GltfFilePreview.vue'))
 import { isOtioFile } from '../../otio-review.ts'
 const OtioFilePreview = defineAsyncComponent(() => import('./OtioFilePreview.vue'))
@@ -210,7 +219,9 @@ const isModel = computed(() => isGltfFile(props.entry.name) || (!props.attachmen
 const modelHasSource = computed(() => isModel.value && props.entry.ext.toLowerCase() !== '.glb')
 const isOtio = computed(() => isOtioFile(props.entry.name))
 const sourceView = ref(false)
-const textMode = computed(() => ((!isOtio.value && !isModel.value) || sourceView.value) && !archiveContainer.value && !viewerFormat.value && (kind.value === 'text' || (kind.value === 'html' && (sourceView.value || resources.native || !!props.entry.archive || !!props.attachmentUrl))))
+const canvas = ref<InstanceType<typeof HtmlCanvas>>()
+const isCanvas = computed(() => props.inline && kind.value === 'html' && !props.entry.archive && !resources.native && !props.remote)
+const textMode = computed(() => ((!isOtio.value && !isModel.value) || sourceView.value) && !archiveContainer.value && !viewerFormat.value && (kind.value === 'text' || (kind.value === 'html' && (sourceView.value || resources.native || !!props.entry.archive || (!!props.attachmentUrl && !isCanvas.value)))))
 // Refresh read-only content in place. Do not remount specialized viewers,
 // which can own unsaved annotations or editor drafts.
 const canReloadPreview = computed(() => textMode.value || (kind.value === 'html' && !props.entry.archive))
@@ -365,8 +376,10 @@ function fallbackToPreview() {
   editorOpen.value = false
 }
 function readSource(signal: AbortSignal) { return files.value.readSource(props.sessionId, path.value, signal) }
-function saveSource(content: string, version: string, signal: AbortSignal) {
-  return files.value.saveSource(props.sessionId, path.value, content, version, signal)
+async function saveSource(content: string, version: string, signal: AbortSignal) {
+  const saved = await files.value.saveSource(props.sessionId, path.value, content, version, signal)
+  if (isCanvas.value && !signal.aborted) reloadFrame()
+  return saved
 }
 function confirmSourceClose() { return sourceEditor.value?.confirmClose() ?? true }
 function closePreview() { if (props.inline || confirmSourceClose()) emit('close') }
@@ -542,20 +555,29 @@ watch(sourceView, () => {
 })
 const previewUrl = ref('')
 const previewError = ref('')
-watch(() => [props.active, props.apiBase, props.sessionId, props.folderId, props.sessionWorkspace, props.remote, path.value, kind.value, textMode.value, frameNonce.value], async (_, __, onCleanup) => {
+// A mounted Canvas may finish loading or request lazy assets when shown again.
+// Keep its original bounded lease until reload, close or expiry; never renew it
+// on visibility changes. Do not start a new lease for an inactive tab.
+const needsFrame = computed(() => props.active && !textMode.value && kind.value === 'html' && !props.attachmentUrl)
+const frameLifetime = computed(() => (isCanvas.value && !!previewUrl.value) || needsFrame.value)
+watch([frameLifetime, frameNonce], async (_, __, onCleanup) => {
   let cancelled = false
   let lease: Awaited<ReturnType<ReturnType<typeof useSessionFiles>['htmlPreview']>> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => { cancelled = true; clearTimeout(timer); lease?.release() })
   previewUrl.value = ''
   previewError.value = ''
-  if (!props.active || kind.value !== 'html' || textMode.value) return
+  if (!needsFrame.value) return
   if (props.remote && !props.sessionWorkspace) { previewError.value = t('This remote workdir does not support this file operation yet. No local folder was used.'); return }
   try {
     lease = await files.value.htmlPreview(props.sessionId, path.value)
     if (cancelled) { lease.release(); return }
     previewUrl.value = lease.url
-    timer = setTimeout(() => { previewUrl.value = ''; previewError.value = t('Could not load preview. Retry.'); lease?.release() }, Math.max(0, lease.expiresAt - Date.now()))
+    timer = setTimeout(() => {
+      if (!isCanvas.value) { previewUrl.value = ''; previewError.value = t('Could not load preview. Retry.') }
+      lease?.release()
+      lease = undefined
+    }, Math.max(0, lease.expiresAt - Date.now()))
   } catch (cause) {
     if (!cancelled) previewError.value = cause instanceof Error ? cause.message : t('Could not load preview. Retry.')
   }
@@ -691,6 +713,7 @@ onUnmounted(() => { request?.abort(); releaseArchive() })
 .file-modal-btn:hover {
   border-color: var(--c-primary, #6366f1);
 }
+.file-modal-btn.canvas-inspect[aria-pressed='true'] { color: var(--c-primary); background: var(--c-selection-bg); }
 .file-modal.source-editor-open { container-type: inline-size; }
 .source-editor-open .file-modal-header { flex-wrap: nowrap; gap: 8px; }
 .source-editor-open .file-modal-title { flex: 1; min-width: 0; }

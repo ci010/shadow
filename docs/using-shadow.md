@@ -799,6 +799,28 @@ Neither action writes to the edit or its media. To annotate an archive member, o
 its own workspace instead. In narrow panes switch between monitor, structure
 and selection while keeping the tracks available.
 
+### HTML Canvas
+
+In the desktop or browser app, click an **HTML Canvas** card in an assistant
+reply to run its `.html` or `.htm` file inside Shadow. A wide workbench opens
+the page beside the conversation. In a narrow workbench it opens as a tab.
+Clicking the same card again returns to the open page. Download is separate.
+
+Switching tabs or looking at **Source** keeps the loaded page, including its
+scroll position and interactive controls. To ask for a change, choose **Pick
+element**, click part of the page, review the selector and text, then choose
+**Add to conversation**. This adds a quote to the draft, not a sent message or
+a file edit. Describe the change and send it. After the agent edits the file,
+use **Reload preview** to see the new version. Saving in Shadow's source editor
+also replaces the preview when you return to it. Reloading or closing the tab
+resets the page's runtime state; saved file changes persist.
+
+Self-contained HTML works best. Local workdir pages can use relative assets in
+the same directory or below while their preview access is active. If a page
+needs additional assets after five minutes, reload it.
+Attachments outside the workdir are read-only and cannot load sibling files.
+External network resources are blocked. The native mobile app shows source.
+
 ### Other file previews
 
 File tabs use [Open File Viewer](https://github.com/xushanpei/open-file-viewer)

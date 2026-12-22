@@ -16,8 +16,8 @@ import { compress } from 'hono/compress'
 import { nativeMediaKind } from '../video/native-media.ts'
 import { hasMediaHeader, MAX_PRIVATE_MEDIA_BYTES, MEDIA_HEADER_BYTES, resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
 import { streamToUploads, sessionWorkspacePath } from '../utils/paths.ts'
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { resolveSessionLocations } from '../sessions/locality.ts'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { localFolderWorkdirRef, resolveSessionLocations } from '../sessions/locality.ts'
 import { resolveNativeVideoPreview } from '../sessions/native-video-preview.ts'
 import { FolderError } from '../folders/registry.ts'
 import { isConfigObject, parseSessionConfigPatch, type SessionConfigPatch } from '../sessions/config-patch.ts'
@@ -737,6 +737,28 @@ export class WebChannel extends AbstractChannel {
         ? relative(mediaRoot, isAbsolute(rawPath) ? rawPath : resolve(locations.sessionDataDir, rawPath))
         : isAbsolute(rawPath) ? relative(mediaRoot, rawPath) : rawPath
       let resolved = await resolveSessionMediaPath(mediaRoot, mediaPath)
+      // Only a direct match against the conversation workdir can become a file
+      // editor. Private uploads and history-authorized outputs below grant one
+      // file, never its directory. File APIs independently authorize every read.
+      if (resolved && explicitSessionId === undefined && existingState && c.req.method === 'HEAD' && c.req.query('canvas') === '1'
+        && /\.html?$/i.test(mediaPath)) {
+        const response = await mediaFileResponse(resolved, c.req.raw)
+        const folderId = existingState.folderId
+        const target = resolve(mediaRoot, mediaPath)
+        const managed = workdir.path === locations.sessionDataDir
+        const upload = !escapesRoot(uploadsRoot, target)
+        // Only canonicalize uploads to relative media paths if they cannot
+        // collide with an identically named file in another workdir.
+        const source = managed ? (upload ? { attachment: true } : { sessionWorkspace: true })
+          : !upload && folderId && workdir.workdir.workdirId === localFolderWorkdirRef(folderId).workdirId ? { folderId } : undefined
+        if (source && response.ok) {
+          const path = relative(workdir.path, target).split(sep).join('/')
+          response.headers.set('X-Shadow-Canvas-File', encodeURIComponent(JSON.stringify({ path, ...source })))
+          response.headers.set('Access-Control-Expose-Headers', 'X-Shadow-Canvas-File')
+          response.headers.set('Cache-Control', 'no-store')
+        }
+        return response
+      }
       if (!resolved && !privateUpload && !isAbsolute(rawPath)) {
         const candidate = resolve(locations.sessionDataDir, rawPath)
         if (!escapesRoot(uploadsRoot, candidate) && await resolveSessionMediaPath(locations.sessionDataDir, 'uploads')) {

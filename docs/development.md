@@ -203,9 +203,15 @@ The rest of Shadow can run without aria2; only new downloads require it.
 Message file cards open the existing file preview directly through their authorized
 `/api/media` URL; a file need not belong to the file tree or a registered Folder.
 Text previews read at most 64 KiB; document-viewer inputs are capped at 64 MiB.
-Attachment HTML is shown as source, and attachment Markdown does not load sibling
-assets: a single-file media grant is not a directory/static-site grant. Downloads
-remain available independently of preview support.
+An assistant HTML card in the browser/desktop chat instead opens an HTML Canvas.
+An authorized `HEAD /api/media?canvas=1&…` can identify a direct workdir match
+via `X-Shadow-Canvas-File` (URI-encoded JSON with a relative path and either
+`sessionWorkspace: true` or a registered `folderId`). The file APIs separately
+validate that scope. A managed private upload can instead return `attachment: true`
+with a canonical relative media path. Other outputs and private uploads retain
+single-file media access, rendering only bounded HTML in a sandboxed `srcdoc`
+with no sibling or network access. Attachment Markdown cannot load siblings
+either. Downloads remain available independently of preview support.
 
 “Show in file explorer” on message attachments requires an attestation from a
 backend launched by the current Electron host. The host creates a process-private
@@ -678,10 +684,9 @@ headers, and delegates final resource authorization to the lease validator.
 
 Leases are origin-bound and retain the Project-local session/Folder resolver;
 each read revalidates that the resource still resolves to the same local root.
-Browser-session revocation/expiry invalidates its leases. Closing, switching or
-reloading the preview requests explicit revocation; expiry is the backstop for
-lost requests or a disconnected browser. The UI offers retry after expiry rather
-than silently keeping a directory capability alive. Leases are in-memory only,
+Browser-session revocation/expiry invalidates its leases. Closing or reloading a
+preview requests explicit revocation; expiry is the backstop for lost requests
+or a disconnected browser. There is no automatic renewal. Leases are in-memory only,
 expire with timer cleanup, and are limited to 128 per gateway, eight concurrent
 reads and 32 MiB per file. Paths are decoded once, traversal is rejected and
 symlinks are not supported. Preview leases do not implement a remote executor:
@@ -695,8 +700,17 @@ Only the exact capability CSP asset prefix is rebased to the Child origin;
 business APIs do not inherit preview authority. Local revocation is immediate
 and requests best-effort upstream disposal (expiry remains the backstop).
 
-Mobile and attachment HTML remain source-only. Real-browser asset loading and
-CSP behavior require browser verification in addition to the gateway tests.
+An inline HTML Canvas keeps its sandboxed document and original bounded lease
+across tab/source switches, so a returning page can still load lazy assets.
+After expiry, already loaded content remains interactive but fetching fresh
+assets needs an explicit reload. Other previews still release on hide.
+The `?canvas=1` HTML response adds a picker script without changing the original
+file, downloads or CSP. Its messages carry only untrusted selector/text hints;
+the host checks the sending frame, opaque origin, active picking mode and size
+limits. Only a separate host action adds a quote to a chat draft. Native mobile
+and ordinary non-Canvas attachment dialogs keep the source preview. Run
+`pnpm exec node --import tsx --test app/src/html-canvas-rendered_test.ts` for
+the Electron interaction regression.
 
 The opt-in browser regression uses an **existing Chromium-family executable and a
 fresh disposable profile**, never the user's profile or a running application:

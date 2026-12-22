@@ -25,6 +25,23 @@ export function attachmentFile(path: string, workdir?: SessionDetails['workdir']
   return conversationFilePath(relative)
 }
 
+/** Never reconstruct a workdir from an absolute display path or an attachment basename. */
+export function canvasFile(header: string | null, sessionId: string): OpenFile | undefined {
+  if (!header) return
+  try {
+    const data = JSON.parse(decodeURIComponent(header))
+    if (typeof data?.path !== 'string' || !/\.html?$/i.test(data.path)) return
+    const file = conversationFilePath(data.path)
+    if (!file || file.path !== data.path) return
+    if (data.attachment !== undefined) {
+      if (data.attachment !== true || !file.path.startsWith('uploads/')) return
+      return { ...file, source: { sessionId }, attachmentPath: file.path }
+    }
+    if (data.sessionWorkspace === true && data.folderId === undefined) return { ...file, source: { sessionWorkspace: true } }
+    if (typeof data.folderId === 'string' && data.folderId && data.sessionWorkspace === undefined) return { ...file, source: { folderId: data.folderId } }
+  } catch { /* Non-Canvas servers still support the original, single-file attachment. */ }
+}
+
 export function attachmentName(path: string): string {
   if (/^data:image\//i.test(path)) return t('Image')
   let name = path
