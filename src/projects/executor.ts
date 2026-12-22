@@ -1,6 +1,8 @@
 import { managedProjectScope, projectExecutionKey } from '../execution/managed-workdir.ts'
 import type { CancelReceiptV1, ExecutionReceiptV1, JobEventV1, ExecutionRequestV2, JobRequestV2, JobStatusV1 } from '../execution/contracts.ts'
 import { validateExecutionRequestV2 } from '../execution/contracts.ts'
+import { isCopyJob } from '../execution/copy-job-lifetime.ts'
+import { COPILOT_IMPORT_OPERATION } from '../execution/workdir-contracts.ts'
 import type { Executor } from '../execution/executor.ts'
 import { isUnknownShellReceipt } from '../execution/shell-journal.ts'
 import { DERIVED_WORKSPACE_OPERATION, parseDerivedWorkspaceArgs } from '../execution/derived-workspace-contract.ts'
@@ -64,12 +66,12 @@ export class ProjectExecutor implements Executor {
     // Read-only identity and reconciliation queries cannot own a process. A
     // transport failure must not create an unresolvable durable reservation.
     const layerfs = request.operation === LAYERFS_REMOTE_OPERATION ? remoteLayerFSCallSchema.safeParse(request.args) : undefined
-    const readOnlyQuery = reconciliation || request.operation === 'workdir.identity' || derivedAction === 'inspect' || derivedAction === 'verify'
+    const readOnlyQuery = reconciliation || request.operation === COPILOT_IMPORT_OPERATION || request.operation === 'workdir.identity' || derivedAction === 'inspect' || derivedAction === 'verify'
       || layerfs?.success === true && remoteLayerFSReadActions.has(layerfs.data.action)
     // These operations have no durable process journal/reconciliation identity.
     // Lost copy receipts remain unknown at the tool boundary, but must not strand
     // a permanent process reservation after the private staging lifetime ends.
-    const ephemeralOperation = request.operation === 'browser.state' || request.operation === 'workdir.mcp' || request.operation === 'filesystem.copy.read' || request.operation === 'filesystem.copy.write'
+    const ephemeralOperation = isCopyJob(request.operation) || request.operation === 'workdir.mcp'
     const durableJob = !readOnlyQuery && !ephemeralOperation
     if (durableJob) this.recordJob?.(request.jobId, true)
     const jobId = this.#key('job', request.jobId)

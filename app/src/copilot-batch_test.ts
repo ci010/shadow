@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectSources, groupKey, runBatch, sourceCounts } from './copilot-batch.ts'
+import { collectSources, currentSourceDevice, defaultSourcePath, deviceSources, groupKey, runBatch, sourceCounts, type SourceDevice } from './copilot-batch.ts'
+import { createLocalMainAdminContext, createMobileClientContext } from './installation-context.ts'
 import type { Meta } from './session-imports.ts'
+
+const browserOnly = {
+  async previewDevice() { throw new Error('unexpected device preview') },
+  async saveDevice() { throw new Error('unexpected device save') },
+}
 
 function file(path: string) {
   return Object.defineProperty(new File([], path.split('/').at(-1)!), 'webkitRelativePath', { value: path })
@@ -44,6 +50,7 @@ test('sequential preview and save preserve independent rows, retry failures only
   let active = false
   let fail = true
   const client = {
+    ...browserOnly,
     async preview(log: File, source?: { sourceKey: string; workspace?: File }) {
       assert.equal(active, false)
       active = true
@@ -85,6 +92,7 @@ test('abort ignores a late response, keeps completed work and stops scheduling',
   const controller = new AbortController()
   const calls: string[] = []
   await runBatch(rows, 'preview', {
+    ...browserOnly,
     async preview() {
       if (calls.length === 2) controller.abort()
       return meta('sample')
@@ -101,6 +109,7 @@ test('a changed log needs a new preview before it can be submitted again', async
   row.preview = meta('old')
   const calls: string[] = []
   const client = {
+    ...browserOnly,
     async preview() { return meta('new') },
     async save() { throw new Error('preview_changed') },
   }
@@ -113,4 +122,59 @@ test('a changed log needs a new preview before it can be submitted again', async
   await run('preview')
   assert.equal(row.preview?.id, 'new')
   assert.equal(row.error, undefined)
+})
+
+
+test('device defaults require an available exact installation ID and role, never a browser placeholder or fallback', () => {
+  const devices: SourceDevice[] = [
+    { name: 'Same', nodeId: 'server', role: 'main', available: true },
+    { name: 'Same', nodeId: 'client', role: 'child', available: true },
+    { name: 'Same', nodeId: 'local', role: 'main', available: true },
+  ]
+  const web = createLocalMainAdminContext('')
+  const child = { ...web, localNodeId: 'client', mode: 'child' as const }
+  assert.equal(currentSourceDevice(web, devices), '')
+  assert.equal(currentSourceDevice(createMobileClientContext(''), devices), '')
+  assert.equal(currentSourceDevice({ ...web, localNodeId: 'server' }, devices), 'server')
+  assert.equal(currentSourceDevice(child, devices), 'client')
+  assert.equal(currentSourceDevice({ ...child, localNodeId: 'server' }, devices), '')
+  assert.equal(currentSourceDevice(child, devices.slice(0, 1)), '')
+  devices[1].available = false
+  assert.equal(currentSourceDevice(child, devices), '')
+})
+
+test('device batches pin the scan source, skip missing logs, and retry changed previews without browser uploads', async () => {
+  assert.equal(defaultSourcePath, '~/.copilot/session-state')
+  const rows = deviceSources('child-A', 'custom/session-state', [
+    { key: 'a', log: true, workspace: true }, { key: 'b', log: false, workspace: true },
+  ])
+  const calls: unknown[][] = []
+  let changed = false
+  const client = {
+    async preview() { throw new Error('unexpected file') },
+    async save() { throw new Error('unexpected file') },
+    async previewDevice(...args: string[]) {
+      calls.push(args)
+      return meta(changed ? 'new' : 'old')
+    },
+    async saveDevice(...args: (string | undefined)[]) {
+      calls.push(args)
+      if (!changed) {
+        changed = true
+        throw new Error('preview_changed')
+      }
+      return { archive: meta('new'), duplicate: true }
+    },
+  }
+  const mappings = new Map<string, string>()
+  const run = (mode: 'preview' | 'save') => runBatch(rows, mode, client, new AbortController().signal, mappings, () => {})
+  await run('preview')
+  await run('save')
+  mappings.set(groupKey(rows[0]), 'registered')
+  await run('save')
+  await run('preview')
+  await run('save')
+  const source = ['child-A', 'custom/session-state', 'a']
+  assert.deepEqual(calls, [source, [...source, 'old', 'registered'], source, [...source, 'new', 'registered']])
+  assert.deepEqual(sourceCounts(rows), { total: 2, imported: 0, existing: 1, missing: 1, unsupported: 0, failed: 0 })
 })

@@ -1,29 +1,25 @@
 import { z } from 'zod'
-import { lstatSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { projectDataPaths } from '../utils/data-paths.ts'
-import { deleteSource, initSource, readSource, stageSource } from './source.ts'
-
-function transaction<T>(db: DatabaseSync, write: () => T) {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const result = write()
-    db.exec('COMMIT')
-    return result
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
-}
+import { deleteSource, readSource } from './source.ts'
+import { SessionImportService, transaction, type ImportOptions, ImportFailure } from './service.ts'
 
 const sourceHeader = z.object({
   sourceKey: z.string().min(1).max(512).regex(/^[^\/\\\x00-\x1f]+$/).refine(key => key !== '.' && key !== '..'),
   workspaceYaml: z.string().max(262144).optional(),
   metadataWarning: z.boolean().optional(),
 }).strict()
+
+const deviceLocation = z.object({ nodeId: z.string().min(1).max(512), path: z.string().max(4096) }).strict()
+const deviceItem = deviceLocation.extend({ key: sourceHeader.shape.sourceKey })
+const deviceAction = z.discriminatedUnion('action', [
+  deviceLocation.extend({ action: z.literal('scan') }),
+  deviceItem.extend({ action: z.literal('preview') }),
+  deviceItem.extend({ action: z.literal('import'), previewId: z.string().regex(/^[0-9a-f]{64}$/), folderId: z.string().min(1).max(512).optional() }),
+])
+function failure(c: Context, error: unknown) {
+  return error instanceof ImportFailure ? c.json({ error: error.message }, error.status) : c.json({ error: 'source_read_failed' }, 500)
+}
 
 // Bounded JSON header + original bytes. No paths/YAML in URLs or multipart buffering.
 async function directoryInput(body: ReadableStream<Uint8Array>) {
@@ -58,36 +54,13 @@ async function directoryInput(body: ReadableStream<Uint8Array>) {
   }
 }
 
-/** A separate Project store: no SessionManager, provider, tool or recovery records. */
-function openArchives(home: string) {
-  const dir = projectDataPaths(home).state
-  mkdirSync(dir, { recursive: true })
-  const file = join(dir, 'session-imports.sqlite')
-  const stat = lstatSync(file, { throwIfNoEntry: false })
-  if (!lstatSync(dir).isDirectory() || (stat && !stat.isFile())) throw new Error('Invalid import storage')
-  const db = new DatabaseSync(file, { allowExtension: false })
-  try {
-    db.exec(`CREATE TABLE IF NOT EXISTS copilot_v1 (
-      project TEXT NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL, events TEXT NOT NULL,
-      PRIMARY KEY(project, id))`)
-    initSource(db)
-    return db
-  } catch (error) {
-    db.close()
-    throw error
-  }
-}
-
-export function registerSessionImports(app: Hono, options: {
-  home: string
-  projectId: string
+export function registerSessionImports(app: Hono, options: ImportOptions & {
   authorize: (request: Request) => boolean | Promise<boolean>
-  available: () => boolean
-  hasFolder?: (id: string) => boolean
+  service?: SessionImportService
 }) {
+  const service = options.service ?? new SessionImportService(options)
   const { projectId } = options
-  let db: DatabaseSync | undefined
-  const store = () => db ??= openArchives(options.home)
+  const store = () => service.store()
   const routes = new Hono()
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store')
@@ -95,6 +68,25 @@ export function registerSessionImports(app: Hono, options: {
     if (!projectId || c.req.header('X-Shadow-Import-Project') !== projectId) return c.json({ error: 'project_required' }, 400)
     if (!options.available()) return c.json({ error: 'project_unavailable' }, 503)
     return next()
+  })
+  if (service.projectId !== projectId) throw new Error('Import service Project mismatch')
+  routes.get('/devices', c => c.json({ devices: service.devices() }))
+  routes.post('/device', bodyLimit({ maxSize: 32 * 1024 }), async c => {
+    const parsed = deviceAction.safeParse(await c.req.json().catch(() => null))
+    if (!parsed.success) return c.json({ error: 'invalid_device_request' }, 400)
+    const input = parsed.data
+    const authorize = () => options.authorize(c.req.raw)
+    const { signal } = c.req.raw
+    try {
+      if (!await authorize()) return c.json({ error: 'unauthorized' }, 401)
+      if (input.action === 'scan') {
+        const result = await service.scan(input.nodeId, input.path, signal)
+        if (!await authorize() || !options.available()) return c.json({ error: 'unauthorized' }, 401)
+        return c.json(result)
+      }
+      return c.json(await service.fromDevice(input.nodeId, input.path, input.key, signal,
+        input.action === 'import' ? input : undefined, authorize))
+    } catch (error) { return failure(c, error) }
   })
   routes.get('/:id/source', c => {
     const page = Number(c.req.query('page'))
@@ -139,42 +131,14 @@ export function registerSessionImports(app: Hono, options: {
       if (!request.body || (type !== 'text/plain' && type !== 'application/x-shadow-copilot')) return c.json({ error: 'unsupported_format' }, 415)
       const input = type === 'text/plain' ? { stream: request.body, header: undefined } : await directoryInput(request.body).catch(() => null)
       if (!input) return c.json({ error: 'invalid_header' }, 400)
-      let staged: Awaited<ReturnType<typeof stageSource>>
       try {
-        staged = await stageSource(options.home, projectId, input.stream, { ...input.header, signal: request.signal })
-      } catch (error) {
-        const code = error instanceof Error ? error.message : ''
-        if (code === 'unsupported_format') return c.json({ error: code }, 422)
-        if (code === 'too_large') return c.json({ error: code }, 413)
-        return c.json({ error: 'source_read_failed' }, 500)
-      }
-      try {
-        const { id, info, projection: { events, ...projection } } = staged
-        if (!info.sourceBytes || (!input.header && info.rawOnly && !events.length)) return c.json({ error: 'unsupported_format' }, 422)
-        const folderId = c.req.query('folderId')
-        const meta = { ...projection, ...info, ...(input.header?.metadataWarning ? { metadataWarning: true } : {}),
-          id, folderId, count: events.length, importedAt: new Date().toISOString(), source: 'github-copilot-jsonl-v2' }
-        if (path === '/preview') return c.json(meta)
-        if (!await options.authorize(request)) return c.json({ error: 'unauthorized' }, 401)
-        if (request.signal.aborted || !options.available()) return c.json({ error: 'project_unavailable' }, 503)
-        if (c.req.query('previewId') !== id) return c.json({ error: 'preview_changed' }, 409)
-        if (folderId !== undefined && (!folderId || !options.hasFolder?.(folderId))) return c.json({ error: 'workspace_unavailable' }, 409)
-        const database = store()
-        const saved = transaction(database, () => {
-          const row = database.prepare('SELECT meta FROM copilot_v1 WHERE project=? AND id=?').get(projectId, id)
-          const prior = row && JSON.parse(String(row.meta))
-          if (prior?.rawHash) return { ...prior, duplicate: true }
-          // Selecting the exact single file upgrades pre-v2 archives in place.
-          const entry = prior ? { ...meta, importedAt: prior.importedAt, folderId: prior.folderId ?? folderId } : meta
-          database.prepare('INSERT INTO copilot_v1 VALUES (?, ?, ?, ?) ON CONFLICT(project,id) DO UPDATE SET meta=excluded.meta, events=excluded.events')
-            .run(projectId, id, JSON.stringify(entry), JSON.stringify(events))
-          staged.persist(database)
-          return { ...entry, duplicate: !!prior }
-        })
-        return c.json(saved)
-      } finally { staged.dispose() }
+        const data = await service.ingest(input.stream, input.header, request.signal,
+          path === '/preview' ? undefined : { previewId: c.req.query('previewId') ?? '', folderId: c.req.query('folderId') },
+          () => options.authorize(request))
+        return c.json(data)
+      } catch (error) { return failure(c, error) }
     })
   }
   app.route('/api/session-imports', routes)
-  return () => db?.close()
+  return () => service.close()
 }

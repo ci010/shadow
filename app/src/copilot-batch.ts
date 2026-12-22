@@ -1,24 +1,43 @@
+import type { InstallationContextV1 } from './installation-context.ts'
 import type { importClient, Meta } from './session-imports.ts'
 
-export interface SourceRow {
+type Client = ReturnType<typeof importClient>
+export type SourceDevice = Awaited<ReturnType<Client['devices']>>[number]
+export const defaultSourcePath = '~/.copilot/session-state'
+
+export function currentSourceDevice(context: InstallationContextV1, devices: SourceDevice[]) {
+  const { mode, localNodeId } = context
+  // The web fallback identifies itself as Main/local, not the machine hosting the browser.
+  if (mode === 'client' || !localNodeId || localNodeId === 'local') return ''
+  return devices.find(d => d.available && d.nodeId === localNodeId && d.role === mode)?.nodeId ?? ''
+}
+
+interface BatchRow {
   key: string
-  log?: File
-  workspace?: File
   preview?: Meta
   saved?: { archive: Meta; duplicate: boolean }
   error?: string
 }
 
+interface BrowserRow extends BatchRow { device?: never; log?: File; workspace?: File }
+interface DeviceRow extends BatchRow { device: { nodeId: string; path: string }; log: boolean; workspace: boolean }
+export type SourceRow = BrowserRow | DeviceRow
+
+export function deviceSources(nodeId: string, path: string, keys: Awaited<ReturnType<Client['scan']>>['keys']): DeviceRow[] {
+  const device = { nodeId, path }
+  return keys.map(({ key, log, workspace }) => ({ key, log, workspace, device }))
+}
+
 // FileList exposes no empty directories. Only inspect names, not file contents.
-export function collectSources(files: Iterable<File>): SourceRow[] {
-  const rows = new Map<string, SourceRow>()
+export function collectSources(files: Iterable<File>): BrowserRow[] {
+  const rows = new Map<string, BrowserRow>()
   for (const file of files) {
     const parts = file.webkitRelativePath.split('/')
     if (parts[0] === '.copilot') parts.shift()
     if (parts[0] !== 'session-state' || parts.length < 3
       || parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) continue
     const key = parts[1]
-    const row: SourceRow = rows.get(key) ?? { key }
+    const row: BrowserRow = rows.get(key) ?? { key }
     rows.set(key, row)
     if (parts.length !== 3 || parts[2] !== file.name) continue
     if (file.name === 'events.jsonl') row.log = file
@@ -50,7 +69,7 @@ export function pending(rows: SourceRow[], action: BatchAction) {
 }
 
 export async function runBatch(
-  rows: SourceRow[], action: BatchAction, client: Pick<ReturnType<typeof importClient>, 'preview' | 'save'>,
+  rows: SourceRow[], action: BatchAction, client: Pick<Client, 'preview' | 'save' | 'previewDevice' | 'saveDevice'>,
   signal: AbortSignal, mappings: ReadonlyMap<string, string>, progress: (key: string) => void,
 ) {
   for (const row of pending(rows, action)) {
@@ -59,13 +78,16 @@ export async function runBatch(
     // An empty string means explicit archive-only. Never infer a registration from metadata.
     if (!row.log || (action === 'save' && folderId === undefined)) continue
     progress(row.key)
-    const source = { sourceKey: row.key, workspace: row.workspace }
     try {
       if (action === 'save' && row.preview) {
-        const saved = await client.save(row.log, row.preview.id, source, folderId || undefined)
+        const saved = row.device
+          ? await client.saveDevice(row.device.nodeId, row.device.path, row.key, row.preview.id, folderId || undefined)
+          : await client.save(row.log, row.preview.id, { sourceKey: row.key, workspace: row.workspace }, folderId || undefined)
         if (!signal.aborted) row.saved = saved
       } else {
-        const preview = await client.preview(row.log, source)
+        const preview = row.device
+          ? await client.previewDevice(row.device.nodeId, row.device.path, row.key)
+          : await client.preview(row.log, { sourceKey: row.key, workspace: row.workspace })
         if (!signal.aborted) row.preview = preview
       }
       if (!signal.aborted) row.error = undefined

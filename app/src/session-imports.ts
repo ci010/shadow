@@ -80,6 +80,34 @@ export function importClient(apiBase: string, projectId: string, signal: AbortSi
     return result
   }
   return {
+    async devices() {
+      const data = await request('/devices')
+      if (!record(data) || !Array.isArray(data.devices)) throw new Error('devices')
+      return data.devices.map(value => {
+        if (!record(value) || typeof value.nodeId !== 'string' || !value.nodeId || typeof value.name !== 'string'
+          || (value.role !== 'main' && value.role !== 'child') || typeof value.available !== 'boolean') throw new Error('devices')
+        return { nodeId: value.nodeId, name: value.name, role: value.role as 'main' | 'child', available: value.available }
+      })
+    },
+    async scan(nodeId: string, path: string) {
+      const data = await request('/device', 'POST', JSON.stringify({ action: 'scan', nodeId, path }))
+      if (!record(data) || !Array.isArray(data.keys) || typeof data.indexPresent !== 'boolean') throw new Error('scan')
+      const keys = data.keys.map(item => {
+        if (!record(item) || typeof item.key !== 'string' || !item.key || typeof item.log !== 'boolean' || typeof item.workspace !== 'boolean') throw new Error('scan')
+        return { key: item.key, log: item.log, workspace: item.workspace }
+      })
+      return { keys, indexPresent: data.indexPresent }
+    },
+    async previewDevice(nodeId: string, path: string, key: string) {
+      const data = await request('/device', 'POST', JSON.stringify({ action: 'preview', nodeId, path, key }))
+      if (!meta(data) || data.sourceKey !== key) throw new Error('preview')
+      return data
+    },
+    async saveDevice(nodeId: string, path: string, key: string, previewId: string, folderId?: string) {
+      const data = await request('/device', 'POST', JSON.stringify({ action: 'import', nodeId, path, key, previewId, folderId }))
+      if (!meta(data) || data.id !== previewId || data.sourceKey !== key || !('duplicate' in data) || typeof data.duplicate !== 'boolean') throw new Error('save')
+      return { archive: data, duplicate: data.duplicate }
+    },
     async list() {
       const data = await request()
       if (!record(data) || !Array.isArray(data.archives) || !data.archives.every(meta)) throw new Error('list')

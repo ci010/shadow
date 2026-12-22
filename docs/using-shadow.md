@@ -61,8 +61,18 @@ Attach files, then explicitly select the destination in the dialog (including
 Default). To change destinations, close the dialog and switch Projects first.
 Use the same dialog to reopen or delete saved archives.
 
-Choose `.copilot` or `session-state` once to inventory local sessions, or
-choose one UTF-8 `events.jsonl`. Use a finished, stable copy. GitHub
+The **Source directory** field starts at `~/.copilot/session-state` on the
+selected device. A desktop with a matching installation identity preselects
+itself. Click **Preview sessions** without browsing. The tilde resolves against
+the account running Shadow on that device, including on Windows. Edit the path
+under that home directory to use another session-state location. Switching
+devices clears the previous preview and restores the default path. A web client
+without a reliable device identity needs an explicit device choice. Automatic
+Child access requires an online compatible Child advertising import support
+and opted into device-home reads; an unavailable Child never falls back to Main.
+For another location or an older device, browse on this client and choose
+`.copilot` or `session-state`, or choose one UTF-8 `events.jsonl`.
+Use a finished, stable copy. GitHub
 [documents local App and CLI storage](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data)
 under `~/.copilot/session-state/` and [describes the per-session file for CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
 The reader was tested on synthetic records, not a live installation. It cannot
@@ -110,6 +120,37 @@ selected Project. No model calls, tool replay or repository copies are involved.
 Archives live in `state/session-imports.sqlite` within the Project, separate from
 native logs. Deletion removes the archive, not registered Workspaces, source files
 or reviewed copies already sent to native conversations.
+
+### Import through an Agent
+
+In a direct private owner Web conversation, ask the Agent to preview or import
+local Copilot history. The dynamic tool `v:tools/session_import` uses the same
+Project archive as the dialog. Its destination **always** comes from the calling
+session, including Default. No `projectId` argument is accepted. Start in another
+Project to change the destination. Commands below are example `invoke_tool`
+payloads, not shell commands:
+
+```json
+{"name":"session_import","args":{"action":"discover"}}
+{"name":"session_import","args":{"action":"preview","device":"<nodeId>"}}
+{"name":"session_import","args":{"action":"status","previewId":"<previewId>"}}
+{"name":"session_import","args":{"action":"import","previewId":"<previewId>","confirmed":true}}
+{"name":"session_import","args":{"action":"list","offset":0}}
+```
+
+`discover` returns device availability and the default path without scanning.
+`preview` requires an exact node ID or unique name. Optional `path` overrides
+the default. Preview reads private logs into temporary storage on Main and
+returns counts, source identifiers and folder hints, not message bodies. Review
+these before asking the Agent to confirm import. `confirmed` is the Agent's
+explicit commit flag, not a separate host approval dialog. The receipt is
+session-bound and temporary (15 minutes, up to 32 batches per Project runtime).
+`import` checks the same input again; changed sources need a new preview.
+Optionally supply `mappings: [{"group":1,"folderId":"<existing-folder-id>"}]`.
+Only already registered Workspaces in this Project are accepted. Omitted groups
+remain unbound. `status` and `list` accept a zero-based `offset` for pagination.
+Reusing a receipt skips its completed items. Open **Import sessions** to review
+history, repair mappings or prepare a handoff. No command replays old calls.
 
 ## Desktop applications
 

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { collectSources, groupKey, pending, runBatch, sourceCounts, type BatchAction, type SourceRow } from '../copilot-batch.ts'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { collectSources, currentSourceDevice, defaultSourcePath, deviceSources, groupKey, pending, runBatch,
+  sourceCounts, type BatchAction, type SourceDevice, type SourceRow } from '../copilot-batch.ts'
+import { useInstallationContext } from '../composables/useInstallationContext.ts'
+import UiInput from './UiInput.vue'
 import { createFoldersClient, type FolderRecord } from '../folders-client.ts'
 import { t } from '../i18n.ts'
 import { importClient } from '../session-imports.ts'
@@ -9,7 +12,17 @@ import FolderDialog from './FolderDialog.vue'
 const props = defineProps<{ apiBase: string; projectId: string }>()
 const emit = defineEmits<{ saved: []; open: [id: string]; busy: [value: boolean] }>()
 const picker = ref<HTMLInputElement>()
+const installation = useInstallationContext()
+const devices = shallowRef<SourceDevice[]>([])
+const loading = ref(false)
+const deviceError = ref(false)
+const nodeId = ref('')
+const path = ref(defaultSourcePath)
+const browser = ref(false)
 const selected = ref(false)
+const scanError = ref('')
+const canScan = computed(() => props.projectId && path.value.trim() && devices.value.some(d => d.available && d.nodeId === nodeId.value))
+let discovery: AbortController | undefined
 const indexPresent = ref(false)
 function archiveUnmapped() {
   for (const row of ready.value) {
@@ -59,9 +72,40 @@ function clear() {
   rows.value = []
   folders.value = []
   mappings.value.clear()
+  browser.value = false
+  scanError.value = current.value = ''
+  indexPresent.value = false
 }
-watch(() => [props.apiBase, props.projectId], clear)
-onBeforeUnmount(clear)
+function changeDevice(id: string) {
+  clear()
+  nodeId.value = id
+  path.value = defaultSourcePath
+}
+async function loadDevices() {
+  discovery?.abort()
+  changeDevice('')
+  devices.value = []
+  deviceError.value = loading.value = false
+  if (!props.projectId) return
+  const controller = discovery = new AbortController()
+  loading.value = true
+  try {
+    const result = await importClient(props.apiBase, props.projectId, controller.signal).devices()
+    if (controller.signal.aborted) return
+    devices.value = result
+    nodeId.value = currentSourceDevice(installation.value, result)
+  } catch {
+    if (!controller.signal.aborted) deviceError.value = true
+  } finally {
+    if (!controller.signal.aborted) loading.value = false
+  }
+}
+onMounted(loadDevices)
+watch(() => [props.apiBase, props.projectId, installation.value.mode, installation.value.localNodeId], loadDevices)
+onBeforeUnmount(() => {
+  discovery?.abort()
+  clear()
+})
 
 function pickDirectory() {
   if (!picker.value) return
@@ -73,6 +117,7 @@ function choose(event: Event) {
   const input = event.target as HTMLInputElement
   if (!input.files?.length || action.value) return
   clear()
+  browser.value = true
   indexPresent.value = Array.from(input.files).some(file => file.webkitRelativePath === '.copilot/session-store.db')
   rows.value = collectSources(input.files)
   selected.value = true
@@ -97,12 +142,29 @@ function registered(folder: FolderRecord) {
 
 async function run(mode: BatchAction) {
   if (action.value || !props.projectId || (mode === 'save' && !canImport.value)) return
+  const scan = mode === 'preview' && !selected.value
+  if (scan && !canScan.value) return
   const controller = request = new AbortController()
   const client = importClient(props.apiBase, props.projectId, controller.signal)
   action.value = mode
   cancelled.value = false
   emit('busy', true)
   try {
+    if (scan) {
+      const id = nodeId.value
+      const directory = path.value.trim()
+      scanError.value = ''
+      try {
+        const result = await client.scan(id, directory)
+        if (controller.signal.aborted) return
+        rows.value = deviceSources(id, directory, result.keys)
+        indexPresent.value = result.indexPresent
+        selected.value = true
+      } catch (cause) {
+        if (!controller.signal.aborted) scanError.value = cause instanceof Error && cause.message || 'request'
+        return
+      }
+    }
     await runBatch(rows.value, mode, client, controller.signal, mappings.value, key => { current.value = key })
   } finally {
     if (request === controller) {
@@ -120,13 +182,44 @@ async function run(mode: BatchAction) {
 <template>
   <section class="batch">
     <input ref="picker" hidden type="file" multiple @change="choose" />
-    <button :disabled="!!action || !projectId" @click="pickDirectory">{{ t('Choose .copilot or session-state') }}</button>
+    <template v-if="!browser">
+      <div class="line fields">
+        <label>{{ t('Source device') }}
+          <select class="source-device" :value="nodeId" :disabled="!!action || loading || !devices.length"
+            @change="changeDevice(($event.target as HTMLSelectElement).value)">
+            <option disabled value="">{{ loading ? t('Loading…') : t('Choose a source device') }}</option>
+            <option v-for="device in devices" :key="device.nodeId" :value="device.nodeId" :disabled="!device.available">
+              {{ device.name }} · {{ device.role === 'main' ? t('Main') : t('Child') }} · {{ device.nodeId }}
+              {{ device.available ? '' : t('Unavailable') }}
+            </option>
+          </select>
+        </label>
+        <label>{{ t('Source directory') }}
+          <UiInput v-model="path" :disabled="!!action || !nodeId" autocomplete="off" spellcheck="false" @update:model-value="clear" />
+        </label>
+      </div>
+      <div v-if="!loading && (deviceError || !devices.some(d => d.available))" class="line" role="status">
+        {{ deviceError ? t('Could not load source devices.') : t('No source devices available.') }}
+        <button :disabled="!projectId" @click="loadDevices">{{ t('Retry') }}</button>
+      </div>
+      <p v-if="devices.some(d => d.role === 'child' && !d.available)" class="warning">
+        {{ t('If a Child is unavailable, check its connection, permission to read its home directory, and whether its version supports import.') }}
+      </p>
+      <p>{{ t('Edit the path under the selected device’s home directory using ~ or a relative path. For other locations, browse this client.') }}</p>
+    </template>
+    <p v-else role="status">{{ t('Using a folder selected on this client.') }}</p>
+    <div class="line">
+      <button :disabled="!!action || !projectId" @click="pickDirectory">{{ t('Browse this client for .copilot or session-state') }}</button>
+      <button v-if="browser" :disabled="!!action" @click="clear">{{ t('Use a source device') }}</button>
+      <button v-else-if="selected" :disabled="!!action" @click="clear">{{ t('Reset preview') }}</button>
+    </div>
     <p>{{ t('Only session-state subfolders with files are counted. Indexes are ignored. Cloud history may be incomplete.') }}</p>
     <p v-if="selected && indexPresent" class="warning">{{ t('Index detected but not read. Index-only sessions cannot be counted or restored.') }}</p>
     <p v-if="selected && !rows.length" role="status">{{ t('No session folders found.') }}</p>
-    <template v-if="rows.length">
+    <p v-if="scanError" class="error" role="alert">{{ t('Could not scan the source directory.') }} <bdi>{{ scanError }}</bdi></p>
+    <template v-if="!selected || rows.length">
       <p class="warning">{{ t('Preview sends full events.jsonl and optional workspace.yaml files to Main. They may contain sensitive data.') }}</p>
-      <div class="line" role="status">
+      <div v-if="rows.length" class="line" role="status">
         <strong>{{ t('Sources') }} {{ counts.total }}</strong>
         <span>{{ t('New imports') }} {{ counts.imported }}</span>
         <span>{{ t('Already archived') }} {{ counts.existing }}</span>
@@ -141,7 +234,10 @@ async function run(mode: BatchAction) {
         </template>
         <template v-else>
           <span v-if="cancelled" role="status">{{ t('Cancelled. Saved archives are kept.') }}</span>
-          <button v-if="awaiting.length" class="primary" @click="run('preview')">
+          <button v-if="!selected" class="primary" :disabled="!canScan" @click="run('preview')">
+            {{ scanError ? t('Retry preview') : t('Preview sessions') }}
+          </button>
+          <button v-else-if="awaiting.length" class="primary" @click="run('preview')">
             {{ awaiting.some(row => row.error) ? t('Retry preview') : t('Preview sessions') }} ({{ awaiting.length }})
           </button>
           <template v-if="ready.length">
@@ -157,7 +253,7 @@ async function run(mode: BatchAction) {
         {{ t('Workspace list unavailable') }} <button :disabled="!!action" @click="listFolders">{{ t('Retry') }}</button>
       </div>
       <p v-if="counts.existing" role="status">{{ t('Existing archives keep their workspace. Open an archive to change it.') }}</p>
-      <div class="sources">
+      <div v-if="rows.length" class="sources">
         <div v-for="group in groups" :key="group.key" class="group">
           <label v-if="group.meta">
             <bdi>{{ group.meta.folderConflict ? t('Conflicting folders') : group.meta.sourceFolder || t('Unknown folder') }}</bdi>
@@ -193,7 +289,10 @@ async function run(mode: BatchAction) {
 
 <style scoped>
 .batch { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere }
-.batch > button { justify-self: start }
+.fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex: 1 1 190px; min-width: 0 }
+.fields label:last-child { flex: 2 1 260px }
+.fields .ui-field { width: 100% }
+.source-device { margin-block: 0; min-height: 36px }
 p, .name { color: var(--c-text-secondary) }
 .line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center }
 .sources { max-height: 38dvh; overflow: auto; border-block: 1px solid var(--c-border) }

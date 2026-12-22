@@ -139,7 +139,11 @@ import { McpManager } from '../../mcp/manager.ts'
 import { SessionManager } from '../../sessions/session-manager.ts'
 import { SessionRetirement } from '../../sessions/retirement.ts'
 import { registerRetirementRoutes } from '../../sessions/retirement-routes.ts'
+import { homedir } from 'node:os'
 import { registerSessionImports } from '../../session-imports/routes.ts'
+import { SessionImportService } from '../../session-imports/service.ts'
+import { COPILOT_IMPORT_OPERATION, createImportDeviceSource } from '../../session-imports/devices.ts'
+import { SessionImportTool } from '../../tools/session-import.ts'
 import { SessionRetirementTool } from '../../tools/session-retirement.ts'
 import { REFLECTION_DIARY_AUTOMATION, REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_ID, SESSION_CLEANUP_AUTOMATION, SESSION_CLEANUP_DEFAULT_KEY } from '../../cron/defaults.ts'
 import { OrganizationController } from '../../projects/organization-controller.ts'
@@ -507,11 +511,11 @@ export async function createProjectRuntime(
   }
   const deviceHomeSupports = (nodeId: string, operation: string): boolean => mainCluster.registry.listWorkdirs(nodeId)
     .some(workdir => workdir.workdirId === DEVICE_HOME_WORKDIR && workdir.support.operations.includes(operation))
-  const deviceHomeAvailable = (nodeId: string, operation: string): boolean => {
-    if (coordinator) return false
+  const childHomeAdvertised = (nodeId: string, operation: string): boolean => {
     const target = mainCluster.workdirLookup({ version: 2, nodeId, workdirId: DEVICE_HOME_WORKDIR }, operation)
     return target.node === 'online' && !target.incompatible && target.workdir?.online === true && deviceHomeSupports(nodeId, operation)
   }
+  const deviceHomeAvailable = (nodeId: string, operation: string): boolean => !coordinator && childHomeAdvertised(nodeId, operation)
   const deviceExecutionOwner = (id: string) => deviceWebExecutionOwner(id, project.id,
     id => sessions.isManagedConversation(id) ? undefined : sessions.getSessionState(id))
   const recordRemoteJob = (jobId: string, pending: boolean) => dependencies.catalog.recordRemoteJob(project.id, jobId, pending)
@@ -1921,11 +1925,27 @@ export async function createProjectRuntime(
       cronService.hasSessionJob(id),
   })
   importTool.registerBuiltin('session_retirement', new SessionRetirementTool(retirement, sessions, cronService))
-  cleanup.push(registerSessionImports(app, {
-    home: workspace, projectId: project.id, authorize: dependencies.authorize,
-    available: () => !scope.closed && !dependencies.catalog.isDeleting(project.id),
-    hasFolder: id => !!folderRegistry.get(id),
-  }))
+  const importAvailable = () => !scope.closed && !dependencies.catalog.isDeleting(project.id)
+  // Coordinator mode permits only this narrow, opted-in Child read, never Main home access.
+  const childImportAvailable = (id: string) => childHomeAdvertised(id, 'filesystem.read') && childHomeAdvertised(id, COPILOT_IMPORT_OPERATION)
+  const importExecutor = new ProjectExecutor(project.id, mainCluster.remoteExecutor, request => {
+    if (request.operation !== COPILOT_IMPORT_OPERATION || request.workdirId !== DEVICE_HOME_WORKDIR ||
+      !importAvailable() || !childImportAvailable(request.nodeId)) denyAccess()
+  })
+  const importOptions = {
+    home: workspace, projectId: project.id, available: importAvailable,
+    hasFolder: (id: string) => !!folderRegistry.get(id),
+    devices: () => mainCluster.getNodeInventory().nodes.filter(node => node.connection !== 'revoked').map(node => ({
+      nodeId: node.nodeId, name: node.displayName, role: node.role,
+      available: node.connection === 'connected' && (node.role === 'main' ? !coordinator : childImportAvailable(node.nodeId)),
+    })),
+    source: createImportDeviceSource({ mainNodeId: localMainNodeId, home: homedir(), executor: importExecutor, available: childImportAvailable }),
+  }
+  const sessionImports = new SessionImportService(importOptions)
+  cleanup.push(registerSessionImports(app, { ...importOptions, service: sessionImports, authorize: dependencies.authorize }))
+  const sessionImportTool = new SessionImportTool(sessionImports, id => canCreateWorkspace(id) && importAvailable())
+  coordinator?.allow(sessionImportTool)
+  importTool.registerBuiltin(sessionImportTool.name, sessionImportTool, context => isDirectOwnerTurn(context) && canCreateWorkspace(context.sessionId))
   registerRetirementRoutes(app, {
     sessions, authorize: dependencies.authorize,
   })

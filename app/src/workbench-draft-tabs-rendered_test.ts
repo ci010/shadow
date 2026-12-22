@@ -23,13 +23,30 @@ const options = {
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }
 
-async function runDraftFixture(t: test.TestContext, scenario: string) {
+async function runDraftFixture(t: test.TestContext, scenario: string, childClient = false) {
   const directory = resolve(root, '.test-artifacts', `draft-tabs-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   const imports = new Hono()
   const closeImports = registerSessionImports(imports, {
     home: directory, projectId: 'a', authorize: () => true, available: () => true,
     hasFolder: id => folders.some(folder => folder.id === id),
+    devices: () => [
+      { nodeId: 'fixture-main', role: 'main', name: 'Main test', available: true },
+      { nodeId: 'fixture-child', role: 'child', name: 'Child test', available: true },
+    ],
+    source: {
+      async scan(node, path) {
+        assert.equal(node, 'fixture-child')
+        assert.equal(path, '~/.copilot/session-state')
+        return { indexPresent: false, keys: [{ key: 'auto', log: true, workspace: false }] }
+      },
+      async read(node, path, key, name) {
+        assert.equal(node, 'fixture-child')
+        assert.equal(path, '~/.copilot/session-state')
+        assert.equal(key, 'auto')
+        return new Blob([name === 'events.jsonl' ? JSON.stringify({ type: 'user.message', data: { content: 'Auto import' } }) : '']).stream()
+      },
+    },
   })
   const importHandler = getRequestListener(new Hono().route('/projects/a', imports).fetch)
   t.after(() => { closeImports(); return rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }) })
@@ -61,6 +78,7 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
           import {createRouter,createMemoryHistory} from 'vue-router';
           import Workspace from '/src/components/ProjectsWorkspace.vue';
           import {setLocalePreference} from '/src/i18n.ts';
+          import {createInstallationContextProvider} from '/src/composables/useInstallationContext.ts';
           import '/src/styles.css';
           import 'virtual:uno.css';
           setLocalePreference('en');
@@ -118,6 +136,9 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
             observeHost:(_base,callback)=>{callback({phase:'live'});return()=>{}},
             client:()=>({subscribe:()=>({close(){},ready:async()=>{}})}),
           });
+          if (${JSON.stringify(childClient)}) app.use(createInstallationContextProvider({
+            mode:'child',localNodeId:'fixture-child',version:1,mainConnection:'connected',mainLatencyMs:null,apiBase:location.origin,
+          }));
           app.use(router);
           router.push({name:'chat',params:{projectId:'a'}});
           router.isReady().then(()=>app.mount('#app'));`
@@ -612,17 +633,17 @@ test('Copilot import requires a destination and sends only a reviewed attachment
       await run('{const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))}');
       await wait('document.querySelector("dialog fieldset input[type=file]:enabled")');
       await run('const pick=document.querySelector("dialog fieldset input[type=file]"), transfer=new DataTransfer();transfer.items.add(new File([[{type:"user.message",data:{content:"A sample question"}},{type:"tool.execution_start",data:{toolName:"demo",arguments:"never replay"}}].map(x=>JSON.stringify(x)).join(String.fromCharCode(10))],"events.jsonl"));pick.files=transfer.files;pick.dispatchEvent(new Event("change"))');
-      await wait('document.querySelector("dialog .primary:enabled")');
+      await wait('document.querySelector("dialog > .primary, dialog > .row > .primary:enabled")');
       assert.deepEqual(await run('fixture.imports'),['/projects/a/api/session-imports/preview']);
-      await run('document.querySelector("dialog .primary").click()');
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
       await wait('document.querySelectorAll("dialog .events .entry").length===2');
       await run('const q=document.querySelector("dialog input[type=search]");q.value="sample";q.dispatchEvent(new Event("input"))');
       await wait('document.querySelectorAll("dialog .events .entry").length===1');
       await run('document.querySelector("dialog input[type=checkbox]").click()');
-      await run('document.querySelector("dialog .primary").click()');
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
       await wait('document.querySelector("dialog textarea")?.value.includes("sample")');
       await run('const summary=document.querySelector("dialog textarea");summary.value="Edited excerpt";summary.dispatchEvent(new Event("input"))');
-      await run('document.querySelector("dialog .primary").click()');
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
       await wait('document.querySelector(".import-background")');
       assert.equal(await run('fixture.sends.length'),0);
       assert.equal(await run('document.querySelector(".compose-first .composer-send").disabled'),true);
@@ -670,9 +691,9 @@ test('Copilot import directory keeps independent archives, reopens the mapped wo
   await wait('document.querySelector(".source-reader textarea")?.value.includes("broken")');
   await run('[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="Conversation view").click()');
   await run('document.querySelector("dialog .events input").click()');
-  await run('document.querySelector("dialog button.primary").click()');
+  await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
   await wait('document.querySelector("dialog textarea")?.value.includes("shared")');
-  await run('document.querySelector("dialog button.primary").click()');
+  await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
   await wait('document.querySelector(".import-background")?.textContent.includes("Alpha")');
   await run('const e=document.querySelector(".compose-first .reference-composer");e.textContent="Continue";e.dispatchEvent(new Event("input",{bubbles:true}))');
   await run('document.querySelector(".compose-first .composer-send").click()');
@@ -680,3 +701,27 @@ test('Copilot import directory keeps independent archives, reopens the mapped wo
   assert.deepEqual(await run('fixture.allocations'),['/projects/a/api/folders/folder-1/sessions']);
   assert.equal(await run('fixture.sends[0].payload.chatId'),'chat-repo');
 `))
+
+test('Copilot import preselects the actual Child and editable default path without reading until preview', options, t => runDraftFixture(t, `
+  await run('document.querySelector(".compose-trigger").click()');
+  await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+  await run('document.querySelector(".compose-first [aria-haspopup=dialog]").click()');
+  await wait('document.querySelector("dialog[open] select")');
+  await run('const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))');
+  await wait('document.querySelector(".source-device")?.value==="fixture-child"');
+  assert.equal(await run('document.querySelector(".batch .fields input").value'),'~/.copilot/session-state');
+  await run('const locationField=document.querySelector(".batch .fields input");locationField.value="~/backup";locationField.dispatchEvent(new Event("input"))');
+  assert.equal(await run('locationField.value'),'~/backup');
+  for (const device of ['fixture-main','fixture-child']) {
+    await run('{const deviceField=document.querySelector(".source-device");deviceField.value='+JSON.stringify(device)+';deviceField.dispatchEvent(new Event("change"))}');
+    assert.equal(await run('locationField.value'),'~/.copilot/session-state');
+  }
+  assert.equal(await run('fixture.imports'),undefined);
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelector(".batch .group select")?.options.length===4');
+  assert.equal(await run('fixture.imports.length'),2);
+  await run('const group=document.querySelector(".batch .group select");group.value="";group.dispatchEvent(new Event("change"))');
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelector("dialog fieldset .entry")?.textContent.includes("Auto import")');
+  assert.equal(await run('fixture.sends.length'),0);
+`, true))

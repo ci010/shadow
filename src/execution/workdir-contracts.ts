@@ -20,7 +20,9 @@ export interface WorkdirAdvertisement {
 }
 
 export const EXECUTION_PROTOCOL_FEATURE = 'workdir-execution-v2'
+export const COPILOT_IMPORT_OPERATION = 'copilot.import.read'
 export const IMPLEMENTED_OPERATIONS = [
+  COPILOT_IMPORT_OPERATION,
   'process.execute', 'filesystem.read', 'filesystem.write', 'filesystem.copy.read', 'filesystem.copy.write', 'workdir.git.status',
   'browser.state', 'workdir.mcp', 'workdir.git.diff', 'workdir.identity', 'workdir.process.execute',
   'workdir.process.execute-once', 'workdir.process.reconcile', 'workdir.git.derive',
