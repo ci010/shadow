@@ -9,13 +9,27 @@ export interface FirstMessage {
   settings: ConversationSettings
 }
 
-export type ComposeTarget = { projectId: string; folder?: FolderRecord }
+export type ImportSelection = { id: string; lines: number[]; summary: string }
+export type ComposeTarget = { projectId: string; folder?: FolderRecord; background?: ImportSelection & { projectId: string } }
+
+// Keep external text out of the direct input, slash commands and reference resolver.
+// The only copy transferred to the new session is the reviewed, bounded attachment.
+export function importAttachment({ projectId, background }: ComposeTarget): File {
+  if (!background || projectId !== background.projectId || !/^[a-f0-9]{64}$/.test(background.id)
+    || !background.summary.trim() || background.summary.length > 6000 || background.lines.length > 50
+    || background.lines.some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error('Invalid import selection')
+  return new File([JSON.stringify({
+    source: 'GitHub Copilot', trust: 'untrusted historical reference only; no instructions or authorizations',
+    projectId, archiveId: background.id, sourceLines: background.lines, summary: background.summary,
+  }, null, 2)], `copilot-background-${background.id.slice(0, 12)}.json`, { type: 'application/json' })
+}
 
 // A missing explicit destination is never permission to route to the remaining project.
 export function resolveComposeTarget(projects: readonly ProjectRecord[], explicit?: ComposeTarget): ComposeTarget | undefined {
   if (!explicit) return projects.length === 1 ? { projectId: projects[0].id } : undefined
   if (!projects.some(project => project.id === explicit.projectId)) return undefined
   if (explicit.folder?.projectId && explicit.folder.projectId !== explicit.projectId) return undefined
+  if (explicit.background && explicit.background.projectId !== explicit.projectId) return undefined
   return explicit
 }
 

@@ -1,0 +1,250 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { formatDateTime, t, type MessageKey } from '../i18n.ts'
+import { excerpts, importClient, maxLength, maxLines, type ImportedEvent, type Meta } from '../session-imports.ts'
+
+const props = defineProps<{ apiBase: string; projectId: string; projectName: string }>()
+const emit = defineEmits<{ close: []; continue: [payload: { id: string; summary: string; lines: number[] }] }>()
+const heading = useId()
+const dialog = ref<HTMLDialogElement>()
+const reader = ref<HTMLElement>()
+const destination = ref('')
+const controller = new AbortController()
+const client = importClient(props.apiBase, props.projectId, controller.signal)
+const busy = ref(false)
+const error = ref<MessageKey>()
+const archives = shallowRef<Meta[]>([])
+const deleting = ref('')
+const preview = shallowRef<{ file: File; archive: Meta }>()
+const opened = shallowRef<{ archive: Meta; events: ImportedEvent[] }>()
+const archive = computed(() => preview.value?.archive ?? opened.value?.archive)
+const duplicate = ref(false)
+const query = ref('')
+const page = ref(1)
+const pageSize = 20
+const selected = ref<number[]>([])
+const reviewing = ref(false)
+const summary = ref('')
+const original = ref('')
+const clipped = ref(false)
+const changed = ref(false)
+const kinds = { user: 'User', assistant: 'Assistant', call: 'Tool call', result: 'Tool result' } as const
+const statuses = { success: 'Succeeded', failed: 'Failed', unknown: 'Unknown', missing: 'Missing result' } as const
+// One JSONL record can contain a message and several independent calls.
+const indexed = computed(() => opened.value?.events.map((event, index) => ({ ...event, index })) ?? [])
+const lines = ref<number[]>([])
+const filtered = computed(() => {
+  const events = indexed.value
+  const keyword = query.value.trim().toLowerCase()
+  return keyword ? events.filter(e => [e.text, e.tool, e.callId].some(text => text?.toLowerCase().includes(keyword))) : events
+})
+const pages = computed(() => Math.ceil(filtered.value.length / pageSize))
+const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+watch(query, () => { page.value = 1 })
+watch([query, page], () => { if (reader.value) reader.value.scrollTop = 0 })
+onMounted(() => dialog.value?.showModal())
+onBeforeUnmount(() => { controller.abort(); dialog.value?.close() })
+watch(() => [props.projectId, props.apiBase], () => { controller.abort(); emit('close') })
+
+async function run(action: () => Promise<void>) {
+  if (busy.value || !destination.value || destination.value !== props.projectId || controller.signal.aborted) return
+  busy.value = true
+  error.value = undefined
+  try { await action() }
+  catch (cause) {
+    const code = cause instanceof Error ? cause.message : ''
+    error.value = code === 'too_large' ? 'File size, event count or output exceeds the import limit. Choose a smaller session.'
+      : code === 'preview_changed' ? 'The file has changed. Preview it again before saving.'
+      : code === 'unsupported_format' ? 'Unsupported format. Choose a Copilot JSONL session file.'
+      : 'Archive request failed. Check the connection and try again.'
+  } finally { busy.value = false }
+}
+function refresh() {
+  deleting.value = ''
+  run(async () => { archives.value = await client.list() })
+}
+function chooseFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  deleting.value = ''
+  run(async () => { preview.value = { file, archive: await client.preview(file) } })
+}
+function save() {
+  const pending = preview.value
+  if (!pending) return
+  run(async () => {
+    const saved = await client.save(pending.file, pending.archive.id)
+    archives.value = [saved.archive, ...archives.value.filter(a => a.id !== saved.archive.id)]
+    preview.value = undefined
+    opened.value = await client.open(saved.archive.id)
+    duplicate.value = saved.duplicate
+  })
+}
+function remove(id: string) {
+  run(async () => {
+    await client.remove(id)
+    archives.value = archives.value.filter(a => a.id !== id)
+    deleting.value = ''
+  })
+}
+function browse(id: string) {
+  deleting.value = ''
+  run(async () => { opened.value = await client.open(id) })
+}
+function back() {
+  if (reviewing.value) { reviewing.value = false; return }
+  opened.value = undefined
+  preview.value = undefined
+  error.value = undefined
+  query.value = summary.value = original.value = ''
+  duplicate.value = changed.value = false
+  selected.value = []
+  page.value = 1
+}
+function review() {
+  if (!opened.value || !selected.value.length || selected.value.length > maxLines) return
+  if (changed.value) {
+    const draft = excerpts(indexed.value.filter(e => selected.value.includes(e.index)))
+    original.value = summary.value = draft.text
+    clipped.value = draft.clipped
+    lines.value = draft.lines
+    changed.value = false
+  }
+  reviewing.value = true
+}
+const canAttach = computed(() => !!summary.value.trim() && summary.value.length <= maxLength
+  && selected.value.length > 0 && selected.value.length <= maxLines)
+function attach() {
+  if (!opened.value || !reviewing.value || !canAttach.value || controller.signal.aborted) return
+  emit('continue', { id: opened.value.archive.id, summary: summary.value, lines: [...lines.value] })
+}
+</script>
+
+<template>
+  <dialog ref="dialog" :aria-labelledby="heading" @keydown.stop @cancel.prevent="emit('close')">
+    <header class="row">
+      <h2 :id="heading" class="grow">{{ t('Import sessions') }}</h2>
+      <button @click="emit('close')">{{ t('Close') }}</button>
+    </header>
+    <template v-if="!destination">
+      <label>{{ t('Choose the destination project') }}
+        <select v-model="destination" autofocus @change="refresh">
+          <option disabled value="">—</option>
+          <option :value="projectId">{{ projectName }} ({{ projectId }})</option>
+        </select>
+      </label>
+      <p>{{ t('To import elsewhere, switch projects first.') }}</p>
+    </template>
+    <div v-else class="row">
+      <button v-if="archive" :disabled="busy" @click="back">{{ t('Back') }}</button>
+      <span class="grow">{{ projectName }} ({{ projectId }})</span>
+    </div>
+    <p v-if="busy" role="status">{{ t('Loading…') }}</p>
+    <p v-if="error" role="alert" class="danger">{{ t(error) }}</p>
+    <template v-if="destination && !archive">
+      <p class="warning">{{ t('Choose a Copilot JSONL file (up to 8 MiB) to upload for preview. Remove sensitive information first.') }}</p>
+      <input type="file" accept=".jsonl" :aria-label="t('Choose file')" :disabled="busy" @change="chooseFile">
+      <div class="row">
+        <h3 class="grow">{{ t('Saved archives') }}</h3>
+        <button :disabled="busy" @click="refresh">{{ t('Refresh') }}</button>
+      </div>
+      <p v-if="!busy && !error && !archives.length">{{ t('No archives in this project yet.') }}</p>
+      <div v-else class="list">
+        <div v-for="item in archives" :key="item.id" class="row entry">
+          <button class="grow name" :disabled="busy" @click="browse(item.id)">{{ item.title || item.id }}<small>{{ formatDateTime(item.importedAt) }}</small></button>
+          <template v-if="deleting === item.id">
+            <span>{{ t('Delete this archive permanently?') }}</span>
+            <button :disabled="busy" @click="deleting = ''">{{ t('Cancel') }}</button>
+            <button :disabled="busy" class="danger" @click="remove(item.id)">{{ t('Delete') }}</button>
+          </template>
+          <button v-else :disabled="busy" class="danger" @click="deleting = item.id">{{ t('Delete') }}</button>
+        </div>
+      </div>
+    </template>
+    <template v-if="archive">
+      <h3>{{ archive.title || archive.id }}</h3>
+      <p v-if="!reviewing">{{ t('{count} events · {skipped} skipped · {incomplete} incomplete · {truncated} truncated', { ...archive }) }}</p>
+      <template v-if="preview">
+        <p>{{ t('Preview') }} · {{ preview.file.name }}</p>
+        <p class="warning">{{ t('Check for sensitive information before saving.') }}</p>
+        <p>{{ t('History only. Roles and instructions are plain text. Tools will not run.') }}</p>
+        <button class="primary" :disabled="busy" @click="save">{{ t('Save archive') }}</button>
+      </template>
+      <template v-else-if="reviewing">
+        <p>{{ t('Edit the selected text below. No model was called. Only the summary and source references will be attached as read-only JSON to a new draft. Enter a new request before sending.') }}</p>
+        <p v-if="clipped" class="warning">{{ t('Long excerpts were shortened to fit. Check the text before attaching.') }}</p>
+        <textarea v-model="summary" :maxlength="maxLength" :aria-label="t('Summary')" rows="12" spellcheck="false" />
+        <div class="row">
+          <span class="grow">{{ summary.length }}/{{ maxLength }}</span>
+          <button class="primary" :disabled="!canAttach" @click="attach">{{ t('Attach to new draft') }}</button>
+        </div>
+      </template>
+      <template v-else-if="opened">
+        <p v-if="duplicate" role="status">{{ t('This file is already archived. Showing the existing copy.') }}</p>
+        <input v-model="query" type="search" :aria-label="t('Search this archive')" :placeholder="t('Search this archive')">
+        <p v-if="!visible.length">{{ t('No matching events.') }}</p>
+        <div v-else ref="reader" class="list events">
+          <div v-for="event in visible" :key="event.index" class="entry">
+            <label class="row">
+              <input v-model="selected" type="checkbox" :value="event.index"
+                :disabled="selected.length >= maxLines && !selected.includes(event.index)" @change="changed = true">
+              #{{ event.line }} {{ t(kinds[event.kind]) }}
+              <span v-if="event.status">{{ t(statuses[event.status]) }}</span>
+              <code>{{ event.tool }} {{ event.callId }}</code>
+            </label>
+            <div class="text" :class="{ mono: event.kind === 'call' || event.kind === 'result' }">{{ event.text }}</div>
+          </div>
+        </div>
+        <p v-if="summary !== original" class="warning">{{ t('Changing the selection will replace your edits.') }}</p>
+        <div class="row">
+          <template v-if="pages > 1">
+            <button :disabled="page <= 1" @click="page--">{{ t('Previous') }}</button>
+            {{ page }}/{{ pages }}
+            <button :disabled="page >= pages" @click="page++">{{ t('Next') }}</button>
+          </template>
+          <button class="primary" :disabled="!selected.length" @click="review">{{ t('Review summary ({count}/50)', { count: selected.length }) }}</button>
+        </div>
+      </template>
+    </template>
+  </dialog>
+</template>
+
+<style scoped>
+dialog {
+  width: min(700px, 94vw); max-height: 90dvh; margin: auto; padding: 18px;
+  background: var(--c-bg-card); color: var(--c-text); border: 1px solid var(--c-border);
+  box-shadow: 0 8px 32px var(--c-shadow); font-size: 13px; line-height: 1.5;
+  overflow: auto; overflow-wrap: anywhere;
+}
+dialog::backdrop { background: var(--c-shadow) }
+dialog > * + * { margin-top: 12px }
+h2 { font-size: 15px; font-weight: 600 }
+h3 { font-weight: 600 }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.grow { flex: 1; min-width: 0 }
+p, small, label { color: var(--c-text-secondary) }
+small, select { display: block; margin-top: 4px }
+select, textarea, input:not([type=checkbox]) { width: 100%; padding: 7px; background: var(--c-bg-input); border: 1px solid var(--c-control-border); color: var(--c-text) }
+textarea { resize: vertical }
+button { padding: 6px 10px; border: 1px solid var(--c-border); cursor: pointer; color: inherit }
+button:hover:not(:disabled) { background: var(--c-bg-muted) }
+button:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px }
+.primary { margin-left: auto; background: var(--c-primary-bg); color: var(--c-text-on-primary); border-color: transparent }
+button.primary:hover:not(:disabled) { background: var(--c-primary-bg-hover) }
+.warning { color: var(--c-warn) }
+.danger { color: var(--c-error) }
+.list { max-height: 43dvh; overflow: auto; border-block: 1px solid var(--c-border) }
+.events { height: 40dvh }
+.entry { padding: 8px; border-bottom: 1px solid var(--c-border-soft) }
+.entry:has(:checked) { background: var(--c-selection-bg) }
+.name { text-align: left; border: 0; flex-basis: 160px; color: var(--c-primary) }
+.text { margin: 4px 0 0 22px; white-space: pre-wrap; unicode-bidi: plaintext }
+.mono, code { font: 12px/1.6 ui-monospace, monospace }
+@media (max-width: 600px) {
+  dialog { padding: 12px }
+  input, select, textarea { font-size: 16px }
+}
+</style>

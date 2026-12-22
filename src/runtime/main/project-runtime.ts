@@ -139,6 +139,7 @@ import { McpManager } from '../../mcp/manager.ts'
 import { SessionManager } from '../../sessions/session-manager.ts'
 import { SessionRetirement } from '../../sessions/retirement.ts'
 import { registerRetirementRoutes } from '../../sessions/retirement-routes.ts'
+import { registerSessionImports } from '../../session-imports/routes.ts'
 import { SessionRetirementTool } from '../../tools/session-retirement.ts'
 import { REFLECTION_DIARY_AUTOMATION, REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_ID, SESSION_CLEANUP_AUTOMATION, SESSION_CLEANUP_DEFAULT_KEY } from '../../cron/defaults.ts'
 import { OrganizationController } from '../../projects/organization-controller.ts'
@@ -1920,6 +1921,10 @@ export async function createProjectRuntime(
       cronService.hasSessionJob(id),
   })
   importTool.registerBuiltin('session_retirement', new SessionRetirementTool(retirement, sessions, cronService))
+  cleanup.push(registerSessionImports(app, {
+    home: workspace, projectId: project.id, authorize: dependencies.authorize,
+    available: () => !scope.closed && !dependencies.catalog.isDeleting(project.id),
+  }))
   registerRetirementRoutes(app, {
     sessions, authorize: dependencies.authorize,
   })

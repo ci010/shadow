@@ -126,6 +126,8 @@ export function registerProjectGateway(app: Hono, options: {
   })
   app.all('*', async (c, next) => {
     if ((c.req.method === 'GET' || c.req.method === 'HEAD') && isProjectPagePath(c.req.path)) return next()
+    // Imports require an explicit /projects/:projectId scope even for Default.
+    if (/^\/api\/session-imports(?:\/|$)/.test(c.req.path)) return c.json({ error: 'project_required' }, 400)
     const target = options.lookup(DEFAULT_PROJECT_ID)
     if (!target) {
       if (/^\/(?:api|v1|debug|eval|otel)(?:\/|$)/.test(c.req.path)) {

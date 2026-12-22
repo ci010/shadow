@@ -61,7 +61,7 @@ export interface GatewayRouteOptions {
 }
 
 const CORS_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const
-const CORS_HEADERS = ['Content-Type', 'Authorization', 'If-None-Match', 'Range', 'Last-Event-ID', GLTF_CAPTURE_HEADER, HTML_PREVIEW_BASE_HEADER, 'X-Shadow-ASR-Route'] as const
+const CORS_HEADERS = ['Content-Type', 'Authorization', 'If-None-Match', 'Range', 'Last-Event-ID', GLTF_CAPTURE_HEADER, HTML_PREVIEW_BASE_HEADER, 'X-Shadow-ASR-Route', 'X-Shadow-Import-Project'] as const
 
 // A 32 KiB live-topic JSON query can occupy 96 KiB after percent encoding.
 // Bound the parser while retaining room for the cursor and ordinary headers.

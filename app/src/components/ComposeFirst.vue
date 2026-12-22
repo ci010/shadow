@@ -4,6 +4,8 @@ import { composeCursor, filterComposeProjects, resolveComposeTarget, type Compos
 import type { FolderRecord } from '../folders-client.ts'
 import type { ConversationSettings } from '../session-settings.ts'
 import ComposeProjects from './ComposeProjects.vue'
+import SessionImports from './SessionImports.vue'
+import type { ImportSelection } from '../compose-first.ts'
 import ComposeWorkspaces from './ComposeWorkspaces.vue'
 import ComposeModelSelector from './ComposeModelSelector.vue'
 import ComposerEffort from './ComposerEffort.vue'
@@ -45,7 +47,22 @@ function applyEffort(patch: ConversationSettings) {
 const target = defineModel<ComposeTarget>('target')
 const resolved = computed(() => resolveComposeTarget(props.projects, target.value))
 const project = computed(() => props.projects.find(p => p.id === resolved.value?.projectId))
-const ready = computed(() => props.active && !props.busy && (!!props.modelValue.trim() || props.files.length > 0))
+const importing = ref(false)
+const ready = computed(() => props.active && !props.busy && !importing.value && (target.value?.background
+  ? !!resolved.value && resolved.value.folder?.kind !== 'remote' && !!props.modelValue.trim()
+  : !!props.modelValue.trim() || props.files.length > 0))
+watch([() => project.value?.id, () => props.active, () => props.apiBase], () => { importing.value = false })
+function continueImport(selection: ImportSelection) {
+  const destination = resolved.value
+  if (!importing.value || !destination || !props.active || props.busy) return
+  target.value = { ...destination, background: { ...selection, projectId: destination.projectId } }
+  importing.value = false
+  edit()
+}
+function removeImport() {
+  if (target.value) target.value = { ...target.value, background: undefined }
+  edit()
+}
 const heading = computed(() => t('Which project should receive this message?'))
 const query = ref('')
 const results = computed(() => filterComposeProjects(props.projects, query.value))
@@ -132,7 +149,7 @@ function selectProject(projectId?: string) {
 }
 function chooseFolder(folder?: FolderRecord) {
   if (!props.active || props.busy || !project.value || (folder?.projectId && folder.projectId !== project.value.id)) return
-  target.value = { projectId: project.value.id, folder }
+  target.value = { ...resolved.value, projectId: project.value.id, folder }
   edit()
 }
 function attach(files: File[]) {
@@ -222,8 +239,14 @@ function editorKeydown(event: KeyboardEvent) {
         :load-catalog="modelSelector?.loadCatalog" :efforts-for-model="modelSelector?.effortsForModel"
         :inherited="modelSelector?.defaults" :settings="settings" :disabled="busy" :apply="applyEffort" />
     </div>
-    <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy" @select="selectProject" />
+    <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy || !!target?.background" @select="selectProject" />
     <div class="chat-composer">
+      <div v-if="target?.background" class="import-background" role="status">
+        <span>GitHub Copilot · {{ target.background.id.slice(0, 12) }} · {{ resolved?.folder?.kind === 'remote'
+          ? t('Choose a local workspace or no workspace to send the Copilot summary.')
+          : t('Enter a new request to send with the imported background.') }}</span>
+        <button class="composer-control" :disabled="busy" @click="removeImport">{{ t('Remove imported background') }}</button>
+      </div>
       <div class="composer-box">
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
           @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
@@ -246,6 +269,12 @@ function editorKeydown(event: KeyboardEvent) {
             <HoverInfo :text="t('Attach files')" v-slot="{ triggerProps }">
               <button v-bind="triggerProps" class="composer-control" :aria-label="t('Attach files')" :disabled="busy" @click="upload?.click()">
                 <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
+              </button>
+            </HoverInfo>
+            <HoverInfo v-if="!target?.background" :text="project ? t('Import sessions') : t('Choose a project')" v-slot="{ triggerProps }">
+              <button v-bind="triggerProps" class="composer-control" :aria-label="t('Import sessions')" aria-haspopup="dialog"
+                :aria-disabled="!project || busy" @click="project && !busy && (importing = true)">
+                <span class="i-lucide-file-input w-5 h-5" aria-hidden="true" />
               </button>
             </HoverInfo>
             <ComposeModelSelector v-if="active" ref="modelSelector" :key="JSON.stringify([apiBase, project?.id])" v-model="settings" @update:model-value="edit"
@@ -283,6 +312,8 @@ function editorKeydown(event: KeyboardEvent) {
     </div>
     <ImageViewer v-if="preview" :image="preview" @close="preview = undefined" />
   </section>
+  <SessionImports v-if="importing && active && project && base" :key="base" :api-base="base" :project-id="project.id"
+    :project-name="project.name" @close="importing = false; edit()" @continue="continueImport" />
 </template>
 
 <style scoped src="./chat-composer.css"></style>
@@ -299,7 +330,9 @@ function editorKeydown(event: KeyboardEvent) {
 .chat-composer { position: relative; }
 .composer-control { display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 5px 9px; min-height: 32px; border: none; background: transparent; color: var(--c-text-secondary); font: inherit; cursor: pointer; }
 .composer-control:hover:not(:disabled), .composer-control[aria-expanded=true], .destination-menu button:hover { background: var(--c-bg-muted); color: var(--c-text); }
-.composer-control:disabled { opacity: .5; cursor: not-allowed; }
+.composer-control:disabled, .composer-control[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
+.import-background { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--c-text-secondary); font-size: 12px; padding: 4px 0; }
+.import-background button { flex: none; color: var(--c-primary); }
 .destination-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 4; width: min(100%, 420px); max-height: min(340px, 48dvh); display: flex; flex-direction: column; box-sizing: border-box; padding: 8px; gap: 6px; background: var(--c-bg-card); color: var(--c-text); border: 1px solid var(--c-border-hover); box-shadow: 0 8px 24px var(--c-shadow); font-size: 13px; overflow-y: auto; }
 .destination-menu input { background: var(--c-bg-input); color: inherit; border: 1px solid var(--c-control-border); padding: 7px; font: inherit; }
 .destination-menu button { width: 100%; padding: 9px; border: none; text-align: start; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; cursor: pointer; }

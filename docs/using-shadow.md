@@ -54,6 +54,40 @@ stage checks the provider connection instead of treating the former information
 page as completed authentication. An older Desktop without the provider-setup
 runtime command must be updated; setup does not silently skip the connection.
 
+## Import a GitHub Copilot session
+
+In **New conversation**, select a Project, open **Import sessions** next to
+Attach files, then explicitly select the destination in the dialog (including
+Default). To change destinations, close the dialog and switch Projects first.
+Use the same dialog to reopen or delete saved archives.
+
+Choose a single UTF-8 `events.jsonl` file from a finished local session. GitHub
+[documents local App and CLI storage](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data)
+under `~/.copilot/session-state/` and [describes the per-session file for CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
+This is an experimental reader tested on synthetic event records, not a guarantee
+for every App version, regular Chat, cloud session or another Copilot product.
+It does not scan directories, connect to GitHub or import a repository.
+
+Remove sensitive information **before choosing a file**: preview uploads it to
+Shadow Main for parsing. Preview does not save an archive. Confirm to store a
+read-only projection in the Project's `state/session-imports.sqlite`, separate
+from native session logs. The same bytes in that Project reuse the archive;
+changed input creates a separate snapshot. Input and projected data are limited
+to 8 MiB each, 100,000 nonempty records and 20,000 displayed events. Check the
+skipped, incomplete and shortened counts. Only recognized message text and tool
+records are retained; attachments, workspace settings, hidden state, instructions
+and unknown event types are not restored. Tool arguments and results can contain
+sensitive text. No model or tool runs during import or review.
+
+Search within an archive, select excerpts, then review and edit the summary
+(up to 50 selections and 6,000 characters). **Attach to new draft** adds the
+reviewed summary and source references as a JSON background file, not as live
+messages, permissions or pending calls. Enter a new request and send to start a
+native Shadow conversation. Normal attachment and model access rules apply:
+the model can read that file on demand, not the entire archive. Choose a local
+destination for this handoff; remote conversations do not support JSON uploads.
+Deleting an archive does not delete copies already sent to native conversations.
+
 ## Desktop applications
 
 In an authorized owning Web conversation, the assistant can initialize the built-in

@@ -87,6 +87,21 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
               for(const [name,value] of Object.entries(patch)) { if(value===null) delete config[name]; else config[name]=value; }
               return Response.json({key,config});
             }
+            if(path.startsWith('/projects/a/api/session-imports')) {
+              if(new Headers(init.headers).get('X-Shadow-Import-Project')!=='a') throw Error('Missing explicit Project');
+              const meta={id:'c'.repeat(64),title:'Demo',importedAt:'2026-01-01',count:2,incomplete:1,truncated:0,skipped:0};
+              if(init.method==='POST') {
+                window.fixture.imports=(window.fixture.imports||[]).concat(path);
+                return Response.json({...meta,duplicate:false});
+              }
+              return Response.json(path.endsWith('/session-imports')?{archives:[]}:{...meta,events:[
+                {kind:'user',text:'A sample question',line:1},{kind:'call',tool:'demo',status:'missing',text:'never replay',line:2},
+              ]});
+            }
+            if(path.endsWith('/api/chat/upload') && window.fixture.imports) {
+              const file=init.body.get('file');window.fixture.upload=JSON.parse(await file.text());
+              return Response.json({path:'uploads/'+file.name});
+            }
             if(path.endsWith('/api/chat/send')) {
               const payload=JSON.parse(init.body);window.fixture.sends.push({path,payload});
               window.fixture.config={...payload.config};
@@ -581,4 +596,38 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       await key('n',{ctrlKey:true});await wait(composing);
       assert.equal(await run('document.activeElement.textContent'),'keep on close');
       assert.equal(await run('window.fixture.sends.length'),3);
+`))
+
+
+test('Copilot import requires a destination and sends only a reviewed attachment with a fresh request', options, t => runDraftFixture(t, `
+      await run('document.querySelector(".compose-trigger").click()');
+      await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+      await run('document.querySelector(".compose-first [aria-haspopup=dialog]").click()');
+      await wait('document.querySelector("dialog[open] select")');
+      assert.equal(await run('!!document.querySelector("dialog input")'),false);
+      await run('const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))');
+      await wait('document.querySelector("dialog input[type=file]:enabled")');
+      await run('const pick=document.querySelector("dialog input[type=file]"), transfer=new DataTransfer();transfer.items.add(new File(["fixture"],"events.jsonl"));pick.files=transfer.files;pick.dispatchEvent(new Event("change"))');
+      await wait('document.querySelector("dialog .primary:enabled")');
+      assert.deepEqual(await run('fixture.imports'),['/projects/a/api/session-imports/preview']);
+      await run('document.querySelector("dialog .primary").click()');
+      await wait('document.querySelectorAll("dialog .events .entry").length===2');
+      await run('const q=document.querySelector("dialog input[type=search]");q.value="sample";q.dispatchEvent(new Event("input"))');
+      await wait('document.querySelectorAll("dialog .events .entry").length===1');
+      await run('document.querySelector("dialog input[type=checkbox]").click()');
+      await run('document.querySelector("dialog .primary").click()');
+      await wait('document.querySelector("dialog textarea")?.value.includes("sample")');
+      await run('const summary=document.querySelector("dialog textarea");summary.value="Edited excerpt";summary.dispatchEvent(new Event("input"))');
+      await run('document.querySelector("dialog .primary").click()');
+      await wait('document.querySelector(".import-background")');
+      assert.equal(await run('fixture.sends.length'),0);
+      assert.equal(await run('document.querySelector(".compose-first .composer-send").disabled'),true);
+      await run('const editor=document.querySelector(".compose-first .reference-composer");editor.textContent="Review this";editor.dispatchEvent(new Event("input",{bubbles:true}))');
+      await run('document.querySelector(".compose-first .composer-send").click()');
+      await wait('fixture.sends.length===1');
+      const {upload,sends}=await run('({upload:fixture.upload,sends:fixture.sends})');
+      assert.equal(upload.summary,'Edited excerpt');assert.deepEqual(upload.sourceLines,[1]);assert.equal(upload.projectId,'a');
+      assert.equal(sends[0].path,'/projects/a/api/chat/send');
+      assert.match(sends[0].payload.content,/Review this/);
+      assert.doesNotMatch(JSON.stringify(sends),/Edited excerpt|never replay|sample question/);
 `))
