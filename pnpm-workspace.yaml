@@ -6,6 +6,8 @@ packages:
 
 # Nearest stable versions available from the required Microsoft npm proxy.
 overrides:
+  # WebAuthn ASN.1 decorators and parsers must share one schema registry.
+  '@peculiar/asn1-schema': 2.11.1
   hono: 4.13.5
   jose: 6.2.10
   postcss: 8.5.26

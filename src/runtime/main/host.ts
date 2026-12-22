@@ -390,6 +390,7 @@ export async function startProjectHost(
   })
   const businessGateway = serveGateway(app, { ...options.gateway, port: network.sharedPort, clientAddresses })
   cleanup.push(() => businessGateway.shutdown())
+  let closeIdentity: (() => Promise<void>) | undefined
   let shutdownPromise: Promise<void> | undefined
   shutdown = () => shutdownPromise ??= (async () => {
     stopping = true
@@ -403,6 +404,7 @@ export async function startProjectHost(
         else errors.push(error)
       }
     }
+    if (closeIdentity) await clean(closeIdentity)
     await clean(() => mobileAccess.shutdown())
     await clean(() => Promise.allSettled(starts.values()))
     for (const [id, runtime] of runtimes) {
@@ -436,6 +438,11 @@ export async function startProjectHost(
       await Promise.all(Array.from({ length: Math.min(3, catalog.list().length) }, worker))
     })
     startupSessionStates.clear()
+    if (process.env.SHADOW_IDENTITY_ORIGIN) {
+      const { startIdentity } = await import('../../identity/server.ts')
+      closeIdentity = await startIdentity(hostHome, () => catalog.list()
+        .filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name })), process.env)
+    }
     localControl.markReady()
     startup.ready()
   } catch (error) {
