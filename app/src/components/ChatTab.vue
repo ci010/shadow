@@ -2964,7 +2964,10 @@ function canReplaceSidebarTab(): boolean {
 }
 /** Transfer once into the selected empty composer. From this point the normal
  * send path owns uploads, first-session allocation, retry and unsent recovery. */
-function submitFirstMessage({ text, files, folderId, settings }: import('../compose-first.ts').FirstMessage): boolean {
+function submitFirstMessage({ text, files, folderId, settings, copilotBackground }: import('../compose-first.ts').FirstMessage): boolean {
+  if (copilotBackground && (copilotBackground.projectId !== (props.projectId || liveProjectId(props.apiBase))
+    || copilotBackground.folderId !== folderId || copilotBackground.nodeId !== draftRemote.value?.nodeId
+    || copilotBackground.workdirId !== draftRemote.value?.workdirId || text.trimStart().startsWith('/'))) return false
   if (disposed || !props.managed || !props.selectedOwner || !paneActive.value || props.embedded || props.inspection
     || props.sessionId || !isReusableEmptyDraft() || draft.value.folder?.id !== folderId
     || (draftRemote.value && !folderId) || answeringQuestion.value || awaitingAskSnapshot.value || isExecution.value
@@ -2990,7 +2993,7 @@ function submitFirstMessage({ text, files, folderId, settings }: import('../comp
   modelOverride.value = settings.model || ''
   inputText.value = text
   pendingAttachments.value = attachments
-  void sendMessage(undefined, { composeFirst: true })
+  void sendMessage(undefined, { composeFirst: true, copilotBackground })
   return true
 }
 
@@ -3804,6 +3807,7 @@ function acceptTranscript(text: string, autoSend: boolean) {
 
 async function sendMessage(overrideContent?: string, opts?: {
   composeFirst?: boolean
+  copilotBackground?: import('../compose-first.ts').FirstMessage['copilotBackground']
   queue?: boolean
   parentSessionId?: string
   retry?: boolean
@@ -3965,6 +3969,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       if (uploadedMedia.length > 0) payload.media = uploadedMedia
     } else {
       payload.content = messageContent
+      if (opts?.copilotBackground) payload.copilotBackground = opts.copilotBackground
       if (references.length) payload.references = references
       if (uploadedMedia.length > 0) payload.media = uploadedMedia
       if (!isCommand) {
@@ -4042,6 +4047,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (failedMessage && !accepted) failedMessage.delivery = rejected ? 'failed' : 'unconfirmed'
     if (isCommand || followUp || !activeSessionId.value || !messageAdded || rejected || optimisticMessage) {
       composerError.value = err instanceof Error ? err.message : t('Could not start the conversation. Retry.')
+      if (opts?.copilotBackground && !accepted) composerError.value += ' ' + t('Copilot background was not confirmed. Check the conversation history before trying again from Imports.')
     } else {
       messages.value.push({ role: 'assistant', content: t('Error: {err}', { err: err }), isError: true, timestamp: new Date().toISOString() })
     }

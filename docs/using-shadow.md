@@ -61,32 +61,55 @@ Attach files, then explicitly select the destination in the dialog (including
 Default). To change destinations, close the dialog and switch Projects first.
 Use the same dialog to reopen or delete saved archives.
 
-Choose a single UTF-8 `events.jsonl` file from a finished local session. GitHub
+Choose `.copilot` or `session-state` once to inventory local sessions, or
+choose one UTF-8 `events.jsonl`. Use a finished, stable copy. GitHub
 [documents local App and CLI storage](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data)
 under `~/.copilot/session-state/` and [describes the per-session file for CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
-This is an experimental reader tested on synthetic event records, not a guarantee
-for every App version, regular Chat, cloud session or another Copilot product.
-It does not scan directories, connect to GitHub or import a repository.
+The reader was tested on synthetic records, not a live installation. It cannot
+promise coverage of every App version, regular Chat, cloud-only sessions, IDEs
+or other Copilot products. Shadow does not connect to GitHub. The picker counts
+session directories containing files the browser exposes, not empty directories
+or rows in `session-store.db`. That index contains only a subset of history;
+it is not uploaded or queried. A directory without its log is reported missing.
 
-Remove sensitive information **before choosing a file**: preview uploads it to
-Shadow Main for parsing. Preview does not save an archive. Confirm to store a
-read-only projection in the Project's `state/session-imports.sqlite`, separate
-from native session logs. The same bytes in that Project reuse the archive;
-changed input creates a separate snapshot. Input and projected data are limited
-to 8 MiB each, 100,000 nonempty records and 20,000 displayed events. Check the
-skipped, incomplete and shortened counts. Only recognized message text and tool
-records are retained; attachments, workspace settings, hidden state, instructions
-and unknown event types are not restored. Tool arguments and results can contain
-sensitive text. No model or tool runs during import or review.
+**Check for sensitive data first.** Directory preview uploads only the immediate
+`<session>/events.jsonl` and optional `workspace.yaml` to Main. Single-file
+preview starts when you select the file. Main temporarily stages the log; only
+confirmation saves an archive. The original log can include prompts, secrets,
+tool output and internal records. Do not import data you would not store in the
+selected Project. No model calls, tool replay or repository copies are involved.
 
-Search within an archive, select excerpts, then review and edit the summary
-(up to 50 selections and 6,000 characters). **Attach to new draft** adds the
-reviewed summary and source references as a JSON background file, not as live
-messages, permissions or pending calls. Enter a new request and send to start a
-native Shadow conversation. Normal attachment and model access rules apply:
-the model can read that file on demand, not the entire archive. Choose a local
-destination for this handoff; remote conversations do not support JSON uploads.
-Deleting an archive does not delete copies already sent to native conversations.
+1. Preview the directory. For each group, select an existing Workspace in the
+   destination Project, register a directory via the device picker, or choose
+   archive only. Registration is a separate permission change and is not undone
+   by cancelling import. The source folder is a hint, never a registration path.
+   Hints come from `session.start.data.context.cwd` and optional top-level YAML
+   `cwd` or `git_root` (best effort, not a stable App schema). Mismatches or
+   missing hints require individual choices. A tool's cwd is not a project root.
+2. Confirm import. Each log commits independently. Retry failures or reselect the
+   directory after reopening. The report shows imported, existing, missing and
+   failed sources. Limited projections overlap those counts. Directory snapshots
+   include the source folder key, submitted workspace metadata and log bytes in
+   their identity. Identical snapshots reuse their mapping; changed inputs and
+   standalone imports can produce separate entries. Reopen an archive to remap it.
+3. Find entries by title, source folder or ID. **Original JSONL** reads the full
+   source in ~64 KiB pages, including blank, damaged, duplicate and unknown lines.
+   Compare the source line count, byte count and SHA-256 with the original file.
+   Non-UTF-8 and empty logs are rejected. No attachment files are copied. The
+   searchable conversation view is a convenience: 8 MiB input/output, 100,000
+   records and 20,000 events are projection limits, not archive limits. If that
+   view is unavailable, up to 16 recent recognized messages are shown instead.
+   Legacy archives lack original bytes until the same single file is reimported.
+4. Select messages or original text and edit the summary (50 selections or raw
+   lines, 6,000 characters). **Attach to new draft** selects the mapped Workspace.
+   A missing mapping must be repaired or explicitly cleared. Send a new request
+   to start a native Shadow conversation. Local destinations use a JSON attachment;
+   remote ones receive a separate untrusted history event after destination checks,
+   not a file on the remote host. No historical instruction or approval is restored.
+
+Archives live in `state/session-imports.sqlite` within the Project, separate from
+native logs. Deletion removes the archive, not registered Workspaces, source files
+or reviewed copies already sent to native conversations.
 
 ## Desktop applications
 

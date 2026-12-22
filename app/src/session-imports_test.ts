@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { excerpts, importClient, maxBytes, maxLength, maxLines } from './session-imports.ts'
+import { excerpts, importClient, maxLength, maxLines, sourceSelection } from './session-imports.ts'
 
 test('selected tools on the same line retain their own text but share one reference', () => {
   const draft = excerpts([
@@ -50,7 +50,14 @@ test('import requests retain project scope, upload raw files only on POST and re
   assert.equal((await client.open(meta.id)).events.length, 1)
   await client.remove(meta.id)
   await assert.rejects(client.preview(file), /preview/)
-  await assert.rejects(client.preview(new File([new Uint8Array(maxBytes + 1)], 'large.jsonl')), /too_large/)
   const root = '/projects/fixture/api/session-imports'
   assert.deepEqual(calls, [`GET ${root}`, `POST ${root}/preview`, `POST ${root}`, `GET ${root}/${meta.id}`, `DELETE ${root}/${meta.id}`, `POST ${root}/preview`])
+})
+
+test('source selection preserves original line endings and exact line references', () => {
+  const raw = 'a\r\nsecond\r\nthird\n'
+  assert.deepEqual(sourceSelection(raw, 45, 2, 11), { excerpt: 'second\r\nth', lines: [46, 47] })
+  assert.deepEqual(sourceSelection(raw, 45, 2, 9), { excerpt: 'second\r\n', lines: [46] })
+  assert.equal(sourceSelection('x\n'.repeat(51), 1, 0, 102), undefined)
+  assert.equal(sourceSelection('x'.repeat(6001), 1, 0, 6001), undefined)
 })

@@ -75,6 +75,7 @@ interface InputEnvelope {
 }
 
 export interface SessionMessageInput extends InputEnvelope {
+  copilotBackground?: InboundMessage['copilotBackground']
   kind: 'message'
   content: string
   media?: string[]
@@ -181,6 +182,8 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
       ...envelope,
       kind: 'message',
       content: message.content,
+      ...(message.channel === 'web' && !message.channelAddress && message.copilotBackground
+        ? { copilotBackground: message.copilotBackground } : {}),
       media: message.media,
       policy: message.silent ? 'silent' : message.delivery ?? 'interactive',
     }

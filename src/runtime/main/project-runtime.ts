@@ -1924,6 +1924,7 @@ export async function createProjectRuntime(
   cleanup.push(registerSessionImports(app, {
     home: workspace, projectId: project.id, authorize: dependencies.authorize,
     available: () => !scope.closed && !dependencies.catalog.isDeleting(project.id),
+    hasFolder: id => !!folderRegistry.get(id),
   }))
   registerRetirementRoutes(app, {
     sessions, authorize: dependencies.authorize,

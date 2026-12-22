@@ -3,8 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } f
 import { formatDateTime, t, type MessageKey } from '../i18n.ts'
 import { excerpts, importClient, maxLength, maxLines, type ImportedEvent, type Meta } from '../session-imports.ts'
 
+import { createFoldersClient, type FolderRecord } from '../folders-client.ts'
+import CopilotBatch from './CopilotBatch.vue'
+import ImportSource from './ImportSource.vue'
+import FolderDialog from './FolderDialog.vue'
+
 const props = defineProps<{ apiBase: string; projectId: string; projectName: string }>()
-const emit = defineEmits<{ close: []; continue: [payload: { id: string; summary: string; lines: number[] }] }>()
+const emit = defineEmits<{ close: []; continue: [payload: { id: string; summary: string; lines: number[]; folder?: FolderRecord }] }>()
 const heading = useId()
 const dialog = ref<HTMLDialogElement>()
 const reader = ref<HTMLElement>()
@@ -19,6 +24,48 @@ const preview = shallowRef<{ file: File; archive: Meta }>()
 const opened = shallowRef<{ archive: Meta; events: ImportedEvent[] }>()
 const archive = computed(() => preview.value?.archive ?? opened.value?.archive)
 const duplicate = ref(false)
+const batchBusy = ref(false)
+const showSource = ref(false)
+const rawReview = ref(false)
+const catalogQuery = ref('')
+const matching = computed(() => {
+  const q = catalogQuery.value.trim().toLowerCase()
+  return !q ? archives.value : archives.value.filter(a => [a.title, a.sourceKey, a.sourceFolder, a.sourceSessionId, a.id]
+    .some(v => v?.toLowerCase().includes(q)))
+})
+const foldersClient = createFoldersClient(props.apiBase)
+const folders = shallowRef<FolderRecord[]>([])
+const registering = ref(false)
+const folderError = ref(false)
+const mapping = ref('')
+const mapped = computed(() => folders.value.find(f => f.id === opened.value?.archive.folderId))
+const mappingValid = computed(() => mapping.value === (opened.value?.archive.folderId ?? '') && (!mapping.value || !!mapped.value))
+async function loadFolders() {
+  folderError.value = false
+  folders.value = []
+  try { folders.value = await foldersClient.list(controller.signal) }
+  catch { folderError.value = true }
+}
+function registered(folder: FolderRecord) {
+  folders.value = [folder, ...folders.value.filter(f => f.id !== folder.id)]
+  mapping.value = folder.id
+}
+async function openArchive(id: string) {
+  const item = await client.open(id)
+  mapping.value = item.archive.folderId ?? ''
+  showSource.value = !!item.archive.rawOnly && !item.events.length
+  await loadFolders()
+  opened.value = item
+}
+function saveMapping() {
+  const item = opened.value
+  if (!item) return
+  run(async () => {
+    const updated = await client.map(item.archive.id, mapping.value || null)
+    opened.value = { ...item, archive: updated }
+    archives.value = archives.value.map(a => a.id === updated.id ? updated : a)
+  })
+}
 const query = ref('')
 const page = ref(1)
 const pageSize = 20
@@ -78,7 +125,7 @@ function save() {
     const saved = await client.save(pending.file, pending.archive.id)
     archives.value = [saved.archive, ...archives.value.filter(a => a.id !== saved.archive.id)]
     preview.value = undefined
-    opened.value = await client.open(saved.archive.id)
+    await openArchive(saved.archive.id)
     duplicate.value = saved.duplicate
   })
 }
@@ -91,10 +138,22 @@ function remove(id: string) {
 }
 function browse(id: string) {
   deleting.value = ''
-  run(async () => { opened.value = await client.open(id) })
+  run(() => openArchive(id))
+}
+function reviewRaw(text: string, sourceLines: number[]) {
+  if (!mappingValid.value || !text.trim() || text.length > maxLength || sourceLines.length > maxLines) return
+  original.value = summary.value = text
+  lines.value = sourceLines
+  clipped.value = false
+  rawReview.value = reviewing.value = true
 }
 function back() {
-  if (reviewing.value) { reviewing.value = false; return }
+  if (reviewing.value) {
+    if (rawReview.value) { rawReview.value = false; changed.value = true }
+    reviewing.value = false
+    return
+  }
+  showSource.value = false
   opened.value = undefined
   preview.value = undefined
   error.value = undefined
@@ -115,10 +174,10 @@ function review() {
   reviewing.value = true
 }
 const canAttach = computed(() => !!summary.value.trim() && summary.value.length <= maxLength
-  && selected.value.length > 0 && selected.value.length <= maxLines)
+  && mappingValid.value && (rawReview.value || selected.value.length > 0) && selected.value.length <= maxLines)
 function attach() {
   if (!opened.value || !reviewing.value || !canAttach.value || controller.signal.aborted) return
-  emit('continue', { id: opened.value.archive.id, summary: summary.value, lines: [...lines.value] })
+  emit('continue', { id: opened.value.archive.id, summary: summary.value, lines: [...lines.value], folder: mapped.value })
 }
 </script>
 
@@ -143,17 +202,25 @@ function attach() {
     </div>
     <p v-if="busy" role="status">{{ t('Loading…') }}</p>
     <p v-if="error" role="alert" class="danger">{{ t(error) }}</p>
-    <template v-if="destination && !archive">
-      <p class="warning">{{ t('Choose a Copilot JSONL file (up to 8 MiB) to upload for preview. Remove sensitive information first.') }}</p>
-      <input type="file" accept=".jsonl" :aria-label="t('Choose file')" :disabled="busy" @change="chooseFile">
+    <div v-if="destination" v-show="!archive" :inert="busy">
+      <CopilotBatch :api-base="apiBase" :project-id="projectId" @busy="batchBusy = $event" @saved="refresh" @open="browse" />
+    </div>
+    <fieldset v-if="destination && !archive" :disabled="batchBusy || busy">
+      <p class="warning">{{ t('Or choose one events.jsonl file. Remove sensitive information before previewing on Main.') }}</p>
+      <input type="file" accept=".jsonl" :aria-label="t('Choose file')" @change="chooseFile">
       <div class="row">
         <h3 class="grow">{{ t('Saved archives') }}</h3>
         <button :disabled="busy" @click="refresh">{{ t('Refresh') }}</button>
       </div>
       <p v-if="!busy && !error && !archives.length">{{ t('No archives in this project yet.') }}</p>
-      <div v-else class="list">
-        <div v-for="item in archives" :key="item.id" class="row entry">
-          <button class="grow name" :disabled="busy" @click="browse(item.id)">{{ item.title || item.id }}<small>{{ formatDateTime(item.importedAt) }}</small></button>
+      <input v-if="archives.length" v-model="catalogQuery" type="search" :aria-label="t('Find by title, folder or session ID')" :placeholder="t('Find by title, folder or session ID')" />
+      <div v-if="archives.length" class="list">
+        <p v-if="!matching.length">{{ t('No matching entries.') }}</p>
+        <div v-for="item in matching" :key="item.id" class="row entry">
+          <button class="grow name" :disabled="busy" @click="browse(item.id)">{{ item.title || item.id }}
+            <small><bdi>{{ item.sourceKey || item.sourceSessionId || item.id.slice(0, 12) }}</bdi> · {{ formatDateTime(item.importedAt) }} · {{ item.id.slice(0, 8) }}</small>
+            <small v-if="item.sourceFolder"><bdi>{{ item.sourceFolder }}</bdi></small>
+          </button>
           <template v-if="deleting === item.id">
             <span>{{ t('Delete this archive permanently?') }}</span>
             <button :disabled="busy" @click="deleting = ''">{{ t('Cancel') }}</button>
@@ -162,9 +229,31 @@ function attach() {
           <button v-else :disabled="busy" class="danger" @click="deleting = item.id">{{ t('Delete') }}</button>
         </div>
       </div>
-    </template>
+    </fieldset>
     <template v-if="archive">
       <h3>{{ archive.title || archive.id }}</h3>
+      <p><bdi>{{ archive.sourceKey || archive.sourceSessionId || archive.id.slice(0, 12) }}</bdi> · <bdi>{{ archive.sourceFolder || t('Unknown folder') }}</bdi></p>
+      <p v-if="archive.folderConflict || archive.metadataWarning" class="warning">{{ t('Check workspace metadata') }}</p>
+      <details v-if="archive.rawHash">
+        <summary>{{ t('{lines} source lines · {bytes} bytes', { lines: archive.sourceLines ?? 0, bytes: archive.sourceBytes ?? 0 }) }}</summary>
+        <code>SHA-256: {{ archive.rawHash }}</code>
+        <p v-if="archive.sourceSessionId">Session ID: <bdi>{{ archive.sourceSessionId }}</bdi></p>
+      </details>
+      <p v-else class="warning">{{ t('Legacy archive: select the original single file again to restore source lines.') }}</p>
+      <p v-if="archive.rawOnly" class="warning">{{ t('Limited or unsupported timeline. Check the original JSONL for all records.') }}</p>
+      <div v-if="opened && !reviewing" class="row">
+        <label class="grow">{{ t('Workspace') }}
+          <select v-model="mapping" :disabled="busy">
+            <option value="">{{ t('Archive only') }}</option>
+            <option v-if="archive.folderId && !mapped" disabled :value="archive.folderId">{{ t('Workspace unavailable') }} · {{ archive.folderId }}</option>
+            <option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ folder.name }} · {{ 'workdir' in folder ? folder.workdir.nodeId : 'Main' }} · {{ folder.path }}</option>
+          </select>
+        </label>
+        <button v-if="folderError" :disabled="busy" @click="loadFolders">{{ t('Retry') }}</button>
+        <button :disabled="busy" @click="registering = true">{{ t('Register workspace') }}</button>
+        <button v-if="!mappingValid" :disabled="busy || (!!mapping && !folders.some(f => f.id === mapping))" @click="saveMapping">{{ t('Save mapping') }}</button>
+      </div>
+      <p v-if="opened && !mappingValid" class="warning">{{ t('Save or repair the workspace mapping before continuing.') }}</p>
       <p v-if="!reviewing">{{ t('{count} events · {skipped} skipped · {incomplete} incomplete · {truncated} truncated', { ...archive }) }}</p>
       <template v-if="preview">
         <p>{{ t('Preview') }} · {{ preview.file.name }}</p>
@@ -173,7 +262,8 @@ function attach() {
         <button class="primary" :disabled="busy" @click="save">{{ t('Save archive') }}</button>
       </template>
       <template v-else-if="reviewing">
-        <p>{{ t('Edit the selected text below. No model was called. Only the summary and source references will be attached as read-only JSON to a new draft. Enter a new request before sending.') }}</p>
+        <p>{{ t('Edit the excerpt. Only the reviewed summary and references are shared with the new conversation after you send a new request.') }}</p>
+        <p v-if="mapped">{{ t('Workspace') }}: {{ mapped.name }} · {{ 'workdir' in mapped ? mapped.workdir.nodeId : 'Main' }} · {{ mapped.path }}</p>
         <p v-if="clipped" class="warning">{{ t('Long excerpts were shortened to fit. Check the text before attaching.') }}</p>
         <textarea v-model="summary" :maxlength="maxLength" :aria-label="t('Summary')" rows="12" spellcheck="false" />
         <div class="row">
@@ -183,6 +273,9 @@ function attach() {
       </template>
       <template v-else-if="opened">
         <p v-if="duplicate" role="status">{{ t('This file is already archived. Showing the existing copy.') }}</p>
+        <button v-if="archive.rawHash" @click="showSource = !showSource">{{ showSource ? t('Conversation view') : t('Original JSONL') }}</button>
+        <ImportSource v-if="showSource" :api-base="apiBase" :project-id="projectId" :id="archive.id" @excerpt="reviewRaw" />
+        <template v-else>
         <input v-model="query" type="search" :aria-label="t('Search this archive')" :placeholder="t('Search this archive')">
         <p v-if="!visible.length">{{ t('No matching events.') }}</p>
         <div v-else ref="reader" class="list events">
@@ -204,10 +297,13 @@ function attach() {
             {{ page }}/{{ pages }}
             <button :disabled="page >= pages" @click="page++">{{ t('Next') }}</button>
           </template>
-          <button class="primary" :disabled="!selected.length" @click="review">{{ t('Review summary ({count}/50)', { count: selected.length }) }}</button>
+          <button class="primary" :disabled="busy || !mappingValid || !selected.length" @click="review">{{ t('Review summary ({count}/50)', { count: selected.length }) }}</button>
         </div>
+        </template>
       </template>
     </template>
+    <FolderDialog inline :mode="registering ? 'open' : null" :api-base="apiBase" :client="foldersClient"
+      @registered="registered" @close="registering = false" />
   </dialog>
 </template>
 
@@ -219,7 +315,9 @@ dialog {
   overflow: auto; overflow-wrap: anywhere;
 }
 dialog::backdrop { background: var(--c-shadow) }
-dialog > * + * { margin-top: 12px }
+dialog > * + *, fieldset > * + * { margin-top: 12px }
+fieldset { border: 0; padding: 0; min-width: 0 }
+summary { cursor: pointer; color: var(--c-primary) }
 h2 { font-size: 15px; font-weight: 600 }
 h3 { font-weight: 600 }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }

@@ -1,8 +1,17 @@
 import type { FolderRecord } from './folders-client.ts'
 import type { ProjectRecord } from './projects.ts'
 import type { ConversationSettings } from './session-settings.ts'
+import { parseCopilotBackground, type CopilotBackground } from '../../src/shared/copilot-background.ts'
+
+export function remoteImportBackground({ projectId, folder, background }: ComposeTarget): CopilotBackground | undefined {
+  if (folder?.kind !== 'remote' || !background || background.projectId !== projectId
+    || folder.projectId !== projectId) return
+  return parseCopilotBackground({ ...background, folderId: folder.id,
+    nodeId: folder.workdir.nodeId, workdirId: folder.workdir.workdirId })
+}
 
 export interface FirstMessage {
+  copilotBackground?: CopilotBackground
   text: string
   files: readonly File[]
   folderId?: string
@@ -13,9 +22,10 @@ export type ImportSelection = { id: string; lines: number[]; summary: string }
 export type ComposeTarget = { projectId: string; folder?: FolderRecord; background?: ImportSelection & { projectId: string } }
 
 // Keep external text out of the direct input, slash commands and reference resolver.
-// The only copy transferred to the new session is the reviewed, bounded attachment.
-export function importAttachment({ projectId, background }: ComposeTarget): File {
-  if (!background || projectId !== background.projectId || !/^[a-f0-9]{64}$/.test(background.id)
+// Only local destinations receive the reviewed JSON file, never a remote draft.
+export function importAttachment({ projectId, folder, background }: ComposeTarget): File {
+  if (folder?.kind === 'remote' || folder?.projectId && folder.projectId !== projectId
+    || !background || projectId !== background.projectId || !/^[a-f0-9]{64}$/.test(background.id)
     || !background.summary.trim() || background.summary.length > 6000 || background.lines.length > 50
     || background.lines.some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error('Invalid import selection')
   return new File([JSON.stringify({

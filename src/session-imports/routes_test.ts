@@ -54,7 +54,7 @@ test('explicit Project, owner checks, preview without persistence, scoped dedupl
     assert.equal((await request(gateway, other, '', input)).status, 503)
     available = true
     assert.equal((await request(gateway, other, '/preview', '{"messages":[]}')).status, 422)
-    assert.equal((await request(gateway, other, '', 'x'.repeat(8 * 1024 * 1024 + 1))).status, 413)
+    assert.equal((await request(gateway, other, '/preview', 'x'.repeat(8 * 1024 * 1024 + 1))).status, 422)
     const preview = await (await request(gateway, other, '/preview', input)).json()
     assert.equal(preview.count, 3)
     assert.equal(preview.incomplete, 1)
@@ -82,7 +82,8 @@ test('explicit Project, owner checks, preview without persistence, scoped dedupl
     assert.equal(history.headers.get('cache-control'), 'no-store')
     const record = await history.json()
     assert.equal(record.events[2].status, 'missing')
-    assert.doesNotMatch(JSON.stringify(record), /never propagate|tool_calls|direct_input|external/)
+    assert.equal(record.sourceSessionId, 'external')
+    assert.doesNotMatch(JSON.stringify(record.events), /never propagate|tool_calls|direct_input|external/)
     assert.equal((await request(gateway, other, path, undefined, other, 'DELETE')).status, 200)
     assert.equal((await request(gateway, other, path)).status, 404)
     assert.deepEqual(await (await request(gateway, other)).json(), { archives: [] })

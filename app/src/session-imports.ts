@@ -8,6 +8,16 @@ export interface Meta {
   skipped: number
   incomplete: number
   truncated: number
+  sourceKey?: string
+  sourceSessionId?: string
+  sourceFolder?: string
+  sourceLines?: number
+  sourceBytes?: number
+  rawHash?: string
+  rawOnly?: boolean
+  folderConflict?: boolean
+  metadataWarning?: boolean
+  folderId?: string
 }
 export interface ImportedEvent {
   line: number
@@ -19,7 +29,22 @@ export interface ImportedEvent {
 }
 export const maxLines = 50
 export const maxLength = 6000
-export const maxBytes = 8 * 1024 * 1024
+export interface DirectorySource { sourceKey: string; workspace?: File }
+
+async function sourceBody(file: File, source?: DirectorySource) {
+  if (!source) return file
+  let workspaceYaml: string | undefined
+  let metadataWarning = false
+  if (source.workspace) {
+    if (source.workspace.size > 256 * 1024) metadataWarning = true
+    else {
+      try { workspaceYaml = new TextDecoder('utf-8', { fatal: true }).decode(await source.workspace.arrayBuffer()) }
+      catch { metadataWarning = true }
+    }
+  }
+  const header = { sourceKey: source.sourceKey, workspaceYaml, metadataWarning }
+  return new Blob([JSON.stringify(header), '\n', file], { type: 'application/x-shadow-copilot' })
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -27,6 +52,9 @@ function record(value: unknown): value is Record<string, unknown> {
 function meta(value: unknown): value is Meta {
   return record(value) && typeof value.id === 'string' && /^[a-f0-9]{64}$/.test(value.id)
     && typeof value.title === 'string' && typeof value.importedAt === 'string'
+    && [value.folderId, value.sourceKey, value.sourceSessionId, value.sourceFolder, value.rawHash].every(v => v === undefined || typeof v === 'string')
+    && [value.rawOnly, value.folderConflict, value.metadataWarning].every(v => v === undefined || typeof v === 'boolean')
+    && [value.sourceLines, value.sourceBytes].every(n => n === undefined || (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
     && [value.count, value.skipped, value.incomplete, value.truncated].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
 }
 function event(value: unknown): value is ImportedEvent {
@@ -37,11 +65,11 @@ function event(value: unknown): value is ImportedEvent {
 }
 
 export function importClient(apiBase: string, projectId: string, signal: AbortSignal) {
-  async function request(path = '', method = 'GET', body?: File): Promise<unknown> {
+  async function request(path = '', method = 'GET', body?: Blob | string): Promise<unknown> {
     if (!projectId) throw new Error('project')
-    if (body && body.size > maxBytes) throw new Error('too_large')
     const headers = new Headers({ 'X-Shadow-Import-Project': projectId })
-    if (body) headers.set('Content-Type', 'text/plain;charset=utf-8')
+    if (body) headers.set('Content-Type', typeof body === 'string' ? 'application/json'
+      : body instanceof File ? 'text/plain;charset=utf-8' : body.type)
     const response = await fetch(apiUrl(apiBase, `/api/session-imports${path}`), {
       method, headers, body, signal, cache: 'no-store', redirect: 'error',
     })
@@ -57,13 +85,26 @@ export function importClient(apiBase: string, projectId: string, signal: AbortSi
       if (!record(data) || !Array.isArray(data.archives) || !data.archives.every(meta)) throw new Error('list')
       return data.archives
     },
-    async preview(file: File) {
-      const data = await request('/preview', 'POST', file)
+    async preview(file: File, source?: DirectorySource) {
+      const data = await request('/preview', 'POST', await sourceBody(file, source))
       if (!meta(data)) throw new Error('preview')
       return data
     },
-    async save(file: File, previewId: string) {
-      const data = await request(`?previewId=${encodeURIComponent(previewId)}`, 'POST', file)
+    async source(id: string, page: number) {
+      const data = await request(`/${encodeURIComponent(id)}/source?page=${page}`)
+      if (!record(data) || typeof data.text !== 'string' || typeof data.pages !== 'number' || !Number.isSafeInteger(data.pages)
+        || data.pages < page || typeof data.startLine !== 'number' || !Number.isSafeInteger(data.startLine) || data.startLine < 1) throw new Error('source')
+      return { text: data.text, pages: data.pages, startLine: data.startLine }
+    },
+    async map(id: string, folderId: string | null) {
+      const data = await request(`/${encodeURIComponent(id)}/workspace`, 'PATCH', JSON.stringify({ folderId }))
+      if (!meta(data) || data.id !== id || (data.folderId ?? null) !== folderId) throw new Error('mapping')
+      return data
+    },
+    async save(file: File, previewId: string, source?: DirectorySource, folderId?: string) {
+      const params = new URLSearchParams({ previewId })
+      if (folderId) params.set('folderId', folderId)
+      const data = await request(`?${params}`, 'POST', await sourceBody(file, source))
       if (!meta(data) || !('duplicate' in data) || typeof data.duplicate !== 'boolean') throw new Error('save')
       return { archive: data, duplicate: data.duplicate }
     },
@@ -92,4 +133,18 @@ export function excerpts(events: ImportedEvent[]) {
     return entry.slice(0, budget - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
   }).join('\n\n')
   return { text, clipped, lines: [...new Set(events.map(e => e.line))] }
+}
+
+// Textareas normalize CRLF/lone CR to LF. Resolve their offsets against the
+// original string, whose JSONL line delimiter is LF, without adding labels.
+export function sourceSelection(text: string, startLine: number, start: number, end: number) {
+  let offset = 0, line = startLine, first = startLine, from = 0
+  for (let index = 0; index < end && offset < text.length; index++) {
+    if (index === start) { from = offset; first = line }
+    if (text[offset] === '\r' && text[offset + 1] === '\n') offset++
+    if (text[offset++] === '\n' && index + 1 < end) line++
+  }
+  if (end <= start || offset - from > maxLength || line - first >= maxLines) return undefined
+  const excerpt = text.slice(from, offset)
+  return { excerpt, lines: Array.from({ length: line - first + 1 }, (_, i) => first + i) }
 }

@@ -49,13 +49,14 @@ const resolved = computed(() => resolveComposeTarget(props.projects, target.valu
 const project = computed(() => props.projects.find(p => p.id === resolved.value?.projectId))
 const importing = ref(false)
 const ready = computed(() => props.active && !props.busy && !importing.value && (target.value?.background
-  ? !!resolved.value && resolved.value.folder?.kind !== 'remote' && !!props.modelValue.trim()
+  ? !!resolved.value && !!props.modelValue.trim() && !props.modelValue.trimStart().startsWith('/')
   : !!props.modelValue.trim() || props.files.length > 0))
 watch([() => project.value?.id, () => props.active, () => props.apiBase], () => { importing.value = false })
-function continueImport(selection: ImportSelection) {
+function continueImport({ folder, ...selection }: ImportSelection & { folder?: FolderRecord }) {
   const destination = resolved.value
   if (!importing.value || !destination || !props.active || props.busy) return
-  target.value = { ...destination, background: { ...selection, projectId: destination.projectId } }
+  if (folder?.projectId && folder.projectId !== destination.projectId) return
+  target.value = { projectId: destination.projectId, folder, background: { ...selection, projectId: destination.projectId } }
   importing.value = false
   edit()
 }
@@ -242,8 +243,8 @@ function editorKeydown(event: KeyboardEvent) {
     <ComposeProjects :projects="projects" :selected-id="project?.id" :busy="busy || !!target?.background" @select="selectProject" />
     <div class="chat-composer">
       <div v-if="target?.background" class="import-background" role="status">
-        <span>GitHub Copilot · {{ target.background.id.slice(0, 12) }} · {{ resolved?.folder?.kind === 'remote'
-          ? t('Choose a local workspace or no workspace to send the Copilot summary.')
+        <span>GitHub Copilot · {{ target.background.id.slice(0, 12) }} · {{ resolved?.folder?.name ?? t('No workspace selected') }} · {{ modelValue.trimStart().startsWith('/')
+          ? t('Send a new request, not a slash command.')
           : t('Enter a new request to send with the imported background.') }}</span>
         <button class="composer-control" :disabled="busy" @click="removeImport">{{ t('Remove imported background') }}</button>
       </div>
@@ -275,6 +276,7 @@ function editorKeydown(event: KeyboardEvent) {
               <button v-bind="triggerProps" class="composer-control" :aria-label="t('Import sessions')" aria-haspopup="dialog"
                 :aria-disabled="!project || busy" @click="project && !busy && (importing = true)">
                 <span class="i-lucide-file-input w-5 h-5" aria-hidden="true" />
+                <span class="import-label">{{ t('Import sessions') }}</span>
               </button>
             </HoverInfo>
             <ComposeModelSelector v-if="active" ref="modelSelector" :key="JSON.stringify([apiBase, project?.id])" v-model="settings" @update:model-value="edit"
@@ -307,7 +309,7 @@ function editorKeydown(event: KeyboardEvent) {
       </div>
     </div>
     <div class="workspace-slot">
-      <ComposeWorkspaces v-if="project" :key="project.id" :api-base="apiBase" :project-id="project.id"
+      <ComposeWorkspaces v-if="project" :key="JSON.stringify([project.id, target?.background?.id])" :api-base="apiBase" :project-id="project.id"
         :active="active" :busy="busy" :selected="resolved?.folder" @select="chooseFolder" />
     </div>
     <ImageViewer v-if="preview" :image="preview" @close="preview = undefined" />
@@ -342,6 +344,8 @@ function editorKeydown(event: KeyboardEvent) {
 .destination-menu small, .destination-menu p { margin-block: 0; color: var(--c-text-secondary); font-size: 12px; }
 .destination-menu [role=alert] { color: var(--c-error); }
 .composer-control:focus-visible, .destination-menu :focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
+.import-label { margin-left: 5px; font-size: 12px; white-space: nowrap }
+@media (max-width: 900px) { .import-label { display: none } }
 @media (max-width: 700px), (pointer: coarse) {
   .compose-first { padding: 58px 0 28px; }
   .destination-menu input { font-size: 16px; }

@@ -1,3 +1,4 @@
+import { parseCopilotBackground } from '../shared/copilot-background.ts'
 import { parseInputReferences } from '../shared/input-references.ts'
 import { imageFromBytes, readImage, MAX_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
 import { presenceReportSchema } from '../sessions/presence.ts'
@@ -514,6 +515,20 @@ export class WebChannel extends AbstractChannel {
 
       const sessionId = `${this.name}:${chatId}`
       const state = await this.sessionManager?.getSessionState(sessionId)
+      const copilotBackground = parseCopilotBackground(rawBody.copilotBackground)
+      if (rawBody.copilotBackground !== undefined) {
+        if (!copilotBackground || !content?.trim() || content.trimStart().startsWith('/') || retry || delivery
+          || rawBody.references !== undefined || parentChatId || parentSessionId || forkAt !== undefined) {
+          return c.json({ error: 'invalid_copilot_background' }, 400)
+        }
+        const { projectId, folderId, nodeId, workdirId } = copilotBackground
+        if (!state || this.sessionManager?.projectId !== projectId || state.projectId !== projectId
+          || state.folderId !== folderId || state.workdir?.nodeId !== nodeId || state.workdir.workdirId !== workdirId) {
+          return c.json({ error: 'copilot_destination_mismatch' }, 403)
+        }
+        const { workdir } = resolveSessionLocations(this.workspace, state, undefined, this.sessionManager.workdirLookup)
+        if (!workdir.available || workdir.locality !== 'remote') return c.json({ error: 'copilot_destination_unavailable' }, 403)
+      }
       // Parent linkage must exist before admission.
       if (!state) {
         if (parentChatId) {
@@ -550,6 +565,7 @@ export class WebChannel extends AbstractChannel {
             senderName: 'web-user',
             ...(retry ? { retry: true } : { clientDeviceName: this.clientDeviceName?.(c.req.raw) }),
             ...(delivery === 'queue' ? { delivery } : {}),
+            ...(copilotBackground ? { copilotBackground } : {}),
           },
           media,
         )
