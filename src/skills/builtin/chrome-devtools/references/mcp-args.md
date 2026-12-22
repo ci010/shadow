@@ -13,15 +13,16 @@ custom MCP servers or host commands.
 
 Start with browser_setup connect: reuse a session binding or approved Project choice,
 restore the same managed copy after a crash, and return actual list_pages results.
-Multiple bindings require instance. No choice returns needs-selection (no copy/launch),
-including when only one candidate exists; obtain approval before initial managed setup.
+Multiple bindings require instance. Otherwise match exactly one approved current
+candidate or request native permission for a sole candidate. Ambiguous or missing
+choices return needs-selection without copying or launching. Respect denial.
 Explicit discover also returns installed supported browsers, stable installation IDs,
 standard source roots, minimal profile directory/display names, existing shared choice.
 The agent/tool discovers paths; never ask users for executable/root paths. Use managed
 with installation (e.g. edge:stable) or browser, and optional profile display name or
 directory. A sole candidate is automatic; honor the user's named profile and ask only
 for ambiguous choices. No Default/last_used guessing. Reuse an existing Project choice
-with connect and no selectors, without copying or asking again. Confirm copying and
+with connect and no selectors, without recopying. Shadow obtains native permission for
 browser-wide Project sharing. Legacy explicit path overrides remain validated, not the
 normal workflow. Only reviewed matching brand/channel executable/root pairs are accepted.
 Discovery reads bounded Local State profile labels only; it does not output account

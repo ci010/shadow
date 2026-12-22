@@ -45,6 +45,9 @@ at a caller-chosen path. It does not perform speech recognition.
    service endpoint belongs to Main, not the capture device. No audio.cpp or ASR
    setup is needed to capture raw audio. The Record/Start button is the capture
    control, not a separate Shadow approval flow; OS/browser permissions still apply.
+   If this client blocks a device, respect that setting. Do not repeat the request
+   in chat or switch clients to avoid the block. The user can change manual access
+   in Settings → Permissions; a saved choice never starts capture by itself.
 2. Write/start the adhoc service with existing exec/process tools. Bind it to
    loopback. Install its normal dependencies using those same tools when needed.
    Verify the listener is ready and retain its process handle.

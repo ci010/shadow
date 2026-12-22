@@ -26,10 +26,13 @@ import { readSkillDirectory } from '../skills/edit-store.ts'
 import { parseSkillFile } from '../skills/parse.ts'
 import { browserProviderFetch, providerBrowserTargets, type ProviderBrowserBinding, type ProviderBrowserAccess } from '../browser/provider-fetch.ts'
 import { SharedChrome } from '../browser/shared-chrome.ts'
-import { attachmentTarget, SessionBrowsers, type BrowserInstance } from '../browser/session-browsers.ts'
+import { permissionBroker, type PermissionBroker } from '../permissions/broker.ts'
+import type { PermissionResource } from '../permissions/contract.ts'
+import { selectManagedBrowser } from '../browser/managed-browsers.ts'
+import { attachmentTarget, browserResource, managedResource, SessionBrowsers, type BrowserInstance, type BrowserTarget } from '../browser/session-browsers.ts'
 import { chromeToolAllowed } from '../browser/chrome-contract.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
-import { BrowserSetupTool } from './browser-setup.ts'
+import { BrowserSetupTool, browserConnectionGuide } from './browser-setup.ts'
 import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
 import type { VirtualEntry, VirtualListOptions } from '../vfs/virtual-fs.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
@@ -242,6 +245,7 @@ export class ImportTool implements Tool {
     private canLoad?: (entry: LoadableEntry) => boolean,
     private resolveFolder?: (id: string) => { id: string; path: string } | undefined,
     sharedChrome?: SharedChrome,
+    private readonly browserBroker: () => Pick<PermissionBroker, 'request' | 'decision' | 'revoke' | 'onRevoke'> | undefined = permissionBroker,
   ) {
     this.sharedChrome = sharedChrome ?? new SharedChrome(resolve(workspace, 'browser-profiles'))
     this.builtins = new Map(loadable)
@@ -251,6 +255,8 @@ export class ImportTool implements Tool {
       throw new Error('Import tool Chrome project binding mismatch')
     }
     if (this.sessionBrowsersEnabled()) {
+      // Migration may adopt a running process before the first session connects.
+      this.unsubscribeBrowser = this.browserBroker()?.onRevoke(resource => this.invalidateBrowser(resource))
       this.registerBuiltin('browser_setup', new BrowserSetupTool(async (request, context) => {
         const denied = this.contextError(`${VIRTUAL_TOOLS_PREFIX}chrome-devtools`, context)
         if (denied) return denied
@@ -268,16 +274,51 @@ export class ImportTool implements Tool {
             await this.browsers.close(context.tools, instance)
             return JSON.stringify({ instance: instance.id, closed: true })
           }
+          const broker = this.browserBroker()
+          const projectId = this.projectId
+          if (!broker || !projectId || this.browserClosed) return 'Error: browser permission service unavailable.'
+          this.unsubscribeBrowser ??= broker.onRevoke(resource => this.invalidateBrowser(resource))
+          const bind = async (target: BrowserTarget): Promise<BrowserInstance | string> => {
+            const imported = this.sharedChrome.importedSource()
+            const resource = browserResource(target, projectId, imported)
+            if (request.action === 'revoke') {
+              await broker.revoke(resource)
+              return JSON.stringify({ revoked: true, retained: true })
+            }
+            const cancellation = new AbortController()
+            this.pendingBrowser.set(resource, cancellation)
+            try {
+              const granted = await broker.request(resource, { projectId, signal: AbortSignal.any([signal, cancellation.signal]) })
+              signal.throwIfAborted()
+              if (!granted || this.browserClosed || cancellation.signal.aborted ||
+                  (target.mode === 'managed' && imported !== this.sharedChrome.importedSource())) {
+                return 'Blocked: browser permission denied or expired.'
+              }
+            } finally { this.pendingBrowser.delete(resource) }
+            // A one-time grant is held only by this binding, never by a Project choice.
+            return this.browsers.create(context.tools, target, resource)
+          }
           if (request.action === 'connect') {
             // Setup authority is not authority to execute arbitrary borrowed tools.
             if (!context.tools.canUseDynamic('chrome-devtools__list_pages')) return 'Error: list_pages is not available for this agent type; connection was not verified.'
             let instance = this.browsers.resolve(context.tools, request.instance)
+            const creating = typeof instance === 'string'
             if (typeof instance === 'string') {
               if (request.instance || this.browsers.list(context.tools).length) return instance
-              const choice = this.sharedChrome.selectedChoice()
-              if (!choice) return 'Error: no approved Project browser choice; use discover and obtain profile-copy and browser-wide access approval before managed.'
-              instance = this.browsers.create(context.tools, { mode: 'managed', ...choice, arguments: [] })
+              let choice = this.sharedChrome.selectedChoice()
+              if (!choice) {
+                const installations = await request.discover()
+                const candidates = installations.flatMap(item => item.profileStatus !== 'available' ? [] :
+                  item.profiles.map(profile => selectManagedBrowser([item], { profileDirectory: profile.directory })))
+                const decisions = await Promise.all(candidates.map(candidate => broker.decision(managedResource(candidate))))
+                const approved = candidates.filter((_, index) => decisions[index] === 'allow')
+                choice = approved.length === 1 ? approved[0] : candidates.length === 1 ? candidates[0] : undefined
+                if (!choice) return JSON.stringify({ status: 'needs-selection', ready: false, guide: browserConnectionGuide, installations })
+              }
+              instance = await bind({ mode: 'managed', ...choice, arguments: [] })
+              if (typeof instance === 'string') return instance
             }
+            if (!instance.active) return 'Blocked: browser permission expired.'
             const binding = instance
             binding.ready = false
             try {
@@ -290,6 +331,7 @@ export class ImportTool implements Tool {
                 if (!validate({}).valid) return 'Error: list_pages contract changed; CDP connection was not verified.'
                 const result = await pages.execute({}, { ...context, signal, tools: binding.tools })
                 signal.throwIfAborted()
+                if (!binding.active) return 'Blocked: browser permission expired.'
                 if ((typeof result !== 'string' && result.isError) || /^(Error|Blocked):/.test(toolResultText(result))) {
                   return JSON.stringify({ ...this.browserReceipt(binding), status: 'connection-failed', list_pages: result })
                 }
@@ -300,9 +342,14 @@ export class ImportTool implements Tool {
               binding.ready = false
               signal.throwIfAborted()
               return `Error: browser connection/list_pages failed: ${error instanceof Error ? error.message : String(error)}`
+            } finally {
+              // A failed initial probe must not leave a callable once-authorized binding.
+              if (creating && !binding.ready && binding.active) await this.browsers.close(binding.owner, binding)
             }
           }
-          const instance = this.browsers.create(context.tools, request.target)
+          const instance = await bind(request.target)
+          if (typeof instance === 'string') return instance
+          if (!instance.active) return 'Blocked: browser permission expired.'
           const result = await this.withImports(instance.tools, signal, () =>
             this.loadByName('chrome-devtools', instance.tools, [], { signal, cwd: context.cwd ?? this.workspace }))
           if (typeof result === 'string') return result
@@ -351,8 +398,34 @@ export class ImportTool implements Tool {
     return this.browserMigration.execute(args, context)
   }
 
+  private unsubscribeBrowser?: () => void
+  private browserClosed = false
+  private readonly pendingBrowser = new Map<PermissionResource, AbortController>()
+
+  private async invalidateBrowser(resource: PermissionResource) {
+    if (!resource.capability.startsWith('browser.') || resource.deviceId !== 'main' ||
+        (resource.projectId && resource.projectId !== this.projectId)) return
+    const matches = (other: PermissionResource) => other.resourceId === resource.resourceId &&
+      other.projectId === resource.projectId && other.deviceId === resource.deviceId &&
+      (other.capability === resource.capability ||
+        (resource.capability === 'browser.cdp-export' && other.capability === 'browser.profile-migration'))
+    for (const [pending, controller] of this.pendingBrowser) if (matches(pending)) controller.abort()
+    const choice = this.sharedChrome.selectedChoice()
+    const selected = choice && this.projectId && browserResource({ mode: 'managed', ...choice, arguments: [] }, this.projectId, this.sharedChrome.importedSource())
+    await Promise.all([this.browsers.invalidate(matches), selected && matches(selected) ? this.sharedChrome.revoke() : undefined])
+  }
+
   /** Project runtime cleanup; session teardown must never call this. */
-  async shutdownBrowser(): Promise<void> { await this.browserMigration.shutdown(); await this.sharedChrome.shutdown() }
+  async shutdownBrowser(): Promise<void> {
+    this.browserClosed = true
+    for (const controller of this.pendingBrowser.values()) controller.abort()
+    this.unsubscribeBrowser?.()
+    try { await this.browsers.invalidate(() => true) }
+    finally {
+      await this.browserMigration.shutdown()
+      await this.sharedChrome.shutdown()
+    }
+  }
 
   private sessionBrowsersEnabled(): boolean {
     const entry = this.loadable.get('chrome-devtools')
@@ -1185,8 +1258,14 @@ export class ImportTool implements Tool {
         }
         const parsed = managedChromeArgs([...baseArgs, ...configArgs, ...extraCliArgs])
         const instance = this.browsers.forTools(sessionTools)
-        if (!instance) throw new Error('No browser binding. Use browser_setup discover, then explicitly connect.')
+        if (!instance?.active) throw new Error('No browser binding. Use browser_setup discover, then explicitly connect.')
         options.signal.throwIfAborted()
+        if (instance.target.mode === 'managed') {
+          const expected = browserResource(instance.target, this.projectId!, this.sharedChrome.importedSource())
+          if (expected.resourceId !== instance.permission.resourceId || expected.capability !== instance.permission.capability) {
+            throw new Error('Managed browser permission no longer matches this profile.')
+          }
+        }
         const targetArgs = instance.target.mode === 'managed'
           ? attachmentTarget(await this.sharedChrome.ensure(instance.target, options.signal)).arguments
           : instance.target.arguments

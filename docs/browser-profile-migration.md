@@ -25,17 +25,16 @@ another LAN listener.
    }
    ```
 
-3. `needs-copy-approval` returns canonical `approvalRequest` fields. Call `ask`
-   with those **exact** decision fields. Pass the approved answer receipt reference
-   (`sessionId`, `physicalId`, `requestId`) as `approval`. A boolean, unrelated
-   approval, custom answer, deferred decision or invalidated record is not approval.
+3. The owner UI requests the exact migration permission when needed. Do not
+   ask again through chat. `needs-copy-approval` means copying was not granted;
+   no tool argument can approve it.
 4. Copy is file-first, best-effort and source-read-only. Files that are locked,
    changing or unavailable yield `copyReport` warnings. Copying an encrypted cookie
    database between operating systems does **not** make its credentials usable.
    Unless `allow_partial: true` was explicitly selected, unavailable/unapproved
    cookie API migration returns `needs-cdp-approval` **before target initialization**.
-5. For portable cookies, use the returned exact decision question and pass its
-   human answer receipt as `cdp_approval`. Source service reads the selected root's
+5. Cookie transfer requires independent approval in the application. Existing
+   browser copy approval is insufficient. The source service reads the selected root's
    existing `DevToolsActivePort`, or the explicitly chosen source-node loopback
    `cdp_endpoint`. The endpoint is part of the approval scope. The source browser
    must already support/user-enable debugging and may present its own approval
@@ -54,8 +53,10 @@ another LAN listener.
 
 ### Once means once, within the approved scope
 
-Main persists server-verified copy and CDP grants in the Project runtime's private
-`browser-migration/consent.json`. Scope includes Project, source node/Workspace,
+Main persists explicit **Always allow** and **Block** decisions in the application
+permission store. Legacy Project `consent.json` entries are not upgraded into
+owner decisions. **Allow once** is not persisted. For migration, the permission
+scope includes Project, source node/Workspace,
 source installation/profile, execution node/Workspace/installation and chosen CDP
 endpoint (or selected-root endpoint discovery). Subsequent setup, sessions and Main
 restarts reuse that scope's grant without another copy confirmation. Changes of
@@ -64,14 +65,12 @@ bound to node, pairing-scoped service instance, Project, Workspace and session.
 Existing device/Project transport authentication remains in force on every RPC;
 this does not add repeated LAN verification or a new listener.
 
-Local `managed` also verifies and persists a one-time receipt from its returned
-`needs-copy-approval` question. Its scope is the exact local browser source root,
-profile, executable and Project browser. `revoke-managed` accepts the same local
-selectors; `revoke-migration` accepts the same cross-node selectors as `migrate`.
-Revocation persists a new consent revision: even the previously valid receipt
-cannot reauthorize the revoked scope. New approval is required for future copying.
-Revocation does not delete retained copies, stop a shared process, or remove
-already-imported credentials from existing browser data.
+Local `managed` uses a separate application decision for the device, browser
+installation and profile, not an approval for cross-node migration. `revoke-managed`
+accepts local selectors; `revoke-migration` accepts the same cross-node selectors
+as `migrate`. See [Permissions](using-shadow.md#permissions) to revoke access in
+Settings. Revocation does not delete retained copies or remove data already
+imported. New approval is required for future copying.
 
 ## Lifecycle and limitations
 
@@ -113,11 +112,10 @@ Implementation: `src/browser/migration-{gateway,consent,service}.ts`,
 `src/runtime/production-child.ts`, `src/tools/browser-setup.ts`,
 `src/tools/invoke-tool.ts`, `src/execution/copy-job-lifetime.ts`.
 
-Focused tests use only synthetic project-local profiles and in-memory executors or
-loopback fixture CDP servers: `src/browser/migration_test.ts`,
-`src/browser/state-cdp_test.ts`, `src/cluster/copy-retention_test.ts`, plus the existing
-browser setup/shared browser/profile-copy/copy relay suites. They cover all four
-node combinations, exact human-record consent, restart/revoke/scope isolation,
+Focused tests use synthetic project-local profiles and in-memory executors or
+loopback fixtures: `src/permissions/broker_test.ts`, `src/permissions/device_test.ts`,
+`src/browser/state-cdp_test.ts` and the browser setup/shared browser/profile-copy
+suites. They cover owner decisions, restart/revoke/scope isolation,
 file-first/CDP-unavailable/partial states, pre-ready import and no automatic replay,
 artifact ownership and transport retention. They are **not live multi-device
 browser acceptance**. No real profile, credential store or browser approval prompt

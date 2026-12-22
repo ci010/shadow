@@ -71,6 +71,24 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
       const childRequest = (path: string, init: RequestInit = {}) => fetch(childBase + path, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `ShadowDevice ${token}` } })
       assert.equal((await fetch(childBase + '/api/projects')).status, 401)
       const ownerHeaders = { Authorization: 'Bearer fixture-main-secret' }
+      // The same permission request is visible to the authenticated paired UI,
+      // without copying policy into a separate device-scoped web session.
+      assert.equal((await fetch(childBase + '/api/permissions')).status, 401)
+      const { permissionBroker } = await import('../../permissions/broker.ts')
+      const broker = permissionBroker()!
+      const resource = { capability: 'clipboard.read' as const, deviceId: 'fixture-child', resourceId: 'fixture', label: 'Clipboard' }
+      const pendingDecision = broker.request(resource, { projectId: 'default' })
+      await broker.snapshot()
+      const approval = await childRequest('/api/permissions/pending')
+      assert.equal(approval.status, 200)
+      const { pending: [prompt] } = await approval.json() as { pending: { id: string }[] }
+      const result = await childRequest('/api/permissions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resolve', id: prompt.id, decision: 'once' }),
+      })
+      assert.equal(result.status, 200)
+      assert.equal(await pendingDecision, true)
+      assert.equal(await broker.decision(resource), 'ask')
       const livePath = '/api/live/ws'
       const ticketRequest = { method: 'POST', headers: { Origin: viteOrigin }, signal: AbortSignal.timeout(6000) }
       assert.equal((await fetch(childBase + livePath, ticketRequest)).status, 401)
@@ -180,6 +198,7 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
         assert.equal((await childRequest('/api/projects')).status, 401)
         assert.equal((await configure(true)).status, 200)
         assert.equal((await childRequest('/api/projects')).status, 401, 'old grant never resurrects')
+        assert.equal((await childRequest('/api/permissions/pending')).status, 401)
         token = await issue()
         const secondTicket = await (await childRequest(livePath, { method: 'POST', headers: { Origin: viteOrigin } })).json()
         const secondSocket = new WebSocket(wsUrl, [secondTicket.protocol, secondTicket.proof], { origin: viteOrigin, handshakeTimeout: 5000 })

@@ -1223,10 +1223,12 @@ inside one RPC. MCP-declared text errors retain their JSON envelope and explicit
 failure status.
 Use `browser_setup(action: "connect")` as the idempotent everyday entry. It reuses
 this session's binding or binds the approved Project managed choice; after a managed
-crash it restores the same copy. Multiple bindings require `instance`. With no approved
-choice or binding it returns `needs-selection` candidates and confirmation guidance,
-without launching or copying. Even a unique candidate requires profile-copy and
-browser-wide Project access approval before the initial `managed` operation.
+crash it restores the same copy. Multiple bindings require `instance`. With no
+binding, Shadow checks the current discovery inventory for a unique approved
+profile. A unique first choice requires owner approval in the application before
+copying. Ambiguous choices require selection (`needs-selection`); `discover`
+remains inventory-only. Do not request duplicate permission via chat. See
+[Permissions](using-shadow.md#permissions) for decision scope and revocation.
 Successful connect returns actual `list_pages`, `ready: true`, source and usage.
 `adapterReady` alone only means MCP initialization, not verified CDP access; a failed
 probe is not success. Binding reuse never grants additional tool permissions.

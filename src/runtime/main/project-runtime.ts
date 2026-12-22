@@ -772,7 +772,7 @@ export async function createProjectRuntime(
   loadable.set('chrome-devtools', {
     config: {
       name: 'chrome-devtools',
-      description: 'Project-shared managed Chromium-family browser (Chrome/Edge/Brave/Chromium) using an explicitly selected copied profile. Start with browser_setup connect: reuse an unambiguous session binding or approved Project managed choice and verify actual list_pages; multiple bindings require instance. No choice returns needs-selection candidates without launch/copy (agent discovers paths, never asks the user for paths); obtain profile-copy and browser-wide access approval before initial managed setup, even with one candidate. Explicit discover is inventory-only. Compatibility autoConnect/attach only with explicit approval. Page tools require pageId; CDP access is browser-wide. Guidance: v:skills/chrome-devtools.',
+      description: 'Project-shared managed Chromium-family browser (Chrome/Edge/Brave/Chromium) using an explicitly selected copied profile. Start with browser_setup connect: reuse an unambiguous session binding or approved Project managed choice and verify actual list_pages; multiple bindings require instance. Shadow handles permission prompts and remembers owner decisions across restarts. Never repeat the system prompt via ask. Clarify ambiguous choices on needs-selection only, not access decisions. Discover is inventory-only. Do not retry blocked access or switch to an original browser; autoConnect/attach require explicit user intent and separate approval. Page tools require pageId; CDP access is browser-wide. Guidance: v:skills/chrome-devtools.',
       transport: 'stdio',
       ...bundledChromeAdapter(),
     },

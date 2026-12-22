@@ -12,6 +12,8 @@ import { InvokeTool } from './invoke-tool.ts'
 import { chromeToolAllowed, validateChromeCall } from '../browser/chrome-contract.ts'
 
 const config = { name: 'chrome-devtools', transport: 'stdio' as const, ...bundledChromeAdapter() }
+const allowFixture = () => ({ request: async () => true, decision: async () => 'allow' as const,
+  onRevoke: () => () => {}, revoke: async () => {} })
 
 test('all config argument sources reject launch and implicit routing before MCP connect', async t => withTempWorkspace(async home => {
   const connect = t.mock.method(McpConnection.prototype, 'connect', async () => { throw new Error('must not connect') })
@@ -22,7 +24,7 @@ test('all config argument sources reject launch and implicit routing before MCP 
     const entry: McpLoadable = { config: { ...config, args: [...config.args] } }
     if (source === 'base') entry.config.args!.push(flag)
     else { entry.configPath = join(home, 'synthetic.json'); await writeFile(entry.configPath, JSON.stringify({ args: [flag] })) }
-    const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', entry]]), home, 'p')
+    const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', entry]]), home, 'p', undefined, undefined, undefined, undefined, undefined, allowFixture)
     const base = new Tools(home); base.register(new InvokeTool(importer))
     const tools = new SessionTools(base, home)
     const ctx = { tools, projectId: 'p', signal: new AbortController().signal } as ExecutionContext
@@ -36,7 +38,7 @@ test('all config argument sources reject launch and implicit routing before MCP 
 test('unsupported version, command, and malformed persistent config fail closed', async t => withTempWorkspace(async home => {
   const connect = t.mock.method(McpConnection.prototype, 'connect', async () => { throw new Error('must not connect') })
   for (const change of [{ args: ['chrome-devtools-mcp@latest'] }, { args: ['chrome-devtools-mcp@1.9.0'] }, { command: 'other' }, { env: { NODE_OPTIONS: '--require=unreviewed.cjs' } }]) {
-    const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', { config: { ...config, ...change } }]]), home, 'p')
+    const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', { config: { ...config, ...change } }]]), home, 'p', undefined, undefined, undefined, undefined, undefined, allowFixture)
     const base = new Tools(home); base.register(new InvokeTool(importer))
     const tools = new SessionTools(base, home)
     const ctx = { tools, projectId: 'p', signal: new AbortController().signal } as ExecutionContext

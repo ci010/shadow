@@ -1,4 +1,8 @@
 import { z } from 'zod'
+import { migrationResource } from '../browser/migration-consent.ts'
+import { permissionBroker } from '../permissions/broker.ts'
+import type { PermissionResource } from '../permissions/contract.ts'
+import { withDesktopPermission } from '../permissions/device.ts'
 import { CHILD_MCP_OPERATION, MAX_CHILD_MCP_RESULT_BYTES, type ChildMcpArgs } from './child-contract.ts'
 import type { SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -44,7 +48,7 @@ export class ChildMcpTool implements Tool<ToolResult> {
   readonly name: string
   readonly description: string
   readonly parameters: ToolParameters
-  constructor(source: string, private readonly owner: Address, readonly binding: string, private readonly info: z.infer<typeof contract>, private readonly authorize?: (context: ExecutionContext) => void) {
+  constructor(source: string, private readonly owner: Address, readonly binding: string, private readonly info: z.infer<typeof contract>, private readonly authorize?: (context: ExecutionContext) => void, private readonly lease?: AbortSignal) {
     this.name = `${source}__${info.name}`
     this.description = `[Child MCP:${source}] ${info.description}`
     this.parameters = info.inputSchema as unknown as ToolParameters
@@ -57,13 +61,24 @@ export class ChildMcpTool implements Tool<ToolResult> {
     this.authorize?.(context)
     if (!this.matchesTarget(context)) return 'Error: Child MCP binding belongs to another workspace or session.'
     const desktop = this.name.startsWith('agent-desktop__')
-    try {
-      const output = result.parse(await request(context, { action: 'call', binding: this.binding, tool: this.info.name, args }, AbortSignal.any([context.signal, context.tools.dynamicSignal]))).result
-      return desktop && typeof output === 'object' && output.isError ? completedToolFailure(output) : output
-    } catch (error) {
-      if (desktop) throw new ToolOutcomeUnknownError('Child desktop result unconfirmed. Do not replay. Inspect and reconcile on the selected device before proceeding.')
-      throw error
+    const dispatch = async (signal: AbortSignal) => {
+      if (desktop) {
+        this.authorize?.(context)
+        if (!this.matchesTarget(context) || !context.tools.canUseDynamic(this.name)) throw new Error('Child desktop authorization unavailable')
+      }
+      signal.throwIfAborted()
+      try {
+        const output = result.parse(await request(context, { action: 'call', binding: this.binding, tool: this.info.name, args }, signal)).result
+        return desktop && typeof output === 'object' && output.isError ? completedToolFailure(output) : output
+      } catch (error) {
+        if (desktop) throw new ToolOutcomeUnknownError('Child desktop result unconfirmed. Do not replay. Inspect and reconcile on the selected device before proceeding.')
+        throw error
+      }
     }
+    if (!desktop) return dispatch(AbortSignal.any([context.signal, context.tools.dynamicSignal, ...(this.lease ? [this.lease] : [])]))
+    if (!this.authorize) throw new Error('Child desktop authorization unavailable')
+    args = structuredClone(args)
+    return withDesktopPermission(context, this.info.name, args, dispatch)
   }
 }
 
@@ -71,13 +86,16 @@ export async function initializeChildMcp(source: string, context: ExecutionConte
   return (await initializeBinding(source, context, authorize)).adapters
 }
 
-async function initializeBinding(source: string, context: ExecutionContext, authorize?: (context: ExecutionContext) => void) {
+async function initializeBinding(source: string, context: ExecutionContext, authorize?: (context: ExecutionContext) => void,
+  browser?: { expectedProfileKey: string; lease: AbortSignal }) {
+  if (source === 'chrome-devtools' && !browser) throw new Error('Child browser requires a permission-bound profile')
+  if (source === 'agent-desktop' && !authorize) throw new Error('Child desktop authorization unavailable')
   authorize?.(context)
   if (context.tools.dynamicOwner !== context.tools || context.tools.executionMode === 'call') throw new Error('Child MCP requires the owning session')
   const lifetime = context.tools.dynamicSignal
-  const signal = AbortSignal.any([lifetime, context.signal])
+  const signal = AbortSignal.any([lifetime, context.signal, ...(browser ? [browser.lease] : [])])
   const address = { remoteWorkdir: context.remoteWorkdir, sessionId: context.sessionId, physicalSessionId: context.physicalSessionId }
-  const raw = await request(address, { action: 'initialize', source }, signal)
+  const raw = await request(address, { action: 'initialize', source, ...(browser && { expectedProfileKey: browser.expectedProfileKey }) }, signal)
   const { binding } = z.object({ binding: z.string().uuid() }).parse(raw)
   let released = false
   const release = async () => {
@@ -89,7 +107,7 @@ async function initializeBinding(source: string, context: ExecutionContext, auth
     signal.throwIfAborted()
     const { tools } = discovery.parse(raw)
     if (new Set(tools.map(tool => tool.name)).size !== tools.length) throw new Error('Duplicate Child MCP tool name')
-    const adapters = tools.filter(tool => context.tools.canUseDynamic(`${source}__${tool.name}`)).map(tool => new ChildMcpTool(source, address, binding, tool, authorize))
+    const adapters = tools.filter(tool => context.tools.canUseDynamic(`${source}__${tool.name}`)).map(tool => new ChildMcpTool(source, address, binding, tool, authorize, browser?.lease))
     if (adapters.some(tool => context.tools.hasDynamic(tool.name))) throw new Error('Child MCP tool already registered; sleep the session before reconnecting')
     context.tools.onReset(release)
     for (const tool of adapters) context.tools.registerDynamic(tool)
@@ -101,7 +119,64 @@ async function initializeBinding(source: string, context: ExecutionContext, auth
   }
 }
 
-const childBrowsers = new WeakMap<SessionTools, Awaited<ReturnType<typeof initializeBinding>>>()
+type ChildBrowser = Awaited<ReturnType<typeof initializeBinding>> & { close(): Promise<void> }
+const childBrowsers = new WeakMap<SessionTools, ChildBrowser>()
+const profileKey = z.string().regex(/^[a-f0-9]{64}$/)
+const childProfile = z.object({ approved: z.literal(true), mode: z.literal('managed'),
+  profileKey: profileKey.optional(), importedSource: profileKey.optional() })
+
+async function openChildBrowser(context: ExecutionContext): Promise<ChildBrowser | undefined> {
+  const { projectId, tools, remoteWorkdir } = context
+  const broker = permissionBroker()
+  if (!projectId || !remoteWorkdir || !broker) throw new Error('Child browser permission unavailable')
+  const controller = new AbortController()
+  const lease = controller.signal
+  const signal = AbortSignal.any([context.signal, tools.dynamicSignal, lease])
+  const profile = childProfile.parse(await request(context, { action: 'inspect-browser' }, signal))
+  const expectedProfileKey = profile.importedSource ?? profile.profileKey
+  if (!expectedProfileKey) throw new Error('Missing Child profile identity')
+  const deviceId = remoteWorkdir.nodeId
+  const resource: PermissionResource = profile.importedSource ? migrationResource(projectId, deviceId, expectedProfileKey) : {
+    capability: 'browser.managed-profile', deviceId, resourceId: expectedProfileKey, label: 'Child managed browser',
+  }
+  let opened: Awaited<ReturnType<typeof initializeBinding>> | undefined
+  const unsubscribe = broker.onRevoke(revoked => {
+    if (revoked.deviceId === deviceId && revoked.projectId === resource.projectId && revoked.resourceId === expectedProfileKey &&
+        (revoked.capability === resource.capability || (profile.importedSource && revoked.capability === 'browser.cdp-export'))) return close()
+  })
+  async function close() {
+    controller.abort()
+    unsubscribe()
+    if (!opened) return
+    if (childBrowsers.get(tools)?.binding === opened.binding) childBrowsers.delete(tools)
+    for (const adapter of opened.adapters) if (tools.activeDynamicTools().includes(adapter)) tools.unregister(adapter.name)
+    await opened.release()
+  }
+  try {
+    if (!await broker.request(resource, { projectId, signal })) {
+      await close()
+      return undefined
+    }
+    const check = (current: ExecutionContext) => {
+      lease.throwIfAborted()
+      if (current.projectId !== projectId || current.tools.dynamicOwner !== tools) throw new Error('Child browser owner expired')
+    }
+    signal.throwIfAborted()
+    opened = await initializeBinding('chrome-devtools', context, check, { expectedProfileKey, lease })
+    signal.throwIfAborted()
+    const current = { ...opened, close }
+    childBrowsers.set(tools, current)
+    tools.onReset(() => {
+      controller.abort()
+      unsubscribe()
+      if (childBrowsers.get(tools) === current) childBrowsers.delete(tools)
+    })
+    return current
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
 const browserSetupBusy = new WeakSet<SessionTools>()
 
 /** Child Chrome only uses the locally provisioned managed profile. Model input never
@@ -128,19 +203,18 @@ export async function setupChildBrowser(args: Record<string, unknown>, context: 
     if (current) {
       if (action !== 'close') {
         const pages = await tools.executeDynamic('chrome-devtools__list_pages', {}, context)
+        if (childBrowsers.get(tools) !== current) throw new Error('Child browser expired')
         if (typeof pages === 'object' ? !pages.isError : !/^(Error|Blocked):/.test(pages)) {
           return JSON.stringify({ instance: current.binding, ready: true, pages, copyReport: current.receipt })
         }
       }
       // Only a read-only probe is retried, through a fresh adapter. Never replay a page action.
-      await current.release()
-      childBrowsers.delete(tools)
-      for (const adapter of current.adapters) tools.unregister(adapter.name)
+      await current.close()
       if (action === 'close') return JSON.stringify({ instance, closed: true })
     }
-    const opened = await initializeBinding('chrome-devtools', context)
-    childBrowsers.set(tools, opened)
-    tools.onReset(() => { childBrowsers.delete(tools) })
+    const opened = await openChildBrowser(context)
+    if (!opened) return 'Blocked: Child browser permission denied or expired. No Main fallback.'
+    if (childBrowsers.get(tools) !== opened) throw new Error('Child browser expired')
     return JSON.stringify({ instance: opened.binding, ready: true, pages: opened.pages, copyReport: opened.receipt, tools: opened.adapters.map(tool => ({ name: tool.name, parameters: tool.parameters })) })
   } catch {
     return 'Error: Child browser unavailable; check the device, local managed profile grant and binding. No Main fallback.'

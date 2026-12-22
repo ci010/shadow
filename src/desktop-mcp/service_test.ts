@@ -1,3 +1,5 @@
+import { PermissionBroker, setPermissionBroker } from '../permissions/broker.ts'
+import { desktopResource } from '../permissions/device.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -131,6 +133,13 @@ test('authority revoked while queued is rechecked before dispatch without poison
     return original.apply(this, args)
   })
   t.mock.method(f.conn, 'validateContext', () => { if (!authorized) throw new Error('device authority revoked') })
+  const broker = new PermissionBroker(join(f.root, 'permissions.json'))
+  setPermissionBroker(broker)
+  t.after(() => setPermissionBroker(undefined))
+  const approval = broker.request(desktopResource('main', 'desktop.control'), { projectId: 'p' })
+  const [prompt] = (await broker.snapshot()).pending
+  await broker.apply({ action: 'resolve', id: prompt.id, decision: 'allow' })
+  assert.ok(await approval)
   const pending = f.conn.callToolInContext('desktop', { mode: 'ok' }, context())
   authorized = false
   release()

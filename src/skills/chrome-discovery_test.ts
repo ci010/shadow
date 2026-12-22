@@ -45,7 +45,7 @@ test('browser capabilities are visible in the compact summary before tool discov
         /action: "connect"/,
         /everyday entry is `browser_setup` with `action: "connect"`/,
         /connect returns `needs-selection`/,
-        /Even one candidate does not authorize copying/,
+        /native permission prompt/, /never for permission in chat/, /One-time access lasts only for that binding/,
         /inventory-only inspection without connection or copying, use explicit discover/,
         /action: "discover"/,
         /`adapterReady` means MCP initialization/,

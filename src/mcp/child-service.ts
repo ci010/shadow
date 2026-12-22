@@ -9,7 +9,25 @@ import { CHILD_MCP_OPERATION, MAX_CHILD_MCP_RESULT_BYTES, childMcpArgsSchema, ty
 export { CHILD_MCP_OPERATION } from './child-contract.ts'
 
 type Connection = Pick<McpConnection, 'connect' | 'listTools' | 'callTool' | 'disconnect'>
+interface Grant {
+  config: McpServerConfig
+  cwd?: string
+  managed?: () => Promise<{ connection: Connection; config: McpServerConfig; receipt?: unknown }>
+  importedSource?: string
+  profileKey?: string
+  release?: () => Promise<void>
+}
+
+function profileIdentity({ importedSource, profileKey }: Grant) {
+  for (const key of [importedSource, profileKey]) {
+    if (key !== undefined && !/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid Child browser identity')
+  }
+  return { importedSource, profileKey }
+}
+
 interface Binding {
+  profile?: string
+  release?: () => Promise<void>
   config: McpServerConfig
   owner: string
   source: string
@@ -26,9 +44,31 @@ export class ChildMcpService implements LocalJobOperationHandler {
   readonly #bindings = new Map<string, Binding>()
   #epoch = new AbortController()
   #pending = 0
+  readonly #profiles = new Map<string, number>()
+
+  // Count pending initializations as well as live adapters. A session reset
+  // must not stop a shared browser still in use by another session.
+  private retain(project: string, profile: string, release?: () => Promise<void>) {
+    if (!release) return
+    const key = JSON.stringify([project, profile])
+    this.#profiles.set(key, (this.#profiles.get(key) ?? 0) + 1)
+    return async () => {
+      const remaining = this.#profiles.get(key)! - 1
+      if (remaining) this.#profiles.set(key, remaining)
+      else {
+        this.#profiles.delete(key)
+        await release()
+      }
+    }
+  }
+
+  private async close(binding: Binding) {
+    clearTimeout(binding.expiry)
+    try { await binding.connection.disconnect() } finally { await binding.release?.() }
+  }
 
   constructor(
-    private readonly authorize: (request: ExecutionRequestV2, source: string, action: ChildMcpArgs['action'], signal: AbortSignal) => Promise<{ config: McpServerConfig; cwd?: string; managed?: () => Promise<{ connection: Connection; config: McpServerConfig; receipt?: unknown }> }>,
+    private readonly authorize: (request: ExecutionRequestV2, source: string, action: ChildMcpArgs['action'], signal: AbortSignal) => Promise<Grant>,
     private readonly connectSource: (config: McpServerConfig, cwd?: string) => Connection = (config, cwd) => new McpConnection(config, cwd, cwd),
   ) {}
 
@@ -44,16 +84,23 @@ export class ChildMcpService implements LocalJobOperationHandler {
       const grant = await this.authorize(request, 'chrome-devtools', args.action, signal)
       signal.throwIfAborted()
       if (!grant.managed) throw new Error('Child managed browser not granted')
-      return encode({ approved: true, mode: 'managed' })
+      return encode({ approved: true, mode: 'managed', ...profileIdentity(grant) })
     }
     if (args.action === 'initialize') {
       if (this.#bindings.size + this.#pending >= 32) throw new Error('Child MCP binding limit reached')
       this.#pending++
       let connection: Connection | undefined
+      let release: Binding['release']
       try {
-        const { config: declared, cwd, managed } = await this.authorize(request, args.source, args.action, signal)
+        const grant = await this.authorize(request, args.source, args.action, signal)
+        const { config: declared, cwd, managed } = grant
         signal.throwIfAborted()
         if (declared.name !== args.source || (['agent-desktop', 'chrome-devtools'].includes(declared.name) && !managed)) throw new Error('Invalid ordinary MCP source')
+        if (args.source === 'chrome-devtools') {
+          const { importedSource, profileKey } = profileIdentity(grant)
+          if (!args.expectedProfileKey || args.expectedProfileKey !== (importedSource ?? profileKey)) throw new Error('Child browser profile mismatch')
+          release = this.retain(request.projectScope, args.expectedProfileKey, grant.release)
+        } else if (args.expectedProfileKey !== undefined) throw new Error('Unexpected browser profile key')
         const prepared = await managed?.()
         const config = prepared?.config ?? declared
         connection = prepared?.connection ?? this.connectSource(config, cwd)
@@ -68,14 +115,15 @@ export class ChildMcpService implements LocalJobOperationHandler {
         const expiry = setTimeout(() => {
           const expired = this.#bindings.get(binding)
           this.#bindings.delete(binding)
-          void expired?.connection.disconnect().catch(() => console.error('[child] MCP lease cleanup failed'))
+          if (expired) void this.close(expired).catch(() => console.error('[child] MCP lease cleanup failed'))
         }, 30 * 60_000).unref()
-        this.#bindings.set(binding, { config, owner, source: args.source, connection, tools, busy: false, expiry })
+        this.#bindings.set(binding, { config, owner, source: args.source, connection, tools, busy: false, expiry, release, profile: args.expectedProfileKey })
+        release = undefined
         connection = undefined
         return result
       } finally {
         this.#pending--
-        await connection?.disconnect()
+        try { await connection?.disconnect() } finally { await release?.() }
       }
     }
     const binding = this.#bindings.get(args.binding)
@@ -88,14 +136,14 @@ export class ChildMcpService implements LocalJobOperationHandler {
       signal.throwIfAborted()
       if (this.#bindings.get(args.binding) !== binding) throw new Error('Child MCP binding unavailable')
       this.#bindings.delete(args.binding)
-      clearTimeout(binding.expiry)
-      await binding.connection.disconnect()
+      await this.close(binding)
       return encode({ released: true })
     }
     if (binding.busy) throw new Error('Child MCP binding busy')
     binding.busy = true
     try {
-      await this.authorize(request, binding.source, args.action, signal)
+      const grant = await this.authorize(request, binding.source, args.action, signal)
+      if (binding.profile && binding.profile !== (grant.importedSource ?? grant.profileKey)) throw new Error('Child browser profile changed')
       signal.throwIfAborted()
       if (this.#bindings.get(args.binding) !== binding) throw new Error('Child MCP binding unavailable')
       const tool = binding.tools.find(tool => tool.name === args.tool)
@@ -118,7 +166,7 @@ export class ChildMcpService implements LocalJobOperationHandler {
     this.#epoch = new AbortController()
     const bindings = [...this.#bindings.values()]
     this.#bindings.clear()
-    await Promise.all(bindings.map(binding => { clearTimeout(binding.expiry); return binding.connection.disconnect() }))
+    await Promise.all(bindings.map(binding => this.close(binding)))
   }
 }
 

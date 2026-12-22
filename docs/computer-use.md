@@ -15,6 +15,13 @@ allowlist; Shadow and browser windows are not excluded. Application content goes
 to the configured model and can be retained in normal tool history. Do not rely
 on the removed transient-observation/redaction behavior.
 
+[App permissions](using-shadow.md#permissions) are checked on each operation,
+including calls on an existing adapter. Desktop control and clipboard read
+requests have separate decisions for each device. Discovery alone does not
+request desktop control. An Allow decision is not a sandbox or permission to
+perform consequential actions. Blocking clipboard reads in these tools does not
+hide content already visible in applications or screenshots.
+
 Host-device authorization, local-executor enablement and role permissions remain
 in force. The source requires an owning Web conversation. For a selected Child
 workdir on an approved paired Child device, the official binary runs on that

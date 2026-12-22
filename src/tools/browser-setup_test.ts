@@ -14,20 +14,22 @@ import { InvokeTool } from './invoke-tool.ts'
 import { SessionTools, Tools } from './registry.ts'
 import { SearchTool } from './search.ts'
 import { BrowserSetupTool } from './browser-setup.ts'
-import { BrowserMigrationGateway } from '../browser/migration-gateway.ts'
+import { PermissionBroker } from '../permissions/broker.ts'
+import type { PermissionResource } from '../permissions/contract.ts'
+import { managedResource } from '../browser/session-browsers.ts'
 import { bundledChromeAdapter } from '../browser/chrome-adapter.ts'
 import { attachmentTarget } from '../browser/session-browsers.ts'
 import { SharedChrome } from '../browser/shared-chrome.ts'
 import { join } from 'node:path'
 import { ChromeToolSchema } from '../config/schema.ts'
 
-function fixture(t: TestContext, home: string) {
-  // These adapter/binding tests isolate consent; durable real-record consent is exercised in browser/migration_test.ts.
-  t.mock.method(BrowserMigrationGateway.prototype, 'authorizeManaged', async () => undefined)
+function fixture(t: TestContext, home: string, broker?: PermissionBroker) {
+  const request = t.mock.fn(async (_resource: PermissionResource) => true)
+  const fake = { request, decision: async () => 'ask' as const, revoke: async () => {}, onRevoke: () => () => {} }
   t.mock.method(BrowserSetupTool.prototype, 'discover', async () => []) // never inspect real profiles in tests
   const importer = new ImportTool(new Map<string, LoadableEntry>([['chrome-devtools', {
     config: { name: 'chrome-devtools', transport: 'stdio', ...bundledChromeAdapter() },
-  }]]), home, 'project')
+  }]]), home, 'project', undefined, undefined, undefined, undefined, undefined, () => broker ?? fake)
   const base = new Tools(home)
   base.register(new InvokeTool(importer))
   const connect = t.mock.method(McpConnection.prototype, 'connect', async () => {})
@@ -55,7 +57,7 @@ function fixture(t: TestContext, home: string) {
   const setup = (ctx: ExecutionContext, args: Record<string, unknown>) => ctx.tools.execute('invoke_tool', { name: 'browser_setup', args }, ctx)
   const invoke = (ctx: ExecutionContext, args: Record<string, unknown>, instance?: string, name = 'evaluate_script') =>
     ctx.tools.execute('invoke_tool', { name: `chrome-devtools__${name}`, args, instance }, ctx)
-  return { base, importer, connect, disconnect, list, call, session, setup, invoke }
+  return { base, importer, connect, disconnect, list, call, session, setup, invoke, request }
 }
 
 test('Child turns cannot reuse Main browser bindings or initialize a Main browser', async t => withTempWorkspace(async home => {
@@ -512,14 +514,14 @@ test('connect reports actual list_pages failures without claiming readiness or w
 }))
 
 
-test('connect never authorizes copying even a unique discovered candidate', async t => withTempWorkspace(async home => {
+test('connect cannot copy a unique candidate without native permission', async t => withTempWorkspace(async home => {
   const f = fixture(t, home), ctx = f.session()
   const candidate = { browser: 'chrome' as const, channel: 'stable', executable: join(home, 'fake'), userDataDir: join(home, 'source'), id: 'chrome:stable', profiles: [{ directory: 'Default', displayName: 'Person' }], profileStatus: 'available' as const }
   t.mock.method(BrowserSetupTool.prototype, 'discover', async () => [candidate])
   const ensure = t.mock.method(SharedChrome.prototype, 'ensure', async () => { throw new Error('must not copy') })
-  const result = JSON.parse(String(await f.setup(ctx, { action: 'connect' })))
-  assert.equal(result.status, 'needs-selection')
-  assert.deepEqual(result.installations, [candidate])
+  f.request.mock.mockImplementation(async () => false)
+  assert.match(String(await f.setup(ctx, { action: 'connect' })), /denied/)
+  assert.equal(f.request.mock.callCount(), 1)
   assert.equal(ensure.mock.callCount(), 0)
   assert.equal(f.connect.mock.callCount(), 0)
 }))
@@ -554,4 +556,155 @@ test('provider browser capabilities require exact owner-held ready managed bindi
   assert.throws(() => f.importer.bindProviderBrowser(peer, { instance: attached.instance, targetId: 'target-fixture' }), /managed browser instance/)
   await owner.tools.resetDynamicAndWait()
   assert.throws(() => access.assertCurrent())
+}))
+
+function inventory(home: string) {
+  return [{ browser: 'chrome' as const, channel: 'stable', id: 'chrome:stable', profileStatus: 'available' as const,
+    executable: join(home, 'fake'), userDataDir: join(home, 'fake-source'), profiles: [{ directory: 'Default', displayName: 'Personal' }] }]
+}
+
+function approvePrompts(t: TestContext, broker: PermissionBroker, decision: 'allow' | 'once' | 'block') {
+  const request = broker.request.bind(broker)
+  return t.mock.method(broker, 'request', async (...args: Parameters<typeof request>) => {
+    const pending = request(...args)
+    const [prompt] = (await broker.snapshot()).pending
+    if (prompt) await broker.apply({ action: 'resolve', id: prompt.id, decision })
+    return pending
+  })
+}
+
+test('connect restores one allowed current profile across restart, never stale or ambiguous choices', async t => withTempWorkspace(async home => {
+  const file = join(home, 'permissions.json')
+  const initial = new PermissionBroker(file)
+  approvePrompts(t, initial, 'allow')
+  const candidates = inventory(home)
+  const item = candidates[0]
+  const choice = { browser: item.browser, executablePath: item.executable, userDataDir: item.userDataDir, profileDirectory: 'Default' }
+  const resource = managedResource(choice)
+  assert.equal(resource.projectId, undefined)
+  assert.equal(resource.deviceId, 'main')
+  assert.doesNotMatch(JSON.stringify(resource), /fake-source|Personal/)
+  await initial.request(resource, { projectId: 'other' })
+  initial.close()
+  const broker = new PermissionBroker(file)
+  t.after(() => broker.close())
+  const f = fixture(t, home, broker)
+  const ensure = t.mock.method(SharedChrome.prototype, 'ensure', async () => 'ws://127.0.0.1:9555/devtools/browser/shared')
+  t.mock.method(BrowserSetupTool.prototype, 'discover', async () => candidates)
+  item.profiles.push({ directory: 'Profile 1', displayName: 'Other' })
+  const connected = JSON.parse(String(await f.setup(f.session(), { action: 'connect' })))
+  assert.equal(connected.list_pages, '1: A\n2: B')
+  assert.equal(ensure.mock.calls[0].arguments[0]!.profileDirectory, 'Default')
+  item.executable += '-changed'
+  assert.equal(JSON.parse(String(await f.setup(f.session(), { action: 'connect' }))).status, 'needs-selection')
+  item.executable = choice.executablePath
+  approvePrompts(t, broker, 'allow')
+  await broker.request(managedResource({ ...choice, profileDirectory: 'Profile 1' }), { projectId: 'project' })
+  assert.equal(JSON.parse(String(await f.setup(f.session(), { action: 'connect' }))).status, 'needs-selection')
+  assert.equal(ensure.mock.callCount(), 1)
+}))
+
+test('once is binding-local, block invalidates every matching binding and managed process', async t => withTempWorkspace(async home => {
+  const broker = new PermissionBroker(join(home, 'policy.json'))
+  t.after(() => broker.close())
+  const requests = approvePrompts(t, broker, 'once')
+  const f = fixture(t, home, broker), owner = f.session(), peer = f.session()
+  const candidates = inventory(home)
+  t.mock.method(BrowserSetupTool.prototype, 'discover', async () => candidates)
+  t.mock.method(SharedChrome.prototype, 'ensure', async () => 'ws://127.0.0.1:9555/devtools/browser/shared')
+  const stop = t.mock.method(SharedChrome.prototype, 'revoke', async () => {})
+  const receipt = JSON.parse(String(await f.setup(owner, { action: 'connect' })))
+  assert.equal(receipt.ready, true)
+  const item = candidates[0]
+  t.mock.method(SharedChrome.prototype, 'selectedChoice', () => ({ browser: item.browser, executablePath: item.executable, userDataDir: item.userDataDir, profileDirectory: 'Default' }))
+  const access = f.importer.bindProviderBrowser(owner, { instance: receipt.instance, targetId: 'test' })
+  await f.setup(owner, { action: 'connect', instance: receipt.instance })
+  assert.equal(requests.mock.callCount(), 1)
+  await f.setup(peer, { action: 'managed' })
+  assert.equal(requests.mock.callCount(), 2)
+  const [entry] = (await broker.snapshot()).entries
+  assert.equal(entry.decision, 'ask')
+  await broker.apply({ action: 'set', key: entry.key, decision: 'block' })
+  assert.equal(stop.mock.callCount(), 1)
+  assert.equal(f.disconnect.mock.callCount(), 2)
+  assert.throws(() => access.assertCurrent())
+  for (const ctx of [owner, peer]) {
+    assert.deepEqual(JSON.parse(String(await f.setup(ctx, { action: 'list' }))).instances, [])
+    assert.match(String(await f.setup(ctx, { action: 'connect' })), /denied/)
+    assert.match(String(await f.invoke(ctx, {}, receipt.instance, 'list_pages')), /unknown browser instance/)
+  }
+  assert.equal(f.connect.mock.callCount(), 2)
+}))
+
+test('live attachment permissions are distinct and revoke disconnects only the matching endpoint', async t => withTempWorkspace(async home => {
+  const broker = new PermissionBroker(join(home, 'policy.json'))
+  t.after(() => broker.close())
+  approvePrompts(t, broker, 'allow')
+  const f = fixture(t, home, broker), owner = f.session()
+  const args = { action: 'attach', endpoint: 'http://localhost:9555' }
+  const attached = JSON.parse(String(await f.setup(owner, args)))
+  const auto = JSON.parse(String(await f.setup(owner, { action: 'autoConnect', channel: 'stable' })))
+  const [entry, other] = (await broker.snapshot()).entries
+  assert.notEqual(entry.resourceId, other.resourceId)
+  assert.equal(entry.capability, 'browser.live-attach')
+  assert.equal(entry.projectId, 'project')
+  await broker.apply({ action: 'set', key: entry.key, decision: 'block' })
+  assert.match(String(await f.setup(owner, args)), /denied/)
+  assert.match(String(await f.setup(owner, { action: 'connect', instance: attached.instance })), /unknown browser instance/)
+  assert.equal(JSON.parse(String(await f.setup(owner, { action: 'connect' }))).instance, auto.instance)
+}))
+
+test('revoke stops an adopted migration before the first browser_setup', async t => withTempWorkspace(async home => {
+  const broker = new PermissionBroker(join(home, 'permissions.json'))
+  t.after(() => broker.close())
+  approvePrompts(t, broker, 'allow')
+  const resource = { capability: 'browser.profile-migration' as const, deviceId: 'main', projectId: 'project', resourceId: 'a'.repeat(64), label: 'Migrate browser profile' }
+  await broker.request(resource, { projectId: 'project' })
+  fixture(t, home, broker)
+  const item = inventory(home)[0]
+  t.mock.method(SharedChrome.prototype, 'selectedChoice', () => ({ browser: item.browser, executablePath: item.executable, userDataDir: item.userDataDir, profileDirectory: 'Default' }))
+  t.mock.method(SharedChrome.prototype, 'importedSource', () => resource.resourceId)
+  const stop = t.mock.method(SharedChrome.prototype, 'revoke', async () => {})
+  await broker.revoke(resource)
+  assert.equal(stop.mock.callCount(), 1)
+}))
+
+test('revoking a different endpoint does not cancel a pending browser permission', async t => withTempWorkspace(async home => {
+  const broker = new PermissionBroker(join(home, 'permissions.json'))
+  t.after(() => broker.close())
+  const request = broker.request.bind(broker)
+  const queued = Promise.withResolvers<void>()
+  t.mock.method(broker, 'request', async (...args: Parameters<typeof request>) => {
+    const result = request(...args)
+    queued.resolve()
+    return result
+  })
+  const f = fixture(t, home, broker)
+  const opening = f.setup(f.session(), { action: 'attach', endpoint: 'http://localhost:9555' })
+  await queued.promise
+  const [prompt] = (await broker.snapshot()).pending
+  const other = request({ ...prompt, resourceId: 'a'.repeat(64) }, { projectId: 'project' })
+  await broker.revoke({ ...prompt, resourceId: 'a'.repeat(64) })
+  assert.equal(await other, false)
+  await broker.apply({ action: 'resolve', id: prompt.id, decision: 'once' })
+  assert.ok(JSON.parse(String(await opening)).instance)
+}))
+
+test('failed initial launch and probe never carry a one-time permission to another action', async t => withTempWorkspace(async home => {
+  const broker = new PermissionBroker(join(home, 'permissions.json'))
+  t.after(() => broker.close())
+  const requests = approvePrompts(t, broker, 'once')
+  const f = fixture(t, home, broker), owner = f.session()
+  t.mock.method(BrowserSetupTool.prototype, 'discover', async () => inventory(home))
+  let attempts = 0
+  t.mock.method(SharedChrome.prototype, 'ensure', async () => {
+    if (++attempts === 1) throw new Error('synthetic launch failure')
+    return 'ws://127.0.0.1:9555/devtools/browser/shared'
+  })
+  f.call.mock.mockImplementation(async () => 'Error: synthetic probe failure')
+  assert.match(String(await f.setup(owner, { action: 'connect' })), /synthetic launch failure/)
+  assert.match(String(await f.setup(owner, { action: 'connect' })), /synthetic probe failure/)
+  assert.equal(requests.mock.callCount(), 2)
+  assert.deepEqual(JSON.parse(String(await f.setup(owner, { action: 'list' }))).instances, [])
+  assert.match(String(await f.invoke(owner, {}, undefined, 'list_pages')), /no browser binding/)
 }))

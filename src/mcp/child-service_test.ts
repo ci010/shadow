@@ -31,3 +31,29 @@ test('Child MCP resolves local source, binds discovery and invocation to owner, 
   await assert.rejects(run({ ...call, binding: later.binding }), /binding unavailable/)
   assert.equal(actions.at(-1), 'disconnect')
 })
+
+test('Child checks inspected browser identity before launch and releases only after the last binding', async () => {
+  const config = { name: 'chrome-devtools', transport: 'stdio' as const }
+  const importedSource = 'b'.repeat(64)
+  let launches = 0, releases = 0
+  const service = new ChildMcpService(async () => ({ config, importedSource,
+    release: async () => { releases++ },
+    managed: async () => ({ config, connection: {
+      connect: async () => { launches++ }, disconnect: async () => {},
+      listTools: async () => [{ name: 'list_pages', description: 'fixture', inputSchema: { type: 'object' } }],
+      callTool: async () => 'synthetic',
+    } }),
+  }))
+  const run = (args: unknown) => service.execute({ version: 2, operation: CHILD_MCP_OPERATION, jobId: 'job', idempotencyKey: 'key', turnId: 'turn', nodeId: 'child', projectScope: 'project', sessionId: 'session', workdirId: 'workdir', createdAt: '', deadlineAt: '', args }, new AbortController().signal)
+  assert.equal(JSON.parse(await run({ action: 'inspect-browser' })).importedSource, importedSource)
+  const init = { action: 'initialize', source: config.name }
+  await assert.rejects(run(init))
+  await assert.rejects(run({ ...init, expectedProfileKey: 'a'.repeat(64) }), /profile mismatch/)
+  assert.equal(launches, 0)
+  const { binding } = JSON.parse(await run({ ...init, expectedProfileKey: importedSource }))
+  await run({ ...init, expectedProfileKey: importedSource })
+  await run({ action: 'release', binding })
+  assert.equal(releases, 0)
+  await service.reset()
+  assert.equal(releases, 1)
+})

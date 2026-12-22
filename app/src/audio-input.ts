@@ -1,6 +1,13 @@
 import { desktopMediaBridge } from './io/desktop.ts'
+import { mobileCaptureIssue } from './io/mobile-policy.ts'
+import { captureIssue, noteMediaUse, onMediaBlock } from './media-permissions.ts'
 import { createUuid } from './uuid.ts'
 import { AudioSignalMeter, resampleMono } from './audio-signal.ts'
+
+function checkMicrophone() {
+  const issue = mobileCaptureIssue([{ kind: 'microphone' }]) ?? captureIssue(['microphone'])
+  if (issue) throw new Error(issue)
+}
 
 export interface AudioStatus {
   asr: { ready: boolean; route: 'local' | 'remote'; target?: string; model?: string; routeToken?: string }
@@ -28,6 +35,7 @@ export function pcmWav(samples: Float32Array, sampleRate: number): Blob {
 }
 
 export interface CaptureOptions {
+  onBlocked?: (message: string) => void
   onLevel?: (level: number) => void
   /** Actual-rate mono Float32 blocks. Consumer must resample before PCM16 ingress. */
   onSamples?: (samples: Float32Array, sampleRate: number) => void
@@ -42,6 +50,7 @@ export interface MicrophonePreparation {
   cancel(): void
 }
 export function prepareMicrophone(): MicrophonePreparation {
+  checkMicrophone()
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) throw new Error('Microphone requires a supported browser and secure context.')
   const bridge = desktopMediaBridge()
   if (window.shadowDesktop && !bridge) throw new Error('This desktop build lacks trusted microphone grants. Update the desktop app.')
@@ -57,12 +66,14 @@ export function prepareMicrophone(): MicrophonePreparation {
   const cancel = () => {
     if (cancelled) return
     cancelled = true
+    unsubscribe()
     void context.close().catch(() => {})
     // Also revoke after a late IPC acknowledgement; cancellation cannot leave a
     // grant behind if arm was queued when the component was hidden or unmounted.
     void bridge?.revoke({ runId }).catch(() => {})
     void grant.then(() => bridge?.revoke({ runId })).catch(() => {})
   }
+  const unsubscribe = onMediaBlock(['microphone'], cancel)
   const ready = Promise.all([grant.then(value => { expiresAt = value?.expiresAt ?? Infinity }), context.resume()]).then(() => {
     if (cancelled || expiresAt <= Date.now()) throw new Error('Microphone reservation expired or cancelled')
   }).catch(error => { cancel(); throw error })
@@ -85,7 +96,7 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
   const chunks: Float32Array[] = [], meter = new AudioSignalMeter(context.sampleRate)
   const cleanup = () => {
     if (closed) return
-    closed = true; flush?.(); flush = undefined
+    closed = true; unsubscribe(); flush?.(); flush = undefined
     processor?.disconnect(); source?.disconnect(); sink?.disconnect()
     if (typeof AudioWorkletNode !== 'undefined' && processor instanceof AudioWorkletNode) { processor.port.onmessage = null; processor.port.close() }
     else if (processor) (processor as ScriptProcessorNode).onaudioprocess = null
@@ -93,6 +104,10 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
     prepared.cancel()
     signal?.removeEventListener('abort', cleanup); options.onLevel?.(0)
   }
+  const unsubscribe = onMediaBlock(['microphone'], message => {
+    cleanup()
+    options.onBlocked?.(message)
+  })
   signal?.addEventListener('abort', cleanup, { once: true })
   const collect = (samples: Float32Array) => {
     if (closed || length >= context.sampleRate * 60) return
@@ -102,16 +117,21 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
     options.onLevel?.(level); options.onSamples?.(data, context.sampleRate)
   }
   try {
+    checkMicrophone()
     await prepared.claim()
+    checkMicrophone()
     if (closed || signal?.aborted) { signal?.throwIfAborted(); throw new Error('Recording cancelled') }
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
     // Cancellation while the permission dialog is pending must stop late tracks.
     if (closed || signal?.aborted) { stream.getTracks().forEach(track => track.stop()); signal?.throwIfAborted(); throw new Error('Recording cancelled') }
+    checkMicrophone()
+    noteMediaUse(['microphone'])
     source = context.createMediaStreamSource(stream)
     if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       try {
         await context.audioWorklet.addModule(new URL('./audio-capture-worklet.js?no-inline', import.meta.url).href)
         signal?.throwIfAborted()
+        if (closed) throw new Error('Recording cancelled')
         processor = new AudioWorkletNode(context, 'shadow-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] })
         processor.port.onmessage = event => { if (event.data.stopped) flush?.(); else if (event.data.samples instanceof Float32Array) collect(event.data.samples) }
       } catch (error) { signal?.throwIfAborted(); if (closed) throw error /* unsupported worklet: use fallback below */ }

@@ -623,6 +623,23 @@ test('ordinary and managed MCP cross the authenticated Child protocol and releas
   const { readChildMcpConfig, resolveChildMcpSource, resolveChildManagedMcpGrant } = await import('../mcp/child-config.ts')
   const { join } = await import('node:path')
   const { McpConnection } = await import('../mcp/client.ts')
+  const { PermissionBroker, setPermissionBroker } = await import('../permissions/broker.ts')
+  const approvals: string[] = []
+  class FixtureBroker extends PermissionBroker {
+    override async request(...args: Parameters<InstanceType<typeof PermissionBroker>['request']>) {
+      const pending = super.request(...args)
+      const [prompt] = (await this.snapshot()).pending
+      if (prompt) {
+        assertEquals(prompt.deviceId, auth.nodeId)
+        assertEquals(prompt.requestedBy, 'fixture')
+        approvals.push(prompt.capability)
+        await this.apply({ action: 'resolve', id: prompt.id, decision: 'allow' })
+      }
+      return pending
+    }
+  }
+  setPermissionBroker(new FixtureBroker(join(storage, 'permissions.json')))
+  t.after(() => setPermissionBroker(undefined))
   const script = join(directory, 'fixture.mjs')
   await writeFile(script, `
     import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -669,7 +686,7 @@ test('ordinary and managed MCP cross the authenticated Child protocol and releas
       resolveChildManagedMcpGrant(grants, auth.credentialId, job, source, [{ workdirId, rootPath: directory }])
       const config = { name: source, transport: 'stdio' as const }
       const browser = source === 'chrome-devtools'
-      return { config, managed: async () => ({ config, receipt: { status: 'ready' }, connection: {
+      return { config, profileKey: browser ? 'a'.repeat(64) : undefined, managed: async () => ({ config, receipt: { status: 'ready' }, connection: {
         connect: async () => { managedCalls.push(`${source}:connect`) },
         disconnect: async () => { managedCalls.push(`${source}:disconnect`) },
         listTools: async () => browser ? [
@@ -736,9 +753,10 @@ test('ordinary and managed MCP cross the authenticated Child protocol and releas
   assertEquals(actions, ['initialize', 'call', 'release', 'disconnect', 'initialize', 'call', 'release', 'disconnect'])
   assertEquals(String(await invoke({ source: 'chrome-devtools', args: {} })).includes('unavailable'), true)
   const setup = (args: Record<string, unknown>) => invoke({ name: 'browser_setup', args })
-  assertEquals(JSON.parse(String(await setup({ action: 'discover' }))).profile, { approved: true, mode: 'managed' })
+  assertEquals(JSON.parse(String(await setup({ action: 'discover' }))).profile, { approved: true, mode: 'managed', profileKey: 'a'.repeat(64) })
   assertEquals(managedCalls.length, 0)
   const opened = JSON.parse(String(await setup({ action: 'connect' })))
+  assertEquals(approvals, ['browser.managed-profile'])
   assertEquals(opened.ready, true)
   assertEquals(opened.pages, 'Child pages')
   assertEquals(opened.tools.map((tool: { name: string }) => tool.name), ['chrome-devtools__list_pages', 'chrome-devtools__snapshot'])
@@ -750,6 +768,7 @@ test('ordinary and managed MCP cross the authenticated Child protocol and releas
   desktopApproved = true
   assertEquals(String(await invoke({ source: 'agent-desktop', args: {} })).includes('agent-desktop__screenshot'), true)
   const screenshot = await invoke({ name: 'agent-desktop__screenshot', args: {} })
+  assertEquals(approvals, ['browser.managed-profile', 'desktop.control'])
   assertEquals(typeof screenshot === 'object' && screenshot.content.some(part => part.type === 'image_url'), true)
   desktopApproved = false
   assertEquals(String(await invoke({ name: 'agent-desktop__screenshot', args: {} })).includes('not approved'), true)

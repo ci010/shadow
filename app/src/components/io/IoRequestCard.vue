@@ -33,7 +33,7 @@
         <label :for="`${controlId}-${source.id}`">{{ t('Input level') }}</label>
         <IoInputLevel :id="`${controlId}-${source.id}`" :levels="live?.execution.captures?.levels" :source-id="source.id" />
       </div>
-      <IoMedia v-for="source in videos" :key="source.id" :stream="live?.execution.captures?.streams.get(source.id)" :label="t('{kind} preview', { kind: source.kind })" />
+      <IoMedia v-for="source in videos" :key="source.id" :stream="live?.execution.captures?.streams.get(source.id)" :label="t('{kind} preview', { kind: sourceCaptureLabel(source) })" />
       <IoCaptureTime class="capture-time" :started-at="run.startedAt" :limit="durationLabel" />
     </div>
 
@@ -52,7 +52,7 @@
       <template v-if="phase === 'ready' || phase === 'awaiting_consent'">
         <button v-if="connectionError && !unsupportedCapture" type="button" class="request-button primary" :disabled="busy || otherActive" @click="bridge?.actions.value?.prepare(run, base)">{{ t('Retry connection') }}</button>
         <button v-else type="button" class="request-button primary" :disabled="!!unsupportedCapture || busy || phase !== 'ready' || otherActive" @click="bridge?.actions.value?.start(run.id, base, { ...inputs })">
-          <span v-if="busy" class="i-lucide-loader-circle loading-icon" aria-hidden="true" />{{ unsupportedCapture ? t('Unavailable on mobile') : busy ? t('Preparing…') : startLabel }}
+          <span v-if="busy" class="i-lucide-loader-circle loading-icon" aria-hidden="true" />{{ unsupportedCapture && mobileCaptureRestricted() ? t('Unavailable on mobile') : busy ? t('Preparing…') : startLabel }}
         </button>
         <button type="button" class="request-button quiet" :disabled="busy" @click="bridge?.actions.value?.cancel(run, base, true)">{{ t('Not now') }}</button>
       </template>
@@ -94,11 +94,12 @@
 
 <script setup lang="ts">
 import UiSelect from '../UiSelect.vue'
+import { captureIssue, captureKinds } from '../../media-permissions.ts'
 import { t } from '../../i18n.ts'
 import { computed, inject, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { IO_MAX_BUFFER_BYTES, IO_TERMINAL, type IoArtifact, type IoRun } from '../../../../src/io/contracts.ts'
 import { ioBridgeKey, ioRunKey } from '../../io/bridge.ts'
-import { listAudioInputs, sourceCaptureLabel } from '../../io/adapters.ts'
+import { captureStartLabel, listAudioInputs, sourceCaptureLabel } from '../../io/adapters.ts'
 import { playableMime } from '../../io/execution.ts'
 import { apiUrl } from '../../api-url.ts'
 import { useMobileResources } from '../../mobile-resources.ts'
@@ -117,7 +118,7 @@ const live = computed(() => {
   return execution?.run.id === props.run.id && bridge?.executionBase.value === props.base ? { execution } : undefined
 })
 const run = computed(() => live.value ? { ...live.value.execution.run } : props.run)
-const unsupportedCapture = computed(() => mobileCaptureIssue(run.value.definition.sources))
+const unsupportedCapture = computed(() => mobileCaptureIssue(run.value.definition.sources) ?? captureIssue(captureKinds(run.value.definition.sources)))
 const phase = computed(() => live.value?.execution.phase === 'closed' ? run.value.status : live.value?.execution.phase ?? run.value.status)
 const terminal = computed(() => IO_TERMINAL.has(run.value.status))
 const busy = computed(() => bridge?.busy.value === ioRunKey(props.base, run.value.id))
@@ -135,7 +136,7 @@ const recordingMedia = computed(() => microphones.value.length > 0 || videos.val
 const nodes = computed(() => live.value?.execution.nodes ?? run.value.ui ?? run.value.definition.ui)
 const sourceNames = computed(() => run.value.definition.sources.map(sourceCaptureLabel).join(', '))
 const icon = computed(() => microphones.value.length ? 'i-lucide-mic' : videos.value.length ? 'i-lucide-video' : 'i-lucide-paperclip')
-const startLabel = computed(() => microphones.value.length ? t('Record audio') : videos.value.some(source => source.kind === 'screen') ? t('Share screen') : videos.value.length ? t('Start camera') : run.value.definition.sources.some(source => source.kind === 'file') ? t('Choose file') : t('Provide input'))
+const startLabel = computed(() => captureStartLabel(run.value.definition.sources))
 const status = computed(() => terminal.value ? run.value.status === 'completed' ? t('Complete') : run.value.status === 'denied' ? t('Not shared') : run.value.status === 'cancelled' ? t('Cancelled') : t('Could not finish')
   : busy.value ? t('Connecting') : phase.value === 'ready' ? t('Your turn') : phase.value === 'recording' ? recordingMedia.value ? t('Recording') : t('Collecting input') : phase.value === 'processing' ? t('Processing') : phase.value === 'starting' ? t('Starting') : phase.value === 'draining' ? t('Finishing') : t('Waiting'))
 const time = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
@@ -170,6 +171,7 @@ async function selectDevice(id: string, event: Event) {
     deviceError.value = `${cause instanceof Error ? cause.message : String(cause)}${phase.value === 'recording' ? t(' The previous input is still selected.') : ''}`
   } finally { switching.value[id] = false; if (!disposed) void refreshDevices() }
 }
+watch(unsupportedCapture, issue => { if (!issue) void refreshDevices() })
 watch(phase, value => { if (value === 'recording') void refreshDevices() })
 onMounted(() => { void refreshDevices(); if (!mobileCaptureRestricted()) navigator.mediaDevices?.addEventListener('devicechange', refreshDevices) })
 

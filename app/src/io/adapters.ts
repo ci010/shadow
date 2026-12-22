@@ -1,4 +1,5 @@
 import { t } from '../i18n.ts'
+import { captureIssue, captureKinds, noteMediaUse, onMediaBlock } from '../media-permissions.ts'
 import { enumLabel } from '../display-labels.ts'
 import { IO_MAX_BUFFER_BYTES, IO_MAX_CHUNK_BYTES, type IoCapability, type IoPacket, type IoSource } from '../../../src/io/contracts.ts'
 import { encodeBytes, ResourceScope } from './transport.ts'
@@ -8,6 +9,15 @@ export function sourceCaptureLabel(source: IoSource): string {
   if (source.kind === 'camera' && source.audio) return t('camera + microphone')
   if (source.kind === 'screen' && source.audio) return t('screen + system/screen audio (OS-dependent)')
   return enumLabel(source.kind)
+}
+
+export function captureStartLabel(sources: readonly IoSource[]): string {
+  const kinds = captureKinds(sources)
+  if (kinds.length > 1) return t('Start capture')
+  if (kinds[0] === 'microphone') return t('Record audio')
+  if (kinds[0] === 'screen') return t('Share screen')
+  if (kinds[0] === 'camera') return t('Start camera')
+  return sources.some(source => source.kind === 'file') ? t('Choose file') : t('Provide input')
 }
 
 export function browserIoCapabilities(): IoCapability[] {
@@ -39,6 +49,8 @@ export interface CaptureOptions { audioInputDevices?: Readonly<Record<string, st
 
 export async function listAudioInputs(): Promise<Array<{ deviceId: string; label: string }>> {
   if (mobileCaptureRestricted()) throw new Error(t(MOBILE_CAPTURE_UNAVAILABLE))
+  const issue = captureIssue(['microphone'])
+  if (issue) throw new Error(issue)
   const devices = await navigator.mediaDevices.enumerateDevices()
   return devices.filter(device => device.kind === 'audioinput' && device.deviceId !== '')
     .map(device => ({ deviceId: device.deviceId, label: device.label }))
@@ -82,7 +94,8 @@ function pickFile(source: IoSource, scope: ResourceScope): Promise<File> {
 
 /** Must be called directly within the trusted Start click, before any await/RPC. */
 export function acquireIoSources(sources: IoSource[], options: CaptureOptions = {}): CaptureSet {
-  const issue = mobileCaptureIssue(sources)
+  const kinds = captureKinds(sources)
+  const issue = mobileCaptureIssue(sources) ?? captureIssue(kinds)
   if (issue) throw new Error(issue)
   for (const [id, deviceId] of Object.entries(options.audioInputDevices ?? {})) {
     if (typeof deviceId !== 'string') throw new TypeError(t('Audio input device IDs must be strings.'))
@@ -101,6 +114,10 @@ export function acquireIoSources(sources: IoSource[], options: CaptureOptions = 
   let queued = 0
   let stopping = false
   let captureFail: ((error: Error) => void) | undefined
+  if (kinds.length) scope.add(onMediaBlock(kinds, message => {
+    scope.close()
+    captureFail?.(new Error(message))
+  }))
   const cancelled = () => new DOMException(t('Microphone switch was cancelled or superseded.'), 'AbortError')
   const stopStream = (stream: MediaStream) => { for (const track of stream.getTracks()) if (track.readyState !== 'ended') track.stop() }
   const audioTrack = (stream: MediaStream) => stream.getAudioTracks()[0]
@@ -139,6 +156,10 @@ export function acquireIoSources(sources: IoSource[], options: CaptureOptions = 
       ? navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: source.width ?? 640 }, height: { ideal: source.height ?? 360 }, frameRate: { max: 15 } }, audio: !!source.audio })
       : navigator.mediaDevices.getUserMedia(source.kind === 'microphone' ? { audio: audioConstraints(options.audioInputDevices?.[source.id]), video: false } : { video, audio: !!source.audio })
     return request.then(stream => {
+      const required = captureKinds([source])
+      const blocked = captureIssue(required)
+      if (blocked) { stopStream(stream); throw new Error(blocked) }
+      if (!scope.closed && !stopping) noteMediaUse(required)
       const route = audioRoutes.get(source.id)
       if (route) {
         if (scope.closed || stopping) { stopStream(stream); throw new Error(t('Capture was cancelled.')) }
@@ -176,6 +197,8 @@ export function acquireIoSources(sources: IoSource[], options: CaptureOptions = 
       const generation = ++route.generation
       await ready
       if (scope.closed || stopping || generation !== route.generation) throw cancelled()
+      const restriction = captureIssue(['microphone'])
+      if (restriction) throw new Error(restriction)
       let replacement: MediaStream
       try {
         replacement = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(deviceId), video: false })
@@ -187,6 +210,8 @@ export function acquireIoSources(sources: IoSource[], options: CaptureOptions = 
       let actualId: string
       try {
         if (scope.closed || stopping || generation !== route.generation) throw cancelled()
+        const issue = captureIssue(['microphone'])
+        if (issue) throw new Error(issue)
         const track = audioTrack(replacement)
         if (!track || track.readyState === 'ended') throw new Error(t('Selected microphone did not provide a live audio track.'))
         actualId = selectedId(replacement, deviceId)

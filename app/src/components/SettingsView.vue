@@ -20,6 +20,7 @@
         <WebSearchSettings v-if="section === 'web-search'" :api-base="apiBase" />
         <ProxySettings v-if="section === 'proxy'" :api-base="apiBase" />
         <LiveConnectionSettings v-if="section === 'live-connection'" />
+        <PermissionSettings v-if="active && section === 'permissions'" :key="apiBase" :api-base="apiBase" />
         <SoundSettings v-if="section === 'sounds'" />
         <section v-if="section === 'language'" aria-labelledby="language-settings-title">
           <h2 id="language-settings-title">{{ t('Language') }}</h2>
@@ -47,6 +48,7 @@ import CompactionSettingsForm from './CompactionSettingsForm.vue'
 import WebSearchSettings from './WebSearchSettings.vue'
 import ProxySettings from './ProxySettings.vue'
 import LiveConnectionSettings from './LiveConnectionSettings.vue'
+import PermissionSettings from './PermissionSettings.vue'
 import SoundSettings from './SoundSettings.vue'
 import LanguageSelector from './LanguageSelector.vue'
 import { t } from '../i18n.ts'
@@ -61,6 +63,7 @@ const sections = computed(() => [
   { id: 'models', get label() { return t('Models') }, icon: 'i-lucide-sliders-horizontal' },
   { id: 'web-search', get label() { return t('Web search') }, icon: 'i-lucide-search' },
   { id: 'proxy', get label() { return t('Proxy') }, icon: 'i-lucide-network' },
+  { id: 'permissions', get label() { return t('Permissions') }, icon: 'i-lucide-shield-check' },
   { id: 'sounds', get label() { return t('Sounds') }, icon: 'i-lucide-volume-2' },
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },

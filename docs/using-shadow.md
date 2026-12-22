@@ -54,6 +54,35 @@ stage checks the provider connection instead of treating the former information
 page as completed authentication. An older Desktop without the provider-setup
 runtime command must be updated; setup does not silently skip the connection.
 
+## Permissions
+
+Open **App settings > Permissions** to review browser, desktop and clipboard
+requests, change a resource to **Allow**, **Ask** or **Block**, see recent
+activity, or reset these decisions. The authenticated owner UI handles prompts;
+an agent message, a tool argument or a prior chat answer is not an approval.
+
+- **Always allow** remembers the exact device and resource across sessions and
+  Main restarts. The prompt states whether it covers all Projects or only one.
+  A browser copy, control of a live browser, and transfer between devices are
+  distinct resources. Projects do not share managed browser instances.
+- **Allow once** applies only to the initiating operation. Concurrent requests
+  for the same resource share one prompt, not the one-time approval. **Dismiss**
+  does not save a decision. **Block** persists without repeat prompts until you
+  change it. A dismissed or expired request never grants permission.
+- Changing to Ask or Block withdraws access; it does not undo previous actions
+  or erase retained browser data. Under **Retained browser copies**, delete an
+  individual released Main copy after confirmation. Active copies and copies
+  without a verified release (including older copies) remain protected. Reset
+  does not remove copies. Recent activity is limited to the current Main run.
+- **Device access** applies locally to the current client. Start recording or
+  open the camera yourself. Remembering a choice never starts capture. Block
+  stops ongoing capture. Browser and operating system permission checks still
+  apply, and screen sharing still requires choosing a source each time.
+
+These controls govern Shadow's built-in integrations, not arbitrary code running
+with the operating system user's permissions. They do not enable disabled tools,
+replace Child device grants, or approve consequential changes in other apps.
+
 ## Desktop applications
 
 In an authorized owning Web conversation, the assistant can initialize the built-in

@@ -25,6 +25,9 @@ clipboard results may reach the configured model and persisted tool history;
 do not promise transient/redacted observations. Avoid collecting unrelated
 private content. Do not copy secrets into logs, messages or artifacts.
 
+Shadow handles desktop and clipboard read permissions per device. Do not ask
+again in chat for the same access. If blocked, stop and explain where to change
+access (Settings → Permissions); do not switch devices or use another route.
 Host-device authorization and agent-role tool permissions still apply. The source
 requires its owning Web conversation. For a selected Child workdir on an approved
 paired Child device, initialize `agent-desktop` the same way; it runs on that

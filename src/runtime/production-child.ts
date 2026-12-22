@@ -139,7 +139,8 @@ export async function startProductionChildRuntime(
       const browser = browsers.get(root)
       const choice = browser?.selectedChoice()
       if (browser?.importedSource() && choice) {
-        return { config: { name: source, transport: 'stdio' as const }, managed: async () => {
+        return { config: { name: source, transport: 'stdio' as const }, importedSource: browser.importedSource(),
+          release: () => browser.suspend(), managed: async () => {
           const adapter = bundledChromeAdapter()
           const endpoint = attachmentTarget(await browser.ensure(choice, signal))
           const config = { name: source, transport: 'stdio' as const, command: adapter.command, env: adapter.env, args: [...adapter.args, '--page-id-routing', ...endpoint.arguments] }
@@ -160,10 +161,11 @@ export async function startProductionChildRuntime(
       const config = { name: source, transport: 'stdio' as const }
       if (grant.browser) {
         const choice = grant.browser
-        return { config, managed: async () => {
+        const profileKey = createHash('sha256').update(JSON.stringify([choice.browser, choice.executablePath,
+          choice.userDataDir, choice.profileDirectory])).digest('hex')
+        return { config, profileKey, release: async () => { await browsers.get(root)?.suspend() }, managed: async () => {
           const adapter = bundledChromeAdapter()
-          let browser = browsers.get(root)
-          if (!browser) { browser = new SharedChrome(join(root, 'profiles')); browsers.set(root, browser) }
+          const browser = projectBrowser(root)
           const endpoint = attachmentTarget(await browser.ensure(choice, signal))
           const launch = { ...config, command: adapter.command, env: adapter.env,
             args: [...adapter.args, '--page-id-routing', ...endpoint.arguments] }

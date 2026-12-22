@@ -9,6 +9,7 @@ import { ToolNoEffectError, ToolOutcomeUnknownError, type ToolResult } from '../
 import type { SessionTools } from '../tools/registry.ts'
 import { verifyAgentDesktopAssets, agentDesktopDirectory } from '../../scripts/agent-desktop-integrity.ts'
 import { DesktopStdioTransport } from './transport.ts'
+import { withDesktopPermission } from '../permissions/device.ts'
 
 export const DESKTOP_DESCRIPTION = 'Official agent-desktop MCP v1.2.0. Broad logged-in-user desktop access: applications, screenshots, input, clipboard and application launch within host OS permissions; NOT isolated to a bound window and NOT excluding Shadow/browser windows. Use only task-relevant content, obtain existing consequence confirmations before consequential operations, and never replay an unknown outcome. Source initialization only discovers official tools. Guide: v:skills/computer-use.'
 
@@ -56,9 +57,9 @@ function desktopHomeDir(baseDir: string, scopeKey: string, id: string): string {
 export class DesktopConnection extends McpConnection {
   private desktopTransport?: DesktopStdioTransport
   constructor(config: McpServerConfig, private gate: DesktopDeviceGate,
-    private validate: (context: ExecutionContext) => void = () => {},
+    private validate?: (context: ExecutionContext) => void,
     private grace?: { eof: number; term: number }) { super(config) }
-  override validateContext(context: ExecutionContext): void { this.validate(context) }
+  override validateContext(context: ExecutionContext): void { this.validate?.(context) }
   override async disconnect(): Promise<void> {
     try {
       await super.disconnect()
@@ -82,9 +83,12 @@ export class DesktopConnection extends McpConnection {
     }
     authorize()
     // Capture this call's authority, not a mutable connection-level context.
-    return this.runTool(name, args, context.signal, authorize)
+    args = structuredClone(args)
+    return withDesktopPermission(context, name, args, signal => this.runTool(name, args, signal, authorize))
   }
   override async callTool(name: string, args: Record<string, unknown>, signal = new AbortController().signal): Promise<ToolResult> {
+    // Context-free calls are only for the Child's authenticated MCP service.
+    if (this.validate) throw new ToolNoEffectError('Desktop calls require the owning session context')
     return this.runTool(name, args, signal)
   }
   private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal, authorize: () => void = () => {}): Promise<ToolResult> {

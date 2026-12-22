@@ -1,3 +1,5 @@
+import { PermissionBroker, setPermissionBroker } from '../permissions/broker.ts'
+import { desktopResource } from '../permissions/device.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -56,6 +58,13 @@ if(m.method==='tools/call')reply(m.id,{content:[{type:'text',text:'synthetic com
   assert.deepEqual(cached.conn.config.args?.slice(-1), ['mcp'])
   const home = cached.conn.config.env?.AGENT_DESKTOP_HOME
   assert.ok(home && home.startsWith(join(root, 'dmcp')) && home.length - root.length < 40, `Expected compact desktop home under root/dmcp, got ${home}`)
+  const broker = new PermissionBroker(join(root, 'permissions.json'))
+  setPermissionBroker(broker)
+  t.after(() => setPermissionBroker(undefined))
+  const approval = broker.request(desktopResource('main', 'desktop.control'), { projectId: 'p' })
+  const [prompt] = (await broker.snapshot()).pending
+  await broker.apply({ action: 'resolve', id: prompt.id, decision: 'allow' })
+  assert.ok(await approval)
   const result = await new InvokeTool(importer).execute({ name: 'agent-desktop__desktop_snapshot', args: { scope: 'synthetic' } }, context)
   assert.match(JSON.stringify(result), /synthetic complete/)
   assert.match(JSON.stringify(result), /original/)

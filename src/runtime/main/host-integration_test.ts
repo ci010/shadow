@@ -164,6 +164,22 @@ test('real Main concurrently isolates Project folders, Home prompts, defaults, b
       runtime = await startMainRuntime(config, options)
       await runtime.ready
       assert.deepEqual(await json('/api/projects/default/status'), { state: 'ready' })
+      assert.equal((await fetch(base + '/api/permissions')).status, 401)
+      assert.deepEqual(await json('/api/permissions/pending'), { pending: [] })
+      const { permissionBroker } = await import('../../permissions/broker.ts')
+      const broker = permissionBroker()!
+      const resource = { capability: 'desktop.control' as const, deviceId: 'fixture-main', resourceId: 'fixture', label: 'Desktop' }
+      const first = broker.request(resource, { projectId: 'default' })
+      const peer = broker.request(resource, { projectId: 'other' })
+      await broker.snapshot()
+      const { pending } = await json<{ pending: { id: string }[] }>('/api/permissions/pending')
+      assert.equal(pending.length, 1)
+      const approval = { action: 'resolve', id: pending[0].id, decision: 'allow' }
+      await json('/api/permissions', 'POST', approval)
+      assert.deepEqual(await Promise.all([first, peer]), [true, true])
+      await json('/api/permissions', 'POST', approval, 409)
+      await json('/api/permissions', 'POST', { action: 'reset' })
+      assert.equal(await broker.decision(resource), 'ask')
       for (const name of retired) assert.equal(await readFile(join(projectHome, 'authoring', name), 'utf8'), `unparsed retired ${name}\n`)
       assert.equal((await fetch(base + '/projects/default/api/microapps')).status, 401)
       assert.deepEqual(await json('/projects/default/api/microapps'), { apps: [] })

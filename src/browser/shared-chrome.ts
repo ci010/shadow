@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { copyUserProfile, type ProfileCopyReport, type ProfileSource } from './profile-copy.ts'
 import { validateManagedBrowser, validateManagedExecutable, type ManagedBrowserName } from './managed-browsers.ts'
+import { markCopyClosed } from '../permissions/copies.ts'
 import { attachmentTarget } from './session-browsers.ts'
 
 export interface ManagedChromeChoice extends ProfileSource { browser: ManagedBrowserName; executablePath: string }
@@ -85,7 +86,9 @@ export class SharedChrome {
   private process?: ManagedChromeProcess
   private endpoint?: string
   private pending?: Promise<string>
-  private readonly lifetime = new AbortController()
+  private lifetime = new AbortController()
+  private stopping?: Promise<void>
+  private closed = false
   private importedIdentity?: string
   private initializeImported?: (endpoint: string, signal: AbortSignal) => Promise<void>
   private importFailure = false
@@ -182,10 +185,36 @@ export class SharedChrome {
     }
   }
 
-  /** Called only by Project lifecycle, not by session close/sleep/reset. Copies remain. */
-  async shutdown(): Promise<void> {
-    this.lifetime.abort(new Error('Project browser manager closed.'))
+  /** Child last-binding release; no copy retirement or reassignment. */
+  async suspend(): Promise<void> {
     await this.pending?.catch(() => {})
     await this.process?.stop()
+    if (this.process && !this.process.exited) throw new Error('Managed browser exit is unconfirmed.')
+    this.endpoint = undefined
+    this.process = undefined
+  }
+
+  /** Permanently release this copy. A subsequent grant starts a new generation. */
+  revoke(): Promise<void> {
+    if (this.stopping) return this.stopping
+    this.lifetime.abort(new Error('Project browser manager closed.'))
+    this.stopping = this.release().finally(() => { this.stopping = undefined })
+    return this.stopping
+  }
+
+  private async release(): Promise<void> {
+    await this.pending?.catch(() => {})
+    await this.process?.stop()
+    if (this.process && !this.process.exited) throw new Error('Managed browser exit is unconfirmed.')
+    if (this.directory && !this.importedIdentity) await markCopyClosed(this.storage, this.directory)
+    this.process = this.endpoint = this.choice = this.directory = this.report = undefined
+    this.initializeImported = this.importedIdentity = undefined
+    this.importFailure = false
+    if (!this.closed) this.lifetime = new AbortController()
+  }
+
+  shutdown(): Promise<void> {
+    this.closed = true
+    return this.revoke()
   }
 }

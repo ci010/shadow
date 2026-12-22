@@ -39,6 +39,8 @@
           </button>
       </Teleport>
     </template>
+    <PermissionPrompt v-if="isMain && (!mobileSession || mobileSession.view.value === 'connected')" :key="resolvedBase"
+      :api-base="resolvedBase" @resolved="permissionRevision++" />
     <div class="app-shell" :inert="mobile.enabled.value && mobile.menuOpen.value">
 
     <main class="app-main">
@@ -92,6 +94,8 @@ import { createProviderSetupClient, type ProviderSetupStatus } from './provider-
 import DesktopFrame from './DesktopFrame.vue'
 import MobileChrome from './components/MobileChrome.vue'
 import { provideMobileChrome } from './composables/useMobileChrome.ts'
+import PermissionPrompt from './components/PermissionPrompt.vue'
+import { permissionRevisionKey } from './permissions.ts'
 import SettingsView from './components/SettingsView.vue'
 import ConnectionStatus from './components/ConnectionStatus.vue'
 import IoHost from './components/io/IoHost.vue'
@@ -112,6 +116,8 @@ const mobile = provideMobileChrome()
 const mobilePageTitles: Record<string, string> = { get 'project-board'() { return t('Board') }, get 'project-workflows'() { return t('Workflows') }, get chat() { return t('Chat') }, get projects() { return t('Projects') }, get nodes() { return t('Nodes') }, get usage() { return t('Usage') }, get settings() { return t('Settings') }, get 'project-settings'() { return t('Project settings') }, get spans() { return t('Spans') }, get logs() { return t('Logs') } }
 const mobilePageTitle = computed(() => mobilePageTitles[String(route.name)] ?? 'Shadow')
 watch(() => route.fullPath, () => { mobile.menuOpen.value = false })
+const permissionRevision = ref(0)
+provide(permissionRevisionKey, permissionRevision)
 const ioBridge = createIoBridge()
 provide(ioBridgeKey, ioBridge)
 const router = useRouter()

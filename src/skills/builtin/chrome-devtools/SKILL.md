@@ -16,9 +16,9 @@ standalone recorder merely to collect missing task input.
 
 ## When the workdir is on Child
 
-Use `invoke_tool` with `name: "browser_setup"` and `args: {action: "discover"}`
-to check the selected Child's managed-profile grant, then `connect` to bind and
-verify pages. The Child operator must explicitly provision the approved profile
+Use `invoke_tool` with `name: "browser_setup"` and `args: {action: "connect"}`
+to check native permission and verify pages on the selected Child. For inventory
+only use `discover`. The Child operator must explicitly provision the approved profile
 before connecting; the profile copy and browser run on Child. Do not request
 Main paths, remote path overrides, `attach`, or `autoConnect`. Use the returned
 Chrome tool names, the `instance` when specified, and explicit `pageId` for
@@ -56,10 +56,13 @@ as connected. Multiple bindings require an explicit instance; never silently pic
 Reusing a binding grants no extra tool authority. Sessions share browser-wide pages,
 not owned tabs. No automatic fallback to a human browser is permitted.
 
-With no binding or approved choice, connect returns `needs-selection` and discovery
-candidates without copying or launching. Even one candidate does not authorize copying.
-After approved initial `managed` setup (or explicitly approved compatibility setup),
-call connect to verify the real browser connection.
+With no binding or Project choice, Shadow checks current inventory for exactly one
+previously allowed profile. A sole candidate can trigger a native permission prompt;
+selection alone never authorizes copying. Otherwise connect returns `needs-selection`
+without copying or launching. Ask only to disambiguate candidates, never for permission
+in chat. After explicit `managed`, `attach` or `autoConnect`, call connect to verify pages.
+Honor a denial; do not retry or switch targets to get around it. One-time access lasts
+only for that binding. Revocation invalidates bindings but does not erase retained data.
 
 ## Choose the source profile explicitly
 
@@ -84,8 +87,8 @@ Reuse an existing Project choice first (connect with no selectors). Otherwise ch
 the user's browser/installation and match their stated profile name. Unique candidates
 are selected automatically. Ask which profile name only when multiple candidates are
 ambiguous; never silently choose Default or last-used. If multiple browsers are installed,
-use the user's stated brand or clarify that choice. Confirm copying and browser-wide
-sharing by permitted Project sessions, without repeatedly asking for known choices.
+use the user's stated brand or clarify that choice. Shadow handles permission for
+copying and browser-wide sharing by permitted Project sessions.
 Standard Chrome, Edge, Brave and Chromium brand/channel pairs are validated on
 Windows/macOS/Linux. Never cross-import another browser/channel profile. Custom,
 portable, Snap/Flatpak or other CDP apps require explicitly approved attach.
@@ -196,7 +199,7 @@ invoke_tool({ name: "browser_setup", args: { action: "close", instance: "<id>" }
 ```
 
 Binding choices are intentionally session-only: list retains them until
-close/sleep/reset; afterwards reconnect explicitly using the previously approved choice if still applicable; do not repeat OS setup unless Chrome requests it. Reconfirm if the target or access scope changes. Sleep/reset/close only
+close/sleep/reset; afterwards reconnect explicitly using the previously approved choice if still applicable; do not repeat OS setup unless Chrome requests it. Changed targets and scopes require separate native permission. Sleep/reset/close only
 disconnect MCP and forget bindings, never kill the user browser. Failed imports
 also disconnect. Startup import/preload arguments are fixed per binding and
 allow only reviewed telemetry/capability flags. Raw endpoint/profile/executable,

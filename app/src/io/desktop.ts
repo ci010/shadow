@@ -1,4 +1,5 @@
 import { t } from '../i18n.ts'
+import { captureKinds } from '../media-permissions.ts'
 import type { IoDefinition } from '../../../src/io/contracts.ts'
 import { MAX_MEDIA_CAPTURE_DURATION_MS, type DesktopMediaCaptureApi, type MediaCaptureCapability } from '../../../desktop/src/media-capture-contract.ts'
 import type {} from '../desktop-bootstrap.ts'
@@ -14,12 +15,7 @@ export function desktopMediaBridge(): DesktopMediaCaptureApi | undefined {
 }
 
 export function desktopCapabilities(definition: IoDefinition): MediaCaptureCapability[] {
-  const result = new Set<MediaCaptureCapability>()
-  for (const source of definition.sources) {
-    if (source.kind === 'microphone' || source.kind === 'camera' || source.kind === 'screen') result.add(source.kind)
-    if (source.kind === 'camera' && source.audio) result.add('microphone')
-  }
-  return [...result]
+  return captureKinds(definition.sources)
 }
 
 export function desktopSourceIssue(definition: IoDefinition): string | undefined {

@@ -1,3 +1,6 @@
+import { migrationResource } from './migration-consent.ts'
+import { createHash } from 'node:crypto'
+import type { PermissionResource } from '../permissions/contract.ts'
 import type { ManagedChromeChoice } from './shared-chrome.ts'
 import type { SessionTools } from '../tools/registry.ts'
 
@@ -6,8 +9,35 @@ export type BrowserTarget =
   | { mode: 'attach'; endpoint: string; arguments: string[] }
   | { mode: 'autoConnect'; channel: 'stable' | 'beta' | 'dev' | 'canary'; userDataDir?: string; arguments: string[] }
 
+// Never put executable paths, user labels, or CDP URLs in the permission store.
+function digest(...parts: string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
+export function managedResource(choice: ManagedChromeChoice): PermissionResource {
+  return {
+    capability: 'browser.managed-profile', deviceId: 'main',
+    resourceId: digest(choice.browser, choice.executablePath, choice.userDataDir, choice.profileDirectory),
+    label: `${choice.browser} · ${choice.profileDirectory} · managed browser`,
+  }
+}
+
+export function browserResource(target: BrowserTarget, projectId: string, imported?: string): PermissionResource {
+  if (target.mode === 'managed') {
+    if (!imported) return managedResource(target)
+    return migrationResource(projectId, 'main', imported)
+  }
+  const attach = target.mode === 'attach'
+  return {
+    capability: 'browser.live-attach', deviceId: 'main', projectId,
+    resourceId: attach ? digest(target.mode, target.endpoint) : digest(target.mode, target.channel, target.userDataDir ?? ''),
+    label: attach ? `Live browser · loopback port ${new URL(target.endpoint).port || 'default'}` : `Live Chrome · ${target.channel}`,
+  }
+}
+
 export interface BrowserInstance {
   id: string
+  permission: PermissionResource
   target: BrowserTarget
   tools: SessionTools
   owner: SessionTools
@@ -62,11 +92,19 @@ export class SessionBrowsers {
     return [...(this.owners.get(tools.dynamicOwner)?.values() ?? [])]
   }
 
-  create(tools: SessionTools, target: BrowserTarget): BrowserInstance {
+  private readonly active = new Set<BrowserInstance>()
+
+  async invalidate(matches: (permission: PermissionResource) => boolean): Promise<void> {
+    await Promise.all([...this.active].filter(instance => matches(instance.permission))
+      .map(instance => this.close(instance.owner, instance)))
+  }
+
+  create(tools: SessionTools, target: BrowserTarget, permission: PermissionResource): BrowserInstance {
     const instance: BrowserInstance = {
-      id: crypto.randomUUID(), target, tools: tools.dynamicOwner.createIsolated(),
+      id: crypto.randomUUID(), target, permission, tools: tools.dynamicOwner.createIsolated(),
       owner: tools.dynamicOwner, active: true, ready: false,
     }
+    this.active.add(instance)
     this.state(tools).set(instance.id, instance)
     this.instances.set(instance.tools, instance)
     return instance
@@ -96,7 +134,10 @@ export class SessionBrowsers {
   }
 
   private async dispose(instance: BrowserInstance): Promise<void> {
+    this.active.delete(instance)
     instance.active = false
+    instance.ready = false
+    instance.providerEndpoint = undefined
     await instance.tools.resetDynamicAndWait()
   }
 }

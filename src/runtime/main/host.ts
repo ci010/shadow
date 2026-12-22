@@ -4,6 +4,9 @@ import { UserPresence } from '../../sessions/presence.ts'
 import { createProjectDebugBridge } from '../../projects/debug-bridge.ts'
 import { measureStartupProfile, startupProjectOrdinal } from '../startup-profile.ts'
 import { appProxyPlugin } from '../../config/proxy-routes.ts'
+import { PermissionBroker, permissionBroker, setPermissionBroker } from '../../permissions/broker.ts'
+import { RetainedCopies } from '../../permissions/copies.ts'
+import { permissionPlugin } from '../../permissions/routes.ts'
 import { updateBackendNetwork } from '../../execution/network/backend.ts'
 import { Hono } from 'hono'
 import { configureInbox, InboxStore } from '../../inbox/store.ts'
@@ -145,6 +148,18 @@ export async function startProjectHost(
     delegated: request => !!directUi?.authorize(request) || mobileAccess.authorizeMain(request),
   })
   const authorize = (request: Request) => !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || authorizeOwner(request)
+  // One Main host per process owns the app policy across all Project runtimes.
+  if (permissionBroker()) throw new Error('Another Main permission owner is already active')
+  const permissions = new PermissionBroker(resolve(appPaths.devices, 'permissions.v1.json'))
+  setPermissionBroker(permissions)
+  const stopPermissions = () => {
+    permissions.close()
+    if (permissionBroker() === permissions) setPermissionBroker(undefined)
+  }
+  cleanup.push(stopPermissions)
+  const retainedCopies = new RetainedCopies(() => catalog.list().filter(p => !catalog.isDeleting(p.id))
+    .map(({ id }) => ({ id, home: projectPaths(hostHome, id).home })))
+  const permissionRoutes = permissionPlugin(permissions, retainedCopies, authorize)
   const presence = new UserPresence()
   const runtimes = new Map<string, ProjectRuntime>()
   const scopes = new Map<string, ReturnType<typeof createProjectScope>>()
@@ -313,7 +328,7 @@ export async function startProjectHost(
     if (c.req.header('Origin')) return c.json({ error: 'browser_access_not_allowed' }, 403)
     await next()
   })
-  registerGatewayRoutes(app, [mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
+  registerGatewayRoutes(app, [permissionRoutes, mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
     launchCredential, requireCredential: true, clientAddresses,
     delegatedViewer: { authorize: directUi.authorize, ownerSignal: directUi.ownerSignal,
       hasCredential: request => directUi!.hasCredential(request), allowsCrossOrigin: directDeviceUiPath, allowsCaptureBinding: directDeviceCapturePath },
@@ -393,6 +408,7 @@ export async function startProjectHost(
   let shutdownPromise: Promise<void> | undefined
   shutdown = () => shutdownPromise ??= (async () => {
     stopping = true
+    permissions.close()
     directUi?.close()
     realtimeHub.close()
     localControl.markStopping()
@@ -420,6 +436,7 @@ export async function startProjectHost(
     await clean(closeInbox)
     await clean(() => mainCluster.save())
     await clean(closeTelemetry)
+    stopPermissions()
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
   })()
   try {

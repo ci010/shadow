@@ -137,6 +137,7 @@ async function start(kind: typeof owner) {
     const drain = () => { if (!stream || !meter?.hasSignal) return; for (const samples of queued) stream.push(samples, rate); queued = [] }
     const prepared = preparation; preparation = undefined
     const recording = await recordMicrophone(controller.signal, {
+      onBlocked: message => { if (own === generation) { cancel(); error.value = message } },
       onLevel: value => { if (own === generation) level.value = value },
       onSamples: (samples, sampleRate) => {
         if (own !== generation || captureRoute || !props.sessionId) return

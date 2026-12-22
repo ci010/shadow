@@ -7,6 +7,7 @@ import { desktopCapabilities, desktopIoIssue, desktopMediaBridge, desktopSourceI
 import { decodeOutput, IoBudget, ioRequest } from './transport.ts'
 import { withinIoFinalization } from './lifecycle.ts'
 import { mobileCaptureIssue } from './mobile-policy.ts'
+import { captureIssue, onMediaBlock } from '../media-permissions.ts'
 
 export type IoGrant = IoCredentials
 export interface IoPreview { mime: string; url?: string; text?: string; bytes: number }
@@ -92,8 +93,12 @@ export class IoExecution {
 
   start(audioInputDevices: Record<string, string> = {}): Promise<void> {
     if (this.phase !== 'ready' || this.run.backendStatus !== 'ready') return Promise.reject(new Error(t('Connect a ready backend before starting input.')))
+    const kinds = desktopCapabilities(this.run.definition)
     const mobileIssue = mobileCaptureIssue(this.run.definition.sources)
     if (mobileIssue) return this.fail(new Error(mobileIssue))
+    const restriction = captureIssue(kinds)
+    if (restriction) return this.cancel('denied', restriction)
+    if (kinds.length) this.releasePolicy = onMediaBlock(kinds, message => { void this.cancel('denied', message) })
     this.audioInputDevices = { ...audioInputDevices }
     this.phase = 'starting'
     this.sourceDeadline = performance.now() + this.run.definition.limits.durationMs
@@ -336,7 +341,9 @@ export class IoExecution {
     })()
     return this.cancelling
   }
+  private releasePolicy?: () => void
   private releaseDevices() {
+    this.releasePolicy?.()
     clearTimeout(this.duration)
     this.captures?.close()
     this.captures?.streams.clear()
