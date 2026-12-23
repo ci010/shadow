@@ -3,6 +3,7 @@
   "Project subscriptions": "项目订阅",
   "Quote in new conversation": "引用到新会话",
   "Follow": "关注",
+  "Unfollow": "取消关注",
   "Following": "已关注",
   "Last read: {time}": "上次已读：{time}",
   "Could not sync member preferences.": "未能同步成员偏好。",

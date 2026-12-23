@@ -74,7 +74,11 @@
           <SessionHeading v-show="!mobileLayout" ref="sessionHeading" :key="activeSessionId" :api-base="apiBase" :session-id="activeSessionId"
             :name="conversationTitle" :run-title="dedicatedRunTitle(activeSession)" :project-name="projectName" :topic="activeSession?.topic" :physical-id="viewingPhysicalId" :revision="detailsRevision" :turn-revision="teamMode ? undefined : turnRevision"
             :hide-focus="hideRunFocus" :can-rename="memberWritable" @renamed="loadSessionList()"
-            :active="visible && chatRouteActive && !!activeSession" @workdir="currentWorkdir = $event" />
+            :active="visible && chatRouteActive && !!activeSession" @workdir="currentWorkdir = $event">
+            <template v-if="teamMode && !mobileLayout" #members>
+              <TeamSession :project="memberProject" :session="activeSessionId" :local-draft="ownDraft" />
+            </template>
+          </SessionHeading>
           <SegmentNavigation v-if="previousPhysicalId || viewingPhysicalId || automationConversation" :has-previous="viewingPhysicalId ? !!previousPhysicalId : canLoadOlder || !!automationConversation?.hasPrevious.value"
             :historical="!!viewingPhysicalId || !!automationConversation?.historical.value" :busy="loadingHistory || !!automationConversation?.loading.value" @previous="viewPreviousSegment"
             @next="viewNextSegment" @current="goBackToCurrentSegment">
@@ -87,7 +91,7 @@
             <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
           </button>
         </div>
-        <TeamSession v-if="teamMode && activeSessionId" :project="memberProject" :session="activeSessionId" :local-draft="ownDraft" />
+        <TeamSession v-if="teamMode && mobileLayout" class="mobile-member" :project="memberProject" :session="activeSessionId" :local-draft="ownDraft" />
         <DiagnosisDialog v-if="diagnosisOpen && diagnosisAvailable" :return-focus="diagnosisTrigger" @close="closeDiagnosis">
           <p v-if="diagnosisNavigation.error.value" class="composer-error" role="alert">{{ diagnosisNavigation.error.value }}</p>
           <SessionDiagnosis :id-prefix="embedded || managed ? paneId : undefined"

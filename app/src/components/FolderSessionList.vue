@@ -12,7 +12,7 @@
       :info-disabled="!showInfo"
       :label="session.label"
       :subtitle="sessionSubtitle?.(session)"
-      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
+      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${author(session) ? ` · ${t('Owner: {user}', { user: author(session) })} · ${t('Read-only')}` : session.isDirectChat ? '' : ' (read-only)'}`"
       :current="activeSessionId === session.sessionId ? 'page' : undefined"
       :title="[session.label, session.sessionId, session.description, session.completed ? t('Completed') : '', session.parentSessionId ? t('Parent: {parentSessionId}', { parentSessionId: session.parentSessionId }) : session.contextParentSessionId ? t('Forked from: {contextParentSessionId}', { contextParentSessionId: session.contextParentSessionId }) : ''].filter(Boolean).join('\n')"
       separate-toggle
@@ -24,12 +24,18 @@
       @select="$emit('select', session.sessionId)"
     >
       <template #default><SessionListItem :session="session" part="title" /></template>
-      <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" /></template>
+      <template v-if="sessionMetadata || (!rail && author(session))" #subtitle>
+        <span v-if="!rail && author(session)" class="member-line">
+          <MemberAvatar :user="author(session)!" :size="15" />
+          <span class="member-label">{{ author(session) }}</span>
+          <SessionListItem v-if="sessionMetadata" :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" />
+          <span v-else>{{ sessionSubtitle?.(session) }}</span>
+        </span>
+        <SessionListItem v-else-if="sessionMetadata" :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" />
+      </template>
       <template #icon><SessionListItem :session="session" part="icon" :stage="activityStage(session)" :has-background-tasks="hasBackgroundTasks(session)" :subagents="delegatedActivity(session)" /></template>
       <template #meta>
-        <span v-if="teamMode && !rail && sessionOwner(session.projectId, session.sessionId)" class="member-label">
-          {{ personal(session.projectId, session.sessionId).following ? '★ ' : '' }}{{ sessionOwner(session.projectId, session.sessionId) }}
-        </span>
+        <span v-if="teamMode && !rail && personal(session.projectId, session.sessionId).following" class="member-star" role="img" :aria-label="t('Following')">★</span>
         <WorkingWave v-if="isAnimating(session)" class="session-working-wave" />
         <span v-if="unread.get(session.sessionId)" class="reply-count" aria-hidden="true">{{ unread.get(session.sessionId) }}</span>
       </template>
@@ -43,6 +49,7 @@
       <template v-if="showInfo" #info="{ close }">
         <div class="session-info">
           <strong class="session-info-title">{{ projectLabel ? `${projectLabel} · ${session.label}` : session.label }}</strong>
+          <span v-if="author(session)">{{ t('Owner: {user}', { user: author(session) }) }}</span>
           <p v-if="session.description" class="session-info-description">{{ session.description }}</p>
           <div class="session-info-status">
             <span v-if="session.completed" class="session-info-completed"><span class="i-lucide-circle-check" aria-hidden="true" />{{ t('Completed') }}</span>
@@ -76,7 +83,9 @@
 <script setup lang="ts">
 import { isDisplayOnlyConversation } from '../discord-navigation.ts'
 import { t } from '../i18n.ts'
-import { canWriteSession, personal, sessionOwner, teamMode } from '../team.ts'
+import { canWriteSession, personal, otherOwner, teamMode } from '../team.ts'
+import MemberAvatar from './MemberAvatar.vue'
+const author = (session: SidebarSession) => otherOwner(session.projectId, session.sessionId)
 import { computed } from 'vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
@@ -134,7 +143,14 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 </script>
 
 <style scoped>
-.member-label { color: var(--c-text-secondary); max-width: 6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+.member-line { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.member-label { max-width: 38%; min-width: 2em; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.member-label::first-letter { text-transform: uppercase; }
+.member-line :deep(.session-metadata) { overflow: hidden; }
+.member-line :deep(.session-project-label) { max-width: none; }
+.member-line :deep(.project-mark) { display: none; }
+.member-line :deep(.session-metadata:not(:empty))::before { content: '·'; }
+.member-star { margin-inline: 3px; color: var(--c-amber); font-size: 14px; }
 .session-working-wave { color: var(--c-text-secondary); }
 .session-working-wave + .reply-count { margin-inline-start: 4px; }
 .folder-session-list { list-style: none; padding: 0; margin: 0; }

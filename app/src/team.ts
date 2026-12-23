@@ -87,6 +87,11 @@ export function sessionOwner(projectId: string | undefined, sessionId: string, d
   if (sessionId && draft === sessionId && (!state || !Object.hasOwn(state.owners, sessionId))) return
   return ownerFor(state, sessionId)
 }
+export function otherOwner(projectId: string | undefined, sessionId: string, draft = '') {
+  if (!teamMode) return
+  const owner = sessionOwner(projectId, sessionId, draft)
+  return owner === team.user ? undefined : owner
+}
 export function canWriteSession(projectId: string | undefined, sessionId: string, localDraft = '') {
   if (!teamMode || !sessionId) return true
   const state = states.get(projectId ?? '')
