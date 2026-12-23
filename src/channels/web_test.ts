@@ -78,8 +78,10 @@ test('live event envelopes and parallel tool IDs are forwarded only to the ownin
     }
     const responseContext = createResponseContext('turn', { kind: 'session', sessionId: 'web:peer' }, 'session', 'web')
     bus.emit('message.outbound', { event: 'response', channel: 'web', chatId: 'owner',
-      content: 'Exact final result', media: ['report.txt'], responseContext, done: true })
+      content: 'Exact final result', media: ['report.txt'], responseContext, done: true,
+      metadata: { mediaSource: 'MEDIA:report.txt\nExact final result' } })
     const payload = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    assert.equal(payload.mediaSource, 'MEDIA:report.txt\nExact final result')
     assert.deepEqual(payload.responseContext, responseContext)
     assert.equal(payload.content, 'Exact final result')
     assert.deepEqual(payload.media, ['report.txt'])

@@ -39,7 +39,7 @@ function extractMediaPath(value: string): string {
  * Parse `MEDIA:` directives out of `raw` content.
  * A directive consumes the rest of its line; code examples are never attachments.
  */
-export function parseMediaFromContent(raw: string): ParsedContent {
+export function parseMediaFromContent(raw: string, marker?: (path: string) => string): ParsedContent {
   const media = new Set<string>()
   const text = raw.replace(
     MEDIA_DIRECTIVE_PATTERN,
@@ -48,7 +48,7 @@ export function parseMediaFromContent(raw: string): ParsedContent {
       const path = extractMediaPath(value)
       if (!path) return match
       media.add(path)
-      return ''
+      return marker?.(path) ?? ''
     },
   ).replace(/^\s*\n|\n\s*$/g, '')
   return { text, media: media.size ? [...media] : undefined }

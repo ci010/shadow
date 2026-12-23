@@ -1055,6 +1055,7 @@ export abstract class BaseSession {
           replyTo: executionContext.platformMessageId,
           content: text,
           media,
+          ...(media && executionContext.channel === 'web' ? { metadata: { mediaSource: content } } : {}),
           done,
           ...(done && executionContext.channel === 'qq' ? { finalAnswer: true } : {}),
           usage: done ? responseUsage : undefined,

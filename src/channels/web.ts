@@ -62,6 +62,7 @@ function outboundPayload(msg: OutboundMessage) {
   return {
     event: msg.event ?? 'response', content: msg.content, done: msg.done ?? false,
     media: msg.media, usage: msg.usage, toolCall: msg.toolCall,
+    ...(typeof msg.metadata?.mediaSource === 'string' ? { mediaSource: msg.metadata.mediaSource } : {}),
     toolCallId: msg.toolCallId, toolName: msg.toolName,
     responseContext: msg.responseContext,
   }

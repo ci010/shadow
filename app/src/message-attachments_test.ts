@@ -34,6 +34,16 @@ test('inline MEDIA markers become deduplicated cards in both persisted and live 
   })
 })
 
+test('ordered rendering keeps code literal, groups consecutive media and appends only unplaced files', () => {
+  const source = 'Before `MEDIA:example`\nMEDIA:a.png\nMEDIA:a.png\nMEDIA:b.mp4\nAfter\n[file: a.png]'
+  const body = messageAttachments(source, ['extra.pdf', 'a.png'], true)
+  assert.deepEqual(body.parts, [
+    { text: 'Before `MEDIA:example`', paths: ['a.png', 'b.mp4'] },
+    { text: 'After', paths: ['extra.pdf'] },
+  ])
+  assert.equal(body.text, messageAttachments(source).text)
+})
+
 test('attachment labels and kinds support local paths and signed URLs without exposing query data', () => {
   assert.equal(attachmentName('https://example.test/media/Screen%20Recording.MP4?token=private'), 'Screen Recording.MP4')
   assert.equal(attachmentKind('https://example.test/media/Screen%20Recording.MP4?token=private'), 'video')

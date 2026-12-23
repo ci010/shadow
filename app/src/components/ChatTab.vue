@@ -212,14 +212,16 @@
               <GenerationPreview v-if="msg.liveView === 'draft'" :feed="generationFeed" />
               <template v-else>
               <div v-if="!msg.sessionSource && msg.role === 'user' && msg.senderName" class="chat-sender">{{ msg.senderName }}</div>
-              <MarkdownContent v-if="msg.attachmentBody.text" class="chat-content prose" :text="msg.attachmentBody.text" :render-content="renderMarkdown" />
+              <template v-for="(part, partIndex) in msg.attachmentBody.parts ?? [msg.attachmentBody]" :key="partIndex">
+                <MarkdownContent v-if="part.text" class="chat-content prose" :text="part.text" :render-content="renderMarkdown" />
+                <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
+              </template>
               <div
                 v-if="isDirectChat && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
               </div>
-              <MessageAttachments :paths="msg.attachmentBody.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               <div
                 v-if="followUpOptions(msg)"
                 class="ask-options"
@@ -1802,6 +1804,7 @@ interface ChatMsg {
   toolCall?: { name: string; arguments: Record<string, unknown> }
   usage?: CostUsage & { promptTokens: number; completionTokens: number; totalTokens: number }
   media?: string[]
+  attachmentBody?: ReturnType<typeof messageAttachments>
   options?: string[]
   /** Round-trippable reasoning (DeepSeek). */
   reasoningContent?: string
@@ -1949,7 +1952,7 @@ function returnToLatest(): void {
 }
 
 const displayMessages = computed(() => messages.value.map(msg => ({
-  ...msg, attachmentBody: messageAttachments(msg.content, msg.media),
+  ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant'),
 })))
 
 const inlineExecutions = computed(() => inlineExecutionMessages(
@@ -2124,7 +2127,7 @@ const presentationRows = computed(() => {
   const tail: typeof rows = []
   function append(liveView: ChatMsg['liveView'], timelineKey: string, text = '', paths: string[] = []) {
     tail.push({ idx: displayMessages.value.length + tail.length, msg: {
-      role: 'assistant', content: text, liveView, timelineKey, attachmentBody: { text, paths },
+      role: 'assistant', content: text, liveView, timelineKey, attachmentBody: messageAttachments(text, paths, true),
       ...(liveView === 'stream' ? { timestamp: streamTimestamp.value } : {}),
     } })
   }
@@ -2282,11 +2285,12 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
           const rawText = rawTextContent(cur)
           const rawMedia = rawMediaContent(cur)
           if (rawText) {
-            const { text, paths: media, options } = messageAttachments(rawText)
-            const entry: ChatMsg = { role: 'assistant', content: text, timestamp: cur.timestamp,
+            const attachmentBody = messageAttachments(rawText, rawMedia, true)
+            const { text, paths: media, options } = attachmentBody
+            const entry: ChatMsg = { role: 'assistant', content: text, attachmentBody, timestamp: cur.timestamp,
               responseContext: parseResponseContext(cur.responseContext) }
             if (cur.usage) entry.usage = cur.usage
-            if (media.length > 0 || rawMedia.length > 0) entry.media = [...media, ...rawMedia]
+            if (media.length) entry.media = media
             if (options?.length) entry.options = options
             if (cur.reasoning_content) entry.reasoningContent = cur.reasoning_content
             if (cur.reasoning_text) entry.reasoningText = cur.reasoning_text
@@ -3316,7 +3320,7 @@ function searchVisibilityChanged(value: boolean) {
   if (!value) searchSegments = []
 }
 function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
-  const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: messageAttachments(msg.content, msg.media) }))
+  const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant') }))
   const executions = inlineExecutionMessages(displayed, allSessions.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
@@ -3658,6 +3662,7 @@ interface StreamPayload {
   event?: 'response' | 'tool_call' | 'tool_result' | 'session_message' | 'turn_finished' | 'command_result'
   receipt?: CommandReceipt
   content?: string
+  mediaSource?: string
   done?: boolean
   media?: string[]
   usage?: CostUsage & { promptTokens: number; completionTokens: number; totalTokens: number }
@@ -3672,6 +3677,7 @@ function isStreamPayload(value: unknown): value is StreamPayload {
   if (!isRecord(value)
     || (value.event !== undefined && !['response', 'tool_call', 'tool_result', 'session_message', 'turn_finished', 'command_result'].includes(String(value.event)))
     || (value.content !== undefined && typeof value.content !== 'string')
+    || (value.mediaSource !== undefined && typeof value.mediaSource !== 'string')
     || (value.done !== undefined && typeof value.done !== 'boolean')
     || (value.media !== undefined && (!Array.isArray(value.media) || !value.media.every(item => typeof item === 'string')))
     || (value.toolCallId !== undefined && typeof value.toolCallId !== 'string')
@@ -3754,9 +3760,10 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
       state.timestamp ??= new Date().toISOString()
       streamTimestamp.value = state.timestamp
     }
-    if (payload.content) {
+    const source = payload.mediaSource ?? payload.content
+    if (source) {
       state.timestamp ??= new Date().toISOString()
-      state.accumulated += payload.content
+      state.accumulated += source
       streamContent.value = state.accumulated
       streamTimestamp.value = state.timestamp
       scrollToBottom()
@@ -3776,8 +3783,9 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
 
 function flushStreamResponse(state: StreamState, usage?: ChatMsg['usage']) {
   if (state.accumulated || state.media?.length || usage) {
-    const { text, paths, options } = messageAttachments(state.accumulated, state.media)
-    messages.value.push({ role: 'assistant', content: text, timestamp: state.timestamp, timelineKey: streamTimelineKey.value,
+    const attachmentBody = messageAttachments(state.accumulated, state.media, true)
+    const { text, paths, options } = attachmentBody
+    messages.value.push({ role: 'assistant', content: text, attachmentBody, timestamp: state.timestamp, timelineKey: streamTimelineKey.value,
       responseContext: state.responseContext, ...(usage ? { usage } : {}), ...(paths.length ? { media: paths } : {}), ...(options?.length ? { options } : {}) })
   }
   state.accumulated = ''

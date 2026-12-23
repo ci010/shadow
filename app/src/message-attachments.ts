@@ -69,7 +69,8 @@ export function attachmentKind(path: string): AttachmentKind {
 export function messageAttachments(
   content: string,
   media: readonly string[] = [],
-): { text: string; paths: string[]; options?: string[] } {
+  inline = false,
+): { text: string; paths: string[]; options?: string[]; parts?: { text: string; paths: string[] }[] } {
   // Shield XML-looking references from the legacy MEDIA/[file:] grammars too.
   // Attribute text (including a forged path or code example) is never media input.
   let placeholder = '\u0000attachment-reference:'
@@ -79,7 +80,13 @@ export function messageAttachments(
     xmlBlocks.push(block)
     return `${placeholder}${xmlBlocks.length - 1}\u0000`
   })
-  const parsed = parseMediaFromContent(shielded)
+  // Keep positions through file/XML/OPTION cleanup without interpreting Markdown twice.
+  const separator = `${placeholder}media\u0000`
+  const positioned: string[] = []
+  const parsed = parseMediaFromContent(shielded, inline ? path => {
+    positioned.push(path)
+    return `\n${separator}`
+  } : undefined)
   const attachmentOrder = [...media, ...(parsed.media ?? [])]
   const paths = new Set(attachmentOrder)
   const text = parsed.text.replace(
@@ -107,5 +114,17 @@ export function messageAttachments(
     },
   ).trim()
   const { text: cleanText, options } = parseFollowUpOptions(projected)
-  return options ? { text: cleanText, paths: [...paths], options } : { text: cleanText, paths: [...paths] }
+  const body = { paths: [...paths], ...(options ? { options } : {}) }
+  if (!positioned.length) return { ...body, text: cleanText }
+  const chunks = cleanText.split(separator)
+  const parts: { text: string; paths: string[] }[] = []
+  const remaining = new Set(paths)
+  for (const [index, chunk] of chunks.entries()) {
+    const path = positioned[index]
+    const text = chunk.trim()
+    if (text || !parts.length) parts.push({ text, paths: [] })
+    if (path && remaining.delete(path)) parts[parts.length - 1]!.paths.push(path)
+  }
+  parts[parts.length - 1]!.paths.push(...remaining)
+  return { ...body, text: cleanText.replaceAll(`\n${separator}`, '').replaceAll(separator, '').trim(), parts }
 }
