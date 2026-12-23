@@ -16,7 +16,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(scenario === 'automation'
+for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automation']) test(scenario === 'handoff'
+  ? 'ChatTab opens a summary-only handoff at the latest messages of one preceding segment'
+  : scenario === 'automation'
   ? 'ChatTab reads fresh success and failure cards separately even without a job catalog'
   : scenario === 'unread'
   ? 'ChatTab opens at the first unloaded unread reply, tracks progress and jumps to latest'
@@ -47,6 +49,7 @@ for (const scenario of ['timeline', 'streaming', 'unread', 'automation']) test(s
     {role:'assistant',content:'',reasoning_content:'Unique-current-tool-search-result',tool_calls:[{id:'current-tool-two',type:'function',function:{name:'exec',arguments:'{"script":"second tool"}'}}]} as never,
     {role:'tool',tool_call_id:'current-tool-two',content:'Second tool result'} as never,
     {role:'user',content:'<event type="session-handoff" source="fixture" event-id="handoff-fixture" title="Recorded handoff transition" />\nActual recorded handoff context.'})
+  if (scenario === 'handoff') initial.splice(0, initial.length, { role: 'user', name: '__context_handoff__', content: 'Fresh summary' } as never)
   const old = (prefix: string) => Array.from({length:20}, (_, i) => ({role:'assistant',content:prefix+' message '+i+'. '.repeat(40)}))
   const html = '<!doctype html><html><body style="margin:0">Synthetic HTML preview</body></html>'
   const server = await createServer({
@@ -278,6 +281,14 @@ async function main(){
    return;
  }
  await win.loadURL(new URL('projects/a/chat/web:chat-one',process.env.PERSISTENCE_URL).href);
+ if (process.env.SCENARIO === 'handoff') {
+   await wait("document.body.innerText.includes('Old one message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
+   await wait("(()=>{const c=document.querySelector('.chat-messages');return c.scrollHeight>c.clientHeight && c.scrollHeight-c.scrollTop-c.clientHeight<2})()");
+   await wait("document.querySelectorAll('.compaction-summary').length===2");
+   assert.equal(await run("document.body.textContent.includes('Old zero message')"),false);
+   console.log('TIMELINE_SMOKE_OK');
+   return;
+ }
  const bodyText = process.env.SCENARIO === 'unread' ? 'textContent' : 'innerText';
  await wait('document.body.' + bodyText + ".includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
  if (process.env.SCENARIO === 'unread') {

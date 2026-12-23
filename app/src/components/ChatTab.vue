@@ -1689,7 +1689,7 @@ function autoResize() {
  * LLM sees on each turn without scrolling through chat history.
  */
 const compactionSummary = computed(() => {
-  for (const msg of messages.value) {
+  for (const msg of messages.value.slice(timelinePrefixLength.value)) {
     if (msg.isSummary && msg.content) return msg.content
   }
   return ''
@@ -1887,7 +1887,7 @@ function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physi
     if (container && retained && historyBrowsing.value) container.scrollTop += retained.getBoundingClientRect().top - anchorTop
   })
 }
-async function prependOlderSegment(): Promise<void> {
+async function prependOlderSegment(mode: 'browse' | 'opening' = 'browse'): Promise<void> {
   if (!canLoadOlder.value || loadingHistory.value || historyRequest) return
   if (currentHistoryStart.value > 0) {
     browseHistory()
@@ -1902,19 +1902,23 @@ async function prependOlderSegment(): Promise<void> {
   historyRequest = controller
   loadingHistory.value = true
   const container = messagesContainer.value
-  browseHistory()
+  if (mode === 'browse') browseHistory()
   try {
     const res = await chatResources.readDocument(buildUrl(`/api/sessions/${encodeURIComponent(id)}`, { display: 'true' }), chatReadScope(), AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), 'physical-history-v1')
     if (!res.ok) throw new Error(t('Could not load this historical segment. Refresh to retry.'))
     const data = await res.json()
     if (controller.signal.aborted) return
     const segment = { id, previousId: data.previousPhysicalId ?? null, messages: tagTimelineMessages(mergeCommandResults(collapseHistory(data.messages ?? []), data.commandResults)), decisions: [] }
-    const restore = container ? captureHistoryScroll(container, false) : undefined
+    const restore = mode === 'browse' && container ? captureHistoryScroll(container, false) : undefined
     olderSegments.value = [segment, ...olderSegments.value]
     const expanded = [...expandedThinking]
     expandedThinking.clear()
     expanded.forEach(index => expandedThinking.add(index + segment.messages.length))
     messages.value = [...segment.messages, ...tagTimelineMessages(messages.value)]
+    if (mode === 'opening') {
+      scrollToBottom()
+      return
+    }
     composerError.value = ''
     await nextTick()
     // Retain the old row across any newly inserted boundary on this first
@@ -4148,7 +4152,18 @@ watch([opening, canReadReplies, () => !!activeSession.value, messagesContainer, 
   if (!container || !canReadReplies.value || !activeSession.value || searchOpen.value || viewingPhysicalId.value) return
   if (opening.value === 'pending') {
     const first = unreadCount.value ? pendingReads.value.keys().next().value : undefined
-    if (!first) { takeOverReading(); return }
+    if (!first) {
+      if (historyRequest || loadingHistory.value) return
+      takeOverReading()
+      // A fresh compact/handoff can contain only context and runtime events.
+      // Fetch one predecessor, without entering manual history browsing.
+      if (!historyBrowsing.value && !olderSegments.value.length && currentHistoryStart.value === 0
+        && messages.value.some(msg => msg.isSummary)
+        && messages.value.every(msg => msg.isSummary || msg.isSystemEvent)) {
+        void prependOlderSegment('opening')
+      }
+      return
+    }
     unreadBoundary.value = first
     browseHistory()
     opening.value = 'seeking'
