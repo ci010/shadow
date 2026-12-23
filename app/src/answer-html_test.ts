@@ -77,6 +77,14 @@ errors.unmount(); messages.remove(); header.remove();
 const hostile = renderAnswerHtml('<style>@import "https://example.com/a.css"; @font-face{font-family:evil;src:url(https://example.com/f)} *{background-image:url(https://example.com/x)} body{display:none} :host{position:fixed!important;inset:0!important} .evil{position:fixed;inset:0;background:red;animation:bad 1s infinite}</style><div class="answer-card composer-send evil" id="bad" style="color:red" onclick="alert(1)"><script>alert(1)</script><iframe src="https://example.com"></iframe><img src="https://example.com/x"><svg><image href="https://example.com"/></svg><form><input></form><a href="javascript:alert(1)">bad</a><a href="https://example.com" target="_blank">good</a><div data-md>**Bold** ![image](https://example.com/x)</div></div>');
 const box = document.createElement('div'); box.innerHTML=hostile; document.body.append(box); mountAnswerHtml(box);
 const shadow = box.firstElementChild.shadowRoot;
+// Computed break-inside is also auto without the fix; check the actual author rules.
+for (const scope of [document, shadow]) {
+  const sheet = scope === document ? theme.sheet : shadow.querySelector('style').sheet;
+  const screen = [...sheet.cssRules].filter(r => r instanceof CSSMediaRule && r.conditionText === 'screen');
+  for (const tag of ['thead', 'tfoot']) {
+    check(screen.some(m => [...m.cssRules].some(r => r instanceof CSSStyleRule && document.createElement(tag).matches(r.selectorText) && r.style.breakInside === 'auto')), 'missing screen resize guard: '+tag+' in '+scope.nodeName);
+  }
+}
 check(!shadow.querySelector('script,iframe,img,svg,form,input,[style],[onclick],[id],[data-md]'), 'hostile fragment escaped boundary');
 check(!shadow.querySelector('style').textContent.includes('https://'), 'network CSS survived');
 check(shadow.querySelector('strong')?.textContent === 'Bold', 'Markdown missing');
@@ -149,7 +157,7 @@ const persistent=document.createElement('div');persistent.id='persistent-flow';d
 window.answerReady = true;
 } catch(e) { window.answerError = e.stack; }
 `
-  const server = await createServer({ root: appRoot, configFile: false, optimizeDeps: { noDiscovery: true, include: ['marked', 'dompurify', 'vue', '@vue-flow/core'] }, plugins: [vue(), { name: 'answer-test', resolveId(id) { if (id === '/answer-test.js') return '\0answer-test' }, load(id) { if (id === '\0answer-test') return script }, configureServer(server) { server.middlewares.use((req, res, next) => {
+  const server = await createServer({ root: appRoot, appType: 'custom', cacheDir: resolve(directory, 'vite-cache'), configFile: false, optimizeDeps: { noDiscovery: true, include: ['marked', 'dompurify', 'vue', '@vue-flow/core'] }, plugins: [vue(), { name: 'answer-test', resolveId(id) { if (id === '/answer-test.js') return '\0answer-test' }, load(id) { if (id === '\0answer-test') return script }, configureServer(server) { server.middlewares.use((req, res, next) => {
     if (req.url !== '/answer-test') return next()
     res.setHeader('Content-Type', 'text/html'); res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${style} body{margin:0;padding:16px;--c-text:#17202a;--c-bg-card:#fff;--c-border:#ccc;--c-blue:#2563eb;--c-bg-muted:#eee;--radius-surface:12px;--radius-control:8px} body.dark{--c-text:#eee;--c-bg-card:#252525;--c-border:#555;background:#111} </style><div data-v-answer class="prose" id="answer"></div><script type="module" src="/answer-test.js"></script>`)
   }) } }], server: { host: '127.0.0.1', port: 19140 } })

@@ -3,6 +3,8 @@
 See the [quick start](../README.md#get-started) for prerequisites and installation.
 Run `pnpm dev` from the repository root.
 
+For the Blink table resize regression, run `node --import tsx --test app/src/table-resize_test.ts app/src/answer-html_test.ts`. The isolated Electron test measures renderer CPU per window resize after table churn, not hidden-window frame latency. Reload existing long-lived pages after installing the screen-only CSS workaround: hot replacement does not discard previously retained queries.
+
 `pnpm dev` installs missing JS dependencies (including dev dependencies even if
 `NODE_ENV=production` is inherited), checks that they are present, and
 prepares the pinned official desktop CLI for the current host. For a separate

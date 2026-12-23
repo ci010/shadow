@@ -1,4 +1,11 @@
 @import "./markdown-highlight.css";
+
+/* Blink 152's UA if(media(overflow-block: paged)) can retain a query per
+   table section style resolution. Keep print defaults; mirror in answer-html.ts. */
+@media screen {
+  thead, tfoot { break-inside: auto; }
+}
+
 :root {
   color-scheme: light;
   --font-sans: 'Inter', system-ui, sans-serif;
