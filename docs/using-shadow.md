@@ -54,6 +54,124 @@ stage checks the provider connection instead of treating the former information
 page as completed authentication. An older Desktop without the provider-setup
 runtime command must be updated; setup does not silently skip the connection.
 
+## Import a GitHub Copilot session
+
+In **New conversation**, select a Project, open **Import sessions** next to
+Attach files, then explicitly select the destination in the dialog (including
+Default). To change destinations, close the dialog and switch Projects first.
+Use the same dialog to reopen or delete saved archives.
+
+The **Source directory** field starts at `~/.copilot/session-state` on the
+selected device. A desktop with a matching installation identity preselects
+itself. Click **Preview sessions** without browsing. The tilde resolves against
+the account running Shadow on that device, including on Windows. Edit the path
+under that home directory to use another session-state location. Switching
+devices clears the previous preview and restores the default path. A web client
+without a reliable device identity needs an explicit device choice. Automatic
+Child access requires an online compatible Child advertising import support
+and opted into device-home reads; an unavailable Child never falls back to Main.
+For another location or an older device, browse on this client and choose
+`.copilot` or `session-state`, or choose one UTF-8 `events.jsonl`.
+Use a finished, stable copy. GitHub
+[documents local App and CLI storage](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data)
+under `~/.copilot/session-state/` and [describes the per-session file for CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
+The device reader prefers each nonempty `events.jsonl`. For missing or empty
+logs it checks the adjacent `session-store.db` **on the selected device** when
+the source directory is named `session-state`. Session IDs are matched to the
+session subdirectory names. **Partial history** means only nonempty user and
+assistant text could be recovered from `turns`, ordered by turn index and row
+ID. Reconstructed JSONL preserves the available timestamps and turn indices;
+its line numbers and checksum describe the reconstruction, not an original
+log. There are no invented tool calls or missing replies. An ID with neither a
+log nor usable turns is reported missing. Index and log snapshots are distinct;
+an original that becomes available later can be imported alongside the earlier
+partial archive.
+
+The index is read-only. When needed, an active WAL is read using a temporary
+local snapshot. The whole database is never uploaded. A missing/incompatible
+schema, an unstable snapshot, a legacy Child or an index over 512 MiB including
+WAL can leave recovery unavailable. The index reader supports up to 50,000
+session IDs and up to 50,000 rows / 32 MiB per reconstructed session. Check
+warnings and retry from a stable source. **Browse this client** is log-only:
+it sees nonempty session folders exposed by the browser, never SQLite rows.
+There is no GitHub connection or guarantee for other App versions, regular
+Chat, IDE data, cloud-only sessions, or other Copilot products.
+
+**Check for sensitive data first.** Preview transfers the chosen logs, optional
+`workspace.yaml` and, in device mode, eligible reconstructed messages to Main.
+Single-file preview starts when you select the file. Main temporarily stages
+these inputs; only confirmation saves an archive. They can contain secrets,
+tool output and internal records. Do not import data you would not store in the
+selected Project. No model calls, tool replay or repository copies are involved.
+
+1. Preview the directory. For each group, select an existing Workspace in the
+   destination Project, register a directory via the device picker, or choose
+   archive only. Registration is a separate permission change and is not undone
+   by cancelling import. The source folder is a hint, never a registration path.
+   Hints come from `session.start.data.context.cwd` and optional top-level YAML
+   `cwd` or `git_root` (best effort, not a stable App schema). Mismatches or
+   missing hints require individual choices. A tool's cwd is not a project root.
+2. Confirm import. Each log commits independently. Retry failures or reselect the
+   directory after reopening. The report shows imported, existing, missing and
+   failed sources. Limited projections overlap those counts. Directory snapshots
+   include the source folder key, submitted workspace metadata and log bytes in
+   their identity. Identical snapshots reuse their mapping; changed inputs and
+   standalone imports can produce separate entries. Reopen an archive to remap it.
+3. Find entries by title, source folder or ID. **Original JSONL** reads the full
+   source in ~64 KiB pages, including blank, damaged, duplicate and unknown lines.
+   Compare the source line count, byte count and SHA-256 with the original file.
+   Non-UTF-8 input is rejected. No attachment files are copied. Long archives
+   have a searchable, paged conversation view (20 events per page). Selections
+   survive navigation and searches. Large previews may only sample recent
+   messages until import completes. Previously limited archives with a saved
+   source are indexed when opened. Archives lacking source bytes require the
+   same original file to be reimported. Unknown records, generated prompts and
+   malformed lines stay in the source, not the timeline. Individual lines over
+   16 MiB are omitted from the structured view and counted as truncated.
+   Search covers the displayed text (up to 65,536 characters per event), tool
+   names and call IDs. Use the source link on shortened excerpts to read more.
+4. Select messages or original text and edit the summary (50 selections or raw
+   lines, 6,000 characters). **Attach to new draft** selects the mapped Workspace.
+   A missing mapping must be repaired or explicitly cleared. Send a new request
+   to start a native Shadow conversation. Local destinations use a JSON attachment;
+   remote ones receive a separate untrusted history event after destination checks,
+   not a file on the remote host. No historical instruction or approval is restored.
+
+Archives live in `state/session-imports.sqlite` within the Project, separate from
+native logs. Deletion removes the archive, not registered Workspaces, source files
+or reviewed copies already sent to native conversations.
+
+### Import through an Agent
+
+In a direct private owner Web conversation, ask the Agent to preview or import
+local Copilot history. The dynamic tool `v:tools/session_import` uses the same
+Project archive as the dialog. Its destination **always** comes from the calling
+session, including Default. No `projectId` argument is accepted. Start in another
+Project to change the destination. Commands below are example `invoke_tool`
+payloads, not shell commands:
+
+```json
+{"name":"session_import","args":{"action":"discover"}}
+{"name":"session_import","args":{"action":"preview","device":"<nodeId>"}}
+{"name":"session_import","args":{"action":"status","previewId":"<previewId>"}}
+{"name":"session_import","args":{"action":"import","previewId":"<previewId>","confirmed":true}}
+{"name":"session_import","args":{"action":"list","offset":0}}
+```
+
+`discover` returns device availability and the default path without scanning.
+`preview` requires an exact node ID or unique name. Optional `path` overrides
+the default. Preview reads private logs and recovered turns into temporary storage on Main and
+returns counts, source identifiers and folder hints, not message bodies. Review
+these before asking the Agent to confirm import. `confirmed` is the Agent's
+explicit commit flag, not a separate host approval dialog. The receipt is
+session-bound and temporary (15 minutes, up to 32 batches per Project runtime).
+`import` checks the same input again; changed sources need a new preview.
+Optionally supply `mappings: [{"group":1,"folderId":"<existing-folder-id>"}]`.
+Only already registered Workspaces in this Project are accepted. Omitted groups
+remain unbound. `status` and `list` accept a zero-based `offset` for pagination.
+Reusing a receipt skips its completed items. Open **Import sessions** to review
+history, repair mappings or prepare a handoff. No command replays old calls.
+
 ## Desktop applications
 
 In an authorized owning Web conversation, the assistant can initialize the built-in

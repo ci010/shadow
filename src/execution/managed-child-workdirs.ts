@@ -3,7 +3,8 @@ import { normalizeStoredWorkdirIdentity } from './workdir-storage.ts'
 import { DERIVED_WORKSPACE_OPERATION, parseDerivedWorkspaceArgs } from './derived-workspace-contract.ts'
 import { DERIVED_WORKSPACE_DIRECTORY, executeChildDerivedWorkspace, validateChildDerivedWorkspaceDirectory } from './child-derived-workspace.ts'
 import { availableExecShells } from './processes/shells.ts'
-import { workdirIdOf } from './workdir-contracts.ts'
+import { COPILOT_IMPORT_OPERATION, workdirIdOf } from './workdir-contracts.ts'
+import { executeCopilotRead } from './copilot-read.ts'
 import { browseDirectories, pickerPath, LEGACY_FOLDER_PICKER_ID, FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from '../folders/picker.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, stat } from 'node:fs/promises'
@@ -214,7 +215,7 @@ export class ManagedChildWorkdirs {
 
   get operationHandlers(): readonly (LocalJobOperationHandler | LocalProcessOperationHandler)[] {
     return [{
-      handles: operation => [FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION].includes(operation) || operation === MANAGED_SESSION_OPERATION || [
+      handles: operation => [FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION, COPILOT_IMPORT_OPERATION].includes(operation) || operation === MANAGED_SESSION_OPERATION || [
         'filesystem.read', 'filesystem.write', 'filesystem.copy.read', 'filesystem.copy.write', 'workdir.git.status', 'workdir.git.diff', 'workdir.identity', DERIVED_WORKSPACE_OPERATION,
       ].includes(operation),
       execute: async (request, signal) => {
@@ -222,6 +223,12 @@ export class ManagedChildWorkdirs {
         if (request.operation === MANAGED_SESSION_OPERATION) return this.#allocate(request, signal)
         if (request.operation === DERIVED_WORKSPACE_OPERATION) return this.#derive(request, signal)
         const bindings = await this.#bindings(request, signal)
+        if (request.operation === COPILOT_IMPORT_OPERATION) {
+          if (request.workdirId !== DEVICE_HOME_WORKDIR || !request.projectScope || request.nodeId !== this.nodeId) {
+            throw new Error('Copilot imports require a scoped device home')
+          }
+          return JSON.stringify(await executeCopilotRead(bindings[0]!.rootPath, request.args, signal))
+        }
         const handlers = [new CapabilityFilesystem(bindings), new CapabilityGit(bindings), new CapabilityWorkdirIdentity(bindings)]
         const scopedRequest = request.operation === 'filesystem.read' && request.workdirId === DEVICE_HOME_WORKDIR
           ? deviceHomeReadArgs(request, bindings[0]!.rootPath) : deviceHomeArgs(request)
@@ -262,7 +269,7 @@ export class ManagedChildWorkdirs {
   }
 
   #homeOperations(): readonly string[] {
-    return this.allowDeviceHomeRead ? DEVICE_HOME_OPERATIONS : DEVICE_HOME_SHELL_OPERATIONS
+    return this.allowDeviceHomeRead ? [...DEVICE_HOME_OPERATIONS, COPILOT_IMPORT_OPERATION] : DEVICE_HOME_SHELL_OPERATIONS
   }
 
   async #bindingIdentity(path: string): Promise<DirectoryIdentity> {

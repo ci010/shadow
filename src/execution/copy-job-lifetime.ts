@@ -1,9 +1,11 @@
-/** Binary-copy and private browser-state RPCs are single-consumer, non-replayable,
+import { COPILOT_IMPORT_OPERATION } from './workdir-contracts.ts'
+
+/** Binary-copy, import and private browser-state RPCs are single-consumer, non-replayable,
  * and have no durable job history.
  * Only bounded job-ID tombstones survive terminal delivery; never retain payloads.
  * Non-copy jobs deliberately keep their existing execution/reconciliation semantics.
  */
-export const isCopyJob = (operation: string): boolean => operation === 'filesystem.copy.read' || operation === 'filesystem.copy.write' || operation === 'browser.state'
+export const isCopyJob = (operation: string): boolean => operation === 'filesystem.copy.read' || operation === 'filesystem.copy.write' || operation === 'browser.state' || operation === COPILOT_IMPORT_OPERATION
 export class CopyJobLifetime {
   readonly #active = new Set<string>()
   readonly #recent = new Set<string>()
