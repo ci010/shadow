@@ -1,3 +1,5 @@
+import { deviceScript } from './device-script.ts';
+
 /** The gateway supplies a fresh CSP nonce with each response. */
 export function portal(nonce: string, team = false): string {
   const attr = nonce.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
@@ -41,7 +43,8 @@ button.primary:hover { background:var(--c-primary-bg-hover) }
 :focus-visible { outline:2px solid var(--c-primary); outline-offset:2px }
 button:disabled { cursor:wait; opacity:.6 }
 .error { color:var(--c-error) }
-code { display:block; padding:12px; background:var(--c-bg-muted); font:16px/1.6 ui-monospace,monospace; user-select:all }
+code { display:block; padding:12px; margin-bottom:12px; background:var(--c-bg-muted); font:16px/1.6 ui-monospace,monospace; user-select:all }
+.pair { font-size:24px; letter-spacing:.16em; text-align:center }
 @media (max-width:640px) { main { margin:0 } button,input { min-height:44px } }
 </style>
 </head>
@@ -56,6 +59,8 @@ code { display:block; padding:12px; background:var(--c-bg-muted); font:16px/1.6 
 'use strict';
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
+const team = ${team};
+const logoutFlag = 'shadow.identity.loggedOut';
 
 async function post(action, data = {}) {
   const result = await fetch('/identity/' + action, {
@@ -65,6 +70,7 @@ async function post(action, data = {}) {
   if (!result.ok) throw new Error();
   return result.json();
 }
+${deviceScript}
 
 async function run(task) {
   if (view.disabled) return;
@@ -97,7 +103,7 @@ function section(title) {
 }
 function row(parent, text) {
   const line = add(parent, 'div', '', 'row');
-  add(line, 'span', text);
+  add(line, 'bdi', text);
   return line;
 }
 function button(parent, title, task, style = '') {
@@ -108,8 +114,8 @@ function button(parent, title, task, style = '') {
 }
 
 const fields = {
-  ticket: '开通票据', user: '用户名', recovery: '长期绑定码',
-  code: 'Authenticator 动态验证码', label: '设备名称'
+  ticket: '邀请码', user: '用户名', recovery: '一次性恢复码',
+  code: '新设备上显示的 8 位数字', label: '本机名称'
 };
 function form(parent, names, title, submit) {
   const node = add(parent, 'form');
@@ -117,8 +123,12 @@ function form(parent, names, title, submit) {
   const inputs = names.map(name => {
     const input = add(add(node, 'label', fields[name]), 'input');
     input.required = true;
-    input.type = ['ticket', 'recovery', 'code'].includes(name) ? 'password' : 'text';
-    if (name === 'code') input.inputMode = 'numeric';
+    input.type = ['ticket', 'recovery'].includes(name) ? 'password' : 'text';
+    if (name === 'code') {
+      input.inputMode = 'numeric';
+      input.pattern = '[0-9]{8}';
+      input.maxLength = 8;
+    }
     return [name, input];
   });
   add(node, 'button', title, 'primary').type = 'submit';
@@ -135,114 +145,137 @@ function form(parent, names, title, submit) {
   };
 }
 
-async function change(action, data) {
-  await post(action, data);
-  await refresh();
-}
-function showRecovery(user, recovery) {
-  view.replaceChildren();
-  const saved = section('离线保存长期绑定码');
-  add(saved, 'p', '用户名：' + user);
-  add(saved, 'code', recovery);
-  add(saved, 'p', '绑定新设备或恢复访问时，需要用户名、长期绑定码和动态验证码。离开此页前请离线保存绑定码。');
-  button(saved, '已离线保存，继续', refresh, 'primary');
-}
-function unbound() {
-  form(section('首次开通'), ['ticket'], '设置验证器', async ({ ticket }) => {
-    const { secret, user } = await post('setup', { ticket });
-    view.replaceChildren();
-    const setup = section('设置验证器 · ' + user);
-    add(setup, 'p', '在 Authenticator 中添加基于时间的账号，手动输入以下密钥。不要与他人分享。');
-    add(setup, 'code', secret);
-    add(setup, 'p', '密钥只显示一次。取消、刷新、服务重启或连续五次验证失败后，请联系管理员重新签发票据。');
-    form(setup, ['code', 'label'], '验证并绑定', async ({ code, label }) => {
-      const { recovery } = await post('enroll', { ticket, code, label });
-      showRecovery(user, recovery);
-    });
-    button(row(setup, ''), '取消', refresh);
-  });
-  form(section('绑定新设备或恢复访问'), ['user', 'recovery', 'code', 'label'], '绑定此设备',
-    data => change('bind', data));
+async function login(action, data) {
+  const { user } = await signed(action, data);
+  if (!user) throw new Error();
+  try { localStorage.removeItem(logoutFlag); } catch {}
+  if (team) location.replace('/');
+  else await refresh();
 }
 
-function passkeys(parent, state, register) {
-  add(parent, 'p', '通行密钥可跨设备同步，用于登录，不能代替设备绑定。');
-  const pk = window.PublicKeyCredential;
-  const method = register ? 'create' : 'get';
-  const parser = register ? 'parseCreationOptionsFromJSON' : 'parseRequestOptionsFromJSON';
-  if (!state.passkeys || !window.isSecureContext || typeof pk?.[parser] !== 'function' ||
-      typeof pk.prototype.toJSON !== 'function' || typeof navigator.credentials?.[method] !== 'function') {
-    add(parent, 'p', '当前环境不支持通行密钥。');
+function screen(title) {
+  view.replaceChildren();
+  return section(title);
+}
+function choices(bound) {
+  const start = screen('登录 Shadow');
+  if (bound) {
+    add(start, 'p', '此浏览器已绑定。要更换账号，请先登录，在账号页撤销本机绑定。');
+    button(start, '使用本机登录', () => login('resume'), 'primary');
+    button(row(start, ''), '刷新绑定状态', refresh);
     return;
   }
-  if (register) {
-    form(parent, ['code'], '添加通行密钥', async data => {
-      const publicKey = pk.parseCreationOptionsFromJSON(await post('registerOptions', data));
-      const credential = await navigator.credentials.create({ publicKey });
-      await change('register', { response: credential.toJSON() });
+  add(start, 'p', '绑定后，此浏览器可自动登录。请只在你自己的设备上操作。');
+  const back = parent => button(row(parent, ''), '返回登录', () => choices(false));
+  const options = start;
+  button(row(options, '已有账号'), '通过原设备绑定', () => {
+    const bind = screen('绑定新设备');
+    add(bind, 'p', '在原设备打开 Shadow 账号页，准备确认此次绑定。');
+    form(bind, ['user', 'label'], '获取确认码', async data => {
+      const { code } = await signed('request', data);
+      const pending = screen('在原设备上确认');
+      add(pending, 'p', '在原设备的账号页输入下方数字，核对设备名后确认。请在 3 分钟内回到这里继续。');
+      add(pending, 'code', code, 'pair');
+      add(pending, 'p', '本机名称：' + data.label + '。超时请返回登录，重新获取确认码。');
+      button(pending, '已确认，继续', () => login('finish', { code }), 'primary');
+      back(pending);
     });
-  } else {
-    button(parent, '使用通行密钥登录', async () => {
-      const publicKey = pk.parseRequestOptionsFromJSON(await post('loginOptions'));
-      const credential = await navigator.credentials.get({ publicKey });
-      await change('login', { response: credential.toJSON() });
-    }, 'primary');
-  }
+    back(bind);
+  }, 'primary');
+  button(row(options, '首次加入或人工恢复'), '使用邀请码', () => {
+    const enroll = screen('使用邀请码绑定');
+    add(enroll, 'p', '请输入 Main 本机签发的 10 分钟有效邀请码。此邀请码只能使用一次。');
+    form(enroll, ['ticket', 'label'], '绑定并登录', data => login('enroll', data));
+    back(enroll);
+  });
+  button(row(options, '无法使用原设备'), '使用恢复码', () => {
+    const recover = screen('恢复账号');
+    add(recover, 'p', '恢复成功后，所有旧设备都会被撤销，恢复码也会失效。没有恢复码？请联系 Main 维护者核实身份，重新签发邀请码。');
+    form(recover, ['user', 'recovery', 'label'], '撤销旧设备并登录', data => {
+      if (confirm('确定撤销所有旧设备并绑定本机？')) return login('recover', data);
+    });
+    back(recover);
+  });
 }
 
 function signedIn(state) {
-  const account = section('已登录');
-  if (${team}) {
-    add(account, 'p', '团队共享所有项目和 Web 会话历史。订阅只是个人偏好。你可以查看他人的会话，引用选段到自己的新会话。');
+  const account = screen('已登录');
+  if (team) {
+    add(account, 'p', '团队共享所有项目和 Web 会话历史。订阅只是个人偏好。');
     button(account, '进入共享工作台', () => location.assign('/'), 'primary');
   }
-  button(row(account, state.user), '退出登录', () => change('logout'));
-  add(account, 'p', '退出只结束当前会话，不会解绑设备。使用共享设备时，请撤销当前设备的绑定。');
+  button(row(account, state.user), '退出登录', async () => {
+    try { localStorage.setItem(logoutFlag, '1'); } catch {}
+    await post('logout');
+    await refresh();
+  });
+  add(account, 'p', '退出后仍可用本机登录。使用共享设备时，请撤销本机绑定。');
+  const approve = section('确认新设备');
+  form(approve, ['code'], '核对设备', async ({ code }) => {
+    const { label, id } = await post('lookup', { code });
+    const check = screen('允许新设备登录？');
+    add(check, 'p', '请核对确认码和设备名。只允许你正在操作的设备登录，不要替他人确认。');
+    add(check, 'code', code, 'pair');
+    add(row(check, '新设备名称'), 'bdi', label);
+    button(check, '核对无误，允许登录', async () => {
+      await signed('approve', { id });
+      const done = screen('已允许登录');
+      add(done, 'p', '请在新设备上点击“已确认，继续”。');
+      button(done, '返回账号页', refresh);
+    }, 'primary');
+    button(row(check, ''), '取消', refresh);
+  });
   const devices = section('已绑定设备');
   if (!state.devices?.length) add(devices, 'p', '暂无绑定设备。');
   for (const { id, label, current } of state.devices ?? []) {
     const name = label + (current ? '（当前设备）' : '');
     button(row(devices, name), '撤销绑定', async () => {
-      if (confirm('撤销 ' + name + ' 的绑定？再次绑定需要长期绑定码和动态验证码。')) {
-        await change('revoke', { id });
-      }
+      if (!confirm('确定撤销绑定？此设备需要重新绑定才能登录：' + name)) return;
+      await signed('revoke', { id });
+      if (current) {
+        choices(false);
+        await forgetDeviceKey();
+      } else await refresh();
     }, 'error').setAttribute('aria-label', '撤销绑定：' + name);
   }
-  const recovery = section('更换长期绑定码');
-  add(recovery, 'p', '旧码将立即失效，已绑定设备不受影响。请使用尚未用过的新动态验证码。');
-  form(recovery, ['code'], '更换绑定码', async data => {
-    if (confirm('确定让旧绑定码失效？')) showRecovery(state.user, (await post('rotateRecovery', data)).recovery);
+  const recovery = section('一次性恢复码（可选）');
+  add(recovery, 'p', '所有设备都无法使用时，可凭用户名和恢复码恢复账号。知道两者的人能接管账号并撤销全部旧设备。');
+  button(recovery, state.hasRecovery ? '更换恢复码' : '生成恢复码', async () => {
+    if (!confirm('新恢复码只显示一次，旧码将立即失效。准备好离线保存了吗？')) return;
+    const { recovery } = await signed('rotateRecovery');
+    const saved = screen('离线保存恢复码');
+    add(saved, 'p', '用户名：' + state.user);
+    add(saved, 'code', recovery);
+    add(saved, 'p', '请妥善保管，不要与他人分享。离开后无法再次查看。');
+    button(saved, '已离线保存，返回账号页', refresh, 'primary');
   });
   const projects = section('项目订阅');
   if (!state.projects?.length) add(projects, 'p', '暂无可订阅项目。');
   for (const { id, name, subscribed } of state.projects ?? []) {
     const title = subscribed ? '取消订阅' : '订阅';
-    button(row(projects, name), title, () => change('subscribe', { id, subscribed: !subscribed }))
-      .setAttribute('aria-label', title + '：' + name);
-  }
-  const keys = section('通行密钥（' + state.keyCount + '）');
-  passkeys(keys, state, true);
-  if (state.keyCount) {
-    add(keys, 'p', '重置后将撤销所有其他设备，本机恢复为仅凭设备登录。密码管理器中的副本需要自行清理。');
-    form(keys, ['code'], '重置全部通行密钥', async data => {
-      if (confirm('确定重置全部通行密钥并撤销其他设备？')) await change('resetPasskeys', data);
-    });
+    button(row(projects, name), title, async () => {
+      await post('subscribe', { id, subscribed: !subscribed });
+      await refresh();
+    }).setAttribute('aria-label', title + '：' + name);
   }
 }
 
-async function refresh() {
+async function refresh(auto = false) {
   view.replaceChildren();
   try {
     const state = await post('status');
-    if (state.user) signedIn(state);
-    else if (state.bound) {
-      const login = section('已绑定 · ' + state.bound);
-      if (state.keyCount > 0) {
-        passkeys(login, state, false);
-        form(section('无法使用通行密钥？用动态验证码恢复登录'), ['code'], '验证并恢复登录',
-          data => change('resume', data));
-      } else button(login, '恢复登录', () => change('resume'), 'primary');
-    } else unbound();
+    if (state.user) return signedIn(state);
+    if (!window.isSecureContext || !window.crypto?.subtle || !window.indexedDB) {
+      add(screen('此浏览器无法绑定'), 'p', '请使用支持安全密钥存储的浏览器，并确保 HTTPS 证书受信任。');
+      return;
+    }
+    const bound = await hasDeviceKey() && (await signed('binding')).bound;
+    if (auto && bound) {
+      let resume = false;
+      try { resume = !localStorage.getItem(logoutFlag); } catch {}
+      if (resume) return await login('resume');
+    }
+    choices(bound);
   } catch (error) {
     view.replaceChildren();
     button(view, '重新加载账号状态', refresh);
@@ -251,7 +284,7 @@ async function refresh() {
 }
 window.addEventListener('pagehide', () => view.replaceChildren());
 window.addEventListener('pageshow', event => { if (event.persisted) run(refresh); });
-run(refresh);
+run(() => refresh(true));
 </script>
 </body>
 </html>`;

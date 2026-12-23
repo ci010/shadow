@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { request } from 'node:https'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { TOTP } from 'otpauth'
+import { testDevice } from './test-device.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { startMainRuntime } from '../runtime/main/start.ts'
 import { ConfigSchema } from '../config/schema.ts'
@@ -70,18 +70,21 @@ test('two HTTPS users use real Main, Project runtime, WebChannel, shared histori
       oldId = (await created.json()).sessionId
     } finally { await legacy.shutdown() }
     const origin = `https://127.0.0.1:${await freePort()}`
-    const cert = join(root, 'cert.pem'), key = join(root, 'tls.pem'), seed = join(root, 'seed.bin'), conf = join(root, 'cert.cnf')
+    const cert = join(root, 'cert.pem'), key = join(root, 'tls.pem'), conf = join(root, 'cert.cnf')
     writeFileSync(conf, '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=127.0.0.1\n[ext]\nsubjectAltName=IP:127.0.0.1\n')
     execFileSync('openssl', ['req','-new','-x509','-nodes','-newkey','rsa:2048','-days','1','-config',conf,'-out',cert,'-keyout',key], { stdio: 'ignore' })
-    writeFileSync(seed, randomBytes(32))
-    Object.assign(env, { SHADOW_IDENTITY_ORIGIN: origin, SHADOW_IDENTITY_CERT: cert, SHADOW_IDENTITY_TLS_KEY: key, SHADOW_IDENTITY_SEED_KEY: seed })
+    Object.assign(env, { SHADOW_IDENTITY_ORIGIN: origin, SHADOW_IDENTITY_CERT: cert, SHADOW_IDENTITY_TLS_KEY: key })
     const db = openIdentityStore(home)
-    const accounts = new Accounts(db, readFileSync(seed), origin, () => [])
+    const accounts = new Accounts(db, origin, () => [])
     async function enroll(user: string) {
-      const ticket = invite(db, user)
-      const {secret} = (await accounts.handle('setup', {ticket}, '')).body as {secret:string}
-      const result = await accounts.handle('enroll', {ticket, code: new TOTP({secret}).generate(), label: 'test'}, '')
-      return result.cookies!.map(c => c.split(';')[0]).join('; ')
+      let cookie = ''
+      const device = testDevice(origin, async (action, data = {}) => {
+        const result = await accounts.handle(action, data, cookie)
+        if (result.cookies) cookie = result.cookies[0].split(';')[0]
+        return result.body
+      })
+      await device.signed('enroll', {ticket: invite(db, user), label: 'test'})
+      return cookie
     }
     const alice = await enroll('alice'), bob = await enroll('bob')
     new TeamStore(db).enable('alice')

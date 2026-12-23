@@ -26,7 +26,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
   const projectId = 'fixture'
   const scope = createProjectScope(projectId)
   const db = openIdentityStore(workspace)
-  db.exec(`INSERT INTO users(user,seed,recovery,lastStep) VALUES ('alice','','',1),('bob','','',2)`)
+  db.exec(`INSERT INTO users(user) VALUES ('alice'),('bob')`)
   const team = new TeamStore(db)
   team.enable('alice')
   bindTeam(scope, team)

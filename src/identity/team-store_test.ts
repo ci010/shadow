@@ -11,14 +11,47 @@ import { TeamStore } from './team-store.ts'
 
 function fixture(home: string) {
   const db = openIdentityStore(home)
-  db.exec(`INSERT INTO users(user,seed,recovery,lastStep) VALUES ('zoe','','',1),('amy','','',2);
+  db.exec(`INSERT INTO users(user) VALUES ('zoe'),('amy');
     INSERT INTO subscriptions VALUES ('amy','p')`)
   return db
 }
 
+function legacy(db: DatabaseSync, version: number) {
+  db.exec(`ALTER TABLE users ADD COLUMN seed TEXT DEFAULT 'legacy';
+    ALTER TABLE users ADD COLUMN keys TEXT DEFAULT '[]';
+    ALTER TABLE users ADD COLUMN lastStep INTEGER;
+    ALTER TABLE users ADD COLUMN failures INTEGER;
+    ALTER TABLE users ADD COLUMN untilMs INTEGER;
+    UPDATE users SET recovery='legacy';
+    DROP TABLE devices; DROP TABLE invitations;
+    CREATE TABLE devices(id TEXT,hash TEXT); INSERT INTO devices VALUES('old','legacy');
+    CREATE TABLE invitations(user TEXT); INSERT INTO invitations VALUES('pending');
+    PRAGMA user_version=${version}`)
+}
+
+test('v2 migration preserves team attribution, enrollment order and preferences but retires credentials', () => withTempWorkspace(async home => {
+  const db = fixture(home), team = new TeamStore(db)
+  team.enable('zoe')
+  team.claim('p','web:one','amy')
+  team.update('p','amy',{sessionId:'web:one',following:true})
+  legacy(db, 2)
+  db.close()
+  const reopened = openIdentityStore(home)
+  try {
+    const state = new TeamStore(reopened).state('p','amy')
+    assert.equal(state.initialUser,'zoe')
+    assert.equal(state.owners['web:one'],'amy')
+    assert.equal(state.personal['web:one'].following,true)
+    assert.deepEqual(reopened.prepare('SELECT * FROM users ORDER BY rowid').all().map(r => ({...r})),
+      [{user:'zoe',recovery:null},{user:'amy',recovery:null}])
+    for (const table of ['devices','invitations']) assert.equal(reopened.prepare(`SELECT 1 FROM ${table}`).get(), undefined)
+  } finally { reopened.close() }
+}))
+
 test('failed migration rolls back; retry and repeated open preserve v1 data and default to portal', () => withTempWorkspace(async home => {
   let db = fixture(home)
-  db.exec(`DROP TABLE team_settings; DROP TABLE team_owners; PRAGMA user_version=1`)
+  legacy(db, 1)
+  db.exec(`DROP TABLE team_settings; DROP TABLE team_owners;`)
   db.close()
   assert.throws(() => openIdentityStore(home), /team_personal already exists/)
   db = new DatabaseSync(join(home, 'identity', 'users.sqlite'))
@@ -30,7 +63,7 @@ test('failed migration rolls back; retry and repeated open preserve v1 data and 
   for (let i = 0; i < 2; i++) {
     db = openIdentityStore(home)
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2)
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3)
       assert.equal(db.prepare('SELECT user FROM subscriptions').get()?.user, 'amy')
       assert.equal(new TeamStore(db).initial(), undefined)
     } finally { db.close() }

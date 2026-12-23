@@ -18,20 +18,19 @@ export async function startIdentity(home: string, projects: Projects, env: NodeJ
     throw new Error('Identity requires canonical HTTPS origin with explicit high port and private IPv4 bind address')
   }
   function file(path?: string) {
-    if (!path || !isAbsolute(path)) throw new Error('Identity requires absolute certificate, TLS key and seed-key file paths')
+    if (!path || !isAbsolute(path)) throw new Error('Identity requires absolute certificate and TLS key file paths')
     return readFileSync(path)
   }
-  const seedKey = file(env.SHADOW_IDENTITY_SEED_KEY)
   const tls = { cert: file(env.SHADOW_IDENTITY_CERT), key: file(env.SHADOW_IDENTITY_TLS_KEY) }
   const db = team?.store.db ?? openIdentityStore(home)
   try {
-    const accounts = new Accounts(db, seedKey, origin.origin, projects)
+    const accounts = new Accounts(db, origin.origin, projects)
     const workbench = team && workbenchHandler(team, accounts, origin)
     const limits = new Map<string, number>()
     let reset = 0
     const server = createServer({ ...tls, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
       res.setHeader('Cache-Control', 'no-store')
-      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('Referrer-Policy', 'same-origin')
       res.setHeader('X-Content-Type-Options', 'nosniff')
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
       res.setHeader('Content-Type', 'application/json')
@@ -73,7 +72,7 @@ export async function startIdentity(home: string, projects: Projects, env: NodeJ
         if (result.cookies) res.setHeader('Set-Cookie', result.cookies)
         res.end(JSON.stringify(result.body))
       } catch {
-        // In particular, never log JSON parse errors or WebAuthn payloads.
+        // Do not log invitations, recovery codes, signatures or JSON parse errors.
         if (res.headersSent || res.destroyed) { res.destroy(); return }
         res.statusCode = 403
         res.end('{"error":"denied"}')

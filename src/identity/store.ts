@@ -18,14 +18,29 @@ export function openIdentityStore(home: string) {
     // Closing this connection on error rolls back the entire migration.
     db.exec('BEGIN IMMEDIATE')
     const version = db.prepare('PRAGMA user_version').get()!.user_version
-    if (version !== 0 && version !== 1 && version !== 2) throw new Error('Unsupported identity database version')
+    if (typeof version !== 'number' || ![0, 1, 2, 3].includes(version)) throw new Error('Unsupported identity database version')
     if (version === 0) db.exec(`
-      CREATE TABLE invitations(user TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL);
-      CREATE TABLE users(user TEXT PRIMARY KEY, seed TEXT NOT NULL, recovery TEXT NOT NULL, lastStep INTEGER NOT NULL,
-        keys TEXT NOT NULL DEFAULT '[]', failures INTEGER NOT NULL DEFAULT 0, untilMs INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE devices(id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(user), label TEXT NOT NULL,
-        hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, session TEXT, deadline INTEGER);
+      CREATE TABLE users(user TEXT PRIMARY KEY, recovery TEXT);
       CREATE TABLE subscriptions(user TEXT NOT NULL REFERENCES users(user), project TEXT NOT NULL, PRIMARY KEY(user, project));
+    `)
+    if (version === 1 || version === 2) {
+      // Keep users (including enrollment order), subscriptions and conversation ownership.
+      // Never turn legacy cookies or old multi-factor recovery material into a single factor.
+      db.exec(`DROP TABLE devices; DROP TABLE invitations;
+        ALTER TABLE users DROP COLUMN seed;
+        ALTER TABLE users DROP COLUMN lastStep;
+        ALTER TABLE users DROP COLUMN keys;
+        ALTER TABLE users DROP COLUMN failures;
+        ALTER TABLE users DROP COLUMN untilMs;
+        ALTER TABLE users DROP COLUMN recovery;
+        ALTER TABLE users ADD COLUMN recovery TEXT;`)
+    }
+    if (version < 3) db.exec(`
+      CREATE TABLE invitations(user TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, reset INTEGER NOT NULL);
+      CREATE TABLE devices(id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(user), label TEXT NOT NULL,
+        publicKey TEXT UNIQUE NOT NULL, session TEXT UNIQUE, deadline INTEGER);
+      CREATE INDEX devices_user ON devices(user);
+      PRAGMA user_version=3;
     `)
     if (version < 2) db.exec(`
       CREATE TABLE team_settings(id INTEGER PRIMARY KEY CHECK(id=1), initial_user TEXT NOT NULL REFERENCES users(user));
@@ -33,7 +48,6 @@ export function openIdentityStore(home: string) {
         origin TEXT NOT NULL CHECK(origin IN ('member','legacy')), PRIMARY KEY(project, session));
       CREATE TABLE team_personal(project TEXT NOT NULL, user TEXT NOT NULL REFERENCES users(user), session TEXT NOT NULL,
         read_at INTEGER, following INTEGER CHECK(following IN (0,1)), PRIMARY KEY(project, user, session));
-      PRAGMA user_version=2;
     `)
     db.exec('COMMIT')
     return db
@@ -41,12 +55,17 @@ export function openIdentityStore(home: string) {
 }
 
 /** Local operator only. Reissuing an unclaimed invitation invalidates the previous ticket. */
-export function invite(db: DatabaseSync, user: string) {
+export function invite(db: DatabaseSync, user: string, mode: 'join' | 'recover' = 'join') {
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(user)) throw new Error('Expected a lowercase account name')
   const ticket = token()
   transaction(db, () => {
-    if (db.prepare('SELECT 1 FROM users WHERE user=?').get(user)) throw new Error('Account already enrolled')
-    db.prepare('INSERT OR REPLACE INTO invitations VALUES(?,?,?)').run(user, digest(ticket), Date.now() + 600_000)
+    const exists = db.prepare('SELECT 1 FROM users WHERE user=?').get(user)
+    if (mode === 'recover') {
+      if (!exists) throw new Error('Unknown account')
+      db.prepare('DELETE FROM devices WHERE user=?').run(user)
+      db.prepare('UPDATE users SET recovery=NULL WHERE user=?').run(user)
+    } else if (exists) throw new Error('Account already enrolled')
+    db.prepare('INSERT OR REPLACE INTO invitations VALUES(?,?,?,?)').run(user, digest(ticket), Date.now() + 600_000, Number(mode === 'recover'))
   })
   return ticket
 }
