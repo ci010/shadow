@@ -1,3 +1,4 @@
+import { isMemberIntent, type MemberIntent } from './contracts.ts'
 import type { DeviceCredentialReferenceStore } from './device-credential-reference-store.ts'
 import {
   type DeviceCredentialReferenceV1,
@@ -10,6 +11,7 @@ export type PairingFetch = (
 ) => Promise<Response>
 
 export interface PinPairingClientOptions {
+  readonly member?: MemberIntent
   readonly existingReference?: DeviceCredentialReferenceV1
   readonly endpoint: string
   readonly offerId: string
@@ -33,6 +35,8 @@ export interface PinPairingClientResult {
 export async function presentPinPairing(
   options: PinPairingClientOptions,
 ): Promise<PinPairingClientResult> {
+  const { member } = options
+  if (member !== undefined && !isMemberIntent(member)) throw new TypeError('Invalid pairing member')
   const url = pairingUrl(options.endpoint, options.allowInsecureHttp ?? false)
   const signal = options.signal ?? new AbortController().signal
   const idFactory = options.idFactory ?? (() => crypto.randomUUID())
@@ -54,6 +58,7 @@ export async function presentPinPairing(
       version: 1,
       offerId: options.offerId,
       pin: options.pin,
+      ...(member ? { member } : {}),
       pendingId,
       deviceId,
       nodeId: options.localNodeId,

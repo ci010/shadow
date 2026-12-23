@@ -25,8 +25,8 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
     configFile: false, root: resolve(repository, 'app'), logLevel: 'error',
     plugins: [vue(), UnoCSS({ configFile: resolve(repository, 'app', 'unocss.config.ts') }), {
       name: 'child-desktop-fixture',
-      resolveId: id => id === '/child-fixture.ts' ? '\0child-fixture' : undefined,
-      load: id => id !== '\0child-fixture' ? undefined : `
+      resolveId: id => id === '/child-fixture.ts' ? '\0child-fixture' : id === 'virtual:shadow-pdf-assets' ? '\0fixture-pdf-assets' : undefined,
+      load: id => id === '\0fixture-pdf-assets' ? 'export const cMapUrl="", standardFontDataUrl="", wasmUrl=""' : id !== '\0child-fixture' ? undefined : `
         import 'uno.css'; import '/src/styles.css';
         import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h} from 'vue';
         import Wizard from '/src/FirstRunWizard.vue';
@@ -40,6 +40,7 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
           displayName:'Child laptop',allowInsecureLocalTransport:true,saved:false };
         const api = window.shadowDesktop = { folders:{selectDirectory:async()=>null}, bootstrap:{
           load: async()=>({version:1,revision:1,mode:f.role,step:'complete'}),
+          reopenChildPairing: async confirmed=>{ f.reopenConfirmed=confirmed; throw new Error('synthetic failure') },
           switchRole: async(role,executionConsent)=>{f.switches.push({role,executionConsent});if(f.switchFails)throw new Error('synthetic failure');return {restart:true}},
           dispatch: async event => ({version:1,revision:1,mode:event.mode,step:'enter-pairing-offer'}),
           childSetup: async()=>info,
@@ -50,6 +51,7 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
         mounted.mount('#app');
         window.fetch = async url => {
           f.requests.push(String(url));
+          if (String(url).endsWith('/api/team')) return Response.json({ enabled:false });
           if (String(url).endsWith('/api/projects')) {
             if(f.holdWorkspace) return new Promise(resolve=>{f.completeWorkspaceCheck=resolve});
             return Response.json({error:'main_workspace_econnrefused'}, {status:503});
@@ -69,6 +71,10 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
         };
         f.openRecovery = () => { f.role='child'; mounted.unmount(); mounted=createApp({render:()=>h(DesktopFrame,null,{default:()=>h(Recovery,{canReset:false,role:'child',code:'spawn-error',retry:async()=>{}})})});mounted.mount('#app'); };
         f.openRoleSettings = role => { f.role=role; mounted.unmount(); mounted=createApp(RoleSettings);mounted.mount('#app'); };
+        // A hidden smoke window otherwise suppresses the visible-page catalog probe.
+        Object.defineProperty(document, 'hidden', { value:false, configurable:true });
+        f.openPairing = () => { mounted.unmount(); info.saved=true;
+          mounted=createApp(Wizard,{api,initialState:{version:1,revision:3,mode:'child',step:'re-pair-child'}});mounted.mount('#app'); };
         f.openChild = () => { mounted.unmount(); mounted = createApp(Child,{apiBase:location.origin})
           .use(createInstallationContextProvider({version:1,mode:'child',localNodeId:'child-1',mainConnection:'connecting',mainLatencyMs:null,uiScopes:[],apiBase:location.origin}));
           mounted.mount('#app'); };

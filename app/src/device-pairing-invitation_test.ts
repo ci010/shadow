@@ -32,3 +32,15 @@ test('malformed and unsafe invitations fail without reflecting secrets', () => {
       error instanceof Error && error.message === 'Invalid Child invitation. Copy the complete invitation from Main > Nodes.')
   }
 })
+
+test('team invitation carries only the account choice issued by Main', () => {
+  for (const member of [{ kind: 'new' }, { kind: 'existing', user: 'test_1-x' }] as const) {
+    const encoded = encodeChildInvitation(endpoint, invitation, member)
+    assert.deepEqual(decodeChildInvitation(encoded, now), { ...invitation, endpoint, member })
+  }
+  for (const member of [null, {}, { kind: 'new', user: 'test' }, { kind: 'existing' }, { kind: 'owner' },
+    ...['', 'Hello', 'bad!', 'a'.repeat(33), '1user', 'a ', 2].map(user => ({ kind: 'existing', user }))]) {
+    const encoded = 'shadow-child:v1:' + btoa(JSON.stringify({ ...invitation, endpoint, member }))
+    assert.throws(() => decodeChildInvitation(encoded, now), /Invalid Child invitation/)
+  }
+})

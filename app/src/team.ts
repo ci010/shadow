@@ -1,6 +1,10 @@
 import { reactive, shallowReactive, type InjectionKey } from 'vue'
 
-export const teamMode = typeof document !== 'undefined' && document.querySelector?.('meta[name="shadow-team"]')?.getAttribute('content') === '1'
+import { apiUrl } from './api-url.ts'
+
+export const webTeam = typeof document !== 'undefined' && document.querySelector?.('meta[name="shadow-team"]')?.getAttribute('content') === '1'
+export let teamMode = webTeam
+export const desktopTeam = reactive({ role: '' as '' | 'main' | 'child', base: '' })
 export const teamQuoteKey: InjectionKey<(projectId: string, text: string) => Promise<void>> = Symbol('team-quote')
 type Project = { id: string; name: string; subscribed: boolean }
 type Personal = { readAt?: number; following?: boolean }
@@ -39,14 +43,28 @@ export function memberFetch(request: typeof fetch, origin: string, unauthorized:
   }
 }
 async function api(path: string, body?: object) {
-  const response = await fetch(path, { signal: AbortSignal.timeout(15000), ...(body && {
+  const response = await fetch(desktopTeam.role ? apiUrl(desktopTeam.base, path) : path, { signal: AbortSignal.timeout(15000), ...(body && {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }) })
   if (!response.ok) throw new Error(`Team API: ${response.status}`)
   return body ? undefined : response.json()
 }
-export async function loadTeam() {
-  const info: unknown = await api('/api/team')
+export async function discoverTeam(base: string, role: 'main' | 'child', signal?: AbortSignal) {
+  const response = await fetch(apiUrl(base, '/api/team'), { signal: signal ?? AbortSignal.timeout(10000), cache: 'no-store' })
+  // Unconfigured/older Main installations retain their original desktop mode.
+  if (response.status === 404 && !teamMode) return
+  if (!response.ok) throw new Error('Desktop identity unavailable')
+  const info: unknown = await response.json()
+  if (!object(info)) throw new Error('Invalid workspace identity')
+  if (info.enabled === false && !teamMode) return
+  if (info.desktop !== role) throw new Error('Unexpected workspace role')
+  setTeam(info)
+  desktopTeam.base = base
+  desktopTeam.role = role
+  teamMode = true
+}
+export async function loadTeam() { setTeam(await api('/api/team')) }
+function setTeam(info: unknown) {
   if (!object(info) || !name(info.user) || !Array.isArray(info.projects) || !info.projects.every(p =>
     object(p) && name(p.id) && name(p.name) && typeof p.subscribed === 'boolean')) throw new Error('Invalid team')
   if (team.user && info.user !== team.user) { location.reload(); return }
@@ -54,7 +72,7 @@ export async function loadTeam() {
   team.projects = info.projects
 }
 export async function subscribe(id: string, subscribed: boolean) {
-  await api('/identity/subscribe', { id, subscribed })
+  await api(desktopTeam.role ? '/api/team/account/subscribe' : '/identity/subscribe', { id, subscribed })
   const project = team.projects.find(p => p.id === id)
   if (project) project.subscribed = subscribed
 }

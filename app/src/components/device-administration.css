@@ -21,7 +21,7 @@ p + p, p + button, .consent + button { margin-top: 0.65rem; }
   gap: 0.5rem 1rem;
 }
 .device-section-header { align-items: flex-start; margin-bottom: 1rem; }
-.device-section-header p, .device-hint, .pending-device p { color: var(--c-text-secondary); }
+.device-section-header p, .device-hint, .pending-device p:not(.device-error) { color: var(--c-text-secondary); }
 .device-button {
   min-height: 34px;
   max-width: 100%;
@@ -67,11 +67,19 @@ summary { cursor: pointer; }
 .invitation-values dt, .pending-device dt { color: var(--c-text-secondary); font-size: 0.75rem; }
 .invitation-values dd { justify-content: flex-start; }
 code, .fingerprint { font-family: var(--font-mono, 'IBM Plex Mono', ui-monospace, monospace); overflow-wrap: anywhere; word-break: break-word; }
-.fingerprint { margin-top: 0.25rem; padding: 0.5rem; background: var(--c-bg-soft); -webkit-user-select: all; user-select: all; }
+.request-facts, .decision-actions { max-width: 42rem; }
+.request-facts { border: 1px solid var(--c-border); }
+.request-facts > div { display: grid; grid-template-columns: minmax(0, 25%) minmax(0, 1fr); align-items: center; gap: 0.75rem; padding: 0.55rem 0.75rem; }
+.request-facts > div + div { border-top: 1px solid var(--c-border-soft); }
+.request-facts dd:not(.fingerprint), .decision-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; }
+.request-facts dd span { color: var(--c-text-secondary); }
+.decision-actions { margin-top: 1rem; }
+.fingerprint { -webkit-user-select: all; user-select: all; }
 .pending-device { margin-top: 1rem; }
 .pending-device p, .pending-device dl { margin-top: 0.5rem; }
 .approval-progress { margin-top: 1rem; }
 @media (max-width: 600px) {
+  .request-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
   .device-administration { padding: 0.8rem; }
   .device-button, .network-fields select, .network-fields input { min-height: 44px; }
   .network-fields { display: grid; }

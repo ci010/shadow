@@ -47,7 +47,7 @@ async function main() {
     }
     const providerForm = async () => {
       await wait(`document.querySelector('.provider-setup')`)
-      await click('.method-tabs button:nth-child(2)')
+      await click('.method-tabs button:last-child')
       await wait(`document.querySelector('form.method-panel')`)
     }
     const save = async () => {
@@ -56,17 +56,15 @@ async function main() {
     }
     const savedState = (step: string, localExecutor = false) => JSON.stringify({ version: 1, revision: 4, mode: 'main', step, localExecutor })
 
-    // The initial, public screen is a single recommended action, not a Main/Child question.
-    await wait(`window.fixture && document.querySelector('details.advanced-setup')`)
-    assert.equal(await run(`document.querySelector('#setup-title').textContent`), 'Welcome to Shadow')
-    assert.equal(await run(`document.querySelector('details.advanced-setup').open`), false)
-    assert.equal(await run(`document.querySelector('.role-list').checkVisibility()`), false)
-    assert.equal(await run(`document.querySelector('.role-option').getAttribute('aria-checked')`), 'true')
-    assert.equal(await run(`document.querySelector('[role=switch]').checked`), true)
-    assert.equal(await run(`document.querySelector('.primary-button').textContent.trim()`), 'Get started')
-    await progress(1)
+    await wait(`window.fixture && document.querySelector('#child-invitation')`)
+    assert.equal(await run(`document.querySelector('input[value=child]').checked`), true)
+    assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+    assert.equal(await run(`document.querySelector('.role-list').checkVisibility()`), true)
     await responsive('welcome')
     await screenshot('onboarding-welcome.png')
+    await click('input[value=main]')
+    assert.equal(await run(`document.querySelector('details.advanced-setup').open`), false)
+    assert.equal(await run(`document.querySelector('[role=switch]').checked`), true)
     await click('.primary-button')
     await wait(`document.querySelector('.provider-setup')`)
     await screenshot('onboarding-provider.png')
@@ -77,7 +75,7 @@ async function main() {
     assert.equal(await run(`document.querySelector('#main-directory')`), null)
     assert.deepEqual(await run(`({events:fixture.events,loads:fixture.directoryLoads,pickers:fixture.pickerCalls,commits:fixture.commits,initializations:fixture.initializations,preparations:fixture.preparations})`), {
       events: [{ type: 'select-role', mode: 'main', localExecutor: true }], loads: 1, pickers: 0,
-      commits: ['recommended-folder'], initializations: 1, preparations: [{ localExecutor: true, port: 43123 }],
+      commits: ['recommended-folder'], initializations: 1, preparations: [{ localExecutor: true, port: 3124 }],
     })
     assert.deepEqual(await run('fixture.calls'), ['select-role', 'getMainDirectorySelection', 'commitMainDirectory', 'initializeMain', 'prepareProvider', 'GET /api/provider/setup?refresh=true'])
     assert.equal(await run('fixture.state.step'), 'configure-provider')
@@ -118,7 +116,7 @@ async function main() {
     assert.deepEqual(await run('fixture.calls.slice(-3)'), ['POST /api/provider/setup', 'GET /api/provider/setup?refresh=true', 'provider-configured'])
     assert.deepEqual(await run(`fixture.requests.filter(r=>r.method==='POST' && r.path==='/api/provider/setup').at(-1).body`),
       // Presets send their adapter type; only custom providers submit a base URL.
-      { provider: 'openai', type: 'openai', model: 'gpt-4.1', apiKey: 'fixture-not-a-real-key' })
+      { provider: 'openai', type: 'openai', name: 'OpenAI', model: 'gpt-4.1', apiKey: 'fixture-not-a-real-key' })
     assert.equal(await run(`JSON.stringify({...localStorage}).includes('fixture-not-a-real-key')`), false)
     await responsive('ready summary')
     await run('fixture.failLaunch=true')
@@ -128,15 +126,17 @@ async function main() {
     await run('fixture.failLaunch=false')
     await click('.primary-button')
     await wait('fixture.completed')
-    assert.deepEqual(await run('fixture.launches'), [{ localExecutor: true, port: 43123 }, { localExecutor: true, port: 43123 }])
+    assert.deepEqual(await run('fixture.launches'), [{ localExecutor: true, port: 3124 }, { localExecutor: true, port: 3124 }])
 
     // Advanced choices remain optional, and changing roles keeps the unsaved executor choice.
     await run('fixture.reset()')
+    await click('input[value=main]')
     await click('details.advanced-setup > summary')
     await click('[role=switch]')
-    await click('.role-option:nth-child(2)')
+    await click('input[value=child]')
     assert.equal(await run(`document.querySelector('[role=switch]')`), null)
-    await click('.role-option')
+    await click('input[value=main]')
+    await click('details.advanced-setup > summary')
     assert.equal(await run(`document.querySelector('[role=switch]').checked`), false)
     await click('[aria-label="Choose a different data folder"]')
     await responsive('advanced options')
@@ -148,6 +148,8 @@ async function main() {
     assert.equal(await run('fixture.pickerCalls'), 0)
     // Saved wizard preference wins over a stale browser value after restart.
     await run(`localStorage.setItem('shadow.bootstrap.local-executor','true');fixture.mount()`)
+    await wait(`document.querySelector('#enable-team')`)
+    await click('.primary-button')
     await wait(`document.querySelector('#main-directory') && !document.querySelector('.primary-button').disabled`)
     await fill('#main-directory', 'C:/fixture-only/custom')
     await responsive('custom directory')
@@ -155,17 +157,18 @@ async function main() {
     await wait(`document.querySelector('.provider-setup')`)
     assert.deepEqual(await run('fixture.commits'), ['custom-folder'])
     assert.deepEqual(await run('fixture.paths'), ['C:/fixture-only/custom'])
-    assert.deepEqual(await run('fixture.preparations'), [{ localExecutor: false, port: 43123 }])
+    assert.deepEqual(await run('fixture.preparations'), [{ localExecutor: false, port: 3124 }])
     assert.equal(await run('fixture.state.localExecutor'), false)
     await providerForm()
     await save()
     await wait(`document.querySelector('.launch-summary') && !document.querySelector('.primary-button').disabled`)
     await click('.primary-button')
     await wait('fixture.completed')
-    assert.deepEqual(await run('fixture.launches'), [{ localExecutor: false, port: 43123 }])
+    assert.deepEqual(await run('fixture.launches'), [{ localExecutor: false, port: 3124 }])
 
     // Initialization failure persists its checkpoint; retry does not select or commit again.
     await run('fixture.reset({failInitialize:true})')
+    await click('input[value=main]')
     await click('.primary-button')
     await wait(`document.querySelector('.action-error')`)
     assert.equal(await run('fixture.state.step'), 'initialize-main')
@@ -181,6 +184,7 @@ async function main() {
     // Initialization can persist successfully while its IPC response is lost. Retry reloads
     // the checkpoint instead of reinitializing an already-created installation.
     await run('fixture.reset({loseInitializeReply:true})')
+    await click('input[value=main]')
     await click('.primary-button')
     await wait(`document.querySelector('.action-error')`)
     assert.equal(await run('fixture.state.step'), 'configure-provider')
@@ -191,14 +195,24 @@ async function main() {
     assert.equal(await run('fixture.commits.length'), 1)
     assert.equal(await run('fixture.preparations.length'), 1)
 
-    // Restart at initialization auto-continues, without displaying the welcome/directory screen.
+    // A restart cannot silently downgrade the user's choice or replay consent.
     await run(`fixture.reset({state:${savedState('initialize-main')}})`)
+    await wait(`document.querySelector('#enable-team')`)
+    assert.equal(await run('fixture.initializations'), 0)
+    await click('#enable-team')
+    await fill('#first-member','alice')
+    await fill('#confirm-team','确认开通方案C bob')
+    assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+    await fill('#confirm-team','确认开通方案C alice')
+    await click('.primary-button')
     await wait(`document.querySelector('.provider-setup')`)
+    assert.deepEqual(await run('fixture.team'), {user:'alice',confirmation:'确认开通方案C alice'})
     assert.equal(await run('fixture.initializations'), 1)
     assert.equal(await run('fixture.directoryLoads'), 0)
     assert.deepEqual(await run('fixture.events'), [])
     // A prepare failure resumes the saved configure checkpoint with no repeated initialization.
     await run('fixture.reset({failPrepare:true})')
+    await click('input[value=main]')
     await click('.primary-button')
     await wait(`document.querySelector('.action-error')`)
     assert.equal(await run('fixture.state.step'), 'configure-provider')
@@ -233,7 +247,7 @@ async function main() {
       assert.equal(await run('fixture.state.step'), 'launch-main')
       assert.equal(await run('fixture.initializations'), 0)
       assert.equal(await run('fixture.directoryLoads'), 0)
-      assert.deepEqual(await run('fixture.preparations'), [{ localExecutor: false, port: 43123 }])
+      assert.deepEqual(await run('fixture.preparations'), [{ localExecutor: false, port: 3124 }])
       await providerForm()
       await save()
       await wait(`document.querySelector('.launch-summary') && !document.querySelector('.primary-button').disabled`)
@@ -255,22 +269,55 @@ async function main() {
     }
     // Fresh install ignores legacy browser choice; translated advanced labels still work.
     await run('fixture.reset()')
+    await click('input[value=main]')
     await click('details.advanced-setup > summary')
     assert.equal(await run(`document.querySelector('[role=switch]').checked`), true)
     await run(`fixture.locale('zh-CN');fixture.tick()`)
     assert.equal(await run(`document.querySelector('[role=switch]').getAttribute('aria-label')`), '同时在此电脑执行任务')
     assert.match(await run(`document.getElementById('local-executor-help').textContent`), /关闭后，执行任务需要连接 Child 设备/)
     await responsive('translated advanced options')
+    // Only the invitation chooses account type. Legacy invitations have no account field.
+    for (const member of [{kind:'new'}, {kind:'existing',user:'bob'}, undefined]) {
+      await run('fixture.reset()')
+      const invitation = 'shadow-child:v1:' + btoa(JSON.stringify({version:1,offerId:'offer1',pin:'000012',
+        expiresAt:new Date(Date.now()+60000).toISOString(),endpoint:'https://main.test',member}))
+      await fill('#child-invitation', invitation)
+      await click('.primary-button')
+      await wait(`document.querySelector('#child-name')`)
+      assert.deepEqual(await run('fixture.events'), [{ type: 'select-role', mode: 'child' }])
+      assert.equal(await run('fixture.directoryLoads'), 0)
+      assert.equal(await run('fixture.preparations.length'), 0)
+      assert.equal(await run(`document.querySelector('#child-pin')`), null)
+      if (member?.kind === 'new') {
+        await fill('#child-user', 'Invalid')
+        assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+        await fill('#child-user', 'lin')
+        await responsive('new account')
+        await screenshot('onboarding-child-account.png')
+      } else if (member) {
+        assert.equal(await run(`document.querySelector('#child-user').readOnly`), true)
+        assert.equal(await run(`document.querySelector('#child-user').value`), 'bob')
+        await fill('#child-name', '办公室笔记本')
+        await screenshot('onboarding-existing-member.png')
+      } else assert.equal(await run(`document.querySelector('#child-user')`), null)
+      await click('.primary-button')
+      await wait(`document.querySelector('#child-home')`)
+      assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+      if (member?.kind === 'existing') {
+        await responsive('child pairing')
+        await screenshot('onboarding-child-access.png')
+      }
+      await click('.consent-row input')
+      await click('.primary-button')
+      await wait(`document.querySelector('.pairing-fingerprint')`)
+      assert.equal(await run(`document.querySelector('.pairing-fingerprint').textContent`), 'synthetic-device-fingerprint')
+      assert.equal(await run('fixture.completed'), false)
+      await click('.primary-button')
+      await wait('fixture.completed')
+      assert.deepEqual(await run('fixture.paired.member'), member && {kind:member.kind,user:member.user ?? 'lin'})
+      assert.equal(await run('fixture.paired.pin'), '000012')
+    }
     await run(`fixture.locale('en');fixture.tick()`)
-    // Child entry is still available in advanced settings and sends no Main-only preferences.
-    await click('.role-option:nth-child(2)')
-    await click('.primary-button')
-    await wait(`document.querySelector('.child-form')`)
-    assert.deepEqual(await run('fixture.events'), [{ type: 'select-role', mode: 'child' }])
-    assert.equal(await run('fixture.directoryLoads'), 0)
-    assert.equal(await run('fixture.preparations.length'), 0)
-    assert.equal(await run(`document.querySelector('.step-count')`), null)
-    await responsive('child pairing')
     for (const options of [{identityIssue:'identity-conflict'}, {identityIssue:'identity-unreadable'}, {failChildSetup:true}]) {
       await run(`fixture.reset(${JSON.stringify({ ...options, state: {version:1,revision:1,mode:'child',step:'enter-pairing-offer'} })})`)
       await wait(`document.querySelector('.action-error')`)
@@ -279,10 +326,6 @@ async function main() {
       assert.equal(await run(`document.querySelector('.child-form button[type=submit]').disabled`), true)
       await run(`document.querySelector('.child-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));fixture.tick()`)
       assert.equal(await run(`fixture.calls.includes('pairChild')`), false)
-      if (!options.failChildSetup) {
-        assert.equal(await run(`document.querySelector('#child-home').value`), 'C:/fixture-only/child')
-        assert.equal(await run(`document.querySelector('#child-home').disabled`), true)
-      }
     }
     console.log('WIZARD_ROLE_SMOKE_OK')
   } finally { window.destroy() }

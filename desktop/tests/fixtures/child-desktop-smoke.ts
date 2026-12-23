@@ -29,8 +29,6 @@ async function main() {
     await window.loadURL(`${base}__child`)
     const run = (script: string) => window.webContents.executeJavaScript(script)
     await run(`new Promise((resolve,reject)=>{const timer=setInterval(()=>{if(window.fixture&&document.querySelector('.role-option')){clearInterval(timer);resolve()}},20);setTimeout(()=>{clearInterval(timer);reject(new Error('Wizard did not mount'))},10000)})`)
-    assert.equal(await run(`document.querySelector('details.advanced-setup').open`), false)
-    await run(`(async()=>{const sleep=()=>new Promise(r=>setTimeout(r,50));document.querySelector('details.advanced-setup > summary').click();await sleep();document.querySelectorAll('.role-option')[1].click();await sleep();document.querySelector('.primary-button').click();await sleep()})()`)
     assert.equal(await run(`document.querySelector('.child-form button[type=submit]').disabled`), true)
     assert.equal(await run(`document.getElementById('child-offer') === null && document.getElementById('child-pin') === null`), true)
     const invitation = 'shadow-child:v1:' + btoa(JSON.stringify({
@@ -41,25 +39,31 @@ async function main() {
       const el=document.getElementById('child-invitation');el.value=${JSON.stringify(value)};
       el.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,30));
     })()`)
-    await paste(invitation)
-    await run(`document.querySelectorAll('.consent-row input')[0].click();new Promise(r=>setTimeout(r,30))`)
-    assert.match(await run('document.body.innerText'), /Explicitly allow trusted LAN\/VPN HTTP/)
-    assert.equal(await run('fixture.pairs.length'), 0)
-    await run(`document.querySelectorAll('.consent-row input')[0].click();new Promise(r=>setTimeout(r,30))`)
-    assert.match(await run(`document.getElementById('child-invitation-help').textContent`), /192\.168\.1\.5:43125/)
+    const submit = () => run(`document.querySelector('.child-form').requestSubmit();new Promise(r=>setTimeout(r,60))`)
+    const prepare = async (text = invitation) => {
+      await paste(text)
+      assert.match(await run(`document.getElementById('child-invitation-help').textContent`), /192\.168\.1\.5:43125/)
+      await submit()
+      await submit()
+      assert.match(await run('document.body.innerText'), /Explicitly allow trusted LAN\/VPN HTTP/)
+      assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+      await run(`document.querySelectorAll('.consent-row input')[0].click();new Promise(r=>setTimeout(r,30))`)
+      assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
+      await run(`document.querySelectorAll('.consent-row input')[1].click();new Promise(r=>setTimeout(r,30))`)
+    }
+    await paste('not-an-invitation')
+    await submit()
+    assert.equal(await run('fixture.pairs.length'), 0, 'Invalid invitation must not reach IPC')
+    assert.match(await run(`document.querySelector('#child-invitation-help').textContent`), /Invalid Child invitation/)
+    await prepare()
     for (const width of [1100, 400]) {
       window.setSize(width, 900)
       for (const theme of ['light', 'dark']) {
         assert.equal(await run(`(async()=>{document.documentElement.classList.toggle('dark',${theme === 'dark'});await new Promise(r=>setTimeout(r,60));return document.documentElement.scrollWidth<=innerWidth+1})()`), true, `Wizard overflow at ${width}/${theme}`)
       }
     }
-    await paste('not-an-invitation')
-    await run(`(async()=>{document.querySelectorAll('.consent-row input')[1].click();
-      await new Promise(r=>setTimeout(r,30));document.querySelector('.child-form').requestSubmit();await new Promise(r=>setTimeout(r,100))})()`)
-    assert.equal(await run('fixture.pairs.length'), 0, 'Invalid invitation must not reach IPC')
-    assert.match(await run(`document.querySelector('.action-error').textContent`), /Invalid Child invitation/)
-    await paste(invitation)
-    await run(`document.querySelector('.child-form').requestSubmit();new Promise(r=>setTimeout(r,100))`)
+    assert.equal(await run('fixture.pairs.length'), 0)
+    await submit()
     const failed = await run(`({pairs:fixture.pairs,invitation:document.getElementById('child-invitation').value,error:document.querySelector('.action-error')?.textContent})`)
     assert.equal(failed.pairs.length, 1)
     assert.equal(failed.pairs[0].executionConsent, true)
@@ -70,16 +74,31 @@ async function main() {
     assert.equal(Object.hasOwn(failed.pairs[0], 'expiresAt'), false)
     assert.equal(failed.invitation, '')
     assert.match(failed.error, /Pairing failed/)
-    await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Enter details manually').click();new Promise(r=>setTimeout(r,30))`)
+    await run(`document.querySelector('.child-form > .link').click();new Promise(r=>setTimeout(r,30))`)
     assert.equal(await run(`!!document.getElementById('child-offer') && document.getElementById('child-invitation') === null`), true)
     await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Paste invitation instead').click();new Promise(r=>setTimeout(r,30))`)
-    await paste(invitation)
-    await run(`fixture.fail=false;document.querySelector('.child-form').requestSubmit();new Promise(r=>setTimeout(r,100))`)
+    await prepare()
+    await run(`fixture.fail=false`)
+    await submit()
+    await run(`document.querySelector('.primary-button').click();new Promise(r=>setTimeout(r,30))`)
     assert.equal(await run('fixture.completed'), true)
-    await run(`fixture.openChild();new Promise(r=>setTimeout(r,100))`)
+    await run(`fixture.openPairing();new Promise(r=>setTimeout(r,60))`)
+    assert.equal(await run(`document.querySelector('.role-option')`), null)
+    const member = { kind: 'existing', user: 'amy' }
+    await prepare('shadow-child:v1:' + btoa(JSON.stringify({ version: 1, endpoint: 'http://192.168.1.5:43125',
+      offerId: 'fresh', pin: '000034', member, expiresAt: new Date(Date.now() + 300_000).toISOString() })))
+    assert.equal(await run(`document.getElementById('child-home').disabled`), true)
+    await submit()
+    assert.deepEqual(await run(`fixture.pairs.at(-1).member`), member)
+    assert.equal(await run(`fixture.pairs.at(-1).offerId`), 'fresh')
+    await run(`fixture.openChild();new Promise((resolve,reject)=>{
+      const timer=setInterval(()=>{if(document.querySelector('.workspace-error')){clearInterval(timer);clearTimeout(deadline);resolve()}},30);
+      const deadline=setTimeout(()=>{clearInterval(timer);reject(new Error('No workspace error: '+JSON.stringify(fixture.requests)))},5000);
+    })`)
     const offline = await run(`document.body.innerText`)
     assert.match(offline, /Main workspace unavailable/)
-    assert.match(offline, /main_workspace_econnrefused/)
+    // The catalog probe returns a generic failure rather than the raw HTTP error.
+    assert.match(offline, /main_workspace_connection_failed/)
     assert.ok(!offline.includes('This Child'))
     assert.equal(await run(`document.querySelector('.child-status') === null && document.querySelector('.child-shell') === null`), true)
     assert.match(await run(`document.querySelector('.workspace-recovery .desktop-role-settings button').textContent`), /Switch to Main/)
@@ -95,6 +114,16 @@ async function main() {
         }
       }
     }
+    await run(`document.querySelector('.workspace-pair').click();new Promise(r=>setTimeout(r,30))`)
+    assert.match(await run('document.body.innerText'), /revoke it in Device management/)
+    assert.equal(await run('fixture.reopenConfirmed'), undefined)
+    await run(`document.querySelector('.workspace-actions button').click();new Promise(r=>setTimeout(r,30))`)
+    assert.equal(await run('fixture.reopenConfirmed'), undefined)
+    await run(`document.querySelector('.workspace-pair').click();new Promise(r=>setTimeout(r,30))`)
+    await run(`document.querySelector('.workspace-confirm').click();new Promise(r=>setTimeout(r,30))`)
+    assert.equal(await run('fixture.reopenConfirmed'), true)
+    assert.match(await run(`document.querySelector('.workspace-recovery [role=alert]').textContent`), /Could not restart Child/)
+    await run(`document.querySelector('.workspace-actions button').click();new Promise(r=>setTimeout(r,30))`)
     await run(`fixture.holdWorkspace=true;document.querySelector('.workspace-retry').click();new Promise(r=>setTimeout(r,50))`)
     assert.equal(await run(`document.querySelector('.workspace-retry').disabled`), true)
     assert.equal(await run(`document.querySelector('.workspace-recovery .desktop-role-settings button').disabled`), false, 'Role switching must not wait for Main')
@@ -118,7 +147,7 @@ async function main() {
     app.emit('activate', {} as Electron.Event, false)
     assert.equal(window.isVisible(), true)
     window.hide(); disposeBackground()
-    assert.equal(await run(`fixture.requests.every(url=>url.endsWith('/api/projects'))`), true)
+    assert.deepEqual(await run(`Array.from(new Set(fixture.requests.map(url=>new URL(url, location.href).pathname))).sort()`), ['/api/live/ws', '/api/projects', '/api/team'])
     await run(`fixture.openRoleSettings('main');new Promise(r=>setTimeout(r,80))`)
     assert.equal(await run('fixture.switches.length'), 0, 'Merely opening settings never switches the runtime')
     await run(`document.querySelector('.desktop-role-settings button').click();new Promise(r=>setTimeout(r,30))`)

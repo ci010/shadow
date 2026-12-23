@@ -1,7 +1,12 @@
 import { ProtectedKeyStoreError } from '../cluster/protected-device-key-stores.ts'
 
+export class ChildAlreadyApprovedError extends Error {
+  constructor() { super('Revoke this execution node on Main before pairing again') }
+}
+
 /** Only finite categories cross the desktop boundary. Never serialize caught errors. */
 export function childPairingFailureCode(error: unknown): string {
+  if (error instanceof ChildAlreadyApprovedError) return 'already-approved'
   if (error instanceof ProtectedKeyStoreError) return 'key-store'
   if (!(error instanceof Error)) return 'unknown'
   if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout'

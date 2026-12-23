@@ -58,7 +58,7 @@
             @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"
             @automation="showAutomation(project.id, $event)" @session-automation="(session, job) => identifyAutomation(project.id, session, job)" />
         </div>
-        <section v-if="!teamMode" class="inbox-section" :aria-label="t('Inbox')">
+        <section v-if="!webTeam" class="inbox-section" :aria-label="t('Inbox')">
           <button class="inbox-heading" :aria-expanded="inboxExpanded" @click="inboxExpanded = !inboxExpanded">
             <span class="i-lucide-inbox w-4 h-4" aria-hidden="true" />{{ t('Inbox') }}
             <span v-if="unread" class="unread" :aria-label="`${t('Unread')}: ${unread}`">{{ unread }}</span>
@@ -158,7 +158,7 @@
 </template>
 
 <script setup lang="ts">
-import { refreshTeamState, teamMode, teamQuoteKey, userStorage } from '../team.ts'
+import { refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
 
 import { closePreviousSidebarConversation } from '../sidebar-conversation-tabs.ts'
 import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
@@ -273,9 +273,9 @@ const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
 const appTabs = ['usage', 'settings', 'compose', 'inbox'] as const
 const inboxExpanded = ref(true)
-const inboxId = computed(() => !teamMode && route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
+const inboxId = computed(() => !webTeam && route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
 const { threads, unread, detail, listError, detailError, retry: retryInbox } = useInbox(
-  () => props.apiBase, () => !teamMode && props.visible, () => inboxId.value,
+  () => props.apiBase, () => !webTeam && props.visible, () => inboxId.value,
 )
 function openInbox(id: string) {
   closeSidebar(false)

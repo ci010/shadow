@@ -10,7 +10,7 @@ import { portal } from './portal.ts'
 import { workbenchHandler, type Workbench } from './workbench.ts'
 
 /** Dedicated HTTPS listener. No reverse proxy headers or owner grants. */
-export async function startIdentity(home: string, projects: Projects, env: NodeJS.ProcessEnv, team?: Workbench) {
+export async function startIdentity(home: string, projects: Projects, env: NodeJS.ProcessEnv, team?: Workbench, sharedAccounts?: Accounts) {
   const origin = new URL(env.SHADOW_IDENTITY_ORIGIN ?? '')
   const host = env.SHADOW_IDENTITY_BIND ?? '127.0.0.1'
   if (origin.protocol !== 'https:' || origin.origin !== env.SHADOW_IDENTITY_ORIGIN || !origin.port ||
@@ -24,7 +24,7 @@ export async function startIdentity(home: string, projects: Projects, env: NodeJ
   const tls = { cert: file(env.SHADOW_IDENTITY_CERT), key: file(env.SHADOW_IDENTITY_TLS_KEY) }
   const db = team?.store.db ?? openIdentityStore(home)
   try {
-    const accounts = new Accounts(db, origin.origin, projects)
+    const accounts = sharedAccounts ?? new Accounts(db, origin.origin, projects)
     const workbench = team && workbenchHandler(team, accounts, origin)
     const limits = new Map<string, number>()
     let reset = 0
@@ -43,7 +43,7 @@ export async function startIdentity(home: string, projects: Projects, env: NodeJ
         if (req.method === 'GET' && (req.url === '/' || req.url === '/account')) {
           const nonce = token()
           res.setHeader('Content-Type', 'text/html; charset=utf-8')
-          res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
+          res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
           res.end(portal(nonce, !!workbench))
           return
         }

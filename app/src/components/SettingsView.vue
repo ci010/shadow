@@ -1,8 +1,12 @@
 <template>
   <div class="settings-view">
-    <header class="settings-heading"><h1>{{ t('App settings') }}</h1><p>{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p></header>
+    <header class="settings-heading"><h1>{{ t('App settings') }}</h1><p v-if="section !== 'account' && section !== 'subscriptions'">{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p></header>
     <p v-if="!sections.length" role="status">{{ t('Settings are managed by Main administrators.') }}</p>
     <div v-else class="settings-layout">
+      <UiSelect v-if="teamMode" class="compact-sections" :aria-label="t('Settings sections')" :value="section"
+        @change="$router.push({ name: 'settings', params: { section: ($event.target as HTMLSelectElement).value } })">
+        <option v-for="item in sections" :key="item.id" :value="item.id">{{ item.label }}</option>
+      </UiSelect>
       <nav class="settings-navigation" :aria-label="t('Settings sections')">
         <RouterLink v-for="item in sections" :key="item.id" :to="{ name: 'settings', params: { section: item.id } }"
           :aria-current="section === item.id ? 'page' : undefined" :class="{ selected: section === item.id }">
@@ -10,6 +14,8 @@
         </RouterLink>
       </nav>
       <div class="settings-section">
+        <AccountSettings v-if="active && section === 'account'" />
+        <ProjectSubscriptions v-if="active && section === 'subscriptions'" />
         <NodesView v-if="active && section === 'nodes'" :api-base="apiBase" embedded />
         <template v-if="section === 'models'">
           <ModelDefaultsForm :api-base="apiBase" scope="app" />
@@ -38,6 +44,10 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import type { ProviderSetupStatus } from '../provider-setup.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
+import { teamMode } from '../team.ts'
+import AccountSettings from './AccountSettings.vue'
+import UiSelect from './UiSelect.vue'
+import ProjectSubscriptions from './ProjectSubscriptions.vue'
 import NodesView from './NodesView.vue'
 import ProvidersView from './ProvidersView.vue'
 import ModelDefaultsForm from './ModelDefaultsForm.vue'
@@ -56,6 +66,10 @@ defineEmits<{ configured: []; retry: []; close: [] }>()
 const route = useRoute()
 const context = useInstallationContext()
 const sections = computed(() => [
+  ...(teamMode ? [
+    { id: 'account', label: t('Account and devices'), icon: 'i-lucide-user-round' },
+    { id: 'subscriptions', label: t('Project subscriptions'), icon: 'i-lucide-layers' },
+  ] : []),
   { id: 'nodes', get label() { return t('Nodes') }, icon: 'i-lucide-network' },
   { id: 'providers', get label() { return t('Providers') }, icon: 'i-lucide-cpu' },
   { id: 'models', get label() { return t('Models') }, icon: 'i-lucide-sliders-horizontal' },
@@ -65,7 +79,7 @@ const sections = computed(() => [
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
 ].filter(item => {
-  if (item.id === 'live-connection') return true
+  if (item.id === 'account' || item.id === 'subscriptions' || item.id === 'live-connection') return true
   if (context.value.mode === 'client' && context.value.localNodeId === 'team-client') return item.id === 'sounds' || item.id === 'language'
   if (item.id === 'nodes') return context.value.mode !== 'client'
   if (item.id === 'sounds' || item.id === 'language') return props.available || context.value.mode === 'child'
@@ -104,5 +118,15 @@ const section = computed(() => sections.value.find(item => item.id === (props.ed
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .settings-navigation { flex-direction: row; flex-wrap: wrap; border-bottom: 1px solid var(--c-border); }
   .settings-navigation a { flex: 1 0 auto; min-height: 44px; }
+}
+.compact-sections { display: none; width: 100%; }
+.compact-sections + nav .selected { background: var(--c-selection-bg); color: var(--c-primary); }
+@media (max-width: 700px) {
+  .compact-sections { display: block; }
+  .compact-sections + nav, .settings-view:has(.compact-sections) .settings-heading { display: none; }
+}
+@container app-settings (max-width: 700px) {
+  .compact-sections { display: block; }
+  .compact-sections + nav { display: none; }
 }
 </style>

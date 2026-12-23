@@ -18,6 +18,7 @@ export type MainWizardStep =
 export type ChildWizardStep =
 	| 'choose-role'
 	| 'enter-pairing-offer'
+	| 're-pair-child'
 	| 'verify-fingerprint'
 	| 'name-device'
 	| 'choose-capabilities'
@@ -37,7 +38,7 @@ export type BootstrapCommandResult =
 	| { readonly ok: true; readonly state: WizardState }
 	| {
 		readonly ok: false
-		readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'initialize-failed' | 'launch-failed'
+		readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'team-unavailable' | 'initialize-failed' | 'launch-failed'
 		readonly state: WizardState
 	}
 
@@ -81,12 +82,13 @@ export interface ShadowDesktopApi {
 		readonly getPathForFile?: (file: File) => string | undefined
 	}
 	readonly bootstrap: {
+		reopenChildPairing?(confirmed: true): Promise<{ restart: boolean }>
 		switchRole?(role: 'main' | 'child', executionConsent: boolean): Promise<{ restart: boolean }>
 		load(): Promise<WizardState>
 		dispatch(event: RendererWizardEvent): Promise<WizardState>
 		clear?(): Promise<void>
 		commitMainDirectory(selectionId: string): Promise<BootstrapCommandResult>
-		initializeMain(): Promise<BootstrapCommandResult>
+		initializeMain(team?: { readonly user: string; readonly confirmation: string }): Promise<BootstrapCommandResult>
 		prepareProvider?(options: { readonly localExecutor: boolean; readonly port: number }): Promise<EnsureRuntimeResult>
 		launchMain(options: { readonly localExecutor: boolean; readonly port: number }): Promise<BootstrapCommandResult>
 		ensureRuntime(): Promise<EnsureRuntimeResult>

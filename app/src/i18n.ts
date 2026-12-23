@@ -1,4 +1,4 @@
-import { storageKeyForUser } from './team.ts'
+import { storageKeyForUser, team } from './team.ts'
 import { readonly, ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from './locales/en.json' with { type: 'json' }
@@ -91,6 +91,10 @@ export function initializeI18n(window: LocalizationHost): () => void {
     applyPreference('system')
     console.warn('[i18n] Could not read the language preference.', error)
   }
+  const stopMember = watch(() => team.user, () => {
+    try { applyPreference(storage?.getItem(storageKeyForUser(LOCALE_STORAGE_KEY))) }
+    catch { persistenceError.value = true; applyPreference('system') }
+  })
   const stop = watch(i18n.global.locale, locale => {
     window.document.documentElement.lang = locale
   }, { immediate: true, flush: 'sync' })
@@ -105,6 +109,7 @@ export function initializeI18n(window: LocalizationHost): () => void {
   window.addEventListener('languagechange', languageChanged)
   window.addEventListener('storage', storageChanged)
   return () => {
+    stopMember()
     stop()
     window.removeEventListener('languagechange', languageChanged)
     window.removeEventListener('storage', storageChanged)

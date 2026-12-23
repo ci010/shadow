@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
 import { resolve } from 'node:path'
@@ -40,8 +41,20 @@ export async function runBackendCli(
 
 export async function runRootProcessEntry(
   hooks: BackendProcessHooks = nodeProcessHooks,
-): Promise<ProcessEntryResult | { readonly route: 'child-pair' | 'project-audio' | 'project-video' }> {
+): Promise<ProcessEntryResult | { readonly route: 'desktop-initialize-team' | 'child-pair' | 'project-audio' | 'project-video' }> {
   const runtimeArgs = hooks.argv.slice(hooks.argv[1] === 'server' || hooks.argv[1] === 'child' || hooks.argv[1] === 'project-audio' || hooks.argv[1] === 'project-video' ? 1 : 2)
+  if (runtimeArgs[0] === '--desktop-initialize-team') {
+    // Never accept consent from command arguments, the environment or a saved profile.
+    if (!process.send || runtimeArgs.length !== 1) throw new Error('Desktop IPC required')
+    try {
+      const [request] = await once(process, 'message')
+      const { initializeNewTeam } = await import('../../identity/initialize.ts')
+      initializeNewTeam(request)
+      process.send('team-initialized')
+      return { route: 'desktop-initialize-team' }
+    } catch { throw new Error('Desktop team initialization failed') }
+    finally { if (process.connected) process.disconnect() }
+  }
   if (runtimeArgs[0] === 'project-video') {
     const { runVideoCli } = await import('../../video/cli.ts')
     const controller = new AbortController()

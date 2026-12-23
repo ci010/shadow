@@ -43,7 +43,7 @@
     <div class="app-shell" :inert="mobile.enabled.value && mobile.menuOpen.value">
 
     <main class="app-main">
-      <IoHost v-if="!teamMode" :bridge="ioBridge" @open-conversation="router.push(projectChatLocation($event))" />
+      <IoHost v-if="!webTeam" :bridge="ioBridge" @open-conversation="router.push(projectChatLocation($event))" />
       <div v-if="['spans', 'logs'].includes(String(route.name))" class="resource-scope" :aria-label="t('Project scope')">
         {{ t('Project') }}
         <router-link :to="{ name: 'project-settings', params: { projectId: route.params.projectId, section: 'general' } }">{{ route.params.projectId }}</router-link>
@@ -78,7 +78,7 @@
 
 <script setup lang="ts">
 import TeamMenu from './components/TeamMenu.vue'
-import { teamMode } from './team.ts'
+import { teamMode, webTeam } from './team.ts'
 
 import { t } from './i18n.ts'
 import { installRevealBorder } from './reveal-border.ts'
@@ -174,7 +174,7 @@ const logCount = ref(0)
 // ── Model selector ──────────────────────────────────────────
 // The team gateway exposes the project model catalog but not provider setup.
 // A failed admin-only readiness request would otherwise block every chat send.
-const providerSetupAvailable = computed(() => !teamMode && (installationContext.value.mainWorkspace === true || installationContext.value.mode === 'main' || installationContext.value.mode === 'client' || installationContext.value.mainConnection === 'connected'))
+const providerSetupAvailable = computed(() => !webTeam && (installationContext.value.mainWorkspace === true || installationContext.value.mode === 'main' || installationContext.value.mode === 'client' || installationContext.value.mainConnection === 'connected'))
 const providerStatus = ref<ProviderSetupStatus | null>(null)
 const checkingProvider = ref(true)
 const providerError = ref('')

@@ -35,6 +35,7 @@ import {
   AtomicLaunchProfileStore,
   launchProfilePath,
 } from './bootstrap/launch-profile.js'
+import { createMainTeamInitializer } from './bootstrap/main-team.js'
 import { AtomicMainAgentConfigInitializer } from './bootstrap/main-agent-config.js'
 import { type EnsureRuntimeResult, BootstrapCoordinator } from './bootstrap/coordinator.js'
 import { assertRoleDataIsolation } from './bootstrap/role-data-isolation.js'
@@ -170,8 +171,10 @@ export function registerIpcHandlers(coordinator: BootstrapCoordinator, startup: 
   )
   ipcMain.handle(
     IPC_CHANNELS.initializeMain,
-    (_event, ...rawArguments: unknown[]) =>
-      handleInitializeMain(coordinator, rawArguments),
+    (event, ...rawArguments: unknown[]) => {
+      assertBootstrapSender(event)
+      return handleInitializeMain(coordinator, rawArguments)
+    },
   )
   ipcMain.handle(
     IPC_CHANNELS.launchMain,
@@ -345,10 +348,11 @@ async function start(): Promise<void> {
       : { type: 'shadow:runtime-stopped' })
     void publication.setAuthorization(activityAuthorization)
   }, createUtilityProcessSpawn((entry, args, options) => utilityProcess.fork(entry, args, options), undefined, restart))
-  const childPairingCommand = createBackendPairingCommand({
+  const bootstrapPaths = {
     executablePath: process.execPath, appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath, userDataPath: roleUserDataPath, packaged: app.isPackaged,
-  })
+  }
+  const childPairingCommand = createBackendPairingCommand(bootstrapPaths)
   const coordinator = new BootstrapCoordinator(
     storage,
     new AtomicRuntimeConfigWriter(configPath),
@@ -364,6 +368,7 @@ async function start(): Promise<void> {
     new FileChildBootstrap(configPath, childPairingCommand, undefined, undefined,
       async paths => assertRoleDataIsolation(paths, await otherRoleConfigPath('main'), 'main')),
     async paths => assertRoleDataIsolation(paths, await otherRoleConfigPath('child'), 'child'),
+    createMainTeamInitializer(bootstrapPaths),
   )
   if (roles.explicit) {
     const state = await coordinator.load()
@@ -409,6 +414,18 @@ async function start(): Promise<void> {
     stop: () => backendRestart ? backendRestart.close(stop) : stop(),
   })
   if ((await coordinator.load()).step === 'complete') void startup.start()
+  const stopForRestart = async () => {
+    await microApps?.shutdown()
+    await Promise.all([runtimeHost.stop(), childPairingCommand.stop()])
+  }
+  const scheduleRestart = () => {
+    // User initiated only. The normal quit lifecycle completes before another runtime starts.
+    setTimeout(() => {
+      if (restart) restart()
+      else { if (app.isPackaged) app.relaunch(); app.quit() }
+    }, 200)
+    return { restart: app.isPackaged || !!restart }
+  }
   ipcMain.handle(IPC_CHANNELS.switchRole, async (event, ...args: unknown[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
       throw new Error('Role switching requires the desktop main frame')
@@ -417,16 +434,10 @@ async function start(): Promise<void> {
     const targetRole = parseRoleSwitchArguments(args)
     await startup.current() // A pending startup must finish before the stop boundary.
     await coordinator.switchRole(targetRole, async current => {
-      await microApps?.shutdown()
-      await Promise.all([runtimeHost.stop(), childPairingCommand.stop()])
+      await stopForRestart()
       await roles.select(targetRole, current)
     })
-    // User initiated only. The normal quit lifecycle completes before another runtime starts.
-    setTimeout(() => {
-      if (restart) restart()
-      else { if (app.isPackaged) app.relaunch(); app.quit() }
-    }, 200)
-    return { restart: app.isPackaged || !!restart }
+    return scheduleRestart()
   })
   const developmentUrl = process.env.VITE_DEV_URL?.trim()
   const localTarget = resolveRendererTarget({
@@ -443,6 +454,16 @@ async function start(): Promise<void> {
     const invalid = Object.entries(details.responseHeaders ?? {}).some(([key, values]) =>
       key.toLowerCase() === 'x-shadow-device-session' && values.includes('invalid'))
     if (invalid) runtimeHost.invalidateChildGrant()
+  })
+  ipcMain.handle(IPC_CHANNELS.reopenChildPairing, async (event, ...args: unknown[]) => {
+    if (managedDeployment || !mainWindow || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame || !createNavigationPolicy(target).isAllowed(event.senderFrame.url)) {
+      throw new Error('Re-pairing requires the trusted Child desktop main frame')
+    }
+    if (args.length !== 1 || args[0] !== true) throw new TypeError('Confirm restarting Child for pairing')
+    await startup.current()
+    await coordinator.reopenChildPairing(stopForRestart)
+    return scheduleRestart()
   })
   registerIpcHandlers(coordinator, startup)
   for (const [channel, operation] of [[IPC_CHANNELS.childLocalStatus, 'status'], [IPC_CHANNELS.childLocalInventory, 'inventory']] as const) {

@@ -5,8 +5,7 @@ and a second installation runs **Child**. Main owns projects, conversations and
 providers; Child supplies execution on its own machine. Use matching builds on
 both devices. This is not a production distributed-release certification.
 
-Standalone browser access is not available. Use Electron for Main or Child, or
-[native mobile access](mobile.md) for Android/iOS.
+These instructions describe traditional device-only pairing. With team accounts enabled, use [unified enrollment](identity-portal.md): only Main approves new execution nodes. The invitation determines whether the Child requests a new account or links to an existing one. Team desktop access requires a separate personal binding in addition to approved node credentials. Optional HTTPS browsers and [native mobile access](mobile.md) do not create execution nodes.
 
 ## Main workspace on Child
 

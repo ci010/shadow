@@ -1,4 +1,4 @@
-import { team, teamMode, storageKeyForUser } from '../team.ts'
+import { team, storageKeyForUser } from '../team.ts'
 import { ref, watchEffect } from 'vue'
 
 const mq = window.matchMedia('(prefers-color-scheme: dark)')
@@ -15,7 +15,7 @@ function applyClass(dark: boolean) {
 const stored = getStored()
 const isDark = ref(stored ? stored === 'dark' : mq.matches)
 
-if (teamMode) watchEffect(() => {
+watchEffect(() => {
   if (team.user) {
     const preference = getStored()
     isDark.value = preference ? preference === 'dark' : mq.matches

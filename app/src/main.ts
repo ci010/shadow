@@ -1,4 +1,4 @@
-import { loadTeam, memberFetch, teamMode } from './team.ts'
+import { discoverTeam, loadTeam, memberFetch, teamMode } from './team.ts'
 import { defineComponent, h, type Component } from 'vue'
 import { createResourceApp as createApp } from './stores/app.ts'
 import 'uno.css'
@@ -17,7 +17,7 @@ import {
 	type ShadowDesktopApi,
 } from './desktop-bootstrap.ts'
 import { createTeamClientContext, type InstallationContextV1 } from './installation-context.ts'
-import { i18n, initializeI18n } from './i18n.ts'
+import { i18n, initializeI18n, t } from './i18n.ts'
 
 if (teamMode) {
   globalThis.fetch = memberFetch(globalThis.fetch.bind(globalThis), location.origin, () => location.replace('/account'))
@@ -90,16 +90,14 @@ function renderDesktopOutcome(api: ShadowDesktopApi, outcome: RendererBootstrapO
 		revealLog: api.diagnostics ? () => api.diagnostics!.revealStartupLog() : undefined,
 		retry: async () => {
 			await api.bootstrap.retryRuntime?.()
-			const next = await resolveDesktopBootstrap(api)
 			recovery.unmount()
-			renderDesktopOutcome(api, next)
+			await startDesktopApp(api)
 		},
 		reset: canReset
 			? async () => {
 				await api.bootstrap.clear?.()
-				const next = await resolveDesktopBootstrap(api)
 				recovery.unmount()
-				renderDesktopOutcome(api, next)
+				await startDesktopApp(api)
 			}
 			: undefined,
 	}))
@@ -107,7 +105,18 @@ function renderDesktopOutcome(api: ShadowDesktopApi, outcome: RendererBootstrapO
 }
 
 async function startDesktopApp(api: ShadowDesktopApi): Promise<void> {
-	renderDesktopOutcome(api, await resolveDesktopBootstrap(api))
+	const outcome = await resolveDesktopBootstrap(api)
+	if (outcome.view === 'app' && outcome.context.mode === 'main') {
+		try { await discoverTeam(outcome.context.apiBase, 'main') }
+		catch {
+			const retry = document.createElement('button')
+			retry.textContent = t('Retry workspace sign-in')
+			retry.onclick = () => location.reload()
+			document.getElementById('app')?.replaceChildren(retry)
+			return
+		}
+	}
+	renderDesktopOutcome(api, outcome)
 }
 
 const desktopApi = window.shadowDesktop

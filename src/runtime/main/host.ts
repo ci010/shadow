@@ -2,6 +2,9 @@ import { existsSync } from 'node:fs'
 import { bindTeam, authorizedTeamRequest, outsideTeamRequest } from '../../identity/team.ts'
 import { openIdentityStore } from '../../identity/store.ts'
 import { TeamStore } from '../../identity/team-store.ts'
+import { Accounts } from '../../identity/accounts.ts'
+import { MemberDevices } from '../../identity/member-devices.ts'
+import { desktopIdentityPlugin } from '../../identity/desktop.ts'
 import { resolveUiDistDirectory } from './paths.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
 import { installChannelSessionsAtStartup } from '../../sessions/channel-session-startup.ts'
@@ -148,7 +151,7 @@ export async function startProjectHost(
     configPath: resolve(appPaths.devices, 'mobile-network.v1.json'),
     launchCredential: launchCredential ?? '', clientAddresses, main: app,
     environment: mobileGatewayConfig(process.env),
-    authorizeDeviceAdmin: request => !!directUi?.authorize(request),
+    authorizeDeviceAdmin: request => !team && !!directUi?.authorize(request),
   })
   cleanup.push(() => mobileAccess.shutdown())
   let directUi: DirectDeviceUi | undefined
@@ -178,7 +181,12 @@ export async function startProjectHost(
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
   let deviceNetwork: MainDeviceNetwork | undefined
+  const members: MemberDevices | undefined = team && new MemberDevices(team, () => mainCluster,
+    () => deviceNetwork?.getState().endpoint ?? null)
+  const projects = () => catalog.list().filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name }))
+  const accounts = team && new Accounts(team.db, process.env.SHADOW_IDENTITY_ORIGIN ?? '', projects, Date.now, members)
   const mainCluster = await startup.measure('cluster', () => createMainCluster({
+    members,
     acceptsConnection: () => deviceNetwork?.enabled === true,
     authorizeInventory: authorize,
     localNodeInventory: () => mainLocalNodeInventory({
@@ -196,10 +204,11 @@ export async function startProjectHost(
     }),
     snapshotAdapter: new AtomicFileRegistrySnapshotAdapter(options.clusterSnapshotPath ?? resolve(appPaths.devices, 'registry.v1.json')),
     localHello: { protocolMajor: 1, protocolMinor: 0, implementationVersion: '0.1.0', features: ['workdir-execution-v2'] },
-    authorizeOfferCreation: request => !!directUi?.authorize(request) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
+    authorizeOfferCreation: request => (!team && !!directUi?.authorize(request)) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
     clientKey: request => clientAddresses.resolve(request),
   }))
   cleanup.push(() => mainCluster.closeNodeConnections())
+  members?.settle()
   const authorizeLiveTopic = (topic: RealtimeTopic) => topic.kind === 'projects' ||
     (!!catalog.get(topic.projectId) && !deletions.has(topic.projectId) && !catalog.isDeleting(topic.projectId))
   const network = deviceNetwork = new MainDeviceNetwork({
@@ -211,9 +220,11 @@ export async function startProjectHost(
     configPath: resolve(options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices, 'device-network.v1.json'),
     cluster: mainCluster,
     clientAddresses,
-    authorize: request => !!directUi?.authorize(request) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
+    authorize: request => (!team && !!directUi?.authorize(request)) || (launchCredential ? validateLaunchCredential(request.headers.get('Authorization') ?? undefined, launchCredential) : false),
   })
-  directUi = new DirectDeviceUi(mainCluster, () => network.enabled)
+  directUi = new DirectDeviceUi(mainCluster, () => network.enabled, Date.now, node => !members || !!members.child(node))
+  const identityPlugin = desktopIdentityPlugin(authorizeOwner, directUi,
+    team && members && accounts ? { team, accounts, devices: members } : undefined)
   cleanup.push(() => directUi?.close())
   cleanup.push(() => network.shutdown())
   await network.init()
@@ -333,7 +344,7 @@ export async function startProjectHost(
     if (c.req.header('Origin')) return c.json({ error: 'browser_access_not_allowed' }, 403)
     await next()
   })
-  registerGatewayRoutes(app, [mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
+  registerGatewayRoutes(app, [identityPlugin, mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
     launchCredential, requireCredential: true, clientAddresses,
     delegatedViewer: { authorize: directUi.authorize, ownerSignal: directUi.ownerSignal,
       hasCredential: request => directUi!.hasCredential(request), allowsCrossOrigin: directDeviceUiPath, allowsCaptureBinding: directDeviceCapturePath },
@@ -461,9 +472,8 @@ export async function startProjectHost(
     startupSessionStates.clear()
     if (process.env.SHADOW_IDENTITY_ORIGIN) {
       const { startIdentity } = await import('../../identity/server.ts')
-      closeIdentity = await startIdentity(hostHome, () => catalog.list()
-        .filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name })), process.env,
-        team ? { store: team, main: app, ui: resolveUiDistDirectory(import.meta.dirname)! } : undefined)
+      closeIdentity = await startIdentity(hostHome, projects, process.env,
+        team ? { store: team, main: app, ui: resolveUiDistDirectory(import.meta.dirname)! } : undefined, accounts)
     }
     localControl.markReady()
     startup.ready()

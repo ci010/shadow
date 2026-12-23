@@ -2,7 +2,7 @@ import type { RegistrySnapshotV2 } from './contracts.ts'
 import { dirname, join } from 'node:path'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { isNotFoundError } from '../utils/runtime.ts'
-import type { InMemoryPairingNodeRegistry } from './registry.ts'
+import { InMemoryPairingNodeRegistry } from './registry.ts'
 
 export interface RegistrySnapshotAdapter {
   load(): Promise<unknown | null>
@@ -78,10 +78,23 @@ export class RegistrySnapshotCoordinator {
   }
 
   save(now = new Date()): Promise<void> {
-    const snapshot = this.registry.exportSnapshot(now)
-    const save = this.#saveQueue.catch(() => {}).then(() =>
-      this.adapter.save(snapshot)
-    )
+    // Read at execution: a preceding decision may still be staged.
+    return this.#enqueue(() => this.adapter.save(this.registry.exportSnapshot(now)))
+  }
+
+  // Publish only the decision after durability, preserving concurrent revocations and workdir updates.
+  decide(now: Date, stage: (draft: InMemoryPairingNodeRegistry) => () => void): Promise<void> {
+    return this.#enqueue(async () => {
+      const draft = new InMemoryPairingNodeRegistry()
+      draft.restoreSnapshot(this.registry.exportSnapshot(now), now)
+      const publish = stage(draft)
+      await this.adapter.save(draft.exportSnapshot(now))
+      publish()
+    })
+  }
+
+  #enqueue(operation: () => Promise<void>): Promise<void> {
+    const save = this.#saveQueue.catch(() => {}).then(operation)
     this.#saveQueue = save
     return save
   }

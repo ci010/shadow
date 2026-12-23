@@ -18,7 +18,7 @@ export function openIdentityStore(home: string) {
     // Closing this connection on error rolls back the entire migration.
     db.exec('BEGIN IMMEDIATE')
     const version = db.prepare('PRAGMA user_version').get()!.user_version
-    if (typeof version !== 'number' || ![0, 1, 2, 3].includes(version)) throw new Error('Unsupported identity database version')
+    if (typeof version !== 'number' || ![0, 1, 2, 3, 4].includes(version)) throw new Error('Unsupported identity database version')
     if (version === 0) db.exec(`
       CREATE TABLE users(user TEXT PRIMARY KEY, recovery TEXT);
       CREATE TABLE subscriptions(user TEXT NOT NULL REFERENCES users(user), project TEXT NOT NULL, PRIMARY KEY(user, project));
@@ -49,6 +49,18 @@ export function openIdentityStore(home: string) {
       CREATE TABLE team_personal(project TEXT NOT NULL, user TEXT NOT NULL REFERENCES users(user), session TEXT NOT NULL,
         read_at INTEGER, following INTEGER CHECK(following IN (0,1)), PRIMARY KEY(project, user, session));
     `)
+    if (version < 4) db.exec(`
+      CREATE TABLE IF NOT EXISTS child_members(
+        id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(user), node TEXT UNIQUE NOT NULL,
+        device TEXT NOT NULL, fingerprint TEXT NOT NULL, credential TEXT NOT NULL, offer TEXT NOT NULL UNIQUE
+      );
+      CREATE INDEX IF NOT EXISTS child_members_user ON child_members(user);
+      CREATE TABLE IF NOT EXISTS child_approvals(
+        offer TEXT PRIMARY KEY, user TEXT NOT NULL, kind TEXT NOT NULL, node TEXT NOT NULL,
+        device TEXT NOT NULL, fingerprint TEXT NOT NULL, credential TEXT NOT NULL, source TEXT
+      );
+      PRAGMA user_version=4;
+    `)
     db.exec('COMMIT')
     return db
   } catch (error) { db.close(); throw error }
@@ -63,6 +75,7 @@ export function invite(db: DatabaseSync, user: string, mode: 'join' | 'recover' 
     if (mode === 'recover') {
       if (!exists) throw new Error('Unknown account')
       db.prepare('DELETE FROM devices WHERE user=?').run(user)
+      db.prepare('DELETE FROM child_members WHERE user=?').run(user)
       db.prepare('UPDATE users SET recovery=NULL WHERE user=?').run(user)
     } else if (exists) throw new Error('Account already enrolled')
     db.prepare('INSERT OR REPLACE INTO invitations VALUES(?,?,?,?)').run(user, digest(ticket), Date.now() + 600_000, Number(mode === 'recover'))

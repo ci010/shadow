@@ -23,7 +23,7 @@ async function fixture(context: TestContext) {
   }
   const reader = new FileRuntimeConfigReader(filePath)
   const writer = new AtomicRuntimeConfigWriter(filePath, () => 'stable-test-node')
-  const makeCoordinator = () => new BootstrapCoordinator(
+  const makeCoordinator = (initializeTeam?: (home: string, team: import('./main-team.js').MainTeamSetup) => Promise<void>) => new BootstrapCoordinator(
     storage,
     writer,
     new AtomicMainAgentConfigInitializer(filePath),
@@ -31,6 +31,7 @@ async function fixture(context: TestContext) {
     { load: async () => null, save: async () => undefined },
     reader,
     () => dataDir,
+    undefined, undefined, initializeTeam,
   )
   return { directory, filePath, dataDir, reader, writer, storage, makeCoordinator }
 }
@@ -129,4 +130,27 @@ test('directory IPC operations are unavailable outside the directory step', asyn
   await assert.rejects(coordinator.getMainDirectorySelection(), /only available during directory setup/)
   await assert.rejects(coordinator.selectMainDirectoryPath(f.dataDir), /only available during directory setup/)
   await assert.rejects(stat(f.dataDir), { code: 'ENOENT' })
+})
+
+
+test('team consent is one-shot, before app config, and cannot be replayed from saved state', async context => {
+  const f = await fixture(context)
+  const team = { user: 'amy', confirmation: '确认开通方案C amy' }
+  let attempts = 0
+  const coordinator = f.makeCoordinator(async (home, request) => {
+    attempts++
+    assert.equal(home, f.dataDir)
+    assert.deepEqual(request, team)
+    await assert.rejects(stat(join(home, 'app.json')), { code: 'ENOENT' })
+    if (attempts === 1) throw new Error('not empty')
+  })
+  const selection = await coordinator.getMainDirectorySelection()
+  const committed = await coordinator.commitMainDirectory(selection.selectionId)
+  assert.deepEqual(await coordinator.initializeMain(team), { ok: false, code: 'team-unavailable', state: committed.state })
+  assert.equal((await coordinator.initializeMain(team)).ok, true)
+  assert.equal((await coordinator.initializeMain(team)).ok, false)
+  assert.equal(attempts, 2)
+  for (const text of [await readFile(f.filePath, 'utf8'), await readFile(join(f.dataDir, 'app.json'), 'utf8'), JSON.stringify(await f.storage.load())]) {
+    assert.ok(!text.includes(team.confirmation))
+  }
 })

@@ -103,12 +103,16 @@ test('packaged pairing subprocess receives PIN only on stdin and can be stopped 
     const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (process.argv.includes(input.pin) || process.argv[2] !== 'child' || process.argv[3] !== 'pair'
       || process.argv[4] !== '--config') process.exit(2);
-    if (input.offerId === 'wait') await new Promise(() => setInterval(() => {}, 1000));
-    process.stdout.write(JSON.stringify({version:1,state:'pending'}) + String.fromCharCode(10));
+    if (process.argv[6] === '--re-pair') {
+      process.stdout.write(JSON.stringify({version:1,state:'failed',code:'already-approved'}));
+      process.exitCode = 1;
+    } else if (input.offerId === 'wait') await new Promise(() => setInterval(() => {}, 1000));
+    else process.stdout.write(JSON.stringify({version:1,state:'pending'}) + String.fromCharCode(10));
   `)
   const command = createBackendPairingCommand({ executablePath: process.execPath, appPath: directory,
     resourcesPath: join(directory, 'resources'), userDataPath: join(directory, 'profile'), packaged: true })
   await command({ offerId: 'offer-1', pin: '123456', displayName: 'Child' })
+  await assert.rejects(command({ offerId: 'fresh', pin: '123456', displayName: 'Child' }, true), /revoke it in Device management/)
   const pending = command({ offerId: 'wait', pin: '123456', displayName: 'Child' })
   const failed = assert.rejects(pending, /Pairing failed/)
   await new Promise(resolve => setTimeout(resolve, 50))
@@ -203,4 +207,60 @@ test('legacy Child workdir binding is read without rewrite and new pairing write
   }
   await writeFile(configPath, JSON.stringify({ ...current, workdirs: [{ ...binding, workdirId, capabilityId: workdirId }] }))
   await assert.rejects(bootstrap.readConfig(), /invalid/)
+})
+
+test('Child forwards a validated member only to the pairing command, not saved config', async t => {
+  const directory = join(root, randomUUID())
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const member = { kind: 'existing' as const, user: 'team_user' }
+  const bootstrap = new FileChildBootstrap(join(directory, 'bootstrap.json'), async payload => {
+    assert.deepEqual(payload, { member, offerId: 'offer-1', pin: '123456', displayName: 'Child laptop' })
+  })
+  for (const bad of [null, { kind: 'new' }, { ...member, user: 'X' }, { ...member, kind: 'admin' }, { ...member, source: 'fake' }]) {
+    assert.throws(() => parseChildPairInput({ ...input(directory), member: bad }))
+  }
+  await bootstrap.pair({ ...input(directory), member })
+  assert.equal(Object.hasOwn(await bootstrap.readConfig(), 'member'), false)
+})
+
+test('only completed Child reopens pairing, preserving setup and requiring explicit re-pair across restarts', async t => {
+  const directory = join(root, randomUUID())
+  await mkdir(directory, { recursive: true })
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const storage = new AtomicFileBootstrapStateStorage(join(directory, 'wizard.json'))
+  const profiles = new AtomicLaunchProfileStore(join(directory, 'launch.json'))
+  const configPath = join(directory, 'config.json')
+  const commands: boolean[] = []
+  const create = () => new BootstrapCoordinator(storage, { writeMain: async () => {} }, { initialize: async () => {} },
+    { start: async () => { throw new Error('must not start while re-pairing') } }, profiles,
+    { readMain: async () => { throw new Error('must not read Main config') } }, undefined,
+    new FileChildBootstrap(configPath, async (_, rePair) => {
+      commands.push(!!rePair)
+      if (commands.length === 2) throw new Error('still approved')
+    }))
+  const coordinator = create()
+  let stops = 0
+  const stop = async () => { stops++ }
+  await storage.save({ mode: 'main', version: 1, revision: 1, step: 'complete' })
+  await assert.rejects(coordinator.reopenChildPairing(stop), /configured Child/)
+  await storage.clear()
+  await coordinator.dispatch({ type: 'select-role', mode: 'child' })
+  await assert.rejects(coordinator.reopenChildPairing(stop), /configured Child/)
+  assert.equal(stops, 0)
+  await coordinator.pairChild(input(directory))
+  const original = await readFile(configPath, 'utf8')
+  await coordinator.reopenChildPairing(stop)
+  assert.equal(stops, 1)
+  await assert.rejects(coordinator.pairChild(input(directory)), /in progress/)
+  const restarted = create()
+  assert.deepEqual(await restarted.load(), { version: 1, mode: 'child', step: 're-pair-child', revision: 3 })
+  assert.equal((await restarted.ensureRuntime()).ok, false)
+  await assert.rejects(restarted.pairChild({ ...input(directory), workdir: join(directory, 'other') }), /Keep the saved/)
+  await assert.rejects(restarted.pairChild(input(directory)), /still approved/)
+  assert.equal((await storage.load())?.step, 're-pair-child')
+  assert.equal((await create().pairChild(input(directory))).ok, true)
+  assert.equal((await storage.load())?.step, 'complete')
+  assert.deepEqual(commands, [false, true, true])
+  assert.equal(await readFile(configPath, 'utf8'), original)
+  assert.deepEqual(await profiles.load(), { version: 1, role: 'child' })
 })

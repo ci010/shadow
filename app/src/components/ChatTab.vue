@@ -330,10 +330,10 @@
           :stage="sessionStage" :can-answer="true" @cancelled="handleYieldCancelled"
           :use-composer="isDirectChat && !viewingPhysicalId" :composer-id="domId('message-input')" :composer-busy="submittingMessage"
           @request="handleYieldRequest" @confirmed="inlineConfirmation = $event" @inspect="inspectExecution" @custom="focusQuestionComposer" />
-        <BotChatSetup v-if="memberWritable" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
+        <BotChatSetup v-if="!webTeam && memberWritable" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :can-submit="true" />
-        <CredentialRequest v-if="memberWritable && isDirectChat && !isExecution" :api-base="apiBase"
+        <CredentialRequest v-if="!webTeam && memberWritable && isDirectChat && !isExecution" :api-base="apiBase"
           :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :stage="sessionStage" :can-submit="true" />
@@ -372,7 +372,7 @@
               </template>
               <p>{{ t('Continue without adding a message.') }}</p>
               <p v-if="currentRecovery.pendingToolCalls">{{ t('Remote shell calls only check the Child\'s saved execution record; a missing result stays unknown.') }}</p>
-              <button v-if="currentRecovery.providerFailure && !teamMode" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
+              <button v-if="currentRecovery.providerFailure && !webTeam" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
               <label v-if="currentRecovery.pendingToolCalls" class="resume-confirm">
                 <input type="checkbox" :checked="acknowledgedRecoveryId === currentRecovery.id"
                   @change="acknowledgeRecovery($event, currentRecovery.id)" />
@@ -531,7 +531,7 @@
             >
               <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <AudioSetupButton v-if="!teamMode" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
+            <AudioSetupButton v-if="!webTeam" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
             <button
               v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
               class="composer-send"
@@ -570,7 +570,7 @@
 
 <script setup lang="ts">
 import TeamSession from './TeamSession.vue'
-import { canWriteSession, refreshTeamState, teamMode, teamQuoteKey, userStorage } from '../team.ts'
+import { canWriteSession, refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
 
 import { conversationStartKey, type ConversationStartState, type ConversationStartData } from '../conversation-start-context.ts'
 import { parseSessionDetails } from '../session-details.ts'

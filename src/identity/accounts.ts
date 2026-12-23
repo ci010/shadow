@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from '../utils/sqlite.ts'
 import { digest, token } from './store.ts'
+import type { MemberDevices, Principal } from './member-devices.ts'
 
 const sessionCookie = '__Host-shadow-session'
 const cookie = (value: string) => `${sessionCookie}=${value}; Path=/; Max-Age=${value ? 3600 : 0}; HttpOnly; Secure; SameSite=Strict`
@@ -29,7 +30,8 @@ export class Accounts {
   // Short-lived challenges and pairing requests die with the HTTPS listener.
   private challenges = new Map<string, number>()
   private pending = new Map<string, Pairing>()
-  constructor(private db: DatabaseSync, private origin: string, private projects: Projects, private now = Date.now) {}
+  constructor(private db: DatabaseSync, private origin: string, private projects: Projects, private now = Date.now,
+    private members?: MemberDevices) {}
 
   private session(id: string, user: string) {
     const session = token()
@@ -65,33 +67,15 @@ export class Accounts {
       this.challenges.set(challenge, this.now() + 60_000)
       return { body: { challenge } }
     }
-    if (action === 'status') {
+    if (['status', 'logout', 'subscribe', 'lookup'].includes(action)) {
       const auth = this.admission(header)
-      if (!auth) return { body: {} }
-      const user = auth.user
-      const subscriptions = new Set(db.prepare('SELECT project FROM subscriptions WHERE user=?').all(user).map(r => r.project))
-      return { body: { user, hasRecovery: !!db.prepare('SELECT recovery FROM users WHERE user=?').get(user)?.recovery,
-        devices: db.prepare('SELECT id,label FROM devices WHERE user=?').all(user).map(r => ({ ...r, current: r.id === auth.id })),
-        projects: this.projects().map(p => ({ id: p.id, name: p.name, subscribed: subscriptions.has(p.id) })),
-      } }
-    }
-    if (['logout', 'subscribe', 'lookup'].includes(action)) {
-      const auth = this.admission(header)
+      if (action === 'status' && !auth) return { body: {} }
       check(auth)
       if (action === 'logout') {
         db.prepare('UPDATE devices SET session=NULL,deadline=NULL WHERE id=?').run(auth.id)
         return { body: {}, cookies: [cookie('')] }
       }
-      if (action === 'lookup') {
-        const pending = this.pending.get(text(input.code))
-        check(pending && !pending.approvedBy && pending.user === auth.user && pending.until > this.now())
-        return { body: { label: pending.label, id: pending.id } }
-      }
-      const project = text(input.id)
-      check(typeof input.subscribed === 'boolean' && this.projects().some(p => p.id === project))
-      db.prepare(input.subscribed ? 'INSERT OR IGNORE INTO subscriptions VALUES(?,?)' :
-        'DELETE FROM subscriptions WHERE user=? AND project=?').run(auth.user, project)
-      return { body: {} }
+      return this.account(action, input, auth)
     }
 
     // The browser signs the exact operation, origin and payload with its own P-256 key.
@@ -104,7 +88,68 @@ export class Accounts {
     const message = JSON.stringify(['shadow-device-v1', this.origin, action, challenge, data])
     check(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey, bytes(input.signature, 64), new TextEncoder().encode(message)))
     check(this.db.isOpen && expires > this.now())
+    if (['revoke','rotateRecovery','approve','childOffer'].includes(action)) {
+      const auth = this.admission(header)
+      check(auth && auth.key === key)
+      return this.account(action, data as Record<string, unknown>, auth)
+    }
     return transaction(db, () => this.apply(action, data as Record<string, unknown>, key, header))
+  }
+
+  /** Called only after a verified browser request or a native gateway grant. */
+  async desktop(action: string, data: Record<string, unknown>, actor: Principal) {
+    check(this.members?.active(actor) && (actor.id === 'main' || actor.id.startsWith('child:')))
+    return (await this.account(action, data, actor)).body
+  }
+
+  private async account(action: string, input: Record<string, unknown>, auth: Principal): Promise<{body: object; cookies?: string[]}> {
+    const db = this.db
+    if (action === 'status') {
+      const user = auth.user
+      const subscriptions = new Set(db.prepare('SELECT project FROM subscriptions WHERE user=?').all(user).map(r => r.project))
+      return { body: { user, hasRecovery: !!db.prepare('SELECT recovery FROM users WHERE user=?').get(user)?.recovery,
+        ...(this.origin && { webOrigin: this.origin }),
+        ...(this.members && { childAvailable: this.members.canInvite() }),
+        devices: [...(this.members?.devices(user) ?? []),
+          ...db.prepare('SELECT id,label FROM devices WHERE user=?').all(user).map(r => ({ ...r, id: String(r.id), kind: 'browser' }))]
+          .map(r => ({ ...r, current: r.id === auth.id })),
+        projects: this.projects().map(p => ({ id: p.id, name: p.name, subscribed: subscriptions.has(p.id) })),
+      } }
+    }
+    if (['subscribe', 'lookup'].includes(action)) {
+      if (action === 'lookup') {
+        const pending = this.pending.get(text(input.code))
+        check(pending && !pending.approvedBy && pending.user === auth.user && pending.until > this.now())
+        return { body: { label: pending.label, id: pending.id } }
+      }
+      const project = text(input.id)
+      check(typeof input.subscribed === 'boolean' && this.projects().some(p => p.id === project))
+      db.prepare(input.subscribed ? 'INSERT OR IGNORE INTO subscriptions VALUES(?,?)' :
+        'DELETE FROM subscriptions WHERE user=? AND project=?').run(auth.user, project)
+      return { body: {} }
+    }
+
+    const { id, user } = auth
+    if (action === 'childOffer') {
+      check(this.members && !Object.keys(input).length)
+      return { body: await this.members.invite(auth) }
+    }
+    if (action === 'revoke') {
+      const target = text(input.id)
+      const table = target.startsWith('child:') ? 'child_members' : 'devices'
+      check(db.prepare(`DELETE FROM ${table} WHERE user=? AND id=?`).run(user, target).changes)
+      return { body: { current: target === id }, cookies: target === id ? [cookie('')] : undefined }
+    }
+    if (action === 'rotateRecovery') {
+      const recovery = token()
+      db.prepare('UPDATE users SET recovery=? WHERE user=?').run(digest(recovery), user)
+      return { body: { recovery } }
+    }
+    check(action === 'approve')
+    const request = [...this.pending.values()].find(p => p.id === input.id)
+    check(request && request.user === user && request.until > this.now() && !request.approvedBy)
+    request.approvedBy = id
+    return { body: {} }
   }
 
   private apply(action: string, data: Record<string, unknown>, key: string, header: string) {
@@ -118,21 +163,7 @@ export class Accounts {
         check(!active || active.id === id)
         return this.session(id, user)
       }
-      check(active && active.id === id)
-      if (action === 'revoke') {
-        check(db.prepare('DELETE FROM devices WHERE user=? AND id=?').run(user, text(data.id)).changes)
-        return { body: {}, cookies: data.id === id ? [cookie('')] : undefined }
-      }
-      if (action === 'rotateRecovery') {
-        const recovery = token()
-        db.prepare('UPDATE users SET recovery=? WHERE user=?').run(digest(recovery), user)
-        return { body: { recovery } }
-      }
-      check(action === 'approve')
-      const request = [...this.pending.values()].find(p => p.id === data.id)
-      check(request && request.user === user && request.until > now && !request.approvedBy)
-      request.approvedBy = id
-      return { body: {} }
+      throw new Error('Denied')
     }
     check(!active)
     if (action === 'enroll') {
@@ -146,6 +177,7 @@ export class Accounts {
       const user = text(data.user)
       check(db.prepare('UPDATE users SET recovery=NULL WHERE user=? AND recovery=?').run(user, credential(data.recovery)).changes)
       db.prepare('DELETE FROM devices WHERE user=?').run(user)
+      db.prepare('DELETE FROM child_members WHERE user=?').run(user)
       return this.bind(user, text(data.label), key)
     }
     if (action === 'request') {
@@ -159,7 +191,8 @@ export class Accounts {
     check(action === 'finish')
     const code = text(data.code), pending = this.pending.get(code)
     check(pending && pending.key === key && pending.until > now && pending.approvedBy)
-    check(db.prepare('SELECT 1 FROM devices WHERE id=? AND user=?').get(pending.approvedBy, pending.user))
+    check(this.members ? this.members.active({ id: pending.approvedBy, user: pending.user })
+        : db.prepare('SELECT 1 FROM devices WHERE id=? AND user=?').get(pending.approvedBy, pending.user))
     this.pending.delete(code)
     return this.bind(pending.user, pending.label, key)
   }

@@ -39,7 +39,7 @@ test('bootstrap command IPC accepts only the public command inputs', () => {
   }
 })
 
-test('initialize-main IPC handler accepts no arguments and returns only its command result', async () => {
+test('initialize-main IPC accepts only an optional exact team confirmation and no paths', async () => {
   let calls = 0
   const result = {
     ok: true as const,
@@ -48,8 +48,16 @@ test('initialize-main IPC handler accepts no arguments and returns only its comm
   const coordinator = { initializeMain: async () => { calls += 1; return result } }
 
   assert.deepEqual(await handleInitializeMain(coordinator, []), result)
-  assert.throws(() => handleInitializeMain(coordinator, [{ dataDir: 'C:\\secret' }]), /accepts no arguments/)
+  const team = { user: 'amy', confirmation: '确认开通方案C amy' }
+  for (const args of [[{ dataDir: 'C:\\secret' }], [{ ...team, home: '/bad' }], [team, team], [null],
+    [{ ...team, confirmation: team.confirmation + ' ' }], [{ user: 'UP', confirmation: '确认开通方案C UP' }]]) {
+    assert.throws(() => handleInitializeMain(coordinator, args), /Invalid team confirmation/)
+  }
   assert.equal(calls, 1)
+  assert.deepEqual(await handleInitializeMain({ initializeMain: async value => {
+    assert.deepEqual(value, team)
+    return result
+  } }, [team]), result)
   assert.equal(JSON.stringify(result).includes('secret'), false)
 })
 
@@ -113,6 +121,7 @@ test('provider preparation preload and Main route use the same guarded sender as
   const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
   assert.match(preload, /prepareProvider:\s*\(options: LaunchMainOptions\)\s*=>\s*ipcRenderer\.invoke\(IPC_CHANNELS\.prepareProvider, options\)/)
   assert.match(main, /IPC_CHANNELS\.prepareProvider,\s*\(event, \.\.\.rawArguments: unknown\[\]\) => \{\s*assertBootstrapSender\(event\)\s*return handlePrepareProvider\(\{\s*prepareProvider: options => startup\.start\(\(\) => coordinator\.prepareProvider\(options\)\),\s*\}, rawArguments\)/)
+  assert.match(main, /IPC_CHANNELS\.initializeMain,[^}]*assertBootstrapSender\(event\)\s*return handleInitializeMain/)
   assert.match(main, /IPC_CHANNELS\.launchMain,[\s\S]*?assertBootstrapSender\(event\)/)
   assert.match(main, /!mainWindow \|\| event\.sender !== mainWindow\.webContents \|\| event\.senderFrame !== mainWindow\.webContents\.mainFrame/)
 })

@@ -63,7 +63,7 @@ test('failed migration rolls back; retry and repeated open preserve v1 data and 
   for (let i = 0; i < 2; i++) {
     db = openIdentityStore(home)
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3)
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4)
       assert.equal(db.prepare('SELECT user FROM subscriptions').get()?.user, 'amy')
       assert.equal(new TeamStore(db).initial(), undefined)
     } finally { db.close() }

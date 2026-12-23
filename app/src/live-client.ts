@@ -1,4 +1,4 @@
-import { loadTeam, teamMode } from './team.ts'
+import { loadTeam, webTeam } from './team.ts'
 import { readLiveTimeouts } from './live-timeouts.ts'
 import { projectionKinds, type ProjectionTopic } from '../../src/realtime/projection-wire.ts'
 import type { PresenceReport } from '../../src/sessions/presence.ts'
@@ -77,7 +77,7 @@ export function createLiveClient(base: string, options: {
   let source: Source | undefined
   let pendingSseRemoval = false
   const socketUrl = () => apiUrl(hostBase(base), '/api/live/ws')
-  const mayUseSocket = () => !teamMode && !options.source && !mobileSource && (options.socket || (typeof window !== 'undefined' && typeof WebSocket !== 'undefined'))
+  const mayUseSocket = () => !webTeam && !options.source && !mobileSource && (options.socket || (typeof window !== 'undefined' && typeof WebSocket !== 'undefined'))
   let useSocket: boolean | undefined = mayUseSocket() ? undefined : false
   let probe: AbortController | undefined
   let socket: Socket | undefined
@@ -627,7 +627,7 @@ export function createLiveClient(base: string, options: {
         if (source !== current) return
         // EventSource hides HTTP status. Recheck the account over authenticated
         // fetch so expired or switched cookies also trigger the 401 redirect.
-        if (teamMode) void loadTeam().catch(() => {})
+        if (webTeam) void loadTeam().catch(() => {})
         reconnect({ transport: 'sse', stage: ready ? 'stream' : 'open', code: 'error' })
       })
     } catch {

@@ -45,6 +45,7 @@ const api: ShadowDesktopApi = Object.freeze({
   chatContext: createChatContextApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
   bootstrap: Object.freeze({
     switchRole: (role: 'main' | 'child', executionConsent: boolean) => ipcRenderer.invoke(IPC_CHANNELS.switchRole, role, executionConsent),
+    reopenChildPairing: (confirmed: true) => ipcRenderer.invoke(IPC_CHANNELS.reopenChildPairing, confirmed),
     load: () =>
       ipcRenderer.invoke(IPC_CHANNELS.loadWizard) as Promise<WizardState>,
     dispatch: (event: WizardEvent) =>
@@ -54,7 +55,8 @@ const api: ShadowDesktopApi = Object.freeze({
     clear: () => ipcRenderer.invoke(IPC_CHANNELS.clearWizard) as Promise<void>,
     commitMainDirectory: (selectionId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.commitMainDirectory, selectionId),
-    initializeMain: () => ipcRenderer.invoke(IPC_CHANNELS.initializeMain),
+    initializeMain: (team?: import('./bootstrap/main-team.js').MainTeamSetup) =>
+      ipcRenderer.invoke(IPC_CHANNELS.initializeMain, ...(team === undefined ? [] : [team])),
     launchMain: (options: LaunchMainOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.launchMain, options),
     prepareProvider: (options: LaunchMainOptions) =>

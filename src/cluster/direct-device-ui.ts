@@ -55,14 +55,18 @@ export class DirectDeviceUi {
   private readonly grants = new Map<string, Grant>()
   private readonly timer: ReturnType<typeof setInterval>
   private readonly stopObserving: () => void
-  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now) {
+  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now,
+    private readonly allowWorkspace: (node: ApprovedNodeV1) => boolean = () => true) {
     this.timer = setInterval(() => this.prune(), 1000)
     this.timer.unref()
     this.stopObserving = cluster.observeInventory(() => this.prune())
   }
   private approved(authentication: DeviceAuthenticationV1): ApprovedNodeV1 | undefined {
     if (!this.enabled()) return
-    try { return this.cluster.registry.authenticate(authentication) } catch { return undefined }
+    try {
+      const node = this.cluster.registry.authenticate(authentication)
+      return this.allowWorkspace(node) ? node : undefined
+    } catch { return undefined }
   }
   private prune() {
     for (const [key, grant] of this.grants) {
@@ -88,6 +92,7 @@ export class DirectDeviceUi {
     const node = this.approved(grant.authentication)
     if (node && epoch(node) === grant.epoch) return { grant, node }
   }
+  admittedNode(request: Request): ApprovedNodeV1 | undefined { return this.admit(request)?.node }
   authorize = (request: Request): boolean => !!this.admit(request)
   ownerSignal = (request: Request): AbortSignal | undefined => this.admit(request)?.grant.lifetime.signal
   captureSignal = (request: Request): AbortSignal | undefined => directDeviceCapturePath(request) ? this.ownerSignal(request) : undefined

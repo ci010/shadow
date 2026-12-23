@@ -4,7 +4,7 @@ import { createLocalMainAdminContext } from '../installation-context.ts'
 import {
   canAdministerDevices, defaultDeviceHost, deviceAdminRequest, deviceApprovalBody,
   deviceHostChoices, invitationRemaining, isLocalDeviceAddress, parseDeviceInvitation,
-  parseDeviceNetwork, parsePendingDevices, validateDeviceApproval, type DeviceNetwork, type PendingDevice,
+  parseDeviceNetwork, parseDeviceOffer, parsePendingDevices, parsePendingState, validateDeviceApproval, type DeviceNetwork, type PendingDevice,
 } from './device-administration.ts'
 
 const settings: DeviceNetwork = {
@@ -49,6 +49,19 @@ test('network choices stay on known private IPv4 addresses and default off loopb
   assert.throws(() => parseDeviceNetwork({ ...settings, state: 'error', error: 'Port unavailable', endpoint: 'http://127.0.0.1:3124' }), /invalid/)
   assert.throws(() => parseDeviceNetwork({ ...settings, state: 'error', error: null }), /invalid/)
   assert.throws(() => parseDeviceNetwork({ ...settings, state: 'listening', enabled: true, allowInsecureLocalTransport: true, endpoint: 'http://127.0.0.1:3125' }), /invalid/)
+})
+
+test('team pairing rejects malformed identities, missing member approval and inconsistent offers', () => {
+  const request = { version: 1, team: true, pending: [pending] }
+  assert.throws(() => parsePendingState({ ...request, members: { 'node-1': 123 } }), /invalid/)
+  for (const member of [{ kind: 'new' }, { kind: 'existing', user: ' ' }, { kind: 'owner', user: 'bob' }]) {
+    assert.throws(() => parsePendingState({ ...request, pending: [{ ...pending, member }] }), /invalid/)
+  }
+  assert.throws(() => deviceApprovalBody(pending, true, true, true), /invalid/)
+  const offer = { version: 1, offerId: 'offer-1', pin: '123456', expiresAt: '2026-09-20T12:00:00Z' }
+  assert.throws(() => parseDeviceOffer(offer, true), /invalid/)
+  assert.throws(() => parseDeviceOffer({ ...offer, member: { kind: 'new' } }, false), /invalid/)
+  assert.throws(() => parseDeviceOffer({ ...offer, member: { kind: 'existing', user: 'bob' } }, true), /invalid/)
 })
 
 test('pending identities are validated and approval requires both independent consents', () => {
