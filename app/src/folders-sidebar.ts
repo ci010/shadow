@@ -266,10 +266,9 @@ export const PROJECT_SESSION_LIMIT = 10
 
 /** Cap only navigation rows, never the source graph or automation/execution metadata. */
 export function recentSidebarSessions(sessions: SidebarSession[], activeSessionId: string, limit = PROJECT_SESSION_LIMIT,
-  draftActivity: ReadonlyMap<string, number> = new Map()): SidebarSession[] {
+  draftActivity: ReadonlyMap<string, number> = new Map(), orderActivity?: ReadonlyMap<string, number>): SidebarSession[] {
   if (limit <= 0) return []
-  const recent = [...sessions].sort((a, b) => sidebarChatActivity(b, draftActivity.get(b.sessionId)) - sidebarChatActivity(a, draftActivity.get(a.sessionId))
-    || a.sessionId.localeCompare(b.sessionId))
+  const recent = sortSidebarChats(sessions, new Map(), 'time', draftActivity, orderActivity)
   const visible = recent.slice(0, limit)
   const active = recent.find(session => session.sessionId === activeSessionId)
   if (active && !visible.includes(active)) visible[visible.length - 1] = active
@@ -277,14 +276,14 @@ export function recentSidebarSessions(sessions: SidebarSession[], activeSessionI
 }
 
 export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSession[], navigation?: {
-  activeSessionId: string; draftActivity?: ReadonlyMap<string, number>
+  activeSessionId: string; draftActivity?: ReadonlyMap<string, number>; orderActivity?: ReadonlyMap<string, number>
 }) {
   const owners = automationSessionOwners(sessions)
   const allRegular = persistentConversations(sessions).filter(session => !owners.has(session.sessionId))
   // Bot conversations have their own disclosure trees, outside the ordinary
   // chat quota. Keep their source order and apply active-row pinning only to chats.
   const recentChats = navigation ? new Set(recentSidebarSessions(allRegular.filter(session => !session.channelAddress),
-    navigation.activeSessionId, PROJECT_SESSION_LIMIT, navigation.draftActivity).map(session => session.sessionId)) : undefined
+    navigation.activeSessionId, PROJECT_SESSION_LIMIT, navigation.draftActivity, navigation.orderActivity).map(session => session.sessionId)) : undefined
   const regular = recentChats ? allRegular.filter(session => session.channelAddress || recentChats.has(session.sessionId)) : allRegular
   const folderIds = new Set(folders.map(folder => folder.id))
   const automations = new Map<string, { id: string; name: string; sessions: SidebarSession[] }>()
@@ -342,9 +341,10 @@ export function sidebarChatActivity(session: SidebarSession, draftEditedAt = 0):
 }
 
 /** lastActivityAt is set when messages are persisted, not when a chat is merely opened. */
-export function sortSidebarChats(sessions: SidebarSession[], folders: ReadonlyMap<string, string>, sort: ChatListSort, draftActivity: ReadonlyMap<string, number> = new Map()): SidebarSession[] {
+export function sortSidebarChats(sessions: SidebarSession[], folders: ReadonlyMap<string, string>, sort: ChatListSort,
+  draftActivity: ReadonlyMap<string, number> = new Map(), orderActivity?: ReadonlyMap<string, number>): SidebarSession[] {
   const timestamp = (session: SidebarSession) => {
-    return sidebarChatActivity(session, draftActivity.get(session.sessionId))
+    return orderActivity?.get(session.sessionId) ?? sidebarChatActivity(session, draftActivity.get(session.sessionId))
   }
   return [...sessions].sort((a, b) => {
     if (sort === 'folder') {

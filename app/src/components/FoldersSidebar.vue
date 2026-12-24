@@ -108,6 +108,7 @@
 <script setup lang="ts">
 import { userStorage } from '../team.ts'
 
+import { useSidebarOrder } from '../composables/useSidebarOrder.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { useCatalogResourceStore } from '../stores/catalog.ts'
 import { requireResourcePinia } from '../stores/app.ts'
@@ -189,7 +190,7 @@ watch(() => folderLease.value?.state.value, state => {
   else if (state?.value) registeredFolders.value = registeredFolders.value.filter(row => !state.value!.some(item => item.id === row.id))
 })
 const groups = computed(() => groupFolderSessions(folders.value, props.sessions, props.grouped
-  ? { activeSessionId: props.activeSessionId, draftActivity: draftActivity.value } : undefined))
+  ? { activeSessionId: props.activeSessionId, draftActivity: draftActivity.value, orderActivity: orderActivity.value } : undefined))
 // Count the full project inventory, not just the ten rows shown below the heading.
 const projectUnread = computed(() => projectUnreadCount(props.sessions, props.projectId ?? ''))
 const executionsByOwner = computed(() => activeSubagentsByOwner(props.sessions, props.stages))
@@ -207,7 +208,8 @@ const draftActivity = computed(() => {
   return activity
 })
 const refreshDraftActivity = () => { storageRevision.value++ }
-const recentChats = computed(() => sortSidebarChats(chatGroups.value.chats, folderNames.value, 'time', draftActivity.value))
+const orderActivity = useSidebarOrder(() => JSON.stringify([props.apiBase, props.projectId]), () => props.sessions, () => draftActivity.value)
+const recentChats = computed(() => sortSidebarChats(chatGroups.value.chats, folderNames.value, 'time', draftActivity.value, orderActivity.value))
 const activityNow = ref(Date.now())
 let activityTimer: ReturnType<typeof setInterval> | undefined
 function startActivityClock() {

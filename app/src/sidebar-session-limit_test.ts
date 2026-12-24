@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { groupFolderSessions, recentSidebarSessions, type SidebarSession } from './folders-sidebar.ts'
+import { effectScope, nextTick, shallowRef } from 'vue'
+import { useSidebarOrder } from './composables/useSidebarOrder.ts'
+import { groupFolderSessions, recentSidebarSessions, sortSidebarChats, type SidebarSession } from './folders-sidebar.ts'
 
 function session(index: number, extra: Partial<SidebarSession> = {}): SidebarSession {
   return { sessionId: `web:${index}`, label: `Session ${index}`, lastActivityAt: new Date(2026, 0, index + 1).toISOString(),
@@ -39,4 +41,44 @@ test('limiting rows preserves automation runs and excludes transient tasks', () 
   assert.equal(limited.unified.length, 10)
   assert.equal(limited.automations[0]?.sessions[0]?.sessionId, 'web:30')
   assert.ok(!limited.unified.some(s => s.sessionId === 'web:31'))
+})
+
+test('activity bursts settle once across both project cutoff and display order', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const rows = shallowRef(Array.from({ length: 11 }, (_, i) => session(i)))
+  const drafts = shallowRef(new Map<string, number>())
+  const order = scope.run(() => useSidebarOrder(() => 'project', () => rows.value, () => drafts.value))!
+  function visible(activeSessionId = '') {
+    const { unified } = groupFolderSessions([], rows.value, { activeSessionId, orderActivity: order.value })
+    return sortSidebarChats(unified, new Map(), 'time', drafts.value, order.value)
+  }
+  rows.value = [session(0, { lastActivityAt: session(15).lastActivityAt }), ...rows.value.slice(1)]
+  await nextTick()
+  t.mock.timers.tick(500)
+  drafts.value = new Map([['web:1', Date.UTC(2027, 0, 1)]])
+  await nextTick()
+  t.mock.timers.tick(400)
+  assert.equal(visible()[0].sessionId, 'web:10')
+  assert.ok(!visible().some(row => row.sessionId === 'web:0'))
+  assert.equal(visible('web:0').at(-1)?.lastActivityAt, session(15).lastActivityAt)
+  t.mock.timers.tick(400)
+  assert.deepEqual(visible().slice(0, 2).map(row => row.sessionId), ['web:1', 'web:0'])
+})
+
+test('continuous activity has a deadline and disposal cancels pending changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const scope = effectScope()
+  const drafts = shallowRef(new Map<string, number>())
+  const rows = [session(0)]
+  const order = scope.run(() => useSidebarOrder(() => 'project', () => rows, () => drafts.value))!
+  for (let i = 0; i < 9; i++) {
+    drafts.value = new Map([['web:0', Date.UTC(2027, 0, i + 1)]])
+    await nextTick()
+    t.mock.timers.tick(500)
+  }
+  scope.stop()
+  t.mock.timers.tick(5000)
+  assert.equal(order.value.get('web:0'), Date.UTC(2027, 0, 8))
 })
