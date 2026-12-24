@@ -119,7 +119,7 @@
           <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
           <p v-if="embedded && sessionsError" class="composer-error" role="alert">{{ sessionsError }}</p>
           <p v-if="composerError && (viewingPhysicalId || !isDirectChat)" class="composer-error" role="alert">{{ composerError }}</p>
-          <details v-if="unlinkedExecutions.length" class="unlinked-executions history-disclosure">
+          <details v-if="(!loadingHistory || messages.length > 0) && unlinkedExecutions.length" class="unlinked-executions history-disclosure">
             <summary><span class="history-chevron i-lucide-chevron-right" aria-hidden="true" /><span>{{ t('Other execution traces') }}</span><span class="history-count">{{ unlinkedExecutions.length }}</span></summary>
             <div class="history-executions">
               <p>{{ t('These executions have no matching tool call in this loaded history.') }}</p>
