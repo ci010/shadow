@@ -6,6 +6,9 @@ import { MANAGED_SESSION_OPERATION } from '../execution/managed-workdir.ts'
 
 export interface NodeInventoryResponse { readonly version: 1; readonly nodes: readonly NodeInventoryEntry[] }
 export interface NodeInventoryEntry {
+  /** Supplied only by the host for authorized device views, not by a node advertisement. */
+  readonly occupancy?: import('../sessions/presence.ts').DeviceOccupancy
+  readonly boundUser?: string
   readonly nodeId: string
   readonly displayName: string
   readonly role: 'main' | 'child'
@@ -39,14 +42,14 @@ export function mainNodeInventory(localNode: NodeInventoryEntry | undefined, reg
 export function nodeInventoryApiPlugin(options: {
   readonly path: '/nodes/v1' | '/local/v1/nodes'
   readonly authorize: (request: Request) => boolean | Promise<boolean>
-  readonly inventory: () => NodeInventoryResponse | Promise<NodeInventoryResponse>
+  readonly inventory: (request: Request) => NodeInventoryResponse | Promise<NodeInventoryResponse>
 }): GatewayPlugin {
   return (app) => {
     app.get(options.path, async (context) => {
       if (!await options.authorize(context.req.raw)) {
         return context.json({ error: 'unauthorized' }, 401, { 'Cache-Control': 'no-store', 'WWW-Authenticate': 'Bearer' })
       }
-      return context.json(await options.inventory(), 200, { 'Cache-Control': 'no-store' })
+      return context.json(await options.inventory(context.req.raw), 200, { 'Cache-Control': 'no-store' })
     })
   }
 }

@@ -1,8 +1,9 @@
 <template>
-  <span class="member-avatar" aria-hidden="true" :style="{ '--avatar-hue': hue, '--avatar-size': `${size}px` }">{{ user.slice(0, 1).toUpperCase() }}</span>
+  <span class="member-avatar" aria-hidden="true" :style="{ '--avatar-hue': hue, '--avatar-size': `${size}px` }">{{ Array.from(displayNameFor(user))[0]?.toUpperCase() }}</span>
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
+import { displayNameFor } from '../team.ts'
 const props = defineProps<{ user: string; size: number }>()
 // Stable across devices and independent of the order in which people appear.
 const hue = computed(() => {

@@ -1,5 +1,4 @@
 import type { WizardEvent, WizardState } from './wizard/state-machine.js'
-import type { MainTeamSetup } from './bootstrap/main-team.js'
 import type { BootstrapCommandResult } from './bootstrap/coordinator.js'
 import type { EnsureRuntimeResult } from './bootstrap/coordinator.js'
 import type { DesktopMediaCaptureApi } from './media-capture-contract.js'
@@ -91,7 +90,7 @@ export interface ShadowDesktopApi {
     dispatch(event: WizardEvent): Promise<WizardState>
     clear(): Promise<void>
     commitMainDirectory(selectionId: string): Promise<BootstrapCommandResult>
-    initializeMain(team?: MainTeamSetup): Promise<BootstrapCommandResult>
+    initializeMain(): Promise<BootstrapCommandResult>
     launchMain(options: LaunchMainOptions): Promise<BootstrapCommandResult>
     prepareProvider(options: LaunchMainOptions): Promise<EnsureRuntimeResult>
     ensureRuntime(): Promise<EnsureRuntimeResult>
@@ -123,7 +122,7 @@ export function parseDesktopWindowState(value: unknown): DesktopWindowState {
 }
 
 export interface MainBootstrapInitializer {
-  initializeMain(team?: MainTeamSetup): Promise<BootstrapCommandResult>
+  initializeMain(): Promise<BootstrapCommandResult>
 }
 
 export interface MainRuntimeEnsurer {
@@ -147,15 +146,8 @@ export function handleInitializeMain(
   coordinator: MainBootstrapInitializer,
   rawArguments: readonly unknown[],
 ): Promise<BootstrapCommandResult> {
-  if (rawArguments.length === 0) return coordinator.initializeMain()
-  const [team] = rawArguments
-  if (rawArguments.length !== 1 || !team || typeof team !== 'object' || Array.isArray(team)
-    || Object.keys(team).length !== 2 || !('user' in team) || typeof team.user !== 'string'
-    || !/^[a-z][a-z0-9_-]{0,31}$/.test(team.user)
-    || !('confirmation' in team) || team.confirmation !== `确认开通方案C ${team.user}`) {
-    throw new TypeError('Invalid team confirmation')
-  }
-  return coordinator.initializeMain({ user: team.user, confirmation: team.confirmation })
+  parseNoArguments(rawArguments)
+  return coordinator.initializeMain()
 }
 
 export function handleEnsureRuntime(

@@ -33,7 +33,7 @@ interface GenerationPublisher {
 interface Project {
   /** null means access denied; undefined means no active preview. */
   generation?: (sessionId: string) => GenerationPreview | null | undefined
-  presence?: (report: PresenceReport) => void
+  presence?: (report: PresenceReport, ownerRequest: Request | undefined) => void
   projection?: ProjectionReader
   conversation?: (sessionId: string) => Promise<{ data?: unknown; error?: string }>
   telemetry?: RealtimeTelemetry
@@ -292,7 +292,7 @@ export class RealtimeHub {
     return { reason, after }
   }
 
-  connectSocket(socket: WebSocket, authorizeTopic: (topic: RealtimeTopic) => boolean): void {
+  connectSocket(socket: WebSocket, authorizeTopic: (topic: RealtimeTopic) => boolean, ownerRequest?: Request): void {
     if (this.closed) { socket.close(1012); return }
     let ended = false
     let lastId = -1
@@ -482,7 +482,7 @@ export class RealtimeHub {
           const topic = { kind: 'sessions', projectId: message.projectId }
           const report = presenceReportSchema.safeParse(message.report)
           if (isRealtimeTopic(topic) && report.success && authorizeTopic(topic)) {
-            this.projects.get(topic.projectId)?.presence?.(report.data)
+            this.projects.get(topic.projectId)?.presence?.(report.data, ownerRequest)
           }
           return
         }
@@ -800,7 +800,7 @@ export function registerRealtimeRoute(
       if (lifetimeSignal?.aborted) { revoke(); return }
       lifetimeSignal?.addEventListener('abort', revoke, { once: true })
       socket.once('close', () => lifetimeSignal?.removeEventListener('abort', revoke))
-      hub.connectSocket(socket, topic => !lifetimeSignal?.aborted && socketAccess.authorizeTopic(ownerRequest, topic))
+      hub.connectSocket(socket, topic => !lifetimeSignal?.aborted && socketAccess.authorizeTopic(ownerRequest, topic), ownerRequest)
     }, protocol),
   })
   app.get('/api/live', async c => {

@@ -5,11 +5,15 @@ and a second installation runs **Child**. Main owns projects, conversations and
 providers; Child supplies execution on its own machine. Use matching builds on
 both devices. This is not a production distributed-release certification.
 
-These instructions describe traditional device-only pairing. With team accounts enabled, use [unified enrollment](identity-portal.md): only Main approves new execution nodes. The invitation determines whether the Child requests a new account or links to an existing one. Team desktop access requires a separate personal binding in addition to approved node credentials. Optional HTTPS browsers and [native mobile access](mobile.md) do not create execution nodes.
+Main already has an account. Turning on its device listener enables transport,
+not accounts. Review [account sharing and upgrade behavior](identity-portal.md)
+before inviting anyone. Child workspace access needs both an approved node
+credential and its matching personal account link. Optional HTTPS browsers and
+[native mobile access](mobile.md) do not create execution nodes.
 
 ## Main workspace on Child
 
-After Main approves the existing pairing, Child opens Main's projects,
+After Main approves the request and links the account, Child opens Main's projects,
 conversations and shared workspace without a second invitation or login. The
 packaged Child uses its bundled renderer; development uses its local Vite
 renderer. Both send workspace HTTP and the shared realtime WebSocket directly
@@ -65,34 +69,29 @@ trusted encrypted VPN or authenticated Dev Tunnel for non-local traffic.
 
 ## Pair the devices
 
-1. Start Electron as **Main** and open **Nodes > Pair a Child device**. Select
+1. Start Electron as **Main** and open **Settings → Nodes → Team device access**. Select
    **Main's network address** on the LAN/VPN the other device can reach.
    **Port settings** defaults to `3124` (allowed range `1024` through `65535`).
    Acknowledge the trusted-network HTTP warning, then select **Enable device
    connection**. Main's app gateway remains at `127.0.0.1:3124` and enables
    authenticated device ingress there. A selected private LAN address keeps
    its separate device-scoped listener; the Main owner APIs are not served there.
-2. Select **Create invitation** on Main or an already paired Child desktop, then **Copy pairing invitation**.
-   In personal mode this pairs another computer with Main; it does not create a separate user. Use the [team flow](identity-portal.md) to invite a new person.
-   Main controls the listener under **Connection settings** and reviews requests.
-   Transfer this single value privately to Child before expiry. It contains
-   Main's address, invitation ID, PIN and expiry; encoding does not encrypt it.
-   If clipboard access fails, open **Manual transfer** and select the complete
-   invitation to copy it yourself.
-3. On the second Electron installation, choose **Child > Continue as Child**.
-   Paste it into **Pairing invitation**. Main's address appears for review;
-   there is no need to enter an ID or PIN separately. Confirm the device name. Choose
-   separate **Child home** and **Shared work folder** paths and acknowledge
-   the execution/transport scope. Select **Pair and open workspace**.
-   The Child creates its identity through its OS credential store, not in the
-   renderer. The shared folder is advertised as the `desktop-workdir`
-   capability after authentication.
-   **Enter details manually** remains available for older Main builds with
-   separate endpoint, offer ID and PIN fields. Pasting never grants HTTP or
-   execution consent automatically. Invalid or expired invitations show an
-   error before submission; invitation text is cleared after every attempt.
+2. For **your own computer**, use the avatar → **Add device → Generate Child
+   invitation** from your linked account. For **another person**, review all
+   Projects, Web history and shared tool access first. On Main or a linked
+   Child desktop, use **Settings → Nodes → Invite a new member**. Only Main
+   approves requests. Send the complete one-use invitation privately within
+   five minutes. It contains Main's endpoint and pairing secrets; encoding is
+   not encryption. Keep the inviting device linked through approval.
+3. On the second Electron installation choose **Join an existing Main** and
+   paste the complete **Main invitation**. Verify Main's address. Choose a new
+   username for a new member or verify the fixed username on a personal
+   invitation. Name the computer, select separate **Child data folder** and
+   **Shared work folder** paths, review transport and execution consent and
+   choose **Submit access request**. Child uses its OS credential store;
+   the shared folder is advertised as `desktop-workdir` after authentication.
 4. Under **Verify pending devices** on Main, compare the full **Device identity
-   fingerprint** with Child. Check both the fingerprint and execution-consent
+   fingerprint** with Child and verify the requested account and inviter. Check both the fingerprint and execution-consent
    boxes, then choose **Approve device**. Do not approve a mismatched or
    unexpected request.
 5. Wait for a real **Connected** state, a compatible execution protocol, and
@@ -132,24 +131,22 @@ devtunnel host $deviceTunnel
 
 Replace `<device-tunnel-id>` with your tunnel ID. Do not enable anonymous access. On Child, sign in
 with an authorized account and keep `devtunnel connect <device-tunnel-id>`
-running. Confirm the CLI forwards local `127.0.0.1:3124`, then select **Enter
-details manually** and use `http://127.0.0.1:3124` plus the ID and PIN from a
-fresh invitation. Do not paste the LAN invitation as-is or use the tunnel's web
-URL as the device endpoint. Keep the same tunnel and client-side port for
+running. Confirm the CLI forwards local `127.0.0.1:3124`. Use a fresh complete
+invitation that names that loopback endpoint, not a LAN invitation, separate
+legacy ID/PIN fields or the tunnel's web URL. Keep the same tunnel and client-side port for
 reconnect; the Child pins the endpoint used during pairing. Device approval is
 still required. The loopback HTTP legs are local to the two machines; this does
 not change the security requirements for the LAN listener.
 
 ## Inspect device state from an agent session
 
-In authorized owner Web execution, `read("v:devices")` shows the current Main device
-inventory, including paired devices with no registered Project workspace.
-Read the exact `v:devices/<encoded-node-id>` path in the result for details.
-Online status and directory-picker support are snapshots, not permission to
-execute or browse. Directory details are limited to workdirs visible to the
-current Project; use `v:project/workspaces` for registered Workspace selectors. This read-only view does not
-contact Child, expose pairing credentials, browse its filesystem, or measure
-latency.
+Read `v:devices` for a snapshot including devices without a registered Project
+workspace. `boundUser` is the account link, not proof of current use. Check
+`occupancy` separately. The root does not probe endpoints. Authorized owner
+Web sessions can read an exact returned device path for Project-visible
+workdirs, operations and a live Shadow process probe where supported. Member
+Web sessions get summaries only, even at exact paths. See [device inventory
+and occupancy](tools-and-automations.md#device-inventory-and-occupancy).
 
 ## Run an OS command on Child without registering a workspace
 
@@ -223,8 +220,8 @@ Main's network setting is stored in `device-network.v1.json` beside its
 cluster registry. If a saved interface disappears, Main itself still starts;
 Nodes reports the device-listener error. Select the current address and retry.
 Keep Main's address stable. A successfully paired Child's endpoint is pinned;
-the current recovery UI retries that saved connection. Automatic LAN discovery,
-endpoint migration and an explicit reset/re-pair UI are not implemented.
+the current recovery UI retries that saved connection. Automatic LAN discovery
+and endpoint migration are not implemented.
 Restoring the saved Main address/port restores the existing connection; do not
 delete identity data as an ordinary troubleshooting step.
 
@@ -251,7 +248,10 @@ Other unfinished tools can run again after explicit acknowledgement; see
 
 If removal cannot be saved, the device is still revoked in memory and disconnected.
 Retry removal before restarting Main so the revocation becomes durable.
-Removal is not a reset/re-pair flow; that recovery UI remains unimplemented.
+To change ownership after revocation, the intended member must generate a
+fresh personal invitation. Use **Pair again** on Child for the same Main,
+then verify and approve the new request. Unlinking a personal device alone
+is not node revocation; restarting Main does not repeat legacy migration.
 
 ## Troubleshooting
 
@@ -261,7 +261,7 @@ Removal is not a reset/re-pair flow; that recovery UI remains unimplemented.
 | Device port already in use | Pick an unused port on Main and use the resulting endpoint on Child. |
 | Child cannot reach Main | Check the selected interface, port, network isolation and OS firewall. Allow only the intended trusted network; do not open public access. |
 | Key-store error | Unlock/restore the OS credential store in the same user login session, then retry. Do not replace it with a plaintext file. |
-| PIN rejected or expired | Create a fresh invitation on Main and submit its matching offer ID and PIN. |
+| PIN rejected or expired | Generate and paste a fresh complete invitation for the intended account. |
 | Pending approval | Compare the fingerprint on both devices and approve the correct request on Main. |
 | Approved but offline | Keep both apps running; check the listener and network. Approval is not an online signal. |
 | Device administration unavailable in a browser | Use the Main Electron window. Ordinary browsers and paired Child workspaces cannot administer devices. |

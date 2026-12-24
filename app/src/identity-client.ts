@@ -30,6 +30,9 @@ async function browserKey(remove = false) {
 
 export async function identityAction(action: string, data: Record<string, unknown> = {}) {
   if (!team.user || !/^[a-zA-Z]+$/.test(action)) throw new Error('Missing member')
+  if (action === 'admit' && (desktopTeam.role !== 'main' || typeof data.user !== 'string' || !team.portalUsers.includes(data.user))) {
+    throw new Error('Not a pending portal account')
+  }
   if (desktopTeam.role || ['lookup', 'status'].includes(action)) return post(action, data)
   let result
   if (action === 'logout') {

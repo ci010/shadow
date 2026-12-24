@@ -12,7 +12,7 @@
       :info-disabled="!showInfo"
       :label="session.label"
       :subtitle="sessionSubtitle?.(session)"
-      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${author(session) ? ` · ${t('Owner: {user}', { user: author(session) })} · ${t('Read-only')}` : session.isDirectChat ? '' : ' (read-only)'}`"
+      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${author(session) ? ` · ${t('Owner: {user}', { user: memberLabel(author(session)!) })} · ${t('Read-only')}` : session.isDirectChat ? '' : ' (read-only)'}`"
       :current="activeSessionId === session.sessionId ? 'page' : undefined"
       :title="[session.label, session.sessionId, session.description, session.completed ? t('Completed') : '', session.parentSessionId ? t('Parent: {parentSessionId}', { parentSessionId: session.parentSessionId }) : session.contextParentSessionId ? t('Forked from: {contextParentSessionId}', { contextParentSessionId: session.contextParentSessionId }) : ''].filter(Boolean).join('\n')"
       separate-toggle
@@ -27,7 +27,7 @@
       <template v-if="sessionMetadata || (!rail && author(session))" #subtitle>
         <span v-if="!rail && author(session)" class="member-line">
           <MemberAvatar :user="author(session)!" :size="15" />
-          <span class="member-label">{{ author(session) }}</span>
+          <span class="member-label">{{ memberLabel(author(session)!) }}</span>
           <SessionListItem v-if="sessionMetadata" :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" />
           <span v-else>{{ sessionSubtitle?.(session) }}</span>
         </span>
@@ -52,7 +52,7 @@
       <template v-if="showInfo" #info="{ close }">
         <div class="session-info">
           <strong class="session-info-title">{{ projectLabel ? `${projectLabel} · ${session.label}` : session.label }}</strong>
-          <span v-if="author(session)">{{ t('Owner: {user}', { user: author(session) }) }}</span>
+          <span v-if="author(session)">{{ t('Owner: {user}', { user: memberLabel(author(session)!) }) }}</span>
           <p v-if="session.description" class="session-info-description">{{ session.description }}</p>
           <div class="session-info-status">
             <span v-if="session.completed" class="session-info-completed"><span class="i-lucide-circle-check" aria-hidden="true" />{{ t('Completed') }}</span>
@@ -98,7 +98,7 @@ import { t } from '../i18n.ts'
 import { computed, inject } from 'vue'
 import { ChatPinsKey } from '../sidebar-attention.ts'
 import FocusEditButton from './FocusEditButton.vue'
-import { canWriteSession, personal, otherOwner, teamMode } from '../team.ts'
+import { canWriteSession, memberLabel, personal, otherOwner, teamMode } from '../team.ts'
 import MemberAvatar from './MemberAvatar.vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
@@ -163,7 +163,6 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 <style scoped>
 .member-line { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 .member-label { max-width: 38%; min-width: 2em; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.member-label::first-letter { text-transform: uppercase; }
 .member-line :deep(.session-metadata) { overflow: hidden; }
 .member-line :deep(.session-project-label) { max-width: none; }
 .member-line :deep(.project-mark) { display: none; }

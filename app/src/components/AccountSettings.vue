@@ -1,14 +1,40 @@
 <template>
   <section class="account" :aria-label="t('Account and devices')">
     <p v-if="detached" role="status">{{ t('Personal link removed. Ask Main to reconnect this computer.') }}</p>
-    <p v-else-if="!panel && error" role="alert">{{ t('Account request failed. Please try again.') }} <button class="btn" @click="load">{{ t('Retry') }}</button></p>
+    <p v-else-if="!panel && error === 'request'" role="alert">{{ t('Account request failed. Please try again.') }} <button class="btn" @click="load">{{ t('Retry') }}</button></p>
     <p v-else-if="!status" role="status">{{ t('Loading…') }}</p>
     <template v-if="status">
-      <header class="surface row">
-        <MemberAvatar :user="status.user" :size="40" />
-        <div class="detail"><h2>{{ status.user }}</h2><p v-if="local">{{ local.label }}</p></div>
-        <button v-if="!desktopTeam.role" class="btn" :disabled="busy" @click="logout">{{ t('Sign out') }}</button>
+      <header class="surface profile" :class="{ highlight: team.profile && !team.profile.completed }">
+        <div class="row">
+          <MemberAvatar :user="status.user" :size="40" />
+          <div class="detail">
+            <h2>{{ team.profile && !team.profile.completed ? t('Choose a display name') : displayNameFor(status.user) }}</h2>
+            <p><template v-if="team.profile && (!team.profile.completed || team.profile.displayName !== status.user)">{{ t('Sign-in ID') }}: <bdi>{{ status.user }}</bdi>{{ local ? ' · ' : '' }}</template>{{ local?.label }}</p>
+          </div>
+          <button v-if="team.profile?.completed && !editing" class="btn" :disabled="busy" @click="editProfile(true)">{{ t('Edit display name') }}</button>
+          <button v-if="!desktopTeam.role" class="btn ghost" :disabled="busy" @click="logout">{{ t('Sign out') }}</button>
+        </div>
+        <form v-if="team.profile && (!team.profile.completed || editing)" class="profile-form" @submit.prevent="saveProfile">
+          <div class="entry">
+            <UiInput v-model="draft" :aria-label="t('Display name')" :aria-invalid="invalidName" aria-describedby="profile-note" autocomplete="nickname" :placeholder="status.user" :disabled="busy" />
+            <button v-if="editing" type="button" class="btn" :disabled="busy" @click="editProfile(false)">{{ t('Cancel') }}</button>
+            <button class="btn primary" :disabled="busy || invalidName">{{ t('Save') }}</button>
+          </div>
+          <p id="profile-note">{{ t('Leave blank to use {user}. Your sign-in ID stays the same.', { user: status.user }) }}</p>
+          <p v-if="invalidName" role="alert">{{ t('Use up to 32 visible characters.') }}</p>
+          <p v-else-if="error === 'profile'" role="alert">{{ t('Could not save. Try another display name or retry.') }}</p>
+        </form>
       </header>
+      <template v-if="desktopTeam.role === 'main' && team.portalUsers.length">
+        <h3 class="heading">{{ t('Portal accounts awaiting access') }}</h3>
+        <div class="surface">
+          <p class="row warn">{{ t('These accounts cannot open the workbench yet. Review sharing before granting access.') }}</p>
+          <div v-for="user in team.portalUsers" :key="user" class="row">
+            <strong class="detail"><bdi>{{ user }}</bdi></strong>
+            <button class="btn" :aria-label="`${t('Review access')} · ${user}`" :disabled="busy" @click="open({ kind: 'admit', user })">{{ t('Review access') }}</button>
+          </div>
+        </div>
+      </template>
       <div class="heading">
         <h3>{{ t('Linked devices') }} <small>{{ status.devices.length }}</small></h3>
         <button class="btn primary" :disabled="busy" @click="open({ kind: 'add' })"><span class="i-lucide-monitor-smartphone" />{{ t('Add device') }}</button>
@@ -58,6 +84,11 @@
             <p v-else>{{ t('Transfer the invitation privately. The new computer must grant local access and Main must give final approval.') }}</p>
             <button class="btn" :disabled="busy || status?.childAvailable === false" @click="offer">{{ t('Generate Child invitation') }}</button>
           </template>
+          <template v-else-if="panel.kind === 'admit'">
+            <h2 id="device-action-title">{{ t('Grant workbench access?') }}</h2>
+            <strong><bdi>{{ panel.user }}</bdi></strong>
+            <p>{{ t('This account can access all projects, read existing conversations and start new ones. Subscriptions do not limit access.') }}</p>
+          </template>
           <template v-else-if="panel.kind === 'review'">
             <h2 id="device-action-title">{{ t('Allow this device to sign in?') }}</h2>
             <p>{{ t('Check the name and code. Only allow a device you are using.') }}</p>
@@ -88,6 +119,7 @@
           <footer>
             <button v-if="panel.kind === 'offer' || panel.kind === 'recovery'" class="btn" @click="copy">{{ copyState === 'copied' ? t('Copied') : t('Copy') }}</button>
             <button class="btn" :disabled="busy" @click="close">{{ panel.kind === 'recovery' ? t('I saved it') : panel.kind === 'offer' ? t('Done') : t('Cancel') }}</button>
+            <button v-if="panel.kind === 'admit'" class="btn primary" :disabled="busy" @click="confirm">{{ t('Grant access') }}</button>
             <button v-if="panel.kind === 'review' || panel.kind === 'unlink' || panel.kind === 'rotate'" class="btn" :class="panel.kind === 'unlink' ? 'danger' : 'primary'" :disabled="busy" @click="confirm">
               {{ panel.kind === 'review' ? t('Allow sign-in') : panel.kind === 'unlink' ? t('Unlink') : status?.hasRecovery ? t('Replace recovery code') : t('Generate recovery code') }}
             </button>
@@ -102,7 +134,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { formatDateTime, t } from '../i18n.ts'
 import { identityAction } from '../identity-client.ts'
-import { desktopTeam, team } from '../team.ts'
+import { desktopTeam, displayNameFor, loadTeam, team } from '../team.ts'
 import { useAccountDevices } from '../account-devices.ts'
 import MemberAvatar from './MemberAvatar.vue'
 import UiInput from './UiInput.vue'
@@ -111,8 +143,17 @@ const route = useRoute()
 const router = useRouter()
 const dialog = ref<HTMLDialogElement>()
 const copyState = ref<'copied' | 'failed'>()
-const { status, panel, busy, error, approved, detached, code, canReview, browserUrl, open, lookup, confirm, offer, close, load, logout } =
-  useAccountDevices(identityAction, team.user, desktopTeam.role, location.origin)
+const { status, panel, busy, error, approved, detached, code, canReview, browserUrl, open, lookup, confirm, offer, close, load, logout,
+  editing, draft, invalidName, editProfile, saveProfile } =
+  useAccountDevices(async (action, data) => {
+    const result = await identityAction(action, data)
+    if (desktopTeam.role === 'main' && (action === 'status' || action === 'admit')) {
+      // Portal redemptions can happen after desktop startup. A failed refresh
+      // must not make a successful admission look like a failed operation.
+      try { await loadTeam() } catch { team.portalUsers = [] }
+    }
+    return result
+  }, team.user, desktopTeam.role, location.origin)
 const local = computed(() => status.value?.devices.find(device => device.current))
 onMounted(load)
 watch(() => route.name === 'settings' && route.params.section === 'account' && route.query.add === '1' && status.value && !busy.value, add => {
@@ -161,7 +202,19 @@ dialog::backdrop { background: rgb(0 0 0 / 30%); }
 dialog h2 { margin-bottom: 16px; }
 dialog h3 { margin-top: 16px; }
 dialog p { margin: 10px 0; }
-form { border-bottom: 1px solid var(--c-border); padding-bottom: 16px; }
+dialog form { border-bottom: 1px solid var(--c-border); padding-bottom: 16px; }
+.profile.highlight { background: var(--c-info-bg); border-color: var(--c-selection-border); }
+.highlight h2 { color: var(--c-info); }
+.profile .row { flex-wrap: wrap; }
+.profile .detail { flex-basis: 140px; }
+.profile-form { padding: 0 20px 16px; }
+.profile-form p { margin-top: 6px; }
+.profile-form input { font: inherit; letter-spacing: normal; }
+.profile-form input::placeholder { color: var(--c-text-muted); }
+@container (max-width: 500px) {
+  .profile-form { padding: 0 12px 12px; }
+  .profile-form input { font-size: 16px; }
+}
 .entry, footer { flex-wrap: wrap; gap: 8px; }
 input { min-width: 0; flex: 1 1 130px; padding: 6px 10px; color: var(--c-text); background: var(--c-bg-input); border: 1px solid var(--c-control-border); }
 input, .digits { font: 18px/1.4 monospace; letter-spacing: .06em; }

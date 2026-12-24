@@ -18,7 +18,7 @@ export function openIdentityStore(home: string) {
     // Closing this connection on error rolls back the entire migration.
     db.exec('BEGIN IMMEDIATE')
     const version = db.prepare('PRAGMA user_version').get()!.user_version
-    if (typeof version !== 'number' || ![0, 1, 2, 3, 4].includes(version)) throw new Error('Unsupported identity database version')
+    if (typeof version !== 'number' || ![0, 1, 2, 3, 4, 5].includes(version)) throw new Error('Unsupported identity database version')
     if (version === 0) db.exec(`
       CREATE TABLE users(user TEXT PRIMARY KEY, recovery TEXT);
       CREATE TABLE subscriptions(user TEXT NOT NULL REFERENCES users(user), project TEXT NOT NULL, PRIMARY KEY(user, project));
@@ -61,6 +61,17 @@ export function openIdentityStore(home: string) {
       );
       PRAGMA user_version=4;
     `)
+    if (version < 5) db.exec(`
+      CREATE TABLE IF NOT EXISTS profiles(user TEXT PRIMARY KEY REFERENCES users(user), display_name TEXT NOT NULL,
+        normalized TEXT UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS portal_only(user TEXT PRIMARY KEY REFERENCES users(user));
+      CREATE TABLE IF NOT EXISTS portal_tickets(hash TEXT PRIMARY KEY REFERENCES invitations(hash) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS default_owner(id INTEGER PRIMARY KEY CHECK(id=1), user TEXT NOT NULL REFERENCES users(user),
+        migrated INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS legacy_children(id TEXT PRIMARY KEY REFERENCES child_members(id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS legacy_reads(project TEXT PRIMARY KEY);
+      PRAGMA user_version=5;
+    `)
     db.exec('COMMIT')
     return db
   } catch (error) { db.close(); throw error }
@@ -77,7 +88,9 @@ export function invite(db: DatabaseSync, user: string, mode: 'join' | 'recover' 
       db.prepare('DELETE FROM devices WHERE user=?').run(user)
       db.prepare('DELETE FROM child_members WHERE user=?').run(user)
       db.prepare('UPDATE users SET recovery=NULL WHERE user=?').run(user)
-    } else if (exists) throw new Error('Account already enrolled')
+    } else if (exists || db.prepare('SELECT 1 FROM profiles WHERE normalized=?').get(user)) {
+      throw new Error('Account already enrolled or name in use')
+    }
     db.prepare('INSERT OR REPLACE INTO invitations VALUES(?,?,?,?)').run(user, digest(ticket), Date.now() + 600_000, Number(mode === 'recover'))
   })
   return ticket

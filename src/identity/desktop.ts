@@ -15,24 +15,25 @@ export interface DesktopIdentity {
 /** Mount after transport authentication and request rewriting. Never infer a
  * principal from a node name, a renderer header, a project or a browser grant. */
 export function desktopIdentityPlugin(owner: (request: Request) => boolean | Promise<boolean>,
-  direct: DirectDeviceUi, identity?: DesktopIdentity): GatewayPlugin {
+  direct: DirectDeviceUi, identity: DesktopIdentity): GatewayPlugin {
   return app => {
     const principal = async (request: Request): Promise<Principal | undefined> => {
       if (direct.hasCredential(request)) {
         const node = direct.admittedNode(request)
-        return node && identity?.devices.child(node)
+        return node && identity.devices.child(node)
       }
-      if (await owner(request)) return identity?.devices.main()
+      if (await owner(request)) return identity.devices.main()
     }
     app.get('/api/team', async c => {
       c.header('Cache-Control', 'no-store')
-      if (!identity) return c.json({ enabled: false })
       const actor = await principal(c.req.raw)
       if (!actor) return c.json({ error: 'unauthorized' }, 401)
-      const status = await identity.accounts.desktop('status', {}, actor) as { projects: unknown }
-      return c.json({ user: actor.user, projects: status.projects, desktop: actor.id === 'main' ? 'main' : 'child' })
+      const { projects, profile, displayNames } = await identity.accounts.desktop('status', {}, actor) as Record<string, unknown>
+      const main = actor.id === 'main'
+      return c.json({ user: actor.user, projects, profile, displayNames, desktop: main ? 'main' : 'child',
+        initialUser: identity.team.initial(), legacyOwner: identity.devices.legacyOwner(actor),
+        ...(main && { portalUsers: identity.team.portalUsers(), legacyChildren: identity.devices.legacyChildren() }) })
     })
-    if (!identity) return
     app.post('/api/team/account/:action', bodyLimit({ maxSize: 4096 }), async c => {
       c.header('Cache-Control', 'no-store')
       const actor = await principal(c.req.raw)

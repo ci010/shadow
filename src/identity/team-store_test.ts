@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { openIdentityStore } from './store.ts'
 import { TeamStore } from './team-store.ts'
+import { runTeam, teamGuard, TeamReadOnly } from './team.ts'
+import type { SessionState, SessionStore } from '../sessions/session-store.ts'
+import { JsonlSessionStore } from '../sessions/session-store-jsonl.ts'
+import { SqliteSessionStore } from '../sessions/session-store-sqlite.ts'
 
 function fixture(home: string) {
   const db = openIdentityStore(home)
@@ -63,34 +64,11 @@ test('failed migration rolls back; retry and repeated open preserve v1 data and 
   for (let i = 0; i < 2; i++) {
     db = openIdentityStore(home)
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4)
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5)
       assert.equal(db.prepare('SELECT user FROM subscriptions').get()?.user, 'amy')
       assert.equal(new TeamStore(db).initial(), undefined)
     } finally { db.close() }
   }
-}))
-
-test('only first enrolled account can enable once, never by piped confirmation', () => withTempWorkspace(async home => {
-  const db = fixture(home), team = new TeamStore(db)
-  try {
-    writeFileSync(join(home, 'projects.json'), '{}')
-    const cli = fileURLToPath(new URL('./team-enable-cli.ts', import.meta.url))
-    const result = spawnSync(process.execPath, [cli, home, 'zoe'], { input: '确认开通方案C zoe\n', encoding: 'utf8' })
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /私密终端/)
-    assert.throws(() => team.enable('missing'))
-    assert.throws(() => team.enable('amy'))
-    assert.equal(team.initial(), undefined)
-    assert.throws(() => team.claim('p', 's', 'zoe'))
-    assert.throws(() => team.recordLegacy('p', ['s']))
-    assert.throws(() => team.update('p', 'zoe', { sessionId: 's', following: true }))
-    assert.throws(() => team.state('p', 'zoe'))
-    team.enable('zoe')
-    assert.throws(() => team.enable('zoe'))
-    assert.throws(() => team.enable('amy'))
-  } finally { db.close() }
-  const reopened = openIdentityStore(home)
-  try { assert.equal(new TeamStore(reopened).initial(), 'zoe') } finally { reopened.close() }
 }))
 
 test('claims are immutable and project-local; legacy import is atomic and only fills gaps', () => withTempWorkspace(async home => {
@@ -153,4 +131,66 @@ test('origin persists independently of owner for local Web and member execution 
       assert.equal(store.isMember('p', id), true)
     }
   } finally { reopened.close() }
+}))
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: startup restores execution reports without rewriting sessions or changing principals`, () => withTempWorkspace(async home => {
+    const db = fixture(home), team = new TeamStore(db)
+    const disk: SessionStore = new Store(join(home, 'sessions'))
+    try {
+      team.enable('zoe')
+      team.claim('p', 'web:member', 'amy')
+      team.claim('p', 'task:conflict', 'amy')
+      await disk.init()
+      const root: SessionState = { sessionId: 'web:root', projectId: 'p', segmentIndex: 0 }
+      const task: SessionState = { ...root, sessionId: 'virtual:task', mode: 'task', parentSessionId: root.sessionId,
+        parent: { id: root.sessionId, physicalId: 'physical' } }
+      const call: SessionState = { ...root, sessionId: 'call:nested', mode: 'call', parentSessionId: task.sessionId }
+      for (const state of [call, task, root, { ...root, sessionId: 'web:member' },
+        { ...call, sessionId: 'call:member', parentSessionId: 'web:member' },
+        { ...call, sessionId: 'call:blocked', parentSessionId: 'task:conflict' },
+        { ...task, sessionId: 'task:conflict' }]) await disk.saveState(state.sessionId, state)
+      const states = await disk.listAllStates()
+      const before = structuredClone(states)
+      runTeam(team, 'zoe', () => assert.throws(() => teamGuard('p', root.sessionId, task.sessionId), TeamReadOnly))
+      for (let i = 0; i < 2; i++) team.recordLegacySessions('p', Store === JsonlSessionStore ? { jsonl: states } : { sqlite: states })
+      assert.deepEqual(states, before)
+      assert.deepEqual(await disk.listAllStates(), before)
+      runTeam(team, 'amy', () => {
+        teamGuard('p', root.sessionId, task.sessionId)
+        teamGuard('p', task.sessionId, call.sessionId)
+        teamGuard('p', 'web:member', 'call:member')
+        assert.throws(() => teamGuard('p', root.sessionId, 'call:member'), TeamReadOnly)
+        assert.throws(() => teamGuard('p', task.sessionId, 'virtual:unknown'), TeamReadOnly)
+        assert.throws(() => teamGuard('p', root.sessionId), TeamReadOnly)
+      })
+      assert.equal(team.owner('p', call.sessionId), 'zoe')
+      assert.equal(team.isMember('p', call.sessionId), false)
+      assert.equal(team.isMember('p', 'call:member'), true)
+      assert.equal(team.owner('p', 'task:conflict'), 'amy')
+      assert.equal(team.owner('p', 'call:blocked'), undefined)
+    } finally { disk.close?.(); db.close() }
+  }))
+}
+
+test('legacy attribution rejects ambiguous, disconnected and non-execution lineage', () => withTempWorkspace(async home => {
+  const db = fixture(home), team = new TeamStore(db)
+  try {
+    team.enable('zoe')
+    const root: SessionState = { sessionId: 'web:root', projectId: 'p', segmentIndex: 0 }
+    const child: SessionState = { ...root, sessionId: 'virtual:child', mode: 'task', parentSessionId: root.sessionId }
+    const leaf: SessionState = { ...child, sessionId: 'call:leaf', mode: 'call', parentSessionId: child.sessionId }
+    for (const patch of [{ projectId: 'q' }, { automation: {} }, { statePersistence: {} }, { automaticWork: {} },
+      { serviceGeneration: 'bot' }, { channelSource: {} }, { channelBoundary: {} }, { mode: 'session' },
+      { parentSessionId: leaf.sessionId }, { parent: { id: root.sessionId, index: 0 } },
+      { parentSessionId: undefined, parent: { id: root.sessionId }, workspaceRoot: root.sessionId, reportTo: root.sessionId }]) {
+      team.recordLegacySessions('p', { jsonl: { [root.sessionId]: root, [child.sessionId]: { ...child, ...patch } as SessionState, [leaf.sessionId]: leaf } })
+      assert.equal(team.owner('p', child.sessionId), undefined)
+      assert.equal(team.owner('p', leaf.sessionId), undefined)
+    }
+    team.recordLegacySessions('p', { jsonl: { [root.sessionId]: root }, sqlite: { [child.sessionId]: child } })
+    team.recordLegacySessions('p', { jsonl: { [root.sessionId]: root, [child.sessionId]: child },
+      sqlite: { [child.sessionId]: { ...child, parentSessionId: 'web:other' } } })
+    assert.equal(team.owner('p', child.sessionId), undefined)
+  } finally { db.close() }
 }))

@@ -7,7 +7,6 @@ import { join } from 'node:path'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { startMainRuntime } from '../runtime/main/start.ts'
 import { ConfigSchema } from '../config/schema.ts'
-import { initializeNewTeam } from './initialize.ts'
 import { devicePublicKeyFingerprint, encodeBase64Url } from '../cluster/device-challenge.ts'
 import { DeviceCredentialProof } from '../cluster/device-credentials.ts'
 import { requestDeviceChallengeProtocol } from '../cluster/device-challenge-client.ts'
@@ -32,7 +31,6 @@ test('Main and team Child can invite new members; personal Child grants share at
     t.mock.property(process, 'env', env)
     const home = join(root, 'main')
     await mkdir(home)
-    initializeNewTeam({ home, user: 'alice', confirmation: '确认开通方案C alice' })
     const config = ConfigSchema.parse({ agent: { workspace: home, model: 'fixture@openai' }, channels: {}, mcp: {},
       providers: { openai: { apiKey: 'synthetic-unused', baseUrl: 'http://127.0.0.1:1/v1' } } })
     const port = await portNumber(), gateway = { port, host: '127.0.0.1', launchCredential: crypto.randomUUID() }
@@ -80,7 +78,10 @@ test('Main and team Child can invite new members; personal Child grants share at
       }
     }
     try {
-      assert.equal((await send(main, '/api/team')).user, 'alice')
+      const owner = await send(main, '/api/team')
+      assert.equal(owner.user, 'admin')
+      assert.deepEqual(owner.profile, { displayName: 'admin', completed: false })
+      assert.deepEqual((await send(main, account + 'profile', { displayName: '主机用户' })).profile, { displayName: '主机用户', completed: true })
       await send(main, '/nodes/v1/network', { version: 1, enabled: true, host: gateway.host, port, allowInsecureLocalTransport: true }, 200, 'PUT')
       const offer = await send(main, '/pair/v1/offers', {}, 201)
       assert.deepEqual(offer.member, { kind: 'new' })
@@ -105,7 +106,9 @@ test('Main and team Child can invite new members; personal Child grants share at
       const session = await send(second, project + '/sessions', {topic: 'from second device'})
       const state = await send(primary, project + '/team/state')
       assert.equal(state.owners[session.sessionId], 'bob')
-      assert.equal((await send(main, project + '/team/state')).user, 'alice')
+      assert.equal((await send(main, project + '/team/state')).user, 'admin')
+      assert.equal((await send(primary, '/api/team')).displayNames.admin, '主机用户')
+      await send(primary, account + 'admit', { user: 'admin' }, 403)
       const duplicate = await present('duplicate', await send(main, '/pair/v1/offers', {}, 201), 'new')
       await duplicate.approve(400)
       await duplicate.reject()

@@ -66,7 +66,7 @@ import { BotSend } from '../../bots/send.ts'
 import { BotMessages } from '../../bots/messages.ts'
 import { validateBotInference, parseBot, type BotDefinition } from '../../bots/sdk.ts'
 import { DirectoryBots, DirectoryBotService, publishedBotIntegrationId } from '../../bots/runtime.ts'
-import { botWebExecutionOwner, deviceWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
+import { botWebExecutionOwner, deviceMemberViewer, deviceWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
 import { GltfCaptureBridge } from '../../gateway/gltf-capture.ts'
 import { CaptureViewTool } from '../../tools/capture-view.ts'
 import { SourceResources } from '../../channels/source-resources.ts'
@@ -392,9 +392,11 @@ export async function createProjectRuntime(
     const result = await readConversationSnapshot(activitySource, sessionId)
     if (!result.data || !('chat' in result.data)) return result
     return { data: { ...result.data, ...readConversationSummary?.(sessionId) } }
-  }, report => {
+  }, (report, ownerRequest) => {
     const allowed = config.channels.web?.allowFrom
-    if (!allowed?.length || allowed.includes('web-user')) activitySource?.presence.report('web:web-user', report)
+    if (allowed?.length && !allowed.includes('web-user')) return
+    if (ownerRequest) activitySource?.presence.reportFrom(ownerRequest, report, 'web:web-user')
+    else activitySource?.presence.report('web:web-user', report)
   }, topic => {
     if (!projectionReader) throw new Error('Project projections are initializing')
     return projectionReader(topic)
@@ -1472,12 +1474,17 @@ export async function createProjectRuntime(
   const devicesVfs = createDevicesHandler({
     projectId: project.id,
     assertSession: context => {
-      if (context.projectId !== project.id || !deviceExecutionOwner(context.sessionId)) {
-        throw new Error('Device inventory requires authorized private Web owner execution lineage.')
+      if (context.projectId !== project.id || (!deviceExecutionOwner(context.sessionId) &&
+        !deviceMemberViewer(context.sessionId, project.id, id => sessions.isManagedConversation(id) ? undefined : sessions.getSessionState(id)))) {
+        throw new Error('Device inventory requires an authorized personal Web conversation or its controlled child.')
       }
       sessions.assertFolderAccess(context.sessionId)
     },
-    inventory: () => sessions.getNodeInventory(),
+    summaryOnly: context => !deviceExecutionOwner(context.sessionId),
+    inventory: () => {
+      const snapshot = sessions.getNodeInventory()
+      return snapshot && dependencies.deviceUsage ? dependencies.deviceUsage(snapshot) : snapshot
+    },
     homeAvailable: nodeId => deviceHomeAvailable(nodeId, 'filesystem.read'),
     execAvailable: nodeId => deviceHomeAvailable(nodeId, 'workdir.process.execute-once'),
     probeNode: (nodeId, context) => nodeProbeDispatcher.probeNode(nodeId, {
@@ -1487,7 +1494,7 @@ export async function createProjectRuntime(
       signal: context.signal,
     }),
   })
-  vfs.mount('v:devices', 'read-only live device inventory for owner Web execution and controlled call/task children; connection, protocol, directory-picker support and per-device Shadow process ownership (active vs orphaned) on detail reads', devicesVfs.read, devicesVfs.list)
+  vfs.mount('v:devices', 'read-only device status and short-lived occupancy for personal Web sessions and their controlled tasks; owner-only directory, execution and Shadow process details. Occupancy is advisory, never permission.', devicesVfs.read, devicesVfs.list)
 
   const resourcesVfs = createResourcesVfsHandler({
     projectId: project.id,
@@ -2460,6 +2467,7 @@ export async function createProjectRuntime(
   const readProgress = new SessionReadThrough(projectStoragePath(workspace, 'state', 'session-read-through.sqlite'),
     sessionId => realtime.invalidateSessions(sessionId, undefined, ['metadata']))
   cleanup.push(() => readProgress.close())
+  dependencies.migrateLegacyReads?.(() => readProgress.snapshot())
   const readSessionInventory = createSessionInventoryReader(sessions, { readProgress, backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {

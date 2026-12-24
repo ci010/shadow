@@ -89,10 +89,14 @@ test('upgrade tickets are single-use, origin-bound and revoked with their browse
   const app = new Hono()
   const hub = new RealtimeHub()
   const owner = new AbortController()
+  let ticketRequest: Request | undefined
+  const received = Promise.withResolvers<{ report: unknown; request: Request | undefined }>()
+  hub.registerProject('main', undefined, undefined, (report, request) => received.resolve({ report, request }))
+  hub.registerProject('other', undefined, undefined, () => received.reject(new Error('denied topic')))
   app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
   registerRealtimeRoute(app, hub, () => false, {
     authorize: request => request.headers.get('authorization') === 'Bearer fixture',
-    ownerSignal: () => owner.signal, authorizeTopic: () => true,
+    ownerSignal: request => { ticketRequest = request; return owner.signal }, authorizeTopic: (_, topic) => topic.projectId === 'main',
   })
   const gateway = serveGateway(app, { host: '127.0.0.1', port: 0 })
   const sockets: WebSocket[] = []
@@ -125,6 +129,15 @@ test('upgrade tickets are single-use, origin-bound and revoked with their browse
     const socket = open(first)
     await once(socket, 'open')
     assert.equal(socket.protocol, 'shadow.live.v1')
+    const report = { clientId: crypto.randomUUID(), visible: true, focused: true, interactionAgeMs: 3,
+      system: { idleSeconds: 1, locked: false, display: 'attached' } }
+    socket.send(JSON.stringify({ type: 'presence', projectId: 'other', report }))
+    socket.send(JSON.stringify({ type: 'presence', projectId: 'main', report: { ...report, nodeId: 'forged' } }))
+    socket.send(JSON.stringify({ type: 'presence', projectId: 'main', report }))
+    const accepted = await received.promise
+    assert.deepEqual(accepted.report, report)
+    assert.equal(accepted.request?.method, 'POST')
+    assert.equal(accepted.request, ticketRequest)
     await rejects(open(first))
     const unused = await issue()
     const closed = once(socket, 'close')

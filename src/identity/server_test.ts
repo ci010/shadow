@@ -49,9 +49,14 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const env = { ...process.env }
       delete env.SHADOW_IDENTITY_ORIGIN
       t.mock.property(process, 'env', env)
+      const db = openIdentityStore(home)
+      const ticket = invite(db, 'alice')
+      db.close()
       const legacy = await start()
       await legacy.shutdown()
-      assert.equal(existsSync(join(home, 'identity')), false)
+      const migrated = openIdentityStore(home)
+      try { assert.equal(migrated.prepare('SELECT initial_user FROM team_settings').get()?.initial_user, 'admin') }
+      finally { migrated.close() }
       const path = projectStoragePath(projectPaths(home, 'default').home, '.sessions')
       const before = new Store(path)
       const history = [{ role: 'user', content: 'legacy-private-marker' }]
@@ -66,12 +71,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         SHADOW_IDENTITY_TLS_KEY: key, SHADOW_IDENTITY_BIND: '127.0.0.1' })
       const host = await start()
       try {
-        const db = openIdentityStore(home)
-        const ticket = invite(db, 'alice')
-        db.close()
         let cookie = ''
         const send = async (action: string, data = {}, source = origin) => {
-          const req = request(origin + (action ? '/identity/' + action : '/'), { method: action ? 'POST' : 'GET',
+          const req = request(origin + (action ? '/identity/' + action : '/account'), { method: action ? 'POST' : 'GET',
             ca: readFileSync(cert), headers: { origin: source, cookie, 'content-type': 'application/json' } })
           const response = once(req, 'response')
           req.end(action ? JSON.stringify(data) : undefined)
@@ -97,6 +99,16 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await device.signed('resume')
         const state = (await send('status')).body
         assert.equal(state.user, 'alice')
+        assert.equal(state.portalOnly, true)
+        assert.deepEqual(state.displayNames, { alice: 'alice' })
+        for (const path of ['/api/team', '/projects/default/api/sessions']) {
+          const req = request(origin + path, { ca: readFileSync(cert), headers: { origin, cookie } })
+          const response = once(req, 'response')
+          req.end()
+          const [res] = await response
+          res.resume()
+          assert.equal(res.statusCode, 401)
+        }
         assert.equal(state.projects[0].id, 'default')
         assert.ok(!JSON.stringify(state).includes('legacy-private-marker'))
         const owner = await fetch(`http://127.0.0.1:${port}/api/live/ws`, { method: 'POST', headers: { cookie } })

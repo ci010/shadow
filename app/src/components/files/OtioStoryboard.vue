@@ -91,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { userStorage } from '../../team.ts'
+import { storageKeyForUser, userStorage } from '../../team.ts'
 
 import { VueFlow, useVueFlow, type Node } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
@@ -125,7 +125,9 @@ function load() {
   if (!available.value) { missing.value = false; editing.value = null }
 }
 watch(key, () => { editing.value = null; load() }, { immediate: true })
-function storage(event: StorageEvent) { if (!event.key || event.key === key.value) load() }
+function storage(event: StorageEvent) {
+  if (event.key === null || (key.value && event.key === storageKeyForUser(key.value))) load()
+}
 let resize: ResizeObserver | undefined
 let resizeFrame = 0
 onMounted(() => {

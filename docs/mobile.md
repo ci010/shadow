@@ -7,6 +7,11 @@ shells and MCP processes remain on Main or supported desktop Children.
 Capacitor does not embed Node. A mobile installation does not advertise shell
 or workdir execution support.
 
+Main's [default account](identity-portal.md) does not enable phone access.
+Native phone pairing grants owner access, not a member account, a browser
+binding or an execution node. Never use a phone code to invite another
+person. Phone activity does not establish desktop occupancy on Main.
+
 This is an initial implementation, not evidence of App Store acceptance or
 physical-device release certification. Native signing, installation, Keychain /
 Keystore behavior, background/resume and TLS access must be verified on real
@@ -21,7 +26,7 @@ unencrypted LAN HTTP warning, acknowledge it, then choose **Enable / retry phone
 access**. Main automatically selects a private RFC1918 IPv4 interface and starts
 a separate phone-only listener (default port 3125). Its address, pairing-code
 action, authenticated session list and disconnect controls appear in the same
-section. Enter the displayed address and single-use code in the native Shadow
+section. Paste the complete **Phone pairing details** into the native Shadow
 phone app; explicitly enable **Allow LAN HTTP** on the phone as well.
 
 The opt-in and port are persisted in the app's devices directory as
@@ -86,7 +91,7 @@ operator-managed rate limits, updates and operational review.
 ## Pair, disconnect and revoke
 
 Choose **Create phone pairing code** in **Settings → Nodes → Phone access**. Expand **Phone access settings** to see paired sessions or **Disconnect phone**.
-Enter the address and pairing code shown in the UI in the phone app. **Pairing grants owner access to application data and
+Choose **Copy phone pairing details** and paste the result in the phone app. **Pairing grants owner access to application data and
 actions**, including projects, chat, configuration and provider setup; it is not
 a multi-user or read-only authorization model. Do not share codes with others.
 Runtime control, device pairing/network administration and cluster endpoints
@@ -123,7 +128,7 @@ remote revocation. Use **Disconnect phone** next to the relevant session in Node
 Revocation and shutdown abort associated live streams and invalidate resource
 tickets; shutdown does not expire the paired authorization. File access tickets
 remain short-lived (one minute), even for a permanently paired phone. Listing
-sessions does not return their secrets. Browser
+sessions does not return their secrets. Browser cookies,
 desktop launch credentials and Child keys cannot authenticate
 at the mobile gateway.
 

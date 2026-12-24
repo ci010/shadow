@@ -340,7 +340,7 @@
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :stage="sessionStage" :can-submit="true" />
 
-        <div v-if="memberWritable && channelConversation && !viewingPhysicalId" class="channel-conversation-settings" :aria-label="t('This conversation')">
+        <div v-if="channelConversation && !viewingPhysicalId && (memberWritable || canConfigureUnownedChannel(memberProject, activeSessionId))" class="channel-conversation-settings" :aria-label="t('This conversation')">
           <div class="channel-settings-row">
             <ModelSelector :key="activeSessionId" :settings="reasoningSettings"
               :conversation-defaults="channelConversation" :usage-api-base="apiBase"
@@ -561,8 +561,8 @@
     </FileWorkbench>
     <SelectionMenu ref="selectionMenu" :container="messagesContainer"
       :active="visible && keyboardActive && conversationDocumentVisible && chatRouteActive"
-      :new-conversation="teamMode && !!activeSessionId && !!quoteToDraft"
-      :can-quote="canQuoteSelection || (teamMode && !!activeSessionId && !!quoteToDraft)" @quote="quoteMessageText" />
+      :new-conversation="quoteInNewDraft"
+      :can-quote="canQuoteSelection || quoteInNewDraft" @quote="quoteMessageText" />
     <SessionDeleteDialog v-if="deletion" :target="deletion" @close="deletion = undefined" @deleted="sessionsDeleted" />
     <ImageViewer v-if="imagePreview" :image="imagePreview" :context-key="attachmentContextKey"
       :editable="canQuoteSelection && canAttachFiles && !submissionBusy"
@@ -572,7 +572,7 @@
 
 <script setup lang="ts">
 import TeamSession from './TeamSession.vue'
-import { canWriteSession, refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
+import { canConfigureUnownedChannel, canWriteSession, refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
 
 import { conversationStartKey, type ConversationStartState, type ConversationStartData } from '../conversation-start-context.ts'
 import { parseSessionDetails } from '../session-details.ts'
@@ -964,8 +964,11 @@ const memberWritable = computed(() => canWriteSession(memberProject.value, activ
 if (teamMode) watch(activeSessionId, id => {
   if (id) refreshTeamState(memberProject.value)
 }, { immediate: true })
+const quoteInNewDraft = computed(() => teamMode && !!activeSessionId.value && !!quoteToDraft
+  && (!memberWritable.value || !isDirectChat.value || !!viewingPhysicalId.value))
 function quoteMessageText(text: string) {
-  if (!teamMode || !activeSessionId.value || !quoteToDraft) return quoteSelection(text)
+  if (canQuoteSelection.value) return quoteSelection(text)
+  if (!quoteInNewDraft.value || !quoteToDraft) return
   const source = t('Quoted from {session}:', { session: activeSessionId.value })
   void quoteToDraft(memberProject.value, `${source}\n${insertQuote('', text).text}`)
 }

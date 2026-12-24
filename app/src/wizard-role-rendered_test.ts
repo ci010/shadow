@@ -15,7 +15,7 @@ const repository = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('setup wizard starts with a team invitation and gates Main completion on live provider readiness, with resumable advanced setup', {
+test('setup wizard offers Main and Child roles and gates Main completion on live provider readiness, with resumable advanced setup', {
   timeout: 60_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server' : false,
 }, async () => {
@@ -86,8 +86,8 @@ test('setup wizard starts with a team invitation and gates Main completion on li
             load:async()=>f.state,
             dispatch: async event => { f.calls.push(event.type);f.events.push(event); f.state=transitionWizard(f.state,event); return f.state; },
             commitMainDirectory:async id=>{f.calls.push('commitMainDirectory');f.commits.push(id);f.state=transitionWizard(f.state,{type:'data-directory-selected'});return {ok:true,state:f.state}},
-            initializeMain:async team=>{f.calls.push('initializeMain');f.initializations++;f.team=team;
-              if(f.failInitialize)return {ok:false,code:'initialize-failed',state:f.state};
+            initializeMain:async (...args)=>{f.calls.push('initializeMain');f.initializations++;f.initializeArgs=args;
+              if(f.failInitialize)return {ok:false,code:'write-failed',state:f.state};
               f.state=transitionWizard(f.state,{type:'main-initialized'});
               if(f.loseInitializeReply){f.loseInitializeReply=false;throw new Error('Synthetic lost IPC reply')}
               return {ok:true,state:f.state}},

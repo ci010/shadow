@@ -97,3 +97,51 @@ test('client capacity eviction cannot discard unknown evidence and manufacture a
   presence.report('alice', report({ system: { idleSeconds: 0, locked: false } }))
   assert.equal(presence.state('alice'), 'active')
 })
+
+const device = { user: 'alice', nodeId: 'node', bindingId: 'b1' }
+const unknown = { state: 'unknown', occupiedBy: [], display: 'unknown' }
+
+test('device occupancy requires the exact admitted binding and native capability; fallback stays user-only', () => {
+  const desktop = new Request('http://localhost')
+  const web = new Request('http://localhost')
+  const presence = new UserPresence(() => 0, undefined, undefined, req => req === desktop ? device : undefined)
+  const input = report({ visible: true, focused: true, interactionAgeMs: 0, system: { idleSeconds: 1, locked: false } })
+  presence.reportFrom(web, input, 'fallback')
+  assert.equal(presence.state('fallback'), 'active')
+  assert.deepEqual(presence.occupancy(device), unknown)
+  presence.reportFrom(desktop, input, 'fallback')
+  assert.equal(presence.state('web:team:alice'), 'active')
+  assert.equal(presence.state('web:web-user'), 'unknown')
+  assert.deepEqual(presence.occupancy(device), { state: 'active', occupiedBy: ['alice'], display: 'unknown', observedAt: new Date(0).toISOString() })
+  for (const change of [{ user: 'bob' }, { nodeId: 'other' }, { bindingId: 'b2' }]) {
+    assert.deepEqual(presence.occupancy({ ...device, ...change }), unknown)
+  }
+  presence.reportFrom(desktop, { ...input, system: null }, 'fallback')
+  assert.deepEqual(presence.occupancy(device), unknown)
+})
+
+test('OS activity, display and identity are independent; window samples age on the host clock', () => {
+  let now = 0
+  const main = { ...device, bindingId: 'main' }
+  const presence = new UserPresence(() => now, undefined, undefined, () => main)
+  const send = (r: PresenceReport) => presence.reportFrom(new Request('http://localhost'), r, 'fallback')
+  const read = () => presence.occupancy(main)
+  const system = { idleSeconds: 119, locked: null, display: 'headless' } as const
+  const first = report({ visible: true, focused: true, interactionAgeMs: 119_000, system })
+  const background = report({ system })
+  send(background)
+  assert.deepEqual(read(), { state: 'active', occupiedBy: [], display: 'headless', observedAt: new Date(0).toISOString() })
+  assert.equal(presence.state('web:web-user'), 'active')
+  send(first)
+  send(background)
+  assert.deepEqual(read().occupiedBy, ['alice'])
+  now = 1000
+  assert.equal(read().state, 'idle')
+  assert.deepEqual(read().occupiedBy, [])
+  send({ ...first, interactionAgeMs: 0 })
+  send({ ...background, system: { ...system, locked: true } })
+  assert.equal(read().state, 'locked')
+  assert.deepEqual(read().occupiedBy, [])
+  now += 45_000
+  assert.deepEqual(read(), unknown)
+})

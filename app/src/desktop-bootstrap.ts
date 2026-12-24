@@ -38,7 +38,7 @@ export type BootstrapCommandResult =
 	| { readonly ok: true; readonly state: WizardState }
 	| {
 		readonly ok: false
-		readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'team-unavailable' | 'initialize-failed' | 'launch-failed'
+		readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'launch-failed'
 		readonly state: WizardState
 	}
 
@@ -88,7 +88,7 @@ export interface ShadowDesktopApi {
 		dispatch(event: RendererWizardEvent): Promise<WizardState>
 		clear?(): Promise<void>
 		commitMainDirectory(selectionId: string): Promise<BootstrapCommandResult>
-		initializeMain(team?: { readonly user: string; readonly confirmation: string }): Promise<BootstrapCommandResult>
+		initializeMain(): Promise<BootstrapCommandResult>
 		prepareProvider?(options: { readonly localExecutor: boolean; readonly port: number }): Promise<EnsureRuntimeResult>
 		launchMain(options: { readonly localExecutor: boolean; readonly port: number }): Promise<BootstrapCommandResult>
 		ensureRuntime(): Promise<EnsureRuntimeResult>

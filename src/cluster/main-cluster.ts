@@ -50,6 +50,8 @@ export interface MainClusterOptions {
   ) => boolean | Promise<boolean>
   readonly clientKey: (request: Request) => string
   readonly localNodeInventory?: () => NodeInventoryEntry
+  /** Keep short-lived occupancy out of scheduler and realtime inventory snapshots. */
+  readonly viewerInventory?: (inventory: NodeInventoryResponse, request: Request) => NodeInventoryResponse
   readonly authorizeInventory?: (
     request: Request,
   ) => boolean | Promise<boolean>
@@ -245,7 +247,10 @@ export async function createMainCluster(
       ...(options.localNodeInventory ? [nodeInventoryApiPlugin({
         path: '/nodes/v1',
         authorize: options.authorizeInventory ?? options.authorizeOfferCreation,
-        inventory: getNodeInventory,
+        inventory: request => {
+          const view = getNodeInventory()
+          return options.viewerInventory?.(view, request) ?? view
+        },
       })] : []),
       nodeApi.plugin,
     ],

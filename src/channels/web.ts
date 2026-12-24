@@ -232,7 +232,7 @@ export class WebChannel extends AbstractChannel {
       const report = presenceReportSchema.safeParse(await c.req.json().catch(() => null))
       if (!report.success) return c.json({ error: 'Invalid presence report' }, 400)
       if (!this.sessionManager) return c.json({ error: 'Unavailable' }, 503)
-      this.sessionManager.presence.report(`web:${webPrincipal().senderId}`, report.data)
+      this.sessionManager.presence.reportFrom(c.req.raw, report.data, `web:${webPrincipal().senderId}`)
       // Heartbeats need acknowledgement only, not a response stream/body.
       return c.body(null, 204)
     })

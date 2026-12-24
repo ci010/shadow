@@ -195,6 +195,10 @@ test('established socket opens a conversation in one command and fences a racing
     assert.equal(client.reportPresence('default', { clientId, visible: true, focused: true, interactionAgeMs: 0, system: null }), true)
     assert.equal(await presence.promise, clientId)
     assert.equal(commands.at(-1), 'presence')
+    const disconnected = once(socket, 'close')
+    socket.close()
+    await disconnected
+    assert.equal(client.reportPresence('default', { clientId, visible: true, focused: true, interactionAgeMs: 0, system: null }), false, 'a fresh report can use HTTP during reconnect')
   } finally {
     release.resolve()
     client.dispose()

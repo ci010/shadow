@@ -1,7 +1,7 @@
 <template>
   <Teleport :to="mobile?.accountTarget.value || 'body'" :disabled="!mobile?.enabled.value || !mobile.accountTarget.value">
-    <HoverInfo v-slot="{ triggerProps }" :text="`${t('Account')} · ${team.user}`">
-      <button v-bind="{ ...triggerProps, ...triggerAttrs }" type="button" class="member-name" :aria-label="`${t('Account')} · ${team.user}`"
+    <HoverInfo v-slot="{ triggerProps }" :text="`${t('Account')} · ${memberLabel(team.user)}`">
+      <button v-bind="{ ...triggerProps, ...triggerAttrs }" type="button" class="member-name" :aria-label="`${t('Account')} · ${memberLabel(team.user)}`"
         @click="position">
         <MemberAvatar :user="team.user" :size="28" />
       </button>
@@ -9,7 +9,7 @@
   </Teleport>
   <Teleport to="body">
     <div v-bind="popoverAttrs" ref="menu" class="account-menu">
-      <header><MemberAvatar :user="team.user" :size="34" /><strong>{{ team.user }}</strong></header>
+      <header><MemberAvatar :user="team.user" :size="34" /><strong>{{ memberLabel(team.user) }}</strong></header>
       <button @click="visit('account', true)"><span class="i-lucide-monitor-smartphone" />{{ t('Add device') }}</button>
       <button @click="visit('account')"><span class="i-lucide-user-round" />{{ t('Account and devices') }}</button>
       <button @click="visit('subscriptions')"><span class="i-lucide-layers" />{{ t('Project subscriptions') }}</button>
@@ -24,7 +24,7 @@ import { useRouter } from 'vue-router'
 import MemberAvatar from './MemberAvatar.vue'
 import HoverInfo from './HoverInfo.vue'
 import { useMobileChrome } from '../composables/useMobileChrome.ts'
-import { desktopTeam, team } from '../team.ts'
+import { desktopTeam, memberLabel, team } from '../team.ts'
 import { identityAction } from '../identity-client.ts'
 import { t } from '../i18n.ts'
 const mobile = useMobileChrome()

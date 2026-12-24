@@ -12,6 +12,7 @@
       <div v-if="team"><dt>{{ t('Device') }}</dt><dd><bdi>{{ device.displayName }}</bdi><span>{{ t('Child') }}</span></dd></div>
       <div><dt>{{ t('Device identity fingerprint') }}</dt><dd class="fingerprint">{{ device.deviceIdentityFingerprint }}</dd></div>
     </dl>
+    <p v-if="team && device.member?.kind === 'new'" class="device-hint">{{ t('This account can access all projects, read existing conversations and start new ones. Subscriptions do not limit access.') }}</p>
     <p v-if="unidentified" class="device-error">{{ t('No member identified. Reject this request and ask the applicant to pair again with a team invitation.') }}</p>
     <label v-if="!unidentified" class="consent">
       <input v-model="verified" type="checkbox" :disabled="disabled" />

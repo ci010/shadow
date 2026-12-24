@@ -161,6 +161,23 @@ test('device inventory is dynamic and limited to admin direct web root sessions'
   assert.equal(reads, 2)
 })
 
+test('device advice is conditional and neither prompt format embeds occupancy or binding', async () => {
+  const { renderDeviceInventory } = await import('../../tools/toolset.ts')
+  const node: NodeInventoryResponse['nodes'][number] = {
+    nodeId: 'main', displayName: 'Main', role: 'main', connection: 'connected', executionProtocol: 'compatible',
+    support: { operations: [] }, workdirs: [], boundUser: 'private-binding',
+    occupancy: { state: 'active', occupiedBy: ['private-user'], display: 'attached' },
+  }
+  for (const compact of [true, false]) {
+    assert.doesNotMatch(renderDeviceInventory({ version: 1, nodes: [node] }, compact), /For long tasks/)
+    const second = { ...node, nodeId: 'child', role: 'child' as const }
+    const prompt = renderDeviceInventory({ version: 1, nodes: [node, second] }, compact)
+    assert.match(prompt, /For long tasks.*prefer idle devices.*Unknown is not idle/)
+    assert.doesNotMatch(prompt, /private-binding|private-user|attached/)
+    assert.equal(prompt, renderDeviceInventory({ version: 1, nodes: [{ ...node, occupancy: undefined }, second] }, compact))
+  }
+})
+
 test('device prompt has bounded allowlisted display data, not arbitrary inventory fields', async () => {
   const provider = runtimeIdentityProvider({
     identity: new IdentityManager('.'), getSkillsSummary: () => '', getAgentTypesSummary: () => '',

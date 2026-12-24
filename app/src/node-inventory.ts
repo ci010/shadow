@@ -27,6 +27,20 @@ export function parseNodeInventory(value: unknown): NodeInventoryResponse {
       || (node.supportsManagedSessions !== undefined && typeof node.supportsManagedSessions !== 'boolean')
       || (node.implementationVersion !== undefined && !nonempty(node.implementationVersion))
       || (node.lastSeen !== undefined && (!nonempty(node.lastSeen) || !Number.isFinite(Date.parse(node.lastSeen))))) throw invalid()
+    if (node.boundUser !== undefined && !nonempty(node.boundUser)) throw invalid()
+    let occupancy: NodeInventoryEntry['occupancy']
+    if (node.occupancy !== undefined) {
+      const usage = node.occupancy
+      if (!isRecord(usage) || !Array.isArray(usage.occupiedBy) || !usage.occupiedBy.every(nonempty)
+        || (usage.state !== 'active' && usage.state !== 'idle' && usage.state !== 'locked' && usage.state !== 'unknown')
+        || (usage.state !== 'active' && usage.occupiedBy.length)
+        || (usage.display !== 'attached' && usage.display !== 'headless' && usage.display !== 'unknown')
+        || (usage.observedAt !== undefined && (!nonempty(usage.observedAt) || !Number.isFinite(Date.parse(usage.observedAt))))) throw invalid()
+      if (node.connection === 'connected') occupancy = {
+        state: usage.state, display: usage.display, occupiedBy: usage.occupiedBy,
+        ...(usage.observedAt !== undefined && { observedAt: usage.observedAt }),
+      }
+    }
     nodeIds.add(node.nodeId)
     const workdirIds = new Set<string>()
     const workdirs: WorkdirAdvertisement[] = node.workdirs.map((value: unknown) => {
@@ -40,6 +54,8 @@ export function parseNodeInventory(value: unknown): NodeInventoryResponse {
     return {
       nodeId: node.nodeId, displayName: node.displayName, role: node.role,
       connection: node.connection, executionProtocol: node.executionProtocol, workdirs, support: support.value,
+      ...(node.boundUser !== undefined && node.connection !== 'revoked' && { boundUser: node.boundUser }),
+      ...(occupancy && { occupancy }),
       ...(node.supportsManagedSessions === undefined ? {} : { supportsManagedSessions: node.supportsManagedSessions }),
       ...(node.implementationVersion === undefined ? {} : { implementationVersion: node.implementationVersion }),
       ...(node.lastSeen === undefined ? {} : { lastSeen: node.lastSeen }),

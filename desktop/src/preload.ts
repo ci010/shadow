@@ -2,6 +2,7 @@ import { PRESENCE_CHANNEL } from './presence.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
+  parseNoArguments,
   type LaunchMainOptions,
   type NativeDirectorySelection,
   type ShadowDesktopApi,
@@ -55,8 +56,10 @@ const api: ShadowDesktopApi = Object.freeze({
     clear: () => ipcRenderer.invoke(IPC_CHANNELS.clearWizard) as Promise<void>,
     commitMainDirectory: (selectionId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.commitMainDirectory, selectionId),
-    initializeMain: (team?: import('./bootstrap/main-team.js').MainTeamSetup) =>
-      ipcRenderer.invoke(IPC_CHANNELS.initializeMain, ...(team === undefined ? [] : [team])),
+    initializeMain: (...args: unknown[]) => {
+      parseNoArguments(args)
+      return ipcRenderer.invoke(IPC_CHANNELS.initializeMain)
+    },
     launchMain: (options: LaunchMainOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.launchMain, options),
     prepareProvider: (options: LaunchMainOptions) =>

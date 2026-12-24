@@ -44,7 +44,7 @@ export function workbenchHandler(options: Workbench, accounts: Accounts, origin:
     // Polling, background presence and SSE must never keep an unattended browser signed in.
     const touch = path === '/' || path === '/api/team' || /\/api\/chat\/(send|message)$/.test(path)
     const admission = accounts.admission(cookies, touch)
-    if (!admission || (req.headers['x-shadow-user'] && req.headers['x-shadow-user'] !== admission.user)) {
+    if (!admission || !options.store.admitted(admission.user) || (req.headers['x-shadow-user'] && req.headers['x-shadow-user'] !== admission.user)) {
       if (backend) { res.statusCode = 401; res.end('{"error":"unauthorized"}') }
       else { res.writeHead(303, { Location: '/account' }); res.end() }
       return
@@ -52,8 +52,8 @@ export function workbenchHandler(options: Workbench, accounts: Accounts, origin:
     if (admission.renewal) res.setHeader('Set-Cookie', admission.renewal)
     const { user, live } = admission
     if (path === '/api/team' && method === 'GET') {
-      const { projects } = (await accounts.handle('status', {}, cookies)).body as { projects: unknown }
-      res.end(JSON.stringify({ user, projects }))
+      const { projects, profile, displayNames } = (await accounts.handle('status', {}, cookies)).body as Record<string, unknown>
+      res.end(JSON.stringify({ user, projects, profile, displayNames, initialUser: options.store.initial(), legacyOwner: false }))
       return
     }
     const abort = new AbortController()

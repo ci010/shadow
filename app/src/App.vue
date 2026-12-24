@@ -143,8 +143,9 @@ const resolvedBase = computed(() => installationContext.value.apiBase)
   const stop = watch(resolvedBase, (base, _previous, cleanup) => {
     const live = livePool.client(base)
     cleanup(connectReplyReads(base))
-    cleanup(startPresence(base, window, document, window.shadowDesktop?.presence, fetch, report =>
-      live.reportPresence?.(typeof route.params.projectId === 'string' ? route.params.projectId : 'default', report) ?? false))
+    const presenceProject = () => typeof route.params.projectId === 'string' ? route.params.projectId : 'default'
+    cleanup(startPresence(() => projectBase(base, presenceProject()), window, document, window.shadowDesktop?.presence, fetch,
+      report => live.reportPresence?.(presenceProject(), report) ?? false))
   }, { immediate: true })
   onUnmounted(stop)
 }

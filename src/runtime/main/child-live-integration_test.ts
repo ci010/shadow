@@ -76,7 +76,11 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
       assert.equal((await fetch(childBase + livePath, ticketRequest)).status, 401)
       assert.equal((await fetch(childBase + livePath, { ...ticketRequest, headers: { ...ticketRequest.headers, ...ownerHeaders } })).status, 200)
       assert.equal((await childRequest('/local/v1/readiness', { method: 'GET' })).status, 401, '/local/v1/readiness')
-      assert.equal((await childRequest('/nodes/v1/network', { method: 'GET' })).status, 200, '/nodes/v1/network')
+      const identity = await (await childRequest('/api/team')).json()
+      assert.equal(identity.user, 'admin')
+      assert.equal(identity.legacyOwner, true)
+      assert.equal(identity.desktop, 'child')
+      assert.equal((await childRequest('/nodes/v1/network', { method: 'GET' })).status, 401, 'the migrated user is not the Main desktop')
       for (const prefix of ['/projects/default', '']) {
         const path = `${prefix}/api/credential-requests`
         const pending = await childRequest(path)

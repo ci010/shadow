@@ -9,7 +9,9 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Hono } from 'hono'
 import { AtomicDeviceCredentialReferenceStore } from '../../cluster/device-credential-reference-store.ts'
-import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
+import { ProtectedEd25519DeviceCredentialProvider, resolveDeviceCredentialForConnect, type ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
+import { requestDeviceChallengeProtocol } from '../../cluster/device-challenge-client.ts'
+import { DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE } from '../../cluster/direct-device-ui.ts'
 import { createMainCluster, type MainCluster } from '../../cluster/main-cluster.ts'
 import { AtomicFileRegistrySnapshotAdapter } from '../../cluster/persistence.ts'
 import type { NodeInventoryResponse } from '../../cluster/node-inventory.ts'
@@ -185,17 +187,47 @@ test('real Main HTTP facade selects a paired Child folder and restores remote se
       mainEndpoint: endpoint, allowInsecureLocalTransport: true,
       workdirs: [{ workdirId, displayName: 'Selectable Child folder', rootPath: childWorkdir }],
     }
+    const member = { kind: 'new', user: 'facade' } as const
     const paired = await pairProductionChild(childConfig, childPaths, {
-      ...offer, displayName: 'Facade Child', keyStore, signal: AbortSignal.timeout(5_000),
+      ...offer, member, displayName: 'Facade Child', keyStore, signal: AbortSignal.timeout(5_000),
     })
     await json(`/nodes/v1/pending/${paired.pendingId}/approve`, 'POST', {
-      version: 1, expectedDeviceIdentityFingerprint: paired.reference.deviceIdentityFingerprint,
+      version: 1, member, expectedDeviceIdentityFingerprint: paired.reference.deviceIdentityFingerprint,
     })
     child = await startProductionChildRuntime(childConfig, childPaths, { keyStore })
     await bounded(child.ready, 'facade Child ready')
     await connected()
 
     const project = '/projects/default'
+    // Two desktop reports with the same window ID must remain distinct. This
+    // exercises both the project request rewrite and the dedicated device port.
+    const signal = AbortSignal.timeout(10_000)
+    const { reference } = paired
+    const signer = await resolveDeviceCredentialForConnect(new ProtectedEd25519DeviceCredentialProvider(keyStore),
+      reference, { endpoint, localNodeId: childNodeId, signal })
+    const proof = await requestDeviceChallengeProtocol(endpoint, {
+      deviceId: reference.deviceId, nodeId: childNodeId, credentialId: reference.credentialId,
+    }, signer.proof, fetch, signal, DEVICE_UI_SESSION_CHALLENGE)
+    const session = await fetch(endpoint + DEVICE_UI_SESSION, { method: 'POST', headers: { 'X-Shadow-Device-Proof': proof }, signal })
+    assert.equal(session.status, 200)
+    const headers = { Authorization: `ShadowDevice ${(await session.json()).token}`, 'Content-Type': 'application/json' }
+    const report = { clientId: randomUUID(), visible: true, focused: true, interactionAgeMs: 0,
+      system: { idleSeconds: 1, locked: false, display: 'headless' } }
+    const heartbeat = project + '/api/chat/presence'
+    assert.equal((await request(heartbeat, 'POST', { ...report, system: { idleSeconds: 200, locked: true } })).status, 204)
+    assert.equal((await fetch(endpoint + heartbeat, { headers, signal, method: 'POST', body: JSON.stringify(report) })).status, 204)
+    for (const inventory of [await json<NodeInventoryResponse>('/nodes/v1'),
+      await (await fetch(endpoint + '/nodes/v1', { headers, signal })).json() as NodeInventoryResponse]) {
+      const local = inventory.nodes.find(node => node.role === 'main')!
+      const peer = inventory.nodes.find(node => node.nodeId === childNodeId)!
+      assert.equal(local.boundUser, 'admin')
+      assert.equal(local.occupancy?.state, 'locked')
+      assert.deepEqual(local.occupancy?.occupiedBy, [])
+      assert.equal(peer.boundUser, 'facade')
+      assert.equal(peer.occupancy?.state, 'active')
+      assert.equal(peer.occupancy?.display, 'headless')
+      assert.deepEqual(peer.occupancy?.occupiedBy, ['facade'])
+    }
     const selection = { nodeId: childNodeId, workdirId, requestId: randomUUID() }
     const created = await json<{ sessionId: string; chatId: string; folderId: string; workdir: WorkdirRefV2 }>(
       project + '/api/sessions/remote', 'POST', selection, 201)

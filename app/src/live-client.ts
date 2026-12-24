@@ -38,7 +38,7 @@ export interface LiveSubscription {
   refreshProjection?: () => boolean
   refreshConversation?: () => boolean
 }
-type Socket = { addEventListener(type: string, listener: EventListener): void; send(data: string): void; close(): void }
+type Socket = { readonly readyState?: number; addEventListener(type: string, listener: EventListener): void; send(data: string): void; close(): void }
 type Source = { addEventListener: (type: string, listener: EventListener) => void; close: () => void }
 let mobileSource: ((url: string) => Source) | undefined
 export function installMobileLiveSource(factory: (url: string) => Source) {
@@ -765,12 +765,15 @@ export function createLiveClient(base: string, options: {
     canOpenConversation: () => supportsConversationOpen && ready,
     reportPresence(projectId: string, report: PresenceReport) {
       if (!everSocketPresence || useSocket === false) return false
-      // Don't replay presence measured during a disconnect: receipt time is
-      // evidence freshness. The next local heartbeat samples the device anew.
-      if (socketPresence && socket && socketOpened) {
-        try { socket.send(JSON.stringify({ type: 'presence', projectId, report })) } catch { reconnect({ transport: 'ws', stage: 'stream', code: 'send-failed' }) }
+      // Fall back to HTTP for this fresh sample only. Never enqueue or replay it.
+      if (!socketPresence || !socket || !socketOpened || (socket.readyState !== undefined && socket.readyState !== 1)) return false
+      try {
+        socket.send(JSON.stringify({ type: 'presence', projectId, report }))
+        return true
+      } catch {
+        reconnect({ transport: 'ws', stage: 'stream', code: 'send-failed' })
+        return false
       }
-      return true
     },
     isLive: () => ready,
     retry() {

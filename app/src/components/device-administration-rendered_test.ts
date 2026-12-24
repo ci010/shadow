@@ -29,7 +29,7 @@ const element = (tag: string, text = ''): Element => ({
   addEventListener() {}, removeEventListener() {}, focus() {},
 })
 const text = (node: Element): string => node.tag === '#comment' ? '' : [node.text, ...node.children.map(text)].join(' ')
-const desktop = reactive({ teamMode: false, desktopTeam: { role: '' } })
+const desktop = reactive({ teamMode: false, desktopTeam: { role: '' }, team: { legacyChildren: [] }, memberLabel: (user: string) => user })
 const compiled = new Map<string, Component>()
 function loadComponent(url: URL): Component {
   const cached = compiled.get(url.href)
@@ -434,6 +434,7 @@ test('team approval binds both checks to the member and fingerprint, and does no
   const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
   assert.deepEqual(JSON.parse(atob(encoded.split(':').at(-1)!)).member, { kind: 'new' })
   assert.match(view.text(), /bob.*New member.*Invited by.*alex/)
+  assert.match(view.text(), /access all projects, read existing conversations/)
   await view.check('I verified the applicant')
   await view.check('I trust this device')
   const member = { kind: 'existing' as const, user: 'kim' }
@@ -493,7 +494,9 @@ test('team Main sees paired members; connected team Child can invite but cannot 
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
   const owner = mount(t, 'NodesView', main)
   await flush()
-  assert.match(owner.text(), /Member.*alex/)
+  assert.match(owner.text(), /Linked account.*alex/)
+  Object.assign(state.nodes[0], { connection: 'connected', boundUser: 'alex',
+    occupancy: { state: 'active', occupiedBy: ['alex'], display: 'headless' } })
   assert.match(owner.text(), /Invite a new member/)
   owner.unmount()
   calls.length = 0
@@ -503,6 +506,9 @@ test('team Main sees paired members; connected team Child can invite but cannot 
   assert.match(child.text(), /Invite a new member/)
   assert.match(child.text(), /avatar.*Add device/)
   assert.match(child.text(), /Laptop/)
+  assert.match(child.text(), /In use by alex/)
+  assert.match(child.text(), /Linked account.*alex/)
+  assert.match(child.text(), /No display detected/)
   assert.doesNotMatch(child.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing/)
   assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
   await child.click('Invite a new member')

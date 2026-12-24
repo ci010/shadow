@@ -339,7 +339,8 @@ function recoverAccount() {
 
 function signedIn(state) {
   const account = screen('已登录');
-  if (team) {
+  const shared = team && !state.portalOnly;
+  if (shared) {
     add(account, 'p', '团队共享所有项目和 Web 会话历史。订阅只是个人偏好。');
     icon(button(account, '在工作台管理账号与设备', () => location.assign('/#/settings/account'), 'primary'), 'arrow', true);
     button(row(account, ''), '进入共享工作台', () => location.assign('/'));
@@ -350,7 +351,7 @@ function signedIn(state) {
     await refresh();
   });
   add(account, 'p', '退出后仍可用本机登录。使用共享设备时，请撤销本机绑定。');
-  if (team) return;
+  if (shared) return;
   const approve = section('确认新设备');
   form(approve, ['code'], '核对设备', async ({ code }) => {
     const { label, id } = await post('lookup', { code });

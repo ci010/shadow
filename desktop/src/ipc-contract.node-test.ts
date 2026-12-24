@@ -39,7 +39,7 @@ test('bootstrap command IPC accepts only the public command inputs', () => {
   }
 })
 
-test('initialize-main IPC accepts only an optional exact team confirmation and no paths', async () => {
+test('initialize-main IPC rejects paths and retired account setup arguments', async () => {
   let calls = 0
   const result = {
     ok: true as const,
@@ -49,15 +49,10 @@ test('initialize-main IPC accepts only an optional exact team confirmation and n
 
   assert.deepEqual(await handleInitializeMain(coordinator, []), result)
   const team = { user: 'amy', confirmation: '确认开通方案C amy' }
-  for (const args of [[{ dataDir: 'C:\\secret' }], [{ ...team, home: '/bad' }], [team, team], [null],
-    [{ ...team, confirmation: team.confirmation + ' ' }], [{ user: 'UP', confirmation: '确认开通方案C UP' }]]) {
-    assert.throws(() => handleInitializeMain(coordinator, args), /Invalid team confirmation/)
+  for (const args of [[{ dataDir: '/bad' }], [team], [null], [undefined]]) {
+    assert.throws(() => handleInitializeMain(coordinator, args), /accepts no arguments/)
   }
   assert.equal(calls, 1)
-  assert.deepEqual(await handleInitializeMain({ initializeMain: async value => {
-    assert.deepEqual(value, team)
-    return result
-  } }, [team]), result)
   assert.equal(JSON.stringify(result).includes('secret'), false)
 })
 

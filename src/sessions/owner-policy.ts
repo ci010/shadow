@@ -1,6 +1,6 @@
 import type { ExecutionContext } from '../tools/context.ts'
 import type { SessionState } from './session-store.ts'
-import { teamActor, teamMemberSession } from '../identity/team.ts'
+import { teamActor, teamMemberSession, teamOwner } from '../identity/team.ts'
 
 export function isOwnerSession(state: SessionState | null | undefined, projectId: string): boolean {
   // Even the initial member's HTTPS request is not a local owner credential.
@@ -57,6 +57,28 @@ export function deviceWebExecutionOwner(
   sessionId: string, projectId: string,
   lookup: (id: string) => SessionState | null | undefined,
 ): string | undefined {
+  const root = deviceWebRoot(sessionId, projectId, lookup)
+  return root && isOwnerSession(root, projectId) ? root.sessionId : undefined
+}
+
+/** Member lineage grants read-only device summaries, never owner execution. */
+export function deviceMemberViewer(
+  sessionId: string, projectId: string,
+  lookup: (id: string) => SessionState | null | undefined,
+): boolean {
+  const root = deviceWebRoot(sessionId, projectId, lookup)
+  if (!root || !isPrivateWebConversation(root, projectId)) return false
+  if (teamMemberSession(projectId, root.sessionId)) return true
+  // A migrated Child can still use its owner's older personal conversations.
+  // This never grants local owner execution to the remote actor.
+  const actor = teamActor()
+  return !!actor && actor === teamOwner(projectId, root.sessionId)
+}
+
+function deviceWebRoot(
+  sessionId: string, projectId: string,
+  lookup: (id: string) => SessionState | null | undefined,
+): SessionState | undefined {
   const seen = new Set<string>()
   let id = sessionId
   while (!seen.has(id)) {
@@ -64,7 +86,7 @@ export function deviceWebExecutionOwner(
     const state = lookup(id)
     if (!state || state.sessionId !== id || state.projectId !== projectId || state.automation ||
       state.statePersistence || state.serviceGeneration || state.channelBoundary || state.channelSource) return
-    if (!state.parentSessionId) return isOwnerSession(state, projectId) ? id : undefined
+    if (!state.parentSessionId) return state
     if (!['call', 'task'].includes(state.mode ?? '') ||
       !['virtual:', 'task:', 'call:'].some(prefix => id.startsWith(prefix))) return
     id = state.parentSessionId

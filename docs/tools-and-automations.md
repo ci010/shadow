@@ -467,6 +467,37 @@ remain `bot_setup`, `bot_package` and `credential_request` under their existing
 private-entry / owner-confirmation boundaries; legacy status actions remain
 compatible, not the default discovery path.
 
+## Device inventory and occupancy
+
+Use `read("v:devices")` for current Main and Child summaries. A device need
+not have a registered Workspace. Main checks the current Project, folder
+access and host-recorded personal Web session lineage, including controlled
+same-Project task/call children. Public channels and automations do not inherit
+this access.
+
+- **Member Web sessions** get read-only summaries, even at an exact returned
+  `v:devices/<encoded-node-id>` path: identity, role, connection, protocol,
+  account binding and occupancy. An account name such as `admin` is not proof
+  of a local owner session.
+- **Owner Web sessions** also see Project-visible directory counts, picker
+  support and available `deviceHomeWorkspace` / `deviceExecWorkspace` selectors.
+  An exact read adds operations and Project-visible workdirs and can probe a
+  connected, supported node for active and orphaned Shadow processes. Root
+  reads and listings do not trigger probes. Discovery grants no permission;
+  see [Child access](desktop-pairing.md#inspect-device-state-from-an-agent-session).
+
+`boundUser` is the linked account, not the person at the keyboard. Check
+`occupancy.state` (`active`, `idle`, `locked`, `unknown`), `occupiedBy`,
+`display` (`attached`, `headless`, `unknown`) and, when available, `observedAt`.
+OS activity alone can produce `active` with no identified account. Missing,
+stale or disconnected evidence means `unknown`, not idle. A headless machine
+can be in remote use.
+
+For long tasks, prefer an idle device with no occupants **only among otherwise
+eligible targets**. Respect explicit device, workdir, resource and permission
+requirements. This is advice, not a scheduler, reservation or capability gate.
+Do not retarget or migrate work without approval.
+
 ## Per-call Workspace selection
 
 `read`, `write`, `exec` and `search` accept an optional `workspace`: the unique short

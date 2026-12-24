@@ -13,7 +13,6 @@ import { startMainRuntime } from '../runtime/main/start.ts'
 import { ConfigSchema } from '../config/schema.ts'
 import { Accounts } from './accounts.ts'
 import { openIdentityStore, invite } from './store.ts'
-import { TeamStore } from './team-store.ts'
 
 async function listen(server = createServer()) {
   server.listen(0, '127.0.0.1')
@@ -87,7 +86,6 @@ test('two HTTPS users use real Main, Project runtime, WebChannel, shared histori
       return cookie
     }
     const alice = await enroll('alice'), bob = await enroll('bob')
-    new TeamStore(db).enable('alice')
     db.close()
     const host = await startMainRuntime(config, { gateway })
     try {
@@ -104,7 +102,13 @@ test('two HTTPS users use real Main, Project runtime, WebChannel, shared histori
         return path === '/' ? body : JSON.parse(body)
       }
       await send('', '/api/team', undefined, 401)
-      assert.equal((await send(alice, '/api/team')).user, 'alice')
+      const account = await send(alice, '/api/team')
+      assert.equal(account.user, 'alice')
+      assert.equal(account.initialUser, 'admin')
+      assert.equal(account.legacyOwner, false)
+      assert.equal(account.portalUsers, undefined)
+      assert.deepEqual(account.profile, { displayName: 'alice', completed: true })
+      assert.deepEqual(account.displayNames, { admin: 'admin', alice: 'alice', bob: 'bob' })
       if (existsSync('app/dist/index.html')) assert.match(await send(bob, '/'), /name="shadow-team"/)
       await send(bob, '/api/live/ws', {}, 403)
       await send(bob, '/api/credentials/key', {}, 403)
@@ -119,7 +123,7 @@ test('two HTTPS users use real Main, Project runtime, WebChannel, shared histori
       const state = `${prefix}/team/state`
       assert.equal((await send(alice, state)).owners[created.sessionId], 'bob')
       await send(alice, `${prefix}/chat/send`, {chatId:created.chatId,content:'not mine'}, 403)
-      assert.equal((await send(bob, state)).owners[oldId], 'alice')
+      assert.equal((await send(bob, state)).owners[oldId], 'admin')
       const chat = `${prefix}/chat/send`
       await send(bob, chat, {chatId:oldId.slice(4),content:'no'}, 403)
       const fresh = `chat-${randomUUID()}`

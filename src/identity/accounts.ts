@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from '../utils/sqlite.ts'
 import { digest, token } from './store.ts'
+import { TeamStore } from './team-store.ts'
 import type { MemberDevices, Principal } from './member-devices.ts'
 
 const sessionCookie = '__Host-shadow-session'
@@ -88,7 +89,7 @@ export class Accounts {
     const message = JSON.stringify(['shadow-device-v1', this.origin, action, challenge, data])
     check(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey, bytes(input.signature, 64), new TextEncoder().encode(message)))
     check(this.db.isOpen && expires > this.now())
-    if (['revoke','rotateRecovery','approve','childOffer'].includes(action)) {
+    if (['revoke','rotateRecovery','approve','childOffer','profile'].includes(action)) {
       const auth = this.admission(header)
       check(auth && auth.key === key)
       return this.account(action, data as Record<string, unknown>, auth)
@@ -99,6 +100,11 @@ export class Accounts {
   /** Called only after a verified browser request or a native gateway grant. */
   async desktop(action: string, data: Record<string, unknown>, actor: Principal) {
     check(this.members && this.members.active(actor) && (actor.id === 'main' || actor.id.startsWith('child:')))
+    if (action === 'admit') {
+      check(actor.id === 'main' && Object.keys(data).length === 1)
+      new TeamStore(this.db).admit(text(data.user))
+      return {}
+    }
     if (action === 'memberOffer') {
       check(actor.id.startsWith('child:') && !Object.keys(data).length)
       return this.members.invite(actor, 'new')
@@ -108,12 +114,16 @@ export class Accounts {
 
   private async account(action: string, input: Record<string, unknown>, auth: Principal): Promise<{body: object; cookies?: string[]}> {
     const db = this.db
+    const team = new TeamStore(db)
+    if (action === 'profile') return { body: { profile: team.updateProfile(auth.user, input) } }
     if (action === 'status') {
       const user = auth.user
+      const portalOnly = !team.admitted(user), profile = team.profile(user)
       const subscriptions = new Set(db.prepare('SELECT project FROM subscriptions WHERE user=?').all(user).map(r => r.project))
       return { body: { user, hasRecovery: !!db.prepare('SELECT recovery FROM users WHERE user=?').get(user)?.recovery,
+        profile, portalOnly, displayNames: portalOnly ? { [user]: profile.displayName } : team.displayNames(),
         ...(this.origin && { webOrigin: this.origin }),
-        ...(this.members && { childAvailable: this.members.canInvite() }),
+        ...(this.members && !portalOnly && { childAvailable: this.members.canInvite() }),
         devices: [...(this.members?.devices(user) ?? []),
           ...db.prepare('SELECT id,label FROM devices WHERE user=?').all(user).map(r => ({ ...r, id: String(r.id), kind: 'browser' }))]
           .map(r => ({ ...r, current: r.id === auth.id })),
@@ -171,10 +181,15 @@ export class Accounts {
     }
     check(!active)
     if (action === 'enroll') {
-      const ticket = db.prepare('DELETE FROM invitations WHERE hash=? AND expires>? RETURNING user,reset').get(credential(data.ticket), now)
+      const hash = credential(data.ticket)
+      const portalOnly = db.prepare('SELECT 1 FROM portal_tickets WHERE hash=?').get(hash)
+      const ticket = db.prepare('DELETE FROM invitations WHERE hash=? AND expires>? RETURNING user,reset').get(hash, now)
       check(ticket)
       const user = String(ticket.user)
-      if (!ticket.reset) db.prepare('INSERT INTO users(user) VALUES(?)').run(user)
+      if (!ticket.reset) {
+        db.prepare('INSERT INTO users(user) VALUES(?)').run(user)
+        if (portalOnly) db.prepare('INSERT INTO portal_only VALUES(?)').run(user)
+      }
       return this.bind(user, text(data.label), key)
     }
     if (action === 'recover') {
@@ -195,7 +210,8 @@ export class Accounts {
     check(action === 'finish')
     const code = text(data.code), pending = this.pending.get(code)
     check(pending && pending.key === key && pending.until > now && pending.approvedBy)
-    check(this.members ? this.members.active({ id: pending.approvedBy, user: pending.user })
+    check(this.members && (pending.approvedBy === 'main' || pending.approvedBy.startsWith('child:'))
+        ? this.members.active({ id: pending.approvedBy, user: pending.user })
         : db.prepare('SELECT 1 FROM devices WHERE id=? AND user=?').get(pending.approvedBy, pending.user))
     this.pending.delete(code)
     return this.bind(pending.user, pending.label, key)

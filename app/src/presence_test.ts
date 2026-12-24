@@ -110,3 +110,31 @@ test('focus and visibility reports use the available socket without HTTP', async
     assert.equal(http, 0)
   } finally { stop() }
 })
+
+test('desktop keeps the same client on HTTP/socket and discards delayed native samples after suspension', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000 })
+  const window = target(), document = { ...target(), visibilityState: 'visible', hasFocus: () => true }
+  const system = { idleSeconds: 1, locked: false, display: 'attached' } as const
+  const sent: Array<{ clientId: string; interactionAgeMs: number | null; system: unknown }> = []
+  let connected = false
+  const stop = startPresence('http://localhost', window as unknown as Window, document as unknown as Document,
+    { system: async () => system }, async (_url, init) => {
+      sent.push(JSON.parse(init!.body as string))
+      return new Response(null, { status: 204 })
+    }, report => { if (connected) sent.push(report); return connected })
+  try {
+    await setImmediate()
+    connected = true
+    window.listeners.get('keydown')!({ isTrusted: true } as Event)
+    window.listeners.get('focus')!(new Event('focus'))
+    t.mock.timers.tick(121_000)
+    await setImmediate()
+    assert.equal(sent.length, 1)
+    t.mock.timers.tick(15_000)
+    await setImmediate()
+    assert.equal(sent.length, 2)
+    assert.equal(sent[0].clientId, sent[1].clientId)
+    assert.deepEqual(sent[1].system, system)
+    assert.equal(sent[1].interactionAgeMs, 136_000)
+  } finally { stop() }
+})

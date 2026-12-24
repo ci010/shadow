@@ -62,3 +62,37 @@ test('device ownership admits continuations and call/task lineage only, without 
     assert.equal(isDirectOwnerTurn({ sessionId: root.sessionId, channel: 'web', admin: true, inputSource } as Parameters<typeof isDirectOwnerTurn>[0]), false)
   }
 })
+
+test('member device summaries follow only controlled lineage from a personal Web member root', async () => {
+  const { deviceMemberViewer, deviceWebExecutionOwner } = await import('./owner-policy.ts')
+  const { runTeam } = await import('../identity/team.ts')
+  const root: SessionState = { sessionId: 'web:member', projectId: 'p', segmentIndex: 0 }
+  const task: SessionState = { ...root, sessionId: 'virtual:task', parentSessionId: root.sessionId, mode: 'task' }
+  const call: SessionState = { ...root, sessionId: 'call:nested', parentSessionId: task.sessionId, mode: 'call' }
+  const states = new Map([root, task, call].map(state => [state.sessionId, state]))
+  const lookup = (id: string) => states.get(id)
+  const canView = (id: string) => deviceMemberViewer(id, 'p', lookup)
+  assert.equal(canView(root.sessionId), false)
+  const legacy = { isMember: () => false, owner: () => 'admin' }
+  for (const actor of ['admin', 'other']) runTeam(legacy as unknown as Parameters<typeof runTeam>[0], actor, () => {
+    assert.equal(canView(call.sessionId), actor === 'admin')
+    assert.equal(deviceWebExecutionOwner(call.sessionId, 'p', lookup), undefined)
+  })
+  const store = { isMember: (project: string, id: string) => project === 'p' && id === root.sessionId }
+  runTeam(store as Parameters<typeof runTeam>[0], 'member', () => {
+    for (const id of states.keys()) {
+      assert.equal(canView(id), true)
+      assert.equal(deviceWebExecutionOwner(id, 'p', lookup), undefined)
+    }
+    for (const patch of [{ mode: 'session' }, { automation: {} }, { channelSource: {} }, { serviceGeneration: 'bot' },
+      { projectId: 'other' }, { parentSessionId: call.sessionId }, { parentSessionId: 'missing' }]) {
+      states.set(task.sessionId, { ...task, ...patch } as SessionState)
+      assert.equal(canView(call.sessionId), false)
+    }
+    states.set(task.sessionId, task)
+    for (const patch of [{ parent: {} }, { mode: 'task' }, { channelBoundary: {} }, { automation: {} }]) {
+      states.set(root.sessionId, { ...root, ...patch } as SessionState)
+      assert.equal(canView(call.sessionId), false)
+    }
+  })
+})

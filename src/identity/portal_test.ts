@@ -28,7 +28,7 @@ class Element {
   }
 }
 
-async function openPortal(team: boolean, user?: string, bound = false) {
+async function openPortal(team: boolean, user?: string, bound = false, portalOnly = false) {
   const html = portal('test', team);
   const script = html.match(/<script nonce="test">([\s\S]+)<\/script>/)?.[1];
   assert.ok(script);
@@ -53,7 +53,7 @@ async function openPortal(team: boolean, user?: string, bound = false) {
     clearInterval: () => { tick = undefined; },
     fetch: async (path: string) => {
       assert.equal(path, '/identity/status');
-      return { ok: true, json: () => ({ user }) };
+      return { ok: true, json: () => ({ user, portalOnly }) };
     },
     mockBound: async () => bound,
     mockSigned: async (action: string) => {
@@ -119,6 +119,9 @@ test('team account opens workbench settings only on demand; standalone retains m
   assert.doesNotMatch(view.text(), /已绑定设备|确认新设备|生成恢复码|项目订阅/);
   await view.button('在工作台管理账号与设备').onclick();
   assert.deepEqual(paths, ['/#/settings/account']);
+  const migrated = await openPortal(true, 'alice', false, true);
+  assert.doesNotMatch(migrated.view.text(), /进入共享工作台/);
+  assert.match(migrated.view.text(), /确认新设备.*已绑定设备.*生成恢复码.*项目订阅/);
   const standalone = await openPortal(false, 'alice');
   assert.match(standalone.view.text(), /确认新设备.*已绑定设备.*生成恢复码.*项目订阅/);
 });

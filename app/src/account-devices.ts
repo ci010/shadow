@@ -1,11 +1,12 @@
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
+import { applyAccountProfile, team } from './team.ts'
 
 type Role = '' | 'main' | 'child'
 type IdentityAction = (action: string, data?: Record<string, unknown>) => Promise<unknown>
 type Named = { id: string; label: string }
 type Device = Named & { current: boolean; kind: 'browser' | 'main' | 'child' }
 type Status = { user: string; hasRecovery: boolean; devices: Device[]; webOrigin?: string; childAvailable?: boolean }
-type Panel = { kind: 'add' | 'rotate' | 'expired' } | { kind: 'review'; device: Named; code: string }
+type Panel = { kind: 'admit'; user: string } | { kind: 'add' | 'rotate' | 'expired' } | { kind: 'review'; device: Named; code: string }
   | { kind: 'unlink'; device: Device } | { kind: 'recovery'; value: string } | { kind: 'offer'; value: string; expiresAt: number }
 
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' }
@@ -23,7 +24,27 @@ export function useAccountDevices(action: IdentityAction, user: string, role: Ro
   const status = shallowRef<Status>()
   const panel = shallowRef<Panel>()
   const busy = ref(false)
-  const error = ref<'lookup' | 'request'>()
+  const error = ref<'lookup' | 'request' | 'profile'>()
+  const editing = ref(false)
+  const draft = ref('')
+  const displayName = computed(() => draft.value.trim() || user)
+  const invalidName = computed(() => [...displayName.value].length > 32 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(displayName.value))
+  function editProfile(edit: boolean) {
+    if (busy.value) return
+    draft.value = edit ? team.profile?.displayName ?? '' : ''
+    editing.value = edit
+    error.value = undefined
+  }
+  function saveProfile() {
+    if (!status.value || !team.profile || team.user !== user || panel.value || invalidName.value) return
+    return run(async () => {
+      const result = await action('profile', { displayName: displayName.value })
+      if (!record(result)) throw new Error('Invalid profile response')
+      applyAccountProfile(user, result.profile)
+      draft.value = ''
+      editing.value = false
+    }, 'profile')
+  }
   const approved = ref(false)
   const detached = ref(false)
   const code = ref('')
@@ -39,7 +60,7 @@ export function useAccountDevices(action: IdentityAction, user: string, role: Ro
     error.value = undefined
   }
   onScopeDispose(() => { disposed = true; clear() })
-  async function run(operation: () => Promise<void>, failure: 'lookup' | 'request' = 'request') {
+  async function run(operation: () => Promise<void>, failure: 'lookup' | 'request' | 'profile' = 'request') {
     if (disposed || busy.value || detached.value) return
     busy.value = true
     error.value = undefined
@@ -49,11 +70,13 @@ export function useAccountDevices(action: IdentityAction, user: string, role: Ro
   async function refresh() {
     const result = await action('status')
     if (!validStatus(result, user)) throw new Error('Invalid account status')
+    if ('profile' in result) applyAccountProfile(user, result.profile, 'displayNames' in result ? result.displayNames : undefined)
     status.value = result
   }
   function open(next: Panel) {
     if (busy.value || detached.value || panel.value || !status.value) return
     if (next.kind === 'unlink' && next.device.kind === 'main') return
+    if (next.kind === 'admit' && (role !== 'main' || !team.portalUsers.includes(next.user))) return
     error.value = undefined
     approved.value = false
     panel.value = next
@@ -71,7 +94,12 @@ export function useAccountDevices(action: IdentityAction, user: string, role: Ro
     const current = panel.value
     if (!current) return
     return run(async () => {
-      if (current.kind === 'rotate') {
+      if (current.kind === 'admit') {
+        if (role !== 'main' || !team.portalUsers.includes(current.user)) return clear()
+        await action('admit', { user: current.user })
+        team.portalUsers = team.portalUsers.filter(id => id !== current.user)
+        clear()
+      } else if (current.kind === 'rotate') {
         const result = await action('rotateRecovery', {})
         if (!record(result) || !text(result.recovery)) throw new Error('Invalid recovery code')
         if (disposed) return
@@ -106,5 +134,6 @@ export function useAccountDevices(action: IdentityAction, user: string, role: Ro
     })
   }
   return { status, panel, busy, error, approved, detached, code, canReview, browserUrl, open, lookup, confirm, offer,
+    draft, editing, invalidName, editProfile, saveProfile,
     close: () => { if (!busy.value) clear() }, load: () => run(refresh), logout: () => run(async () => { if (!role) await action('logout') }) }
 }

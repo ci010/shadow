@@ -2,7 +2,7 @@
   <div class="member-session">
     <template v-if="owner">
       <MemberAvatar :user="owner" :size="21" />
-      <span class="member-label" :aria-label="t('Owner: {user}', { user: owner })">{{ owner }}</span>
+      <span class="member-label" :aria-label="t('Owner: {user}', { user: memberLabel(owner) })">{{ memberLabel(owner) }}</span>
     </template>
     <span v-if="!canWriteSession(project, session, localDraft)" class="read-only">
       <span class="i-lucide-lock-keyhole" aria-hidden="true" />{{ t('Read-only') }}
@@ -23,7 +23,7 @@
 </template>
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { canWriteSession, personal, refreshTeamState, otherOwner, teamErrors, teamReady, updatePersonal } from '../team.ts'
+import { canWriteSession, memberLabel, personal, refreshTeamState, otherOwner, teamErrors, teamReady, updatePersonal } from '../team.ts'
 import { formatDateTime, t } from '../i18n.ts'
 import HoverInfo from './HoverInfo.vue'
 import MemberAvatar from './MemberAvatar.vue'
@@ -31,7 +31,7 @@ const props = defineProps<{ project: string; session: string; localDraft: string
 const owner = computed(() => otherOwner(props.project, props.session, props.localDraft))
 const prefs = computed(() => personal(props.project, props.session))
 const action = computed(() => prefs.value.following ? t('Unfollow') : t('Follow'))
-const hint = computed(() => [action.value, owner.value && t('Owner: {user}', { user: owner.value }),
+const hint = computed(() => [action.value, owner.value && t('Owner: {user}', { user: memberLabel(owner.value) }),
   prefs.value.readAt && t('Last read: {time}', { time: formatDateTime(prefs.value.readAt) })].filter(Boolean).join(' · '))
 const busy = ref(false)
 async function toggle() {
@@ -43,7 +43,6 @@ async function toggle() {
 <style scoped>
 .member-session { display: flex; flex: none; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; color: var(--c-text-secondary); }
 .member-label { max-width: 10em; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 500; color: var(--c-text); }
-.member-label::first-letter { text-transform: uppercase; }
 .read-only { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 4px; }
 .member-session button { display: grid; place-items: center; padding: 0; border: none; width: 30px; height: 30px; font-size: 16px; background: transparent; color: inherit; cursor: pointer; }
 .member-session button:hover { background: var(--c-bg-muted); }

@@ -83,7 +83,7 @@ export function defineToolSet<T extends Record<string, unknown> = Record<string,
   return toolset
 }
 
-function renderDeviceInventory(inventory: NodeInventoryResponse, nodesOnly: boolean): string {
+export function renderDeviceInventory(inventory: NodeInventoryResponse, nodesOnly: boolean): string {
   const label = (value: string) => JSON.stringify(value.slice(0, 160))
   const nodes = inventory.nodes.slice(0, 12)
   const lines = [
@@ -97,6 +97,7 @@ function renderDeviceInventory(inventory: NodeInventoryResponse, nodesOnly: bool
       'Paired devices are trusted, but execution requires current Project permission, an online directory and compatible operation support. Support discovery is not authorization. Directory tools usually select registered Workspaces (v:project/workspaces). In a direct owner Web turn, check v:devices for deviceExecWorkspace: use that selector as workspace in OS exec to start in the home directory of the Child account. For direct read/search in Child home, explicitly pass the deviceHomeWorkspace selector from v:devices as workspace; a registered Workspace selector does not grant Child home access. Use a home-relative path (such as "~/AppData/Local/Temp/capture.png") or a fully qualified Child path inside its home. Omission retains the session target. Not all tools support remote execution.',
     ]),
   ]
+  if (nodes.length > 1) lines.push('For long tasks, only among targets meeting explicit device, workdir, resource and permission requirements, prefer idle devices with no occupants (`v:devices`). Unknown is not idle; headless may mean remote use. Never retarget or migrate without approval.')
   for (const node of nodes) {
     lines.push(`- ${label(node.nodeId)} ${label(node.displayName)} (${node.role}, ${node.connection})`)
     if (node.executionProtocol === 'upgrade-required') lines.push('  - Remote execution unavailable: upgrade Main and Child to the workdir execution protocol. No fallback.')

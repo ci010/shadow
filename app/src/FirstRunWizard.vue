@@ -43,35 +43,22 @@
 					<template v-if="childStep === 0">
 						<h1 id="setup-title">{{ heading }}</h1>
 						<template v-if="state.mode === null">
-							<p class="lead">{{ t('If your team already has a Main, join that team.') }}</p>
+							<p class="lead">{{ t('Choose where to host your projects and sessions.') }}</p>
 							<div class="role-list" role="radiogroup" :aria-label="t('Computer role')">
 								<label class="role-option" :class="{ selected: selectedRole === 'child' }">
 									<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1"/><path d="M4 16l-2 4h20l-2-4"/></svg>
-									<span><strong>{{ t('Join an existing team') }} <small>Child</small></strong><small>{{ t('Connect to the team’s Main to use shared projects and sessions.') }}</small></span>
+									<span><strong>{{ t('Join an existing Main') }} <small>Child</small></strong><small>{{ t('Use an invitation to connect this computer to another Main.') }}</small></span>
 									<input v-model="selectedRole" name="role" type="radio" value="child" :disabled="busy">
 								</label>
 								<label class="role-option" :class="{ selected: selectedRole === 'main' }">
 									<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><path d="M6 6h1M6 17h1"/></svg>
-									<span><strong>{{ t('Create a new team') }} <small>Main</small></strong><small>{{ t('Host projects and sessions here and let other devices join.') }}</small></span>
+									<span><strong>{{ t('Set up Main on this computer') }}</strong><small>{{ t('Host projects and sessions here and let other devices join.') }}</small></span>
 									<input v-model="selectedRole" name="role" type="radio" value="main" :disabled="busy">
 								</label>
 							</div>
 						</template>
 						<template v-if="selectedRole === 'main'">
-							<label class="toggle-row role-capability">
-								<span><strong>{{ t('Create the first team member') }}</strong><small>{{ t('Enable shared accounts on a new, empty Main. Leave off for personal use or existing data.') }}</small></span>
-								<input id="enable-team" v-model="enableTeam" type="checkbox" :disabled="busy">
-							</label>
-							<template v-if="enableTeam">
-								<label for="first-member" class="field-label">{{ t('First username') }}</label>
-								<input id="first-member" v-model="founder" class="directory-input" required :disabled="busy" maxlength="32" autocomplete="off" spellcheck="false" :aria-invalid="!!founder && !isPairingUsername(founder)">
-								<p class="field-help">{{ t('Start with a lowercase letter. Use up to 32 lowercase letters, digits, underscores or hyphens.') }}</p>
-								<p class="notice">{{ t('All current and future members can see all projects and Web conversation history and use shared files, tools and commands. The first member cannot be changed.') }}</p>
-								<template v-if="isPairingUsername(founder)">
-									<label for="confirm-team" class="field-label">{{ t('Type “{phrase}” to confirm sharing', { phrase: confirmationPhrase }) }}</label>
-									<input id="confirm-team" v-model="teamConfirmation" class="directory-input" required :disabled="busy" autocomplete="off" spellcheck="false">
-								</template>
-							</template>
+							<p class="field-help">{{ t('On a new Main, the default account is admin. You can update your profile in Settings.') }}</p>
 							<details v-if="!resumeMain" class="advanced-setup">
 								<summary>{{ t('Advanced settings (optional)') }}</summary>
 								<label class="toggle-row role-capability">
@@ -85,7 +72,7 @@
 							</details>
 						</template>
 						<template v-else-if="!manualPairing">
-							<label class="field-label" for="child-invitation">{{ t('Team invitation') }}</label>
+							<label class="field-label" for="child-invitation">{{ t('Main invitation') }}</label>
 							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste the complete invitation')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!invitationPreview.error">
 							<p id="child-invitation-help" class="field-help" :role="invitationPreview.error ? 'alert' : undefined">{{ invitationPreview.error || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('Your invitation determines the account. Keep it private.')) }}</p>
 						</template>
@@ -188,7 +175,7 @@
 					</template>
 					<template v-else>
 						<p class="lead" role="status">{{ busy ? t('Preparing your workspace…') : t('Continue setting up your workspace.') }}</p>
-						<div v-if="!busy" class="actions"><button class="primary-button" @click="continueMain()">{{ existingWorkspace ? t('Continue with existing workspace') : t('Retry setup') }}</button></div>
+						<div v-if="!busy" class="actions"><button class="primary-button" @click="continueMain()">{{ t('Retry setup') }}</button></div>
 					</template>
 				</div>
 
@@ -244,16 +231,10 @@ const emit = defineEmits<{
 }>()
 
 const state = ref(props.initialState)
-// Never persist or replay consent after an interrupted setup. Ask again before
-// initializing, including when a role switch has preselected Main.
+// Require an explicit Continue before writing to a previously selected directory.
 const resumeMain = ref(props.initialState?.mode === 'main' && ['choose-data-directory','initialize-main'].includes(props.initialState.step))
 const selectedRole = ref<'main' | 'child'>(resumeMain.value ? 'main' : 'child')
 const customDirectory = ref(false)
-const enableTeam = ref(false)
-const founder = ref('')
-const teamConfirmation = ref('')
-const confirmationPhrase = computed(() => `确认开通方案C ${founder.value}`)
-const existingWorkspace = ref(false)
 const automaticDirectory = ref(false)
 const providerContext = ref<InstallationContextV1 | null>(null)
 const providerStatus = ref<ProviderSetupStatus | null>(null)
@@ -304,8 +285,7 @@ function togglePairingMode() {
 const joining = computed(() => !props.loadError && !!state.value && (state.value.mode !== 'main' || resumeMain.value))
 const canAdvance = computed(() => {
 	if (busy.value) return false
-	if (selectedRole.value === 'main') return !enableTeam.value ||
-		(isPairingUsername(founder.value) && teamConfirmation.value === confirmationPhrase.value)
+	if (selectedRole.value === 'main') return true
 	if (state.value?.mode === 'child' && childSetupBlocked.value) return false
 	if (!endpoint.value || invitationPreview.value.error) return false
 	if (manualPairing.value && (!child.value.offerId.trim() || !/^\d{6}$/.test(child.value.pin))) return false
@@ -521,17 +501,8 @@ async function continueMain(useChosenDirectory = false): Promise<void> {
 			directorySelection.value = null
 		}
 		if (state.value.mode === 'main' && state.value.step === 'initialize-main') {
-			const result = enableTeam.value
-				? await props.api.bootstrap.initializeMain({ user: founder.value, confirmation: teamConfirmation.value })
-				: await props.api.bootstrap.initializeMain()
+			const result = await props.api.bootstrap.initializeMain()
 			lifetime.signal.throwIfAborted()
-			if (!result.ok && result.code === 'team-unavailable') {
-				existingWorkspace.value = true
-				enableTeam.value = false
-				teamConfirmation.value = ''
-				actionError.value = t('Team setup requires an empty Main directory. Existing data is unchanged. Continue with the existing workspace or use the local team setup command.')
-				return
-			}
 			if (!result.ok) throw new Error('Initialization failed')
 			state.value = result.state
 		}

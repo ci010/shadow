@@ -3303,13 +3303,27 @@ rate-limited, with questions taking priority.
 Autoplay restrictions and device mute still apply; a closed or suspended renderer
 cannot notify. Each application window owns its own sound monitor.
 
-Installation context distinguishes Main, Child, and mobile-client surfaces.
-An authenticated connection grants management access; the renderer does not apply
-additional UI roles or scope checks. Connection availability, Child-local recovery,
-mobile backend route restrictions, and device/browser authentication remain in
-place. Client-side presentation rules are not server authorization.
+### Main accounts and device access
+
+Main calls `bootstrapIdentity` (`src/identity/bootstrap.ts`) on startup, not
+when a listener is enabled. Identity schema v5 preserves existing teams. With
+no team, Main reserves `admin` or a free suffixed name and keeps pre-existing
+portal users separate. Main-only `POST /api/team/account/admit` grants one
+such account workbench access after review. Desktop `GET /api/team` reports
+the authenticated account and display profile; only Main also receives the
+portal review list and migrated Child list. A nickname never changes identity.
+See [account and upgrade guidance](identity-portal.md) for the sharing scope.
+
+After restoring the registry, `MemberDevices.migrateLegacy()` links eligible
+legacy approved Children once to a bootstrapped owner, never to an existing
+team by inference. A Child needs both registry approval and a matching
+node/device/credential/fingerprint binding. Unlinking does not revoke execution
+trust. To change accounts, revoke the node on Main and pair again with the
+intended member's personal invitation. Neither a browser binding nor a phone
+session approves a node.
+
 The former Workspaces page is consolidated into each node's workdirs and supported
-operations; `/workspaces` redirects to `/nodes`. Nodes consumes a versioned,
+operations; `/workspaces` and `/nodes` redirect to `/settings/nodes`. Nodes consumes a versioned,
 allowlisted read-only inventory alongside separate Main desktop administration
 commands, not product fixtures. The renderer validates responses, polls every
 five seconds while visible, aborts requests on navigation, and displays errors
@@ -3323,8 +3337,20 @@ requires a compatible authenticated connection and fresh workdir/operation
 support from that connection, not persisted `online` flags. Inventory reports
 workdirs, lightweight node/workdir support and `executionProtocol`; advertisements
 do not bypass existing Project/Folder access checks. Remote versions and last-seen times
-are not currently reported. Device pairing and network administration require the
-Main launch credential; a Child workspace grant cannot administer devices.
+are not currently reported. Main controls approvals, revocation and networking;
+a linked Child desktop can issue invitations but cannot approve requests.
+
+For [agent device inventory](tools-and-automations.md#device-inventory-and-occupancy),
+Main enriches the snapshot with account links and short-lived occupancy, not
+self-declared node metadata. Desktop windows report coarse OS idle time, lock
+state where supported and display availability alongside visibility, focus and
+interaction age. Main resolves the authenticated device, account and binding
+for socket and HTTP reports. Browser or phone activity alone cannot establish
+use of that computer. `UserPresence` keeps per-window samples in memory only;
+by default samples expire after 45 seconds, with a two-minute activity window.
+The latest OS reading determines lock state. Recent OS activity can indicate
+use without identifying anyone; attribution requires recent interaction in a
+visible, focused window. This is not an OS login audit or an execution lock.
 
 Child queries only its local executor inventory and status through scoped native
 IPC. Its status follows the authenticated Main execution transport; local
@@ -3336,8 +3362,9 @@ tab. The legacy `/approvals` route redirects to Nodes. Paired nodes are trusted
 to run supported operations without extra per-operation prompts; existing
 Project/Folder/session rules still authorize directory access and operations. Main's Nodes
 pairing flow confirms device identity and execution trust, not per-operation
-approval. Device revocation UI and complete multi-device release acceptance
-remain outside this slice.
+approval. Main's **Remove device** revokes trust but cannot guarantee that
+already-started commands have stopped. Multi-device release acceptance remains
+incomplete.
 
 ## Programmable browser I/O
 
@@ -3666,16 +3693,17 @@ inventory to public channel conversations.
 ### Not complete
 
 The Capacitor mobile client uses a separate, opt-in remote UI gateway, not the
-Child device listener. Main composes it from `src/gateway/mobile-access.ts` when
-`SHADOW_MOBILE_ORIGIN` is set. Its loopback upstream requires operator-managed
-HTTPS termination, single-use owner pairing, bounded twelve-hour sessions, and
-exact-resource short-lived read tickets. Browser cookies and device identities
+Child device listener. `MainMobileNetwork` supports desktop-managed trusted
+LAN HTTP or an operator-managed HTTPS proxy over loopback configured through
+`SHADOW_MOBILE_ORIGIN`. Single-use owner pairing creates a revocable v2
+authorization with no fixed expiry. Exact-resource read tickets remain
+short-lived. Browser cookies and device identities
 remain separate. Mobile app lifecycle does not own agent execution or persistence.
 See [mobile access and release boundaries](mobile.md); native-device acceptance,
 signed distribution and any future mobile execution Child remain separate work.
 
 Binary artifact transfer/staging, full remote tool parity, general remote UI
-proxy/admin flows, device revocation UI, automatic endpoint migration,
+proxy/admin flows, automatic endpoint migration,
 recovery/retention semantics,
 version-skew deployment policy, and release hardening remain incomplete.
 Unimplemented roles are not represented by successful no-op lifecycle services.

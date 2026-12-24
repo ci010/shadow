@@ -10,15 +10,25 @@ test('powerMonitor supplies only coarse idle/lock state; owning main-frame IPC a
   const window = Object.assign(new EventEmitter(), { isDestroyed: () => false,
     webContents: { mainFrame: {}, isDestroyed: () => false, send: () => {} } })
   const handlers = new Map<string, Parameters<WindowControlsIpc['handle']>[1]>()
+  let displays: Array<{ id: number }> | undefined = [{ id: 42 }]
+  const screen = { getAllDisplays() {
+    if (!displays) throw new Error('unavailable')
+    return displays
+  } }
   installPresence({ handle: (name, handler) => { handlers.set(name, handler) }, removeHandler: name => { handlers.delete(name) } },
-    window as unknown as WindowControlTarget, monitor as unknown as PowerMonitor, 'darwin')
+    window as unknown as WindowControlTarget, monitor as unknown as PowerMonitor, 'darwin', screen)
   const read = handlers.get(PRESENCE_CHANNEL)!
   const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
-  assert.deepEqual(read(event), { idleSeconds: 180, locked: false })
+  assert.deepEqual(read(event), { idleSeconds: 180, locked: false, display: 'attached' })
   monitor.emit('lock-screen')
-  assert.deepEqual(read(event), { idleSeconds: 180, locked: true })
+  assert.deepEqual(read(event), { idleSeconds: 180, locked: true, display: 'attached' })
   monitor.emit('unlock-screen')
-  assert.deepEqual(read(event), { idleSeconds: 180, locked: false })
+  displays = []
+  assert.deepEqual(read(event), { idleSeconds: 180, locked: false, display: 'headless' })
+  displays = [{ id: -1 }]
+  assert.deepEqual(read(event), { idleSeconds: 180, locked: false, display: 'unknown' })
+  displays = undefined
+  assert.deepEqual(read(event), { idleSeconds: 180, locked: false, display: 'unknown' })
   assert.throws(() => read({ ...event, senderFrame: {} }), /owning window/)
   assert.throws(() => read({ ...event, sender: {} }), /owning window/)
   assert.throws(() => read(event, 'userId'), /owning window/)

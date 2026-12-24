@@ -15,6 +15,7 @@ import {
   Menu,
   nativeImage,
   Notification,
+  screen,
   session,
   shell,
   Tray,
@@ -35,7 +36,6 @@ import {
   AtomicLaunchProfileStore,
   launchProfilePath,
 } from './bootstrap/launch-profile.js'
-import { createMainTeamInitializer } from './bootstrap/main-team.js'
 import { AtomicMainAgentConfigInitializer } from './bootstrap/main-agent-config.js'
 import { type EnsureRuntimeResult, BootstrapCoordinator } from './bootstrap/coordinator.js'
 import { assertRoleDataIsolation } from './bootstrap/role-data-isolation.js'
@@ -368,7 +368,6 @@ async function start(): Promise<void> {
     new FileChildBootstrap(configPath, childPairingCommand, undefined, undefined,
       async paths => assertRoleDataIsolation(paths, await otherRoleConfigPath('main'), 'main')),
     async paths => assertRoleDataIsolation(paths, await otherRoleConfigPath('child'), 'child'),
-    createMainTeamInitializer(bootstrapPaths),
   )
   if (roles.explicit) {
     const state = await coordinator.load()
@@ -505,7 +504,7 @@ async function start(): Promise<void> {
       onError: message => console.error('[desktop] Task notification failed:', message),
     })
     installBackgroundWindow(app, window)
-    installPresence(ipcMain, window, powerMonitor)
+    installPresence(ipcMain, window, powerMonitor, process.platform, screen)
     taskbarActivity = new TaskbarActivity(window)
     taskbarActivity.setAuthorization(activityAuthorization)
     window.once('closed', () => {

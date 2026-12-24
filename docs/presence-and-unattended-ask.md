@@ -14,16 +14,19 @@ client reports. The host shares this registry across its Project runtimes.
   seconds and coarse lock state. macOS/Windows lock/unlock events supplement the
   idle-state query. Unsupported/unknown lock state remains unknown. No global
   keyboard hooks are installed. Browser clients do not claim OS idle capability.
-- Reports use `/api/chat/presence` with the same gateway authentication, Web
-  channel authorization and `allowFrom` check as chat. A strict schema rejects
-  body-supplied user IDs. The server assigns the existing Web owner principal
-  `web:web-user`, not a caller-chosen account. Current Web authentication represents
-  one local owner, including that owner's paired clients; this is **not** a new
-  multi-account login system. Other channels have distinct channel/sender keys and
-  currently have no presence reporter, so they remain unknown.
-- Child/node connection status is never consulted. Only an actual application
-  client can report presence; running a remote execution node does not mean a
-  human is active. Reports are in memory, not persisted or copied into prompts.
+- A fresh report travels over the current Project's live WebSocket or falls back
+  to `POST /api/chat/presence` for that Project. Samples are never replayed on
+  reconnect. Web channel authorization and `allowFrom` apply. The server resolves
+  desktop identity from the authenticated request or socket ticket, never a user
+  or device ID in the body. A desktop reports for `web:team:<account>`; Main also
+  updates the original `web:web-user`. Other channels without reporters remain unknown.
+- Only a Main desktop or a personally linked Child with native OS samples
+  contributes to device occupancy. The host matches account, node and current
+  binding; a browser or phone viewing Main is not evidence of activity on Main.
+  This separate in-memory view expires after 45 seconds and never enters the
+  static prompt inventory. See [desktop pairing](desktop-pairing.md) for the
+  distinction between a linked account and recent use in `v:devices`.
+  Merely running a remote execution node never establishes human activity.
 
 Any fresh active client wins, including Windows activity while a Mac is locked.
 Freshness is 45 seconds. Activity means system idle under two minutes (unless

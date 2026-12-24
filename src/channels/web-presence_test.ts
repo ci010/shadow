@@ -41,3 +41,23 @@ test('chat allowFrom applies equally to presence; authentication alone does not 
     assert.equal(presence.state('web:web-user'), 'unknown')
   } finally { await web.stop() }
 })
+
+test('presence resolves only the admitted HTTP request, not body device attributes', async () => {
+  const source = { user: 'alice', nodeId: 'desktop', bindingId: 'child' }
+  let admitted: Request | undefined
+  const presence = new UserPresence(Date.now, undefined, undefined, request => admitted === request ? source : undefined)
+  const web = new WebChannel(new Bus(), { authorize: request => { admitted = request; return true }, sessionManager: { presence } as SessionManager })
+  const app = new Hono()
+  await web.start(app)
+  const report = { clientId: randomUUID(), visible: true, focused: true, interactionAgeMs: 10,
+    system: { idleSeconds: 0, locked: false, display: 'attached' } }
+  const send = (body: unknown) => app.request('/api/chat/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  try {
+    assert.equal((await send({ ...report, nodeId: 'other' })).status, 400)
+    assert.equal((await send({ ...report, system: { ...report.system, display: 'other' } })).status, 400)
+    assert.equal(presence.occupancy(source).state, 'unknown')
+    assert.equal((await send(report)).status, 204)
+    assert.deepEqual(presence.occupancy(source).occupiedBy, ['alice'])
+    assert.equal(presence.state('web:web-user'), 'unknown')
+  } finally { await web.stop() }
+})

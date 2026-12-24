@@ -12,6 +12,8 @@ import type { RealtimeHub } from '../realtime/hub.ts'
 
 export interface ProjectRuntimeDependencies {
   presence?: import('../sessions/presence.ts').UserPresence
+  deviceUsage?: (inventory: import('../cluster/node-inventory.ts').NodeInventoryResponse) => import('../cluster/node-inventory.ts').NodeInventoryResponse
+  migrateLegacyReads?: (reads: () => ReadonlyMap<string, string>) => void
   /** Single-use ownership scan, only during the initial host boot. */
   startupSessionStates?: import('./session-ownership.ts').StartupOwnershipStates
   debugProjects?: import('../vfs/virtual-fs.ts').VirtualFsHandler

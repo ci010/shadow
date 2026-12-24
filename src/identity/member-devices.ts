@@ -14,6 +14,37 @@ export class MemberDevices {
 
   main(): Principal { return { id: 'main', user: this.team.initial()! } }
 
+  migrateLegacy(): void {
+    const db = this.team.db
+    transaction(db, () => {
+      // Commit even an empty snapshot. Losing a binding (unlink/recovery) must be permanent.
+      const owner = db.prepare(`UPDATE default_owner SET migrated=1 WHERE migrated=0
+        AND user=(SELECT initial_user FROM team_settings) RETURNING user`).get()
+      if (!owner) return
+      const bind = db.prepare(`INSERT INTO child_members(id,user,node,device,credential,fingerprint,offer)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(node) DO NOTHING`)
+      for (const node of this.cluster().registry.listNodes()) {
+        if (node.state !== 'approved' || !node.devicePublicKey || !node.credentialId) continue
+        if (db.prepare('SELECT 1 FROM child_approvals WHERE node=?').get(node.nodeId)) continue
+        const id = `child:${randomUUID()}`
+        if (bind.run(id, owner.user, node.nodeId, node.deviceId, node.credentialId,
+          node.deviceIdentityFingerprint, `legacy:${randomUUID()}`).changes) {
+          db.prepare('INSERT INTO legacy_children VALUES(?)').run(id)
+        }
+      }
+    })
+  }
+
+  legacyChildren() {
+    const migrated = this.team.db.prepare('SELECT 1 FROM legacy_children WHERE id=?')
+    return this.linked().filter(d => migrated.get(d.id))
+  }
+
+  legacyOwner(actor: Principal): boolean {
+    if (actor.id === 'main') return !!this.team.db.prepare('SELECT 1 FROM default_owner WHERE user=?').get(actor.user)
+    return actor.user === this.main().user && !!this.team.db.prepare('SELECT 1 FROM legacy_children WHERE id=?').get(actor.id)
+  }
+
   child(node: ApprovedNodeV1): Principal | undefined {
     if (!this.team.db.isOpen || node.state !== 'approved') return
     const row = this.team.db.prepare(`SELECT id,user FROM child_members
@@ -39,7 +70,7 @@ export class MemberDevices {
   }
 
   active({ id, user }: Principal): boolean {
-    if (!this.team.db.isOpen) return false
+    if (!this.team.db.isOpen || !this.team.admitted(user)) return false
     if (id === 'main') return this.main().user === user
     if (id.startsWith('child:')) return this.linked().some(d => d.id === id && d.user === user)
     return !!this.team.db.prepare('SELECT 1 FROM devices WHERE id=? AND user=?').get(id, user)
@@ -59,7 +90,9 @@ export class MemberDevices {
         throw new Error('Inactive member device')
       }
       const exists = !!db.prepare('SELECT 1 FROM users WHERE user=?').get(member.user)
-      if (exists !== (member.kind === 'existing')) throw new Error('Member conflict')
+      if (exists !== (member.kind === 'existing') || (!exists && db.prepare('SELECT 1 FROM profiles WHERE normalized=?').get(member.user))) {
+        throw new Error('Member conflict')
+      }
       // Save only an intent until the registry has durably approved the device.
       // An unsuccessful snapshot must not reserve a username or grant access.
       db.prepare(`INSERT INTO child_approvals(offer,user,kind,node,device,fingerprint,credential,source)
@@ -90,6 +123,7 @@ export class MemberDevices {
           // The source is the exact, non-reusable Child binding, not the applicant.
           // It can disappear while the registry snapshot is being saved.
           if (row.source !== null && !this.linked().some(d => d.id === row.source)) continue
+          if (db.prepare('SELECT 1 FROM profiles WHERE normalized=?').get(row.user)) continue
           if (!db.prepare('INSERT OR IGNORE INTO users(user) VALUES(?)').run(row.user).changes) continue
           db.prepare('DELETE FROM invitations WHERE user=?').run(row.user)
         } else if (!this.active({ user: String(row.user), id: String(row.source) })) continue
