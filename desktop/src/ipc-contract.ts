@@ -1,4 +1,5 @@
 import type { WizardEvent, WizardState } from './wizard/state-machine.js'
+import type { MainTeamSetup } from './bootstrap/main-team.js'
 import type { BootstrapCommandResult } from './bootstrap/coordinator.js'
 import type { EnsureRuntimeResult } from './bootstrap/coordinator.js'
 import type { DesktopMediaCaptureApi } from './media-capture-contract.js'
@@ -10,6 +11,7 @@ import type { DesktopFileExplorerApi } from './file-explorer-contract.js'
 
 export const IPC_CHANNELS = {
   switchRole: 'shadow:bootstrap:switch-role',
+  reopenChildPairing: 'shadow:bootstrap:reopen-child-pairing',
   loadWizard: 'shadow:bootstrap:load',
   dispatchWizard: 'shadow:bootstrap:dispatch',
   clearWizard: 'shadow:bootstrap:clear',
@@ -83,12 +85,13 @@ export interface ShadowDesktopApi {
     readonly getPathForFile?: (file: File) => string | undefined
   }
   readonly bootstrap: {
+    reopenChildPairing?(confirmed: true): Promise<{ restart: boolean }>
     switchRole?(role: 'main' | 'child', executionConsent: boolean): Promise<{ restart: boolean }>
     load(): Promise<WizardState>
     dispatch(event: WizardEvent): Promise<WizardState>
     clear(): Promise<void>
     commitMainDirectory(selectionId: string): Promise<BootstrapCommandResult>
-    initializeMain(): Promise<BootstrapCommandResult>
+    initializeMain(team?: MainTeamSetup): Promise<BootstrapCommandResult>
     launchMain(options: LaunchMainOptions): Promise<BootstrapCommandResult>
     prepareProvider(options: LaunchMainOptions): Promise<EnsureRuntimeResult>
     ensureRuntime(): Promise<EnsureRuntimeResult>
@@ -120,7 +123,7 @@ export function parseDesktopWindowState(value: unknown): DesktopWindowState {
 }
 
 export interface MainBootstrapInitializer {
-  initializeMain(): Promise<BootstrapCommandResult>
+  initializeMain(team?: MainTeamSetup): Promise<BootstrapCommandResult>
 }
 
 export interface MainRuntimeEnsurer {
@@ -144,8 +147,15 @@ export function handleInitializeMain(
   coordinator: MainBootstrapInitializer,
   rawArguments: readonly unknown[],
 ): Promise<BootstrapCommandResult> {
-  parseNoArguments(rawArguments)
-  return coordinator.initializeMain()
+  if (rawArguments.length === 0) return coordinator.initializeMain()
+  const [team] = rawArguments
+  if (rawArguments.length !== 1 || !team || typeof team !== 'object' || Array.isArray(team)
+    || Object.keys(team).length !== 2 || !('user' in team) || typeof team.user !== 'string'
+    || !/^[a-z][a-z0-9_-]{0,31}$/.test(team.user)
+    || !('confirmation' in team) || team.confirmation !== `确认开通方案C ${team.user}`) {
+    throw new TypeError('Invalid team confirmation')
+  }
+  return coordinator.initializeMain({ user: team.user, confirmation: team.confirmation })
 }
 
 export function handleEnsureRuntime(

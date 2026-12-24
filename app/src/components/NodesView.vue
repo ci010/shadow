@@ -7,15 +7,16 @@
       </div>
       <div class="context-strip" :aria-label="t('Administration access')">
         <span class="role-mark">{{ context.mode === 'main' ? t('Main') : t('Child') }}</span>
-        <span>{{ canAdministerDevices(context) ? t('Device administration') : t('Read only') }}</span>
+        <span>{{ canManage ? t('Device administration') : t('Read only') }}</span>
         <button type="button" class="inventory-refresh" :disabled="loading" @click="refresh">{{ loading ? t('Refreshing…') : error ? t('Retry') : t('Refresh') }}</button>
       </div>
     </header>
 
     <DesktopRoleSettings />
 
-    <MobileAdministration v-if="canAdministerDevices(context)" :api-base="apiBase" />
-    <DeviceAdministration v-if="canAdministerDevices(context)" :api-base="apiBase" :nodes="nodes" @changed="refresh" />
+    <p v-if="teamChild" class="inventory-status">{{ t('Open your avatar menu to add another device to your account. Main must approve the request.') }}</p>
+    <MobileAdministration v-if="canManage" :api-base="apiBase" />
+    <DeviceAdministration v-if="canManage" :api-base="apiBase" :nodes="nodes" @changed="refresh" @members="members = $event" />
 
     <p v-if="error" class="inventory-error" role="alert">{{ error }}</p>
     <p v-else-if="loading && !loaded" class="inventory-status" role="status">{{ t('Loading devices…') }}</p>
@@ -51,6 +52,7 @@
         </div>
 
         <dl class="node-facts">
+          <div v-if="members.has(node.nodeId)"><dt>{{ t('Member') }}</dt><dd class="break-value">{{ members.get(node.nodeId) }}</dd></div>
           <div><dt>{{ t('Connection') }}</dt><dd>{{ connectionLabel(node.connection) }}</dd></div>
           <div v-if="node.implementationVersion"><dt>{{ t('Version') }}</dt><dd class="mono">{{ node.implementationVersion }}</dd></div>
           <div v-if="node.lastSeen"><dt>{{ t('Last seen') }}</dt><dd>{{ formatDateTime(new Date(node.lastSeen)) }}</dd></div>
@@ -74,7 +76,7 @@
         <p v-else class="node-capabilities-empty">{{ t('No directories advertised.') }}</p>
         <p v-if="node.support.operations.length" class="path"><strong>{{ t('Device operations') }}</strong> <span class="mono break-value">{{ node.support.operations.join(' · ') }}</span></p>
         <p class="node-capabilities-empty">{{ t('Support is not project permission. Select a registered project folder to use a directory.') }}</p>
-        <div v-if="canAdministerDevices(context) && node.role === 'child' && node.nodeId !== context.localNodeId" class="node-removal-actions">
+        <div v-if="canManage && node.role === 'child' && node.nodeId !== context.localNodeId" class="node-removal-actions">
           <button type="button" class="inventory-refresh" :disabled="!!removingNode || !!error" :aria-label="t('Remove {displayName}', { displayName: node.displayName })" @click="confirmRemoval(node)">{{ t('Remove device…') }}</button>
         </div>
       </article>
@@ -96,6 +98,7 @@
 <script setup lang="ts">
 import { t, formatDateTime } from '../i18n.ts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { desktopTeam, teamMode } from '../team.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
 import { workdirAvailability, fetchNodeInventory, type NodeInventoryEntry } from '../node-inventory.ts'
 import DesktopRoleSettings from './DesktopRoleSettings.vue'
@@ -105,6 +108,9 @@ import { canAdministerDevices, revokeDevice } from './device-administration.ts'
 
 const props = defineProps<{ apiBase: string; embedded?: boolean }>()
 const context = useInstallationContext()
+const teamChild = computed(() => teamMode && desktopTeam.role === 'child')
+const canManage = computed(() => !teamChild.value && canAdministerDevices(context.value))
+const members = ref(new Map<string, string>())
 const nodes = ref<readonly NodeInventoryEntry[]>([])
 const activeNodes = computed(() => nodes.value.filter(node => node.connection !== 'revoked'))
 const removedNodes = computed(() => nodes.value.filter(node => node.connection === 'revoked'))
@@ -139,7 +145,7 @@ function cancelRemoval() {
 
 async function removeDevice() {
   const node = removingNode.value
-  if (!node || removing.value || !canAdministerDevices(context.value)) return
+  if (!node || removing.value || !canManage.value) return
   const current = new AbortController()
   removalController = current
   removing.value = true
@@ -202,7 +208,8 @@ function visibilityChanged() {
   else void refresh()
 }
 
-watch(() => [props.apiBase, context.value.mode], () => {
+watch(() => [props.apiBase, context.value.mode, canManage.value], () => {
+  members.value.clear()
   removalController?.abort()
   removalController = undefined
   removing.value = false

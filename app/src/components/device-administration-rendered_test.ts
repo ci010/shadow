@@ -29,6 +29,7 @@ const element = (tag: string, text = ''): Element => ({
   addEventListener() {}, removeEventListener() {}, focus() {},
 })
 const text = (node: Element): string => node.tag === '#comment' ? '' : [node.text, ...node.children.map(text)].join(' ')
+const desktop = reactive({ teamMode: false, desktopTeam: { role: '' } })
 const compiled = new Map<string, Component>()
 function loadComponent(url: URL): Component {
   const cached = compiled.get(url.href)
@@ -45,6 +46,7 @@ function loadComponent(url: URL): Component {
       inheritAttrs: false,
       setup: (_props, { attrs, slots }) => () => h('select', attrs, slots.default?.()),
     }) } : id.endsWith('.vue') ? { default: loadComponent(new URL(id, url)) }
+      : id.endsWith('/team.ts') ? desktop
       : id.endsWith('/useInstallationContext.ts') ? { useInstallationContext } : require(id),
     module, module.exports,
   )
@@ -136,7 +138,7 @@ const pending: PendingDevice = {
 }
 function backend(t: TestContext, network = disabledNetwork, devices: PendingDevice[] = []) {
   const calls: Array<{ path: string; method: string; body?: any; signal?: AbortSignal | null }> = []
-  const state = { network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
+  const state = { team: false, network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input).pathname
     const method = init?.method ?? 'GET'
@@ -155,8 +157,12 @@ function backend(t: TestContext, network = disabledNetwork, devices: PendingDevi
       }
       return Response.json(state.network)
     }
-    if (path === '/nodes/v1/pending') return Response.json({ version: 1, pending: state.pending })
-    if (path === '/pair/v1/offers') return Response.json({ version: 1, offerId: 'offer-1', pin: '000012', expiresAt: new Date(state.offerExpiry).toISOString() })
+    if (path === '/nodes/v1/pending') return Response.json({ version: 1, pending: state.pending, ...(state.team && { team: true, members: { 'node-2': 'alex' } }) })
+    if (path === '/pair/v1/offers') return Response.json({ version: 1, ...(state.team && { member: { kind: 'new' } }), offerId: 'offer-1', pin: '000012', expiresAt: new Date(state.offerExpiry).toISOString() })
+    if (path === '/nodes/v1/pending/pending-1/reject') {
+      state.pending = []
+      return Response.json({ version: 1, pendingId: pending.pendingId, state: 'rejected' })
+    }
     if (path === '/nodes/v1/pending/pending-1/approve') {
       state.pending = []
       return Response.json({ version: 1, deviceId: pending.deviceId, nodeId: pending.nodeId, credentialId: pending.credentialId })
@@ -322,7 +328,7 @@ test('rendered Child inventory uses IPC and mobile has no device administration 
     return { version: 1, nodes: [] }
   } } } }
   for (const context of [
-    { ...createLocalMainAdminContext('http://127.0.0.1:3123'), mode: 'child' as const },
+    { ...createLocalMainAdminContext('http://127.0.0.1:3123'), mode: 'child' as const, mainConnection: 'offline' as const },
     { ...createLocalMainAdminContext('http://127.0.0.1:3123'), mode: 'client' as const },
   ]) {
     const { calls } = backend(t)
@@ -401,4 +407,78 @@ test('canceling an invitation waits for a fresh read and ignores a late mutation
   await pendingClick
   assert.doesNotMatch(view.text(), /000012/)
   assert.equal(view.button('Create invitation').props.disabled, false)
+})
+
+test('team desktop does not downgrade to legacy approvals if the pending response lacks team metadata', async t => {
+  backend(t, listeningNetwork, [pending])
+  desktop.teamMode = true
+  t.after(() => { desktop.teamMode = false })
+  const view = mount(t)
+  await flush()
+  assert.equal(view.button('Approve device').props.disabled, true)
+  assert.match(view.text(), /No member identified/)
+})
+
+test('team approval binds both checks to the member and fingerprint, and does not imply connection', async t => {
+  const { state, calls } = backend(t, listeningNetwork, [{ ...pending, member: { kind: 'new', user: 'bob' } }])
+  state.team = true
+  const view = mount(t)
+  await flush()
+  await view.click('Invite a new member')
+  const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
+  assert.deepEqual(JSON.parse(atob(encoded.split(':').at(-1)!)).member, { kind: 'new' })
+  assert.match(view.text(), /bob.*New member/)
+  await view.check('I verified the applicant')
+  await view.check('I trust this device')
+  const member = { kind: 'existing' as const, user: 'kim' }
+  state.pending = [{ ...pending, member }]
+  await view.click('Refresh pairing')
+  assert.match(view.text(), /kim.*Existing member/)
+  assert.match(view.text(), new RegExp(pending.deviceIdentityFingerprint))
+  assert.equal(view.button('Approve device').props.disabled, true)
+  await view.check('I verified the applicant')
+  assert.equal(view.button('Approve device').props.disabled, true)
+  await view.check('I trust this device')
+  await view.click('Approve device')
+  assert.deepEqual(calls.find(call => call.path.endsWith('/approve'))?.body, {
+    version: 1, member, expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint,
+  })
+  assert.match(view.text(), /approved, but not connected/)
+})
+
+test('team Main can reject unidentified requests but cannot approve them', async t => {
+  const { state, calls } = backend(t, listeningNetwork, [pending])
+  state.team = true
+  const view = mount(t)
+  await flush()
+  assert.match(view.text(), /No member identified/)
+  assert.equal(view.button('Approve device').props.disabled, true)
+  await view.click('Reject request')
+  const action = calls.find(call => call.path.endsWith('/reject'))
+  assert.equal(action?.method, 'POST')
+  assert.deepEqual(action?.body, { expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint })
+  assert.doesNotMatch(view.text(), /No member identified|approved, but not connected|Request in progress|may have reached/)
+})
+
+test('team Main sees paired members; connected team Child only gets the self-service hint and inventory', async t => {
+  const { state, calls } = backend(t, listeningNetwork)
+  state.team = true
+  state.nodes = [{ nodeId: 'node-2', displayName: 'Laptop', role: 'child', connection: 'offline', executionProtocol: 'compatible', workdirs: [], support: { operations: [] } }]
+  desktop.teamMode = true
+  desktop.desktopTeam.role = 'main'
+  t.after(() => { desktop.teamMode = false; desktop.desktopTeam.role = '' })
+  const main = createLocalMainAdminContext('http://127.0.0.1:3123')
+  const owner = mount(t, 'NodesView', main)
+  await flush()
+  assert.match(owner.text(), /Member.*alex/)
+  assert.match(owner.text(), /Invite a new member/)
+  owner.unmount()
+  calls.length = 0
+  desktop.desktopTeam.role = 'child'
+  const child = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
+  await flush()
+  assert.match(child.text(), /avatar menu/)
+  assert.match(child.text(), /Laptop/)
+  assert.doesNotMatch(child.text(), /Remove device|Phone access|Invite a new member|Refresh pairing/)
+  assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
 })

@@ -2,6 +2,8 @@ import { parseCopilotBackground } from '../shared/copilot-background.ts'
 import { parseInputReferences } from '../shared/input-references.ts'
 import { imageFromBytes, readImage, MAX_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
 import { presenceReportSchema } from '../sessions/presence.ts'
+import { webPrincipal, type ReceiveChannelMessage } from '../sessions/input.ts'
+import { teamGuard } from '../identity/team.ts'
 import { AbstractChannel, ChannelAdmissionError } from './base.ts'
 import type { ChannelCapabilities } from './capabilities.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -205,6 +207,18 @@ export class WebChannel extends AbstractChannel {
     })))
   }
 
+  override setReceiver(receiver: ReceiveChannelMessage): void {
+    // BaseChannel marks direct messages admin; a team login is not a desktop credential.
+    super.setReceiver(message => receiver({ ...message, ...webPrincipal() }))
+  }
+
+  private canSubmit(sessionId: string): boolean {
+    const manager = this.sessionManager
+    if (!manager?.projectId) return true
+    try { teamGuard(manager.projectId, manager.resolveSessionIdentity(sessionId)); return true }
+    catch { return false }
+  }
+
   async start(app: Hono): Promise<void> {
     // This guard precedes body-derived Session/fork/config/upload operations. The
     // gateway also authenticates, but merely reaching a project route is no grant.
@@ -218,7 +232,7 @@ export class WebChannel extends AbstractChannel {
       const report = presenceReportSchema.safeParse(await c.req.json().catch(() => null))
       if (!report.success) return c.json({ error: 'Invalid presence report' }, 400)
       if (!this.sessionManager) return c.json({ error: 'Unavailable' }, 503)
-      this.sessionManager.presence.report('web:web-user', report.data)
+      this.sessionManager.presence.report(`web:${webPrincipal().senderId}`, report.data)
       // Heartbeats need acknowledgement only, not a response stream/body.
       return c.body(null, 204)
     })
@@ -277,6 +291,7 @@ export class WebChannel extends AbstractChannel {
           }, 400)
         }
         const sessionId = `${this.name}:${chatId}`
+        if (!this.canSubmit(sessionId)) return c.json({ error: 'conversation_read_only' }, 403)
         const state = this.sessionManager?.getSessionState(sessionId)
         const parentSessionId = formData.get('parentSessionId')
         if (parentSessionId !== null && (typeof parentSessionId !== 'string' || !parentSessionId)) {
@@ -402,6 +417,7 @@ export class WebChannel extends AbstractChannel {
       }
 
       const chatId = body.chatId ?? 'web-default'
+      if (!this.canSubmit(`${this.name}:${chatId}`)) return c.json({ error: 'conversation_read_only' }, 403)
       const requestId = crypto.randomUUID()
       const timeoutMs = body.timeoutMs ?? 120_000
 
@@ -515,6 +531,7 @@ export class WebChannel extends AbstractChannel {
       const requestId = crypto.randomUUID()
 
       const sessionId = `${this.name}:${chatId}`
+      if (!this.canSubmit(sessionId)) return c.json({ error: 'conversation_read_only' }, 403)
       const state = await this.sessionManager?.getSessionState(sessionId)
       const copilotBackground = parseCopilotBackground(rawBody.copilotBackground)
       if (rawBody.copilotBackground !== undefined) {

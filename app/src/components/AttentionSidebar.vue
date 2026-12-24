@@ -87,6 +87,8 @@
 </template>
 
 <script setup lang="ts">
+import { userStorage } from '../team.ts'
+
 import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
 import { hostBase, sessionKey } from '../api-url.ts'
 import { readAttention, attentionPreferences, type AttentionPreference } from '../attention-reader.ts'
@@ -138,7 +140,7 @@ function toggleGroup(item: AttentionDirection) {
 const storageKey = `shadow:attention:v1:${hostBase(props.apiBase)}` // component keyed by host
 const failed = ref(false)
 const preferences = shallowReactive(new Map<string, AttentionPreference>())
-try { for (const [key, pref] of attentionPreferences(localStorage.getItem(storageKey))) preferences.set(key, pref) }
+try { for (const [key, pref] of attentionPreferences(userStorage().getItem(storageKey))) preferences.set(key, pref) }
 catch { failed.value = true }
 watch([enabled, names], ([active, projects], _, cleanup) => {
   for (const [id, reader] of readers) if (!active || !projects.has(id)) { reader.dispose(); readers.delete(id) }
@@ -255,7 +257,7 @@ function change(item: AttentionDirection, patch: AttentionPreference, migration 
   if (patch.pinned === false) delete pref.saved
   if (!pref.pinned && !pref.hidden && !pref.title) preferences.delete(item.key)
   else preferences.set(item.key, pref)
-  try { localStorage.setItem(storageKey, JSON.stringify([...preferences])); failed.value = false }
+  try { userStorage().setItem(storageKey, JSON.stringify([...preferences])); failed.value = false }
   catch { failed.value = true; return }
   if (migration) return
   const store = stores.get(item.projectId)

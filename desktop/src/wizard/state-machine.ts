@@ -11,6 +11,7 @@ export type MainWizardStep =
 export type ChildWizardStep =
   | 'choose-role'
   | 'enter-pairing-offer'
+  | 're-pair-child'
   | 'verify-fingerprint'
   | 'name-device'
   | 'choose-capabilities'
@@ -95,6 +96,7 @@ const MAIN_STEPS = new Set<MainWizardStep>([
 
 const CHILD_STEPS = new Set<ChildWizardStep>([
   'enter-pairing-offer',
+  're-pair-child',
   'verify-fingerprint',
   'name-device',
   'choose-capabilities',

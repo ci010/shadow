@@ -33,7 +33,24 @@ export interface PairingOfferV1 {
   expiresAt: string
 }
 
+export type MemberIntent = { kind: 'new' | 'existing'; user: string }
+export type MemberOffer = { kind: 'new' } | { kind: 'existing'; user: string; source: string }
+
+export function isMemberIntent(value: unknown): value is MemberIntent {
+  return isRecord(value) && Object.keys(value).length === 2 &&
+    Object.hasOwn(value, 'kind') && Object.hasOwn(value, 'user') &&
+    (value.kind === 'new' || value.kind === 'existing') &&
+    typeof value.user === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value.user)
+}
+
+export function isMemberSource(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+    value.trim() === value && !/[\x00-\x1f\x7f]/.test(value)
+}
+
 export interface PendingPairingV1 {
+  member?: MemberIntent
+  memberSource?: string
   version: 1
   state: 'pending'
   pendingId: PendingPairingId
@@ -264,7 +281,16 @@ export function validatePairingNodeStateV1(
       'credentialId',
       'displayName',
       'requestedAt',
+      'member',
+      'memberSource',
     ], errors)
+    if (value.member !== undefined && !isMemberIntent(value.member)) {
+      errors.push('invalid member intent')
+    }
+    if (isMemberIntent(value.member) && value.member.kind === 'existing'
+      ? !isMemberSource(value.memberSource) : value.memberSource !== undefined) {
+      errors.push('invalid member source')
+    }
     for (const key of ['pendingId', 'offerId', 'deviceId', 'nodeId']) {
       requireIdentifier(value, key, errors)
     }

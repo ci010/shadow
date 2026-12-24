@@ -14,6 +14,7 @@ import type {
 } from './contracts.ts'
 import {
   isClusterIdentifier,
+  isMemberIntent,
   validatePairingNodeStateV1,
   validateRegistrySnapshot,
   validateVersionHelloV1,
@@ -41,7 +42,7 @@ export class RegistryError extends Error {
   }
 }
 
-export interface PairingPresentationV1 {
+export interface PairingPresentationV1 extends Pick<PendingPairingV1, 'member' | 'memberSource'> {
   offerId: string
   pendingId: PendingPairingId
   deviceId: DeviceId
@@ -52,7 +53,7 @@ export interface PairingPresentationV1 {
   displayName: string
 }
 
-export interface ApprovalV1 {
+export interface ApprovalV1 extends Pick<PendingPairingV1, 'member'> {
   pendingId: PendingPairingId
   expectedDeviceIdentityFingerprint: string
   credentialId: DeviceCredentialId
@@ -153,7 +154,9 @@ export class InMemoryPairingNodeRegistry {
       throw new RegistryError('offer-expired', 'pairing offer has expired')
     }
     const retry = this.#pending.get(presentation.pendingId)
-    if (retry && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
+    if (retry && retry.member?.kind === presentation.member?.kind
+      && retry.member?.user === presentation.member?.user && retry.memberSource === presentation.memberSource
+      && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
       && retry.credentialId === presentation.credentialId && !!retry.devicePublicKey
       && retry.devicePublicKey === presentation.devicePublicKey
       && retry.deviceIdentityFingerprint === presentation.deviceIdentityFingerprint) {
@@ -197,8 +200,17 @@ export class InMemoryPairingNodeRegistry {
     }
     this.#offers.delete(presentation.offerId)
     this.#consumedOffers.add(presentation.offerId)
-    this.#pending.set(pending.pendingId, pending)
+    this.#pending.set(pending.pendingId, structuredClone(pending))
     return structuredClone(pending)
+  }
+
+  reject(pendingId: string, fingerprint: string): void {
+    const pending = this.#pending.get(pendingId)
+    if (!pending) throw new RegistryError('pending-not-found', 'pending pairing was not found')
+    if (pending.deviceIdentityFingerprint !== fingerprint) {
+      throw new RegistryError('fingerprint-mismatch', 'device identity fingerprint does not match')
+    }
+    this.#pending.delete(pendingId)
   }
 
   approve(approval: ApprovalV1, now: Date): ApprovedNodeV1 {
@@ -208,6 +220,10 @@ export class InMemoryPairingNodeRegistry {
         'pending-not-found',
         'pending pairing was not found',
       )
+    }
+    if ((approval.member !== undefined && !isMemberIntent(approval.member)) ||
+      approval.member?.kind !== pending.member?.kind || approval.member?.user !== pending.member?.user) {
+      throw new RegistryError('invalid-contract', 'member intent mismatch')
     }
     if (
       pending.deviceIdentityFingerprint !==

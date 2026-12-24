@@ -1,8 +1,14 @@
 import type { ExecutionContext } from '../tools/context.ts'
 import type { SessionState } from './session-store.ts'
+import { teamActor, teamMemberSession } from '../identity/team.ts'
 
-/** Legacy durable sessions omit mode; execution itself treats that as session. */
 export function isOwnerSession(state: SessionState | null | undefined, projectId: string): boolean {
+  // Even the initial member's HTTPS request is not a local owner credential.
+  return !!state && isPrivateWebConversation(state, projectId) && !teamActor() && !teamMemberSession(projectId, state.sessionId)
+}
+
+/** Structural eligibility for personal features is independent of owner authority. */
+export function isPrivateWebConversation(state: SessionState | null | undefined, projectId: string): boolean {
   return !!state && state.projectId === projectId && (state.mode ?? 'session') === 'session' &&
     !state.parentSessionId && !state.parent && !state.automation && !state.statePersistence && state.sessionId.startsWith('web:')
 }
@@ -17,7 +23,7 @@ function isPrivateWebSession(context: OwnerContext): boolean {
 
 /** Only direct administrator turns in private Web sessions may manage Project capabilities. */
 export function isDirectOwnerTurn(context: OwnerContext): boolean {
-  return isPrivateWebSession(context) && context.inputSource === 'user' && context.admin === true
+  return isPrivateWebSession(context) && context.inputSource === 'user' && context.admin === true && !teamActor()
 }
 
 /** BOT control-plane ownership only. Resolve structural lineage from host records,

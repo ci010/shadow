@@ -13,7 +13,8 @@ test('remote Copilot background requires an exact online registered destination 
     workdir: { version: 2, nodeId: 'child', workdirId: 'opaque' } }
   let authorized = true, online = true
   const sessionManager = {
-    projectId: 'one', getSessionState: (id: string) => id === state.sessionId ? state : undefined,
+    projectId: 'one', resolveSessionIdentity: (id: string) => id,
+    getSessionState: (id: string) => id === state.sessionId ? state : undefined,
     workdirLookup: () => ({ node: 'online', workdir: { online } }),
   } as unknown as SessionManager
   const app = new Hono()

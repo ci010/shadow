@@ -1,12 +1,14 @@
 <template>
-  <header class="session-heading">
+  <header class="session-heading" :class="{ 'with-members': !!$slots.members }">
     <ComposerPopover ref="detailsPopover" :label="t('Session details')" :disabled="!active" :sheet="mobileLayout" :title="`${name} · ${folder}`" :width="520" @opened="openDetails" @closed="closeDetails">
       <template #trigger>
         <span v-if="exposure?.exposed" class="i-lucide-network w-4 h-4 shrink-0 text-[var(--c-primary)]" role="img"
           :aria-label="exposure.address ? t('Visible on LAN') : t('Local path only')" />
         <span class="heading-name">{{ name }}</span>
-        <span class="heading-separator" aria-hidden="true">&middot;</span>
-        <span class="heading-folder">{{ folder }}</span>
+        <template v-if="!$slots.members">
+          <span class="heading-separator" aria-hidden="true">&middot;</span>
+          <span class="heading-folder">{{ folder }}</span>
+        </template>
         <span class="heading-chevron i-lucide-chevron-down" aria-hidden="true" />
       </template>
       <template #default>
@@ -114,6 +116,10 @@
         </div>
       </template>
     </ComposerPopover>
+    <template v-if="$slots.members">
+      <slot name="members" />
+      <span class="heading-folder">{{ folder }}</span>
+    </template>
   </header>
 </template>
 
@@ -325,6 +331,10 @@ onUnmounted(() => { cancel(); stopRename() })
 .heading-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text); font-size: 14px; font-weight: 600; }
 .heading-folder { flex: 0 1 30ch; min-width: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-secondary); font-size: 13px; }
 .heading-separator { flex-shrink: 0; color: var(--c-text-secondary); }
+.session-heading.with-members { container-type: inline-size; gap: 6px; }
+.session-heading.with-members :deep(.composer-control) { flex: 0 1 auto; width: auto; gap: 4px; }
+.with-members > .heading-folder { margin-inline-start: auto; flex: 0 2 auto; max-width: 30%; }
+@container (max-width: 580px) { .with-members > .heading-folder { display: none; } }
 .heading-chevron { width: 14px; height: 14px; flex-shrink: 0; }
 .session-details { min-width: 0; max-width: 100%; box-sizing: border-box; padding: 9px 10px 4px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .session-details dl { display: grid; grid-template-columns: 94px minmax(0, 1fr); gap: 12px 10px; margin: 0; }

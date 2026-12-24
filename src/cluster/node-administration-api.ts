@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import type { GatewayPlugin } from '../gateway/types.ts'
-import { isClusterIdentifier } from './contracts.ts'
+import { isClusterIdentifier, isMemberIntent, type MemberIntent } from './contracts.ts'
 import type {
   ApprovalV1,
   DeviceAuthenticationV1,
@@ -14,6 +14,8 @@ export interface NodeAdministrationApiOptions {
     approval: ApprovalV1,
     now: Date,
   ) => Promise<DeviceAuthenticationV1>
+  readonly listMembers?: () => Record<string, string>
+  readonly reject?: (id: string, fingerprint: string, now: Date) => Promise<void>
   readonly revoke: (nodeId: string, now: Date) => Promise<void>
   readonly now?: () => Date
   readonly maxBodyBytes?: number
@@ -48,9 +50,11 @@ export function nodeAdministrationApiPlugin(
       if (!await options.authorize(context.req.raw)) return unauthorized(context)
       return context.json({
         version: 1,
+        ...(options.listMembers ? { team: true, members: options.listMembers() } : {}),
         pending: options.registry.getPending().map((record) => ({
           version: 1,
           pendingId: record.pendingId,
+          ...(record.member ? { member: record.member } : {}),
           deviceId: record.deviceId,
           nodeId: record.nodeId,
           credentialId: record.credentialId,
@@ -59,6 +63,25 @@ export function nodeAdministrationApiPlugin(
           requestedAt: record.requestedAt,
         })),
       }, 200, { 'Cache-Control': 'no-store' })
+    })
+
+    const reject = options.reject
+    if (reject) app.post('/nodes/v1/pending/:pendingId/reject', async (context) => {
+      if (!await options.authorize(context.req.raw)) return unauthorized(context)
+      if (context.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+        return context.json({ error: 'content_type_required' }, 415)
+      }
+      try {
+        const pendingId = context.req.param('pendingId')
+        const body = JSON.parse(await readBoundedBody(context.req.raw, maxBodyBytes))
+        if (!isClusterIdentifier(pendingId) || typeof body?.expectedDeviceIdentityFingerprint !== 'string' ||
+          Object.keys(body).length !== 1) throw new TypeError('invalid rejection')
+        await reject(pendingId, body.expectedDeviceIdentityFingerprint, now())
+        return context.json({ version: 1, pendingId, state: 'rejected' }, 200, { 'Cache-Control': 'no-store' })
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) return context.json({ error: 'body_too_large' }, 413)
+        return context.json({ error: 'invalid_rejection' }, 400)
+      }
     })
 
     app.post('/nodes/v1/pending/:pendingId/approve', async (context) => {
@@ -79,6 +102,9 @@ export function nodeAdministrationApiPlugin(
         const request = parseApproval(
           JSON.parse(await readBoundedBody(context.req.raw, maxBodyBytes)),
         )
+        if (pending.member?.kind !== request.member?.kind || pending.member?.user !== request.member?.user) {
+          return context.json({ error: 'member_mismatch' }, 409)
+        }
         const credentialId = pending.credentialId ?? request.credentialId
         if (!credentialId) {
           return context.json({ error: 'credential_id_required' }, 409)
@@ -91,6 +117,7 @@ export function nodeAdministrationApiPlugin(
         }
         const authentication = await options.approve({
           pendingId,
+          ...(request.member ? { member: request.member } : {}),
           expectedDeviceIdentityFingerprint:
             request.expectedDeviceIdentityFingerprint,
           credentialId,
@@ -117,6 +144,7 @@ function unauthorized(context: Context): Response {
 
 function parseApproval(value: unknown): {
   expectedDeviceIdentityFingerprint: string
+  member?: MemberIntent
   credentialId?: string
 } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -127,9 +155,11 @@ function parseApproval(value: unknown): {
     'version',
     'expectedDeviceIdentityFingerprint',
     'credentialId',
+    'member',
   ])
   if (
     candidate.version !== 1 ||
+    (candidate.member !== undefined && !isMemberIntent(candidate.member)) ||
     Object.keys(candidate).some((key) => !allowed.has(key)) ||
     typeof candidate.expectedDeviceIdentityFingerprint !== 'string' ||
     candidate.expectedDeviceIdentityFingerprint.length === 0 ||
@@ -139,6 +169,7 @@ function parseApproval(value: unknown): {
     )
   ) throw new TypeError('approval is invalid')
   return {
+    ...(candidate.member ? { member: candidate.member } : {}),
     expectedDeviceIdentityFingerprint:
       candidate.expectedDeviceIdentityFingerprint,
     ...(candidate.credentialId === undefined

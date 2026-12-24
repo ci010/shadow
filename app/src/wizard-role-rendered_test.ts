@@ -15,7 +15,7 @@ const repository = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('setup wizard defaults to Main and gates completion on live provider readiness, with resumable advanced setup', {
+test('setup wizard starts with a team invitation and gates Main completion on live provider readiness, with resumable advanced setup', {
   timeout: 60_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server' : false,
 }, async () => {
@@ -39,7 +39,7 @@ test('setup wizard defaults to Main and gates completion on live provider readin
         const missing = () => ({provider:'copilot',model:'gpt-4.1',authMode:'copilot',host:'github.com',ready:false,hasApiKey:false,reason:'missing_credentials'});
         const connected = () => ({provider:'openai',model:'gpt-4.1',authMode:'api-key',ready:true,hasApiKey:true});
         const defaults = () => ({ state:fresh(), events:[], calls:[], launches:[], preparations:[], commits:[], paths:[], requests:[],
-          completed:false, pickerCalls:0, directoryLoads:0, initializations:0, identityIssue:undefined, failChildSetup:false,
+          completed:false, paired:undefined, pickerCalls:0, directoryLoads:0, initializations:0, identityIssue:undefined, failChildSetup:false,
           failInitialize:false, loseInitializeReply:false, failPrepare:false, failLaunch:false, failStatus:false,
           holdSave:false, saveReady:true, liveReadyAfterSave:true, status:missing() });
         const f = window.fixture = defaults();
@@ -64,6 +64,7 @@ test('setup wizard defaults to Main and gates completion on live provider readin
               return Response.json(f.saveReady ? connected() : {...missing(),reason:'invalid_credentials'});
             }
           }
+          if (url.pathname === '/api/provider/instances' && method === 'POST') return Response.json({});
           if (url.pathname === '/api/auth/login' && method === 'POST') {
             f.loginId=body.attemptId;
             return Response.json({loginId:f.loginId,state:'pending',host:'github.com',userCode:'FAKE-CODE',
@@ -85,7 +86,7 @@ test('setup wizard defaults to Main and gates completion on live provider readin
             load:async()=>f.state,
             dispatch: async event => { f.calls.push(event.type);f.events.push(event); f.state=transitionWizard(f.state,event); return f.state; },
             commitMainDirectory:async id=>{f.calls.push('commitMainDirectory');f.commits.push(id);f.state=transitionWizard(f.state,{type:'data-directory-selected'});return {ok:true,state:f.state}},
-            initializeMain:async()=>{f.calls.push('initializeMain');f.initializations++;
+            initializeMain:async team=>{f.calls.push('initializeMain');f.initializations++;f.team=team;
               if(f.failInitialize)return {ok:false,code:'initialize-failed',state:f.state};
               f.state=transitionWizard(f.state,{type:'main-initialized'});
               if(f.loseInitializeReply){f.loseInitializeReply=false;throw new Error('Synthetic lost IPC reply')}
@@ -93,8 +94,8 @@ test('setup wizard defaults to Main and gates completion on live provider readin
             prepareProvider,
             launchMain:async options=>{f.calls.push('launchMain');f.launches.push(options);if(f.failLaunch)return {ok:false,code:'launch-failed',state:f.state};
               f.state=transitionWizard(f.state,{type:'sidecar-ready'});return {ok:true,state:f.state}},
-            childSetup:async()=>{if(f.failChildSetup)throw new Error('synthetic IPC error with private details');return {endpoint:'',dataDir:'C:/fixture-only/child',workdir:'C:/fixture-only/work',displayName:'Child',allowInsecureLocalTransport:false,saved:false,...(f.identityIssue ? {identityIssue:f.identityIssue} : {})}},
-            pairChild:async()=>{f.calls.push('pairChild');throw new Error('Unexpected pairing')},
+            childSetup:async()=>{if(f.failChildSetup)throw new Error('synthetic IPC error with private details');return {endpoint:'',dataDir:'C:/fixture-only/child',workdir:'C:/fixture-only/work',displayName:'Child',allowInsecureLocalTransport:false,saved:false,...(f.paired ? {fingerprint:'synthetic-device-fingerprint'} : {}),...(f.identityIssue ? {identityIssue:f.identityIssue} : {})}},
+            pairChild:async input=>{f.calls.push('pairChild');f.paired=input;return {ok:true,state:{version:1,revision:2,mode:'child',step:'complete'}}},
           }};
         f.mount=async(state=f.state)=>{ mounted?.unmount(); f.state=parseWizardState(JSON.parse(JSON.stringify(state)));
           mounted=createApp(Wizard,{api,initialState:f.state,onComplete:()=>{f.completed=true}});mounted.mount('#app');await nextTick(); };
@@ -122,7 +123,7 @@ test('setup wizard defaults to Main and gates completion on live provider readin
     await build({ entryPoints: [resolve(repository, 'desktop', 'tests', 'fixtures', 'wizard-role-smoke.ts')],
       outfile: join(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'silent' })
     const env: NodeJS.ProcessEnv = { WIZARD_ROLE_SMOKE_URL: server.resolvedUrls.local[0] }
-    if (process.env.WIZARD_ROLE_SCREENSHOTS === '1') env.WIZARD_ROLE_SCREENSHOT_DIR = resolve(repository, '.tmp')
+    if (process.env.WIZARD_ROLE_SCREENSHOTS === '1') env.WIZARD_ROLE_SCREENSHOT_DIR = process.env.WIZARD_ROLE_SCREENSHOT_DIR || resolve(repository, '.tmp')
     for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
       if (process.env[key] !== undefined) env[key] = process.env[key]
     }

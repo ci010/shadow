@@ -38,7 +38,7 @@ export function storyboardKey(api: string, source: OtioDocument): string | null 
     return 'shadow:otio-description:1:' + JSON.stringify([url.origin, url.pathname.replace(/\/+$/, ''), source.owner, source.path, source.sha256])
   } catch { return null }
 }
-export function readStoryboardDescriptions(storage: Storage, key: string): Map<string, string> {
+export function readStoryboardDescriptions(storage: Pick<Storage, 'getItem'>, key: string): Map<string, string> {
   const value: unknown = JSON.parse(storage.getItem(key) ?? '{}')
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid descriptions')
   const entries = Object.entries(value)

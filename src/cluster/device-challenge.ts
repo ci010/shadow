@@ -74,12 +74,22 @@ export class DeviceChallengeAuthority {
     if (!persistedPublicKey) {
       throw new TypeError('Approved device has no persisted Ed25519 public key')
     }
+    const publish = await this.prepareCredential(authentication, persistedPublicKey, approved.deviceIdentityFingerprint)
+    publish()
+  }
+
+  // Finish all asynchronous key checks before staging an approval.
+  async prepareCredential(
+    authentication: DeviceAuthenticationV1,
+    persistedPublicKey: string,
+    expectedFingerprint: string,
+  ): Promise<() => void> {
     const publicKeyBytes = decodeBase64Url(persistedPublicKey)
     if (publicKeyBytes.length !== 32) {
       throw new TypeError('Ed25519 public key must contain 32 bytes')
     }
     const fingerprint = await devicePublicKeyFingerprint(publicKeyBytes)
-    if (fingerprint !== approved.deviceIdentityFingerprint) {
+    if (fingerprint !== expectedFingerprint) {
       throw new TypeError(
         'Device public key fingerprint does not match the approved identity',
       )
@@ -91,10 +101,13 @@ export class DeviceChallengeAuthority {
       false,
       ['verify'],
     )
-    this.#credentials.set(authentication.credentialId, {
-      authentication: structuredClone(authentication),
-      publicKey,
-    })
+    const identity = structuredClone(authentication)
+    return () => {
+      if (this.registry.authenticate(identity).deviceIdentityFingerprint !== fingerprint) {
+        throw new TypeError('Credential identity changed')
+      }
+      this.#credentials.set(identity.credentialId, { authentication: identity, publicKey })
+    }
   }
 
   async restoreRegisteredCredentials(): Promise<number> {

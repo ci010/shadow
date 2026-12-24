@@ -1,3 +1,4 @@
+import { registerTeamProject } from '../../identity/project-routes.ts'
 import { recallOrigin } from '../../sessions/recall-origin.ts'
 import { sessionActivitySnapshot } from '../../sessions/activity-snapshot.ts'
 import type { ProjectionReader } from '../../realtime/projections.ts'
@@ -979,6 +980,7 @@ export async function createProjectRuntime(
     hasPendingExternalExecution: id => a2a.hasPendingOwner(id),
   })
   cleanup.push(() => sessions.stop())
+  registerTeamProject(app, sessions, project.id)
   cleanup.push(watchAutomationSessions(bus, {
     projectId: project.id, initial: await sessions.automationFeatureStates(),
     state: id => sessions.getSessionState(id),

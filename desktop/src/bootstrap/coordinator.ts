@@ -6,6 +6,7 @@ import { defaultMainDirectory } from './main-directory.js'
 import type { NativeDirectorySelection } from '../ipc-contract.js'
 import type { LaunchProfileStore, LaunchProfile } from './launch-profile.js'
 import type { ChildBootstrap, ChildPairInput, ChildSetupInfo } from './child.js'
+import type { MainTeamSetup } from './main-team.js'
 import type { MainAgentConfigInitializer } from './main-agent-config.js'
 import { startupFailure, type StartupFailure } from '../sidecar/startup-diagnostics.js'
 import {
@@ -36,7 +37,7 @@ export interface MainRuntimeHost {
 
 export type BootstrapCommandResult =
   | { readonly ok: true; readonly state: WizardState }
-  | { readonly ok: false; readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'launch-failed'; readonly state: WizardState }
+  | { readonly ok: false; readonly code: 'invalid-state' | 'invalid-selection' | 'team-unavailable' | 'write-failed' | 'launch-failed'; readonly state: WizardState }
 
 export interface MainRuntimeContext {
   readonly version: 1
@@ -85,6 +86,7 @@ export class BootstrapCoordinator {
     private readonly getDefaultDirectory: () => string = defaultMainDirectory,
     private readonly childBootstrap?: ChildBootstrap,
     private readonly validateMainDirectory?: (paths: readonly string[]) => Promise<void>,
+    private readonly initializeTeam?: (home: string, team: MainTeamSetup) => Promise<void>,
   ) {}
 
   registerDirectorySelection(selectionId: string, absolutePath: string): void {
@@ -159,13 +161,26 @@ export class BootstrapCoordinator {
     })
   }
 
+  reopenChildPairing(stop: () => Promise<void>): Promise<void> {
+    return this.serialize(async () => {
+      const current = await this.load()
+      if (current.mode !== 'child' || current.step !== 'complete' || !this.childBootstrap) {
+        throw new Error('Only a configured Child can reopen pairing')
+      }
+      await this.childBootstrap.readConfig()
+      this.switchingRole = true
+      await stop()
+      await this.storage.save({ ...current, step: 're-pair-child', revision: current.revision + 1 })
+    })
+  }
+
   pairChild(input: ChildPairInput): Promise<BootstrapCommandResult> {
     return this.serialize(async () => {
       const current = await this.load()
       if (current.mode !== 'child' || current.step === 'complete' || !this.childBootstrap) {
         return { ok: false, code: 'invalid-state', state: current }
       }
-      await this.childBootstrap.pair(input)
+      await this.childBootstrap.pair(input, current.step === 're-pair-child')
       await this.launchProfiles.save({ version: 1, role: 'child' })
       const next: WizardState = { ...current, step: 'complete', revision: current.revision + 1 }
       await this.storage.save(next)
@@ -196,11 +211,21 @@ export class BootstrapCoordinator {
     })
   }
 
-  initializeMain(): Promise<BootstrapCommandResult> {
+  initializeMain(team?: MainTeamSetup): Promise<BootstrapCommandResult> {
     return this.serialize(async () => {
       const current = await this.load()
       if (current.mode !== 'main' || current.step !== 'initialize-main') {
         return { ok: false, code: 'invalid-state', state: current }
+      }
+      if (team !== undefined) {
+        try {
+          if (!this.initializeTeam) throw new Error('Team initialization unavailable')
+          const { dataDir } = await this.configReader.readMain()
+          await this.validateMainDirectory?.([dataDir])
+          await this.initializeTeam(dataDir, team)
+        } catch {
+          return { ok: false, code: 'team-unavailable', state: current }
+        }
       }
       try {
         await this.mainAgentConfigInitializer.initialize()
