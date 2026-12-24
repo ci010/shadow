@@ -158,7 +158,8 @@ export class LearningTools {
         if (batch.pipeline !== 'reflector') throw new Error('Wiki publication requires a reflector source batch.')
         const path = `memory/${args.path}`
         const file = projectStoragePath(this.runtime.sessions.workspace, path)
-        const current = existsSync(file) ? readFileSync(file, 'utf8') : ''
+        const existed = existsSync(file)
+        const current = existed ? readFileSync(file, 'utf8') : ''
         const currentRevision = current ? fingerprint(current) : ''
         if (args.action === 'read_wiki') {
           if (batch.pendingCandidates?.some(item => item.path === args.path) || batch.artifacts.some(item => item.kind === 'memory' && item.path === path)) {
@@ -194,14 +195,16 @@ export class LearningTools {
         const saved = readFileSync(file, 'utf8')
         if (saved !== content) throw new Error('Wiki write did not persist the requested content.')
         const savedRevision = fingerprint(saved)
-        this.runtime.ledger.artifact(batch.id, { path, revision: savedRevision, kind: 'memory' })
+        this.runtime.ledger.artifact(batch.id, { path, revision: savedRevision, kind: 'memory' }, undefined,
+          current === content ? 'unchanged' : existed ? 'updated' : 'created')
         this.appendLog({ who: 'reflector', what: args.summary, summary: args.summary,
           refs: [path, ...evidence.map(ref => ref.reference)], origin: args.wikiEvidence[0].sessionId }, `wiki:${args.path}:${savedRevision}`, context)
         return JSON.stringify({ path, revision: savedRevision, verified: true, provenance: evidence })
       }
       const path = `memory/decisions/${args.name}.md`
       const file = projectStoragePath(this.runtime.sessions.workspace, path)
-      const current = existsSync(file) ? readFileSync(file, 'utf8') : ''
+      const existed = existsSync(file)
+      const current = existed ? readFileSync(file, 'utf8') : ''
       const currentRevision = current ? fingerprint(current) : ''
       if (args.action === 'read') {
         this.rememberTarget(batch, context.sessionId, path, current.trim() ? currentRevision : '')
@@ -228,7 +231,8 @@ export class LearningTools {
       const saved = readFileSync(file, 'utf8')
       if (saved !== content) throw new Error('Memory write did not persist the requested decision.')
       this.runtime.ledger.artifact(batch.id, { path, revision: fingerprint(saved), kind: 'memory' },
-        args.evaluation === 'new' ? undefined : `${path}:${evidence.join('|')}`)
+        args.evaluation === 'new' ? undefined : `${path}:${evidence.join('|')}`,
+        current === content ? 'unchanged' : existed ? 'updated' : 'created')
       if (batch.pipeline === 'reflector') this.appendLog({
         who: 'reflector', summary: `Decision ${args.evaluation}: ${Array.from(args.title).slice(0, 180).join('')}${Array.from(args.title).length > 180 ? '…' : ''}. Consult the decision and source evidence before applying.`,
         what: `${args.evaluation}: ${args.title}`, why: args.rationale,
@@ -345,8 +349,9 @@ export class LearningTools {
       if (args.mediaGaps && (batch.pipeline !== 'reflector' || !['partial', 'blocked'].includes(args.status))) {
         throw new Error('mediaGaps is only for reflector partial/blocked receipts.')
       }
-      // Mixed receipts retain their normal pending work, never a shortcut to parking.
-      const media = args.mediaGaps && !candidates.length && !resolutions.length && !reconciliations.length
+      // A retained artifact is unchanged learning, not new work. Still require
+      // this attempt's fresh read above and full persisted-effect verification below.
+      const media = args.mediaGaps && !candidates.length && !resolutions.length && reconciliations.every(r => r.outcome === 'retained')
         ? await verifyMediaGaps(this.runtime.sessions, this.runtime.projectId, batch, args.mediaGaps, context.signal) : undefined
       const success = args.status === 'applied' || args.status === 'no_change'
       batch = await this.runtime.inspectEffects(batch, true, success || !!media, context.signal)

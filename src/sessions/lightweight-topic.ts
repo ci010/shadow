@@ -15,6 +15,11 @@ export function sessionTopicSequence(state: SessionState): number {
   return 2 ** 48 + Number.parseInt(createHash('sha256').update(JSON.stringify([
     state.sessionId, state.name, state.focus ?? '', state.topic, state.generatedTitle,
     sessionTopic(state), state.completed ?? false, state.lastUserMessageAt,
+    // Revisit takeover cards once under the direct-reply evidence policy and
+    // once if a run covered a new request before its reply settled. This bit
+    // is a freshness hint only; later background finals must not cause churn.
+    ...(state.createdBySessionId && state.lastUserMessageAt && state.sessionId.startsWith('web:chat-')
+      ? ['direct-reply-v1', state.finalReplyTimes?.some(at => at >= state.lastUserMessageAt!) ?? false] : []),
   ])).digest('hex').slice(0, 12), 16) + 1
 }
 

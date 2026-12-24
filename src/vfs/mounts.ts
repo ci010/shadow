@@ -4,6 +4,7 @@ import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
 import { readSessionEditPatch } from './session-edit-patch.ts'
 import { SELF_EDIT_PATCH_ROUTE } from '../sessions/file-change-path.ts'
 import { sessionEdits, sessionFiles } from './session-edits.ts'
+import { resultCall, sessionCallView, unknownCoordinate } from './session-coordinate.ts'
 import { listRemoteFolderSkillResources } from '../skills/remote-folder.ts'
 import { discoverFolderSkills, folderSkillsSummary, readFolderSkillResource, type FolderSkillScope } from '../skills/folder.ts'
 import { delegationOwner } from '../sessions/execution-scope.ts'
@@ -31,7 +32,7 @@ import { join, resolve } from 'node:path'
 import { isNotFoundError } from '../utils/runtime.ts'
 import type { A2aSessions } from '../a2a/sessions.ts'
 import { WriteTool } from '../tools/filesystem.ts'
-import { formatSessionMessage, formatSessionHistory, shortPhysicalReference } from '../sessions/history-view.ts'
+import { formatSessionHistory, shortPhysicalReference } from '../sessions/history-view.ts'
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -134,17 +135,14 @@ export function createSessionsHandler(
         const coordinate = /^([1-9]\d*)\.([1-9]\d*)$/.exec(callId)
         const message = coordinate ? messages[Number(coordinate[1]) - 1] : undefined
         const call = message?.role === 'assistant' ? message.tool_calls?.[Number(coordinate![2]) - 1] : undefined
-        if (!call) throw new Error('Unknown tool call coordinate in physical session.')
+        if (!call) {
+          const pair = coordinate && resultCall(messages, Number(coordinate[1]))
+          throw new Error(unknownCoordinate + (pair?.hint ?? ' Copy an exact /c/ reference from /overview; only assistant calls have coordinates.'))
+        }
         callId = call.id
       }
-      const selected: string[] = []
-      for (const [index, message] of messages.entries()) {
-        const call = message.role === 'assistant' ? message.tool_calls?.find(call => call.id === callId) : undefined
-        if (call) selected.push(formatSessionMessage({ ...message, tool_calls: [call] }, index + 1).join('\n'))
-        if (message.role === 'tool' && message.tool_call_id === callId) selected.push(formatSessionMessage(message, index + 1).join('\n'))
-      }
-      if (!selected.length || !messages.some(message => message.role === 'assistant' && message.tool_calls?.some(call => call.id === callId))) throw new Error(`Unknown tool call ${JSON.stringify(callId)} in physical session ${match[1]}.`)
-      return [{ name: requested!, content: options?.content === false ? '' : `Physical Session ID: ${match[1]}; tool call: ${callId}\n\n${selected.join('\n\n')}` }]
+      const content = sessionCallView(messages, match[1], callId)
+      return [{ name: requested!, content: options?.content === false ? '' : content }]
     }
     const overview = !resolved?.endsWith('/full')
     const subpath = requested?.startsWith('remote:') ? requested : resolved?.replace(/\/(overview|full)$/, '')

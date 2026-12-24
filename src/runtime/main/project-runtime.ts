@@ -463,6 +463,9 @@ export async function createProjectRuntime(
   tools.register(new ReadTool(workspace, vfs, (id, path, start, lines, clipped) => {
     learningRuntime.reportOverviewPage(id, path, start, lines.length)
     efficiency.page(id, path, start, lines, clipped)
+  }, (ctx, path, lines) => {
+    if (ctx.projectId === project.id) stats.recall.signals.logPage(path, lines,
+      recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId))
   }))
   tools.register(
     new WriteTool(
@@ -1340,6 +1343,8 @@ export async function createProjectRuntime(
     identity,
     getProjectNodeInventory: id => id === project.id ? sessions.getNodeInventory() : undefined,
     getSkillsSummary: (admin, sessionId) => skills.getMetadataSummary(admin, sessionId) || '',
+    observeSkillHints: (ctx, names) => stats.recall.signals.record('skillHint', names,
+      recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId)),
     getAgentTypesSummary: () => agentTypes.getAgentTypesSummary(),
     getChannelCapabilities: (channel, chatId, address) => channels.getCapabilities(channel, chatId, address),
     isTrustedConversation: (channel, chatId, address) => channels.isTrustedConversation(channel, chatId, address),
@@ -1401,6 +1406,12 @@ export async function createProjectRuntime(
     memory,
     (sid) => sessions.getSessionState(sid)?.initiativeId ?? undefined,
     (entry, ctx) => stats.recallMemory(entry, 'automatic', recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId)),
+    (ctx, paths, events) => {
+      if (ctx.projectId !== project.id) return
+      const origin = recallOrigin(ctx.sessionId, ctx.inputSource, id => sessions.getSessionState(id), ctx.recallInputSessionId)
+      stats.recall.signals.record('wikiHint', paths, origin)
+      stats.recall.signals.record('logBrief', events, origin)
+    },
   ))
 
   const mcpManager = new McpManager(
@@ -1763,6 +1774,7 @@ export async function createProjectRuntime(
     bind: (context, binding) => importTool.bindProviderBrowser(context, binding),
   })
   const learningRuntime = new LearningRuntime(sessions, project.id, skills)
+  learningRuntime.ledger.signals = stats.recall.signals
   const discordLearning = new DiscordLearning({
     projectId: project.id, directory: resolve(integrationDirectory, 'learning'), runtime: discordIntegration,
     sessions, memory: memoryDomains, changed: () => realtime.invalidateIntegrations?.(),
@@ -2034,8 +2046,10 @@ export async function createProjectRuntime(
     return undefined
   }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId), {
     batches: pipeline => learningRuntime.ledger.profileBatches(pipeline),
-    encapsulation: window => learningRuntime.ledger.profileEncapsulation(window,
-      (entry, from, until) => stats.recall.skillReadBetween(entry, from, until), stats.complete),
+    diary: () => reflectionDiary.profile(),
+    reflection: window => learningRuntime.ledger.profileReflection(window, stats.complete),
+    encapsulation: window => learningRuntime.ledger.profileEncapsulation(window, stats.complete,
+      new Set(skills.availableSkills(false).map(skill => skill.meta.name))),
     schedule: (id, from, asOf) => scheduleActivity.summary(id, from, asOf),
     efficiency: (id, from, asOf) => efficiency.summary(id, from, asOf),
   })

@@ -121,6 +121,7 @@ export interface RuntimeProviderDeps {
   projectId?: string
   identity: IdentityManager
   getSkillsSummary: (admin: boolean, sessionId?: string) => string
+  observeSkillHints?: (ctx: SessionPromptContext, names: string[]) => void
   getAgentTypesSummary: () => string
   getNodeInventory?: () => NodeInventoryResponse | undefined
   /** Host must filter to folders bound to this project before returning. */
@@ -310,6 +311,17 @@ export function runtimeDiscoveryProvider(deps: RuntimeProviderDeps, virtualFs?: 
     async getPromptSection(ctx) {
       if (ctx.projectId !== deps.projectId) throw new Error('Runtime prompt project binding mismatch')
 
+      // Observe only metadata selected for runtime composition, before prompt
+      // deduplication. Do not count catalog discovery as a Skill body read.
+      const skillSummary = (admin: boolean, sessionId?: string) => {
+        const text = deps.getSkillsSummary(admin, sessionId)
+        if (ctx.runtimePrompt && deps.observeSkillHints) {
+          const names = [...text.matchAll(/^\s*<skill name="([a-z0-9-]+)">/gm)].map(match => match[1])
+          deps.observeSkillHints(ctx, names)
+        }
+        return text
+      }
+
       // First-class ToolSet mode: each active ToolSet contributes its own dynamic `# Information`
       // facts (shell environment, device inventory & attachments, skills, delegation targets) and
       // filters the Virtual resources catalog to VFS prefixes owned by active ToolSets.
@@ -319,7 +331,7 @@ export function runtimeDiscoveryProvider(deps: RuntimeProviderDeps, virtualFs?: 
           virtualFs,
           getNodeInventory: deps.getNodeInventory,
           getProjectNodeInventory: deps.getProjectNodeInventory,
-          getSkillsSummary: deps.getSkillsSummary,
+          getSkillsSummary: skillSummary,
           getAgentTypesSummary: deps.getAgentTypesSummary,
           getActiveSubagents: deps.getActiveSubagents,
         }, compact)
@@ -369,7 +381,7 @@ export function runtimeDiscoveryProvider(deps: RuntimeProviderDeps, virtualFs?: 
         ? allowedSubagentModes(ctx.mode ?? ctx.agent.defaultMode, !!ctx.parentSessionId) : []
       const lines: string[] = []
       if (ctx.agent.skills !== false) {
-        const skillsSummary = capabilityDiscovery(deps.getSkillsSummary(ctx.admin ?? false, ctx.sessionId), ctx)
+        const skillsSummary = capabilityDiscovery(skillSummary(ctx.admin ?? false, ctx.sessionId), ctx)
         if (skillsSummary) lines.push(skillsSummary, '')
       }
 

@@ -5,12 +5,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 
 import type { RecallOrigin } from './recall-origin.ts'
+import { LearningSignals } from './learning-signals.ts'
 
 type Kind = 'skill' | 'active' | 'automatic'
 interface Event { id: string; day: string; entry: string; source: Kind; version?: 2; origin?: RecallOrigin }
 
 /** A metadata-only rebuild source. The UI and virtual mounts never read it. */
 export class RecallIndex {
+  readonly signals: LearningSignals
   constructor(private db: DatabaseSync, private journal?: string) {
     db.exec(`CREATE TABLE IF NOT EXISTS skill_recall (skill_path TEXT PRIMARY KEY, reads INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS memory_recall (day TEXT NOT NULL, entry TEXT NOT NULL, source TEXT NOT NULL,
@@ -20,6 +22,7 @@ export class RecallIndex {
       CREATE TABLE IF NOT EXISTS memory_recall_v2 (day TEXT NOT NULL, entry TEXT NOT NULL, source TEXT NOT NULL,
         reads INTEGER NOT NULL, PRIMARY KEY(day,entry,source));
       CREATE TABLE IF NOT EXISTS recall_cursor (id INTEGER PRIMARY KEY CHECK(id=1), offset INTEGER NOT NULL);`)
+    this.signals = new LearningSignals(db)
     // Upgrade once: replay the metadata journal, not sessions. Existing lifetime
     // counters retain their own event guard; day evidence has an independent key.
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_read_day'").get()) {
@@ -36,8 +39,13 @@ export class RecallIndex {
   record(entry: string, source: Kind, origin: RecallOrigin = 'unknown') {
     const event: Event = { id: randomUUID(), entry, source, version: 2, origin, day: new Date().toISOString().slice(0, 10) }
     // Leading separator isolates an interrupted previous append; no prompt or arguments enter this file.
-    if (this.journal) appendFileSync(this.journal, `\n${JSON.stringify(event)}\n`, { mode: 0o600 })
-    this.apply(event)
+    try {
+      if (this.journal) appendFileSync(this.journal, `\n${JSON.stringify(event)}\n`, { mode: 0o600 })
+      this.apply(event)
+    } catch (error) {
+      this.signals.failed()
+      throw error
+    }
   }
   private apply(event: Event) {
     this.db.exec('BEGIN IMMEDIATE')

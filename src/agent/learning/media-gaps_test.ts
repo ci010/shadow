@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fingerprint } from './ledger.ts'
 import type { ChatMessage } from '../../providers/provider.ts'
 import { physicalSessionId } from '../../sessions/session-identity.ts'
 import { formatSessionHistory } from '../../sessions/history-view.ts'
@@ -241,3 +244,45 @@ test('empty overview needs no fabricated reads during media recovery', async () 
   await runtime.run('reflector', signal())
   assert.equal(runtime.ledger.cursor(f.source), 1)
 }))
+
+for (const outcome of ['retained', 'superseded']) {
+  test(`focused ask image retry after Wiki advancement (${outcome})`, async () => withTempWorkspace(async workspace => {
+    const f = fixture(workspace), { runtime } = f
+    const path = 'topics/diagnostic-correction.md', file = join(workspace, 'memory', path)
+    const { physicalId, sessionId } = f.source
+    f.messages[2].name = 'ask'
+    const batch = runtime.ledger.create('reflector', [f.source], [])
+    f.start(batch.id, 'one')
+    const tools = new LearningTools(runtime)
+    await tools.memory.execute({ action: 'save_wiki', path, revision: '', content: '# Diagnostic correction\nCheck the actual source.',
+      summary: 'Check the source before drawing conclusions.', wikiEvidence: [{ sessionId, physicalId, offset: 0, end: 1 }] }, context('one'))
+    await tools.result.execute(f.result([f.second]), context('one'))
+    runtime.ledger.complete(batch.id)
+    const original = await readFile(file, 'utf8'), current = original + '\nAdditional evidence.\n'
+    await writeFile(file, current)
+    const entry = { path: `memory/${path}`, outcome, priorRevision: fingerprint(original), currentRevision: fingerprint(current), reason: 'Reviewed later evidence.' }
+    f.onRun(async attempt => {
+      const ctx = context(attempt)
+      runtime.reportOverviewPage(attempt, `v:sessions/${physicalId}/full`, 8, 2)
+      const submit = () => tools.result.execute({ ...f.result([f.second]), artifactReconciliations: [entry] }, ctx)
+      await assert.rejects(submit(), /fresh read_wiki/)
+      await tools.memory.execute({ action: 'read_wiki', path }, ctx)
+      for (const drift of [current + 'drift', original]) {
+        await writeFile(file, drift)
+        await assert.rejects(submit(), /changed after writing/)
+      }
+      await writeFile(file, current)
+      await submit()
+    })
+    await assert.rejects(runtime.run('reflector', signal()), /partial:/)
+    const ledger = new LearningRuntime(f.sessions, 'a').ledger
+    const saved = ledger.batch(batch.id)
+    assert.equal(ledger.profileBatches('reflector')[0].parked, outcome === 'retained')
+    assert.equal(saved.attempts.length, 2)
+    assert.equal(saved.artifacts[0].revision, entry.priorRevision)
+    assert.deepEqual(saved.artifactReconciliations, [entry])
+    assert.equal(await readFile(file, 'utf8'), current)
+    assert.equal(saved.events.length, 1)
+    assert.equal(ledger.cursor(f.source), 0)
+  }))
+}

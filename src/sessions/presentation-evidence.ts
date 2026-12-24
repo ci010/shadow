@@ -1,4 +1,9 @@
-import type { SessionState, SessionStore } from './session-store.ts'
+import { parseFinalReplyTimes, type SessionState, type SessionStore, type StoredMessage } from './session-store.ts'
+import { isRuntimeContextEvent } from './runtime-context-contract.ts'
+import type { ChatMessage } from '../providers/provider.ts'
+import { parseResponseContext } from './response-context.ts'
+import { parseTokenUsage } from './usage.ts'
+import { z } from 'zod'
 import { hasTruncatedLegacyHistory, physicalSessionId } from './session-identity.ts'
 import type { PresentationSource } from '../projects/presentation-contract.ts'
 import { isLightweightTopic } from './lightweight-topic.ts'
@@ -24,6 +29,81 @@ function directWebText(record: Record<string, unknown>, sessionId: string): stri
   return input.text.split('\n\n<workflow-reference-context>', 1)[0]
 }
 
+// usageProvider writes this between the user/tool results and each model
+// response. Permit successful accounting only, never a mixed message/event.
+const ms = z.number().finite().nonnegative()
+const modelUsage = z.object({
+  type: z.literal('model_usage'), id: z.string().uuid(), sessionId: z.string(), timestamp: z.string().datetime(),
+  model: z.string().optional(), provider: z.string().optional(), outcome: z.literal('success'),
+  usage: z.unknown().refine(value => value === null || !!parseTokenUsage(value)),
+  durationMs: ms, firstDispatchMs: ms.optional(), queueMs: ms.optional(), firstTextMs: ms.optional(),
+  textObservation: z.enum(['tool_only', 'stream_text', 'stream_no_text', 'nonstream', 'unknown']),
+  attempts: z.array(z.object({
+    outcome: z.enum(['success', 'failure', 'cancelled']), durationMs: ms, mode: z.enum(['stream', 'nonstream']).optional(),
+    firstTextMs: ms.optional(), headersMs: ms.optional(), firstToolMs: ms.optional(), maxTextGapMs: ms.optional(),
+    generationMs: ms.optional(), outputTokens: z.number().int().nonnegative().optional(),
+  }).strict()).optional(),
+}).strict()
+
+// BaseSession writes decision_input before starting a user message (not a
+// steer), direct_input on its persisted body and finalReplyTimes only after
+// accepting a final card. No single one of those identifies a direct reply.
+// Follow only one uninterrupted, same-segment user-origin inference chain.
+function directReplyReader(sessionId: string, finals: Set<string>) {
+  let decision: Pick<NonNullable<StoredMessage['direct_input']>, 'id' | 'at' | 'text'> | undefined
+  let turn: { start: number; id?: string; iteration: number; pending: Set<string> } | undefined
+  return (record: Record<string, unknown>, human: boolean): string | undefined => {
+    if (isRuntimeContextEvent(record as unknown as ChatMessage)) return
+    const previous = decision
+    decision = undefined
+    const current = turn
+    turn = undefined // Every unknown record, including callbacks and hidden inputs, breaks continuity.
+    if (record.decision_input && Object.keys(record).length === 1) {
+      decision = record.decision_input as typeof previous
+      return
+    }
+    const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN
+    if (human) {
+      const input = record.direct_input as NonNullable<StoredMessage['direct_input']>
+      if (previous && previous.id === input.id && previous.at === input.at && previous.text === input.text
+        && (record.name === undefined || record.name === 'web-user')
+        && !record.channel_receipt && !record.channel_input_id && at >= Date.parse(input.at)) {
+        turn = { start: at, iteration: 0, pending: new Set() }
+      }
+      return
+    }
+    if (!current) return
+    if (record.type === 'model_usage' && record.sessionId === sessionId && !current.pending.size
+      && at >= current.start && modelUsage.safeParse(record).success) {
+      turn = current
+      return
+    }
+    if (record.role === 'tool' && typeof record.tool_call_id === 'string' && current.pending.delete(record.tool_call_id)) {
+      turn = current
+      return
+    }
+    if (!record.role && current.pending.size && Object.keys(record).length === 1 && record.file_change) {
+      turn = current
+      return
+    }
+    if (record.role !== 'assistant' || record.name || current.pending.size || !(at >= current.start)) return
+    const context = parseResponseContext(record.responseContext)
+    if (context?.source.kind !== 'user' || !context.userInvolved || !/^[0-9a-f]{12}$/.test(context.turnId)
+      || (current.id && current.id !== context.turnId) || context.responseId !== `${context.turnId}:${current.iteration}`) return
+    const calls = record.tool_calls
+    if (calls !== undefined && !Array.isArray(calls)) return
+    if (calls?.length) {
+      for (const call of calls) {
+        if (typeof call?.id !== 'string' || !call.id || current.pending.has(call.id)) return
+        current.pending.add(call.id)
+      }
+      turn = { ...current, id: context.turnId, iteration: current.iteration + 1 }
+      return
+    }
+    if (typeof record.timestamp === 'string' && finals.has(record.timestamp) && typeof record.content === 'string') return record.content
+  }
+}
+
 /** The same live source must be admissible for selection, evidence and commit. */
 export function isPresentationTopic(state: SessionState, projectId: string | undefined): boolean {
   return !!projectId && state.projectId === projectId && state.sessionId.startsWith('web:chat-')
@@ -38,29 +118,32 @@ export function isPresentationTopic(state: SessionState, projectId: string | und
  * Legacy untagged user records are omitted rather than promoted to human authority.
  */
 export async function readPresentationEvidence(store: Pick<SessionStore, 'readSessionLog'>, state: SessionState,
-  signal: AbortSignal): Promise<{ sources: PresentationSource[]; partial: boolean }> {
+  signal: AbortSignal): Promise<{ sources: PresentationSource[]; partial: boolean; takeover?: true }> {
   if (!isPresentationTopic(state, state.projectId)) return { sources: [], partial: true }
   const selected: PresentationSource[] = []
+  const finals = state.createdBySessionId ? new Set(parseFinalReplyTimes(state.finalReplyTimes)) : undefined
   let partial = state.segmentIndex >= 8, scanned = 0
   const first = Math.max(0, state.segmentIndex - 7)
   for (let segment = first; segment <= state.segmentIndex; segment++) {
     const physicalId = physicalSessionId(state, segment)
     let index = 0
-    for await (const record of store.readSessionLog(physicalId)) {
+    const reply = finals ? directReplyReader(state.sessionId, finals) : undefined
+    // A silently skipped malformed record might have been a turn boundary.
+    for await (const record of store.readSessionLog(physicalId, finals?.size ? { strict: true } : undefined)) {
       signal.throwIfAborted()
       const id = `record:${index++}`
       if (++scanned > 20000) { partial = true; break }
-      if (record.name && String(record.name).startsWith('__')) continue
+      const hidden = record.name && String(record.name).startsWith('__')
       let kind: PresentationSource['kind'] | undefined
       let text = ''
-      if (state.createdBySessionId) {
-        // No takeover timestamp is persisted. Require per-record provenance
-        // even after the first human turn, never a textual sender imitation.
-        if (record.role !== 'user') continue
-        text = directWebText(record, state.sessionId) ?? ''
-        if (!text) { partial = true; continue }
-        kind = 'human'
-      } else if (record.role === 'user') {
+      if (reply) {
+        const human = !hidden && record.role === 'user' ? directWebText(record, state.sessionId) : undefined
+        const report = reply(record, !!human?.trim())
+        if (human) { kind = 'human'; text = human }
+        else if (report) { kind = 'assistant'; text = report }
+        else if (record.role === 'user' && !hidden) partial = true
+      } else if (hidden) continue
+      else if (record.role === 'user') {
         const content = record.content
         // Only a separate runtime-written human sender envelope establishes participation.
         if (!Array.isArray(content) || content[0]?.type !== 'text') continue
@@ -93,5 +176,5 @@ export async function readPresentationEvidence(store: Pick<SessionStore, 'readSe
     }
     if (scanned > 20000) break
   }
-  return { sources: selected, partial }
+  return state.createdBySessionId ? { sources: selected, partial, takeover: true } : { sources: selected, partial }
 }

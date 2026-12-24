@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { RecallIndex } from '../../sessions/recall-index.ts'
 import { AutomationProfileService } from '../../cron/profile.ts'
 import type { CronService } from '../../cron/service.ts'
 import type { SessionManager } from '../../sessions/session-manager.ts'
@@ -7,7 +9,11 @@ import { withTempWorkspace } from '../../testing/workspace.ts'
 import { createStatsHandler } from '../../vfs/stats.ts'
 import { LearningLedger, type LearningLog } from './ledger.ts'
 
-test('encoded stats path separates touched receipts from mature target cohorts and never discloses names', async () => {
+test('encoded stats path separates touched receipts from mature target cohorts and never discloses names', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const { signals } = new RecallIndex(db)
+  db.prepare('INSERT INTO skill_read_day VALUES (?,?)').run('private-target', '2026-12-15')
   await withTempWorkspace(async root => {
     const ledger = new LearningLedger(root, 'p')
     const log = { id: 'private-event', path: 'memory/events/sample.jsonl', origin: 'private-origin', who: 'private-author',
@@ -41,12 +47,10 @@ test('encoded stats path separates touched receipts from mature target cohorts a
     attempt('2026-12-21', 'b', [{ ...wiki, path: 'unrecognized' }])
     attempt('2026-12-21', 'b', [], true)
     const sessions = { listHistoryStates: async () => states, getAutomationUsage: async () => ({ trackedSessions: 0 }) } as unknown as SessionManager
-    const queries: string[][] = []
+    ledger.signals = signals
     const profiles = new AutomationProfileService({ listJobs: () => [] } as unknown as CronService, sessions, 'p', undefined,
       () => Date.parse('2026-12-22T12:00:00Z'), id => ledger.outcome(id), {
-        encapsulation: window => ledger.profileEncapsulation(window, (entry, from, until) => {
-          queries.push([entry, from, until]); return from === '2026-12-15'
-        }, false),
+        encapsulation: window => ledger.profileEncapsulation(window, false, new Set(['private-target'])),
       })
     const { read } = createStatsHandler(sessions, () => ({ assertActor() {} }) as never, { projectId: 'p' } as never, profiles)
     const raw = await read('automations/learning%3Aencapsulator', { projectId: 'p', signal: new AbortController().signal } as never)
@@ -56,9 +60,11 @@ test('encoded stats path separates touched receipts from mature target cohorts a
     assert.equal(result.lastDiscovery.offered, 8)
     assert.deepEqual(result.inputByOrigin, { reflectorLog: 1, retainedLog: 1, wikiSnapshot: 0, wikiRevision: 1, unknown: 1 })
     assert.deepEqual([result.skillReceipts, result.uniqueSkillTargets, result.revisedTargets, result.repeatedRevisions, result.unanchoredSkillReceipts], [3, 1, 1, 1, 1])
-    assert.deepEqual(queries, [['private-target', '2026-12-15', '2026-12-22'], ['private-target', '2026-11-22', '2026-12-22']])
-    assert.deepEqual(result.recalledWithin7d, { anchorFromDay: '2026-12-14', anchorUntilDayExclusive: '2026-12-15', eligibleTargets: 1, observedTargets: 1 })
-    assert.equal(result.recalledWithin30d.observedTargets, 0)
+    assert.deepEqual(result.recalledWithin7d, { anchorFromDay: '2026-12-14', anchorUntilDayExclusive: '2026-12-15', eligibleTargets: 1, observedTargets: 1,
+      meanFirstReadDays: 1, hints: null, knownGap: true })
+    assert.deepEqual(result.recalledWithin30d, { anchorFromDay: '2026-11-21', anchorUntilDayExclusive: '2026-11-22', eligibleTargets: 1, observedTargets: 1,
+      meanFirstReadDays: 24, hints: null, knownGap: true })
+    assert.equal(result.skillPath.inPublicCatalogNow, 1)
     assert.equal(result.indexCoverage, 'partial')
   })
 })

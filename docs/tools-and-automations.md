@@ -348,10 +348,26 @@ role and actual image part; plain placeholder text is not sufficient. A retry
 can check the exact `/full` ranges first. Two matching reports with observed
 complete focused reads on retry, no new writes, no outstanding Wiki candidate
 or unresolved audit failure can park the batch before a third automatic attempt.
+A changed Wiki revision does not by itself prevent this: the worker must reread
+the current Wiki in the same attempt, attest that every reconciled effect is
+retained, and pass host verification against the actual current content. Superseded
+or drifting revisions cannot take this shortcut. Ask result placeholders remain
+text, not access to the underlying screenshot. Only a separately available,
+authorized original may be inspected; no new media access is granted.
 Any later success requires observed coverage of the assigned nonempty overview
 ranges in that attempt, plus the usual review and verification. A text read is
 not proof of image understanding. No media payload is copied to the ledger. Existing automatic retry caps stay in
 force; lifting per-attempt budgets does not authorize bulk retries.
+
+A `v:sessions/…/c/<message>.<call>` coordinate names the assistant request, not
+the tool result. When a result number was used by mistake, the VFS can suggest
+an unambiguous paired request. A learning audit can correct that specific error
+only after checking the allowed physical source and validating subsequent
+complete pages of the actual paired call (use explicit `offset` and `limit`).
+For legacy encapsulation with only a logical source, this also requires a
+matching same-batch physical `/full` view. A neighboring event, a failure on
+another resource or a permission error cannot satisfy the check. No historical
+receipt is rewritten or automatically retried by the upgrade.
 
 Writers need separate read, validated-write and learning_result/final stages and
 are not one-shot. Exhaustion may leave partial effects, which are retained for
@@ -1441,6 +1457,43 @@ The UTC half-open window is `[asOf - period, asOf)`. Run counts use exact persis
 
 `executionOutcomes` is independent of `learningOutcomes` (one receipt per attempt, or unknown), and of organizer outcomes including committed partial runs. `runs` retains the legacy mixed status for compatibility. `learningBatches` joins selected attempts to distinct non-excluded Project ledger batches; it reports their current acknowledgement, retry/recovery and saved artifact, event and evaluation counts. Recovered means acknowledged after more than one attempt. These are current snapshots of batches touched in the period, not a count of new files, publications or successful reuse. A file updated in two batches can count twice. Backlog is current across all dates, with parked included in pending. Counts across overlapping periods are not additive.
 
+`v:stats/automations/learning%3Areflector` adds `reflection`. For touched batches,
+`memoryReceipts` counts the final saved revision per path per batch, including
+unfinished writes. `writes` classifies those receipts by observed create/update,
+exact-content replay or unknown (including historical records). It isn't a count
+of every edit. `uniqueTargets`, `revisedTargets` and `repeatedRevisions` use standard
+Wiki paths including decisions. `decisionEvaluations` counts stored evaluations,
+not confirmed user corrections. `unanchoredReceipts` lack a supported path or a
+completed, acknowledged attempt timestamp.
+
+Both `reflection` (Wiki path) and `encapsulation` (Skill name) use the mature
+7/30-day cohorts described below. `meanFirstReadDays` averages UTC day offsets only
+for targets with an observed active read. `hints` compares hint selection and
+active reads for those exact targets over their respective follow-up dates;
+it is null for empty or insufficiently instrumented cohorts. For identifiable
+reflection events, `logRecalledWithin7d` and `logRecalledWithin30d` use event IDs
+and the same follow-up rule. These fields are null for nonempty samples without
+full instrumentation: unlike Wiki and Skill reads there is no older active log
+read index. `knownGap` flags incomplete indexing or known collection failures
+on the targets' follow-up dates, not guaranteed completeness.
+
+For faster diagnosis `reflection.wikiPath`, `reflection.logPath` and
+`encapsulation.skillPath` compare **current touched** targets over the UTC dates
+intersecting the rolling window, not the older cohorts. `hintOnly`, `readOnly`,
+`both` and `neither` are distinct targets. Wiki hints are selected keyword paths,
+Skill hints are core/recent metadata selected before final prompt filtering, and
+log briefs are selected by the runtime memory provider. Active reads are initial
+Wiki/Skill body reads or complete lines of identifiable event logs returned by
+ReadTool. Search results, folder resources and previews aren't body reads.
+`inPublicCatalogNow` is a current non-admin Skill name match only. These signals
+are not proof of prompt delivery, ordering, causal use, or correctness.
+
+Only ordinary-conversation provenance qualifies for these recall comparisons.
+Supplemental diagnostics store day-level digests and write classifications in
+Project stats, not content, raw identifiers or prompt text. Data older than 65
+UTC days is pruned on subsequent writes. Check `signalsSince` and `partial`:
+there is no backfill of new signals from transcripts after upgrade or rebuild.
+
 `v:stats/automations/learning%3Aencapsulator` adds `encapsulation`:
 
 - `lastDiscovery`, when present, is the latest pre-selection snapshot in this runtime, independent of the requested window. It counts distinct eligible inputs and the subset offered (at most eight), not the number actually assigned. Selection may prefer a pending retry. Reading statistics doesn't scan the Wiki.
@@ -1867,8 +1920,29 @@ off by default. It does not consult the user's read receipts. Messages newly
 admitted to an existing conversation are eligible; forwarded and internal inputs,
 assistant replies, and historical records without direct-admission provenance are not.
 
-Each run handles up to eight batches of up to twelve messages, one batch per
-conversation segment, starting with segments that have waited longest. Each batch
+A normal run handles up to eight batches of up to twelve messages, one batch per
+conversation segment, starting with the least recently consumed segments. On a full
+batch, a bounded lookahead (64 records) can detect another input without consuming
+it. After eight batches, the host checks at most three more segment prefixes (up to
+record 256, not 256 records past a long cursor). It may process up to two extra
+complete batches, in order, only when the next batch contains a trusted admission
+at least 24 hours old. It never jumps a fresh batch. Explicit job execution limits,
+request/tool limits or timeout prevent expansion. Pending recovery keeps its original
+range and takes precedence. No timer or saved schedule is changed.
+
+`v:stats/automations/default%3Areflection-diary-v1` includes `diary` only after a run
+finishes in the current process. This snapshot is independent of the rolling period.
+`pendingMessages` and `pendingSegments` cover observed, deduplicated inputs not yet
+saved in the diary. Check `pendingLowerBound`, `probeStop` and segment counts: zero
+with incomplete coverage does **not** rule out a backlog. `oldestPendingAgeMs` is
+measured at `finishedAt`; `processingLagMs` is the maximum admission-to-save lag of
+newly saved inputs. Unknown ages are null. `notesWritten`, `emptySubmissions` and
+`profileChanges` distinguish notes, empty batches and actual profile additions;
+`profileChangesLowerBound` marks uncertain appends. Recovery doesn't recount saved
+notes. Base/hard limit flags describe completed batches, not work still waiting.
+Reading this view never scans the diary or message history for pending inputs.
+
+Each batch
 starts with timestamped previews. Its dedicated continuation can read only truncated text
 from those batch references, not arbitrary conversation history. The host appends
 an entry to the Project's `memory/reflection-diary.json` only after a successful

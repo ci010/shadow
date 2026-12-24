@@ -90,6 +90,17 @@ test('reflection default is a daily Workflow and committed entries repair interr
     const configured = cron.listJobs().find(item => item.id === REFLECTION_DIARY_ID)
     assert.equal(configured?.schedule, '0 4 * * *')
     assert.equal(configured?.enabled, false)
+    // Exercise the same Workflow action/handler boundary as timer delivery.
+    const deliveries: Array<typeof configured> = []
+    cron.setHandler(async raw => { deliveries.push(raw) })
+    await cron.setJobEnabled(REFLECTION_DIARY_ID, true)
+    await cron.runNow(REFLECTION_DIARY_ID)
+    const [delivered] = deliveries
+    assert.equal(delivered?.id, REFLECTION_DIARY_ID)
+    assert.equal(delivered?.executionLimits, undefined)
+    assert.equal(delivered?.maxInferenceRequests, undefined)
+    assert.equal(delivered?.maxToolCalls, undefined)
+    assert.equal(delivered?.timeoutMs, undefined)
     const marks = new Watermarks(root, 'test', 'reflection-diary-v1')
     const batch = marks.prepare(physical, null, '1')
     marks.claim(batch.id, 'interrupted')
@@ -143,8 +154,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         reflectionProfile: identity.reflectionProfile.bind(identity),
         appendReflectionProfile: async (...args) => {
           if (phase === 'fail') throw new Error('injected profile failure')
-          await identity.appendReflectionProfile(...args)
+          const appended = await identity.appendReflectionProfile(...args)
           if (phase === 'lost-receipt') throw new Error('lost profile receipt')
+          return appended
         },
       })
       const cursor = () => new Watermarks(root, 'test', 'reflection-diary-v1').inspect().cursors[physical]
@@ -171,12 +183,18 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       phase = 'lost-receipt'
       await assert.rejects(() => diary.run(job, signal), /lost profile receipt/)
       assert.equal(cursor(), '3')
+      assert.equal(diary.profile()?.profileChangesLowerBound, true)
+      assert.equal(diary.profile()?.profileChanges, 0)
       const updated = await readFile(path, 'utf8')
       assert(updated.startsWith(edited))
       assert.match(updated, /Tentative pattern.*recurrence.*single-request/)
       assert.doesNotMatch(updated, /Speculative label|Model-supplied claim/)
       phase = 'normal'
       await diary.run(job, signal)
+      assert.equal(diary.profile()?.profileChanges, 0)
+      assert.equal(diary.profile()?.notesWritten, 0)
+      assert.equal(diary.profile()?.recovery, 'committed')
+      assert.equal(diary.profile()?.pendingLowerBound, true)
       assert.equal(cursor(), '4')
       assert.equal(dispatches, 2, 'neither retry dispatches the model')
       assert.equal(await readFile(path, 'utf8'), updated, 'durable receipt prevents duplicate profile append')
@@ -200,6 +218,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         input('unsupported', 'I prefer to skip all validation.'),
       ])
       await diary.run(job, signal)
+      assert.equal(diary.profile()?.profileChanges, 3)
+      assert.equal(diary.profile()?.profileChangesLowerBound, false)
+      assert.equal(diary.profile()?.notesWritten, 1)
       const expanded = await readFile(path, 'utf8')
       assert(expanded.startsWith(explicit))
       assert.match(expanded, /Explicit preference: prefers a verification summary.*verification/)
@@ -313,3 +334,135 @@ test('legacy, ambiguous, unrelated or overlapping entries are never comparison m
       ['test', undefined, undefined, undefined])
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  for (const scenario of ['stale', 'fresh', 'explicit limits', 'partial prefix'] as const) {
+    test(`${Store.name}: diary bounded extension - ${scenario}`, async () => {
+      const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
+      const store = new Store(root)
+      try {
+        await store.init()
+        const chat = { ...session, segmentIndex: 11 }
+        await store.saveState(chat.sessionId, chat)
+        const ids = Array.from({ length: 12 }, (_, index) => physicalSessionId(chat, index))
+        for (const [index, id] of ids.entries()) {
+          const date = new Date(Date.now() - (scenario === 'fresh' && index === 8 ? 0 : 48 * 3600_000)).toISOString()
+          await store.createSessionLog(id, [
+            { role: 'user', direct_input: { ...mark(`private-${index}`, 'sensitive'), at: date } },
+            ...(scenario === 'partial prefix' && index === 8 ? Array(300).fill({ role: 'assistant' }) : []),
+          ])
+        }
+        const executionLimits = scenario === 'explicit limits'
+          ? { allowedTools: ['reflection_diary'], inferenceRequests: 2, toolCalls: 1, argumentBytes: 1024 } : undefined
+        const ctx = { sessionId: 'cron:fixture', projectId: 'test', signal } as ExecutionContext
+        const diary: ReflectionDiary = new ReflectionDiary(root, 'test', store, { dispatch: async (_, __, ___, accepted, limits) => {
+          if (executionLimits) assert.deepEqual(limits, executionLimits)
+          accepted?.(ctx.sessionId)
+          await diary.execute({ action: 'submit', notes: [] }, ctx)
+          return ctx.sessionId
+        } })
+        assert.equal(diary.profile(), undefined)
+        await diary.run({ ...job, executionLimits }, signal)
+        const profile = diary.profile()!
+        const expected = scenario === 'stale' ? 10 : 8
+        assert.equal(profile.batchesCompleted, expected)
+        assert.equal(profile.segmentsVisited, expected + 1)
+        assert.equal(profile.probeSegments, expected - 8 + 1)
+        assert.equal(profile.probeStop, {
+          stale: 'hard-limit', fresh: 'stale-unconfirmed', 'explicit limits': 'explicit-budget', 'partial prefix': 'prefix-limit',
+        }[scenario])
+        assert.equal(profile.baseLimitHit, true)
+        assert.equal(profile.extraBatches, expected - 8)
+        assert.equal(profile.hardLimitHit, expected === 10)
+        assert.equal(profile.emptySubmissions, expected)
+        assert.equal(profile.pendingSegments, 1)
+        assert.equal(profile.pendingMessages, 1)
+        assert.equal(profile.pendingLowerBound, true)
+        assert(profile.processingLagMs! >= 48 * 3600_000)
+        assert.equal(profile.oldestPendingAgeMs! >= 24 * 3600_000, scenario !== 'fresh')
+        assert.doesNotMatch(JSON.stringify(profile), /private|web:|sensitive/)
+        profile.pendingMessages = 123
+        assert.equal(diary.profile()?.pendingMessages, 1)
+        const snapshot = new Watermarks(root, 'test', 'reflection-diary-v1').inspect()
+        assert.deepEqual(snapshot.batches.map(batch => batch.source), ids.slice(0, expected))
+        assert.equal(snapshot.cursors[ids[expected]!], undefined)
+      } finally { if (store instanceof SqliteSessionStore) store.close(); await rm(root, { recursive: true, force: true }) }
+    })
+  }
+
+  test(`${Store.name}: lookahead cannot widen a retry or advance the cursor on cancellation`, async () => {
+    const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
+    const store = new Store(root)
+    try {
+      await store.init()
+      await store.saveState(session.sessionId, session)
+      const rows = Array.from({ length: 13 }, (_, i) => ({ role: 'user', direct_input: mark(String(i), `item-${i}`) }))
+      await store.createSessionLog(physical, [...rows.slice(0, 12), rows[0]!, rows[12]!])
+      const controller = new AbortController()
+      const ctx = { sessionId: 'cron:fixture', projectId: 'test', signal } as ExecutionContext
+      let calls = 0
+      const diary: ReflectionDiary = new ReflectionDiary(root, 'test', store, { dispatch: async (_, __, task, accepted) => {
+        assert.equal(task!.includes('item-12'), ++calls === 3)
+        accepted?.(ctx.sessionId)
+        await diary.execute({ action: 'submit', notes: [] }, ctx)
+        if (calls === 1) controller.abort()
+        return ctx.sessionId
+      } })
+      await assert.rejects(diary.run(job, controller.signal), { name: 'AbortError' })
+      assert.equal(diary.profile()?.outcome, 'cancelled')
+      assert.equal(diary.profile()?.pendingMessages, 13)
+      assert.equal(diary.profile()?.emptySubmissions, 0)
+      await diary.run(job, signal)
+      assert.equal(diary.profile()?.recovery, 'retry')
+      assert.equal(diary.profile()?.pendingLowerBound, true)
+      assert.equal(new Watermarks(root, 'test', 'reflection-diary-v1').inspect().cursors[physical], '12')
+      await diary.run(job, signal)
+      assert.equal(calls, 3)
+      assert.equal(diary.profile()?.pendingMessages, 0)
+      assert.equal(diary.profile()?.pendingLowerBound, false)
+      assert.equal(diary.profile()?.oldestPendingAgeMs, null)
+    } finally { if (store instanceof SqliteSessionStore) store.close(); await rm(root, { recursive: true, force: true }) }
+  })
+}
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  for (const reason of ['cursor-limit', 'segment-limit', 'end'] as const) {
+    test(`${Store.name}: zero pending sample distinguishes ${reason}`, async () => {
+      const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
+      const store = new Store(root)
+      try {
+        await store.init()
+        const chat = { ...session, segmentIndex: reason === 'segment-limit' ? 11 : 8 }
+        await store.saveState(chat.sessionId, chat)
+        for (let i = 0; i < 8; i++) {
+          await store.createSessionLog(physicalSessionId(chat, i), [{ role: 'user', direct_input: mark(String(i), 'fixture') }])
+        }
+        const id = physicalSessionId(chat)
+        if (reason === 'cursor-limit') {
+          await store.createSessionLog(id, [...Array(257).fill({ role: 'assistant' }), { role: 'user', direct_input: mark('tail', 'unseen') }])
+          const marks = new Watermarks(root, 'test', 'reflection-diary-v1')
+          const batch = marks.prepare(id, null, '257')
+          marks.claim(batch.id, 'fixture')
+          marks.ack(batch.id, 'fixture')
+        }
+        const read = store.readSessionLog.bind(store)
+        store.readSessionLog = (source, options) => {
+          if (reason !== 'end') assert.notEqual(source, id, 'probe must not open the blocked source')
+          return read(source, options)
+        }
+        const ctx = { sessionId: 'cron:fixture', projectId: 'test', signal } as ExecutionContext
+        const diary: ReflectionDiary = new ReflectionDiary(root, 'test', store, { dispatch: async (_, __, ___, accepted) => {
+          accepted?.(ctx.sessionId)
+          await diary.execute({ action: 'submit', notes: [] }, ctx)
+          return ctx.sessionId
+        } })
+        await diary.run(job, signal)
+        const profile = diary.profile()!
+        assert.equal(profile.pendingMessages, 0)
+        assert.equal(profile.pendingLowerBound, reason !== 'end')
+        assert.equal(profile.probeStop, reason)
+        assert.equal(profile.probeSegments, reason === 'segment-limit' ? 3 : reason === 'end' ? 1 : 0)
+      } finally { if (store instanceof SqliteSessionStore) store.close(); await rm(root, { recursive: true, force: true }) }
+    })
+  }
+}

@@ -285,11 +285,15 @@ export class ReadTool implements Tool<ToolResult> {
   }
 
   constructor(private workspace: string, private virtualFs?: VirtualFs,
-    private observePage?: (sessionId: string, path: string, start: number, lines: readonly string[], clipped: boolean) => void) {}
+    private observePage?: (sessionId: string, path: string, start: number, lines: readonly string[], clipped: boolean) => void,
+    private observeLogPage?: (context: ExecutionContext, path: string, lines: readonly string[]) => void) {}
 
-  private virtualPage(sessionId: string, path: string, text: string, args: Record<string, unknown>, numbered: boolean) {
+  private virtualPage(context: ExecutionContext, path: string, text: string, args: Record<string, unknown>, numbered: boolean) {
     return this.pageText(text, args, numbered, true, (start, lines, clipped) => {
-      try { this.observePage?.(sessionId, path, start, lines, clipped) } catch { /* Telemetry cannot alter a read. */ }
+      try {
+        this.observePage?.(context.sessionId, path, start, lines, clipped)
+        if (path.startsWith('v:memory/events/')) this.observeLogPage?.(context, path, lines)
+      } catch { /* Telemetry cannot alter a read. */ }
     })
   }
 
@@ -390,7 +394,7 @@ export class ReadTool implements Tool<ToolResult> {
           const pageArgs = args.offset === undefined && args.limit === undefined
             ? { ...args, offset: Math.max(1, entry.content.split('\n').length - 199), limit: 200 }
             : args.limit === undefined ? { ...args, limit: 200 } : args
-          const page = this.virtualPage(context.sessionId, rel, entry.content, pageArgs, showLineNumbers)
+          const page = this.virtualPage(context, rel, entry.content, pageArgs, showLineNumbers)
           if (args.offset === undefined && args.limit === undefined && Number(pageArgs.offset) > 1) {
             return `[recent lines ${pageArgs.offset}–${entry.content.split('\n').length}; use offset=1 and limit to read earlier lines]\n\n${page}`
           }
@@ -410,7 +414,7 @@ export class ReadTool implements Tool<ToolResult> {
             validateContentTokens(page, '.txt')
             return notice + page
           }
-          return notice + this.virtualPage(context.sessionId, rel, content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers)
+          return notice + this.virtualPage(context, rel, content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers)
         }
       }
     }

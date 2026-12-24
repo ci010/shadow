@@ -68,7 +68,7 @@ export class WorkOrganizer {
   private shownRoots = new Map<string,number>()
   private last?: { phase?:'evidence'|'hierarchy'; mode:OrganizationMode; status:'running'|'completed'|'partial'; coveredCount:number; manifestCount:number; patches:number }
   constructor(private store: Pick<InitiativeStore,'workRecords'|'workObservations'|'projectFocus'|'saveProjectFocus'> & Partial<Pick<InitiativeStore,'workHistory'>>, private deps: {
-    projectId:string; evidence(id:string,signal:AbortSignal):Promise<{sources:PresentationSource[];partial:boolean}>;
+    projectId:string; evidence(id:string,signal:AbortSignal):Promise<{sources:PresentationSource[];partial:boolean;takeover?:true}>;
     busy?(id:string):boolean; lastHumanAt?(id:string):string|undefined; now?():number; sessionForWork?(key:string):string|undefined; activity(id:string):string; physical?(id:string):string|undefined; changed(sessionId:string):void;
   }) {}
   staleCount() { return this.run?.stale.size ?? 0 }
@@ -398,7 +398,29 @@ export class WorkOrganizer {
         if (!grounded) throw new Error('Include a card citing this topic’s human evidence or leave it uncovered and finish partial: ' + key)
       }
       if(sessionId && this.evidenceVersion(sessionId)!==run.versions.get(sessionId))this.stale(key,'Impacted conversation changed')
-      if(sessionId){const current=await this.deps.evidence(sessionId,run.signal);for(const ref of cited){const source=run.read.get(ref)!;if(source.sessionId===sessionId&&!current.sources.some(s=>sourceIdentity(s)===ref&&s.text.slice(0,4000)===source.text&&s.kind===source.kind))this.stale(key,'Evidence changed')}}
+      if (sessionId) {
+        const current = await this.deps.evidence(sessionId, run.signal)
+        for (const ref of cited) {
+          const source = run.read.get(ref)!
+          if (source.sessionId === sessionId && !current.sources.some(s => sourceIdentity(s) === ref && s.text.slice(0,4000) === source.text && s.kind === source.kind)) this.stale(key, 'Evidence changed')
+        }
+        // Check in host log order, not the latest-first preload. A takeover
+        // request cannot itself confirm the subsequent report. This is a
+        // chronology constraint, not a semantic judgment of the human text.
+        if (current.takeover) for (const group of patch.groups) for (const card of group.cards ?? []) {
+          if (card.state !== 'completed' || !card.sources.some(ref => ref.sessionId === sessionId)) continue
+          const refs = new Set(card.sources.map(sourceIdentity))
+          const ordered = current.sources.filter(s => refs.has(sourceIdentity(s)))
+          const report = ordered.findLastIndex(s => s.kind === 'assistant')
+          const later = new Set(ordered.slice(report + 1).filter(s => s.kind === 'human').map(sourceIdentity))
+          if (report < 1 || !ordered.slice(0, report).some(s => s.kind === 'human')
+            || !card.stateSources.some(ref => ref.sessionId === sessionId)
+            || card.stateSources.some(ref => run.read.get(sourceIdentity(ref))?.kind !== 'human'
+              || (ref.sessionId === sessionId && !later.has(sourceIdentity(ref))))) {
+            throw new Error('Use reported_complete for model claims. For takeover completion cite the human goal, assistant report and subsequent explicit human confirmation; use only confirmation in stateSources.')
+          }
+        }
+      }
     }
     // Consume free slots first; commit the oldest N reservations irrespective
     // of patch order. A failed/omitted/repeated topic never consumes a slot.

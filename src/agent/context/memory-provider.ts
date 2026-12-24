@@ -14,19 +14,24 @@ export function memoryProvider(
   memory: MemoryStore,
   initiativeOf: (sessionId: string) => string | undefined,
   recall?: (entry: string, context: SessionPromptContext) => void,
+  observe?: (ctx: SessionPromptContext, wikiHints: string[], eventIds: string[]) => void,
 ): SystemPromptProvider {
   return {
     name: 'memory',
     getPromptSection: async (ctx: SessionPromptContext) => {
       // Long-term keyword index is main-agent-only (sub-agents skip it).
       const isMain = ['general', 'general-legacy', 'general-v2'].includes(ctx.agent.name)
-      const keywords = isMain ? await memory.readKeywords() : ''
+      const wikiHints: string[] = [], eventIds: string[] = []
+      const keywords = isMain ? await memory.readKeywords(undefined, ctx.runtimePrompt && observe ? path => wikiHints.push(path) : undefined) : ''
       const recalledLogs: string[] = []
       const logs = await memory.readLogs(ctx.sessionId, {
         currentInitiative: ctx.initiativeId,
         initiativeOf,
         since: ctx.contextResetAt,
-        onRecall: ctx.runtimePrompt && recall ? entry => recalledLogs.push(entry) : undefined,
+        onRecall: ctx.runtimePrompt && (recall || observe) ? (entry, id) => {
+          recalledLogs.push(entry)
+          if (id) eventIds.push(id)
+        } : undefined,
       })
 
       const reference = (label: string, text: string) => text.trim()
@@ -37,6 +42,7 @@ export function memoryProvider(
       ].filter(Boolean)
       if (!sections.length) return null
       for (const entry of recalledLogs) recall?.(entry, ctx)
+      if (ctx.runtimePrompt) observe?.(ctx, wikiHints, eventIds)
       if ((ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && (ctx.mode ?? ctx.agent.defaultMode) === 'session') {
         const canReadVfs = !ctx.agent.toolsets?.length || (
           ctx.agent.toolsets.some(id => id === 'files' || id === 'files.readonly') &&

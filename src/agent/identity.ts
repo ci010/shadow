@@ -137,8 +137,8 @@ export class IdentityManager {
     }
   }
 
-  async appendReflectionProfile(sources: ReflectionProfileSource[], name: string, lines: string[], batchId: string): Promise<void> {
-    await this.withState(async state => {
+  async appendReflectionProfile(sources: ReflectionProfileSource[], name: string, lines: string[], batchId: string): Promise<boolean> {
+    return this.withState(async state => {
       if (!sources.length || sources.some(source => this.reflectionProfileIn(state, source) !== name)) throw new Error('Reflection profile identity changed; review the pending batch')
       const path = this.reflectionProfileFile(name)
       if (!path) throw new Error('Reflection requires an existing regular profile in the Project identity directory')
@@ -153,7 +153,8 @@ export class IdentityManager {
         }
         checkFile()
         const marker = `<!-- reflection-diary:${batchId} -->`
-        if (!readFileSync(fd, 'utf8').split(/\r?\n/).includes(marker)) {
+        const appended = !readFileSync(fd, 'utf8').split(/\r?\n/).includes(marker)
+        if (appended) {
           // Append rather than replace: preserve manual content, including edits made
           // since planning. A concurrent replacement is detected by the inode check.
           const block = Buffer.from(`\n\n## Reflection diary observations\n\nManual profile entries and direct user corrections take precedence. Check evidence dates before applying an observation.\n\n${lines.join('\n')}\n${marker}\n`)
@@ -163,6 +164,7 @@ export class IdentityManager {
         fsyncSync(fd)
         checkFile()
         if (!readFileSync(path, 'utf8').split(/\r?\n/).includes(marker)) throw new Error('Reflection profile append was not retained')
+        return appended
       } finally { closeSync(fd) }
     })
   }

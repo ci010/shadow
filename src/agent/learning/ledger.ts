@@ -1,7 +1,9 @@
 import { checkpoint, attestedDispositions, prepareCheckpoint, remaining } from './encapsulation.ts'
 import { MaintenanceGate } from './maintenance-gate.ts'
 import { encapsulationProfile } from './encapsulation-profile.ts'
-import type { EncapsulationWindow } from '../../cron/profile.ts'
+import type { LearningProfileWindow } from '../../cron/profile.ts'
+import { reflectionProfile } from './reflection-profile.ts'
+import type { LearningSignals, MemoryWrite } from '../../sessions/learning-signals.ts'
 import { mediaReview } from './media-gaps.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { correctionRequest, correctionRecovery, type CorrectionRequest } from './recovery.ts'
@@ -197,8 +199,13 @@ export class LearningLedger {
     })
   }
   private lastDiscovery?: { at: string; eligible: number; offered: number }
-  profileEncapsulation(window: EncapsulationWindow, readBetween: (entry: string, fromDay: string, untilDay: string) => boolean, complete: boolean) {
-    return { ...encapsulationProfile(this.state.batches, window, readBetween, complete), lastDiscovery: this.lastDiscovery }
+  // Optional instrumentation, separate from the strict v1 learning journal.
+  signals?: LearningSignals
+  profileReflection(window: LearningProfileWindow, complete: boolean) {
+    if (this.signals) return reflectionProfile(this.state.batches, window, this.signals, complete)
+  }
+  profileEncapsulation(window: LearningProfileWindow, complete: boolean, catalog: ReadonlySet<string>) {
+    if (this.signals) return { ...encapsulationProfile(this.state.batches, window, complete, this.signals, catalog), lastDiscovery: this.lastDiscovery }
   }
   profileBatches(pipeline: Pipeline) {
     return this.state.batches.filter(batch => batch.pipeline === pipeline && !batch.excluded).map(batch => ({
@@ -328,13 +335,16 @@ export class LearningLedger {
   private required(id: string): LearningBatch {
     return this.core().required(id)
   }
-  artifact(id: string, artifact: LearningArtifact, evaluation?: string): void {
+  artifact(id: string, artifact: LearningArtifact, evaluation?: string, operation?: MemoryWrite): void {
     const batch = this.required(id)
     batch.artifacts = [...batch.artifacts.filter(item => item.path !== artifact.path), artifactSchema.parse(artifact)]
     // Even a replacement at an existing path breaks a no-progress streak.
     delete batch.mediaReview
     if (evaluation && !batch.evaluated.includes(evaluation)) batch.evaluated.push(evaluation)
     this.save()
+    if (operation && batch.pipeline === 'reflector' && artifact.kind === 'memory') {
+      this.signals?.write(id, artifact.path, artifact.revision, operation)
+    }
   }
   log(id: string, log: LearningLog): void {
     const batch = this.required(id)
@@ -362,7 +372,8 @@ export class LearningLedger {
     if (candidates !== undefined) batch.pendingCandidates = pendingCandidates.parse(candidates)
     const items = work?.verifiedMedia
     if (items && batch.pipeline === 'reflector' && (status === 'partial' || status === 'blocked')
-      && !batch.pendingCandidates?.length && !batch.candidateResolutions?.length && !batch.artifactReconciliations?.length) {
+      && !batch.pendingCandidates?.length && !batch.candidateResolutions?.length
+      && !batch.artifactReconciliations?.some(r => r.outcome !== 'retained')) {
       batch.mediaReview = mediaReview.parse({ items, repeated: !!work?.mediaRechecked && isDeepStrictEqual(batch.mediaReview?.items, items) })
       batch.mediaReviewRequired = true
     } else delete batch.mediaReview

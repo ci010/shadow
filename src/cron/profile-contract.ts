@@ -60,8 +60,29 @@ export interface AutomationEfficiency {
 export interface RecallCohort {
   anchorFromDay: string; anchorUntilDayExclusive: string
   eligibleTargets: number; observedTargets: number
+  meanFirstReadDays: number | null
+  /** Only when every target has an instrumented follow-up interval. */
+  hints: { hintedTargets: number; hintedAndRead: number } | null
+  knownGap: boolean
+}
+export interface RecallPathProfile {
+  fromDay: string; throughDay: string; signalsSince: string; partial: boolean
+  targets: number; hintOnly: number; readOnly: number; both: number; neither: number
+  evidence: string
+}
+export interface ReflectionProfile {
+  memoryReceipts: number; uniqueTargets: number; revisedTargets: number; repeatedRevisions: number
+  writes: { created: number; updated: number; unchanged: number; unknown: number }
+  decisionEvaluations: number; unanchoredReceipts: number
+  recalledWithin7d: RecallCohort
+  recalledWithin30d: RecallCohort
+  logRecalledWithin7d: RecallCohort | null
+  logRecalledWithin30d: RecallCohort | null
+  wikiPath: RecallPathProfile; logPath: RecallPathProfile
+  indexCoverage: 'complete' | 'partial'; evidence: string
 }
 export interface EncapsulationProfile {
+  skillPath?: RecallPathProfile & { inPublicCatalogNow: number }
   lastDiscovery?: { at: string; eligible: number; offered: number }
   inputByOrigin: { reflectorLog: number; retainedLog: number; wikiSnapshot: number; wikiRevision: number; unknown: number }
   skillReceipts: number; uniqueSkillTargets: number; revisedTargets: number; repeatedRevisions: number
@@ -82,6 +103,8 @@ export interface AutomationProfile {
   learningOutcomes?: LearningReceipts
   learningBatches?: LearningBatches
   encapsulation?: EncapsulationProfile
+  reflection?: ReflectionProfile
+  diary?: import('./reflection-diary-profile.ts').DiaryProfile
   /** Nonempty UTC start-date buckets only. First and last dates can be partial. */
   daily?: Array<{ date: string; runs: AutomationProfile['runs']; committedRuns?: number; learningOutcomes?: LearningReceipts }>
   runs: { total: number; completed: number; failed: number; partial: number; cancelled: number; running: number; unknown: number; full: number; delta: number }

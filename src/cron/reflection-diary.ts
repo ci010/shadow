@@ -10,12 +10,15 @@ import type { Tool } from '../tools/tool.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { CronDispatcher } from './dispatch.ts'
 import type { CronJob } from './service.ts'
+import { admissionTime, BASE_BATCHES, DiaryMetrics, type DiaryProfile, HARD_BATCHES, STALE_MS } from './reflection-diary-profile.ts'
+export type { DiaryProfile } from './reflection-diary-profile.ts'
 
 const CONSUMER = 'reflection-diary-v1'
 const PREVIEW = 600
 const PAGE = 2000
 const MAX_MESSAGES = 12
-const MAX_BATCHES_PER_RUN = 8
+const PROBE_ROWS = 256
+const LOOKAHEAD_ROWS = 64
 const inputMarker = z.object({ sessionId: z.string(), id: z.string().min(1), text: z.string().min(1), at: z.string().min(1),
   // Invalid/missing identity provenance must not change diary admission.
   profileSource: reflectionProfileSourceSchema.optional().catch(undefined),
@@ -83,11 +86,6 @@ function ownerBatch(sessionId: string, messages: Input[]) {
     source?.channel === 'web' && source.senderId === 'web-user' && !source.channelAddress)
 }
 
-function admissionTime(at: string) {
-  const time = Date.parse(at)
-  return Number.isFinite(time) && new Date(time).toISOString() === at ? time : NaN
-}
-
 function comparisons(entries: DiaryEntry[], projectId: string, sessionId: string, messages: Input[]) {
   const before = Math.min(...messages.map(msg => admissionTime(msg.at)))
   if (!Number.isFinite(before)) return []
@@ -108,36 +106,53 @@ function comparisons(entries: DiaryEntry[], projectId: string, sessionId: string
 
 /** Read only trusted admission metadata. Historical unmarked and copied rows are not evidence. */
 export async function collectDiaryInputs(store: Pick<SessionStore, 'readSessionLog' | 'readArchivedLogRange'>,
-  physicalId: string, sessionId: string, from: number, through: number, signal: AbortSignal, seen = new Set<string>()) {
+  physicalId: string, sessionId: string, from: number, through: number, signal: AbortSignal, seen = new Set<string>(),
+  metrics?: DiaryMetrics) {
   const messages: Input[] = []
   let record = 0
+  let boundary: number | undefined
+  let stop = through
   const accept = (row: Record<string, unknown>) => {
     record++
     if (record <= from) return
     const admitted = row.channel_input_admitted as { direct_input?: unknown } | undefined
     const marker = inputMarker.safeParse(row.role === 'user' ? row.direct_input : admitted?.direct_input)
     if (marker.success && marker.data.sessionId === sessionId && !seen.has(marker.data.id)) {
+      metrics?.observe(marker.data)
+      // Read ahead only on ordinary full batches. Never deduplicate against
+      // lookahead in the consumer or move its watermark past message twelve.
+      if (boundary !== undefined) {
+        stop = record
+        return
+      }
       seen.add(marker.data.id)
       messages.push({ ...marker.data, record })
+      if (messages.length === MAX_MESSAGES) {
+        boundary = record
+        stop = metrics && through === Infinity ? record + LOOKAHEAD_ROWS : record
+      }
     }
   }
   for await (const row of store.readSessionLog(physicalId)) {
     signal.throwIfAborted()
     accept(row)
-    if (record >= through || messages.length >= MAX_MESSAGES) break
+    if (record >= stop) break
   }
   if (!record && store.readArchivedLogRange) {
-    while (record < through && messages.length < MAX_MESSAGES) {
+    while (record < stop) {
       signal.throwIfAborted()
-      const page = await store.readArchivedLogRange(physicalId, record, Math.min(256, through - record))
+      const page = await store.readArchivedLogRange(physicalId, record, Math.min(256, stop - record))
+      signal.throwIfAborted()
       if (!page?.records.length) break
       for (const row of page.records) {
         accept(row)
-        if (record >= through || messages.length >= MAX_MESSAGES) break
+        if (record >= stop) break
       }
     }
   }
-  return { messages, through: record }
+  signal.throwIfAborted()
+  if (metrics && record >= stop) metrics.truncated = true
+  return { messages, through: boundary ?? record }
 }
 
 /** Fresh Cron session; no general-purpose read/write tools are granted. A model
@@ -219,7 +234,7 @@ export class ReflectionDiary implements Tool {
     }) }
   }
 
-  private async commitProfile(entry: DiaryEntry, signal: AbortSignal) {
+  private async commitProfile(entry: DiaryEntry, signal: AbortSignal, metrics: DiaryMetrics) {
     const byProfile = new Map<string, ProfileChange[]>()
     for (const change of entry.profileChanges ?? []) {
       const group = byProfile.get(change.name) ?? []
@@ -229,7 +244,11 @@ export class ReflectionDiary implements Tool {
     for (const [name, group] of byProfile) {
       signal.throwIfAborted()
       if (!this.identity) throw new Error('Pending reflection profile update has no identity service')
-      await this.identity.appendReflectionProfile(group.flatMap(change => change.evidence.map(item => item.source)), name, group.flatMap(renderProfileEvidence), entry.batchId)
+      // A lost receipt can leave the file changed despite an exception.
+      metrics.profileChangesLowerBound = true
+      const appended = await this.identity.appendReflectionProfile(group.flatMap(change => change.evidence.map(item => item.source)), name, group.flatMap(renderProfileEvidence), entry.batchId)
+      if (appended) metrics.profileChanges += group.length
+      metrics.profileChangesLowerBound = false
     }
   }
 
@@ -254,32 +273,54 @@ export class ReflectionDiary implements Tool {
   async run(job: CronJob, signal: AbortSignal): Promise<string | undefined> {
     if (this.running) throw new Error('Reflection diary already running')
     this.running = true
-    try { return await this.consume(job, signal) } finally { this.running = false }
+    const metrics = new DiaryMetrics()
+    let outcome: DiaryProfile['outcome'] = 'completed'
+    try {
+      signal.throwIfAborted()
+      return await this.consume(job, signal, metrics)
+    } catch (error) {
+      outcome = signal.aborted ? 'cancelled' : 'failed'
+      throw error
+    } finally {
+      this.running = false
+      this.lastProfile = metrics.snapshot(outcome)
+    }
   }
 
-  private async consume(job: CronJob, signal: AbortSignal): Promise<string | undefined> {
+  private lastProfile?: DiaryProfile
+  profile(): DiaryProfile | undefined {
+    return this.lastProfile && { ...this.lastProfile }
+  }
+
+  private async consume(job: CronJob, signal: AbortSignal, metrics: DiaryMetrics): Promise<string | undefined> {
     const marks = new Watermarks(this.workspace, this.projectId, CONSUMER)
     const diary = new Journal(projectStoragePath(this.workspace, 'memory', 'reflection-diary.json'), value => diarySchema.parse(value))
     const state = diary.read({ version: 1, entries: [] })
     const snapshot = marks.inspect()
     const pending = snapshot.batches.find(batch => batch.state !== 'done')
     const committed = pending && state.entries.find(entry => entry.batchId === pending.id)
+    if (pending) metrics.recovery = committed ? 'committed' : 'retry'
     if (pending && committed) {
       signal.throwIfAborted()
       if (pending.state === 'running') marks.recover(pending.id)
       const attempt = randomUUID()
       marks.claim(pending.id, attempt)
       try {
-        await this.commitProfile(committed, signal)
+        await this.commitProfile(committed, signal, metrics)
         signal.throwIfAborted()
       } catch (error) {
         marks.retry(pending.id, attempt, 'Reflection profile commit incomplete; retry the saved plan')
         throw error
       }
       marks.ack(pending.id, attempt)
+      metrics.batchesCompleted++
       return
     }
+    const limits = job.executionLimits
+    if (limits && !limits.allowedTools.includes(this.name)) throw new Error('Reflection diary tool excluded by execution limits')
+    const canExtend = !limits && job.maxInferenceRequests === undefined && job.maxToolCalls === undefined && job.timeoutMs === undefined
     const sessions = Object.values(await this.store.listAllStates())
+    signal.throwIfAborted()
     const archived = await this.store.archiveFeatureStates?.(this.projectId) ?? []
     const sources = new Map<string, string>()
     const ambiguous = new Set<string>()
@@ -315,7 +356,8 @@ export class ReflectionDiary implements Tool {
       seen.add(ref.inputId)
     }
     let runId: string | undefined
-    let completed = 0
+    signal.throwIfAborted()
+    metrics.segmentsTotal = ordered.length
     for (const [physicalId, sessionId] of ordered) {
       signal.throwIfAborted()
       if (pending && pending.source !== physicalId) continue
@@ -323,8 +365,37 @@ export class ReflectionDiary implements Tool {
       const to = pending?.to
       let seen = seenBySession.get(sessionId)
       if (!seen) seenBySession.set(sessionId, seen = new Set())
+      // After the normal budget, inspect only a bounded prefix of the next
+      // sources in fairness order. Never skip a fresh batch to find an old one.
+      const probe = metrics.batchesCompleted >= BASE_BATCHES
+      if (probe) {
+        if (metrics.probeSegments >= HARD_BATCHES - BASE_BATCHES + 1) {
+          metrics.probeStop = 'segment-limit'
+          break
+        }
+        // Live logs only support sequential reads. Do not assume an archive
+        // is authoritative or replay a long live prefix for diagnostics.
+        if (Number(from) >= PROBE_ROWS) {
+          metrics.probeStop = 'cursor-limit'
+          break
+        }
+        metrics.probeSegments++
+      }
+      metrics.segmentsVisited++
       const collected = await collectDiaryInputs(this.store, physicalId, sessionId,
-        Number(from ?? 0), to === undefined ? Infinity : Number(to), signal, seen)
+        Number(from ?? 0), to !== undefined ? Number(to) : probe ? PROBE_ROWS : Infinity, signal, seen, metrics)
+      if (probe) {
+        if (collected.messages.length < MAX_MESSAGES && collected.through >= PROBE_ROWS) {
+          metrics.probeStop = 'prefix-limit'
+          break
+        }
+        if (!collected.messages.length) continue
+        const staleBefore = Date.now() - STALE_MS
+        if (metrics.batchesCompleted >= HARD_BATCHES) metrics.probeStop = 'hard-limit'
+        else if (!canExtend) metrics.probeStop = 'explicit-budget'
+        else if (!collected.messages.some(msg => admissionTime(msg.at) <= staleBefore)) metrics.probeStop = 'stale-unconfirmed'
+        if (metrics.probeStop !== 'end') break
+      }
       if (pending && collected.through !== Number(to)) throw new Error('Reflection batch source no longer matches its saved range')
       if (!collected.messages.length && !pending) continue
       const batch = pending ?? marks.prepare(physicalId, from, String(collected.through))
@@ -355,7 +426,10 @@ export class ReflectionDiary implements Tool {
           runId = await this.cron.dispatch({ ...job, session: 'fresh', agentType: 'general',
             folderId: undefined, workdir: undefined, workspaceRoot: undefined, originSessionId: undefined, initiativeId: undefined,
           }, signal, task, id => { owner = id; this.rounds.set(id, round) }, {
-            allowedTools: [this.name], inferenceRequests: 20, toolCalls: 32, argumentBytes: 64_000,
+            allowedTools: [this.name],
+            inferenceRequests: Math.min(20, limits?.inferenceRequests ?? Infinity, job.maxInferenceRequests ?? Infinity),
+            toolCalls: Math.min(32, limits?.toolCalls ?? Infinity, job.maxToolCalls ?? Infinity),
+            argumentBytes: Math.min(64_000, limits?.argumentBytes ?? Infinity),
           })
         } finally { if (owner) this.rounds.delete(owner) }
         signal.throwIfAborted()
@@ -369,14 +443,17 @@ export class ReflectionDiary implements Tool {
         }
         state.entries.push(entry)
         diary.save(state)
-        await this.commitProfile(entry, signal)
+        metrics.saved(round.messages, round.notes.length)
+        await this.commitProfile(entry, signal, metrics)
         signal.throwIfAborted()
       } catch (error) {
         marks.retry(batch.id, attempt, 'Reflection attempt did not finish; retry the same batch')
         throw error
       }
       marks.ack(batch.id, attempt)
-      if (pending || ++completed >= MAX_BATCHES_PER_RUN) return runId
+      metrics.batchesCompleted++
+      if (metrics.batchesCompleted === BASE_BATCHES) metrics.probeStop = 'end'
+      if (pending) return runId
     }
     if (pending) throw new Error('Pending reflection batch source is unavailable')
     return runId

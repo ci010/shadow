@@ -53,8 +53,18 @@ uncovered and finish partial rather than inventing a user priority.
 Every card needs human goal evidence; model choices additionally need model
 sources and explicitly labelled model choices, never attribution as human requirements. State sources
 must be within card sources. Abandoned/deferred requires explicit human disposition,
-not silence or age. completed describes evidence; reported_complete is an unverified
-claim. unknown is valid. Markdown explains why/what/how and material tradeoffs,
+not silence or age. Separate user intent from later progress. Label assistant
+and delegate claims explicitly in Markdown (e.g. “助手报告，未经核实：…”), citing
+their own records in sources and, for progress, stateSources. A request to merge
+is not acceptance. A relevant subsequent assistant claim of a finished merge
+supports reported_complete, not unknown or completed; partial work supports
+in_progress. Never promote reports, even quoted test output or commit IDs, to
+verified execution or human acceptance. completed requires explicit human
+confirmation of the outcome, citing only that confirmation in stateSources.
+For a user takeover cite the goal, the assistant report and the later human
+confirmation in sources; never use an earlier request as confirmation.
+Do not invent verification fields. unknown is valid if evidence is missing or
+ambiguous. Markdown explains why/what/how and material tradeoffs,
 not worker identifiers, retries or routine checks. Labels are display interpretations,
 not goals, acceptance, authority or causal links. Use broad coherent purposes and
 useful subgroups, at most four levels; retain uncertainty without speculative cards.

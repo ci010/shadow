@@ -82,6 +82,45 @@ test('evidence, physical identity, versions, hierarchy injection and prune scope
   organizer.end();store.close()
 }))
 
+for (const scenario of ['reported', 'confirmed', 'ordinary']) test(`${scenario}: takeover progress cannot certify itself or use the initial request as confirmation`, async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home)
+  try {
+    store.saveWork(organizerRecord(1), 0, 'fixture', 'created')
+    const goal = { ...organizerSource(1), text: 'Please merge' }
+    const report = { ...goal, id: 'reply', kind: 'assistant' as const, text: 'Merged' }
+    const confirmation = { ...goal, id: 'confirmation', text: 'I checked the merge. Accepted.' }
+    const sources = scenario === 'confirmed' ? [goal, report, confirmation] : [goal, report]
+    const organizer = new WorkOrganizer(store, { projectId: 'fixture', activity: () => '', changed() {},
+      evidence: async () => ({ sources, partial: false, takeover: scenario === 'ordinary' ? undefined : true }) })
+    const ctx = context(new SessionTools(new Tools(home), home))
+    const initial = JSON.parse(await organizer.initialContext(organizer.begin(ctx.sessionId, 'full', ctx.signal)))
+    assert.deepEqual(initial.evidence[0].sources, scenario === 'confirmed' ? [confirmation, goal, report] : [report, goal])
+    const patch = organizerPatch(1, 0), card = patch.groups[0].cards[0]
+    const ref = { ...card.sources[0], id: report.id }
+    card.state = 'completed'
+    if (scenario !== 'ordinary') await assert.rejects(organizer.patch(patch, ctx), /reported_complete/)
+    card.sources.push(ref)
+    if (scenario !== 'ordinary') {
+      await assert.rejects(organizer.patch(patch, ctx), /reported_complete/)
+      card.stateSources.push(ref)
+      await assert.rejects(organizer.patch(patch, ctx), /reported_complete/)
+      card.stateSources = [ref]
+      await assert.rejects(organizer.patch(patch, ctx), /reported_complete/)
+      if (scenario === 'confirmed') {
+        const accepted = { ...ref, id: confirmation.id }
+        card.sources.push(accepted)
+        card.stateSources = [accepted]
+      } else {
+        card.state = 'reported_complete'
+        card.markdown = 'Assistant reports a merge; unverified.'
+      }
+    }
+    await organizer.patch(patch, ctx)
+    assert.equal(store.projectFocus()?.result.groups[0].cards?.[0].state, scenario === 'reported' ? 'reported_complete' : 'completed')
+    organizer.end()
+  } finally { store.close() }
+}))
+
 test('trusted runtime budgets count denied/invalid calls and cannot be widened by role overrides',async()=>{
   const base=new Tools('fixture');let executed=0
   base.register({name:'exec',description:'Forbidden shell',parameters:{type:'object',properties:{}},execute:async()=>{executed++;return 'unsafe'}})

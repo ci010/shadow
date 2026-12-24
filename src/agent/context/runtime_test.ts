@@ -40,6 +40,22 @@ test('Skill disclosure receives the logical session and current admin visibility
   assert.deepEqual(requests, [[false, 'web:one'], [true, 'web:two']])
 })
 
+test('skill hint observations are limited to runtime composition, not previews or disabled skill sets', async () => {
+  const samples: string[][] = []
+  const provider = runtimeDiscoveryProvider({
+    identity: new IdentityManager('.'), getAgentTypesSummary: () => '',
+    getSkillsSummary: () => '<available_skills>\n  <skill name="fixture-name">Body not recorded</skill>\n</available_skills>',
+    observeSkillHints: (_, names) => samples.push(names),
+  })
+  const ctx: SessionPromptContext = { behavior: {}, sessionId: 'web:x', channel: 'web', chatId: 'x',
+    agent: { name: 'general', description: '', prompt: '', defaultMode: 'session', source: 'builtin' } }
+  const preview = await provider.getPromptSection(ctx)
+  await provider.getPromptSection({ ...ctx, runtimePrompt: true, agent: { ...ctx.agent, skills: false } })
+  assert.deepEqual(samples, [])
+  assert.equal(await provider.getPromptSection({ ...ctx, runtimePrompt: true }), preview)
+  assert.deepEqual(samples, [['fixture-name']])
+})
+
 test('runtime capability prompts carry the exact org bot address for identical platform conversations', async t => {
   const bots: string[] = []
   const identity = new IdentityManager('.test-data\\unused-runtime-identity')

@@ -228,6 +228,24 @@ test('receipt recovery commits completed runs but never claims interrupted or ch
   })
 })
 
+test('recovering an identical decision after a lost receipt does not count as a revision', async () => withTempWorkspace(async workspace => {
+  const f = fixture(workspace), ledger = f.runtime.ledger
+  const batch = ledger.create('reflector', [{ sessionId: 'web:source', physicalId: 'source', segmentIndex: 0, offset: 0, end: 5 }], [])
+  const ctx = f.context('cron:recovery')
+  ledger.bind(batch.id, ctx.sessionId)
+  f.records.set(ctx.sessionId, { sessionId: ctx.sessionId, segmentIndex: 0, projectId: 'a' })
+  const saved = JSON.parse(await f.tools.memory.execute(decision, ctx))
+  const original = ledger.artifact.bind(ledger)
+  ledger.artifact = () => { throw new Error('lost receipt') }
+  const edit = { ...decision, evaluation: 'corrected', revision: saved.revision }
+  await assert.rejects(f.tools.memory.execute(edit, ctx), /lost receipt/)
+  const read = JSON.parse(await f.tools.memory.execute({ action: 'read', name: decision.name }, ctx))
+  const operations: unknown[] = []
+  ledger.artifact = (...args) => { operations.push(args[3]); original(...args) }
+  await f.tools.memory.execute({ ...edit, revision: read.revision }, ctx)
+  assert.deepEqual(operations, ['unchanged'])
+}))
+
 test('foreign sources, stale edits, remote/call contexts and artifact drift are rejected', async () => {
   await withTempWorkspace(async workspace => {
     const f = fixture(workspace)

@@ -1,6 +1,7 @@
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 import type { CronService } from './service.ts'
+import { REFLECTION_DIARY_ID } from './defaults.ts'
 import { LEARNING_AUTOMATIONS, resolveAutomationSession, SYSTEM_AUTOMATIONS, type AutomationSessionRef, type LearningOutcome } from './contracts.ts'
 import type { AutomationPeriod, AutomationProfile, AutomationProfilePolicy, LearningBatches, LearningReceipts, ScheduleActivity } from './profile-contract.ts'
 
@@ -12,11 +13,13 @@ interface BatchSnapshot {
   createdAt: string; attempts: string[]; state: 'pending' | 'running' | 'done'; parked: boolean; mediaParked?: boolean
   artifacts: number; events: number; evaluated: number
 }
-export interface EncapsulationWindow {
-  selected: ReadonlySet<string>; lastActivity: ReadonlyMap<string, number>; asOf: number; days: number
+export interface LearningProfileWindow {
+  selected: ReadonlySet<string>; lastActivity: ReadonlyMap<string, number>; asOf: number; days: number; signal?: AbortSignal
 }
 interface ProfileSources {
-  encapsulation?(window: EncapsulationWindow): AutomationProfile['encapsulation']
+  encapsulation?(window: LearningProfileWindow): AutomationProfile['encapsulation']
+  reflection?(window: LearningProfileWindow): AutomationProfile['reflection']
+  diary?(): AutomationProfile['diary']
   batches?(pipeline: Pipeline): BatchSnapshot[]
   efficiency?(id: string, from: number, asOf: number): AutomationProfile['efficiency']
   schedule?(id: string, from: number, asOf: number): ScheduleActivity | undefined
@@ -110,7 +113,7 @@ export class AutomationProfileService {
     const organizationOutcomes = organizer ? { completed: 0, partial: 0, running: 0, unknown: 0, committedRuns: 0, patches: 0, coveredCount: 0 } : undefined
     for (const { state, automation } of records) {
       const started = Date.parse(automation.startedAt)
-      if (pipeline === 'encapsulator' && !automation.legacy && automation.config?.source === 'learning'
+      if ((pipeline === 'encapsulator' || pipeline === 'reflector') && !automation.legacy && automation.config?.source === 'learning'
         && state.executionStatus === 'completed' && state.lastActivityAt) {
         const last = Date.parse(state.lastActivityAt)
         if (last >= started && last < asOf) lastActivity.set(state.sessionId, last)
@@ -141,8 +144,10 @@ export class AutomationProfileService {
       }
     }
     const learningBatches = pipeline && this.sources.batches ? batchTotals(this.sources.batches(pipeline), selected) : undefined
-    const encapsulation = pipeline === 'encapsulator'
-      ? this.sources.encapsulation?.({ selected, lastActivity, asOf, days: PERIOD_DAYS[period] }) : undefined
+    const window = { selected, lastActivity, asOf, days: PERIOD_DAYS[period], signal }
+    const encapsulation = pipeline === 'encapsulator' ? this.sources.encapsulation?.(window) : undefined
+    const reflection = pipeline === 'reflector' ? this.sources.reflection?.(window) : undefined
+    const diary = featureId === REFLECTION_DIARY_ID ? this.sources.diary?.() : undefined
     const scheduleActivity = organizer ? undefined : this.sources.schedule?.(featureId, from, asOf)
     // Include events from older runs still active within the window, not only new runs.
     const usage = await this.sessions.getAutomationUsage(records.map(record => record.state.sessionId), from, asOf, signal)
@@ -158,7 +163,7 @@ export class AutomationProfileService {
       featureId, period, window: { from: new Date(from).toISOString(), asOf: new Date(asOf).toISOString(), timezone: 'UTC', semantics: 'events_completed_in_window_runs_started_in_window' },
       frequency, enabled: job ? job.enabled !== false : frequency.organizer?.enabled, sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
       ...totals, daily: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)), usage, executionOutcomes,
-      learningBatches, encapsulation, organizationOutcomes, organizationScopes, scheduleActivity,
+      learningBatches, encapsulation, reflection, diary, organizationOutcomes, organizationScopes, scheduleActivity,
       efficiency: this.sources.efficiency?.(featureId, from, asOf),
       coverage: usage.coverage === 'partial' || usage.scanLimitReached || usage.untrackedSessions || usage.unknownUsageCalls ? 'partial' : usage.trackedSessions ? 'complete' : 'unknown',
       limitations: [...(usage.scanLimitReached ? ['Source scan capped at 100,000 records; all displayed counts and known tokens are lower bounds.'] : []), 'Provider calls are persisted provider.chat completions, including failures; transport retries are not separate calls.',

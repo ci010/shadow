@@ -7,6 +7,7 @@ import { streamJsonlLines, streamJsonlObjects } from '../utils/jsonl.ts'
 const MEMORY_DIR = 'memory'
 
 interface LogEntry {
+  id?: string
   when?: string
   who?: string
   summary?: string
@@ -107,7 +108,7 @@ export class MemoryStore {
       maxChars?: number
       currentInitiative?: string
       initiativeOf?: (sessionId: string) => string | undefined
-      onRecall?: (entry: string) => void
+      onRecall?: (entry: string, eventId?: string) => void
       since?: string
     } = {},
   ): Promise<string> {
@@ -184,7 +185,8 @@ export class MemoryStore {
     }
     // An unusually small requested budget cannot even fit the honest omission notice.
     if (output.length > budget) return ''
-    for (const entry of [...shownOwn, ...shownRelated]) opts.onRecall?.(`events/${date}.jsonl#${entry.detailLine}`)
+    for (const entry of [...shownOwn, ...shownRelated]) opts.onRecall?.(`events/${date}.jsonl#${entry.detailLine}`,
+      typeof entry.id === 'string' && /^[0-9a-f]{64}$/.test(entry.id) ? entry.id : undefined)
     return output
   }
 
@@ -290,7 +292,7 @@ export class MemoryStore {
    * content is fetched on demand via VFS (`v:memory/<group>/<kw>.md`). See
    * MEM.md long-term index (main-agent-only, lazy lookup, grouped by source).
    */
-  async readKeywords(maxPerGroup = 40): Promise<string> {
+  async readKeywords(maxPerGroup = 40, selected?: (path: string) => void): Promise<string> {
     const visibility = this.maintenance.visibilityRevision()
     const dirs = ['decisions', 'topics', 'identities', 'concepts', 'tools']
     const heading = '**Long-term keywords** (recent first, lazy — expand via `v:memory/<group>/<kw>.md`):'
@@ -333,6 +335,7 @@ export class MemoryStore {
         groupChars += entryCost
         remainingEntries--
         keywords.push(keyword)
+        selected?.(`${d}/${name}`)
       }
       if (keywords.length) {
         remainingChars -= groupChars
