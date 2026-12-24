@@ -17,7 +17,6 @@ function applicationRouter(protocol: 'http:' | 'file:'): VueRouter.Router {
   new Function('require', 'module', 'exports', 'location', outputText)(
     (id: string) => {
       if (id.endsWith('.vue')) return {}
-      if (id === './team.ts') return { teamMode: false }
       if (id === './knowledge-definitions.ts') return { agentDefinitionId }
       if (id === './microapp-navigation.ts') return { microAppNavigation }
       assert.equal(id, 'vue-router')

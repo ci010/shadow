@@ -25,8 +25,6 @@ export interface DeviceInvitation {
 }
 
 export interface PendingDevice {
-  member?: { kind: 'new' | 'existing'; user: string }
-  invitedBy?: string
   version: 1
   pendingId: string
   deviceId: string
@@ -114,29 +112,6 @@ export function parseDeviceInvitation(value: unknown): DeviceInvitation {
   return { version: 1, offerId: value.offerId, pin: value.pin, expiresAt: value.expiresAt }
 }
 
-export function parseDeviceOffer(value: unknown, team: boolean) {
-  const invitation = parseDeviceInvitation(value)
-  if (!record(value)) throw invalid()
-  if (!team && value.member === undefined) return invitation
-  if (!team || !record(value.member) || value.member.kind !== 'new' || Object.keys(value.member).length !== 1) throw invalid()
-  return { ...invitation, member: { kind: 'new' as const } }
-}
-
-const username = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value)
-
-export function parsePendingState(value: unknown) {
-  if (!record(value) || (value.team !== undefined && value.team !== true)) throw invalid()
-  const members = new Map<string, string>()
-  if (value.members !== undefined) {
-    if (!record(value.members)) throw invalid()
-    for (const [id, user] of Object.entries(value.members)) {
-      if (!identifier(id) || !username(user)) throw invalid()
-      members.set(id, user)
-    }
-  }
-  return { team: value.team === true, members, pending: parsePendingDevices(value) }
-}
-
 export function parsePendingDevices(value: unknown): PendingDevice[] {
   if (!record(value) || value.version !== 1 || !Array.isArray(value.pending)) throw invalid()
   const ids = new Set<string>()
@@ -146,9 +121,6 @@ export function parsePendingDevices(value: unknown): PendingDevice[] {
       || (item.credentialId !== undefined && !identifier(item.credentialId))
       || !text(item.deviceIdentityFingerprint) || item.deviceIdentityFingerprint.length < 16
       || item.deviceIdentityFingerprint.length > 256 || !text(item.displayName) || !timestamp(item.requestedAt)) throw invalid()
-    if (item.member !== undefined && (!record(item.member) || !username(item.member.user)
-      || (item.member.kind !== 'new' && item.member.kind !== 'existing') || Object.keys(item.member).length !== 2)) throw invalid()
-    if (item.invitedBy !== undefined && (!username(item.invitedBy) || !record(item.member) || item.member.kind !== 'new')) throw invalid()
     ids.add(item.pendingId)
     return item as unknown as PendingDevice
   })
@@ -158,12 +130,10 @@ export function invitationRemaining(invitation: DeviceInvitation, now: number): 
   return Math.max(0, Math.ceil((Date.parse(invitation.expiresAt) - now) / 1000))
 }
 
-export function deviceApprovalBody(pending: PendingDevice, verified: boolean, consented: boolean, team = false) {
-  if (team && !pending.member) throw invalid()
+export function deviceApprovalBody(pending: PendingDevice, verified: boolean, consented: boolean) {
   if (!verified || !consented) throw new Error(t('Verify the fingerprint and authorize execution before approving.'))
   if (!pending.credentialId) throw new Error(t('This device request has no credential identity. Pair again from an updated Child.'))
-  return { version: 1, expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint,
-    ...(pending.member ? { member: pending.member } : {}) }
+  return { version: 1, expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint }
 }
 
 export function validateDeviceApproval(value: unknown, pending: PendingDevice): void {
@@ -200,12 +170,6 @@ export async function deviceAdminRequest(
     throw new DeviceAdministrationAccessError()
   }
   const json = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json'
-  if (response.status === 409 && path.endsWith('/approve') && json) {
-    const failure: unknown = await response.json()
-    if (record(failure) && failure.error === 'member_binding_incomplete') {
-      throw new Error(t('The execution node was approved, but the account was not linked. Remove the node on Main before pairing again with a new invitation.'))
-    }
-  }
   if (response.status === 404 && path.includes('/pending/')) {
     throw new Error(t('This pairing request is no longer pending. Refresh devices before trying again.'))
   }

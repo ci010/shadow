@@ -22,7 +22,7 @@ test('setup wizard offers Main and Child roles and gates Main completion on live
   const directory = resolve(repository, '.test-wizard-role-rendered', randomUUID())
   await mkdir(directory, { recursive: true })
   const server = await createServer({
-    configFile: false, root: resolve(repository, 'app'), logLevel: 'error',
+    configFile: false, envDir: false, root: resolve(repository, 'app'), logLevel: 'error',
     cacheDir: resolve(directory, 'vite-cache'),
     optimizeDeps: { noDiscovery: true, include: ['vue'], entries: [] },
     plugins: [vue(), UnoCSS({ configFile: resolve(repository, 'app', 'unocss.config.ts') }), {

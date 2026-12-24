@@ -81,6 +81,10 @@ test('pairing CLI rejects PIN argv and malformed input before reading configurat
   await assert.rejects(runChildPairingCli(['--config', resolve('missing.json'), '--pin', '123456']), /stdin/)
   const input = async function* () { yield JSON.stringify({ offerId: 'offer-1', pin: 'bad', displayName: 'Child' }) }
   await assert.rejects(runChildPairingCli(['--config', resolve('missing.json')], input()), /input is invalid/)
+  const legacy = async function* () {
+    yield JSON.stringify({ offerId: 'offer-1', pin: '123456', displayName: 'Child', member: { kind: 'new', user: 'alex' } })
+  }
+  await assert.rejects(runChildPairingCli(['--config', resolve('missing.json'), '--re-pair'], legacy()), /input is invalid/)
 })
 
 test('compiled root child pair command uses real DPAPI under Electron Node and resumes without tsx', {
@@ -169,36 +173,10 @@ test('existing credential contacts Main, re-presents same identity only on expli
   assert.equal(bodies.length, 2)
 })
 
-test('team pairing validates stdin before key creation and presents only the member request and device identity', async t => {
-  for (const kind of ['new', 'existing']) {
-    const f = await fixture(t)
-    const run = (member: unknown) => runChildPairingCli(['--config', f.configPath], (async function* () {
-      yield JSON.stringify({ offerId: 'offer-1', pin: '123456', displayName: 'Child', member })
-    })(), () => {}, {
-      keyStore: f.keyStore,
-      fetchPairing: async (url, init) => {
-        assert.equal(String(url), 'http://main.test:43125/pair/v1/present')
-        const body = JSON.parse(init?.body as string)
-        assert.deepEqual(body.member, { kind, user: 'member-test' })
-        assert.equal(body.pin, '123456')
-        assert.ok(!Object.hasOwn(body, 'dataDir') && !Object.hasOwn(body, 'workdir'))
-        return Response.json({ version: 1, state: 'pending', pendingId: body.pendingId, requestedAt: new Date().toISOString() }, { status: 202 })
-      },
-    })
-    for (const member of [null, {}, { kind, user: 'UPPER' }, { kind, user: 'abc', source: 'fake' }]) {
-      await assert.rejects(run(member), /Invalid pairing member/)
-    }
-    assert.equal(f.keys.size, 0)
-    await run({ kind, user: 'member-test' })
-    assert.equal(f.keys.size, 1)
-  }
-})
-
 test('explicit re-pair requires the original credential and a fresh pending response, never a normal challenge', async t => {
   const f = await fixture(t)
   const args = ['--config', f.configPath, '--re-pair']
-  const member = { kind: 'existing', user: 'amy' }
-  const invitation = async function* () { yield JSON.stringify({ offerId: 'fresh', pin: '123456', displayName: 'Child', member }) }
+  const invitation = async function* () { yield JSON.stringify({ offerId: 'fresh', pin: '123456', displayName: 'Child' }) }
   const output: string[] = []
   const write = (text: string) => output.push(text)
   const requests: Record<string, unknown>[] = []
@@ -212,7 +190,7 @@ test('explicit re-pair requires the original credential and a fresh pending resp
   assert.equal(f.keys.size, 0)
   await runChildPairingCli(args.slice(0, 2), f.input(), () => {}, options)
   const original = await readFile(join(f.dataDir, 'credentials', 'device-credential.v1.json'), 'utf8')
-  for (const [argv, input] of [[args, invitation], [args, f.input], [args.slice(0, 2), invitation]] as const) {
+  for (const [argv, input] of [[args, invitation], [args, f.input]] as const) {
     await assert.rejects(runChildPairingCli(argv, input(), write, { ...options,
       fetchChallenge: async (_url, init) => Response.json({ ...JSON.parse(init?.body as string), challengeId: 'challenge-1',
         audience: 'ws://main.test:43125/cluster/v1/node', nonce: 'bm9uY2U', expiresAt: new Date(Date.now() + 60000).toISOString() }),
@@ -229,7 +207,7 @@ test('explicit re-pair requires the original credential and a fresh pending resp
   await runChildPairingCli(args, invitation(), write, { ...options,
     fetchChallenge: async () => Response.json({ error: 'credential_not_available' }, { status: 404 }) })
   assert.equal(requests.length, 2)
-  assert.deepEqual(requests[1].member, member)
+  assert.equal(Object.hasOwn(requests[1], 'member'), false)
   assert.equal(requests[1].offerId, 'fresh')
   assert.equal(requests[1].deviceIdentityFingerprint, requests[0].deviceIdentityFingerprint)
   assert.equal(await readFile(join(f.dataDir, 'credentials', 'device-credential.v1.json'), 'utf8'), original)

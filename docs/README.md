@@ -25,7 +25,6 @@ Start with the [project README](../README.md) for installation and commands,
 - [Desktop MCP use](computer-use.md)
 - [Audio setup](audio-setup.md)
 - [Mobile client](mobile.md)
-- [Unified Main/Child enrollment, personal accounts and optional HTTPS workbench](identity-portal.md)
 - [LAN Inbox: passive messages and files between Shadow hosts](inbox.md)
 - [A2A text integration](a2a.md)
 

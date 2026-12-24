@@ -7,10 +7,9 @@ shells and MCP processes remain on Main or supported desktop Children.
 Capacitor does not embed Node. A mobile installation does not advertise shell
 or workdir execution support.
 
-Main's [default account](identity-portal.md) does not enable phone access.
-Native phone pairing grants owner access, not a member account, a browser
-binding or an execution node. Never use a phone code to invite another
-person. Phone activity does not establish desktop occupancy on Main.
+Native phone pairing grants owner access but does not create an execution
+node. Pair only your own phone. Phone activity does not establish desktop
+occupancy on Main.
 
 This is an initial implementation, not evidence of App Store acceptance or
 physical-device release certification. Native signing, installation, Keychain /

@@ -12,7 +12,7 @@
       :info-disabled="!showInfo"
       :label="session.label"
       :subtitle="sessionSubtitle?.(session)"
-      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${author(session) ? ` · ${t('Owner: {user}', { user: memberLabel(author(session)!) })} · ${t('Read-only')}` : session.isDirectChat ? '' : ' (read-only)'}`"
+      :ariaLabel="`${projectLabel ? projectLabel + ' · ' : ''}${session.label}${unread.get(session.sessionId) ? ` (${t('Unread replies: {count}', { count: unread.get(session.sessionId)! })})` : ''}${session.completed ? ` (${t('Completed')})` : ''}${activityStage(session) === 'waiting' ? ` (${t('Needs reply')})` : ''}${delegatedLabel(session) ? ` (${delegatedLabel(session)})` : ''}${session.isDirectChat ? '' : ' (read-only)'}`"
       :current="activeSessionId === session.sessionId ? 'page' : undefined"
       :title="[session.label, session.sessionId, session.description, session.completed ? t('Completed') : '', session.parentSessionId ? t('Parent: {parentSessionId}', { parentSessionId: session.parentSessionId }) : session.contextParentSessionId ? t('Forked from: {contextParentSessionId}', { contextParentSessionId: session.contextParentSessionId }) : ''].filter(Boolean).join('\n')"
       separate-toggle
@@ -24,27 +24,18 @@
       @select="$emit('select', session.sessionId)"
     >
       <template #default><SessionListItem :session="session" part="title" /></template>
-      <template v-if="sessionMetadata || (!rail && author(session))" #subtitle>
-        <span v-if="!rail && author(session)" class="member-line">
-          <MemberAvatar :user="author(session)!" :size="15" />
-          <span class="member-label">{{ memberLabel(author(session)!) }}</span>
-          <SessionListItem v-if="sessionMetadata" :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" />
-          <span v-else>{{ sessionSubtitle?.(session) }}</span>
-        </span>
-        <SessionListItem v-else-if="sessionMetadata" :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" />
-      </template>
+      <template v-if="sessionMetadata" #subtitle><SessionListItem :session="session" part="metadata" :project-label="projectLabel" :metadata="sessionMetadata(session)" /></template>
       <template #icon><SessionListItem :session="session" part="icon" :stage="activityStage(session)" :has-background-tasks="hasBackgroundTasks(session)" :subagents="delegatedActivity(session)" /></template>
       <template #meta>
-        <span v-if="teamMode && !rail && personal(session.projectId, session.sessionId).following" class="member-star" role="img" :aria-label="t('Following')">★</span>
         <WorkingWave v-if="isAnimating(session)" class="session-working-wave" />
         <span v-if="unread.get(session.sessionId)" class="reply-count" aria-hidden="true">{{ unread.get(session.sessionId) }}</span>
       </template>
-      <template v-if="$slots.actions || canDelete(session) || (pinProject && pins?.pinned(pinProject, session.sessionId) !== undefined)" #actions>
+      <template v-if="$slots.actions || (allowDelete && !isDisplayOnlyConversation(session.sessionId)) || (pinProject && pins?.pinned(pinProject, session.sessionId) !== undefined)" #actions>
         <slot name="actions" :session="session">
           <FocusEditButton v-if="pinProject && pins && pins.pinned(pinProject, session.sessionId) !== undefined"
             pin :name="session.label" :pinned="pins.pinned(pinProject, session.sessionId)"
             @click="pins.togglePin(pinProject, session.sessionId)" />
-          <HoverInfo v-if="canDelete(session)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
+          <HoverInfo v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
             <button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
           </template></HoverInfo>
         </slot>
@@ -52,7 +43,6 @@
       <template v-if="showInfo" #info="{ close }">
         <div class="session-info">
           <strong class="session-info-title">{{ projectLabel ? `${projectLabel} · ${session.label}` : session.label }}</strong>
-          <span v-if="author(session)">{{ t('Owner: {user}', { user: memberLabel(author(session)!) }) }}</span>
           <p v-if="session.description" class="session-info-description">{{ session.description }}</p>
           <div class="session-info-status">
             <span v-if="session.completed" class="session-info-completed"><span class="i-lucide-circle-check" aria-hidden="true" />{{ t('Completed') }}</span>
@@ -77,7 +67,7 @@
               <template v-if="pins.pinned(pinProject, session.sessionId)"><span class="i-lucide-pin-off" aria-hidden="true" />{{ t('Unpin') }}</template>
               <template v-else><span class="i-lucide-pin" aria-hidden="true" />{{ t('Pin') }}</template>
             </button>
-            <button v-if="canDelete(session)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">
+            <button v-if="allowDelete && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">
               <span class="i-lucide-trash-2" aria-hidden="true" />{{ t('Delete conversation') }}
             </button>
           </div>
@@ -98,8 +88,6 @@ import { t } from '../i18n.ts'
 import { computed, inject } from 'vue'
 import { ChatPinsKey } from '../sidebar-attention.ts'
 import FocusEditButton from './FocusEditButton.vue'
-import { canWriteSession, memberLabel, personal, otherOwner, teamMode } from '../team.ts'
-import MemberAvatar from './MemberAvatar.vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
 import SessionListItem from './SessionListItem.vue'
@@ -128,9 +116,6 @@ const props = withDefaults(defineProps<{
   allowDelete?: boolean
 }>(), { depth: 0, rail: false, showInfo: true, allowDelete: true })
 defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }>()
-const author = (session: SidebarSession) => otherOwner(session.projectId, session.sessionId)
-const canDelete = (session: SidebarSession) => props.allowDelete && !isDisplayOnlyConversation(session.sessionId)
-  && canWriteSession(session.projectId, session.sessionId)
 const parents = computed(() => new Set(props.sessions.map(sessionNavigationParent)))
 const families = computed(() => rootSessionFamilies(props.sessions))
 const displayedSessions = computed(() => props.rail ? families.value.map(family => family[0]) : visibleSessions(props.sessions, props.collapsed))
@@ -161,13 +146,6 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 </script>
 
 <style scoped>
-.member-line { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
-.member-label { max-width: 38%; min-width: 2em; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.member-line :deep(.session-metadata) { overflow: hidden; }
-.member-line :deep(.session-project-label) { max-width: none; }
-.member-line :deep(.project-mark) { display: none; }
-.member-line :deep(.session-metadata:not(:empty))::before { content: '·'; }
-.member-star { margin-inline: 3px; color: var(--c-amber); font-size: 14px; }
 .session-working-wave { color: var(--c-text-secondary); }
 .session-working-wave + .reply-count { margin-inline-start: 4px; }
 .folder-session-list { list-style: none; padding: 0; margin: 0; }

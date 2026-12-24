@@ -1,4 +1,3 @@
-import { confirmMemberRead } from './team.ts'
 import { shallowReactive } from 'vue'
 import { apiUrl, projectBase, sessionKey, type SessionRef } from './api-url.ts'
 
@@ -47,7 +46,6 @@ export function createReplySync(base: string, request = fetch) {
         const result = await response.json()
         if (typeof result?.readThrough === 'string' && Date.parse(result.readThrough) >= Date.parse(time)) {
           confirm(key, result.readThrough)
-          confirmMemberRead(ref.projectId, ref.sessionId, Date.parse(result.readThrough))
           return
         }
       } else if (response.status < 500 && response.status !== 429 && response.status !== 408) {

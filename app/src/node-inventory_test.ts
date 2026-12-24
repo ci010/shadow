@@ -20,15 +20,14 @@ test('inventory exposes directories and inline support, never independent capabi
   assert.equal(parseNodeInventory({ version: 1, nodes: [{ ...node, supportsManagedSessions: true }] }).nodes[0].supportsManagedSessions, true)
 })
 
-test('inventory distinguishes binding from recent occupancy and drops stale or private fields', () => {
-  const usage = { state: 'active', display: 'headless', occupiedBy: ['lee'], observedAt: '2026-12-24T12:00:00Z' }
+test('inventory shows anonymous occupancy only while connected and drops stale or private fields', () => {
+  const usage = { state: 'active', display: 'headless', observedAt: '2026-12-24T12:00:00Z' }
   const parse = (occupancy: unknown, connection = 'connected') => parseNodeInventory({ version: 1,
-    nodes: [{ ...node, connection, boundUser: 'owner', occupancy }] }).nodes[0]
+    nodes: [{ ...node, connection, occupancy }] }).nodes[0]
   assert.deepEqual(parse({ ...usage, clientId: 'private' }).occupancy, usage)
-  assert.equal(parse(usage, 'offline').boundUser, 'owner')
   assert.equal(parse(usage, 'offline').occupancy, undefined)
-  assert.equal(parse(usage, 'revoked').boundUser, undefined)
-  for (const patch of [{ state: 'idle' }, { display: 'yes' }, { occupiedBy: [null] }, { observedAt: 'invalid' }]) {
+  assert.equal(parse(usage, 'revoked').occupancy, undefined)
+  for (const patch of [{ state: 'busy' }, { display: 'yes' }, { observedAt: 'invalid' }]) {
     assert.throws(() => parse({ ...usage, ...patch }), /invalid device data/)
   }
 })

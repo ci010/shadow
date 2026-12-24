@@ -1,4 +1,3 @@
-import { registerTeamProject } from '../../identity/project-routes.ts'
 import { recallOrigin } from '../../sessions/recall-origin.ts'
 import { sessionActivitySnapshot } from '../../sessions/activity-snapshot.ts'
 import type { ProjectionReader } from '../../realtime/projections.ts'
@@ -66,7 +65,7 @@ import { BotSend } from '../../bots/send.ts'
 import { BotMessages } from '../../bots/messages.ts'
 import { validateBotInference, parseBot, type BotDefinition } from '../../bots/sdk.ts'
 import { DirectoryBots, DirectoryBotService, publishedBotIntegrationId } from '../../bots/runtime.ts'
-import { botWebExecutionOwner, deviceMemberViewer, deviceWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
+import { botWebExecutionOwner, deviceWebExecutionOwner, isDirectOwnerTurn, isOwnerSession } from '../../sessions/owner-policy.ts'
 import { GltfCaptureBridge } from '../../gateway/gltf-capture.ts'
 import { CaptureViewTool } from '../../tools/capture-view.ts'
 import { SourceResources } from '../../channels/source-resources.ts'
@@ -980,7 +979,6 @@ export async function createProjectRuntime(
     hasPendingExternalExecution: id => a2a.hasPendingOwner(id),
   })
   cleanup.push(() => sessions.stop())
-  registerTeamProject(app, sessions, project.id)
   cleanup.push(watchAutomationSessions(bus, {
     projectId: project.id, initial: await sessions.automationFeatureStates(),
     state: id => sessions.getSessionState(id),
@@ -1472,13 +1470,11 @@ export async function createProjectRuntime(
   const devicesVfs = createDevicesHandler({
     projectId: project.id,
     assertSession: context => {
-      if (context.projectId !== project.id || (!deviceExecutionOwner(context.sessionId) &&
-        !deviceMemberViewer(context.sessionId, project.id, id => sessions.isManagedConversation(id) ? undefined : sessions.getSessionState(id)))) {
-        throw new Error('Device inventory requires an authorized personal Web conversation or its controlled child.')
+      if (context.projectId !== project.id || !deviceExecutionOwner(context.sessionId)) {
+        throw new Error('Device inventory requires authorized private Web owner execution lineage.')
       }
       sessions.assertFolderAccess(context.sessionId)
     },
-    summaryOnly: context => !deviceExecutionOwner(context.sessionId),
     inventory: () => {
       const snapshot = sessions.getNodeInventory()
       return snapshot && dependencies.deviceUsage ? dependencies.deviceUsage(snapshot) : snapshot
@@ -1492,7 +1488,7 @@ export async function createProjectRuntime(
       signal: context.signal,
     }),
   })
-  vfs.mount('v:devices', 'read-only device status and short-lived occupancy for personal Web sessions and their controlled tasks; owner-only directory, execution and Shadow process details. Occupancy is advisory, never permission.', devicesVfs.read, devicesVfs.list)
+  vfs.mount('v:devices', 'read-only live inventory for owner Web sessions and controlled call/task children; connection, anonymous device activity, directory and execution support, and Shadow processes on detail reads. Occupancy is advisory, never permission.', devicesVfs.read, devicesVfs.list)
 
   const resourcesVfs = createResourcesVfsHandler({
     projectId: project.id,
@@ -2465,7 +2461,6 @@ export async function createProjectRuntime(
   const readProgress = new SessionReadThrough(projectStoragePath(workspace, 'state', 'session-read-through.sqlite'),
     sessionId => realtime.invalidateSessions(sessionId, undefined, ['metadata']))
   cleanup.push(() => readProgress.close())
-  dependencies.migrateLegacyReads?.(() => readProgress.snapshot())
   const readSessionInventory = createSessionInventoryReader(sessions, { readProgress, backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {

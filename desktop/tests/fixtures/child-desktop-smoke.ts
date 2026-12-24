@@ -84,12 +84,11 @@ async function main() {
     assert.equal(await run('fixture.completed'), true)
     await run(`fixture.openPairing();new Promise(r=>setTimeout(r,60))`)
     assert.equal(await run(`document.querySelector('.role-option')`), null)
-    const member = { kind: 'existing', user: 'amy' }
     await prepare('shadow-child:v1:' + btoa(JSON.stringify({ version: 1, endpoint: 'http://192.168.1.5:43125',
-      offerId: 'fresh', pin: '000034', member, expiresAt: new Date(Date.now() + 300_000).toISOString() })))
+      offerId: 'fresh', pin: '000034', expiresAt: new Date(Date.now() + 300_000).toISOString() })))
     assert.equal(await run(`document.getElementById('child-home').disabled`), true)
+    assert.equal(await run(`document.getElementById('child-workdir').disabled`), true)
     await submit()
-    assert.deepEqual(await run(`fixture.pairs.at(-1).member`), member)
     assert.equal(await run(`fixture.pairs.at(-1).offerId`), 'fresh')
     await run(`fixture.openChild();new Promise((resolve,reject)=>{
       const timer=setInterval(()=>{if(document.querySelector('.workspace-error')){clearInterval(timer);clearTimeout(deadline);resolve()}},30);
@@ -147,7 +146,7 @@ async function main() {
     app.emit('activate', {} as Electron.Event, false)
     assert.equal(window.isVisible(), true)
     window.hide(); disposeBackground()
-    assert.deepEqual(await run(`Array.from(new Set(fixture.requests.map(url=>new URL(url, location.href).pathname))).sort()`), ['/api/live/ws', '/api/projects', '/api/team'])
+    assert.deepEqual(await run(`Array.from(new Set(fixture.requests.map(url=>new URL(url, location.href).pathname))).sort()`), ['/api/live/ws', '/api/projects'])
     await run(`fixture.openRoleSettings('main');new Promise(r=>setTimeout(r,80))`)
     assert.equal(await run('fixture.switches.length'), 0, 'Merely opening settings never switches the runtime')
     await run(`document.querySelector('.desktop-role-settings button').click();new Promise(r=>setTimeout(r,30))`)

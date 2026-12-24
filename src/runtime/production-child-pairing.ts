@@ -1,4 +1,3 @@
-import type { MemberIntent } from '../cluster/contracts.ts'
 import { AtomicDeviceCredentialReferenceStore } from '../cluster/device-credential-reference-store.ts'
 import type { DeviceCredentialReferenceStore } from '../cluster/device-credential-reference-store.ts'
 import {
@@ -15,7 +14,6 @@ import type { ChildBootstrapConfigV1 } from './bootstrap-config.ts'
 import type { RuntimeDerivedPaths } from './runtime-cli.ts'
 
 export interface ProductionChildPairingOptions {
-  readonly member?: MemberIntent
   readonly offerId: string
   readonly pin: string
   readonly displayName: string
@@ -41,7 +39,6 @@ export async function pairProductionChild(
     endpoint: config.mainEndpoint,
     offerId: options.offerId,
     pin: options.pin,
-    member: options.member,
     localNodeId: config.localNodeId,
     displayName: options.displayName,
     credentialProvider: new ProtectedEd25519DeviceCredentialProvider(keyStore),

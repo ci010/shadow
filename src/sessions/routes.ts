@@ -25,7 +25,6 @@ import { parseSessionName, SessionNameError } from './session-name.ts'
 import type { SessionManager } from './session-manager.ts'
 import { isConfigObject, parseSessionConfigPatch } from './config-patch.ts'
 import { YieldError } from './input-request.ts'
-import { teamGuard } from '../identity/team.ts'
 import { answerMediaSchema } from './answer-media.ts'
 import { validateAnswerUploads } from './answer-attachments.ts'
 import { z } from 'zod'
@@ -464,22 +463,6 @@ export function sessionsApiPlugin(
         catch (error) {
           if (error instanceof FolderError || error instanceof RemoteWorkdirIdentityError) return c.json({ error: error.code, message: error.message }, error.status)
           throw error
-        }
-      }
-      return next()
-    })
-    // These actions can affect the live mailbox without going through chat/send.
-    // Leave historical reads, personal progress and dedicated approvals untouched.
-    app.on(['POST', 'DELETE', 'PATCH'], [
-      '/api/sessions/:key', '/api/sessions/:key/ask', '/api/sessions/:key/cancel', '/api/sessions/:key/resume',
-      '/api/sessions/:key/input-delivery/:requestId/send-now', '/api/sessions/:key/name', '/api/sessions/:key/config',
-      '/api/sessions/:key/work',
-    ], async (c, next) => {
-      if (sessions?.projectId) {
-        const state = sessions.getSessionState(c.req.param('key'))
-        if (state) {
-          try { teamGuard(sessions.projectId, state.sessionId) }
-          catch { return c.json({ error: 'conversation_read_only' }, 403) }
         }
       }
       return next()

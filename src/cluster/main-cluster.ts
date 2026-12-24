@@ -1,6 +1,6 @@
 import type { GatewayPlugin } from '../gateway/types.ts'
 import type { Context, Next } from 'hono'
-import type { MemberOffer, PendingPairingV1, VersionHelloV1 } from './contracts.ts'
+import type { VersionHelloV1 } from './contracts.ts'
 import { DeviceChallengeAuthority } from './device-challenge.ts'
 import { deviceChallengeApiPlugin } from './device-challenge-api.ts'
 import {
@@ -19,7 +19,7 @@ import {
   type RegistrySnapshotAdapter,
   RegistrySnapshotCoordinator,
 } from './persistence.ts'
-import { PinPairingService, type PinPairingOfferV1 } from './pin-pairing.ts'
+import { PinPairingService } from './pin-pairing.ts'
 import {
   type ApprovalV1,
   type DeviceAuthenticationV1,
@@ -34,20 +34,14 @@ export const MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS = [
   { method: 'GET', path: '/cluster/v1/node' },
 ] as const
 
-export type { MemberIntent, MemberOffer } from './contracts.ts'
-
 export interface MainClusterOptions {
-  readonly members?: {
-    approve: (pending: PendingPairingV1, commit: () => void) => void
-    live: (offer: MemberOffer) => boolean
-    list: () => Record<string, string>
-    settle?: () => void
-  }
   readonly snapshotAdapter: RegistrySnapshotAdapter
   readonly localHello: VersionHelloV1
   readonly authorizeOfferCreation: (
     request: Request,
   ) => boolean | Promise<boolean>
+  /** Issuing an invitation need not grant approval, rejection or revocation. */
+  readonly authorizeNodeAdministration?: (request: Request) => boolean | Promise<boolean>
   readonly clientKey: (request: Request) => string
   readonly localNodeInventory?: () => NodeInventoryEntry
   /** Keep short-lived occupancy out of scheduler and realtime inventory snapshots. */
@@ -68,7 +62,6 @@ export interface MainCluster {
   readonly workdirLookup: WorkdirLookup
   observeInventory(observer: () => void): () => void
   getNodeInventory(): NodeInventoryResponse
-  createMemberOffer?(offer: MemberOffer): Promise<PinPairingOfferV1>
   approve(approval: ApprovalV1, now?: Date): Promise<DeviceAuthenticationV1>
   revoke(nodeId: string, now?: Date): Promise<void>
   disconnectNodeConnections(reason: string): Promise<void>
@@ -100,9 +93,7 @@ export async function createMainCluster(
 
   const authority = new DeviceChallengeAuthority(registry)
   await authority.restoreRegisteredCredentials()
-  const members = options.members
   const pairing = new PinPairingService(registry, {
-    memberLive: members ? offer => members.live(offer) : undefined,
     onRegistryMutation: (mutationTime) => persistence.save(mutationTime),
   })
   const nodeApi: NodeWebSocketApi = createNodeWebSocketApi({
@@ -160,29 +151,12 @@ export async function createMainCluster(
     )
     await persistence.decide(approvalTime, draft => {
       const current = draft.getPending().find(record => record.pendingId === approval.pendingId)
-      if (current?.offerId !== pending.offerId || !!members !== !!pending.member) {
-        throw new TypeError('Pending pairing changed or incompatible')
+      if (current?.offerId !== pending.offerId) {
+        throw new TypeError('Pending pairing changed')
       }
-      if (members && pending.member?.kind === 'existing' && (!pending.memberSource ||
-        members.live({ kind: 'existing', user: pending.member.user, source: pending.memberSource }) !== true)) {
-        throw new TypeError('Member invitation inactive')
-      }
-      if (members && pending.member?.kind === 'new' && pending.memberSource && (!pending.invitedBy ||
-        members.live({ kind: 'new', source: pending.memberSource, invitedBy: pending.invitedBy }) !== true)) {
-        throw new TypeError('Member invitation inactive')
-      }
-      let committed = false
-      const commit = () => {
-        draft.approve(approval, approvalTime)
-        committed = true
-      }
-      if (members) {
-        const result: unknown = members.approve(pending, commit)
-        if (result !== undefined || !committed) throw new TypeError('Member approval incomplete')
-      } else commit()
+      draft.approve(approval, approvalTime)
       return () => {
         registry.approve(approval, approvalTime)
-        members?.settle?.()
         register()
       }
     })
@@ -218,7 +192,6 @@ export async function createMainCluster(
   return {
     registry,
     authority,
-    ...(members ? { createMemberOffer: (offer: MemberOffer) => pairing.createOffer(now(), offer) } : {}),
     plugins: [
       stoppingGate,
       pairingApiPlugin({
@@ -234,9 +207,8 @@ export async function createMainCluster(
       }),
       nodeAdministrationApiPlugin({
         registry,
-        authorize: options.authorizeOfferCreation,
+        authorize: options.authorizeNodeAdministration ?? options.authorizeOfferCreation,
         approve,
-        listMembers: members ? () => members.list() : undefined,
         reject: (id, fingerprint, time) => persistence.decide(time, draft => {
           draft.reject(id, fingerprint)
           return () => registry.reject(id, fingerprint)

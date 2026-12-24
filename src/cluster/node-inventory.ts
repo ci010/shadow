@@ -8,7 +8,6 @@ export interface NodeInventoryResponse { readonly version: 1; readonly nodes: re
 export interface NodeInventoryEntry {
   /** Supplied only by the host for authorized device views, not by a node advertisement. */
   readonly occupancy?: import('../sessions/presence.ts').DeviceOccupancy
-  readonly boundUser?: string
   readonly nodeId: string
   readonly displayName: string
   readonly role: 'main' | 'child'

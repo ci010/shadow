@@ -187,12 +187,11 @@ test('real Main HTTP facade selects a paired Child folder and restores remote se
       mainEndpoint: endpoint, allowInsecureLocalTransport: true,
       workdirs: [{ workdirId, displayName: 'Selectable Child folder', rootPath: childWorkdir }],
     }
-    const member = { kind: 'new', user: 'facade' } as const
     const paired = await pairProductionChild(childConfig, childPaths, {
-      ...offer, member, displayName: 'Facade Child', keyStore, signal: AbortSignal.timeout(5_000),
+      ...offer, displayName: 'Facade Child', keyStore, signal: AbortSignal.timeout(5_000),
     })
     await json(`/nodes/v1/pending/${paired.pendingId}/approve`, 'POST', {
-      version: 1, member, expectedDeviceIdentityFingerprint: paired.reference.deviceIdentityFingerprint,
+      version: 1, expectedDeviceIdentityFingerprint: paired.reference.deviceIdentityFingerprint,
     })
     child = await startProductionChildRuntime(childConfig, childPaths, { keyStore })
     await bounded(child.ready, 'facade Child ready')
@@ -220,13 +219,13 @@ test('real Main HTTP facade selects a paired Child folder and restores remote se
       await (await fetch(endpoint + '/nodes/v1', { headers, signal })).json() as NodeInventoryResponse]) {
       const local = inventory.nodes.find(node => node.role === 'main')!
       const peer = inventory.nodes.find(node => node.nodeId === childNodeId)!
-      assert.equal(local.boundUser, 'admin')
       assert.equal(local.occupancy?.state, 'locked')
-      assert.deepEqual(local.occupancy?.occupiedBy, [])
-      assert.equal(peer.boundUser, 'facade')
       assert.equal(peer.occupancy?.state, 'active')
       assert.equal(peer.occupancy?.display, 'headless')
-      assert.deepEqual(peer.occupancy?.occupiedBy, ['facade'])
+      for (const node of [local, peer]) {
+        assert.deepEqual(Object.keys(node.occupancy!).sort(), ['display', 'observedAt', 'state'])
+        assert.equal('boundUser' in node, false)
+      }
     }
     const selection = { nodeId: childNodeId, workdirId, requestId: randomUUID() }
     const created = await json<{ sessionId: string; chatId: string; folderId: string; workdir: WorkdirRefV2 }>(

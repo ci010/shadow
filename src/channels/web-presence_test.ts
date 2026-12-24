@@ -43,7 +43,7 @@ test('chat allowFrom applies equally to presence; authentication alone does not 
 })
 
 test('presence resolves only the admitted HTTP request, not body device attributes', async () => {
-  const source = { user: 'alice', nodeId: 'desktop', bindingId: 'child' }
+  const source = { nodeId: 'desktop', bindingId: 'child' }
   let admitted: Request | undefined
   const presence = new UserPresence(Date.now, undefined, undefined, request => admitted === request ? source : undefined)
   const web = new WebChannel(new Bus(), { authorize: request => { admitted = request; return true }, sessionManager: { presence } as SessionManager })
@@ -57,7 +57,7 @@ test('presence resolves only the admitted HTTP request, not body device attribut
     assert.equal((await send({ ...report, system: { ...report.system, display: 'other' } })).status, 400)
     assert.equal(presence.occupancy(source).state, 'unknown')
     assert.equal((await send(report)).status, 204)
-    assert.deepEqual(presence.occupancy(source).occupiedBy, ['alice'])
-    assert.equal(presence.state('web:web-user'), 'unknown')
+    assert.equal(presence.occupancy(source).state, 'active')
+    assert.equal(presence.state('web:web-user'), 'active')
   } finally { await web.stop() }
 })

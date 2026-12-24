@@ -33,33 +33,7 @@ export interface PairingOfferV1 {
   expiresAt: string
 }
 
-export type MemberIntent = { kind: 'new' | 'existing'; user: string }
-export type MemberOffer =
-  | { kind: 'new'; source?: never; invitedBy?: never }
-  | { kind: 'new'; source: string; invitedBy: string }
-  | { kind: 'existing'; user: string; source: string }
-
-export function isMemberInviter(source: unknown, invitedBy: unknown): boolean {
-  return isMemberSource(source) && source.startsWith('child:') && source.length > 6 &&
-    isMemberIntent({ kind: 'new', user: invitedBy })
-}
-
-export function isMemberIntent(value: unknown): value is MemberIntent {
-  return isRecord(value) && Object.keys(value).length === 2 &&
-    Object.hasOwn(value, 'kind') && Object.hasOwn(value, 'user') &&
-    (value.kind === 'new' || value.kind === 'existing') &&
-    typeof value.user === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value.user)
-}
-
-export function isMemberSource(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 512 &&
-    value.trim() === value && !/[\x00-\x1f\x7f]/.test(value)
-}
-
 export interface PendingPairingV1 {
-  member?: MemberIntent
-  memberSource?: string
-  invitedBy?: string
   version: 1
   state: 'pending'
   pendingId: PendingPairingId
@@ -290,18 +264,7 @@ export function validatePairingNodeStateV1(
       'credentialId',
       'displayName',
       'requestedAt',
-      'member',
-      'memberSource',
-      'invitedBy',
     ], errors)
-    const intent = isMemberIntent(value.member) ? value.member : undefined
-    if (value.member !== undefined && !intent) errors.push('invalid member intent')
-    if (intent?.kind === 'existing') {
-      if (!isMemberSource(value.memberSource) || value.invitedBy !== undefined) errors.push('invalid member source')
-    } else if (value.memberSource !== undefined || value.invitedBy !== undefined) {
-      // Main offers have neither field. A Child invitation must carry both.
-      if (intent?.kind !== 'new' || !isMemberInviter(value.memberSource, value.invitedBy)) errors.push('invalid member source')
-    }
     for (const key of ['pendingId', 'offerId', 'deviceId', 'nodeId']) {
       requireIdentifier(value, key, errors)
     }
@@ -394,6 +357,12 @@ export function validateRegistrySnapshotV1(
 ): ValidationResult<RegistrySnapshotV1> {
   if (!isRecord(input)) return { success: false, errors: ['registry snapshot must be an object'] }
   const value = { ...input }
+  // Retire entire account-bound requests, never just their attribution. Their
+  // offers stay consumed; a device must present a fresh invitation instead.
+  if (Array.isArray(value.pending)) {
+    value.pending = value.pending.filter(entry => !(isRecord(entry) && entry.state === 'pending' &&
+      ['member', 'memberSource', 'invitedBy'].some(key => Object.hasOwn(entry, key))))
+  }
   if (Array.isArray(value.nodes)) {
     value.nodes = value.nodes.map((entry) => {
       if (!isRecord(entry) || (entry.state !== 'approved' && entry.state !== 'revoked')) return entry

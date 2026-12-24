@@ -1,4 +1,3 @@
-import { userStorage } from './team.ts'
 export const liveTimeoutDefaults = { heartbeat: 45, subscription: 10 } as const
 export const liveTimeoutLimits = { heartbeat: [30, 600], subscription: [1, 120] } as const
 export type LiveTimeoutKind = keyof typeof liveTimeoutDefaults
@@ -13,7 +12,7 @@ export function validLiveTimeout(kind: LiveTimeoutKind, value: unknown): value i
 export function readLiveTimeouts(): LiveTimeouts {
   const values: LiveTimeouts = { ...liveTimeoutDefaults }
   try {
-    const saved = JSON.parse(userStorage().getItem(key) ?? 'null')
+    const saved = JSON.parse(globalThis.localStorage.getItem(key) ?? 'null')
     for (const kind of ['heartbeat', 'subscription'] as const) {
       if (validLiveTimeout(kind, saved?.[kind])) values[kind] = saved[kind]
     }
@@ -24,7 +23,7 @@ export function readLiveTimeouts(): LiveTimeouts {
 export function saveLiveTimeouts(values: LiveTimeouts): boolean {
   if (!validLiveTimeout('heartbeat', values.heartbeat) || !validLiveTimeout('subscription', values.subscription)) return false
   try {
-    userStorage().setItem(key, JSON.stringify(values))
+    globalThis.localStorage.setItem(key, JSON.stringify(values))
     return true
   } catch { return false }
 }

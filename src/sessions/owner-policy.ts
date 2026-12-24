@@ -1,14 +1,8 @@
 import type { ExecutionContext } from '../tools/context.ts'
 import type { SessionState } from './session-store.ts'
-import { teamActor, teamMemberSession, teamOwner } from '../identity/team.ts'
 
+/** Legacy durable sessions omit mode; execution itself treats that as session. */
 export function isOwnerSession(state: SessionState | null | undefined, projectId: string): boolean {
-  // Even the initial member's HTTPS request is not a local owner credential.
-  return !!state && isPrivateWebConversation(state, projectId) && !teamActor() && !teamMemberSession(projectId, state.sessionId)
-}
-
-/** Structural eligibility for personal features is independent of owner authority. */
-export function isPrivateWebConversation(state: SessionState | null | undefined, projectId: string): boolean {
   return !!state && state.projectId === projectId && (state.mode ?? 'session') === 'session' &&
     !state.parentSessionId && !state.parent && !state.automation && !state.statePersistence && state.sessionId.startsWith('web:')
 }
@@ -23,7 +17,7 @@ function isPrivateWebSession(context: OwnerContext): boolean {
 
 /** Only direct administrator turns in private Web sessions may manage Project capabilities. */
 export function isDirectOwnerTurn(context: OwnerContext): boolean {
-  return isPrivateWebSession(context) && context.inputSource === 'user' && context.admin === true && !teamActor()
+  return isPrivateWebSession(context) && context.inputSource === 'user' && context.admin === true
 }
 
 /** BOT control-plane ownership only. Resolve structural lineage from host records,
@@ -57,28 +51,6 @@ export function deviceWebExecutionOwner(
   sessionId: string, projectId: string,
   lookup: (id: string) => SessionState | null | undefined,
 ): string | undefined {
-  const root = deviceWebRoot(sessionId, projectId, lookup)
-  return root && isOwnerSession(root, projectId) ? root.sessionId : undefined
-}
-
-/** Member lineage grants read-only device summaries, never owner execution. */
-export function deviceMemberViewer(
-  sessionId: string, projectId: string,
-  lookup: (id: string) => SessionState | null | undefined,
-): boolean {
-  const root = deviceWebRoot(sessionId, projectId, lookup)
-  if (!root || !isPrivateWebConversation(root, projectId)) return false
-  if (teamMemberSession(projectId, root.sessionId)) return true
-  // A migrated Child can still use its owner's older personal conversations.
-  // This never grants local owner execution to the remote actor.
-  const actor = teamActor()
-  return !!actor && actor === teamOwner(projectId, root.sessionId)
-}
-
-function deviceWebRoot(
-  sessionId: string, projectId: string,
-  lookup: (id: string) => SessionState | null | undefined,
-): SessionState | undefined {
   const seen = new Set<string>()
   let id = sessionId
   while (!seen.has(id)) {
@@ -86,7 +58,7 @@ function deviceWebRoot(
     const state = lookup(id)
     if (!state || state.sessionId !== id || state.projectId !== projectId || state.automation ||
       state.statePersistence || state.serviceGeneration || state.channelBoundary || state.channelSource) return
-    if (!state.parentSessionId) return state
+    if (!state.parentSessionId) return isOwnerSession(state, projectId) ? id : undefined
     if (!['call', 'task'].includes(state.mode ?? '') ||
       !['virtual:', 'task:', 'call:'].some(prefix => id.startsWith(prefix))) return
     id = state.parentSessionId

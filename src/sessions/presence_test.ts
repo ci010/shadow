@@ -98,10 +98,10 @@ test('client capacity eviction cannot discard unknown evidence and manufacture a
   assert.equal(presence.state('alice'), 'active')
 })
 
-const device = { user: 'alice', nodeId: 'node', bindingId: 'b1' }
-const unknown = { state: 'unknown', occupiedBy: [], display: 'unknown' }
+const device = { nodeId: 'node', bindingId: 'b1' }
+const unknown = { state: 'unknown', display: 'unknown' }
 
-test('device occupancy requires the exact admitted binding and native capability; fallback stays user-only', () => {
+test('device occupancy requires the exact admitted binding and native capability; web-only reports still inform waits', () => {
   const desktop = new Request('http://localhost')
   const web = new Request('http://localhost')
   const presence = new UserPresence(() => 0, undefined, undefined, req => req === desktop ? device : undefined)
@@ -109,18 +109,17 @@ test('device occupancy requires the exact admitted binding and native capability
   presence.reportFrom(web, input, 'fallback')
   assert.equal(presence.state('fallback'), 'active')
   assert.deepEqual(presence.occupancy(device), unknown)
-  presence.reportFrom(desktop, input, 'fallback')
-  assert.equal(presence.state('web:team:alice'), 'active')
-  assert.equal(presence.state('web:web-user'), 'unknown')
-  assert.deepEqual(presence.occupancy(device), { state: 'active', occupiedBy: ['alice'], display: 'unknown', observedAt: new Date(0).toISOString() })
-  for (const change of [{ user: 'bob' }, { nodeId: 'other' }, { bindingId: 'b2' }]) {
+  presence.reportFrom(desktop, input, 'web:web-user')
+  assert.equal(presence.state('web:web-user'), 'active')
+  assert.deepEqual(presence.occupancy(device), { state: 'active', display: 'unknown', observedAt: new Date(0).toISOString() })
+  for (const change of [{ nodeId: 'other' }, { bindingId: 'b2' }]) {
     assert.deepEqual(presence.occupancy({ ...device, ...change }), unknown)
   }
-  presence.reportFrom(desktop, { ...input, system: null }, 'fallback')
+  presence.reportFrom(desktop, { ...input, system: null }, 'web:web-user')
   assert.deepEqual(presence.occupancy(device), unknown)
 })
 
-test('OS activity, display and identity are independent; window samples age on the host clock', () => {
+test('OS activity and display are independent; window samples age on the host clock', () => {
   let now = 0
   const main = { ...device, bindingId: 'main' }
   const presence = new UserPresence(() => now, undefined, undefined, () => main)
@@ -130,18 +129,17 @@ test('OS activity, display and identity are independent; window samples age on t
   const first = report({ visible: true, focused: true, interactionAgeMs: 119_000, system })
   const background = report({ system })
   send(background)
-  assert.deepEqual(read(), { state: 'active', occupiedBy: [], display: 'headless', observedAt: new Date(0).toISOString() })
-  assert.equal(presence.state('web:web-user'), 'active')
+  assert.deepEqual(read(), { state: 'active', display: 'headless', observedAt: new Date(0).toISOString() })
+  assert.equal(presence.state('fallback'), 'active')
+  assert.equal(presence.state('web:web-user'), 'unknown')
   send(first)
   send(background)
-  assert.deepEqual(read().occupiedBy, ['alice'])
   now = 1000
   assert.equal(read().state, 'idle')
-  assert.deepEqual(read().occupiedBy, [])
-  send({ ...first, interactionAgeMs: 0 })
+  send({ ...first, interactionAgeMs: 0, system: { ...system, idleSeconds: 300 } })
+  assert.equal(read().state, 'active')
   send({ ...background, system: { ...system, locked: true } })
   assert.equal(read().state, 'locked')
-  assert.deepEqual(read().occupiedBy, [])
   now += 45_000
   assert.deepEqual(read(), unknown)
 })

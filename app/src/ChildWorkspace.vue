@@ -37,7 +37,6 @@ import DesktopRoleSettings from './components/DesktopRoleSettings.vue'
 import shadowLogo from './assets/shadow-logo.png'
 import { t } from './i18n.ts'
 import { useLiveClientPool } from './composables/useLiveClient.ts'
-import { discoverTeam } from './team.ts'
 import { createChildWorkspaceConnection } from './child-workspace.ts'
 import { useProjectResourceStore } from './stores/project.ts'
 const props = defineProps<{ apiBase: string }>()
@@ -45,7 +44,6 @@ const pool = useLiveClientPool()
 const catalog = useProjectResourceStore().owner.acquireCatalog(props.apiBase)
 let probed = false
 const connection = createChildWorkspaceConnection(props.apiBase, { observeHost: pool.observeHost, async catalogProbe(signal) {
-  await discoverTeam(props.apiBase, 'child', signal)
   const pending = probed ? catalog.refresh() : catalog.read()
   probed = true
   await pending

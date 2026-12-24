@@ -17,16 +17,13 @@ client reports. The host shares this registry across its Project runtimes.
 - A fresh report travels over the current Project's live WebSocket or falls back
   to `POST /api/chat/presence` for that Project. Samples are never replayed on
   reconnect. Web channel authorization and `allowFrom` apply. The server resolves
-  desktop identity from the authenticated request or socket ticket, never a user
-  or device ID in the body. A desktop reports for `web:team:<account>`; Main also
-  updates the original `web:web-user`. Other channels without reporters remain unknown.
-- Only a Main desktop or a personally linked Child with native OS samples
-  contributes to device occupancy. The host matches account, node and current
-  binding; a browser or phone viewing Main is not evidence of activity on Main.
-  This separate in-memory view expires after 45 seconds and never enters the
-  static prompt inventory. See [desktop pairing](desktop-pairing.md) for the
-  distinction between a linked account and recent use in `v:devices`.
-  Merely running a remote execution node never establishes human activity.
+  the device from the authenticated request or socket ticket, not from IDs in
+  the body. Web clients report for the same owner (`web:web-user`). Other
+  channels without reporters remain unknown.
+- Native OS samples from Main and approved Child desktops also inform a
+  separate, anonymous [device occupancy](tools-and-automations.md#device-inventory-and-occupancy)
+  snapshot. It expires after 45 seconds. Neither a connected execution node
+  nor a browser or phone viewing Main establishes activity on that computer.
 
 Any fresh active client wins, including Windows activity while a Mac is locked.
 Freshness is 45 seconds. Activity means system idle under two minutes (unless

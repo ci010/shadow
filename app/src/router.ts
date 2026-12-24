@@ -1,4 +1,3 @@
-import { teamMode } from './team.ts'
 import { createRouter, createWebHashHistory, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { agentDefinitionId } from './knowledge-definitions.ts'
 import { microAppNavigation } from './microapp-navigation.ts'
@@ -26,7 +25,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/nodes', name: 'nodes', redirect: '/settings/nodes' },
   { path: '/providers', name: 'providers', redirect: '/settings/providers' },
   { path: '/settings/channels', redirect: '/projects/default/settings/connections' },
-  { path: '/settings/:section(providers|models|web-search|proxy|sounds|language|nodes|live-connection|account|subscriptions)?', name: 'settings', component: ProjectsWorkspace },
+  { path: '/settings/:section(providers|models|web-search|proxy|sounds|language|nodes|live-connection)?', name: 'settings', component: ProjectsWorkspace },
   { path: '/approvals', redirect: '/nodes' },
   { path: '/agents/:agentName?', redirect: to => ({ name: 'agents', params: { projectId: 'default', agentName: to.params.agentName }, query: to.query, hash: to.hash }) },
   { path: '/projects/:projectId/agents/:agentName?', name: 'agents', redirect: to => {
@@ -41,7 +40,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: teamMode || import.meta.env.MODE === 'mobile' || location.protocol === 'file:' ? createWebHashHistory() : createWebHistory(),
+  history: import.meta.env.MODE === 'mobile' || location.protocol === 'file:' ? createWebHashHistory() : createWebHistory(),
   routes,
 })
 

@@ -114,6 +114,7 @@ test('device administration browser verifies desktop/mobile layout, native conse
             assert.equal(await execute('window.fixture.mutations.length'),0);
             for(const width of [1200,390]) {
               window.setContentSize(width,1000);
+              await wait('innerWidth === '+width);
               await execute('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
               assert.equal(await execute('document.documentElement.scrollWidth <= innerWidth'),true,'No network setup overflow');
               assert.equal(await execute('document.querySelector("#device-host").labels.length'),1);
@@ -143,12 +144,18 @@ test('device administration browser verifies desktop/mobile layout, native conse
               await execute('document.documentElement.classList.toggle("dark",'+dark+')');
               for(const width of [1200,390]) {
                 window.setContentSize(width,1600);
+                await wait('innerWidth === '+width);
                 await execute('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
                 assert.equal(await execute('document.documentElement.scrollWidth <= innerWidth'),true,'No invitation/identity overflow');
                 assert.equal(await execute('Array.from(document.querySelectorAll(".pending-device input")).every(el=>el.labels.length===1 && !el.checked)'),true);
                 assert.equal(await execute('document.querySelector(".fingerprint").getBoundingClientRect().right <= innerWidth'),true);
                 assert.equal(await execute('getComputedStyle(document.querySelector(".device-administration")).backgroundColor'),dark?'rgb(32, 32, 32)':'rgb(255, 255, 255)');
-                if(width===390) assert.equal(await execute('Array.from(document.querySelectorAll(".device-button")).filter(el=>el.checkVisibility()).every(el=>el.getBoundingClientRect().height>=44)'),true);
+                if(width===390) {
+                  const buttons = await execute('Array.from(document.querySelectorAll(".device-button")).filter(el=>el.checkVisibility()).map(el=>({label:el.textContent.trim(),height:el.getBoundingClientRect().height}))');
+                  assert.ok(buttons.some(button=>button.label==='Reject request'));
+                  assert.ok(buttons.some(button=>button.label==='Approve device'));
+                  for(const {label,height} of buttons) assert.ok(height>=44,label+' height: '+height+'px');
+                }
                 const image=await window.webContents.capturePage();
                 assert.equal(image.isEmpty(),false);
                 if(process.env.DEVICE_UI_SCREENSHOT_DIR) {
@@ -157,12 +164,12 @@ test('device administration browser verifies desktop/mobile layout, native conse
                 }
               }
             }
-            assert.equal(await execute('document.querySelector(".pending-device button").disabled'),true);
+            assert.equal(await execute('document.querySelector(".pending-device button.primary").disabled'),true);
             await execute('document.querySelectorAll(".pending-device input")[0].click()');
             await delay(20);
-            assert.equal(await execute('document.querySelector(".pending-device button").disabled'),true);
+            assert.equal(await execute('document.querySelector(".pending-device button.primary").disabled'),true);
             await execute('document.querySelectorAll(".pending-device input")[1].click()');
-            await wait('!document.querySelector(".pending-device button").disabled');
+            await wait('!document.querySelector(".pending-device button.primary").disabled');
             await click('Approve device');
             await wait('document.body.innerText.includes("approved, but not connected")');
             assert.equal(await execute('document.body.innerText.includes("is connected. Its available")'),false);

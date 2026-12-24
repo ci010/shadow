@@ -64,8 +64,6 @@ async function main() {
     await responsive('welcome')
     await screenshot('onboarding-welcome.png')
     await click('input[value=main]')
-    assert.equal(await run(`document.querySelector('#enable-team, #first-member, #confirm-team')`), null)
-    assert.match(await run(`document.querySelector('.child-form .field-help').textContent`), /admin/)
     assert.equal(await run(`document.querySelector('details.advanced-setup').open`), false)
     assert.equal(await run(`document.querySelector('[role=switch]').checked`), true)
     await click('.primary-button')
@@ -151,7 +149,7 @@ async function main() {
     assert.equal(await run('fixture.pickerCalls'), 0)
     // Saved wizard preference wins over a stale browser value after restart.
     await run(`localStorage.setItem('shadow.bootstrap.local-executor','true');fixture.mount()`)
-    await wait(`document.querySelector('.child-form .field-help')`)
+    await wait(`document.querySelector('.child-form #setup-title')?.textContent === 'Continue setting up your workspace.'`)
     await click('.primary-button')
     await wait(`document.querySelector('#main-directory') && !document.querySelector('.primary-button').disabled`)
     await fill('#main-directory', 'C:/fixture-only/custom')
@@ -200,7 +198,7 @@ async function main() {
 
     // Resume only after Continue, keeping the saved execution preference.
     await run(`fixture.reset({state:${savedState('initialize-main')}})`)
-    await wait(`document.querySelector('.child-form .field-help')`)
+    await wait(`document.querySelector('.child-form #setup-title')?.textContent === 'Continue setting up your workspace.'`)
     assert.equal(await run('fixture.initializations'), 0)
     assert.equal(await run(`document.querySelector('.child-form input')`), null)
     await click('.primary-button')
@@ -276,11 +274,10 @@ async function main() {
     assert.equal(await run(`document.querySelector('[role=switch]').getAttribute('aria-label')`), '同时在此电脑执行任务')
     assert.match(await run(`document.getElementById('local-executor-help').textContent`), /关闭后，执行任务需要连接 Child 设备/)
     await responsive('translated advanced options')
-    // Only the invitation chooses account type. Legacy invitations have no account field.
-    for (const member of [{kind:'new'}, {kind:'existing',user:'bob'}, undefined]) {
+    {
       await run('fixture.reset()')
       const invitation = 'shadow-child:v1:' + btoa(JSON.stringify({version:1,offerId:'offer1',pin:'000012',
-        expiresAt:new Date(Date.now()+60000).toISOString(),endpoint:'https://main.test',member}))
+        expiresAt:new Date(Date.now()+60000).toISOString(),endpoint:'https://main.test'}))
       await fill('#child-invitation', invitation)
       await click('.primary-button')
       await wait(`document.querySelector('#child-name')`)
@@ -288,25 +285,14 @@ async function main() {
       assert.equal(await run('fixture.directoryLoads'), 0)
       assert.equal(await run('fixture.preparations.length'), 0)
       assert.equal(await run(`document.querySelector('#child-pin')`), null)
-      if (member?.kind === 'new') {
-        await fill('#child-user', 'Invalid')
-        assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
-        await fill('#child-user', 'lin')
-        await responsive('new account')
-        await screenshot('onboarding-child-account.png')
-      } else if (member) {
-        assert.equal(await run(`document.querySelector('#child-user').readOnly`), true)
-        assert.equal(await run(`document.querySelector('#child-user').value`), 'bob')
-        await fill('#child-name', '办公室笔记本')
-        await screenshot('onboarding-existing-member.png')
-      } else assert.equal(await run(`document.querySelector('#child-user')`), null)
+      await fill('#child-name', '办公室笔记本')
+      await responsive('device name')
+      await screenshot('onboarding-child-name.png')
       await click('.primary-button')
       await wait(`document.querySelector('#child-home')`)
       assert.equal(await run(`document.querySelector('.primary-button').disabled`), true)
-      if (member?.kind === 'existing') {
-        await responsive('child pairing')
-        await screenshot('onboarding-child-access.png')
-      }
+      await responsive('child pairing')
+      await screenshot('onboarding-child-access.png')
       await click('.consent-row input')
       await click('.primary-button')
       await wait(`document.querySelector('.pairing-fingerprint')`)
@@ -314,7 +300,7 @@ async function main() {
       assert.equal(await run('fixture.completed'), false)
       await click('.primary-button')
       await wait('fixture.completed')
-      assert.deepEqual(await run('fixture.paired.member'), member && {kind:member.kind,user:member.user ?? 'lin'})
+      assert.equal(await run('fixture.paired.displayName'), '办公室笔记本')
       assert.equal(await run('fixture.paired.pin'), '000012')
     }
     await run(`fixture.locale('en');fixture.tick()`)

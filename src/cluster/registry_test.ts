@@ -226,10 +226,32 @@ test('registry snapshot restores pairing, authorization, replay, and capability 
     new Date(baseTime.getTime() + 5_000),
   )
 
+  const workdir = source.advertiseWorkdir(auth, {
+    version: 2, nodeId: auth.nodeId, workdirId: 'workdir-1', displayName: 'Project',
+    online: false, support: { operations: [] },
+  })
   const snapshot = source.exportSnapshot(new Date(baseTime.getTime() + 4_000))
   snapshot.nodeSupport.push({ nodeId: 'node-3', support: capability })
+  const retired = [
+    { member: { kind: 'new', user: 'alex' } },
+    { member: { kind: 'existing', user: 'alex' }, memberSource: 'child:one' },
+    { invitedBy: 'alex' },
+    { memberSource: 'child:one' },
+  ].map((fields, i) => ({
+    ...snapshot.pending[0], ...fields, offerId: `old-offer-${i}`, pendingId: `old-pending-${i}`,
+    deviceId: `old-device-${i}`, nodeId: `old-node-${i}`,
+  }))
+  snapshot.consumedOfferIds.push(...retired.map(record => record.offerId))
   const restored = new InMemoryPairingNodeRegistry()
-  restored.restoreSnapshot(snapshot, new Date(baseTime.getTime() + 10_000))
+  restored.restoreSnapshot({ ...snapshot, pending: [...snapshot.pending, ...retired] }, new Date(baseTime.getTime() + 10_000))
+  assertEquals(restored.listWorkdirs(auth.nodeId), [workdir])
+  for (const record of retired) {
+    expectCode('pending-not-found', () => restored.approve({
+      pendingId: record.pendingId, expectedDeviceIdentityFingerprint: record.deviceIdentityFingerprint,
+      credentialId: 'credential-old',
+    }, baseTime))
+    expectCode('offer-replayed', () => restored.presentOffer(record, baseTime))
+  }
 
   assertEquals(restored.getPending(), [{
     version: 1,

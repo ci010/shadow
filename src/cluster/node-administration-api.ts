@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import type { GatewayPlugin } from '../gateway/types.ts'
-import { isClusterIdentifier, isMemberIntent, type MemberIntent } from './contracts.ts'
+import { isClusterIdentifier } from './contracts.ts'
 import type {
   ApprovalV1,
   DeviceAuthenticationV1,
@@ -14,7 +14,6 @@ export interface NodeAdministrationApiOptions {
     approval: ApprovalV1,
     now: Date,
   ) => Promise<DeviceAuthenticationV1>
-  readonly listMembers?: () => Record<string, string>
   readonly reject?: (id: string, fingerprint: string, now: Date) => Promise<void>
   readonly revoke: (nodeId: string, now: Date) => Promise<void>
   readonly now?: () => Date
@@ -50,12 +49,9 @@ export function nodeAdministrationApiPlugin(
       if (!await options.authorize(context.req.raw)) return unauthorized(context)
       return context.json({
         version: 1,
-        ...(options.listMembers ? { team: true, members: options.listMembers() } : {}),
         pending: options.registry.getPending().map((record) => ({
           version: 1,
           pendingId: record.pendingId,
-          ...(record.member ? { member: record.member } : {}),
-          ...(record.invitedBy ? { invitedBy: record.invitedBy } : {}),
           deviceId: record.deviceId,
           nodeId: record.nodeId,
           credentialId: record.credentialId,
@@ -103,9 +99,6 @@ export function nodeAdministrationApiPlugin(
         const request = parseApproval(
           JSON.parse(await readBoundedBody(context.req.raw, maxBodyBytes)),
         )
-        if (pending.member?.kind !== request.member?.kind || pending.member?.user !== request.member?.user) {
-          return context.json({ error: 'member_mismatch' }, 409)
-        }
         const credentialId = pending.credentialId ?? request.credentialId
         if (!credentialId) {
           return context.json({ error: 'credential_id_required' }, 409)
@@ -118,16 +111,10 @@ export function nodeAdministrationApiPlugin(
         }
         const authentication = await options.approve({
           pendingId,
-          ...(request.member ? { member: request.member } : {}),
           expectedDeviceIdentityFingerprint:
             request.expectedDeviceIdentityFingerprint,
           credentialId,
         }, now())
-        // An inviter may unlink during the asynchronous registry save. The execution
-        // decision is durable, but do not report a successful team join without the binding.
-        if (pending.invitedBy && pending.member && options.listMembers?.()[authentication.nodeId] !== pending.member.user) {
-          return context.json({ error: 'member_binding_incomplete' }, 409, { 'Cache-Control': 'no-store' })
-        }
         return context.json({ version: 1, ...authentication }, 200, {
           'Cache-Control': 'no-store',
         })
@@ -150,7 +137,6 @@ function unauthorized(context: Context): Response {
 
 function parseApproval(value: unknown): {
   expectedDeviceIdentityFingerprint: string
-  member?: MemberIntent
   credentialId?: string
 } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -161,11 +147,9 @@ function parseApproval(value: unknown): {
     'version',
     'expectedDeviceIdentityFingerprint',
     'credentialId',
-    'member',
   ])
   if (
     candidate.version !== 1 ||
-    (candidate.member !== undefined && !isMemberIntent(candidate.member)) ||
     Object.keys(candidate).some((key) => !allowed.has(key)) ||
     typeof candidate.expectedDeviceIdentityFingerprint !== 'string' ||
     candidate.expectedDeviceIdentityFingerprint.length === 0 ||
@@ -175,7 +159,6 @@ function parseApproval(value: unknown): {
     )
   ) throw new TypeError('approval is invalid')
   return {
-    ...(candidate.member ? { member: candidate.member } : {}),
     expectedDeviceIdentityFingerprint:
       candidate.expectedDeviceIdentityFingerprint,
     ...(candidate.credentialId === undefined

@@ -15,7 +15,6 @@
     </template>
     <template #actions>
       <Teleport :to="mobile.actionsTarget.value || 'body'" :disabled="!mobile.enabled.value || !mobile.actionsTarget.value">
-          <TeamMenu v-if="teamMode" />
           <MobileConnection v-if="mobileSession" :session="mobileSession" connected />
           <button v-if="browserNotifications" class="theme-toggle" :disabled="browserNotifications.requesting.value"
             :aria-pressed="browserNotifications.active.value"
@@ -43,7 +42,7 @@
     <div class="app-shell" :inert="mobile.enabled.value && mobile.menuOpen.value">
 
     <main class="app-main">
-      <IoHost v-if="!webTeam" :bridge="ioBridge" @open-conversation="router.push(projectChatLocation($event))" />
+      <IoHost :bridge="ioBridge" @open-conversation="router.push(projectChatLocation($event))" />
       <div v-if="['spans', 'logs'].includes(String(route.name))" class="resource-scope" :aria-label="t('Project scope')">
         {{ t('Project') }}
         <router-link :to="{ name: 'project-settings', params: { projectId: route.params.projectId, section: 'general' } }">{{ route.params.projectId }}</router-link>
@@ -77,9 +76,6 @@
 </template>
 
 <script setup lang="ts">
-import TeamMenu from './components/TeamMenu.vue'
-import { teamMode, webTeam } from './team.ts'
-
 import { t } from './i18n.ts'
 import { installRevealBorder } from './reveal-border.ts'
 import { computed, ref, onMounted, onUnmounted, watch, provide, inject } from 'vue'
@@ -173,14 +169,12 @@ const recoveryTitle = computed(() =>
 const logCount = ref(0)
 
 // ── Model selector ──────────────────────────────────────────
-// The team gateway exposes the project model catalog but not provider setup.
-// A failed admin-only readiness request would otherwise block every chat send.
-const providerSetupAvailable = computed(() => !webTeam && (installationContext.value.mainWorkspace === true || installationContext.value.mode === 'main' || installationContext.value.mode === 'client' || installationContext.value.mainConnection === 'connected'))
+const isMain = computed(() => installationContext.value.mainWorkspace === true || installationContext.value.mode === 'main' || installationContext.value.mode === 'client' || installationContext.value.mainConnection === 'connected')
 const providerStatus = ref<ProviderSetupStatus | null>(null)
 const checkingProvider = ref(true)
 const providerError = ref('')
-provideProviderReadiness({ status: providerStatus, checking: checkingProvider, error: providerError, enabled: providerSetupAvailable,
-  canConfigure: providerSetupAvailable,
+provideProviderReadiness({ status: providerStatus, checking: checkingProvider, error: providerError, enabled: isMain,
+  canConfigure: isMain,
   retry: () => { void refreshProvider(true) },
 })
 const providerViewProps = computed(() => ({
@@ -188,7 +182,7 @@ const providerViewProps = computed(() => ({
   status: providerStatus.value,
   error: providerError.value,
   checking: checkingProvider.value,
-  available: providerSetupAvailable.value,
+  available: isMain.value,
 }))
 let providerGeneration = 0
 let providerRequest: AbortController | undefined
@@ -198,9 +192,9 @@ async function refreshProvider(refresh = false) {
   providerRequest = new AbortController()
   const signal = providerRequest.signal
   if (!refresh) providerStatus.value = null
-  checkingProvider.value = providerSetupAvailable.value
+  checkingProvider.value = isMain.value
   providerError.value = ''
-  if (!providerSetupAvailable.value) return
+  if (!isMain.value) return
   try {
     const status = await createProviderSetupClient(resolvedBase.value).status(signal, refresh)
     if (generation !== providerGeneration) return

@@ -1,6 +1,5 @@
 import { shallowReactive, type ObjectDirective } from 'vue'
 import { sessionKey, type SessionRef } from './api-url.ts'
-import { personal, teamMode, teamReady, userStorage } from './team.ts'
 import { createReplySync } from './reply-read-sync.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
 
@@ -32,12 +31,6 @@ export function createReplyReads(storage: () => Pick<Storage, 'getItem' | 'setIt
     const result = new Map<string, string>()
     if (!session?.projectId || !session.finalReplyTimes?.length) return result
     const ref = { projectId: session.projectId, sessionId: session.sessionId }
-    let readThrough = session.readThrough
-    if (teamMode) {
-      if (!teamReady(ref.projectId)) return result
-      const readAt = personal(ref.projectId, ref.sessionId).readAt
-      readThrough = readAt === undefined ? undefined : new Date(readAt).toISOString()
-    }
     const id = sessionKey(ref)
     const key = prefix + id
     if (!cache.has(key)) cache.set(key, load(key))
@@ -49,8 +42,8 @@ export function createReplyReads(storage: () => Pick<Storage, 'getItem' | 'setIt
     targets.set(key, ref)
     // Only migrate exact matches from the host's bounded index, never an
     // arbitrary local timestamp (or the client's wall clock).
-    if (readThrough) sync?.confirm(id, readThrough)
-    let through = sync?.through(id) ?? (readThrough ? Date.parse(readThrough) : -Infinity)
+    if (session.readThrough) sync?.confirm(id, session.readThrough)
+    let through = sync?.through(id) ?? (session.readThrough ? Date.parse(session.readThrough) : -Infinity)
     let local: string | undefined
     for (const time of session.finalReplyTimes) {
       if (seen.has(time) && Date.parse(time) > through) {
@@ -91,12 +84,12 @@ export function createReplyReads(storage: () => Pick<Storage, 'getItem' | 'setIt
   return { unread, unreadAutomationResult, mark, invalidate, connect }
 }
 
-const receipts = createReplyReads(userStorage)
+const receipts = createReplyReads(() => localStorage)
 export const connectReplyReads = receipts.connect
 export const markReplyRead = receipts.mark
 export const unreadReplies = receipts.unread
 export const unreadAutomationResult = receipts.unreadAutomationResult
-if (typeof window !== 'undefined') window.addEventListener('storage', event => receipts.invalidate(teamMode ? null : event.key))
+if (typeof window !== 'undefined') window.addEventListener('storage', event => receipts.invalidate(event.key))
 
 // Observe the answer bubble, not the reasoning disclosure above it. Rebind when
 // history recycles a row or the summary arrives after the card was mounted.

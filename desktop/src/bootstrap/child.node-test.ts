@@ -209,18 +209,9 @@ test('legacy Child workdir binding is read without rewrite and new pairing write
   await assert.rejects(bootstrap.readConfig(), /invalid/)
 })
 
-test('Child forwards a validated member only to the pairing command, not saved config', async t => {
+test('Child rejects unsupported pairing metadata before dispatch', () => {
   const directory = join(root, randomUUID())
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const member = { kind: 'existing' as const, user: 'team_user' }
-  const bootstrap = new FileChildBootstrap(join(directory, 'bootstrap.json'), async payload => {
-    assert.deepEqual(payload, { member, offerId: 'offer-1', pin: '123456', displayName: 'Child laptop' })
-  })
-  for (const bad of [null, { kind: 'new' }, { ...member, user: 'X' }, { ...member, kind: 'admin' }, { ...member, source: 'fake' }]) {
-    assert.throws(() => parseChildPairInput({ ...input(directory), member: bad }))
-  }
-  await bootstrap.pair({ ...input(directory), member })
-  assert.equal(Object.hasOwn(await bootstrap.readConfig(), 'member'), false)
+  assert.throws(() => parseChildPairInput({ ...input(directory), member: { kind: 'new' } }))
 })
 
 test('only completed Child reopens pairing, preserving setup and requiring explicit re-pair across restarts', async t => {

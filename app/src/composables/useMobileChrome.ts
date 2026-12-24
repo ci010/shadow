@@ -26,8 +26,7 @@ export function provideMobileChrome() {
     window.removeEventListener('resize', measureViewport)
     window.visualViewport?.removeEventListener('resize', measureViewport)
   })
-  const accountTarget = shallowRef<HTMLElement>()
-  const chrome = { accountTarget, enabled, menuOpen, headerTarget, navigationTarget, projectsTarget, actionsTarget, trigger, headerOwner, viewportHeight }
+  const chrome = { enabled, menuOpen, headerTarget, navigationTarget, projectsTarget, actionsTarget, trigger, headerOwner, viewportHeight }
   provide(MobileChromeKey, chrome)
   return chrome
 }

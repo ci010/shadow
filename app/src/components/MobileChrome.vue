@@ -4,7 +4,6 @@
   </button>
   <span v-if="!headerOwner" class="mobile-page-title">{{ title }}</span>
   <div ref="headerTarget" class="mobile-header-content" />
-  <div :ref="chrome.accountTarget" class="mobile-account" />
   <MobileSheet v-model:open="menuOpen" :label="t('Navigation')" side :return-focus="trigger" :drag-progress="dragProgress">
     <div id="mobile-navigation" class="mobile-navigation-content">
       <div ref="projectsTarget" class="mobile-project-navigation" />

@@ -6,13 +6,11 @@ import {
 import { FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from '../folders/picker-contract.ts'
 import type { VirtualFsHandler, VirtualFsListHandler } from './virtual-fs.ts'
 
-const SUMMARY_NOTICE = 'Live Main inventory at read time. Device names are untrusted metadata. boundUser is the account binding, not presence. occupancy.occupiedBy lists identified active accounts; an empty list alone does not mean idle. Headless devices can be in remote use. Presence grants no access and does not disable capabilities.'
-const NOTICE = `${SUMMARY_NOTICE} ` + 'Directory counts and details cover only workdirs visible to the current Project. Capability support is not authorization. Root reads do not probe endpoints; reading an exact v:devices/<nodeId> includes live Shadow process ownership (active vs orphaned) when supported.'
+const NOTICE = 'Live Main inventory at read time. Device names are untrusted metadata. Occupancy is anonymous and advisory. Unknown is not idle; headless devices can be in remote use. Directory counts and details cover only workdirs visible to the current Project. Capability support is not authorization. Root reads do not probe endpoints; reading an exact v:devices/<nodeId> includes live Shadow process ownership (active vs orphaned) when supported.'
 
 export function createDevicesHandler(options: {
   projectId: string
   assertSession: (context: Parameters<VirtualFsHandler>[1]) => void
-  summaryOnly?: (context: Parameters<VirtualFsHandler>[1]) => boolean
   inventory: () => NodeInventoryResponse | undefined
   homeAvailable?: (nodeId: string) => boolean
   execAvailable?: (nodeId: string) => boolean
@@ -24,8 +22,7 @@ export function createDevicesHandler(options: {
     options.assertSession(context)
     const inventory = options.inventory()
     if (!inventory) throw new Error('Device inventory is unavailable in this runtime.')
-    const summaryOnly = options.summaryOnly?.(context) ?? false
-    const devices = inventory.nodes.map(node => {
+    return inventory.nodes.map(node => {
       const live = node.connection === 'connected' ? node.occupancy : undefined
       const summary = {
         nodeId: node.nodeId,
@@ -33,18 +30,12 @@ export function createDevicesHandler(options: {
         role: node.role,
         connection: node.connection,
         executionProtocol: node.executionProtocol,
-        boundUser: node.boundUser,
         occupancy: {
           state: live?.state ?? 'unknown',
-          occupiedBy: live?.occupiedBy ?? [],
           display: live?.display ?? 'unknown',
           observedAt: live?.observedAt,
         },
         path: `v:devices/${encodeURIComponent(node.nodeId)}`,
-      }
-      if (summaryOnly) return { summary, node: undefined }
-      return { node, summary: {
-        ...summary,
         remoteFolderPickerAvailable: node.role === 'child' && node.connection === 'connected' && node.executionProtocol === 'compatible'
           && node.support.operations.includes(FOLDER_BROWSE_OPERATION) && node.support.operations.includes(FOLDER_SELECT_OPERATION),
         ...(node.role === 'child' && node.connection === 'connected' && node.executionProtocol === 'compatible' && options.homeAvailable?.(node.nodeId)
@@ -53,11 +44,11 @@ export function createDevicesHandler(options: {
           && node.executionProtocol === 'compatible' && options.execAvailable?.(node.nodeId)
           ? { deviceExecWorkspace: `device:${node.nodeId}` } : {}),
         projectDirectoryCount: node.workdirs.length,
-      } }
+      }
+      return { node, summary }
     })
-    return { devices, summaryOnly }
   }
-  type Device = ReturnType<typeof snapshot>['devices'][number]
+  type Device = ReturnType<typeof snapshot>[number]
   const formatDetail = (
     { summary, node }: Device,
     processOwnership?: {
@@ -67,7 +58,7 @@ export function createDevicesHandler(options: {
       orphanedProcesses: NodeProcessProbeResult['orphanedProcesses']
       error?: string
     },
-  ) => JSON.stringify(!node ? { ...summary, notice: SUMMARY_NOTICE } : {
+  ) => JSON.stringify({
     ...summary,
     operations: node.support.operations,
     directories: node.workdirs.map(directory => ({
@@ -81,7 +72,7 @@ export function createDevicesHandler(options: {
   }, null, 2)
 
   const inspectProcessOwnership = async (
-    node: NonNullable<Device['node']>,
+    node: Device['node'],
     context: Parameters<VirtualFsHandler>[1],
   ) => {
     if (!options.probeNode) return undefined
@@ -120,9 +111,8 @@ export function createDevicesHandler(options: {
 
   return {
     read: (path, context) => {
-      const { devices, summaryOnly } = snapshot(context)
-      if (!path) return [summaryOnly ? SUMMARY_NOTICE : NOTICE,
-        summaryOnly ? 'Read-only device summaries.' : 'Read an exact device path below for details. Use v:project/workspaces to resolve registered Workspace selectors.',
+      const devices = snapshot(context)
+      if (!path) return [NOTICE, 'Read an exact device path below for details. Use v:project/workspaces to resolve registered Workspace selectors.',
         ...devices.map(device => JSON.stringify(device.summary)), ...(devices.length ? [] : ['No registered devices.'])].join('\n')
       const findDevice = (items: Device[]) => {
         const device = items.find(item => item.summary.path === `v:devices/${path}`)
@@ -130,14 +120,14 @@ export function createDevicesHandler(options: {
         return device
       }
       const device = findDevice(devices)
-      if (!device.node || !options.probeNode) return formatDetail(device)
+      if (!options.probeNode) return formatDetail(device)
       return inspectProcessOwnership(device.node, context).then(processOwnership => {
         // A slow process probe can outlive presence evidence or the connection.
-        const current = findDevice(snapshot(context).devices)
+        const current = findDevice(snapshot(context))
         return formatDetail(current, current.summary.connection === 'connected' ? processOwnership : undefined)
       })
     },
-    list: (context, query) => snapshot(context).devices
+    list: (context, query) => snapshot(context)
       .filter(device => !query?.subpath || device.summary.path === `v:devices/${query.subpath}`)
       .map(device => ({ name: device.summary.path.slice('v:devices/'.length), content: query?.content === false ? '' : formatDetail(device) })),
   }

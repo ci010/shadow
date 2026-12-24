@@ -17,8 +17,6 @@
         </RouterLink>
       </nav>
       <div class="settings-section">
-        <AccountSettings v-if="active && section === 'account'" />
-        <ProjectSubscriptions v-if="active && section === 'subscriptions'" />
         <NodesView v-if="active && section === 'nodes'" :api-base="apiBase" embedded />
         <template v-if="section === 'models'">
           <ModelDefaultsForm :api-base="apiBase" scope="app" />
@@ -47,10 +45,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import type { ProviderSetupStatus } from '../provider-setup.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
-import { teamMode } from '../team.ts'
-import AccountSettings from './AccountSettings.vue'
 import UiSelect from './UiSelect.vue'
-import ProjectSubscriptions from './ProjectSubscriptions.vue'
 import NodesView from './NodesView.vue'
 import ProvidersView from './ProvidersView.vue'
 import ModelDefaultsForm from './ModelDefaultsForm.vue'
@@ -69,10 +64,6 @@ defineEmits<{ configured: []; retry: []; close: [] }>()
 const route = useRoute()
 const context = useInstallationContext()
 const sections = computed(() => [
-  ...(teamMode ? [
-    { id: 'account', label: t('Account and devices'), icon: 'i-lucide-user-round' },
-    { id: 'subscriptions', label: t('Project subscriptions'), icon: 'i-lucide-layers' },
-  ] : []),
   { id: 'nodes', get label() { return t('Nodes') }, icon: 'i-lucide-network' },
   { id: 'providers', get label() { return t('Providers') }, icon: 'i-lucide-cpu' },
   { id: 'models', get label() { return t('Models') }, icon: 'i-lucide-sliders-horizontal' },
@@ -82,8 +73,7 @@ const sections = computed(() => [
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
 ].filter(item => {
-  if (item.id === 'account' || item.id === 'subscriptions' || item.id === 'live-connection') return true
-  if (context.value.mode === 'client' && context.value.localNodeId === 'team-client') return item.id === 'sounds' || item.id === 'language'
+  if (item.id === 'live-connection') return true
   if (item.id === 'nodes') return context.value.mode !== 'client'
   if (item.id === 'sounds' || item.id === 'language') return props.available || context.value.mode === 'child'
   return props.available

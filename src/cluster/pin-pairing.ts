@@ -1,23 +1,21 @@
-import { isMemberIntent, isMemberInviter, isMemberSource, type MemberOffer, type PendingPairingV1 } from './contracts.ts'
+import type { PendingPairingV1 } from './contracts.ts'
 import {
   type InMemoryPairingNodeRegistry,
   type PairingPresentationV1,
 } from './registry.ts'
 
 export interface PinPairingOfferV1 {
-  readonly member?: { kind: 'new' } | { kind: 'existing'; user: string }
   readonly version: 1
   readonly offerId: string
   readonly pin: string
   readonly expiresAt: string
 }
 
-export interface PinPairingPresentationV1 extends Omit<PairingPresentationV1, 'memberSource' | 'invitedBy'> {
+export interface PinPairingPresentationV1 extends PairingPresentationV1 {
   readonly pin: string
 }
 
 export type PinPairingErrorCode =
-  | 'member-invalid'
   | 'invalid-pin-format'
   | 'pin-invalid'
   | 'pin-attempts-exhausted'
@@ -32,7 +30,6 @@ export class PinPairingError extends Error {
 }
 
 export interface PinPairingServiceOptions {
-  readonly memberLive?: (offer: MemberOffer) => boolean
   readonly ttlMs?: number
   readonly maxAttempts?: number
   readonly offerIdFactory?: () => string
@@ -41,7 +38,6 @@ export interface PinPairingServiceOptions {
 }
 
 interface ActivePinOffer {
-  readonly member?: MemberOffer
   readonly expiresAt: Date
   readonly salt: Uint8Array
   readonly hash: Uint8Array
@@ -57,7 +53,6 @@ const UNBIASED_LIMIT = Math.floor(RANDOM_RANGE / PIN_RANGE) * PIN_RANGE
 
 export class PinPairingService {
   readonly #active = new Map<string, ActivePinOffer>()
-  readonly #memberLive: PinPairingServiceOptions['memberLive']
   readonly #ttlMs: number
   readonly #maxAttempts: number
   readonly #offerIdFactory: () => string
@@ -69,7 +64,6 @@ export class PinPairingService {
     readonly registry: InMemoryPairingNodeRegistry,
     options: PinPairingServiceOptions = {},
   ) {
-    this.#memberLive = options.memberLive
     this.#ttlMs = options.ttlMs ?? DEFAULT_TTL_MS
     this.#maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
     if (!Number.isSafeInteger(this.#ttlMs) || this.#ttlMs <= 0) {
@@ -86,8 +80,7 @@ export class PinPairingService {
     this.#onRegistryMutation = options.onRegistryMutation ?? (() => {})
   }
 
-  createOffer(now = new Date(), intent?: MemberOffer): Promise<PinPairingOfferV1> {
-    const member = intent ? structuredClone(intent) : this.#memberLive ? { kind: 'new' as const } : undefined
+  createOffer(now = new Date()): Promise<PinPairingOfferV1> {
     return this.#serialize(async () => {
       const offerId = this.#offerIdFactory()
       const pin = createPin(this.#randomBytes)
@@ -97,10 +90,8 @@ export class PinPairingService {
       }
       const expiresAt = new Date(now.getTime() + this.#ttlMs)
       const hash = await hashPin(pin, salt)
-      const publicMember = member && this.#publicMember(member)
       this.registry.createOffer(offerId, now, expiresAt)
       this.#active.set(offerId, {
-        member,
         expiresAt,
         salt: new Uint8Array(salt),
         hash,
@@ -108,28 +99,12 @@ export class PinPairingService {
       })
       await this.#onRegistryMutation(now)
       return {
-        ...(publicMember ? { member: publicMember } : {}),
-        version: 1 as const,
+        version: 1,
         offerId,
         pin,
         expiresAt: expiresAt.toISOString(),
       }
     })
-  }
-
-  #publicMember(offer: MemberOffer): PinPairingOfferV1['member'] {
-    if (this.#memberLive) {
-      if (offer.kind === 'new') {
-        if (Object.keys(offer).length === 1) return { kind: 'new' }
-        if (Object.keys(offer).length === 3 && isMemberInviter(offer.source, offer.invitedBy) &&
-          this.#memberLive({ ...offer }) === true) return { kind: 'new' }
-      }
-      if (offer.kind === 'existing' && Object.keys(offer).length === 3 && isMemberSource(offer.source)) {
-        const member = { kind: offer.kind, user: offer.user } as const
-        if (isMemberIntent(member) && this.#memberLive({ ...offer }) === true) return member
-      }
-    }
-    throw new PinPairingError('member-invalid', 'Invalid pairing member')
   }
 
   present(
@@ -172,19 +147,7 @@ export class PinPairingService {
       }
 
       const { pin: _pin, ...registryPresentation } = presentation
-      const { member } = presentation
-      const offer = active.member
-      if ((member !== undefined && !isMemberIntent(member)) || member?.kind !== offer?.kind ||
-        'memberSource' in presentation || 'invitedBy' in presentation ||
-        (offer?.kind === 'existing' && member?.user !== offer.user) ||
-        (offer?.source !== undefined && this.#memberLive?.(offer) !== true)) {
-        throw new PinPairingError('member-invalid', 'Invalid pairing member')
-      }
-      const pending = this.registry.presentOffer({
-        ...registryPresentation,
-        ...(offer?.source ? { memberSource: offer.source } : {}),
-        ...(offer?.kind === 'new' && offer.invitedBy ? { invitedBy: offer.invitedBy } : {}),
-      }, now)
+      const pending = this.registry.presentOffer(registryPresentation, now)
       this.#active.delete(presentation.offerId)
       await this.#onRegistryMutation(now)
       return pending

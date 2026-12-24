@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import type { GatewayPlugin } from '../gateway/types.ts'
-import { isClusterIdentifier, isMemberIntent } from './contracts.ts'
+import { isClusterIdentifier } from './contracts.ts'
 import {
   decodeBase64Url,
   devicePublicKeyFingerprint,
@@ -192,8 +192,8 @@ async function parsePresentation(
   const candidate = value as Record<string, unknown>
   if (
     candidate.version !== 1 ||
-    Object.keys(candidate).some((field) => field !== 'member' && !PRESENTATION_FIELDS.has(field)) ||
-    (candidate.member !== undefined && !isMemberIntent(candidate.member))
+    Object.keys(candidate).some((field) => !PRESENTATION_FIELDS.has(field)) ||
+    Object.keys(candidate).length !== PRESENTATION_FIELDS.size
   ) {
     throw new TypeError('presentation schema is invalid')
   }
@@ -239,7 +239,6 @@ async function parsePresentation(
     throw new TypeError('displayName is invalid')
   }
   return {
-    ...(candidate.member ? { member: candidate.member } : {}),
     offerId: candidate.offerId as string,
     pin: candidate.pin,
     pendingId: candidate.pendingId as string,

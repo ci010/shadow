@@ -52,7 +52,6 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
         mounted.mount('#app');
         window.fetch = async url => {
           f.requests.push(String(url));
-          if (String(url).endsWith('/api/team')) return Response.json({ enabled:false });
           if (String(url).endsWith('/api/projects')) {
             if(f.holdWorkspace) return new Promise(resolve=>{f.completeWorkspaceCheck=resolve});
             return Response.json({error:'main_workspace_econnrefused'}, {status:503});

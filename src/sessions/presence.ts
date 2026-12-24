@@ -12,10 +12,9 @@ export const presenceReportSchema = z.object({
 }).strict()
 export type PresenceReport = z.infer<typeof presenceReportSchema>
 export type PresenceState = 'active' | 'away' | 'unknown'
-export type PresenceSource = { user: string; nodeId: string; bindingId: string }
+export type PresenceSource = { nodeId: string; bindingId: string }
 export type DeviceOccupancy = {
   state: 'active' | 'idle' | 'locked' | 'unknown'
-  occupiedBy: string[]
   display: 'attached' | 'headless' | 'unknown'
   observedAt?: string
 }
@@ -33,19 +32,18 @@ export class UserPresence {
     const report = presenceReportSchema.parse(value)
     const source = this.resolveSource?.(request)
     const received = this.now()
-    if (!source) return this.record(fallbackUser, report, received)
-    const { user, nodeId, bindingId } = source
-    this.record(`web:team:${user}`, report, received)
-    if (bindingId === 'main') this.record('web:web-user', report, received)
+    this.record(fallbackUser, report, received)
+    if (!source) return
+    const { nodeId, bindingId } = source
 
     // A window keeps its key across HTTP fallback and socket reconnection. A failed
     // native read withdraws that window's previous evidence; web-only input never
     // establishes activity on a machine.
-    const key = JSON.stringify([user, nodeId, bindingId, report.clientId])
+    const key = JSON.stringify([nodeId, bindingId, report.clientId])
     this.devices.delete(key)
     if (!report.system) return
     if (this.devices.size >= MAX_DEVICE_SAMPLES) this.devices.delete(this.devices.keys().next().value!)
-    this.devices.set(key, { user, nodeId, bindingId, report, received })
+    this.devices.set(key, { nodeId, bindingId, report, received })
   }
 
   occupancy(source: PresenceSource): DeviceOccupancy {
@@ -55,7 +53,7 @@ export class UserPresence {
     for (const [key, sample] of this.devices) {
       const age = now - sample.received
       if (age < 0 || age >= this.freshnessMs) { this.devices.delete(key); continue }
-      if (sample.user !== source.user || sample.nodeId !== source.nodeId || sample.bindingId !== source.bindingId) continue
+      if (sample.nodeId !== source.nodeId || sample.bindingId !== source.bindingId) continue
       // Windows share OS state, but each has its own interaction history. The
       // newest OS reading (including lock) supersedes earlier window readings.
       latest = sample
@@ -64,11 +62,11 @@ export class UserPresence {
         interacted = true
       }
     }
-    if (!latest) return { state: 'unknown', occupiedBy: [], display: 'unknown' }
+    if (!latest) return { state: 'unknown', display: 'unknown' }
     const system = latest.report.system!
     const active = system.idleSeconds * 1000 + (now - latest.received) < this.idleMs
     const state = system.locked ? 'locked' : active || interacted ? 'active' : 'idle'
-    return { state, occupiedBy: state === 'active' && interacted ? [source.user] : [],
+    return { state,
       display: system.display ?? 'unknown', observedAt: new Date(latest.received).toISOString() }
   }
 

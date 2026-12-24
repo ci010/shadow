@@ -25,8 +25,8 @@ function sessionAudience(value: string) {
   return url.href
 }
 
-// Approved paired devices have full parity with Main for settings and device
-// administration. Only malformed paths and local-only host control routes are blocked.
+// Transport eligibility only. Individual routes still authorize the operation;
+// a device invitation is not permission to approve or revoke a node.
 export function directDeviceUiPath(path: string, method: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /%2f|%5c|%2e/i.test(path)) return false
   const bare = path.replace(/^\/projects\/[^/]+(?=\/)/, '')
@@ -55,18 +55,14 @@ export class DirectDeviceUi {
   private readonly grants = new Map<string, Grant>()
   private readonly timer: ReturnType<typeof setInterval>
   private readonly stopObserving: () => void
-  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now,
-    private readonly allowWorkspace: (node: ApprovedNodeV1) => boolean = () => true) {
+  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now) {
     this.timer = setInterval(() => this.prune(), 1000)
     this.timer.unref()
     this.stopObserving = cluster.observeInventory(() => this.prune())
   }
   private approved(authentication: DeviceAuthenticationV1): ApprovedNodeV1 | undefined {
     if (!this.enabled()) return
-    try {
-      const node = this.cluster.registry.authenticate(authentication)
-      return this.allowWorkspace(node) ? node : undefined
-    } catch { return undefined }
+    try { return this.cluster.registry.authenticate(authentication) } catch { return undefined }
   }
   private prune() {
     for (const [key, grant] of this.grants) {

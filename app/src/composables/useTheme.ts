@@ -1,10 +1,9 @@
-import { team, storageKeyForUser } from '../team.ts'
 import { ref, watchEffect } from 'vue'
 
 const mq = window.matchMedia('(prefers-color-scheme: dark)')
 
 function getStored(): 'dark' | 'light' | null {
-  const v = localStorage.getItem(storageKeyForUser('theme'))
+  const v = localStorage.getItem('theme')
   return v === 'dark' || v === 'light' ? v : null
 }
 
@@ -14,13 +13,6 @@ function applyClass(dark: boolean) {
 
 const stored = getStored()
 const isDark = ref(stored ? stored === 'dark' : mq.matches)
-
-watchEffect(() => {
-  if (team.user) {
-    const preference = getStored()
-    isDark.value = preference ? preference === 'dark' : mq.matches
-  }
-})
 
 // Apply immediately
 applyClass(isDark.value)
@@ -38,7 +30,7 @@ mq.addEventListener('change', (e) => {
 export function useTheme() {
   function toggleTheme() {
     isDark.value = !isDark.value
-    localStorage.setItem(storageKeyForUser('theme'), isDark.value ? 'dark' : 'light')
+    localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
   }
 
   return { isDark, toggleTheme }

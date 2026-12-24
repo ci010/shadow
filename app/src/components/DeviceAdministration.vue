@@ -3,9 +3,8 @@
     <header class="access-row">
       <span class="access-symbol i-lucide-network" aria-hidden="true" />
       <div class="access-label">
-        <h2 id="device-pairing-title">{{ accessDenied ? t('Device pairing needs desktop access') : team ? t('Team device access') : t('Pair a Child device') }}</h2>
-        <p v-if="inviteOnly">{{ team ? t('Invite a new person here. For your own computer, use your avatar → Add device.') : t('Pair a computer with Main. This does not create a team account.') }}</p>
-        <p v-else-if="network" class="network-line">
+        <h2 id="device-pairing-title">{{ accessDenied ? t('Device pairing needs desktop access') : t('Pair a Child device') }}</h2>
+        <p v-if="network" class="network-line">
           <span :class="{ 'device-error-text': network.state === 'error' }">{{ network.state === 'listening' ? t('Device listener is on') : network.state === 'error' ? t('Device listener could not start') : t('Device listener is off') }}</span>
           <code v-if="network.endpoint">{{ network.endpoint }}</code>
           <span v-if="network.state === 'listening'" class="warning">{{ t('Unencrypted HTTP') }}</span>
@@ -18,8 +17,8 @@
           {{ t('Connection settings') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
         </button>
         <button v-if="inviteOnly || network?.state === 'listening'" type="button" class="btn device-button invite-action" :class="{ primary: !remaining }" :disabled="!!action || !!loadError || unavailable" @click="createInvitation">
-          <span :class="team ? 'i-lucide-user-plus' : 'i-lucide-plus'" aria-hidden="true" />
-          {{ action === 'invitation' ? t('Creating invitation…') : invitation ? t('Create another invitation') : team ? t('Invite a new member') : t('Create invitation') }}
+          <span class="i-lucide-plus" aria-hidden="true" />
+          {{ action === 'invitation' ? t('Creating invitation…') : invitation ? t('Create another invitation') : t('Create invitation') }}
         </button>
       </div>
     </header>
@@ -71,7 +70,7 @@
       <div class="transfer-heading">
         <div>
           <h3>{{ t('Paste this invitation in the Child setup') }}</h3>
-          <p class="device-hint">{{ team ? t('Send the complete invitation privately to the new member. Main must approve the request.') : t('Includes Main’s address and pairing details. Treat it like a password.') }}</p>
+          <p class="device-hint">{{ t('Includes Main’s address and pairing details. Treat it like a password.') }}</p>
         </div>
         <button type="button" class="device-button btn primary" :disabled="!remaining || !!loadError || unavailable" @click="copy(invitationText, t('Pairing invitation'))"><span class="i-lucide-copy" aria-hidden="true" />{{ t('Copy pairing invitation') }}</button>
       </div>
@@ -79,7 +78,7 @@
         <summary>{{ t('Manual transfer') }}</summary>
         <label for="device-invitation-text">{{ t('Complete invitation') }}</label>
         <textarea id="device-invitation-text" :value="remaining ? invitationText : ''" readonly rows="3" spellcheck="false" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
-        <dl v-if="!team" class="invitation-values">
+        <dl class="invitation-values">
           <div><dt>{{ t('Main endpoint') }}</dt><dd><code>{{ invitationEndpoint }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitationEndpoint, 'Endpoint')">{{ t('Copy endpoint') }}</button></dd></div>
           <div><dt>{{ t('Invitation ID') }}</dt><dd><code>{{ invitation.offerId }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.offerId, 'Invitation ID')">{{ t('Copy ID') }}</button></dd></div>
           <div><dt>PIN</dt><dd><code>{{ remaining ? invitation.pin : t('Expired') }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.pin, 'PIN')">{{ t('Copy PIN') }}</button></dd></div>
@@ -95,10 +94,10 @@
     <div v-if="pending.length" class="pending-section">
       <h3>{{ t('Verify pending devices') }}</h3>
       <p>{{ t('Only approve a request you recognize. Approval is not a connection; wait for Connected in the device inventory.') }}</p>
-      <p v-if="!team">{{ t('An approved Child desktop can also operate this Main’s projects, sessions and application settings. Device removal revokes workspace access too. Approve only a desktop you trust with your Main workspace.') }}</p>
+      <p>{{ t('An approved Child desktop can also operate this Main’s projects, sessions and application settings. Device removal revokes workspace access too. Approve only a desktop you trust with your Main workspace.') }}</p>
       <PendingDeviceApproval v-for="device in pending"
-        :key="JSON.stringify([team, device.pendingId, device.deviceIdentityFingerprint, device.credentialId, device.member?.kind, device.member?.user, device.invitedBy, device.nodeId, device.displayName])"
-        :device="device" :team="team" :disabled="!!action || !!loadError" :busy="action === `approve:${device.pendingId}`"
+        :key="JSON.stringify([device.pendingId, device.deviceIdentityFingerprint, device.credentialId, device.nodeId, device.displayName])"
+        :device="device" :disabled="!!action || !!loadError" :busy="action === `approve:${device.pendingId}`"
         :rejecting="action === `reject:${device.pendingId}`" @approve="approveDevice" @reject="rejectDevice" />
     </div>
     <p v-else-if="invitation && remaining && !inviteOnly && !approved.length && !loadError" class="device-hint">{{ t('Waiting for a Child request. Requests appear here automatically after the invitation is entered.') }}</p>
@@ -115,23 +114,21 @@ import UiSelect from './UiSelect.vue'
 import { t, formatDateTime } from '../i18n.ts'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { NodeInventoryEntry } from '../node-inventory.ts'
-import { teamMode } from '../team.ts'
-import { decodeChildInvitation, encodeChildInvitation } from '../device-pairing-invitation.ts'
+import { encodeChildInvitation } from '../device-pairing-invitation.ts'
 import PendingDeviceApproval from './PendingDeviceApproval.vue'
 import {
   defaultDeviceHost, deviceAdminRequest, deviceHostChoices, DeviceAdministrationAccessError, invitationRemaining,
-  parseDeviceOffer, parseDeviceNetwork, parsePendingState, rejectPendingDevice, validateDeviceApproval,
+  parseDeviceInvitation, parseDeviceNetwork, parsePendingDevices, rejectPendingDevice, validateDeviceApproval,
   type DeviceInvitation, type DeviceNetwork, type PendingDevice, type deviceApprovalBody,
 } from './device-administration.ts'
 
 const props = defineProps<{ apiBase: string; nodes: readonly NodeInventoryEntry[]; embedded?: boolean; inviteOnly?: boolean; unavailable?: boolean }>()
-const emit = defineEmits<{ changed: []; members: [members: Map<string, string>] }>()
-const team = ref(teamMode)
+const emit = defineEmits<{ changed: [] }>()
 const showNetwork = ref(false)
 const network = ref<DeviceNetwork>()
 const pending = ref<PendingDevice[]>([])
 const approved = ref<Array<{ nodeId: string; displayName: string }>>([])
-const invitation = ref<DeviceInvitation & { member?: { kind: 'new' } }>()
+const invitation = ref<DeviceInvitation>()
 const invitationEndpoint = ref('')
 const host = ref('')
 const port = ref(3124)
@@ -145,7 +142,7 @@ const copyStatus = ref('')
 const now = ref(Date.now())
 const choices = computed(() => network.value ? deviceHostChoices(network.value) : [])
 const remaining = computed(() => invitation.value ? invitationRemaining(invitation.value, now.value) : 0)
-const invitationText = computed(() => invitation.value ? encodeChildInvitation(invitationEndpoint.value, invitation.value, invitation.value.member) : '')
+const invitationText = computed(() => invitation.value ? encodeChildInvitation(invitationEndpoint.value, invitation.value) : '')
 const canEnable = computed(() => !action.value && !loadError.value && httpAcknowledged.value
   && choices.value.some(choice => choice.address === host.value) && Number.isInteger(port.value) && port.value >= 1024 && port.value <= 65535)
 let poll: ReturnType<typeof setTimeout> | undefined
@@ -181,21 +178,15 @@ async function refresh() {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
     const [settings, requests] = await Promise.all([
       deviceAdminRequest(props.apiBase, '/nodes/v1/network', signal).then(parseDeviceNetwork),
-      deviceAdminRequest(props.apiBase, '/nodes/v1/pending', signal).then(parsePendingState),
+      deviceAdminRequest(props.apiBase, '/nodes/v1/pending', signal).then(parsePendingDevices),
     ])
     if (readController !== controller) return
     applyNetwork(settings)
-    // Even an older pending endpoint must not allow unidentified approvals on a team desktop.
-    const useTeam = teamMode || requests.team
-    if (team.value !== useTeam) clearInvitation()
-    team.value = useTeam
-    pending.value = requests.pending
-    emit('members', requests.members)
+    pending.value = requests
     loadError.value = ''
     accessDenied.value = false
   } catch (cause) {
     if (readController !== controller) return
-    emit('members', new Map())
     loadError.value = failure(cause)
     if (cause instanceof DeviceAdministrationAccessError) clearUnauthorizedState()
   } finally {
@@ -215,8 +206,6 @@ function failure(cause: unknown): string {
 
 function clearUnauthorizedState() {
   accessDenied.value = true
-  team.value = false
-  emit('members', new Map())
   network.value = undefined
   pending.value = []
   approved.value = []
@@ -301,19 +290,11 @@ async function disableNetwork() {
 }
 
 async function requestInvitation(signal: AbortSignal) {
-  if (props.inviteOnly && team.value) {
-    const response = await deviceAdminRequest(props.apiBase, '/api/team/account/memberOffer', signal, 'POST', {})
-    if (!response || typeof response !== 'object' || !('invitation' in response) || typeof response.invitation !== 'string'
-      || !('expiresAt' in response)) throw new Error('Invalid invitation')
-    const offer = decodeChildInvitation(response.invitation)
-    if (offer.member?.kind !== 'new' || offer.expiresAt !== response.expiresAt) throw new Error('Invalid invitation')
-    return { ...offer, member: offer.member }
-  }
   // For device-only pairing, use Main's advertised address, never the Child's own host.
   const settings = props.inviteOnly ? parseDeviceNetwork(await deviceAdminRequest(props.apiBase, '/nodes/v1/network', signal)) : network.value
   if (settings?.state !== 'listening' || !settings.endpoint) throw new Error(t('Ask Main to enable device connections under Settings → Nodes first.'))
   signal.throwIfAborted()
-  const offer = parseDeviceOffer(await deviceAdminRequest(props.apiBase, '/pair/v1/offers', signal, 'POST'), team.value)
+  const offer = parseDeviceInvitation(await deviceAdminRequest(props.apiBase, '/pair/v1/offers', signal, 'POST'))
   return { ...offer, endpoint: settings.endpoint }
 }
 
@@ -330,7 +311,6 @@ async function createInvitation() {
 }
 
 async function rejectDevice(device: PendingDevice) {
-  if (!team.value) return
   await mutate(`reject:${device.pendingId}`, async signal => {
     await rejectPendingDevice(props.apiBase, device, signal)
     if (!signal.aborted) pending.value = pending.value.filter(value => value.pendingId !== device.pendingId)
@@ -377,7 +357,6 @@ defineExpose({ refresh })
 watch(() => props.apiBase, () => {
   stopRead()
   cancelAction()
-  team.value = teamMode
   showNetwork.value = false
   network.value = undefined
   pending.value = []

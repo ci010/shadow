@@ -1,4 +1,3 @@
-import { storageKeyForUser } from './team.ts'
 import { computed, inject, readonly, ref, type InjectionKey } from 'vue'
 import { t } from './i18n.ts'
 import { parseTaskCompletionNotification, type TaskCompletionNotification, type TaskNotificationTarget } from '../../desktop/src/task-notifications-contract.ts'
@@ -42,7 +41,7 @@ export function createBrowserTaskNotifications(host: BrowserNotificationHost, ac
   function refresh() { permission.value = supported ? host.Notification!.permission : 'unsupported' }
   function load() {
     try {
-      const value = host.localStorage.getItem(storageKeyForUser(BROWSER_TASK_NOTIFICATIONS_KEY))
+      const value = host.localStorage.getItem(BROWSER_TASK_NOTIFICATIONS_KEY)
       const saved: unknown = value === null ? false : JSON.parse(value)
       if (typeof saved !== 'boolean') throw new TypeError('Invalid browser notification preference')
       enabled.value = saved
@@ -55,7 +54,7 @@ export function createBrowserTaskNotifications(host: BrowserNotificationHost, ac
   }
   function save() {
     try {
-      host.localStorage.setItem(storageKeyForUser(BROWSER_TASK_NOTIFICATIONS_KEY), JSON.stringify(enabled.value))
+      host.localStorage.setItem(BROWSER_TASK_NOTIFICATIONS_KEY, JSON.stringify(enabled.value))
       preferenceError.value = ''
     } catch {
       preferenceError.value = t('Browser notification settings changed, but could not be saved on this device.')
@@ -126,7 +125,7 @@ export function createBrowserTaskNotifications(host: BrowserNotificationHost, ac
     }
   }
   const stored = (event: Event) => {
-    if ('key' in event && (event.key === storageKeyForUser(BROWSER_TASK_NOTIFICATIONS_KEY) || event.key === null)) load()
+    if ('key' in event && (event.key === BROWSER_TASK_NOTIFICATIONS_KEY || event.key === null)) load()
   }
   load()
   host.addEventListener('focus', refresh)

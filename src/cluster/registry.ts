@@ -14,7 +14,6 @@ import type {
 } from './contracts.ts'
 import {
   isClusterIdentifier,
-  isMemberIntent,
   validatePairingNodeStateV1,
   validateRegistrySnapshot,
   validateVersionHelloV1,
@@ -42,7 +41,7 @@ export class RegistryError extends Error {
   }
 }
 
-export interface PairingPresentationV1 extends Pick<PendingPairingV1, 'member' | 'memberSource' | 'invitedBy'> {
+export interface PairingPresentationV1 {
   offerId: string
   pendingId: PendingPairingId
   deviceId: DeviceId
@@ -53,7 +52,7 @@ export interface PairingPresentationV1 extends Pick<PendingPairingV1, 'member' |
   displayName: string
 }
 
-export interface ApprovalV1 extends Pick<PendingPairingV1, 'member'> {
+export interface ApprovalV1 {
   pendingId: PendingPairingId
   expectedDeviceIdentityFingerprint: string
   credentialId: DeviceCredentialId
@@ -154,10 +153,7 @@ export class InMemoryPairingNodeRegistry {
       throw new RegistryError('offer-expired', 'pairing offer has expired')
     }
     const retry = this.#pending.get(presentation.pendingId)
-    if (retry && retry.member?.kind === presentation.member?.kind
-      && retry.member?.user === presentation.member?.user && retry.memberSource === presentation.memberSource
-      && retry.invitedBy === presentation.invitedBy
-      && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
+    if (retry && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
       && retry.credentialId === presentation.credentialId && !!retry.devicePublicKey
       && retry.devicePublicKey === presentation.devicePublicKey
       && retry.deviceIdentityFingerprint === presentation.deviceIdentityFingerprint) {
@@ -221,10 +217,6 @@ export class InMemoryPairingNodeRegistry {
         'pending-not-found',
         'pending pairing was not found',
       )
-    }
-    if ((approval.member !== undefined && !isMemberIntent(approval.member)) ||
-      approval.member?.kind !== pending.member?.kind || approval.member?.user !== pending.member?.user) {
-      throw new RegistryError('invalid-contract', 'member intent mismatch')
     }
     if (
       pending.deviceIdentityFingerprint !==

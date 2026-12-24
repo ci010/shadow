@@ -70,7 +70,6 @@ test('real Electron uses Main HTTP/WS directly and preserves sandboxed previews 
       api.get('/api/projects',c=>c.json({projects:[{id:'direct'}]}));
       api.get('/nodes/v1/network',c=>c.json({authorized:authorize(c.req.raw)}));
       api.post('/pair/v1/offers',c=>c.json({authorized:authorize(c.req.raw)}));
-      api.post('/api/team/account/memberOffer',c=>c.json({authorized:authorize(c.req.raw)}));
       main=serveGateway(api,{host:'127.0.0.1',port:0}); await main.ready;
       const apiBase='http://127.0.0.1:'+main.addr.port;
       assert.equal((await fetch(apiBase+'/api/projects')).status,401,'network peer cannot use loopback as identity');
@@ -81,8 +80,8 @@ test('real Electron uses Main HTTP/WS directly and preserves sandboxed previews 
         if(source==='file') await win.loadFile(${JSON.stringify(join(directory, 'index.html'))}); else await win.loadURL(vite);
         const projects=await win.webContents.executeJavaScript('fetch('+JSON.stringify(apiBase+'/api/projects')+').then(async r=>({status:r.status,body:await r.json()}))');
         assert.deepEqual(projects,{status:200,body:{projects:[{id:'direct'}]}},source);
-        for (const [path,method] of [['/nodes/v1/network','GET'],['/pair/v1/offers','POST'],['/api/team/account/memberOffer','POST']]) {
-          const options=path.startsWith('/api/team/')?{method,headers:{'Content-Type':'application/json'},body:'{}'}:{method};
+        for (const [path,method] of [['/nodes/v1/network','GET'],['/pair/v1/offers','POST']]) {
+          const options={method};
           const result=await win.webContents.executeJavaScript('fetch('+JSON.stringify(apiBase+path)+','+JSON.stringify(options)+').then(r=>r.json())');
           assert.equal(result.authorized,true,source+' '+method+' '+path);
         }

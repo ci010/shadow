@@ -3,7 +3,7 @@
 		<div v-if="joining" class="brand"><img :src="shadowLogo" alt="">Shadow</div>
 		<section class="setup-panel" :class="{ joining }" aria-labelledby="setup-title">
 			<ol v-if="joining" class="steps" :aria-label="progressLabel">
-				<li v-for="(label, index) in [t('Device role'), t('User'), t('Confirm access')]" :key="index" :aria-current="index === childStep ? 'step' : undefined">
+				<li v-for="(label, index) in selectedRole === 'main' ? [t('Device role'), t('Provider setup'), t('You are ready')] : [t('Device role'), t('Device name'), t('Confirm access')]" :key="index" :aria-current="index === childStep ? 'step' : undefined">
 					<svg v-if="index < childStep" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8l4 4L14 4"/></svg>
 					<span v-else>0{{ index + 1 }}</span>{{ label }}
 				</li>
@@ -58,7 +58,6 @@
 							</div>
 						</template>
 						<template v-if="selectedRole === 'main'">
-							<p class="field-help">{{ t('On a new Main, the default account is admin. You can update your profile in Settings.') }}</p>
 							<details v-if="!resumeMain" class="advanced-setup">
 								<summary>{{ t('Advanced settings (optional)') }}</summary>
 								<label class="toggle-row role-capability">
@@ -74,7 +73,7 @@
 						<template v-else-if="!manualPairing">
 							<label class="field-label" for="child-invitation">{{ t('Main invitation') }}</label>
 							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste the complete invitation')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!invitationPreview.error">
-							<p id="child-invitation-help" class="field-help" :role="invitationPreview.error ? 'alert' : undefined">{{ invitationPreview.error || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('Your invitation determines the account. Keep it private.')) }}</p>
+							<p id="child-invitation-help" class="field-help" :role="invitationPreview.error ? 'alert' : undefined">{{ invitationPreview.error || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('One paste includes Main’s address and pairing details. Keep the invitation private.')) }}</p>
 						</template>
 						<template v-else>
 							<label class="field-label" for="child-endpoint">{{ t('Main device endpoint') }}</label>
@@ -84,22 +83,13 @@
 								<div><label class="field-label" for="child-pin">{{ t('Six-digit PIN') }}</label><input id="child-pin" v-model="child.pin" class="directory-input" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required :disabled="busy" autocomplete="off"></div>
 							</div>
 						</template>
-						<button v-if="selectedRole === 'child' && !member" type="button" class="link" :disabled="busy" @click="togglePairingMode">{{ manualPairing ? t('Paste invitation instead') : t('Use legacy pairing details') }}</button>
+						<button v-if="selectedRole === 'child'" type="button" class="link" :disabled="busy" @click="togglePairingMode">{{ manualPairing ? t('Paste invitation instead') : t('Use legacy pairing details') }}</button>
 					</template>
 					<template v-else-if="childStep === 1">
 						<div class="destination"><span>{{ endpoint }} · Child</span><button type="button" class="link" :disabled="busy" @click="backToInvitation">{{ t('Change invitation') }}</button></div>
-						<h1 id="setup-title">{{ t('Who uses this computer?') }}</h1>
-						<template v-if="member">
-							<label class="field-label" for="child-user">{{ member.kind === 'existing' ? t('Existing account') : t('Set a username') }}</label>
-							<input v-if="member.kind === 'existing'" id="child-user" class="directory-input" :value="member.user" readonly>
-							<template v-else>
-								<input id="child-user" v-model="username" class="directory-input" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="username-help" :aria-invalid="!!username && !validName">
-								<p id="username-help" class="field-help">{{ t('Start with a lowercase letter. Use up to 32 lowercase letters, digits, underscores or hyphens.') }}</p>
-							</template>
-						</template>
+						<h1 id="setup-title">{{ t('This computer') }}</h1>
 						<label class="field-label" for="child-name">{{ t('Device name') }}</label>
 						<input id="child-name" v-model="child.displayName" class="directory-input" required maxlength="128" :disabled="busy">
-						<p v-if="member" class="field-help">{{ member.kind === 'new' ? t('Main will create your account after approval. Team members can see all projects and Web session history.') : t('Your invitation is linked to this account. To use another account, change the invitation.') }}</p>
 					</template>
 					<template v-else>
 						<h1 id="setup-title">{{ t('Confirm device access') }}</h1>
@@ -107,7 +97,6 @@
 						<dl class="summary">
 							<div><dt>{{ t('Connect to') }}</dt><dd>{{ endpoint }}</dd><dd>Main</dd></div>
 							<div><dt>{{ t('This computer') }}</dt><dd>{{ child.displayName.trim() }}</dd><dd>Child</dd></div>
-							<div v-if="member"><dt>{{ t('User') }}</dt><dd>{{ account }}</dd><dd>{{ member.kind === 'existing' ? t('Existing account') : t('New account') }}</dd></div>
 						</dl>
 						<label v-if="!endpoint.startsWith('https:')" class="consent-row"><input v-model="child.allowInsecureLocalTransport" type="checkbox" :disabled="busy"><span>{{ t('Use HTTP on a trusted LAN/VPN for testing only. Traffic and the PIN are not encrypted. Never use this on the public internet; device authentication remains required.') }}</span></label>
 						<p v-if="transportError" class="notice error-notice" role="alert">{{ t(transportError) }}</p>
@@ -117,7 +106,7 @@
 						<div class="directory-field"><input id="child-workdir" v-model="child.workdir" class="directory-input" required :disabled="busy || state.step === 're-pair-child'"><button type="button" class="secondary-button" :disabled="busy || state.step === 're-pair-child'" @click="pickChildFolder('workdir')">{{ t('Browse…') }}</button></div>
 						<details class="field-help"><summary>{{ t('Folder requirements') }}</summary>{{ t('Use separate folders, not a drive root. Child home stays fixed after the first attempt so retries retain this device\'s identity. You can correct the endpoint and work folder until pairing succeeds. No existing data is moved or deleted.') }}</details>
 						<label class="consent-row"><input v-model="executionConsent" type="checkbox" :disabled="busy" required><span>{{ t('I allow the approved Main to read/write the work folder, create managed workdirs under Child home, and execute commands as my OS account.') }} <strong>{{ t('Shell access is not a sandbox and can access other host files.') }}</strong> {{ t('Pair only with a Main you trust with this access.') }}</span></label>
-						<p v-if="!member" class="field-help">{{ t('After approval, this Child can operate Main’s projects, sessions and application settings without another login. Workspace traffic uses the same device transport; trusted-network HTTP is not encrypted.') }}</p>
+						<p class="field-help">{{ t('After approval, this Child can operate Main’s projects, sessions and application settings without another login. Workspace traffic uses the same device transport; trusted-network HTTP is not encrypted.') }}</p>
 					</template>
 					<div v-if="childFingerprint" class="notice" role="status">
 						<strong>{{ t('This device\'s fingerprint') }}</strong><code class="pairing-fingerprint">{{ childFingerprint }}</code>
@@ -199,7 +188,7 @@ import { createProviderSetupClient, providerDisplayName, type ProviderSetupStatu
 import type { InstallationContextV1 } from './installation-context.ts'
 import shadowLogo from './assets/shadow-logo.png'
 import { childTransportError } from '../../desktop/src/bootstrap/pairing-transport.ts'
-import { decodeChildInvitation, isPairingUsername } from './device-pairing-invitation.ts'
+import { decodeChildInvitation } from './device-pairing-invitation.ts'
 import {
 	commitMainDirectoryChoice,
 	loadMainDirectorySelection,
@@ -261,15 +250,11 @@ const childFingerprint = ref('')
 const manualPairing = ref(false)
 const invitationText = ref('')
 const invitationPreview = computed(() => {
-	if (!invitationText.value.trim()) return { endpoint: '', member: undefined, error: '' }
+	if (!invitationText.value.trim()) return { endpoint: '', error: '' }
 	try { return { ...decodeChildInvitation(invitationText.value), error: '' } }
-	catch (error) { return { endpoint: '', member: undefined, error: error instanceof Error ? error.message : t('Invalid Child invitation.') } }
+	catch (error) { return { endpoint: '', error: error instanceof Error ? error.message : t('Invalid Child invitation.') } }
 })
 const childStep = ref(0)
-const username = ref('')
-const member = computed(() => invitationPreview.value.member)
-const account = computed(() => member.value?.kind === 'existing' ? member.value.user : username.value)
-const validName = computed(() => !member.value || isPairingUsername(account.value))
 const endpoint = computed(() => manualPairing.value ? child.value.endpoint : invitationPreview.value.endpoint)
 const transportError = computed(() => childTransportError(endpoint.value, child.value.allowInsecureLocalTransport))
 const child = ref({ endpoint: '', offerId: '', pin: '', displayName: '', dataDir: '', workdir: '', allowInsecureLocalTransport: false })
@@ -290,7 +275,7 @@ const canAdvance = computed(() => {
 	if (!endpoint.value || invitationPreview.value.error) return false
 	if (manualPairing.value && (!child.value.offerId.trim() || !/^\d{6}$/.test(child.value.pin))) return false
 	if (childStep.value === 0) return true
-	if (!validName.value || !child.value.displayName.trim()) return false
+	if (!child.value.displayName.trim()) return false
 	return childStep.value === 1 || (executionConsent.value && !transportError.value
 		&& !!child.value.dataDir.trim() && !!child.value.workdir.trim())
 })
@@ -299,7 +284,6 @@ function backToInvitation() {
 	childStep.value = 0
 	executionConsent.value = false
 	child.value.allowInsecureLocalTransport = false
-	username.value = ''
 }
 
 function goBack() {
@@ -419,9 +403,8 @@ async function pairChild(): Promise<void> {
 	try {
 		if (!props.api.bootstrap.pairChild) throw new Error(t('Child pairing requires a current desktop build.'))
 		const invitation = manualPairing.value ? child.value : decodeChildInvitation(invitationText.value)
-		if (!validName.value || !child.value.displayName.trim()) throw new Error(t('Your invitation or device name is invalid. Go back and check the details.'))
+		if (!child.value.displayName.trim()) throw new Error(t('Your invitation or device name is invalid. Go back and check the details.'))
 		const result = await props.api.bootstrap.pairChild({ ...child.value,
-			...(member.value ? { member: { kind: member.value.kind, user: account.value } } : {}),
 			endpoint: invitation.endpoint, offerId: invitation.offerId, pin: invitation.pin, executionConsent: true })
 		if (!result.ok) throw new Error(t('Child setup could not be saved. Retry this step.'))
 		state.value = result.state

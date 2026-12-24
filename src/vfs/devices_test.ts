@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { NodeInventoryEntry } from '../cluster/node-inventory.ts'
-import { NODE_PROCESS_PROBE_OPERATION } from '../execution/process-ledger.ts'
 import { FOLDER_BROWSE_OPERATION, FOLDER_SELECT_OPERATION } from '../folders/picker-contract.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { createDevicesHandler } from './devices.ts'
@@ -60,41 +59,30 @@ test('device VFS checks session, Project and cancellation before inventory reads
   assert.equal(reads, 1)
 })
 
-test('member root, search and detail show live presence and binding only, without capability checks or probes', async () => {
-  const occupancy: NodeInventoryEntry['occupancy'] = { state: 'active', occupiedBy: ['active-account'], display: 'headless', observedAt: '2026-01-01T00:00:00Z' }
-  let current: NodeInventoryEntry = { ...child, boundUser: 'bound-account', occupancy,
-    support: { operations: [...child.support.operations, NODE_PROCESS_PROBE_OPERATION] } }
-  let probes = 0
+test('device root, detail and search show anonymous occupancy only while connected', async () => {
+  const occupancy = { state: 'active', display: 'headless', observedAt: '2026-01-01T00:00:00Z' } as const
+  const sample = { ...occupancy, account: 'not-for-vfs' }
+  let current: NodeInventoryEntry = { ...child, occupancy: sample }
   const handler = createDevicesHandler({
-    projectId: 'p', assertSession: () => {}, summaryOnly: ctx => ctx.sessionId === 'web:member',
-    inventory: () => ({ version: 1, nodes: [current] }),
-    homeAvailable: () => assert.fail('No home checks'), execAvailable: () => assert.fail('No exec checks'),
-    probeNode: async () => { probes++; return undefined },
+    projectId: 'p', assertSession: () => {}, inventory: () => ({ version: 1, nodes: [current] }),
   })
-  const member = { ...context, sessionId: 'web:member' }
-  const root = String(await handler.read('', member))
-  const summary = JSON.parse(root.split('\n').at(-1)!)
-  assert.deepEqual(summary, {
-    nodeId: child.nodeId, displayName: child.displayName, role: child.role, connection: child.connection,
-    executionProtocol: child.executionProtocol, boundUser: 'bound-account', occupancy, path: 'v:devices/child%3A1',
-  })
-  const detail = JSON.parse(String(await handler.read('child%3A1', member)))
-  assert.match(detail.notice, /binding, not presence/)
-  assert.deepEqual(detail, { ...summary, notice: detail.notice })
-  const entries = await handler.list(member, { content: true })
-  assert.deepEqual(JSON.parse(entries[0].content), detail)
-  current = { ...current, connection: 'offline' }
-  for (const output of [await handler.read('', member), await handler.read('child%3A1', member), (await handler.list(member))[0].content]) {
-    assert.doesNotMatch(String(output), /active-account|headless/)
-    assert.match(String(output), /bound-account/)
-    assert.match(String(output), /"state":\s*"unknown"/)
+  const check = async (expected: NodeInventoryEntry['occupancy']) => {
+    const root = String(await handler.read('', context))
+    const detail = String(await handler.read('child%3A1', context))
+    const entry = (await handler.list(context))[0].content
+    for (const output of [root.split('\n').at(-1)!, detail, entry]) {
+      assert.deepEqual(JSON.parse(output).occupancy, expected)
+      assert.doesNotMatch(output, /not-for-vfs/)
+    }
   }
-  assert.equal(probes, 0)
+  await check(occupancy)
+  current = { ...current, connection: 'offline' }
+  await check({ state: 'unknown', display: 'unknown' })
 })
 
 test('owner keeps capabilities while occupied and sees fresh presence after a slow probe', async () => {
   let current: NodeInventoryEntry = {
-    ...child, role: 'main', occupancy: { state: 'active', occupiedBy: ['former-user'], display: 'attached' },
+    ...child, role: 'main', occupancy: { state: 'active', display: 'attached' },
   }
   const handler = createDevicesHandler({
     projectId: 'p', assertSession: () => {}, inventory: () => ({ version: 1, nodes: [current] }),
@@ -105,7 +93,7 @@ test('owner keeps capabilities while occupied and sees fresh presence after a sl
   })
   const entry = JSON.parse((await handler.list(context))[0].content)
   assert.deepEqual(entry.operations, child.support.operations)
-  assert.deepEqual(entry.occupancy.occupiedBy, ['former-user'])
+  assert.deepEqual(entry.occupancy, current.occupancy)
   const detail = JSON.parse(String(await handler.read('child%3A1', context)))
-  assert.deepEqual(detail.occupancy, { state: 'unknown', occupiedBy: [], display: 'unknown' })
+  assert.deepEqual(detail.occupancy, { state: 'unknown', display: 'unknown' })
 })

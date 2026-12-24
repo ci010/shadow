@@ -1,4 +1,3 @@
-import { teamActor } from '../identity/team.ts'
 import { createSnapshotResponder } from '../shared/snapshot-server.ts'
 import { keyedWork } from '../shared/snapshot-wire.ts'
 import { isLightweightTopic, sessionTopicTitle, sessionTopicFocus, sessionTopicSequence } from '../sessions/lightweight-topic.ts'
@@ -264,11 +263,11 @@ export function projectWorkPlugin(sessions: SessionManager, authorize: (request:
     // Browser PIN, launch credential and paired devices all authenticate the same
     // existing human principal used by WebChannel presence/chat, not separate accounts.
     // Never derive identity from body/query/header input or cache it in live Work state.
-    const completionPrincipal = () => teamActor() ? `team:${teamActor()}` : 'web:web-user'
-    app.get('/api/work/completions', c => c.json({ items: sessions.alignment!.store.workCompletions(completionPrincipal()) }))
+    const completionPrincipal = 'web:web-user'
+    app.get('/api/work/completions', c => c.json({ items: sessions.alignment!.store.workCompletions(completionPrincipal) }))
     app.post('/api/work/completions', async c => {
       try {
-        return c.json({ items: sessions.alignment!.store.markWorkCompletionsRead(completionPrincipal(), await c.req.json()) })
+        return c.json({ items: sessions.alignment!.store.markWorkCompletionsRead(completionPrincipal, await c.req.json()) })
       } catch (error) {
         if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) {
           return c.json({ error: 'invalid_request' }, 400)

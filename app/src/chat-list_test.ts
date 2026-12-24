@@ -67,9 +67,7 @@ test('unified new row starts scratch without a folder toggle; metadata uses chip
   assert.match(sidebar, /<NewConversationRow v-if="!grouped"[^>]*@select="startScratchDraft"/)
   assert.match(sidebar, /function deactivate\(\) \{\s*stopActivityClock\(\)/)
   assert.match(sidebar, /clearInterval\(activityTimer\)/)
-  const subtitle = list.match(/#subtitle>([\s\S]*?)<\/template>/)?.[1] ?? ''
-  assert.match(subtitle, /<MemberAvatar [\s\S]*<SessionListItem v-if="sessionMetadata" [^>]*part="metadata"/)
-  assert.match(subtitle, /<SessionListItem v-else-if="sessionMetadata" [^>]*part="metadata"/)
+  assert.match(list, /#subtitle><SessionListItem [^>]*part="metadata"/)
   const item = readFileSync(new URL('./components/SessionListItem.vue', import.meta.url), 'utf8')
   assert.match(item, /class="session-folder-chip"/)
   assert.match(item, /:datetime="session.lastActivityAt"/)

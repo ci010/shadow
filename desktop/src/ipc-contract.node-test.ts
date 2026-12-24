@@ -39,7 +39,7 @@ test('bootstrap command IPC accepts only the public command inputs', () => {
   }
 })
 
-test('initialize-main IPC rejects paths and retired account setup arguments', async () => {
+test('initialize-main IPC rejects paths and unexpected arguments', async () => {
   let calls = 0
   const result = {
     ok: true as const,
@@ -48,8 +48,7 @@ test('initialize-main IPC rejects paths and retired account setup arguments', as
   const coordinator = { initializeMain: async () => { calls += 1; return result } }
 
   assert.deepEqual(await handleInitializeMain(coordinator, []), result)
-  const team = { user: 'amy', confirmation: '确认开通方案C amy' }
-  for (const args of [[{ dataDir: '/bad' }], [team], [null], [undefined]]) {
+  for (const args of [[{ dataDir: '/bad' }], [null], [undefined]]) {
     assert.throws(() => handleInitializeMain(coordinator, args), /accepts no arguments/)
   }
   assert.equal(calls, 1)

@@ -10,12 +10,9 @@
       </button>
     </header>
 
-    <RouterLink v-if="team.profile && !team.profile.completed" class="profile-link" :to="{ name: 'settings', params: { section: 'account' } }">
-      <span class="i-lucide-user-round" aria-hidden="true" /><bdi>{{ team.user }}</bdi> · {{ t('Choose a display name') }}<span class="i-lucide-arrow-right" aria-hidden="true" />
-    </RouterLink>
     <div class="nodes-group">
       <DeviceAdministration v-if="canManage || inviteOnly" ref="pairing" :key="String(inviteOnly)" :api-base="apiBase" :nodes="nodes"
-        :invite-only="inviteOnly" :unavailable="inviteOnly && (!loaded || !!error)" embedded @changed="refresh" @members="members = $event" />
+        :invite-only="inviteOnly" :unavailable="inviteOnly && (!loaded || !!error)" embedded @changed="refresh" />
       <p v-if="error" class="inventory-error" role="alert">{{ error }}</p>
       <p v-else-if="loading && !loaded" class="inventory-status" role="status">{{ t('Loading devices…') }}</p>
       <p v-else-if="loaded && !activeNodes.length" class="inventory-status">{{ t('No active devices registered.') }}</p>
@@ -39,7 +36,6 @@
                 <span class="node-title"><bdi>{{ node.displayName }}</bdi><span v-if="node.nodeId === context.localNodeId" class="local-mark">{{ t('This machine') }}</span></span>
                 <span class="node-meta">{{ node.role === 'main' ? t('Main') : t('Child') }}
                   <template v-if="node.occupancy"> · <span class="usage" :class="node.occupancy.state"><bdi>{{ usageLabel(node.occupancy) }}</bdi></span></template>
-                  <template v-else-if="node.boundUser || members.has(node.nodeId)"> · {{ t('Linked account') }} <bdi>{{ memberLabel(node.boundUser || members.get(node.nodeId)!) }}</bdi></template>
                   <template v-else-if="node.implementationVersion"> · {{ t('Version') }} {{ node.implementationVersion }}</template>
                 </span>
               </span>
@@ -50,10 +46,9 @@
             <div class="node-details">
               <dl class="node-facts">
                 <div><dt>{{ t('Node ID') }}</dt><dd><code>{{ node.nodeId }}</code></dd></div>
-                <div v-if="node.boundUser"><dt>{{ t('Linked account') }}</dt><dd><bdi>{{ memberLabel(node.boundUser) }}</bdi></dd></div>
                 <div v-if="node.occupancy && node.occupancy.display !== 'unknown'"><dt>{{ t('Display') }}</dt><dd>{{ node.occupancy.display === 'headless' ? t('No display detected') : t('Display detected') }}</dd></div>
                 <div v-if="node.occupancy?.observedAt"><dt>{{ t('Activity sample') }}</dt><dd>{{ formatDateTime(node.occupancy.observedAt) }}</dd></div>
-                <div v-if="node.implementationVersion && (node.boundUser || members.has(node.nodeId))"><dt>{{ t('Version') }}</dt><dd>{{ node.implementationVersion }}</dd></div>
+                <div v-if="node.implementationVersion && node.occupancy"><dt>{{ t('Version') }}</dt><dd>{{ node.implementationVersion }}</dd></div>
                 <div v-if="node.lastSeen"><dt>{{ t('Last seen') }}</dt><dd>{{ formatDateTime(node.lastSeen) }}</dd></div>
                 <div v-if="node.support.operations.length"><dt>{{ t('Device operations') }}</dt><dd><code>{{ node.support.operations.join(' · ') }}</code></dd></div>
               </dl>
@@ -72,7 +67,6 @@
               </details>
               <p v-else>{{ t('No directories advertised.') }}</p>
               <p>{{ t('Support is not project permission. Select a registered project folder to use a directory.') }}</p>
-              <p v-if="canManage && team.legacyChildren.some(child => child.node === node.nodeId && child.user === node.boundUser)">{{ t('This computer kept the original account. To change it, remove the device here, then pair again using an invitation from the new account.') }}</p>
               <button v-if="canManage && node.role === 'child' && node.nodeId !== context.localNodeId" type="button" class="btn btn-sm remove"
                 :disabled="!!removingNode || !!error" :aria-label="t('Remove {displayName}', { displayName: node.displayName })" @click="confirmRemoval(node)">{{ t('Remove device…') }}</button>
             </div>
@@ -102,7 +96,6 @@
 <script setup lang="ts">
 import { t, formatDateTime } from '../i18n.ts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { desktopTeam, memberLabel, team, teamMode } from '../team.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
 import { workdirAvailability, fetchNodeInventory, type NodeInventoryEntry } from '../node-inventory.ts'
 import DesktopRoleSettings from './DesktopRoleSettings.vue'
@@ -113,8 +106,7 @@ import { canAdministerDevices, canInviteDevices, revokeDevice } from './device-a
 const props = defineProps<{ apiBase: string; embedded?: boolean }>()
 const context = useInstallationContext()
 const canManage = computed(() => canAdministerDevices(context.value))
-const inviteOnly = computed(() => context.value.mode === 'child' && canInviteDevices(context.value)
-  && (!teamMode || desktopTeam.role === 'child'))
+const inviteOnly = computed(() => context.value.mode === 'child' && canInviteDevices(context.value))
 const pairing = ref<InstanceType<typeof DeviceAdministration>>()
 const phone = ref<InstanceType<typeof MobileAdministration>>()
 function refreshAll() {
@@ -122,7 +114,6 @@ function refreshAll() {
   void phone.value?.refresh?.()
   return refresh()
 }
-const members = ref(new Map<string, string>())
 const nodes = ref<readonly NodeInventoryEntry[]>([])
 const activeNodes = computed(() => nodes.value.filter(node => node.connection !== 'revoked'))
 const onlineCount = computed(() => activeNodes.value.filter(node => node.connection === 'connected').length)
@@ -222,7 +213,6 @@ function visibilityChanged() {
 }
 
 watch(() => [props.apiBase, context.value.mode, canManage.value], () => {
-  members.value.clear()
   removalController?.abort()
   removalController = undefined
   removing.value = false
@@ -251,7 +241,7 @@ function usageLabel(usage: NonNullable<NodeInventoryEntry['occupancy']>): string
   if (usage.state === 'locked') return t('Screen locked')
   if (usage.state === 'idle') return t('Device idle')
   if (usage.state === 'unknown') return t('Activity unknown')
-  return usage.occupiedBy.length ? t('In use by {user}', { user: usage.occupiedBy.map(memberLabel).join(', ') }) : t('In use')
+  return t('In use')
 }
 
 function connectionLabel(connection: NodeInventoryEntry['connection']): string {
@@ -287,8 +277,6 @@ h1, h2, p, dl, dd, ul { margin: 0; }
 summary { cursor: pointer; }
 summary:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 .machine-icon { width: 20px; height: 20px; color: var(--c-text-secondary); }
-.profile-link { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--c-info-bg); color: var(--c-primary); font-size: 13px; }
-.profile-link:hover { text-decoration: underline; }
 .node-name { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .usage.active { color: var(--c-text); font-weight: 500; }
 .node-title, .dir-count, .node-state { display: flex; align-items: center; gap: 8px; }

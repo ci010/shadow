@@ -162,7 +162,6 @@ test('a paired renderer can request invitations at the Main mount, not administe
   const allowed = (method: string, path: string) => isPairedApiUrl(apiBase + path, method, auth)
   assert.ok(allowed('GET', '/nodes/v1/network'))
   assert.ok(allowed('POST', '/pair/v1/offers'))
-  assert.ok(allowed('POST', '/api/team/account/memberOffer'))
   assert.equal(allowed('PUT', '/nodes/v1/network'), false)
   assert.equal(allowed('GET', '/pair/v1/offers'), false)
   assert.equal(allowed('GET', '/nodes/v1/pending'), false)

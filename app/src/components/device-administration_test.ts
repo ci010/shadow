@@ -4,7 +4,7 @@ import { createLocalMainAdminContext } from '../installation-context.ts'
 import {
   canAdministerDevices, canInviteDevices, defaultDeviceHost, deviceAdminRequest, deviceApprovalBody,
   deviceHostChoices, invitationRemaining, isLocalDeviceAddress, parseDeviceInvitation,
-  parseDeviceNetwork, parseDeviceOffer, parsePendingDevices, parsePendingState, validateDeviceApproval, type DeviceNetwork, type PendingDevice,
+  parseDeviceNetwork, parsePendingDevices, validateDeviceApproval, type DeviceNetwork, type PendingDevice,
 } from './device-administration.ts'
 
 const settings: DeviceNetwork = {
@@ -56,23 +56,6 @@ test('network choices stay on known private IPv4 addresses and default off loopb
   assert.throws(() => parseDeviceNetwork({ ...settings, state: 'listening', enabled: true, allowInsecureLocalTransport: true, endpoint: 'http://127.0.0.1:3125' }), /invalid/)
 })
 
-test('team pairing rejects malformed identities, missing member approval and inconsistent offers', () => {
-  const request = { version: 1, team: true, pending: [pending] }
-  assert.throws(() => parsePendingState({ ...request, members: { 'node-1': 123 } }), /invalid/)
-  for (const member of [{ kind: 'new' }, { kind: 'existing', user: ' ' }, { kind: 'owner', user: 'bob' }]) {
-    assert.throws(() => parsePendingState({ ...request, pending: [{ ...pending, member }] }), /invalid/)
-  }
-  for (const invitedBy of [false, '', 'Invalid User', 'hello world', 1]) {
-    assert.throws(() => parsePendingDevices({ ...request, pending: [{ ...pending, member: { kind: 'new', user: 'bob' }, invitedBy }] }), /invalid/)
-  }
-  assert.throws(() => parsePendingDevices({ ...request, pending: [{ ...pending, invitedBy: 'alice' }] }), /invalid/)
-  assert.throws(() => deviceApprovalBody(pending, true, true, true), /invalid/)
-  const offer = { version: 1, offerId: 'offer-1', pin: '123456', expiresAt: '2026-09-20T12:00:00Z' }
-  assert.throws(() => parseDeviceOffer(offer, true), /invalid/)
-  assert.throws(() => parseDeviceOffer({ ...offer, member: { kind: 'new' } }, false), /invalid/)
-  assert.throws(() => parseDeviceOffer({ ...offer, member: { kind: 'existing', user: 'bob' } }, true), /invalid/)
-})
-
 test('pending identities are validated and approval requires both independent consents', () => {
   assert.deepEqual(parsePendingDevices({ version: 1, pending: [pending] }), [pending])
   assert.throws(() => parsePendingDevices({ version: 1, pending: [pending, pending] }), /invalid/)
@@ -114,8 +97,6 @@ test('admin requests use the root gateway, carry no renderer secret, and propaga
 })
 
 test('administration failures explain authentication, stale requests and backend upgrades', async () => {
-  await assert.rejects(deviceAdminRequest('http://127.0.0.1:3123', '/nodes/v1/pending/id/approve', new AbortController().signal, 'POST', {},
-    async () => Response.json({ error: 'member_binding_incomplete' }, { status: 409 })), /execution node was approved.*account was not linked/)
   for (const [status, path, message] of [
     [401, '/nodes/v1/network', /authorized Main desktop/],
     [403, '/pair/v1/offers', /authorized Main desktop/],

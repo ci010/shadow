@@ -5,15 +5,19 @@ and a second installation runs **Child**. Main owns projects, conversations and
 providers; Child supplies execution on its own machine. Use matching builds on
 both devices. This is not a production distributed-release certification.
 
-Main already has an account. Turning on its device listener enables transport,
-not accounts. Review [account sharing and upgrade behavior](identity-portal.md)
-before inviting anyone. Child workspace access needs both an approved node
-credential and its matching personal account link. Optional HTTPS browsers and
-[native mobile access](mobile.md) do not create execution nodes.
+Use Electron for Main and Child. [Native mobile access](mobile.md) does not
+create an execution node.
+
+**Before reverting from a multi-user build:** previously approved Children
+stay paired and regain the trust of the sole owner's devices. **Do not downgrade
+directly if anyone else's devices are paired.** Revoke those devices on Main
+first and verify that only your own trusted devices remain approved. Generate
+fresh device invitations for unfinished account-based invitations. Existing
+account data is left on disk but is no longer read.
 
 ## Main workspace on Child
 
-After Main approves the request and links the account, Child opens Main's projects,
+After Main approves the request, Child opens Main's projects,
 conversations and shared workspace without a second invitation or login. The
 packaged Child uses its bundled renderer; development uses its local Vite
 renderer. Both send workspace HTTP and the shared realtime WebSocket directly
@@ -25,11 +29,10 @@ reverse-proxy path prefix, previews and their assets and release requests use
 that same prefix.
 
 The Child obtains a revocable device workspace grant with its existing protected
-signing key. This grant never enters Vue, does not authorize Main device/network
-administration, and does not permit editing Main application/provider credentials
-or broad Project configuration. Do that in the Main Electron window. Child can
-still read Project configuration and update that Project’s model defaults. Use
-Main Electron to enter or resolve private credential requests. Disable device
+signing key. This grant never enters Vue. An approved Child desktop can create
+a device invitation, but only Main can approve, reject or revoke devices, change
+Main's network settings or manage phone access. A paired Child has access to the
+owner's workspace, not a separate account. Disable device
 networking to suspend all paired workspace grants and connections, or revoke a
 single device. Ordinary Main desktop access remains on the same gateway.
 
@@ -69,31 +72,28 @@ trusted encrypted VPN or authenticated Dev Tunnel for non-local traffic.
 
 ## Pair the devices
 
-1. Start Electron as **Main** and open **Settings → Nodes → Team device access**. Select
+1. In the first-run wizard choose **Set up Main on this computer**. On Main,
+   open **Settings → Nodes** and select
    **Main's network address** on the LAN/VPN the other device can reach.
    **Port settings** defaults to `3124` (allowed range `1024` through `65535`).
    Acknowledge the trusted-network HTTP warning, then select **Enable device
    connection**. Main's app gateway remains at `127.0.0.1:3124` and enables
    authenticated device ingress there. A selected private LAN address keeps
    its separate device-scoped listener; the Main owner APIs are not served there.
-2. For **your own computer**, use the avatar → **Add device → Generate Child
-   invitation** from your linked account. For **another person**, review all
-   Projects, Web history and shared tool access first. On Main or a linked
-   Child desktop, use **Settings → Nodes → Invite a new member**. Only Main
-   approves requests. Send the complete one-use invitation privately within
-   five minutes. It contains Main's endpoint and pairing secrets; encoding is
-   not encryption. Keep the inviting device linked through approval.
+2. In **Settings → Nodes** on Main or an approved Child desktop, create a
+   device invitation. Transfer the complete one-use invitation privately to
+   your other computer before expiry. It contains Main's endpoint and pairing
+   secrets; encoding is not encryption. Only Main can approve the request.
 3. On the second Electron installation choose **Join an existing Main** and
-   paste the complete **Main invitation**. Verify Main's address. Choose a new
-   username for a new member or verify the fixed username on a personal
-   invitation. Name the computer, select separate **Child data folder** and
+   paste the complete **Main invitation**. Verify Main's address. Name the
+   computer, select separate **Child data folder** and
    **Shared work folder** paths, review transport and execution consent and
    choose **Submit access request**. Child uses its OS credential store;
    the shared folder is advertised as `desktop-workdir` after authentication.
 4. Under **Verify pending devices** on Main, compare the full **Device identity
-   fingerprint** with Child and verify the requested account and inviter. Check both the fingerprint and execution-consent
-   boxes, then choose **Approve device**. Do not approve a mismatched or
-   unexpected request.
+   fingerprint** with Child. Check both the fingerprint and execution-consent
+   boxes, then choose **Approve device**. Use **Reject request** for a mismatched
+   or unexpected request.
 5. Wait for a real **Connected** state, a compatible execution protocol, and
    workdir advertisements with support for the required operations.
    A submitted request, a locally ready Child backend and an approved registry
@@ -140,13 +140,12 @@ not change the security requirements for the LAN listener.
 
 ## Inspect device state from an agent session
 
-Read `v:devices` for a snapshot including devices without a registered Project
-workspace. `boundUser` is the account link, not proof of current use. Check
-`occupancy` separately. The root does not probe endpoints. Authorized owner
-Web sessions can read an exact returned device path for Project-visible
-workdirs, operations and a live Shadow process probe where supported. Member
-Web sessions get summaries only, even at exact paths. See [device inventory
-and occupancy](tools-and-automations.md#device-inventory-and-occupancy).
+In authorized owner Web execution, read `v:devices` for a snapshot including
+paired devices without a registered Project workspace. The root does not probe
+endpoints. An exact returned device path adds Project-visible workdirs,
+operations and a live Shadow process probe where supported. Online status and
+anonymous occupancy do not grant permission to browse or execute. See
+[device inventory and occupancy](tools-and-automations.md#device-inventory-and-occupancy).
 
 ## Run an OS command on Child without registering a workspace
 
@@ -248,10 +247,10 @@ Other unfinished tools can run again after explicit acknowledgement; see
 
 If removal cannot be saved, the device is still revoked in memory and disconnected.
 Retry removal before restarting Main so the revocation becomes durable.
-To change ownership after revocation, the intended member must generate a
-fresh personal invitation. Use **Pair again** on Child for the same Main,
-then verify and approve the new request. Unlinking a personal device alone
-is not node revocation; restarting Main does not repeat legacy migration.
+After revocation, choose **Pair again…** on Child's workspace recovery screen,
+then **Restart and pair again**. Restarting can interrupt tasks but preserves
+the device identity and folders. Paste a fresh invitation from the same Main,
+then verify the fingerprint and approve the new request on Main.
 
 ## Troubleshooting
 
@@ -261,10 +260,10 @@ is not node revocation; restarting Main does not repeat legacy migration.
 | Device port already in use | Pick an unused port on Main and use the resulting endpoint on Child. |
 | Child cannot reach Main | Check the selected interface, port, network isolation and OS firewall. Allow only the intended trusted network; do not open public access. |
 | Key-store error | Unlock/restore the OS credential store in the same user login session, then retry. Do not replace it with a plaintext file. |
-| PIN rejected or expired | Generate and paste a fresh complete invitation for the intended account. |
+| PIN rejected or expired | Generate and paste a fresh complete device invitation. |
 | Pending approval | Compare the fingerprint on both devices and approve the correct request on Main. |
 | Approved but offline | Keep both apps running; check the listener and network. Approval is not an online signal. |
-| Device administration unavailable in a browser | Use the Main Electron window. Ordinary browsers and paired Child workspaces cannot administer devices. |
+| Device administration unavailable in a browser | Use the Main Electron window. An approved Child desktop can create invitations, but cannot approve or revoke devices. |
 | UI still says Child setup is unavailable | Rebuild/update and restart Electron. Vite hot reload does not update the main process or backend. |
 
 ## Verification boundary

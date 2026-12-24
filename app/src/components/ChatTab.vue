@@ -33,7 +33,7 @@
       :inspection="inspection" :project-navigation-enabled="!embedded" :primary-activity="conversationTabActivity"
       :context-key="fileContextKey" :explorer-enabled="!embedded && (!activeSessionId || !!currentWorkdir || expectedHome)" :remote="remoteConversation"
       :active="visible && (inspection || ['chat', 'project-board', 'project-workflows', 'project-settings', 'agents'].includes(String(route.name)))" :keyboard-active="keyboardActive && conversationFocused" :draft="!activeSessionId"
-      :editable-conversation="memberWritable && !isExecution && (!activeSessionId || isDirectChat) && !viewingPhysicalId"
+      :editable-conversation="!isExecution && (!activeSessionId || isDirectChat) && !viewingPhysicalId"
       :composer-height="composerVisible ? dockHeight : 0" :can-quote="canQuoteSelection" :style="{ '--composer-height': `${composerVisible ? dockHeight : 0}px` }"
       @quote="quoteSelection" @conversation-visible="conversationDocumentVisible = $event"
       @conversation-closed="emit('closed')"
@@ -47,7 +47,7 @@
         <button v-if="conversationDocumentVisible" @click="close(); nextTick(() => conversationSearch?.show())">{{ t('Search conversation') }}</button>
         <button v-if="sessionReadable" aria-haspopup="dialog" @click="close(); nextTick(() => openDiagnosis(trigger))"><span class="i-lucide-activity w-4 h-4" aria-hidden="true" />{{ t('Diagnosis') }}</button>
         <button @click="close(); showMobileSessionDetails()">{{ t('Session details') }}</button>
-        <button v-if="memberWritable" @click="close(); renameMobileSession()">{{ t('Rename session') }}</button>
+        <button @click="close(); renameMobileSession()">{{ t('Rename session') }}</button>
         <button v-if="embedded && executionParent" @click="close(); inspectExecution(executionParent.sessionId)">{{ t('Back to owning execution') }}</button>
         <details v-if="historyMarkers.length && conversationDocumentVisible" class="mobile-history">
           <summary>{{ t('Message history') }}</summary>
@@ -72,13 +72,9 @@
             <span class="i-lucide-arrow-left w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <SessionHeading v-show="!mobileLayout" ref="sessionHeading" :key="activeSessionId" :api-base="apiBase" :session-id="activeSessionId"
-            :name="conversationTitle" :run-title="dedicatedRunTitle(activeSession)" :project-name="projectName" :topic="activeSession?.topic" :physical-id="viewingPhysicalId" :revision="detailsRevision" :turn-revision="teamMode ? undefined : turnRevision"
-            :hide-focus="hideRunFocus" :can-rename="memberWritable" @renamed="loadSessionList()"
-            :active="visible && chatRouteActive && !!activeSession" @workdir="currentWorkdir = $event">
-            <template v-if="teamMode && !mobileLayout" #members>
-              <TeamSession :project="memberProject" :session="activeSessionId" :local-draft="ownDraft" />
-            </template>
-          </SessionHeading>
+            :name="conversationTitle" :run-title="dedicatedRunTitle(activeSession)" :project-name="projectName" :topic="activeSession?.topic" :physical-id="viewingPhysicalId" :revision="detailsRevision" :turn-revision="turnRevision"
+            :hide-focus="hideRunFocus" :can-rename="true" @renamed="loadSessionList()"
+            :active="visible && chatRouteActive && !!activeSession" @workdir="currentWorkdir = $event" />
           <SegmentNavigation v-if="previousPhysicalId || viewingPhysicalId || automationConversation" :has-previous="viewingPhysicalId ? !!previousPhysicalId : canLoadOlder || !!automationConversation?.hasPrevious.value"
             :historical="!!viewingPhysicalId || !!automationConversation?.historical.value" :busy="loadingHistory || !!automationConversation?.loading.value" @previous="viewPreviousSegment"
             @next="viewNextSegment" @current="goBackToCurrentSegment">
@@ -91,7 +87,6 @@
             <span class="i-lucide-search w-4 h-4" aria-hidden="true" />
           </button>
         </div>
-        <TeamSession v-if="teamMode && mobileLayout" class="mobile-member" :project="memberProject" :session="activeSessionId" :local-draft="ownDraft" />
         <DiagnosisDialog v-if="diagnosisOpen && diagnosisAvailable" :return-focus="diagnosisTrigger" @close="closeDiagnosis">
           <p v-if="diagnosisNavigation.error.value" class="composer-error" role="alert">{{ diagnosisNavigation.error.value }}</p>
           <SessionDiagnosis :id-prefix="embedded || managed ? paneId : undefined"
@@ -223,13 +218,13 @@
                 <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               </template>
               <div
-                v-if="memberWritable && isDirectChat && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
+                v-if="isDirectChat && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
               </div>
               <div
-                v-if="memberWritable && followUpOptions(msg)"
+                v-if="followUpOptions(msg)"
                 class="ask-options"
                 role="group"
                 :aria-label="t('Suggested follow-ups')"
@@ -311,7 +306,7 @@
             :key="`work-status:${activeSessionId}`" :api-base="apiBase" :session-id="activeSessionId" :revision="workRevision"
             :active="paneActive && composerVisible && chatRouteActive" @open="openProjectWork" />
           <SessionWorkControls v-if="sessionReadable && !isCall && !viewingPhysicalId" :key="`work-controls:${activeSessionId}`"
-            :api-base="apiBase" :session-id="activeSessionId" :can-write="memberWritable" :active="paneActive && composerVisible && chatRouteActive"
+            :api-base="apiBase" :session-id="activeSessionId" :can-write="true" :active="paneActive && composerVisible && chatRouteActive"
             :subagents="activeSubagents" :stages="displayedSessionStages" @inspect="inspectExecution" />
           <div v-if="isExecution && !viewingPhysicalId" class="chat-working execution-summary" :class="{ 'work-chip-active': composerWorking }" role="status" aria-live="polite">
             <SessionActivity :stage="sessionStage" :hide-symbol="!isWaitingStage(sessionStage)" />
@@ -329,20 +324,20 @@
             <WorkingWave v-if="composerWorking" />
           </div>
         </div>
-        <YieldQuestion v-if="memberWritable && !isCall" ref="yieldQuestion" :api-base="apiBase" :session-id="activeSessionId"
+        <YieldQuestion v-if="!isCall" ref="yieldQuestion" :api-base="apiBase" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :stage="sessionStage" :can-answer="true" @cancelled="handleYieldCancelled"
           :use-composer="isDirectChat && !viewingPhysicalId" :composer-id="domId('message-input')" :composer-busy="submittingMessage"
           @request="handleYieldRequest" @confirmed="inlineConfirmation = $event" @inspect="inspectExecution" @custom="focusQuestionComposer" />
-        <BotChatSetup v-if="!webTeam && memberWritable" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
+        <BotChatSetup :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :can-submit="true" />
-        <CredentialRequest v-if="!webTeam && memberWritable && isDirectChat && !isExecution" :api-base="apiBase"
+        <CredentialRequest v-if="isDirectChat && !isExecution" :api-base="apiBase"
           :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
           :stage="sessionStage" :can-submit="true" />
 
-        <div v-if="channelConversation && !viewingPhysicalId && (memberWritable || canConfigureUnownedChannel(memberProject, activeSessionId))" class="channel-conversation-settings" :aria-label="t('This conversation')">
+        <div v-if="channelConversation && !viewingPhysicalId" class="channel-conversation-settings" :aria-label="t('This conversation')">
           <div class="channel-settings-row">
             <ModelSelector :key="activeSessionId" :settings="reasoningSettings"
               :conversation-defaults="channelConversation" :usage-api-base="apiBase"
@@ -357,8 +352,8 @@
 
         <!-- The result reply is a separate first-send path, never a write to the run. -->
         <AutomationReply v-if="replies && publishedRun && !discussion" ref="replyEditor" :key="activeSessionId"
-          :replies="replies" :project-id="memberProject" :run-session-id="activeSessionId" :admitted="replySent" />
-        <div v-else-if="memberWritable && (!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
+          :replies="replies" :project-id="discussionProject" :run-session-id="activeSessionId" :admitted="replySent" />
+        <div v-else-if="(!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
           <div v-if="providerNotice" class="resume-bar provider-failure" :role="providerReadiness?.checking.value ? 'status' : 'alert'">
             <div><strong>{{ t('Model provider is not ready') }}</strong><p>{{ providerNotice }}</p>
               <button v-if="providerReadiness?.canConfigure.value" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
@@ -378,7 +373,7 @@
               </template>
               <p>{{ t('Continue without adding a message.') }}</p>
               <p v-if="currentRecovery.pendingToolCalls">{{ t('Remote shell calls only check the Child\'s saved execution record; a missing result stays unknown.') }}</p>
-              <button v-if="currentRecovery.providerFailure && !webTeam" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
+              <button v-if="currentRecovery.providerFailure" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
               <label v-if="currentRecovery.pendingToolCalls" class="resume-confirm">
                 <input type="checkbox" :checked="acknowledgedRecoveryId === currentRecovery.id"
                   @change="acknowledgeRecovery($event, currentRecovery.id)" />
@@ -537,7 +532,7 @@
             >
               <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <AudioSetupButton v-if="!webTeam" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
+            <AudioSetupButton :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
             <button
               v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
               class="composer-send"
@@ -565,8 +560,7 @@
     </FileWorkbench>
     <SelectionMenu ref="selectionMenu" :container="messagesContainer"
       :active="visible && keyboardActive && conversationDocumentVisible && chatRouteActive"
-      :new-conversation="quoteInNewDraft"
-      :can-quote="canQuoteSelection || quoteInNewDraft" @quote="quoteMessageText" />
+      :can-quote="canQuoteSelection" @quote="quoteSelection" />
     <SessionDeleteDialog v-if="deletion" :target="deletion" @close="deletion = undefined" @deleted="sessionsDeleted" />
     <ImageViewer v-if="imagePreview" :image="imagePreview" :context-key="attachmentContextKey"
       :editable="canQuoteSelection && canAttachFiles && !submissionBusy"
@@ -575,9 +569,6 @@
 </template>
 
 <script setup lang="ts">
-import TeamSession from './TeamSession.vue'
-import { canConfigureUnownedChannel, canWriteSession, refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
-
 import { conversationStartKey, type ConversationStartState, type ConversationStartData } from '../conversation-start-context.ts'
 import { parseSessionDetails } from '../session-details.ts'
 import { parseWorkView } from '../work-alignment.ts'
@@ -964,21 +955,6 @@ const { activeSessionId, selectedMode, requestSession, selectSession, inspectExe
 // admission (including a retry) or session discovery. Folder and remote
 // preparation already create a session, so their 404s are real deletions.
 const unpersistedDrafts = ref(new Set<string>())
-const memberProject = computed(() => props.projectId || liveProjectId(props.apiBase))
-const quoteToDraft = inject(teamQuoteKey, undefined)
-const ownDraft = ref('')
-const memberWritable = computed(() => canWriteSession(memberProject.value, activeSessionId.value, ownDraft.value))
-if (teamMode) watch(activeSessionId, id => {
-  if (id) refreshTeamState(memberProject.value)
-}, { immediate: true })
-const quoteInNewDraft = computed(() => teamMode && !!activeSessionId.value && !!quoteToDraft
-  && (!memberWritable.value || !isDirectChat.value || !!viewingPhysicalId.value))
-function quoteMessageText(text: string) {
-  if (canQuoteSelection.value) return quoteSelection(text)
-  if (!quoteInNewDraft.value || !quoteToDraft) return
-  const source = t('Quoted from {session}:', { session: activeSessionId.value })
-  void quoteToDraft(memberProject.value, `${source}\n${insertQuote('', text).text}`)
-}
 const sessionReadable = computed(() => !!activeSessionId.value && !unpersistedDrafts.value.has(activeSessionId.value))
 const homeCache = inject(HomeTreeCacheKey, createHomeTreeCache, true)
 provide(HomeTreeCacheKey, homeCache)
@@ -1027,7 +1003,7 @@ const composerKey = computed(() => activeSessionId.value
 // Replacing a scratch draft or switching its folder may reuse the same composer storage key.
 const audioDraftRevision = ref(0)
 watch([draft, () => props.draftRevision], () => { if (!activeSessionId.value) audioDraftRevision.value++ }, { flush: 'sync' })
-const composerDraft = useComposerDraft(composerKey, () => userStorage())
+const composerDraft = useComposerDraft(composerKey, () => window.localStorage)
 const referenceDraft = useInputReferenceDraft(composerKey)
 const inputReferences = referenceDraft.items
 const otioReferenceDraft = useOtioReferenceDraft(composerKey)
@@ -1150,7 +1126,6 @@ const requestBusy = computed(() => preparingSend.value || streaming.value || ses
   || !!currentRequest.value && currentRequest.value.state.phase !== 'finished')
 const showComposerSend = computed(() => !requestBusy.value || canSend.value || queueModifier.value || answeringQuestion.value)
 async function stopCurrentRequest(): Promise<void> {
-  if (!memberWritable.value) return
   if (!requestBusy.value) return
   let control = currentRequest.value
   if ((!control || control.state.phase === 'finished') && activeSessionId.value) {
@@ -1165,7 +1140,6 @@ function acknowledgeRecovery(event: Event, recoveryId: string): void {
   if (event.target instanceof HTMLInputElement) acknowledgedRecoveryId.value = event.target.checked ? recoveryId : ''
 }
 async function resumeCurrentRequest(): Promise<void> {
-  if (!memberWritable.value) return
   const sessionId = activeSessionId.value
   const recovery = currentRecovery.value
   if (!sessionId || !recovery || requestBusy.value || !isDirectChat.value
@@ -1258,7 +1232,7 @@ const draftSettingsKey = computed(() => createDraftSettingsKey(props.apiBase, pr
 function restoreDraftSettings(): void {
   if (activeSessionId.value) return
   try {
-    const settings = loadDraftSettings(userStorage(), draftSettingsKey.value)
+    const settings = loadDraftSettings(window.localStorage, draftSettingsKey.value)
     settingsOverride.value = pendingDraftSettings.value = settings
     modelOverride.value = settings?.model ?? ''
   } catch (cause) {
@@ -1283,7 +1257,7 @@ async function changeConversationSettings(patch: ConversationSettings): Promise<
   if (!activeSessionId.value) {
     const settings = { ...pendingDraftSettings.value, ...patch }
     try {
-      saveDraftSettings(userStorage(), draftSettingsKey.value, settings)
+      saveDraftSettings(window.localStorage, draftSettingsKey.value, settings)
       settingsOverride.value = pendingDraftSettings.value = settings
       modelOverride.value = settings.model ?? ''
     } catch (cause) {
@@ -1741,7 +1715,7 @@ function knowledgeNavigation(active: boolean, entryId?: string) {
   knowledgeDocumentVisible.value = active
   emit('knowledge-navigation', active, entryId)
 }
-const canQuoteSelection = computed(() => memberWritable.value && (!activeSessionId.value || isDirectChat.value) && !viewingPhysicalId.value && !submissionBusy.value)
+const canQuoteSelection = computed(() => (!activeSessionId.value || isDirectChat.value) && !viewingPhysicalId.value && !submissionBusy.value)
 const diagnosisAvailable = computed(() => sessionReadable.value && paneActive.value && conversationDocumentVisible.value && chatRouteActive.value)
 function openDiagnosis(trigger?: HTMLElement) {
   if (!conversationDocumentVisible.value) workbench.value?.showConversation()
@@ -1767,7 +1741,7 @@ watch(diagnosisNavigation.requested, requested => {
 type BubbleDelivery = ChatInputDelivery['status'] | 'unconfirmed'
 
 const sendNow = computed(() => {
-  if (!memberWritable.value || !isDirectChat.value || !sessionReadable.value || viewingPhysicalId.value || props.automationRun) return
+  if (!isDirectChat.value || !sessionReadable.value || viewingPhysicalId.value || props.automationRun) return
   const sessionId = activeSessionId.value
   const apiBase = props.apiBase
   const generation = sessionSelectionGeneration
@@ -2018,7 +1992,7 @@ function isWaitingOnInline(id: string | undefined) {
   return !!id && inlineAsk.value?.id === id && (askRounds.value.unlinked.some(round => round.requestId === id && round.status === 'waiting-user')
     || [...askRounds.value.entries.values()].some(round => round.requestId === id && round.status === 'waiting-user'))
 }
-function canEditAskRound(round: AskRound) { return memberWritable.value && round.status === 'waiting-user' && inlineAsk.value?.id === round.requestId }
+function canEditAskRound(round: AskRound) { return round.status === 'waiting-user' && inlineAsk.value?.id === round.requestId }
 function followUpOptionsFor(index: number): readonly string[] | undefined {
   return activeFollowUpOptions(displayMessages.value, index, {
     streaming: streaming.value,
@@ -2224,23 +2198,24 @@ const runResult = computed(() => {
   if (result && failure) return { ...result, timestamp: ref.attentionAt, summary: timedOut ? t('Timed out') : result.summary }
   return result
 })
+const discussionProject = computed(() => props.projectId || liveProjectId(props.apiBase))
 const replies = inject(AutomationRepliesKey, undefined)
 const replyEditor = ref<InstanceType<typeof AutomationReply>>()
 const openDiscussion = useDiscussionNavigation(() => canReplaceSidebarTab(true))
 const publishedRun = computed(() => {
   const source = activeSession.value?.automation
-  return !!replies && !webTeam && !props.inspection && !props.embedded && memberWritable.value
+  return !!replies && !props.inspection && !props.embedded
     && !!runResult.value && source?.contextMode === 'fresh' && source.config?.source === 'cron' && !!source.attentionAt
 })
 const discussion = computed(() => {
-  if (!replies || webTeam || props.inspection || props.embedded || viewingPhysicalId.value || loadingHistory.value) return
-  const link = replies.find(memberProject.value, activeSessionId.value)
-  if (link?.projectId !== memberProject.value) return
+  if (!replies || props.inspection || props.embedded || viewingPhysicalId.value || loadingHistory.value) return
+  const link = replies.find(discussionProject.value, activeSessionId.value)
+  if (link?.projectId !== discussionProject.value) return
   if (publishedRun.value && link.runSessionId === activeSessionId.value) return link
   if (isDirectChat.value && link.sessionId === activeSessionId.value) return link
 })
 function replySent(link: ResultDiscussion) {
-  if (!disposed && paneActive.value && conversationFocused.value && link.projectId === memberProject.value
+  if (!disposed && paneActive.value && conversationFocused.value && link.projectId === discussionProject.value
     && link.runSessionId === activeSessionId.value) void openDiscussion(link)
 }
 const conversationTitle = computed(() => dedicatedRunTitle(activeSession.value) || activeSessionName.value)
@@ -3884,7 +3859,6 @@ async function sendMessage(overrideContent?: string, opts?: {
   retryContent?: string
   retryMedia?: string[]
 }): Promise<void> {
-  if (!memberWritable.value) return
   if (inlineAsk.value) {
     if (!opts?.retry && overrideContent === undefined) await stageInlineCustomAnswer()
     return
@@ -4005,7 +3979,6 @@ async function sendMessage(overrideContent?: string, opts?: {
       gltfReferenceDraft.migrate(referenceDraftKey)
     }
     if (startingDraft && !captureDraft.folder && !('remote' in captureDraft)) unpersistedDrafts.value.add(sessionId)
-    if (teamMode && startingDraft) ownDraft.value = sessionId
     activeSessionId.value = sessionId
     if (props.managed) emit('prepared', sessionId)
     else if (!props.embedded) void router.replace({ name: 'chat', params: { projectId: props.projectId, sessionId }, query: startingDraft || opts?.parentSessionId ? {} : route.query })
@@ -4032,7 +4005,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
     const payload: Record<string, unknown> = {
       chatId,
-      ...(!teamMode && { senderId: 'admin' }),
+      senderId: 'admin',
       stream: false,
     }
     if (opts?.queue && !retry) payload.delivery = 'queue'
@@ -4082,7 +4055,6 @@ async function sendMessage(overrideContent?: string, opts?: {
       throw new Error(t('Main returned an invalid command result. Refresh the conversation before retrying.'))
     }
     accepted = true
-    if (teamMode && startingDraft) refreshTeamState(captureProjectId, true)
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
@@ -4108,7 +4080,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     }
     if (finishedRequests.has(admission.requestId)) control.finish()
     if (savedDraftKey) {
-      try { userStorage().removeItem(savedDraftKey) }
+      try { window.localStorage.removeItem(savedDraftKey) }
       catch (cause) { settingsError.value = t('Conversation saved, but draft settings could not be cleared: {value1}', { value1: cause instanceof Error ? cause.message : String(cause) }) }
     }
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) {

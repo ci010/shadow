@@ -8,22 +8,7 @@ import { dirname, join, parse, relative, sep } from 'node:path'
 import { isMissingRuntimeConfig, normalizeMainDirectoryPath } from './runtime-config.js'
 import { resolveRuntimePaths, type RuntimePathsInput } from '../sidecar/runtime-host.js'
 
-export interface PairingMember {
-  readonly kind: 'new' | 'existing'
-  readonly user: string
-}
-
-function parsePairingMember(value: unknown): PairingMember {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2
-    || !('kind' in value) || (value.kind !== 'new' && value.kind !== 'existing')
-    || !('user' in value) || typeof value.user !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(value.user)) {
-    throw new TypeError('Invalid pairing member')
-  }
-  return { kind: value.kind, user: value.user }
-}
-
 export interface ChildPairInput {
-  readonly member?: PairingMember
   readonly endpoint: string
   readonly offerId: string
   readonly pin: string
@@ -63,7 +48,6 @@ export function parseChildPairInput(value: unknown): ChildPairInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Child pairing options are invalid')
   const v = value as Record<string, unknown>
   const fields = ['endpoint', 'offerId', 'pin', 'displayName', 'dataDir', 'workdir', 'allowInsecureLocalTransport', 'executionConsent']
-  if (Object.hasOwn(v, 'member')) fields.push('member')
   if (Object.keys(v).length !== fields.length || Object.keys(v).some(key => !fields.includes(key))
     || typeof v.endpoint !== 'string' || v.endpoint.length > 2048
     || typeof v.offerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(v.offerId)
@@ -85,7 +69,6 @@ export function parseChildPairInput(value: unknown): ChildPairInput {
     throw new TypeError('Child home and work folder must be separate, non-overlapping folders, not drive roots')
   }
   return {
-    ...(Object.hasOwn(v, 'member') ? { member: parsePairingMember(v.member) } : {}),
     endpoint: endpoint.href.replace(/\/+$/, ''), offerId: v.offerId, pin: v.pin,
     displayName: v.displayName.trim(), dataDir, workdir,
     allowInsecureLocalTransport: v.allowInsecureLocalTransport, executionConsent: true,
@@ -126,7 +109,7 @@ async function inspectChildIdentity(dataDir: string, nodeId?: string): Promise<P
 export class FileChildBootstrap implements ChildBootstrap {
   constructor(
     readonly configPath: string,
-    readonly runPairing: (input: Pick<ChildPairInput, 'offerId' | 'pin' | 'displayName' | 'member'>, rePair?: boolean) => Promise<void>,
+    readonly runPairing: (input: Pick<ChildPairInput, 'offerId' | 'pin' | 'displayName'>, rePair?: boolean) => Promise<void>,
     readonly defaultHome = join(homedir(), '.shadow-child'),
     readonly defaultWorkdir = join(homedir(), 'Shadow-work'),
     readonly validateFolders?: (paths: readonly string[]) => Promise<void>,
@@ -211,8 +194,7 @@ export class FileChildBootstrap implements ChildBootstrap {
         await rename(staging, this.configPath)
       } finally { await rm(staging, { force: true }) }
     }
-    await this.runPairing({ offerId: input.offerId, pin: input.pin, displayName: input.displayName,
-      ...(input.member ? { member: input.member } : {}) }, rePair)
+    await this.runPairing({ offerId: input.offerId, pin: input.pin, displayName: input.displayName }, rePair)
   }
 }
 

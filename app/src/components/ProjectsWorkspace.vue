@@ -58,7 +58,7 @@
             @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"
             @automation="showAutomation(project.id, $event)" @session-automation="(session, job) => identifyAutomation(project.id, session, job)" />
         </div>
-        <section v-if="!webTeam" class="inbox-section" :aria-label="t('Inbox')">
+        <section class="inbox-section" :aria-label="t('Inbox')">
           <button class="inbox-heading" :aria-expanded="inboxExpanded" @click="inboxExpanded = !inboxExpanded">
             <span class="i-lucide-inbox w-4 h-4" aria-hidden="true" />{{ t('Inbox') }}
             <span v-if="unread" class="unread" :aria-label="`${t('Unread')}: ${unread}`">{{ unread }}</span>
@@ -158,8 +158,6 @@
 </template>
 
 <script setup lang="ts">
-import { refreshTeamState, teamMode, webTeam, teamQuoteKey, userStorage } from '../team.ts'
-
 import { closePreviousSidebarConversation } from '../sidebar-conversation-tabs.ts'
 import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
 import { automationChatLocation } from '../automations.ts'
@@ -276,9 +274,9 @@ const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
 const appTabs = ['usage', 'settings', 'compose', 'inbox'] as const
 const inboxExpanded = ref(true)
-const inboxId = computed(() => !webTeam && route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
+const inboxId = computed(() => route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
 const { threads, unread, detail, listError, detailError, retry: retryInbox } = useInbox(
-  () => props.apiBase, () => !webTeam && props.visible, () => inboxId.value,
+  () => props.apiBase, () => props.visible, () => inboxId.value,
 )
 function openInbox(id: string) {
   closeSidebar(false)
@@ -349,19 +347,6 @@ const mobile = useMobileChrome()
 const mobileIntegrated = computed(() => !!mobile?.enabled.value && !!mobile.projectsTarget.value)
 provide(HomeTreeCacheKey, createHomeTreeCache())
 const projects = ref<ProjectRecord[]>([])
-if (teamMode) {
-  provide(teamQuoteKey, composeFromWorkbench)
-  const sync = () => {
-    if (!document.hidden) for (const project of projects.value) refreshTeamState(project.id)
-  }
-  watch(() => projects.value.map(p => p.id).join('\n'), sync)
-  const timer = setInterval(sync, 30000)
-  document.addEventListener('visibilitychange', sync)
-  onUnmounted(() => {
-    clearInterval(timer)
-    document.removeEventListener('visibilitychange', sync)
-  })
-}
 const registry = createConversationResources()
 const resources = shallowRef<ConversationResource[]>([])
 const workflowSelections = ref(new Map<string, { item: import('../workflow-input-references.ts').LabeledInputReference; clear?: () => void }>())
@@ -633,23 +618,9 @@ function folderChanged(folder?: FolderRecord) {
   folderRevision.value++
   void showProject(operation.project.id)
 }
-const pendingQuotes = new Map<string, string>()
-function deliverQuote(key: string) {
-  const text = pendingQuotes.get(key)
-  const instance = instances.get(key)
-  if (!text || !instance) return
-  pendingQuotes.delete(key)
-  if (selected.value?.key !== key || selected.value.sessionId) {
-    notice.value = t('The owning conversation draft is unavailable.')
-    return
-  }
-  instance.appendDraft(text)
-}
 function setConversation(key: string, component: Element | ComponentPublicInstance | null) {
-  if (component) {
-    instances.set(key, component as InstanceType<typeof ProjectConversation>)
-    if (pendingQuotes.has(key)) void nextTick(() => deliverQuote(key))
-  } else instances.delete(key)
+  if (component) instances.set(key, component as InstanceType<typeof ProjectConversation>)
+  else instances.delete(key)
 }
 function isConversationTabOpen(resource: ConversationResource): boolean {
   return !!editorGroups.side(`${resource.key}:`)
@@ -831,20 +802,9 @@ async function createProject() {
   } finally { saving.value = false }
 }
 async function composeFromWorkbench(projectId: string, text: string) {
-  const navigation = startDraft(projectId)
-  const destination = selected.value
-  await navigation
+  await startDraft(projectId)
   await nextTick()
-  if (!teamMode) {
-    if (selected.value?.projectId === projectId) instances.get(selected.value.key)?.appendDraft(text)
-    return
-  }
-  if (!destination || destination.projectId !== projectId || selected.value !== destination || destination.sessionId) {
-    notice.value = t('The owning conversation draft is unavailable.')
-    return
-  }
-  pendingQuotes.set(destination.key, text)
-  deliverQuote(destination.key)
+  if (selected.value?.projectId === projectId) instances.get(selected.value.key)?.appendDraft(text)
 }
 function startDraft(projectId: string, folder?: FolderRecord, remote = false) {
   automation.value = undefined
@@ -1243,13 +1203,13 @@ watch(desktop, () => {
   if (hadFocus && !sidebarPinned.value) void nextTick(() => sidebarTrigger.value?.focus({ preventScroll: true }))
 })
 watch([preferredWidth, sidebarHidden], ([width, collapsed]) => {
-  try { userStorage().setItem(storageKey, JSON.stringify({ width, collapsed })) }
+  try { window.localStorage.setItem(storageKey, JSON.stringify({ width, collapsed })) }
   catch { console.warn('[projects] Could not save sidebar preferences; layout will reset after reload.') }
 })
 const onCatalogChanged = () => { void refresh() }
 onMounted(() => {
   try {
-    const preferences = restoreProjectSidebarPreferences(userStorage(), props.apiBase)
+    const preferences = restoreProjectSidebarPreferences(window.localStorage, props.apiBase)
     preferredWidth.value = preferences.width
     sidebarHidden.value = preferences.collapsed
   } catch { console.warn('[projects] Could not restore sidebar preferences; using the default layout.') }

@@ -1,13 +1,7 @@
-import { bootstrapIdentity, migrateLegacyChildren } from '../../identity/bootstrap.ts'
-import { bindTeam, authorizedTeamRequest, outsideTeamRequest } from '../../identity/team.ts'
-import type { NodeInventoryResponse } from '../../cluster/node-inventory.ts'
-import { Accounts } from '../../identity/accounts.ts'
-import { MemberDevices } from '../../identity/member-devices.ts'
-import { desktopIdentityPlugin } from '../../identity/desktop.ts'
-import { resolveUiDistDirectory } from './paths.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
 import { installChannelSessionsAtStartup } from '../../sessions/channel-session-startup.ts'
 import { UserPresence } from '../../sessions/presence.ts'
+import type { NodeInventoryResponse } from '../../cluster/node-inventory.ts'
 import { createProjectDebugBridge } from '../../projects/debug-bridge.ts'
 import { measureStartupProfile, startupProjectOrdinal } from '../startup-profile.ts'
 import { appProxyPlugin } from '../../config/proxy-routes.ts'
@@ -125,9 +119,6 @@ export async function startProjectHost(
 
   async function startHostServices(): Promise<MainRuntimeHandle> {
   const app = new Hono()
-  // Accounts exist even with all external listeners disabled.
-  const team = bootstrapIdentity(hostHome)
-  cleanup.push(() => { if (team.db.isOpen) team.db.close() })
   const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id) })
   cleanup.push(() => realtimeHub.close())
   cleanup.push(catalog.observeProjects(() => realtimeHub.invalidateProjects()))
@@ -147,7 +138,7 @@ export async function startProjectHost(
   })
   cleanup.push(() => mobileAccess.shutdown())
   let directUi: DirectDeviceUi | undefined
-  // HTTP reports and socket tickets carry the same host-attested identity.
+  // Reuse the exact authenticated HTTP request or socket ticket for device presence.
   const liveOwners = new WeakSet<Request>()
   const authorizeOwner = async (request: Request) => {
     if (!launchCredential || !await authorizeMainNodeInventory(request, launchCredential, clientAddresses)) return false
@@ -159,7 +150,23 @@ export async function startProjectHost(
     deviceViewer: request => directUi?.captureSignal(request),
     delegated: request => !!directUi?.authorize(request) || mobileAccess.authorizeMain(request),
   })
-  const authorize = (request: Request) => authorizedTeamRequest(request) || !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || authorizeOwner(request)
+  const authorize = (request: Request) => !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || authorizeOwner(request)
+  const localNodeId = options.localNodeId ?? 'local'
+  // Re-pairing can reuse the same key. Never carry old samples into a new approval.
+  const approvalKey = (peer: { credentialId: string; approvedAt: string }) => JSON.stringify([peer.credentialId, peer.approvedAt])
+  const presence = new UserPresence(Date.now, undefined, undefined, request => {
+    if (liveOwners.has(request)) return { nodeId: localNodeId, bindingId: 'main' }
+    const peer = directUi?.admittedNode(request)
+    if (peer) return { nodeId: peer.nodeId, bindingId: approvalKey(peer) }
+  })
+  const deviceUsage = (inventory: NodeInventoryResponse): NodeInventoryResponse => {
+    const approved = new Map(mainCluster.registry.getApprovedNodes().map(peer => [peer.nodeId, approvalKey(peer)]))
+    return { version: 1, nodes: inventory.nodes.map(node => {
+      const bindingId = node.role === 'main' ? 'main' : approved.get(node.nodeId)
+      if (!bindingId || node.connection !== 'connected') return node
+      return { ...node, occupancy: presence.occupancy({ nodeId: node.nodeId, bindingId }) }
+    }) }
+  }
   const runtimes = new Map<string, ProjectRuntime>()
   const scopes = new Map<string, ReturnType<typeof createProjectScope>>()
   const debugHost = {
@@ -178,32 +185,7 @@ export async function startProjectHost(
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
   let deviceNetwork: MainDeviceNetwork | undefined
-  const members: MemberDevices = new MemberDevices(team, () => mainCluster,
-    () => deviceNetwork?.getState().endpoint ?? null)
-  const projects = () => catalog.list().filter(p => !catalog.isDeleting(p.id)).map(({ id, name }) => ({ id, name }))
-  const localNodeId = options.localNodeId ?? 'local'
-  // Viewing Main from a browser or phone is not evidence of activity on its computer.
-  const presence = new UserPresence(Date.now, undefined, undefined, request => {
-    if (liveOwners.has(request)) return { nodeId: localNodeId, user: members.main().user, bindingId: 'main' }
-    const node = directUi?.admittedNode(request)
-    const actor = node && members.child(node)
-    if (node && actor) return { nodeId: node.nodeId, user: actor.user, bindingId: actor.id }
-  })
-  const deviceUsage = (inventory: NodeInventoryResponse): NodeInventoryResponse => {
-    const approved = new Map(mainCluster.registry.getApprovedNodes().map(node => [node.nodeId, node]))
-    return { version: 1, nodes: inventory.nodes.map(node => {
-      if (node.connection === 'revoked') return node
-      const peer = approved.get(node.nodeId)
-      const actor = node.role === 'main' ? members.main() : peer && members.child(peer)
-      if (!actor) return node
-      return { ...node, boundUser: actor.user, ...(node.connection === 'connected' && {
-        occupancy: presence.occupancy({ user: actor.user, bindingId: actor.id, nodeId: node.nodeId }),
-      }) }
-    }) }
-  }
-  const accounts = new Accounts(team.db, process.env.SHADOW_IDENTITY_ORIGIN ?? '', projects, Date.now, members)
   const mainCluster = await startup.measure('cluster', () => createMainCluster({
-    members,
     acceptsConnection: () => deviceNetwork?.enabled === true,
     authorizeInventory: authorize,
     viewerInventory: (inventory, request) => liveOwners.has(request) || directUi?.authorize(request)
@@ -223,12 +205,11 @@ export async function startProjectHost(
     }),
     snapshotAdapter: new AtomicFileRegistrySnapshotAdapter(options.clusterSnapshotPath ?? resolve(appPaths.devices, 'registry.v1.json')),
     localHello: { protocolMajor: 1, protocolMinor: 0, implementationVersion: '0.1.0', features: ['workdir-execution-v2'] },
-    authorizeOfferCreation: authorizeOwner,
+    authorizeOfferCreation: request => !!directUi?.authorize(request) || authorizeOwner(request),
+    authorizeNodeAdministration: authorizeOwner,
     clientKey: request => clientAddresses.resolve(request),
   }))
   cleanup.push(() => mainCluster.closeNodeConnections())
-  migrateLegacyChildren(members)
-  members.settle()
   const authorizeLiveTopic = (topic: RealtimeTopic) => topic.kind === 'projects' ||
     (!!catalog.get(topic.projectId) && !deletions.has(topic.projectId) && !catalog.isDeleting(topic.projectId))
   const network = deviceNetwork = new MainDeviceNetwork({
@@ -240,10 +221,9 @@ export async function startProjectHost(
     configPath: resolve(options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices, 'device-network.v1.json'),
     cluster: mainCluster,
     clientAddresses,
-    authorize: authorizeOwner,
+    authorize: request => (request.method === 'GET' && !!directUi?.authorize(request)) || authorizeOwner(request),
   })
-  directUi = new DirectDeviceUi(mainCluster, () => network.enabled, Date.now, node => !!members.child(node))
-  const identityPlugin = desktopIdentityPlugin(authorizeOwner, directUi, { team, accounts, devices: members })
+  directUi = new DirectDeviceUi(mainCluster, () => network.enabled)
   cleanup.push(() => directUi?.close())
   cleanup.push(() => network.shutdown())
   await network.init()
@@ -291,7 +271,7 @@ export async function startProjectHost(
     if (runtimes.has(id)) return Promise.resolve()
     const pending = starts.get(id)
     if (pending) return pending
-    const work = outsideTeamRequest(async () => {
+    const work = (async () => {
       const project = catalog.get(id)
       if (!project) throw new Error('Project not found')
       const startupStates = startupSessionStates.get(id) ?? await inspectSessionOwnership(id)
@@ -306,12 +286,10 @@ export async function startProjectHost(
       })
       let runtime: ProjectRuntime | undefined
       try {
-        bindTeam(scope, team)
-        team.recordLegacySessions(id, startupStates)
         const projectStartup = new StartupTimings('project', id)
         const projectConfig = await projectStartup.measure('config', () => store.init())
         runtime = await scope.run(() => factory(projectConfig, {
-          presence, deviceUsage, migrateLegacyReads: reads => team.migrateLegacyReads(id, reads),
+          presence, deviceUsage,
           debugProjects: createProjectDebugBridge(scope, debugHost),
           startupSessionStates: startupStates,
           project, home: paths.home, scope, catalog, configStore: store, diagnostics,
@@ -336,7 +314,7 @@ export async function startProjectHost(
         failures.set(id, 'Project could not start. Check host diagnostics and retry.')
         console.error(`[projects:${id}] Startup failed`, error)
       }
-    })
+    })()
     starts.set(id, work)
     void work.finally(() => starts.delete(id)).catch(error => console.error('[projects] Startup failed', error))
     return work
@@ -359,12 +337,12 @@ export async function startProjectHost(
     if (c.req.header('Origin')) return c.json({ error: 'browser_access_not_allowed' }, 403)
     await next()
   })
-  registerGatewayRoutes(app, [identityPlugin, mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
+  registerGatewayRoutes(app, [mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
     launchCredential, requireCredential: true, clientAddresses,
     delegatedViewer: { authorize: directUi.authorize, ownerSignal: directUi.ownerSignal,
       hasCredential: request => directUi!.hasCredential(request), allowsCrossOrigin: directDeviceUiPath, allowsCaptureBinding: directDeviceCapturePath },
     authorizeClient: request => {
-      if (authorizedTeamRequest(request) || mobileAccess?.authorizeMain(request) || directUi?.authorize(request)) return true
+      if (mobileAccess?.authorizeMain(request) || directUi?.authorize(request)) return true
       const projectId = a2aRequestProject(request)
       return projectId && !deletions.has(projectId) && !catalog.isDeleting(projectId)
         ? runtimes.get(projectId)?.authorizeA2a?.(request) ?? false : false
@@ -392,7 +370,7 @@ export async function startProjectHost(
     authorize: request => !!directUi?.authorize(request) || authorizeOwner(request),
     ownerSignal: request => directUi?.ownerSignal(request),
     authorizeTopic: (request, topic) => authorizeLiveTopic(topic) &&
-      (authorizedTeamRequest(request) || !!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
+      (!!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
   })
   const hostDiagnostics = new Hono()
   otelPlugin(hostOtelStore)(hostDiagnostics)
@@ -428,7 +406,6 @@ export async function startProjectHost(
   })
   const businessGateway = serveGateway(app, { ...options.gateway, port: network.sharedPort, clientAddresses })
   cleanup.push(() => businessGateway.shutdown())
-  let closeIdentity: (() => Promise<void>) | undefined
   let shutdownPromise: Promise<void> | undefined
   shutdown = () => shutdownPromise ??= (async () => {
     stopping = true
@@ -442,7 +419,6 @@ export async function startProjectHost(
         else errors.push(error)
       }
     }
-    if (closeIdentity) await clean(closeIdentity)
     await clean(() => mobileAccess.shutdown())
     await clean(() => Promise.allSettled(starts.values()))
     for (const [id, runtime] of runtimes) {
@@ -460,7 +436,6 @@ export async function startProjectHost(
     await clean(closeInbox)
     await clean(() => mainCluster.save())
     await clean(closeTelemetry)
-    await clean(() => team.db.close())
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
   })()
   try {
@@ -477,11 +452,6 @@ export async function startProjectHost(
       await Promise.all(Array.from({ length: Math.min(3, catalog.list().length) }, worker))
     })
     startupSessionStates.clear()
-    if (process.env.SHADOW_IDENTITY_ORIGIN) {
-      const { startIdentity } = await import('../../identity/server.ts')
-      closeIdentity = await startIdentity(hostHome, projects, process.env,
-        { store: team, main: app, ui: resolveUiDistDirectory(import.meta.dirname)! }, accounts)
-    }
     localControl.markReady()
     startup.ready()
   } catch (error) {

@@ -29,7 +29,6 @@ const element = (tag: string, text = ''): Element => ({
   addEventListener() {}, removeEventListener() {}, focus() {},
 })
 const text = (node: Element): string => node.tag === '#comment' ? '' : [node.text, ...node.children.map(text)].join(' ')
-const desktop = reactive({ teamMode: false, desktopTeam: { role: '' }, team: { legacyChildren: [] }, memberLabel: (user: string) => user })
 const compiled = new Map<string, Component>()
 function loadComponent(url: URL): Component {
   const cached = compiled.get(url.href)
@@ -46,7 +45,6 @@ function loadComponent(url: URL): Component {
       inheritAttrs: false,
       setup: (_props, { attrs, slots }) => () => h('select', attrs, slots.default?.()),
     }) } : id.endsWith('.vue') ? { default: loadComponent(new URL(id, url)) }
-      : id.endsWith('/team.ts') ? desktop
       : id.endsWith('/useInstallationContext.ts') ? { useInstallationContext } : require(id),
     module, module.exports,
   )
@@ -138,7 +136,7 @@ const pending: PendingDevice = {
 }
 function backend(t: TestContext, network = disabledNetwork, devices: PendingDevice[] = []) {
   const calls: Array<{ path: string; method: string; body?: any; signal?: AbortSignal | null }> = []
-  const state = { team: false, network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
+  const state = { network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input).pathname
     const method = init?.method ?? 'GET'
@@ -146,12 +144,6 @@ function backend(t: TestContext, network = disabledNetwork, devices: PendingDevi
     calls.push({ path, method, body, signal: init?.signal })
     if (state.denied && path !== '/nodes/v1') return Response.json({ error: 'unauthorized' }, { status: 401 })
     if (state.fail) return Response.json({ error: 'synthetic' }, { status: 503 })
-    if (path === '/api/team/account/memberOffer') {
-      const expiresAt = new Date(state.offerExpiry).toISOString()
-      const member = state.team ? { kind: 'new' } : { kind: 'existing', user: 'alex' }
-      const invitation = 'shadow-child:v1:' + btoa(JSON.stringify({ version: 1, offerId: 'team-1', pin: '000014', expiresAt, endpoint: state.network.endpoint, member }))
-      return Response.json({ invitation, expiresAt })
-    }
     if (path === '/nodes/v1/network') {
       if (method === 'PUT') state.network = {
         ...state.network, ...body, state: body.enabled ? 'listening' : 'disabled', endpoint: body.enabled ? `http://${body.host}:${body.port}` : null, error: null,
@@ -163,8 +155,8 @@ function backend(t: TestContext, network = disabledNetwork, devices: PendingDevi
       }
       return Response.json(state.network)
     }
-    if (path === '/nodes/v1/pending') return Response.json({ version: 1, pending: state.pending, ...(state.team && { team: true, members: { 'node-2': 'alex' } }) })
-    if (path === '/pair/v1/offers') return Response.json({ version: 1, ...(state.team && { member: { kind: 'new' } }), offerId: 'offer-1', pin: '000012', expiresAt: new Date(state.offerExpiry).toISOString() })
+    if (path === '/nodes/v1/pending') return Response.json({ version: 1, pending: state.pending })
+    if (path === '/pair/v1/offers') return Response.json({ version: 1, offerId: 'offer-1', pin: '000012', expiresAt: new Date(state.offerExpiry).toISOString() })
     if (path === '/nodes/v1/pending/pending-1/reject') {
       state.pending = []
       return Response.json({ version: 1, pendingId: pending.pendingId, state: 'rejected' })
@@ -254,6 +246,19 @@ test('rendered tunnel listener can retry and turn off without changing the LAN i
   assert.deepEqual(calls.filter(call => call.method === 'PUT').map(call => [call.body.host, call.body.enabled, call.body.enableLoopbackListener]), [
     ['192.168.1.12', true, true], ['192.168.1.12', true, true], ['192.168.1.12', true, false],
   ])
+})
+
+test('Main can reject a pending device without granting either approval consent', async t => {
+  const { calls } = backend(t, listeningNetwork, [pending])
+  const view = mount(t)
+  await flush()
+  assert.equal(view.button('Approve device').props.disabled, true)
+  assert.equal(view.button('Reject request').props.disabled, false)
+  await view.click('Reject request')
+  assert.deepEqual(calls.filter(call => call.method === 'POST').map(({ path, body }) => ({ path, body })), [{
+    path: '/nodes/v1/pending/pending-1/reject', body: { expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint },
+  }])
+  assert.doesNotMatch(view.text(), /Reject request|Approve device|approved, but not connected|may have reached/)
 })
 
 test('rendered approval requires identity verification and execution consent; only live registry status is connected', async t => {
@@ -415,121 +420,39 @@ test('canceling an invitation waits for a fresh read and ignores a late mutation
   assert.equal(view.button('Create invitation').props.disabled, false)
 })
 
-test('team desktop does not downgrade to legacy approvals if the pending response lacks team metadata', async t => {
-  backend(t, listeningNetwork, [pending])
-  desktop.teamMode = true
-  t.after(() => { desktop.teamMode = false })
-  const view = mount(t)
-  await flush()
-  assert.equal(view.button('Approve device').props.disabled, true)
-  assert.match(view.text(), /No member identified/)
-})
-
-test('team approval binds both checks to the member and fingerprint, and does not imply connection', async t => {
-  const { state, calls } = backend(t, listeningNetwork, [{ ...pending, member: { kind: 'new', user: 'bob' }, invitedBy: 'alex' }])
-  state.team = true
-  const view = mount(t)
-  await flush()
-  await view.click('Invite a new member')
-  const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
-  assert.deepEqual(JSON.parse(atob(encoded.split(':').at(-1)!)).member, { kind: 'new' })
-  assert.match(view.text(), /bob.*New member.*Invited by.*alex/)
-  assert.match(view.text(), /access all projects, read existing conversations/)
-  await view.check('I verified the applicant')
-  await view.check('I trust this device')
-  const member = { kind: 'existing' as const, user: 'kim' }
-  state.pending = [{ ...pending, member }]
-  await view.click('Refresh pairing')
-  assert.match(view.text(), /kim.*Existing member/)
-  assert.match(view.text(), new RegExp(pending.deviceIdentityFingerprint))
-  assert.equal(view.button('Approve device').props.disabled, true)
-  await view.check('I verified the applicant')
-  assert.equal(view.button('Approve device').props.disabled, true)
-  await view.check('I trust this device')
-  await view.click('Approve device')
-  assert.deepEqual(calls.find(call => call.path.endsWith('/approve'))?.body, {
-    version: 1, member, expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint,
-  })
-  assert.match(view.text(), /approved, but not connected/)
-})
-
-test('team Main can reject unidentified requests but cannot approve them', async t => {
-  const { state, calls } = backend(t, listeningNetwork, [pending])
-  state.team = true
-  const view = mount(t)
-  await flush()
-  assert.match(view.text(), /No member identified/)
-  assert.equal(view.button('Approve device').props.disabled, true)
-  await view.click('Reject request')
-  const action = calls.find(call => call.path.endsWith('/reject'))
-  assert.equal(action?.method, 'POST')
-  assert.deepEqual(action?.body, { expectedDeviceIdentityFingerprint: pending.deviceIdentityFingerprint })
-  assert.doesNotMatch(view.text(), /No member identified|approved, but not connected|Request in progress|may have reached/)
-})
-
-test('a paired personal Child requests only a device invitation using Main’s advertised endpoint', async t => {
+test('a paired Child requests only a device invitation using Main’s advertised endpoint', async t => {
   const { calls } = backend(t, listeningNetwork)
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
   const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
   await flush()
-  assert.doesNotMatch(view.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing|Invite a new member/)
+  assert.doesNotMatch(view.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing/)
   assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
   await view.click('Create invitation')
   const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
   const offer = JSON.parse(atob(encoded.split(':').at(-1)!))
   assert.equal(offer.endpoint, listeningNetwork.endpoint)
-  assert.equal(offer.member, undefined)
+  assert.deepEqual(Object.keys(offer).sort(), ['endpoint', 'expiresAt', 'offerId', 'pin', 'version'])
   assert.deepEqual(calls.filter(c => c.path !== '/nodes/v1').map(c => [c.method, c.path]), [
     ['GET', '/nodes/v1/network'], ['POST', '/pair/v1/offers'],
   ])
 })
 
-test('team Main sees paired members; connected team Child can invite but cannot administer, approve or bind an existing account', async t => {
-  const { state, calls } = backend(t, listeningNetwork)
-  state.team = true
-  state.nodes = [{ nodeId: 'node-2', displayName: 'Laptop', role: 'child', connection: 'offline', executionProtocol: 'compatible', workdirs: [], support: { operations: [] } }]
-  desktop.teamMode = true
-  desktop.desktopTeam.role = 'main'
-  t.after(() => { desktop.teamMode = false; desktop.desktopTeam.role = '' })
+test('Child sees anonymous activity and clears its invitation when inventory becomes unavailable', async t => {
+  const { state } = backend(t, listeningNetwork)
+  state.nodes = [{ nodeId: 'node-2', displayName: 'Laptop', role: 'child', connection: 'connected',
+    executionProtocol: 'compatible', workdirs: [], support: { operations: [] },
+    occupancy: { state: 'active', display: 'headless' } }]
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
-  const owner = mount(t, 'NodesView', main)
-  await flush()
-  assert.match(owner.text(), /Linked account.*alex/)
-  Object.assign(state.nodes[0], { connection: 'connected', boundUser: 'alex',
-    occupancy: { state: 'active', occupiedBy: ['alex'], display: 'headless' } })
-  assert.match(owner.text(), /Invite a new member/)
-  owner.unmount()
-  calls.length = 0
-  desktop.desktopTeam.role = 'child'
   const child = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
   await flush()
-  assert.match(child.text(), /Invite a new member/)
-  assert.match(child.text(), /avatar.*Add device/)
   assert.match(child.text(), /Laptop/)
-  assert.match(child.text(), /In use by alex/)
-  assert.match(child.text(), /Linked account.*alex/)
+  assert.match(child.text(), /In use/)
   assert.match(child.text(), /No display detected/)
-  assert.doesNotMatch(child.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing/)
-  assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
-  await child.click('Invite a new member')
-  const offer = calls.find(call => call.method === 'POST')!
-  assert.equal(offer.path, '/api/team/account/memberOffer')
-  assert.deepEqual(offer.body, {})
+  await child.click('Create invitation')
   const invitation = () => child.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value
-  const payload = JSON.parse(atob(String(invitation()).split(':').at(-1)!))
-  assert.deepEqual(payload.member, { kind: 'new' })
-  assert.equal(payload.endpoint, listeningNetwork.endpoint)
-  assert.equal(child.button('Copy pairing invitation').props.disabled, false)
-  state.team = false // A stale backend sending a personal invitation must never be accepted.
-  await child.click('Create another invitation')
-  assert.equal(invitation(), undefined)
-  assert.match(child.text(), /Could not create an invitation/)
-  state.team = true
-  await child.click('Invite a new member')
   assert.ok(invitation())
   state.fail = true
   await child.click('Refresh')
   assert.equal(invitation(), undefined)
-  assert.equal(child.button('Invite a new member').props.disabled, true)
-  assert.ok(calls.every(call => call.path === '/nodes/v1' || call.path === '/api/team/account/memberOffer'))
+  assert.equal(child.button('Create invitation').props.disabled, true)
 })

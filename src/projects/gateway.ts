@@ -1,4 +1,3 @@
-import { inheritTeamRequest } from '../identity/team.ts'
 import { mergeUsage } from './merge-usage.ts'
 import { projectUsageSchema } from './usage-contract.ts'
 import type { Hono } from 'hono'
@@ -39,7 +38,6 @@ export function registerProjectGateway(app: Hono, options: {
         if (!target) return { project, usage: null }
         try {
           const request = new Request(new URL('/api/project/usage', c.req.url), c.req.raw)
-          inheritTeamRequest(c.req.raw, request)
           options.clientAddresses.inherit(c.req.raw, request)
           const response = await target.run(() => target.app.fetch(request, c.env))
           if (response.status === 401 || response.status === 403) return null
@@ -123,7 +121,6 @@ export function registerProjectGateway(app: Hono, options: {
     const url = new URL(c.req.url)
     url.pathname = url.pathname.replace(/^\/projects\/[^/]+/, '') || '/'
     const request = new Request(url, c.req.raw)
-    inheritTeamRequest(c.req.raw, request)
     options.clientAddresses.inherit(c.req.raw, request)
     return target.run(() => target.app.fetch(request, c.env))
   })

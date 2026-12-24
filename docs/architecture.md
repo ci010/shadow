@@ -3302,24 +3302,12 @@ rate-limited, with questions taking priority.
 Autoplay restrictions and device mute still apply; a closed or suspended renderer
 cannot notify. Each application window owns its own sound monitor.
 
-### Main accounts and device access
+### Device access
 
-Main calls `bootstrapIdentity` (`src/identity/bootstrap.ts`) on startup, not
-when a listener is enabled. Identity schema v5 preserves existing teams. With
-no team, Main reserves `admin` or a free suffixed name and keeps pre-existing
-portal users separate. Main-only `POST /api/team/account/admit` grants one
-such account workbench access after review. Desktop `GET /api/team` reports
-the authenticated account and display profile; only Main also receives the
-portal review list and migrated Child list. A nickname never changes identity.
-See [account and upgrade guidance](identity-portal.md) for the sharing scope.
-
-After restoring the registry, `MemberDevices.migrateLegacy()` links eligible
-legacy approved Children once to a bootstrapped owner, never to an existing
-team by inference. A Child needs both registry approval and a matching
-node/device/credential/fingerprint binding. Unlinking does not revoke execution
-trust. To change accounts, revoke the node on Main and pair again with the
-intended member's personal invitation. Neither a browser binding nor a phone
-session approves a node.
+Main and approved Child desktops belong to one owner. Installation context
+separates desktop, Child-local recovery and mobile access. Gateway authentication,
+route restrictions and Project checks apply independently of renderer controls.
+See [desktop pairing](desktop-pairing.md) before reverting an existing installation.
 
 The former Workspaces page is consolidated into each node's workdirs and supported
 operations; `/workspaces` and `/nodes` redirect to `/settings/nodes`. Nodes consumes a versioned,
@@ -3337,19 +3325,15 @@ support from that connection, not persisted `online` flags. Inventory reports
 workdirs, lightweight node/workdir support and `executionProtocol`; advertisements
 do not bypass existing Project/Folder access checks. Remote versions and last-seen times
 are not currently reported. Main controls approvals, revocation and networking;
-a linked Child desktop can issue invitations but cannot approve requests.
+both Main and approved Child desktops can create device invitations.
 
 For [agent device inventory](tools-and-automations.md#device-inventory-and-occupancy),
-Main enriches the snapshot with account links and short-lived occupancy, not
-self-declared node metadata. Desktop windows report coarse OS idle time, lock
-state where supported and display availability alongside visibility, focus and
-interaction age. Main resolves the authenticated device, account and binding
-for socket and HTTP reports. Browser or phone activity alone cannot establish
-use of that computer. `UserPresence` keeps per-window samples in memory only;
-by default samples expire after 45 seconds, with a two-minute activity window.
-The latest OS reading determines lock state. Recent OS activity can indicate
-use without identifying anyone; attribution requires recent interaction in a
-visible, focused window. This is not an OS login audit or an execution lock.
+Main derives anonymous occupancy from recent native desktop samples. It resolves
+the reporting device from the authenticated connection, not a body-supplied ID.
+Browser or phone activity alone cannot establish use of that computer.
+`UserPresence` keeps per-window samples in memory only; by default samples
+expire after 45 seconds, with a two-minute activity window. Occupancy neither
+identifies a person nor controls scheduling.
 
 Child queries only its local executor inventory and status through scoped native
 IPC. Its status follows the authenticated Main execution transport; local
