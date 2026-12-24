@@ -26,7 +26,7 @@ import { normalizeInitiativeMetadata } from './initiative-metadata.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields } from './topic-contract.ts'
 import { parsePhysicalIdVersion, SessionIdentityError } from './session-identity.ts'
 import { parseWorkPolicy } from './work-policy.ts'
-import { parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
+import { validateAutomationReply, parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
 
 async function readStateFile(path: string): Promise<string | undefined> {
@@ -69,6 +69,7 @@ function parseStoredState(raw: string): SessionState {
   parseDecisionOwner(state.decisionOwnerSessionId)
   if (state.workPolicy !== undefined) state.workPolicy = parseWorkPolicy(state.workPolicy)
   if (state.automation !== undefined) state.automation = parseAutomationSessionRef(state.automation)
+  validateAutomationReply(state)
   Object.assign(state, parseTopicSessionFields(state))
   return normalizeWorkExecutorMetadata({ ...state, ...parseStoredSessionFollowUp(state) })
 }
@@ -117,6 +118,7 @@ export class JsonlSessionStore implements SessionStore {
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
     state = { ...state, ...parseStoredSessionFollowUp(state) }
+    validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')
       if (await readStateFile(this.statePath(sessionKey)) !== undefined) throw new Error('Existing legacy state cannot opt into fresh automation persistence')

@@ -1414,6 +1414,8 @@ For user-created `fresh` schedules, `attention` controls whether a result appear
 
 Only `auto` offers the running agent `automation_publish({content: "…"})`. Call it alone with the complete final reply to finish the run without another inference. A normal final reply stays in history without a badge. The tool cannot specify a destination. Only a settled result can add a badge. A scheduler timeout counts as a failure even though it cancels the underlying execution. Manual cancellations, trials and errors before a run exists do not add a badge. An update affects future runs; omit `attention` to keep it or set it to `null` to reset. No historical results are reclassified.
 
+A settled, flagged user `fresh` run can be discussed from its result, including a failure or timeout selected by the attention policy. The first question goes to a separate ordinary Web conversation. The host supplies a bounded historical reference from the published Markdown (or a safe failure description), not a copy of the worker prompt, logs, approvals or tool calls. A registered workspace must still be authorized and available; the conversation gets its own session storage. Each run has its own discussion, independent of both notification delivery and subsequent runs. Neither viewing a result nor following a discussion link invokes the model.
+
 Selecting an Automation opens its latest run in the normal conversation layout.
 Previous, Next and Current use the same history navigation as compacted chats;
 they switch between independent run conversations, without combining their

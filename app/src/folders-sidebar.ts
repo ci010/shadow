@@ -21,6 +21,7 @@ export interface SidebarSession {
   discordHistoryIds?: string[]
   groupObservation?: import('./service-groups.ts').ServiceGroup
   automation?: AutomationSessionRef
+  automationReplyTo?: string
   sessionId: string
   projectId?: string
   channelAddress?: ChannelAddress
@@ -206,6 +207,8 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       createdBySessionId: session.createdBySessionId as string | undefined,
       ...(session.attentionEligible !== undefined ? { attentionEligible: session.attentionEligible === true } : {}),
       automation,
+      ...(direct && typeof session.automationReplyTo === 'string' && /^cron:\S+$/.test(session.automationReplyTo)
+        ? { automationReplyTo: session.automationReplyTo } : {}),
       title: displayTitle,
       label: displayTitle,
       lastActivityAt: typeof session.lastActivityAt === 'string' && Number.isFinite(Date.parse(session.lastActivityAt)) ? session.lastActivityAt : undefined,

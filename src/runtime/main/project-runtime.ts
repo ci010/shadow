@@ -109,6 +109,7 @@ import { memoryProvider } from '../../agent/context/memory-provider.ts'
 import { KnowledgeService } from '../../knowledge/service.ts'
 import { TopicService } from '../../sessions/topics.ts'
 import { topicsPlugin } from '../../sessions/topic-routes.ts'
+import { automationRepliesPlugin } from '../../sessions/automation-replies.ts'
 import { UseProjectTool } from '../../tools/use-project.ts'
 import { ContextHandoffTool } from '../../tools/context-handoff.ts'
 import { SessionCreateTool } from '../../tools/session.ts'
@@ -2461,6 +2462,17 @@ export async function createProjectRuntime(
   const readProgress = new SessionReadThrough(projectStoragePath(workspace, 'state', 'session-read-through.sqlite'),
     sessionId => realtime.invalidateSessions(sessionId, undefined, ['metadata']))
   cleanup.push(() => readProgress.close())
+  const automationReplies = automationRepliesPlugin({
+    projectId: project.id, sessions, databasePath: projectStoragePath(workspace, 'state', 'automation-replies.sqlite'),
+    authorize: async request => {
+      const allowed = activeConfig.channels.web?.allowFrom
+      return (!allowed?.length || allowed.includes('web-user')) && await dependencies.authorize(request)
+    },
+    requireWorkspace: (folderId, signal) => folderRegistry.requireSelectionAvailable(folderId, signal),
+    clientDeviceName: dependencies.webClientDeviceName,
+    changed: id => realtime.invalidateSessions(id),
+  })
+  cleanup.push(() => automationReplies.close())
   const readSessionInventory = createSessionInventoryReader(sessions, { readProgress, backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {
@@ -2569,6 +2581,7 @@ export async function createProjectRuntime(
       assertAccess: id => sessions.assertFolderAccess(id),
     }),
     topicsPlugin(topics, dependencies.authorize),
+    automationReplies,
     sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService,
       sidebarConnections: () => botStore.list(),
       recall: () => stats.recall.usageSummary(stats.complete),

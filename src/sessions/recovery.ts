@@ -36,6 +36,8 @@ export async function prepareSessionRecovery(store: SessionStore, state: Session
   const pending = new Set<string>()
   for await (const record of store.readSessionLog(physicalId)) {
     if (!['user', 'assistant', 'tool'].includes(String(record.role))) continue
+    // A source-only chat has no human request to resume or execute.
+    if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue
     lastRole = String(record.role)
     if (lastRole === 'user') {
       if (record.name !== '__work_realignment__') {

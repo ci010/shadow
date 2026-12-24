@@ -102,8 +102,8 @@
         @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" />
       <AutomationDetail v-show="!appTab" :enabled="!!automation && route.name === 'chat'" :api-base="automation ? projectBase(apiBase, automation.projectId) : apiBase" :automation-id="automation?.id ?? ''" :active="visible && !appTab" :selected-session-id="selected?.sessionId" :attention-run="route.query.attentionRun === '1' && route.params.sessionId === selected?.sessionId" :pending-editor="pendingAutomationEditor" :pending-side="pendingAutomationSide" @open="openAutomationRun">
       <EditorGroupHost :project-name="project.name" :other-project-tabs="otherProjectTabGroups" @activate-project-tab="activateTopTab" @close-project-tab="closeBackgroundTab" @quote="quoteExplorer(project.id, $event)" :api-base="projectBase(apiBase, project.id)" :folder-revision="folderRevision" v-for="project in projects" v-show="visible && !appTab && selectedProjectId === project.id" :key="project.id" :project-id="project.id" :active="visible && !appTab && selectedProjectId === project.id" />
-      </AutomationDetail>
-      <!-- Controllers stay mounted here; EditorViewHost owns their sole visible views. -->
+      <!-- Keep the controllers under the run-history provider: the conversation
+           is teleported into EditorGroupHost, but injections follow its owner. -->
       <div v-show="false" class="editor-resource-owners">
         <ProjectConversation v-for="resource in resources" :key="resource.key" :resource-key="resource.key"
           :ref="component => setConversation(resource.key, component)"
@@ -119,6 +119,7 @@
           @project-navigation="tab => projectNavigation(resource, tab)"
           @navigate="(id, child) => navigate(resource.projectId, id, child)" @prepared="prepared(resource.key, $event)" @deleted="deleted(resource.projectId, $event)" />
       </div>
+      </AutomationDetail>
     </div>
     <div v-show="false" :ref="setParking" />
     <EditorViewHost v-for="document in appDocuments" :key="document.id" :descriptor="document" :active="appEditorActive">
@@ -171,7 +172,9 @@ import { formatDateTime, t } from '../i18n.ts'
 import { useInbox } from '../composables/useInbox.ts'
 import InboxChat from './InboxChat.vue'
 import TreeRow from './TreeRow.vue'
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
+import { AutomationRepliesKey } from '../automation-reply.ts'
+import { createAutomationReplies } from '../automation-reply-client.ts'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectGroup from './ProjectGroup.vue'
 import ProjectWorkbench from './ProjectWorkbench.vue'
@@ -215,6 +218,7 @@ defineOptions({ name: 'ProjectsWorkspace' })
 const props = withDefaults(defineProps<{ apiBase: string; visible?: boolean; projectsToggleTarget?: HTMLElement }>(), { visible: true })
 const attention = shallowRef<InstanceType<typeof AttentionSidebar> | null>(null)
 provide(ChatPinsKey, attention)
+provide(AutomationRepliesKey, inject(AutomationRepliesKey, undefined) ?? createAutomationReplies(() => props.apiBase))
 const projectDocuments = createProjectDocuments()
 provide(ProjectDocumentsKey, projectDocuments)
 const editorGroups = createEditorGroups({

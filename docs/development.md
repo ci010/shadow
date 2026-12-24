@@ -396,14 +396,25 @@ SSO, host and organization policy, not mandatory reauthentication. Legacy
 `authentication` recovery records remain valid; both JSONL and SQLite keep the
 same recovery metadata shape.
 
-## Automation reply interaction preview
+## Automation result replies
 
-Run `pnpm exec node --import tsx --test app/src/automation-reply-rendered_test.ts`
+The Projects workspace reads `/api/automation-replies?sessionId=…` under the
+current Project and posts `{runSessionId, requestId, message}` to the same
+endpoint. Only explicit replacement of a deleted or archived discussion uses
+`recreate: true`. For each Project's single private Web owner, the host binds
+one ordinary chat per published run. A Project-local `automation-replies.sqlite`
+journal in `state/` stores the associations and request digests, not message
+bodies. Keep it with the Project's session data across upgrades. Both JSONL and
+SQLite chat states accept the optional `automationReplyTo` source ID; no
+historical backfill or change to the publication tool is required. A repeated
+send resolves against the live queue or persisted direct-input evidence. An
+uncertain outcome returns a conflict instead of automatically repeating work.
+
+Run `pnpm exec node --import tsx --test src/sessions/automation-replies-integration_test.ts`
+for both session stores. Run `pnpm exec node --import tsx --test app/src/automation-reply-rendered_test.ts`
 with a display available. The Electron fixture mounts the real Projects workspace
-and injects in-memory run and conversation data. It opens a published result
-older than the latest run, submits a question, returns to the original result
-and resumes the same conversation. Only the fixture supplies `AutomationRepliesKey`;
-normal app sessions do not offer this preview or send messages to a run.
+with isolated data. It opens a published result older than the latest run,
+submits a question, returns to the original result and resumes the same chat.
 To capture the successful desktop and narrow-window states, set `SHADOW_REPLY_SHOTS`
 to a new, empty, existing directory. Without this variable the test also exercises
 a rejected send and retry. No Main instance, model, or real schedule is used.

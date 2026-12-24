@@ -22,7 +22,7 @@ import type {
 } from './session-store.ts'
 import { parseWorkdirRef } from './locality.ts'
 import { isExecutionMode } from './execution-mode.ts'
-import { parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
+import { validateAutomationReply, parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
 import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId, InitiativeMetadataError } from './initiative-metadata.ts'
 import { validateOwnership, OwnershipValidationError } from '../projects/ownership.ts'
@@ -72,6 +72,7 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'decisionOwnerSessionId',
   'ownershipVersion',
   'automation',
+  'automationReplyTo',
   'automationVersion',
   'projectId',
   'config',
@@ -148,6 +149,10 @@ function parseMetadata(value: unknown): SessionMetadata | null {
   if (value.decisionOwnerSessionId !== undefined) metadata.decisionOwnerSessionId = parseDecisionOwner(value.decisionOwnerSessionId)
   if (value.physicalIdVersion !== undefined) metadata.physicalIdVersion = parsePhysicalIdVersion(value.physicalIdVersion)
   if (value.automation !== undefined) metadata.automation = parseAutomationSessionRef(value.automation)
+  if (value.automationReplyTo !== undefined) {
+    if (typeof value.automationReplyTo !== 'string') throw new TypeError('Invalid automation reply origin')
+    metadata.automationReplyTo = value.automationReplyTo
+  }
   if (value.automationVersion === 1) metadata.automationVersion = 1
   if (value.recovery !== undefined) metadata.recovery = parseSessionRecovery(value.recovery)
   if (value.contextResetAt !== undefined) metadata.contextResetAt = parseContextResetAt(value.contextResetAt)
@@ -409,13 +414,15 @@ export class SqliteSessionStore implements SessionStore {
       }
     }
     parseChannelSource(metadata.channelSource, row.key, metadata.projectId, metadata.channelIdentityMigration)
-    return normalizeWorkExecutorMetadata({
+    const state = normalizeWorkExecutorMetadata({
       sessionId: row.key,
       segmentIndex: row.segment_count ?? 0,
       lastActivityAt: row.last_activity_at ?? undefined,
       lastKnownTokens: row.last_known_tokens ?? undefined,
       ...metadata,
     })
+    validateAutomationReply(state)
+    return state
   }
 
   async getState(sessionKey: string): Promise<SessionState | null> {
@@ -436,6 +443,7 @@ export class SqliteSessionStore implements SessionStore {
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
     state = { ...state, ...parseStoredSessionFollowUp(state) }
+    validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')
       if (this.stmtGetState.get(sessionKey)) throw new Error('Existing legacy state cannot opt into fresh automation persistence')
@@ -480,6 +488,7 @@ export class SqliteSessionStore implements SessionStore {
         ...(state.touchedFolderIds?.length ? { touchedFolderIds: [...new Set(state.touchedFolderIds)] } : {}),
         workingContext: state.workingContext,
         automation: parseAutomationSessionRef(state.automation),
+        automationReplyTo: state.automationReplyTo,
         automationVersion: state.automationVersion,
         reportTo: state.reportTo,
         originUser: state.originUser,

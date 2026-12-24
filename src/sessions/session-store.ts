@@ -16,6 +16,17 @@ export type ExecutionStatus = 'pending' | 'running' | 'waiting' | 'completed' | 
 export class ContextResetMetadataError extends Error {}
 export class DecisionOwnerMetadataError extends Error {}
 
+export function validateAutomationReply(state: SessionState): void {
+  const source = state.automationReplyTo
+  if (source === undefined) return
+  if (typeof source !== 'string' || !/^cron:[A-Za-z0-9_-]{1,128}$/.test(source)
+    || !/^web:chat-[A-Za-z0-9_-]+$/.test(state.sessionId) || state.mode !== 'session'
+    || state.parent || state.parentSessionId != null || state.parentToolCallId || state.automation || state.statePersistence
+    || state.channelSource || state.channelBoundary || state.sessionKind || state.createdBySessionId || state.automaticWork) {
+    throw new TypeError('Invalid automation reply origin or destination')
+  }
+}
+
 export function parseDecisionOwner(value: unknown): string | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > 512) {
@@ -212,6 +223,8 @@ export interface SessionState {
   /** Persisted v2: projectId is the runtime owner, folderId the directory resource. */
   ownershipVersion?: 2
   automation?: AutomationSessionRef
+  /** Host-authored source run's logical session ID. Navigation only, never authority. */
+  automationReplyTo?: string
   /** Stops legacy address classification from being applied to newly created records. */
   automationVersion?: 1
   projectId?: string

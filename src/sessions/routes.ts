@@ -334,6 +334,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         executionStatus: execution.executionStatus,
         waitingForCall: execution.waitingForCall,
         automation: navigationAutomation,
+        ...(session.automationReplyTo ? { automationReplyTo: session.automationReplyTo } : {}),
         discordChannel,
         completed: state?.completed ?? false,
         hasCron: cronTargets.has(session.sessionId),

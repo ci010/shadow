@@ -35,7 +35,7 @@ const router = createRouter({history:createMemoryHistory(),routes:[
   ['settings','/settings/:section?']
 ].map(([name,path])=>({name,path,component:{render:()=>null}}))});
 const projectId = 'xmcl', jobId = 'cron:production', jobName = 'Together 云服务器巡检';
-const runSessionId = 'cron:published', sessionId = 'web:chat-followup';
+const runSessionId = 'cron:published', sessionId = 'web:chat-7c013d13-700a-42b2-a3d7-e616de9d162c';
 const now = Date.now(), stamp = minutes => new Date(now-minutes*60000).toISOString();
 const publishedAt = stamp(4), title = '核实付款与开通状态';
 const excerpt = '生产日志查询失败，暂时无法核实付款情况。尚无证据表明支付失败。';
@@ -68,7 +68,9 @@ useLiveTransportStore(app.config.globalProperties.$pinia).pool = {
     return {ready:async()=>{},close:()=>listeners.delete(observer)};
   }})
 };
-app.provide(AutomationRepliesKey, {
+const http = fixture.http = location.search === '?http';
+fixture.posts=[]; fixture.reads=[];
+if(!http) app.provide(AutomationRepliesKey, {
   find(project,id){return project===projectId && [sessionId,runSessionId].includes(id)?link.value:undefined},
   async send(project,id,message){
     fixture.attempts++;
@@ -87,13 +89,28 @@ window.fetch = async(input,init)=>{
   if(!p.startsWith('/api/') && !p.startsWith('/debug/')) return nativeFetch(input,init);
   if(init?.method && init.method!=='GET') fixture.posted.push(p);
   if(p==='/api/projects') return json({projects:[{id:projectId,name:'XMCL',createdAt:stamp(100)}]});
-  if(p==='/api/sessions/summary') return json({nodes:[],sessions:[...rows,
-    ...(link.value?[{sessionId,title,mode:'session',projectId,lastUserMessageAt:stamp(0),lastActivityAt:stamp(0)}]:[])]});
+  if(p==='/api/automation-replies' && url.pathname==='/projects/xmcl/api/automation-replies') {
+    if(init?.method==='POST') {
+      const body=JSON.parse(init.body);
+      fixture.posts.push(body); fixture.attempts++;
+      if(fixture.fail) throw TypeError('offline');
+      if(body.runSessionId!==runSessionId || link.value) throw Error('unexpected post');
+      history.push({role:'user',content:body.message,timestamp:stamp(0)});
+      link.value={projectId,jobId,jobName,publishedAt,runSessionId,sessionId,excerpt,title};
+    } else fixture.reads.push(url.searchParams.get('sessionId'));
+    const id=url.searchParams.get('sessionId');
+    if(id && id!==runSessionId && id!==sessionId) return json({discussion:null});
+    const publication=fixture.old && id===runSessionId?{jobId,runId:'published',startedAt:stamp(6),publishedAt,status:'completed',timedOut:false}:undefined;
+    if(fixture.deleted) return json({discussion:null,deleted:true,publication});
+    return json({publication,deliveryUnknown:fixture.old || undefined,discussion:fixture.missing?{...link.value,sourceMissing:true,jobName:'',excerpt:''}:link.value??null});
+  }
+  if(p==='/api/sessions/summary') return json({nodes:[],sessions:[...(fixture.old?rows.slice(0,1):rows),
+    ...(link.value?[{sessionId,title,mode:'session',projectId,automationReplyTo:runSessionId,lastUserMessageAt:stamp(0),lastActivityAt:stamp(0)}]:[])]});
   if(p==='/api/sessions/stages') return json({activity:link.value?{[sessionId]:{stage:history.length===1?'llm':'idle'}}:{}});
   if(p==='/api/credential-requests') return json({request:null});
   if(p==='/api/audio/status') return json({asr:{ready:false,route:'local'},tts:{ready:false,route:'local'}});
   if(p==='/api/automations') return json({automations:[{id:jobId,name:jobName,session:'fresh',schedule:'every 1h',source:'cron',enabled:true,task:'检查云服务器运行情况'}]});
-  if(p.endsWith('/runs')) return json({runs,total:runs.length,offset:0});
+  if(p.endsWith('/runs')) return json({runs:fixture.old?runs.slice(0,1):runs,total:runs.length,offset:0});
   if(p==='/api/workflows') return json({version:1,kind:'full',cursor:'demo',snapshot:{projectId,definitions:[],runs:[]}});
   if(p==='/api/config') return json({agent:{model:'demo:default',workspace:'synthetic',temperature:0.7}});
   if(p==='/api/models') return json({models:['demo:default']});
@@ -114,7 +131,10 @@ window.fetch = async(input,init)=>{
   if(p==='/api/chat/session') {
     const revision=(history.length>1?'b':'a').repeat(64);
     return json({revision,historyRevision:revision,metadataVersions:Object.fromEntries(['systemPrompt','tools','commandResults','decisionRecords'].map(k=>[k,'c'.repeat(64)])),
-      data:{chatId:url.searchParams.get('chatId'),history,currentPhysicalId:'thread',previousPhysicalId:null,segmentIndex:0,historyStart:0,systemPrompt:'',tools:[],commandResults:[],decisionRecords:[]}});
+      data:{chatId:url.searchParams.get('chatId'),history:http?[{role:'user',content:[
+        {type:'text',text:'<event type="automation-result" source="automation" event-id="fixture" />'},
+        {type:'text',text:JSON.stringify({summary:'RAW_AUTOMATION_BACKGROUND',excerpt})}
+      ]},...history]:history,currentPhysicalId:'thread',previousPhysicalId:null,segmentIndex:0,historyStart:0,systemPrompt:'',tools:[],commandResults:[],decisionRecords:[]}});
   }
   if(p.startsWith('/api/sessions/cron:')) return json({currentPhysicalId:'receipt',previousPhysicalId:null,
     messages:[{role:'assistant',timestamp:publishedAt,content:p.endsWith(runSessionId)?report:'另一轮巡检'}]});
@@ -124,7 +144,7 @@ await router.push({name:'projects'});
 app.use(router).mount('#app');
 `
 
-test('published automation: open original, reply once, return and resume the same ordinary conversation', {
+for (const http of [false, true]) test(`published automation (${http ? 'HTTP' : 'injected'}): open original, reply once, return and resume the same ordinary conversation`, {
   timeout: 90_000, skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
 }, async t => {
   const directory = resolve(root, '.test-artifacts', 'automation-reply-' + randomUUID())
@@ -137,7 +157,7 @@ test('published automation: open original, reply once, return and resume the sam
       name: 'automation-reply-test', resolveId: id => id === '/reply-entry.ts' ? '\0reply-entry' : undefined,
       load: id => id === '\0reply-entry' ? entry : undefined,
       configureServer(server) { server.middlewares.use((req, res, next) => {
-        if (req.url !== '/__reply') return next()
+        if (req.url !== '/__reply' && req.url !== '/__reply?http') return next()
         res.setHeader('Content-Type', 'text/html')
         res.end('<!doctype html><html><body><div id="app" style="height:100dvh;display:flex"></div><script type="module" src="/reply-entry.ts"></script></body></html>')
       }) },
@@ -147,8 +167,8 @@ test('published automation: open original, reply once, return and resume the sam
   t.after(async () => { server.httpServer?.closeAllConnections(); await server.close() })
   const main = resolve(directory, 'main.cjs')
   await writeFile(main, smoke)
-  const env: NodeJS.ProcessEnv = { REPLY_URL: new URL('__reply', server.resolvedUrls!.local[0]).href,
-    SHADOW_REPLY_SHOTS: process.env.SHADOW_REPLY_SHOTS }
+  const env: NodeJS.ProcessEnv = { REPLY_URL: new URL(http ? '__reply?http' : '__reply', server.resolvedUrls!.local[0]).href,
+    SHADOW_REPLY_SHOTS: http ? undefined : process.env.SHADOW_REPLY_SHOTS }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }
@@ -220,10 +240,18 @@ app.whenReady().then(async()=>{
     await click('.automation-reply .composer-send');
     await wait("document.querySelector('.discussion-link.source') && document.querySelector('.chat-user')");
     assert.deepEqual(await js('fixture.history.map(m=>m.content)'),[question]);
-    assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'web:chat-followup');
+    assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'web:chat-7c013d13-700a-42b2-a3d7-e616de9d162c');
     await oneTab();
+    if(await js('fixture.http')) {
+      assert.equal(await js("document.body.textContent.includes('RAW_AUTOMATION_BACKGROUND')"),false);
+      const [first,retry]=await js('fixture.posts');
+      assert.deepEqual(first,retry);
+      assert.match(first.requestId,/^[0-9a-f-]{36}$/);
+      assert.deepEqual(first,{requestId:first.requestId,runSessionId:'cron:published',message:question});
+      assert.deepEqual([...new Set(await js('fixture.reads'))],['cron:published','web:chat-7c013d13-700a-42b2-a3d7-e616de9d162c']);
+    }
     await shot('04-sent');
-    await js('fixture.answer()');
+    await js('fixture.old=fixture.http; fixture.answer()');
     await wait("document.body.innerText.includes('还不能确定')");
     await shot('05-answer');
     await click('.discussion-link.source button');
@@ -231,18 +259,43 @@ app.whenReady().then(async()=>{
     assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'cron:published');
     assert.equal(await js('fixture.router.currentRoute.value.query.attentionRun'),'1');
     await oneTab();
+    if(await js('fixture.http')) {
+      await wait("document.querySelector('.discussion-link:not(.source) .delivery-warning')");
+      assert.ok(await js("document.querySelector('.automation-result-message').textContent.includes('生产日志查询失败')"));
+      assert.equal(await js("!!document.querySelector('.automation-reply')"),false);
+    }
     await shot('06-return');
     await click('.discussion-link:not(.source) button');
     await wait("document.body.innerText.includes('还不能确定')");
-    assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'web:chat-followup');
+    assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'web:chat-7c013d13-700a-42b2-a3d7-e616de9d162c');
     assert.equal(await js('fixture.history.length'),2);
     assert.equal(await js('fixture.attempts'),capture?1:2);
     assert.equal(await js("fixture.posted.includes('/api/chat/send')"),false);
     await oneTab();
+    if(await js('fixture.http')) await wait("document.querySelector('.discussion-link.source .delivery-warning')");
     await shot('07-resume');
     win.setContentSize(412,830);
     await wait("innerWidth===412 && document.querySelector('.discussion-link.source button').getBoundingClientRect().right<=innerWidth");
     await shot('narrow-chat');
+    if(await js('fixture.http')) {
+      await js('fixture.missing=true');
+      await click('.discussion-link.source button');
+      await wait("document.querySelector('.discussion-link.source')?.innerText.includes('原运行已删除')");
+      assert.equal(await js("!!document.querySelector('.discussion-link.source button,.discussion-link.source .excerpt')"),false);
+      assert.equal(await js("document.body.textContent.includes('RAW_AUTOMATION_BACKGROUND')"),false);
+      assert.equal(await js('fixture.router.currentRoute.value.params.sessionId'),'web:chat-7c013d13-700a-42b2-a3d7-e616de9d162c');
+      await js("fixture.missing=false; fixture.deleted=true; fixture.router.push({name:'chat',params:{projectId:'xmcl',sessionId:'cron:published'},query:{automation:'cron:production',attentionRun:'1'}})");
+      await wait("document.querySelector('.automation-reply input[type=checkbox]')");
+      await click('.automation-reply .reference-composer');
+      await wc.insertText('重新讨论');
+      assert.ok(await js("document.querySelector('.automation-reply .composer-send').disabled"));
+      await click('.automation-reply input[type=checkbox]');
+      await wait("!document.querySelector('.automation-reply .composer-send').disabled");
+      assert.equal(await js('fixture.attempts'),2);
+      await js("fixture.router.push({name:'chat',params:{projectId:'xmcl',sessionId:'cron:latest'},query:{automation:'cron:production',attentionRun:'1'}})");
+      await wait("fixture.reads.includes('cron:latest') && document.body.innerText.includes('另一轮巡检')");
+      assert.equal(await js("[...document.querySelectorAll('.automation-reply,.discussion-link')].some(e=>e.getClientRects().length)"),false);
+    }
     console.log('AUTOMATION_REPLY_OK');app.exit(0);
   }catch(error){await shot('error'); console.error(await js('document.body.innerText.slice(0,1500)'));throw error}
 }).catch(e=>{console.error(e);app.exit(1)});

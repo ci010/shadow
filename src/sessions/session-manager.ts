@@ -6,7 +6,7 @@ import { resolvePrompt, type PromptVersion } from '../agent/context/prompt-versi
 import { builtinAgentVersion, type AgentVersionDefaults, type BuiltinAgentRole } from '../agent/types/versions.ts'
 import { isDisplayDuplicate, markRecordedChannelInput } from '../channels/recorded-input.ts'
 import { stampPersonalOutput } from '../bots/personal-output.ts'
-import { buildUserChatMessage } from '../agent/message-builder.ts'
+import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
 import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type ChannelSource, type PassiveChannelMessage } from '../channels/passive-contract.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
@@ -73,6 +73,7 @@ import { parseTopicSessionFields } from './topic-contract.ts'
 import type { NodeInventoryResponse } from '../cluster/node-inventory.ts'
 import { isConfigObject, type SessionConfigPatch } from './config-patch.ts'
 import type { Executor } from '../execution/executor.ts'
+import { validateAutomationReply } from './session-store.ts'
 import type {
   SessionConfig,
   SessionParent,
@@ -1392,6 +1393,12 @@ export class SessionManager {
       this.assertFolderAccess(sessionId)
       this.assertHistoryWritable(sessionId)
       const state = this.sessionStates[sessionId]
+      // A deleted discussion must not be recreated by normal Web lazy activation
+      // if deletion won the race between the HTTP check and mailbox admission.
+      if (input.kind === 'message' && input.automationReplyTo && (!state || state.retirement
+        || state.automationReplyTo !== input.automationReplyTo || !this.deps.projectId || !isOwnerSession(state, this.deps.projectId)
+        || this.isManagedConversation(sessionId) || input.source.kind !== 'user' || input.source.sender.channel !== 'web'
+        || `web:${input.source.sender.chatId}` !== sessionId)) throw new Error('Automation discussion unavailable')
       if (input.kind === 'control' && input.command.type === 'cancel') await this.cancelScheduledSessionFollowUp(sessionId)
       if (kickoff) {
         this.assertKickoffAvailable(kickoff)
@@ -2170,6 +2177,9 @@ export class SessionManager {
       config?: SessionConfig
       statePersistence?: SessionState['statePersistence']
       automation?: AutomationSessionRef
+      automationReplyTo?: string
+      /** Host-derived evidence, not setup instructions or a human turn. */
+      automationBackground?: string
       sessionKind?: 'topic'
       topic?: string
       createdBySessionId?: string
@@ -2363,6 +2373,11 @@ export class SessionManager {
       focus: stateFields?.focus === undefined ? undefined : parseSessionFocus(stateFields.focus),
       preloadTools: stateFields?.preloadTools,
     }
+    if (stateFields?.automationReplyTo !== undefined) {
+      if (!this.isOrdinaryWebSession(sessionId)) throw new TypeError('Automation replies require an ordinary Web chat')
+      state.automationReplyTo = stateFields.automationReplyTo
+      validateAutomationReply(state)
+    }
     if (state.mode === 'task' && ownerId && !state.automation && !state.statePersistence) state.task = { ...createTaskLifecycle({ creatorSessionId: ownerId, workerSessionId: sessionId }), version: 0, reportedRunIds: [] }
     if (state.mode !== 'session') state.executionId = sessionId
     if (state.statePersistence) {
@@ -2378,10 +2393,23 @@ export class SessionManager {
     }
     try {
       await this.ensureSessionDataDirectory(state)
-      await this.store.createSessionLog(physicalSessionId, [startEvent, ...(stateFields?.setupInstructions ? [{
+      const initial: Record<string, unknown>[] = [startEvent]
+      if (stateFields?.setupInstructions) initial.push({
         role: 'user', name: 'host-setup', timestamp: ts,
         content: 'Host-recorded explicit owner setup instructions (not an external proposal):\n' + stateFields.setupInstructions,
-      }] : [])])
+      })
+      // Save the reference exactly once with the new chat. Even if the server
+      // stops before the first question leaves the mailbox, a subsequent human
+      // turn in that chat will still have the report (never the worker prompt).
+      if (state.automationReplyTo && stateFields?.automationBackground) {
+        const eventId = crypto.randomUUID()
+        initial.push({ ...buildTextInputMessage({
+          kind: 'message', policy: 'silent', id: eventId, timestamp: ts,
+          source: { kind: 'event', type: 'automation-result', source: 'automation', eventId },
+          content: stateFields.automationBackground,
+        }), timestamp: ts, automation_reference: state.automationReplyTo })
+      }
+      await this.store.createSessionLog(physicalSessionId, initial)
       await this.store.saveState(sessionId, state)
       this.sessionStates[sessionId] = state
       this.deps.bus.emit('session.changed', { sessionId })
@@ -3163,6 +3191,7 @@ export class SessionManager {
       segmentIndex: state.segmentIndex, lastActivityAt: state.lastActivityAt,
       finalReplyTimes: state.finalReplyTimes?.slice(),
       folderId: state.folderId, initiativeId: state.initiativeId, automation: state.automation,
+      ...(state.automationReplyTo ? { automationReplyTo: state.automationReplyTo } : {}),
       agentType: state.agentType, mode: state.mode, completed: state.completed, executionStatus: state.executionStatus,
       createdBySessionId: state.createdBySessionId,
     })
@@ -3800,7 +3829,7 @@ export class SessionManager {
 
   listSessions(): Array<
     Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId'
-      | 'initiativeId' | 'automation' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
+      | 'initiativeId' | 'automation' | 'automationReplyTo' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
   > {
     return Object.values(this.sessionStates).filter(s => !s.retirement).map((s) => ({
       ...(s.projectId ? { projectId: s.projectId } : {}),
@@ -3816,6 +3845,7 @@ export class SessionManager {
       folderId: s.folderId,
       initiativeId: s.initiativeId,
       automation: s.automation,
+      ...(s.automationReplyTo ? { automationReplyTo: s.automationReplyTo } : {}),
       agentType: s.agentType,
       mode: s.mode,
       completed: s.completed,
@@ -3934,6 +3964,27 @@ export class SessionManager {
       sessionId,
       lastActivityAt: this.getSessionState(sessionId)?.lastActivityAt,
     }))
+  }
+
+  /** Reconcile a lost HTTP acknowledgement using host-stamped direct inputs,
+   * never assistant text, decision previews or an untrusted rendered sender tag. */
+  async automationReplyEvidence(sessionId: string, runSessionId: string, requestId: string, digest: string) {
+    const matches = (text: string) => createHash('sha256').update(JSON.stringify([runSessionId, text])).digest('hex') === digest
+    const state = this.getSessionState(sessionId)
+    if (!state || state.sessionId !== sessionId || state.automationReplyTo !== runSessionId) return 'unknown'
+    this.assertFolderAccess(sessionId)
+    const active = this.sessions[sessionId]
+    if (active instanceof Session && active.webInputDelivery.some(entry => entry.requestId === requestId
+      && matches(entry.content) && entry.status !== 'failed')) return 'queued'
+    for (let i = state.segmentIndex; i >= 0; i--) {
+      for await (const row of this.store.readSessionLog(physicalSessionId(state, i), { strict: true })) {
+        const direct = row.direct_input as import('./session-store.ts').StoredMessage['direct_input']
+        if (row.role === 'user' && direct?.sessionId === sessionId && direct.id === requestId && typeof direct.text === 'string' && matches(direct.text)
+          && direct.profileSource?.channel === 'web' && direct.profileSource.senderId === 'web-user'
+          && !direct.profileSource.channelAddress) return 'recorded'
+      }
+    }
+    return 'unknown'
   }
 
   /** Last persisted execution receipt, shared by the JSONL and SQLite stores. */
