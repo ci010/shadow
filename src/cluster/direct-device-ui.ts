@@ -31,7 +31,7 @@ export function directDeviceUiPath(path: string, method: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /%2f|%5c|%2e/i.test(path)) return false
   const bare = path.replace(/^\/projects\/[^/]+(?=\/)/, '')
   if (bare === '/api/live/ws') return method === 'POST' // Device upgrades require the one-use ticket.
-  if (bare === '/pair/v1/offers') return method === 'POST'
+  if (bare === '/pair/v1/offers' || bare === '/pair/v2/offers') return method === 'POST'
   if (/^\/nodes\/v1(?:\/|$)/.test(bare)) return true
   if (/^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(bare)) return true
   return false

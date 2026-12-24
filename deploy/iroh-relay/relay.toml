@@ -1,0 +1,16 @@
+enable_relay = true
+enable_metrics = false
+enable_quic_addr_discovery = true
+http_bind_addr = "127.0.0.1:8080"
+min_protocol_version = "iroh-relay-v3"
+relay_urls = ["https://RELAY_DOMAIN/"]
+
+[access.http]
+url = "http://auth:8787/internal/check"
+
+[tls]
+cert_mode = "Manual"
+manual_cert_path = "/run/secrets/fullchain"
+manual_key_path = "/run/secrets/privkey"
+https_bind_addr = "0.0.0.0:4443"
+quic_bind_addr = "0.0.0.0:7842"

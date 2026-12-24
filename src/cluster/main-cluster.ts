@@ -7,7 +7,7 @@ import {
   createNodeWebSocketApi,
   type NodeWebSocketApi,
 } from './node-websocket-api.ts'
-import { pairingApiPlugin } from './pairing-api.ts'
+import { type IrohPairing, pairingApiPlugin } from './pairing-api.ts'
 import { nodeAdministrationApiPlugin } from './node-administration-api.ts'
 import {
   mainNodeInventory,
@@ -35,6 +35,7 @@ export const MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS = [
 ] as const
 
 export interface MainClusterOptions {
+  readonly irohPairing?: IrohPairing
   readonly snapshotAdapter: RegistrySnapshotAdapter
   readonly localHello: VersionHelloV1
   readonly authorizeOfferCreation: (
@@ -170,8 +171,10 @@ export async function createMainCluster(
     const reason = 'Device removed by Main'
     if (node.state !== 'revoked') registry.revoke(node, reason, revokedAt)
     // Fail closed in memory, disconnect even if persistence fails, and allow retry.
-    await Promise.all([persistence.save(revokedAt), nodeApi.closeNode(nodeId, reason)])
+    const closing = Promise.all([persistence.save(revokedAt), nodeApi.closeNode(nodeId, reason)])
+    // Revoke live grants and QUIC streams even while disk writes are pending or fail.
     inventoryChanged()
+    await closing
   }
   let stopping = false
   const stoppingGate: GatewayPlugin = (app) => {
@@ -196,6 +199,7 @@ export async function createMainCluster(
       stoppingGate,
       pairingApiPlugin({
         service: pairing,
+        irohPairing: options.irohPairing,
         authorizeOfferCreation: options.authorizeOfferCreation,
         clientKey: options.clientKey,
         now,
@@ -210,8 +214,12 @@ export async function createMainCluster(
         authorize: options.authorizeNodeAdministration ?? options.authorizeOfferCreation,
         approve,
         reject: (id, fingerprint, time) => persistence.decide(time, draft => {
+          const ticketHash = draft.getPending().find(record => record.pendingId === id)?.iroh?.ticketHash
           draft.reject(id, fingerprint)
-          return () => registry.reject(id, fingerprint)
+          return () => {
+            registry.reject(id, fingerprint)
+            if (ticketHash) options.irohPairing?.rejected(ticketHash)
+          }
         }),
         revoke,
         now,

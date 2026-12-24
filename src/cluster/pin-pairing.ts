@@ -1,4 +1,6 @@
-import type { PendingPairingV1 } from './contracts.ts'
+import { createHash, randomBytes } from 'node:crypto'
+import { isIrohHex, type PendingPairingV1 } from './contracts.ts'
+import { decodeBase64Url, encodeBase64Url, irohBindingPayload } from './device-challenge.ts'
 import {
   type InMemoryPairingNodeRegistry,
   type PairingPresentationV1,
@@ -37,7 +39,13 @@ export interface PinPairingServiceOptions {
   readonly onRegistryMutation?: (now: Date) => void | Promise<void>
 }
 
+interface IrohPeer {
+  readonly endpointId: string
+  readonly signature?: string
+}
+
 interface ActivePinOffer {
+  readonly ticketHash?: string
   readonly expiresAt: Date
   readonly salt: Uint8Array
   readonly hash: Uint8Array
@@ -81,6 +89,34 @@ export class PinPairingService {
   }
 
   createOffer(now = new Date()): Promise<PinPairingOfferV1> {
+    return this.#prepare(now).then(({ offer }) => offer)
+  }
+
+  async issueIrohOffer(
+    issue: (offer: PinPairingOfferV1, admissionTicket: string) => Promise<string>,
+    signal: AbortSignal,
+    now: Date,
+  ): Promise<string> {
+    signal.throwIfAborted()
+    const ticket = randomBytes(32).toString('base64url')
+    const ticketHash = createHash('sha256').update(ticket).digest('hex')
+    const { offer, active } = await this.#prepare(now, ticketHash)
+    const { offerId } = offer
+    try {
+      // Never hold the PIN queue during transport setup, or accept a half-issued offer.
+      signal.throwIfAborted()
+      const invitation = await issue(offer, ticket)
+      signal.throwIfAborted()
+      if (typeof invitation !== 'string' || !invitation.trim()) throw new Error('Missing invitation')
+      this.#active.set(offerId, active)
+      return invitation
+    } catch {
+      await this.#serialize(() => this.#invalidate(offerId, now))
+      throw new Error('Invitation unavailable')
+    }
+  }
+
+  #prepare(now: Date, ticketHash?: string) {
     return this.#serialize(async () => {
       const offerId = this.#offerIdFactory()
       const pin = createPin(this.#randomBytes)
@@ -91,25 +127,29 @@ export class PinPairingService {
       const expiresAt = new Date(now.getTime() + this.#ttlMs)
       const hash = await hashPin(pin, salt)
       this.registry.createOffer(offerId, now, expiresAt)
-      this.#active.set(offerId, {
+      const active: ActivePinOffer = {
+        ticketHash,
         expiresAt,
         salt: new Uint8Array(salt),
         hash,
         attemptsRemaining: this.#maxAttempts,
-      })
-      await this.#onRegistryMutation(now)
-      return {
-        version: 1,
-        offerId,
-        pin,
-        expiresAt: expiresAt.toISOString(),
       }
+      try {
+        await this.#onRegistryMutation(now)
+      } catch (error) {
+        this.registry.invalidateOffer(offerId)
+        throw error
+      }
+      if (!ticketHash) this.#active.set(offerId, active)
+      const offer: PinPairingOfferV1 = { version: 1, offerId, pin, expiresAt: expiresAt.toISOString() }
+      return { offer, active }
     })
   }
 
   present(
     presentation: PinPairingPresentationV1,
     now = new Date(),
+    peer?: IrohPeer,
   ): Promise<PendingPairingV1> {
     return this.#serialize(async () => {
       if (!PIN_PATTERN.test(presentation.pin)) {
@@ -119,7 +159,21 @@ export class PinPairingService {
         )
       }
       const active = this.#active.get(presentation.offerId)
-      if (!active) {
+      if (!active && peer) {
+        // A lost 202 may be retried, including after Main restarts. Only acknowledge
+        // an identical, still-pending request from both original key holders. Never
+        // create another request, restore a rejected node, or grant a new lease.
+        const known = this.registry.getPending().find(p => p.offerId === presentation.offerId)
+        if (known && known.iroh?.endpointId === peer.endpointId && known.pendingId === presentation.pendingId &&
+          known.deviceId === presentation.deviceId && known.nodeId === presentation.nodeId &&
+          known.credentialId === presentation.credentialId && known.devicePublicKey === presentation.devicePublicKey &&
+          known.deviceIdentityFingerprint === presentation.deviceIdentityFingerprint && known.displayName === presentation.displayName &&
+          await validBinding(presentation, peer)) {
+          await this.#onRegistryMutation(now)
+          return known
+        }
+      }
+      if (!active || !!active.ticketHash !== !!peer) {
         throw new PinPairingError(
           'offer-not-found',
           'PIN pairing offer was not found',
@@ -133,6 +187,9 @@ export class PinPairingService {
         )
       }
 
+      if (peer && !await validBinding(presentation, peer)) {
+        throw new PinPairingError('pin-invalid', 'Pairing proof is invalid')
+      }
       const candidateHash = await hashPin(presentation.pin, active.salt)
       if (!constantTimeEqual(candidateHash, active.hash)) {
         active.attemptsRemaining--
@@ -147,7 +204,9 @@ export class PinPairingService {
       }
 
       const { pin: _pin, ...registryPresentation } = presentation
-      const pending = this.registry.presentOffer(registryPresentation, now)
+      const pending = this.registry.presentOffer(registryPresentation, now, peer && active.ticketHash
+        ? { endpointId: peer.endpointId, ticketHash: active.ticketHash }
+        : undefined)
       this.#active.delete(presentation.offerId)
       await this.#onRegistryMutation(now)
       return pending
@@ -165,6 +224,22 @@ export class PinPairingService {
     const result = this.#operation.then(operation, operation)
     this.#operation = result.then(() => undefined, () => undefined)
     return result
+  }
+}
+
+async function validBinding(presentation: PinPairingPresentationV1, peer: IrohPeer): Promise<boolean> {
+  const { offerId, deviceId, nodeId, credentialId, devicePublicKey } = presentation
+  if (!isIrohHex(peer.endpointId) || !credentialId || !devicePublicKey || peer.signature?.length !== 86) return false
+  try {
+    const signature = decodeBase64Url(peer.signature)
+    if (encodeBase64Url(signature) !== peer.signature) return false
+    const key = await crypto.subtle.importKey(
+      'raw', Uint8Array.from(decodeBase64Url(devicePublicKey)), 'Ed25519', false, ['verify'],
+    )
+    return await crypto.subtle.verify('Ed25519', key, Uint8Array.from(signature),
+      Uint8Array.from(irohBindingPayload(offerId, deviceId, nodeId, credentialId, peer.endpointId)))
+  } catch {
+    return false
   }
 }
 
