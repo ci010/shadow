@@ -7,20 +7,12 @@ import {
 } from './device-challenge.ts'
 import {
   PinPairingError,
-  type PinPairingOfferV1,
   type PinPairingPresentationV1,
   type PinPairingService,
 } from './pin-pairing.ts'
 import { RegistryError } from './registry.ts'
 
-export interface IrohPairing {
-  issue(offer: PinPairingOfferV1, signal: AbortSignal, admissionTicket: string): Promise<string>
-  peer(request: Request): string | undefined
-  rejected(ticketHash: string): void
-}
-
 export interface PairingApiOptions {
-  readonly irohPairing?: IrohPairing
   readonly service: PinPairingService
   readonly authorizeOfferCreation: (
     request: Request,
@@ -81,23 +73,6 @@ export function pairingApiPlugin(options: PairingApiOptions): GatewayPlugin {
       return context.json(offer, 201, { 'Cache-Control': 'no-store' })
     })
 
-    const iroh = options.irohPairing
-    if (iroh) app.post('/pair/v2/offers', async (context) => {
-      const request = context.req.raw
-      context.header('Cache-Control', 'no-store')
-      try {
-        if (!await options.authorizeOfferCreation(request)) {
-          return context.json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' })
-        }
-        const invitation = await options.service.issueIrohOffer(
-          (offer, ticket) => iroh.issue(offer, request.signal, ticket), request.signal, now(),
-        )
-        return context.json({ invitation }, 201)
-      } catch {
-        return context.json({ error: 'invitation_unavailable' }, 503)
-      }
-    })
-
     app.post('/pair/v1/present', async (context) => {
       const requestTime = now()
       const clientKey = options.clientKey(context.req.raw).trim()
@@ -142,10 +117,7 @@ export function pairingApiPlugin(options: PairingApiOptions): GatewayPlugin {
       }
 
       try {
-        const endpointId = iroh?.peer(context.req.raw)
-        const pending = await options.service.present(presentation, requestTime, endpointId === undefined
-          ? undefined
-          : { endpointId, signature: context.req.header('X-Shadow-Iroh-Binding') })
+        const pending = await options.service.present(presentation, requestTime)
         return context.json(
           {
             version: 1,

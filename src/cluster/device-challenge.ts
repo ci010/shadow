@@ -233,14 +233,6 @@ export async function createDeviceChallengeProof(
   }
 }
 
-export function irohBindingPayload(
-  offerId: string, deviceId: string, nodeId: string, credentialId: string, endpointId: string,
-): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify([
-    'shadow-iroh-binding-v1', offerId, deviceId, nodeId, credentialId, endpointId,
-  ]))
-}
-
 export function deviceChallengeSigningInput(
   challenge: DeviceChallengeV1,
 ): Uint8Array {

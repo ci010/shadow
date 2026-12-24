@@ -36,7 +36,6 @@ test('device UI grants allow Main API and Nodes routes while rejecting malformed
       ['/nodes/v1/network', 'PUT'],
       ['/nodes/v1/mobile/settings', 'PUT'],
       ['/pair/v1/offers', 'POST'],
-      ['/pair/v2/offers', 'POST'],
     ]) {
       assert.equal(directDeviceUiPath(path!, method!), true, `${method} ${path}`)
     }

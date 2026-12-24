@@ -16,17 +16,7 @@ export const backendEntries = [
 // Copy these packages intact: adjacent WASM/compiler/native assets and the Chrome
 // adapter child entry (with its bundled dependencies and license notices) are not
 // discoverable as ordinary imports in the backend graph.
-export const backendExternals = ['@jsquash/png', '@jsquash/webp', '@number0/iroh', 'typescript', 'esbuild', 'chrome-devtools-mcp']
-
-// Like esbuild, the N-API loader resolves a platform-specific optional dependency
-// relative to itself, not the repository. Prepared bundles are host-native.
-function irohNativePackage(): string {
-  const base = `@number0/iroh-${process.platform}-${process.arch}`
-  if (process.platform === 'win32') return `${base}-msvc`
-  if (process.platform !== 'linux') return base
-  const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } }
-  return `${base}-${header.glibcVersionRuntime ? 'gnu' : 'musl'}${process.arch === 'arm' ? 'eabihf' : ''}`
-}
+export const backendExternals = ['@jsquash/png', '@jsquash/webp', 'typescript', 'esbuild', 'chrome-devtools-mcp']
 
 /** Compile direct TS entries into the same relocatable layout used in dev and production.
  * Additional entries are useful for native-Node integration tests of exported APIs.
@@ -158,11 +148,6 @@ export async function compileBackend(root: string, output: string, entries = bac
     const packageRoot = dirname(manifest)
     await cp(packageRoot, join(output, 'node_modules', name), { recursive: true, dereference: true })
     for (const dependency of Object.keys(metadata.dependencies ?? {})) await copyPackage(dependency, packageRoot)
-    if (name === '@number0/iroh') {
-      const native = irohNativePackage()
-      await copyPackage(native, packageRoot)
-      if (copied.get(native) !== metadata.version) throw new Error(`Incompatible iroh binding: ${native}`)
-    }
     if (name === 'esbuild') await copyPackage(`@esbuild/${process.platform}-${process.arch}`, packageRoot)
   }
   for (const name of backendExternals) await copyPackage(name, root)

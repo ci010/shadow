@@ -136,7 +136,6 @@ export class InMemoryPairingNodeRegistry {
   presentOffer(
     presentation: PairingPresentationV1,
     now: Date,
-    iroh?: PendingPairingV1['iroh'],
   ): PendingPairingV1 {
     if (this.#consumedOffers.has(presentation.offerId)) {
       throw new RegistryError(
@@ -156,7 +155,6 @@ export class InMemoryPairingNodeRegistry {
     const retry = this.#pending.get(presentation.pendingId)
     if (retry && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
       && retry.credentialId === presentation.credentialId && !!retry.devicePublicKey
-      && retry.iroh?.endpointId === iroh?.endpointId
       && retry.devicePublicKey === presentation.devicePublicKey
       && retry.deviceIdentityFingerprint === presentation.deviceIdentityFingerprint) {
       this.#offers.delete(presentation.offerId)
@@ -173,18 +171,10 @@ export class InMemoryPairingNodeRegistry {
     // revoked identity. The tombstone remains authoritative until explicit approval.
     const revoked = this.#nodes.get(nodeKey(presentation.deviceId, presentation.nodeId))
     const reauthorization = revoked?.state === 'revoked'
-      && revoked.irohEndpointId === iroh?.endpointId
       && revoked.credentialId === presentation.credentialId
       && revoked.deviceIdentityFingerprint === presentation.deviceIdentityFingerprint
       && revoked.devicePublicKey === presentation.devicePublicKey
       && !!revoked.devicePublicKey
-    if (iroh && (
-      [...this.#pending.values()].some(record => record.iroh?.endpointId === iroh.endpointId
-        || record.iroh?.ticketHash === iroh.ticketHash) ||
-      [...this.#nodes.values()].some(record => record !== revoked && record.irohEndpointId === iroh.endpointId)
-    )) {
-      throw new RegistryError('identity-conflict', 'Iroh binding already exists')
-    }
     const otherConflict = [...this.#pending.values(), ...this.#nodes.values()].some(record =>
       (record.deviceId === presentation.deviceId || record.nodeId === presentation.nodeId)
       && record !== revoked)
@@ -199,7 +189,6 @@ export class InMemoryPairingNodeRegistry {
       version: 1,
       state: 'pending',
       ...presentation,
-      ...(iroh ? { iroh } : {}),
       requestedAt: timestamp(now),
     }
     const validation = validatePairingNodeStateV1(pending)
@@ -278,7 +267,6 @@ export class InMemoryPairingNodeRegistry {
         : {}),
       credentialId: approval.credentialId,
       displayName: pending.displayName,
-      ...(pending.iroh ? { irohEndpointId: pending.iroh.endpointId } : {}),
       approvedAt: timestamp(now),
     }
     const validation = validatePairingNodeStateV1(approved)
@@ -435,14 +423,8 @@ export class InMemoryPairingNodeRegistry {
     )
     const identityNodes = snapshot.nodes.filter(record => !(record.state === 'revoked' && !!record.devicePublicKey
       && snapshot.pending.some(pending => pending.deviceId === record.deviceId && pending.nodeId === record.nodeId
-        && pending.iroh?.endpointId === record.irohEndpointId
         && pending.credentialId === record.credentialId && pending.devicePublicKey === record.devicePublicKey
         && pending.deviceIdentityFingerprint === record.deviceIdentityFingerprint)))
-    const duplicateEndpoint = duplicate([
-      ...snapshot.pending.flatMap(record => record.iroh ? [record.iroh.endpointId] : []),
-      ...identityNodes.flatMap(record => record.irohEndpointId ? [record.irohEndpointId] : []),
-    ])
-    const duplicateTicket = duplicate(snapshot.pending.flatMap(record => record.iroh ? [record.iroh.ticketHash] : []))
     const duplicateDeviceId = duplicate([
       ...snapshot.pending.map((record) => record.deviceId),
       ...identityNodes.map((record) => record.deviceId),
@@ -456,7 +438,7 @@ export class InMemoryPairingNodeRegistry {
     )
     if (
       duplicateOfferId || duplicatePendingId || duplicateDeviceId ||
-      duplicateNodeId || duplicateEndpoint || duplicateTicket ||
+      duplicateNodeId ||
       duplicateCredentialId
     ) {
       throw new RegistryError(
