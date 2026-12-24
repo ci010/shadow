@@ -76,9 +76,10 @@ answer now, then asks a later round only when an answer or newly discovered
 blocker calls for it. A single question uses `ask({content, options})`; a round
 uses `ask({questions: [{content, options}, ...]})` with one to three questions.
 Each question has two suggested choices and can also be answered in the chat
-composer. For multiple questions, the composer starts at the first unanswered
-card unless the user selects a different card; answers are staged until the user
-submits the complete round.
+composer. Multiple questions appear in one numbered list with a shared answer
+count. The composer targets the first unanswered question unless the user picks
+**Custom** on another row. Answers are staged until the user submits the complete
+round.
 The sidebar question mark indicates a pending answer, not the entire period in
 which the agent is clarifying. After settlement, the agent can investigate,
 continue its work, or open another round without an explicit mode switch.

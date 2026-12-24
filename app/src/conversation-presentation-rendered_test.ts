@@ -257,9 +257,10 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
               {sessionId:'web:peer-3',label:'Brand kit review / ' + 'UnbrokenTitle'.repeat(24)},
             ];
           };
-          window.__showInlineAsk = (phase, single = false) => {
+          window.__showInlineAsk = (phase, single = false, sample = undefined) => {
+            state.readingLayout = true;
             const first = { content:'**Which source?**', options:['First source','Alternative'] };
-            const questions = single ? [first] : [first, {content:'Which output?',options:['Brief summary','Full notes']}];
+            const questions = sample ?? (single ? [first] : [first, {content:'Which output?',options:['Brief summary','Full notes']}]);
             const id = 'inline-fixture';
             const timestamp = '2026-10-12T10:00:00Z';
             const call = { role:'assistant', event:'tool_call', content:'', toolCallId:'round-call', timestamp,
@@ -267,7 +268,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
             const answers = [{option:'First source'}, {text:'<img src=x onerror=alert(1)> User-written answer'}];
             state.messages = phase === 'unlinked' ? [] : [call];
             state.loadingHistory = false; state.executionFixtures = {}; state.navigation = [];
-            state.inlineAsk = phase === 'history' ? null : { kind:'input', id, question:first.content, questions, deadline:null,
+            state.inlineAsk = phase === 'history' ? null : { kind:'input', id, question:questions[0].content, questions, deadline:null,
               sessionId:state.activeSessionId, recipient:{kind:'user',sessionId:state.activeSessionId},
               origin:{physicalId:'owner-0',toolCallId:'round-call'}, createdAt:timestamp };
             state.inlineDraft = phase === 'history' ? null : { answers:questions.map(() => undefined) };
@@ -420,7 +421,7 @@ app.whenReady().then(async () => {
     if (Date.now() >= readyBy) throw new Error('Fixture did not mount: ' + errors.join('\n'))
     await require('node:timers/promises').setTimeout(50)
   }
-  await page('window.__showInlineAsk("unlinked", true)')
+  await page('window.__setConversationLocale("en"); window.__showInlineAsk("unlinked", true)')
   await frame()
   assert.equal(await page('document.querySelectorAll(".ask-card").length'), 1)
   assert.equal(await page('document.querySelector(".ask-card strong").textContent'), 'Which source?')
@@ -431,19 +432,54 @@ app.whenReady().then(async () => {
   await page('window.__showInlineAsk("linked")')
   await frame()
   assert.equal(await page('document.querySelectorAll(".ask-card").length'), 2)
+  assert.equal(await page('document.querySelectorAll(".ask-round time").length'), 1)
+  assert.equal(await page('document.querySelectorAll(".ask-round [role=status]").length'), 1)
+  assert.equal(await page('document.querySelector("[data-inline-ask-submit]").disabled'), true)
+  assert.equal(await page('document.querySelectorAll(".ask-option[aria-pressed=true]").length'), 0)
+  await page('document.querySelector(".ask-option").click()')
+  await frame()
+  assert.match(await page('document.querySelector(".ask-round [role=status]").textContent'), /1 of 2/)
   assert.equal(await page('document.querySelector("[data-inline-ask-submit]").disabled'), true)
   await page('document.querySelectorAll(".ask-card")[1].querySelector("button[aria-controls]").click()')
   await frame()
-  assert.equal(await page('window.__conversationFixture.navigation[0].index'), 1)
+  assert.equal(await page('window.__conversationFixture.navigation.at(-1).index'), 1)
   assert.equal(await page('document.querySelectorAll(".ask-card")[1].querySelector("button[aria-controls]").getAttribute("aria-pressed")'), 'true')
   await page('document.querySelectorAll(".ask-card").forEach(card => card.querySelector("button").click())')
   await frame()
   assert.equal(await page('document.querySelector("[data-inline-ask-submit]").disabled'), false)
   await page('document.querySelector("[data-inline-ask-submit]").click()')
   assert.deepEqual(JSON.parse(await page('JSON.stringify(window.__conversationFixture.navigation.at(-1).answers)')), [{option:'First source'}, {option:'Brief summary'}])
-  win.setContentSize(390, 800)
-  await page('document.documentElement.classList.add("dark"); window.__conversationFixture.mobileLayout = true; window.__setConversationLocale("zh-CN")')
+  const questions = [
+    {content:'**旧设备升级后归谁？**\n\n两种方案都保留设备身份和目录。', options:['沿用原机主账号（推荐）','逐台确认归属']},
+    {content:'谁能看到设备使用者的名字？', options:['有设备查看权限的团队成员及其 Agent，不额外开放进程、目录或执行权限','只有 Main 机主及其 Agent，其他成员只能看到使用状态']},
+    {content:'这次做到什么程度？', options:['直接开始实现','先完成设计']},
+  ]
+  await page('window.__setConversationLocale("zh-CN"); window.__showInlineAsk("linked", false, ' + JSON.stringify(questions) + ')')
   await frame()
+  await page('document.querySelector(".ask-option").click()')
+  await frame()
+  const choices = 'Array.from(document.querySelectorAll(".ask-card:nth-of-type(2) .ask-option"), el => el.getBoundingClientRect().top)'
+  const desktop = await page(choices)
+  assert.equal(desktop.length, 3)
+  assert.equal(desktop[0], desktop[1])
+  assert.equal(await page('document.querySelector(".ask-round [role=status]").textContent'), '已答 1 / 3 题')
+  const screenshot = async name => {
+    if (!process.env.CONVERSATION_SCREENSHOTS) return
+    await page('document.querySelectorAll(".ask-option").forEach(el => el.getAnimations().forEach(a => a.finish()))')
+    await frame()
+    await require('node:fs/promises').writeFile(join(process.env.CONVERSATION_SCREENSHOTS, name + '.png'), (await win.webContents.capturePage()).toPNG())
+  }
+  await page('document.documentElement.classList.add("dark")')
+  await screenshot('inline-ask-desktop')
+  await page('document.documentElement.classList.remove("dark")')
+  await screenshot('inline-ask-light')
+  win.setContentSize(390, 800)
+  await page('document.documentElement.classList.add("dark"); window.__conversationFixture.mobileLayout = true')
+  await frame()
+  const mobile = await page(choices)
+  assert.ok(mobile[0] < mobile[1] && mobile[1] < mobile[2])
+  assert.ok(await page('Array.from(document.querySelectorAll(".ask-option")).every(el => el.scrollWidth <= el.clientWidth)'))
+  await screenshot('inline-ask-mobile')
   assert.equal(await page('document.documentElement.scrollWidth <= innerWidth'), true)
   assert.ok(await page('document.querySelector(".ask-card button").getBoundingClientRect().height >= 44'))
   assert.equal(await page('document.querySelector("[data-inline-ask-submit]").textContent.trim()'), '提交回答')
