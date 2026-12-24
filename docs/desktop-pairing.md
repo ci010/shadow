@@ -72,7 +72,9 @@ trusted encrypted VPN or authenticated Dev Tunnel for non-local traffic.
    connection**. Main's app gateway remains at `127.0.0.1:3124` and enables
    authenticated device ingress there. A selected private LAN address keeps
    its separate device-scoped listener; the Main owner APIs are not served there.
-2. Select **Create invitation** on Main, then **Copy pairing invitation**.
+2. Select **Create invitation** on Main or an already paired Child desktop, then **Copy pairing invitation**.
+   In personal mode this pairs another computer with Main; it does not create a separate user. Use the [team flow](identity-portal.md) to invite a new person.
+   Main controls the listener under **Connection settings** and reviews requests.
    Transfer this single value privately to Child before expiry. It contains
    Main's address, invitation ID, PIN and expiry; encoding does not encrypt it.
    If clipboard access fails, open **Manual transfer** and select the complete
@@ -230,7 +232,7 @@ delete identity data as an ordinary troubleshooting step.
 Children. It is not device revocation: the trusted identity remains persisted,
 so re-enabling the same endpoint permits reconnect.
 
-To revoke a Child, use **Nodes > Remove device** in the authorized Main desktop
+To revoke a Child, open **Settings → Nodes**, expand that computer’s row and choose **Remove device** in the authorized Main desktop
 and confirm the device name. Main saves the revocation, disconnects that device,
 and rejects its existing credentials on reconnect, including after Main restarts.
 Removed devices leave the active list and remain under **Removed devices**.

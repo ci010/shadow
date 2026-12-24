@@ -71,6 +71,30 @@ test('team invitations require a strict intent and approval echo, including acro
   assert.equal((await setup(s.adapter)).cluster.registry.authenticate(identity).state, 'approved')
 })
 
+test('Child invitations keep the source private and reject forged, stale or incomplete attribution', async () => {
+  let live = true
+  const sponsor = { kind: 'new', source: 'child:synthetic', invitedBy: 'sam' } as const
+  const s = await setup(undefined, { ...hooks, live: offer => live && offer.source === sponsor.source })
+  const offer = await s.cluster.createMemberOffer!(sponsor)
+  assert.deepEqual(offer.member, { kind: 'new' })
+  assert.equal(JSON.stringify(offer).includes(sponsor.source), false)
+  assert.equal('invitedBy' in offer, false)
+  assert.equal((await s.present(offer, member, { invitedBy: 'alice' })).status, 400)
+  assert.equal((await s.present(offer, existing)).ok, false)
+  live = false
+  assert.equal((await s.present(offer, member)).ok, false)
+  live = true
+  assert.equal((await s.present(offer, member)).status, 202)
+  assert.equal((await s.present(await s.offer(), member)).ok, false)
+  const snapshot = (await s.adapter.load())!
+  assert.equal(snapshot.pending[0].memberSource, sponsor.source)
+  assert.equal(snapshot.pending[0].invitedBy, sponsor.invitedBy)
+  for (const bad of [{ memberSource: undefined }, { invitedBy: undefined }, { invitedBy: 'BAD' },
+    { memberSource: 'main' }, { member: existing }, { member: undefined }]) {
+    assert.equal(validateRegistrySnapshot({ ...snapshot, pending: [{ ...snapshot.pending[0], ...bad }] }).success, false)
+  }
+})
+
 test('existing-user source is private, persists, and must remain live at presentation and approval', async () => {
   let live = true
   const members = { ...hooks, live: (offer: Parameters<typeof hooks.live>[0]) => live && hooks.live(offer) }

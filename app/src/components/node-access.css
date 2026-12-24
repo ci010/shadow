@@ -1,0 +1,20 @@
+.access-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; }
+.access-symbol { width: 20px; height: 20px; color: var(--c-text-secondary); }
+.access-label { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.access-label h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.access-label p { margin: 0; font-size: 12px; line-height: 19px; color: var(--c-text-secondary); }
+.access-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; }
+.access-row button span, .transfer-heading button span { width: 15px; height: 15px; flex: none; }
+.access-row .ghost { border-color: transparent; color: var(--c-text-secondary); }
+@container nodes (max-width: 630px) {
+  .access-row { grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; }
+  .access-actions { grid-column: 2; justify-content: start; }
+  .btn, summary { min-height: 44px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .btn, summary { min-height: 44px; }
+}
+@media (max-width: 600px) {
+  .access-row { grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; }
+  .access-actions { grid-column: 1 / -1; justify-content: start; }
+}

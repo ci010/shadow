@@ -1,26 +1,34 @@
 <template>
   <section class="device-administration" aria-labelledby="device-pairing-title">
-    <header class="device-section-header">
-      <div>
+    <header class="access-row">
+      <span class="access-symbol i-lucide-network" aria-hidden="true" />
+      <div class="access-label">
         <h2 id="device-pairing-title">{{ accessDenied ? t('Device pairing needs desktop access') : team ? t('Team device access') : t('Pair a Child device') }}</h2>
-        <p v-if="!accessDenied && !team">{{ t('Connect another machine to run tasks there. Keep both Shadow apps open while pairing.') }}</p>
+        <p v-if="inviteOnly">{{ team ? t('Invite a new person here. For your own computer, use your avatar → Add device.') : t('Pair a computer with Main. This does not create a team account.') }}</p>
+        <p v-else-if="network" class="network-line">
+          <span :class="{ 'device-error-text': network.state === 'error' }">{{ network.state === 'listening' ? t('Device listener is on') : network.state === 'error' ? t('Device listener could not start') : t('Device listener is off') }}</span>
+          <code v-if="network.endpoint">{{ network.endpoint }}</code>
+          <span v-if="network.state === 'listening'" class="warning">{{ t('Unencrypted HTTP') }}</span>
+        </p>
+        <p v-else-if="loading" role="status">{{ t('Loading device connection settings…') }}</p>
       </div>
-      <button type="button" class="device-button" :disabled="loading || !!action" @click="refresh">{{ loading ? t('Checking…') : accessDenied ? t('Retry desktop access') : t('Refresh pairing') }}</button>
+      <div class="access-actions">
+        <button v-if="!inviteOnly && (!embedded || loadError)" type="button" class="btn btn-sm device-button" :disabled="loading || !!action" @click="refresh">{{ loading ? t('Checking…') : accessDenied ? t('Retry desktop access') : t('Refresh pairing') }}</button>
+        <button v-if="network?.state === 'listening'" type="button" class="btn btn-sm ghost device-button" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
+          {{ t('Connection settings') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
+        </button>
+        <button v-if="inviteOnly || network?.state === 'listening'" type="button" class="btn device-button invite-action" :class="{ primary: !remaining }" :disabled="!!action || !!loadError || unavailable" @click="createInvitation">
+          <span :class="team ? 'i-lucide-user-plus' : 'i-lucide-plus'" aria-hidden="true" />
+          {{ action === 'invitation' ? t('Creating invitation…') : invitation ? t('Create another invitation') : team ? t('Invite a new member') : t('Create invitation') }}
+        </button>
+      </div>
     </header>
     <p v-if="loadError" class="device-error" role="alert">{{ loadError }}</p>
     <p v-if="actionError" class="device-error" role="alert">{{ actionError }}</p>
-    <p v-if="loading && !network" role="status">{{ t('Loading device connection settings…') }}</p>
-
-    <template v-if="network">
-      <div class="network-state">
-        <span :class="{ 'device-error-text': network.state === 'error' }">
-          {{ network.state === 'listening' ? t('Device listener is on') : network.state === 'error' ? t('Device listener could not start') : t('Device listener is off') }}
-        </span>
-        <code v-if="network.endpoint">{{ network.endpoint }}</code>
-        <button v-if="network.enabled" type="button" class="device-button" :disabled="!!action || !!loadError" @click="disableNetwork">{{ t('Turn off listener') }}</button>
-      </div>
+    <div v-if="network" :hidden="network.state === 'listening' && !showNetwork" class="network-panel">
       <p v-if="network.error" class="device-error" role="alert">{{ network.error }}</p>
       <p v-if="network.state === 'listening'" class="device-hint">{{ t('Authenticated HTTP test connection · not encrypted. Only device traffic is exposed; Main’s app and administration stay on loopback. Turning this off disconnects remote devices.') }}</p>
+      <button v-if="network.enabled" type="button" class="btn btn-sm device-button" :disabled="!!action || !!loadError" @click="disableNetwork">{{ t('Turn off listener') }}</button>
       <form v-if="network.state !== 'listening'" class="network-setup" @submit.prevent="enableNetwork">
         <p>{{ t('Enable a device-only connection on your trusted LAN or VPN. Main’s app gateway stays on loopback.') }}</p>
         <div class="network-fields">
@@ -39,11 +47,11 @@
         </div>
         <p v-if="!choices.length" class="device-hint">{{ t('Connect Main to a private LAN or VPN, then refresh pairing.') }}</p>
         <p v-else-if="host.startsWith('127.')" class="device-hint">{{ t('Loopback cannot be reached from another machine. Connect to a LAN or VPN and refresh to select its address.') }}</p>
-        <label class="consent">
+        <label class="consent warning">
           <input v-model="httpAcknowledged" type="checkbox" :disabled="!!action || !!loadError" />
           <span>{{ t('I understand this HTTP test connection is not encrypted. I will use only a trusted LAN/VPN, never expose this port to the public internet, and limit firewall access to trusted devices.') }}</span>
         </label>
-        <button type="submit" class="device-button primary" :disabled="!canEnable">{{ action === 'network' ? t('Starting listener…') : t('Enable device connection') }}</button>
+        <button type="submit" class="device-button btn primary" :disabled="!canEnable">{{ action === 'network' ? t('Starting listener…') : t('Enable device connection') }}</button>
         <p class="device-hint">{{ t('This setting is saved and restored when Main restarts. Turn it off here when testing is finished.') }}</p>
       </form>
 
@@ -51,52 +59,49 @@
         <span>{{ t('Dev Tunnel endpoint') }}</span><code>{{ network.sharedEndpoint }}</code>
       </div>
       <div v-if="network.state === 'listening' && network.host !== '127.0.0.1' && network.sharedEndpoint !== `http://127.0.0.1:${network.port}`" class="network-state">
-        <button type="button" class="device-button" :disabled="!!action || !!loadError" @click="setLoopback(!network.enableLoopbackListener)">{{ network.enableLoopbackListener ? t('Turn off tunnel listener') : t('Enable tunnel listener') }}</button>
+        <button type="button" class="device-button btn btn-sm" :disabled="!!action || !!loadError" @click="setLoopback(!network.enableLoopbackListener)">{{ network.enableLoopbackListener ? t('Turn off tunnel listener') : t('Enable tunnel listener') }}</button>
         <code v-if="network.loopbackEndpoint">{{ network.loopbackEndpoint }}</code>
         <template v-else-if="network.enableLoopbackListener">
           <span class="device-error-text" role="status">{{ t('Tunnel listener unavailable. Check whether the local device port is in use.') }}</span>
-          <button type="button" class="device-button" :disabled="!!action || !!loadError" @click="setLoopback(true)">{{ t('Retry tunnel listener') }}</button>
+          <button type="button" class="device-button btn btn-sm" :disabled="!!action || !!loadError" @click="setLoopback(true)">{{ t('Retry tunnel listener') }}</button>
         </template>
       </div>
-      <div v-if="network.state === 'listening'" class="invitation-section">
-        <template v-if="invitation">
+    </div>
+    <div v-if="invitation" class="invitation-section">
+      <div class="transfer-heading">
+        <div>
           <h3>{{ t('Paste this invitation in the Child setup') }}</h3>
-          <p class="device-hint">{{ t('Includes Main’s address and pairing details. Treat it like a password.') }}</p>
-          <button type="button" class="device-button primary" :disabled="!remaining || !!loadError" @click="copy(invitationText, 'Pairing invitation')">{{ t('Copy pairing invitation') }}</button>
-          <details class="invitation-manual">
-            <summary>{{ t('Manual transfer') }}</summary>
-            <label for="device-invitation-text">{{ t('Complete invitation') }}</label>
-            <textarea id="device-invitation-text" :value="remaining ? invitationText : ''" readonly rows="3" spellcheck="false" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
-            <dl v-if="!team" class="invitation-values">
-              <div><dt>{{ t('Main endpoint') }}</dt><dd><code>{{ invitationEndpoint }}</code><button type="button" class="device-button" :disabled="!remaining" @click="copy(invitationEndpoint, 'Endpoint')">{{ t('Copy endpoint') }}</button></dd></div>
-              <div><dt>{{ t('Invitation ID') }}</dt><dd><code>{{ invitation.offerId }}</code><button type="button" class="device-button" :disabled="!remaining" @click="copy(invitation.offerId, 'Invitation ID')">{{ t('Copy ID') }}</button></dd></div>
-              <div><dt>PIN</dt><dd><code>{{ remaining ? invitation.pin : t('Expired') }}</code><button type="button" class="device-button" :disabled="!remaining" @click="copy(invitation.pin, 'PIN')">{{ t('Copy PIN') }}</button></dd></div>
-            </dl>
-          </details>
-          <p v-if="remaining" class="device-hint">{{ t('Expires at') }} {{ formatDateTime(new Date(invitation.expiresAt), { hour: 'numeric', minute: '2-digit', second: '2-digit' }) }} ({{ Math.ceil(remaining / 60) }} {{ t('min remaining). Single use. Share only with the person at your Child device.') }}</p>
-          <p v-else class="device-hint" role="status">{{ t('This invitation expired. Create another to try again; a request already submitted can still be verified below.') }}</p>
-        </template>
-        <p v-else-if="team">{{ t('Send the complete invitation privately to the new member. Review their username and device on Main before approving.') }}</p>
-        <p v-else>{{ t('Create a single-use invitation, then enter it in the other machine’s Child setup.') }}</p>
-        <button type="button" class="device-button" :class="{ primary: !remaining }" :disabled="!!action || !!loadError" @click="createInvitation">
-          {{ action === 'invitation' ? t('Creating invitation…') : invitation ? t('Create another invitation') : team ? t('Invite a new member') : t('Create invitation') }}
-        </button>
-        <p v-if="invitation" class="device-hint">{{ t('A new invitation does not cancel an unused earlier one; it remains valid until its expiry.') }}</p>
+          <p class="device-hint">{{ team ? t('Send the complete invitation privately to the new member. Main must approve the request.') : t('Includes Main’s address and pairing details. Treat it like a password.') }}</p>
+        </div>
+        <button type="button" class="device-button btn primary" :disabled="!remaining || !!loadError || unavailable" @click="copy(invitationText, t('Pairing invitation'))"><span class="i-lucide-copy" aria-hidden="true" />{{ t('Copy pairing invitation') }}</button>
       </div>
-    </template>
+      <details class="invitation-manual">
+        <summary>{{ t('Manual transfer') }}</summary>
+        <label for="device-invitation-text">{{ t('Complete invitation') }}</label>
+        <textarea id="device-invitation-text" :value="remaining ? invitationText : ''" readonly rows="3" spellcheck="false" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
+        <dl v-if="!team" class="invitation-values">
+          <div><dt>{{ t('Main endpoint') }}</dt><dd><code>{{ invitationEndpoint }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitationEndpoint, 'Endpoint')">{{ t('Copy endpoint') }}</button></dd></div>
+          <div><dt>{{ t('Invitation ID') }}</dt><dd><code>{{ invitation.offerId }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.offerId, 'Invitation ID')">{{ t('Copy ID') }}</button></dd></div>
+          <div><dt>PIN</dt><dd><code>{{ remaining ? invitation.pin : t('Expired') }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.pin, 'PIN')">{{ t('Copy PIN') }}</button></dd></div>
+        </dl>
+      </details>
+      <p v-if="remaining" class="device-hint">{{ t('Single use · Expires at {time}', { time: formatDateTime(invitation.expiresAt, { timeStyle: 'medium' }) }) }}</p>
+      <p v-else class="device-hint" role="status">{{ t('This invitation expired. Create another if needed. Submitted requests can still be reviewed on Main.') }}</p>
+      <p class="device-hint">{{ t('A new invitation does not cancel an unused earlier one; it remains valid until its expiry.') }}</p>
+    </div>
 
-    <p v-if="copyStatus" role="status">{{ copyStatus }}</p>
-    <p v-if="action" class="device-hint" role="status">{{ t('Request in progress.') }} <button type="button" class="device-button" @click="cancelAction">{{ t('Cancel waiting') }}</button></p>
+    <p v-if="copyStatus" class="copy-status" role="status">{{ copyStatus }}</p>
+    <p v-if="action" class="device-hint" role="status">{{ t('Request in progress.') }} <button type="button" class="btn btn-sm device-button" @click="cancelAction">{{ t('Cancel waiting') }}</button></p>
     <div v-if="pending.length" class="pending-section">
       <h3>{{ t('Verify pending devices') }}</h3>
       <p>{{ t('Only approve a request you recognize. Approval is not a connection; wait for Connected in the device inventory.') }}</p>
       <p v-if="!team">{{ t('An approved Child desktop can also operate this Main’s projects, sessions and application settings. Device removal revokes workspace access too. Approve only a desktop you trust with your Main workspace.') }}</p>
       <PendingDeviceApproval v-for="device in pending"
-        :key="JSON.stringify([team, device.pendingId, device.deviceIdentityFingerprint, device.credentialId, device.member?.kind, device.member?.user, device.nodeId, device.displayName])"
+        :key="JSON.stringify([team, device.pendingId, device.deviceIdentityFingerprint, device.credentialId, device.member?.kind, device.member?.user, device.invitedBy, device.nodeId, device.displayName])"
         :device="device" :team="team" :disabled="!!action || !!loadError" :busy="action === `approve:${device.pendingId}`"
         :rejecting="action === `reject:${device.pendingId}`" @approve="approveDevice" @reject="rejectDevice" />
     </div>
-    <p v-else-if="network?.state === 'listening' && !loadError" class="device-hint">{{ t('Waiting for a Child request. Requests appear here automatically after the invitation is entered.') }}</p>
+    <p v-else-if="invitation && remaining && !inviteOnly && !approved.length && !loadError" class="device-hint">{{ t('Waiting for a Child request. Requests appear here automatically after the invitation is entered.') }}</p>
     <p v-for="device in approved" :key="device.nodeId" class="approval-progress" role="status">
       <template v-if="connection(device.nodeId) === 'connected'">{{ device.displayName }} {{ t('is connected. Its available capabilities are listed below.') }}</template>
       <template v-else-if="connection(device.nodeId) === 'revoked'">{{ device.displayName }} {{ t('has been revoked and cannot connect.') }}</template>
@@ -111,7 +116,7 @@ import { t, formatDateTime } from '../i18n.ts'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { NodeInventoryEntry } from '../node-inventory.ts'
 import { teamMode } from '../team.ts'
-import { encodeChildInvitation } from '../device-pairing-invitation.ts'
+import { decodeChildInvitation, encodeChildInvitation } from '../device-pairing-invitation.ts'
 import PendingDeviceApproval from './PendingDeviceApproval.vue'
 import {
   defaultDeviceHost, deviceAdminRequest, deviceHostChoices, DeviceAdministrationAccessError, invitationRemaining,
@@ -119,9 +124,10 @@ import {
   type DeviceInvitation, type DeviceNetwork, type PendingDevice, type deviceApprovalBody,
 } from './device-administration.ts'
 
-const props = defineProps<{ apiBase: string; nodes: readonly NodeInventoryEntry[] }>()
+const props = defineProps<{ apiBase: string; nodes: readonly NodeInventoryEntry[]; embedded?: boolean; inviteOnly?: boolean; unavailable?: boolean }>()
 const emit = defineEmits<{ changed: []; members: [members: Map<string, string>] }>()
-const team = ref(false)
+const team = ref(teamMode)
+const showNetwork = ref(false)
 const network = ref<DeviceNetwork>()
 const pending = ref<PendingDevice[]>([])
 const approved = ref<Array<{ nodeId: string; displayName: string }>>([])
@@ -158,8 +164,7 @@ function stopRead() {
 function applyNetwork(value: DeviceNetwork) {
   const first = !network.value
   if (invitationEndpoint.value && value.endpoint !== invitationEndpoint.value) {
-    invitation.value = undefined
-    copyStatus.value = ''
+    clearInvitation()
   }
   network.value = value
   if (first || !deviceHostChoices(value).some(choice => choice.address === host.value)) host.value = defaultDeviceHost(value)
@@ -168,7 +173,7 @@ function applyNetwork(value: DeviceNetwork) {
 
 async function refresh() {
   stopRead()
-  if (!mounted || document.hidden || action.value) return
+  if (props.inviteOnly || !mounted || document.hidden || action.value) return
   const controller = new AbortController()
   readController = controller
   loading.value = true
@@ -182,10 +187,7 @@ async function refresh() {
     applyNetwork(settings)
     // Even an older pending endpoint must not allow unidentified approvals on a team desktop.
     const useTeam = teamMode || requests.team
-    if (team.value !== useTeam) {
-      invitation.value = undefined
-      copyStatus.value = ''
-    }
+    if (team.value !== useTeam) clearInvitation()
     team.value = useTeam
     pending.value = requests.pending
     emit('members', requests.members)
@@ -218,10 +220,8 @@ function clearUnauthorizedState() {
   network.value = undefined
   pending.value = []
   approved.value = []
-  invitation.value = undefined
-  invitationEndpoint.value = ''
+  clearInvitation()
   httpAcknowledged.value = false
-  copyStatus.value = ''
 }
 
 async function mutate(name: string, run: (signal: AbortSignal) => Promise<void>) {
@@ -235,7 +235,10 @@ async function mutate(name: string, run: (signal: AbortSignal) => Promise<void>)
     await run(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
   } catch (cause) {
     if (actionController === controller) {
-      if (cause instanceof DeviceAdministrationAccessError) {
+      if (props.inviteOnly) {
+        clearInvitation()
+        actionError.value = t('Could not create an invitation. Check your connection and ask Main to verify device access, then retry.')
+      } else if (cause instanceof DeviceAdministrationAccessError) {
         clearUnauthorizedState()
         loadError.value = failure(cause)
       } else {
@@ -297,17 +300,32 @@ async function disableNetwork() {
   })
 }
 
+async function requestInvitation(signal: AbortSignal) {
+  if (props.inviteOnly && team.value) {
+    const response = await deviceAdminRequest(props.apiBase, '/api/team/account/memberOffer', signal, 'POST', {})
+    if (!response || typeof response !== 'object' || !('invitation' in response) || typeof response.invitation !== 'string'
+      || !('expiresAt' in response)) throw new Error('Invalid invitation')
+    const offer = decodeChildInvitation(response.invitation)
+    if (offer.member?.kind !== 'new' || offer.expiresAt !== response.expiresAt) throw new Error('Invalid invitation')
+    return { ...offer, member: offer.member }
+  }
+  // For device-only pairing, use Main's advertised address, never the Child's own host.
+  const settings = props.inviteOnly ? parseDeviceNetwork(await deviceAdminRequest(props.apiBase, '/nodes/v1/network', signal)) : network.value
+  if (settings?.state !== 'listening' || !settings.endpoint) throw new Error(t('Ask Main to enable device connections under Settings → Nodes first.'))
+  signal.throwIfAborted()
+  const offer = parseDeviceOffer(await deviceAdminRequest(props.apiBase, '/pair/v1/offers', signal, 'POST'), team.value)
+  return { ...offer, endpoint: settings.endpoint }
+}
+
 async function createInvitation() {
-  if (network.value?.state !== 'listening' || !network.value.endpoint) return
-  const endpoint = network.value.endpoint
+  if (props.unavailable) return
   await mutate('invitation', async signal => {
-    const value = parseDeviceOffer(await deviceAdminRequest(props.apiBase, '/pair/v1/offers', signal, 'POST'), team.value)
-    if (!signal.aborted) {
-      invitation.value = value
-      invitationEndpoint.value = endpoint
-      now.value = Date.now()
-      copyStatus.value = ''
-    }
+    const { endpoint, ...offer } = await requestInvitation(signal)
+    if (signal.aborted || props.unavailable) return
+    invitationEndpoint.value = endpoint
+    invitation.value = offer
+    now.value = Date.now()
+    copyStatus.value = ''
   })
 }
 
@@ -332,7 +350,8 @@ async function approveDevice(device: PendingDevice, body: ReturnType<typeof devi
 
 function connection(nodeId: string) { return props.nodes.find(node => node.nodeId === nodeId)?.connection }
 async function copy(value: string, label: string) {
-  if (!remaining.value) return
+  now.value = Date.now()
+  if (!remaining.value || props.unavailable || loadError.value) return
   try {
     await navigator.clipboard.writeText(value)
     if (mounted) copyStatus.value = t('{label} copied.', { label: label })
@@ -346,19 +365,27 @@ function visibilityChanged() {
   if (document.hidden) { stopRead(); cancelAction() }
   else void refresh()
 }
+function clearInvitation() {
+  invitation.value = undefined
+  invitationEndpoint.value = ''
+  copyStatus.value = ''
+}
+watch(() => props.unavailable, blocked => {
+  if (blocked) { cancelAction(); clearInvitation() }
+})
+defineExpose({ refresh })
 watch(() => props.apiBase, () => {
   stopRead()
   cancelAction()
-  team.value = false
+  team.value = teamMode
+  showNetwork.value = false
   network.value = undefined
   pending.value = []
   approved.value = []
-  invitation.value = undefined
-  invitationEndpoint.value = ''
+  clearInvitation()
   httpAcknowledged.value = false
   loadError.value = ''
   actionError.value = ''
-  copyStatus.value = ''
   accessDenied.value = false
   void refresh()
 })
@@ -378,6 +405,7 @@ onUnmounted(() => {
 })
 </script>
 
+<style scoped src="./node-access.css"></style>
 <style scoped src="./device-administration.css"></style>
 
 <style scoped>

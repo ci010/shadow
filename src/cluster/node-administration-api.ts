@@ -55,6 +55,7 @@ export function nodeAdministrationApiPlugin(
           version: 1,
           pendingId: record.pendingId,
           ...(record.member ? { member: record.member } : {}),
+          ...(record.invitedBy ? { invitedBy: record.invitedBy } : {}),
           deviceId: record.deviceId,
           nodeId: record.nodeId,
           credentialId: record.credentialId,
@@ -122,6 +123,11 @@ export function nodeAdministrationApiPlugin(
             request.expectedDeviceIdentityFingerprint,
           credentialId,
         }, now())
+        // An inviter may unlink during the asynchronous registry save. The execution
+        // decision is durable, but do not report a successful team join without the binding.
+        if (pending.invitedBy && pending.member && options.listMembers?.()[authentication.nodeId] !== pending.member.user) {
+          return context.json({ error: 'member_binding_incomplete' }, 409, { 'Cache-Control': 'no-store' })
+        }
         return context.json({ version: 1, ...authentication }, 200, {
           'Cache-Control': 'no-store',
         })

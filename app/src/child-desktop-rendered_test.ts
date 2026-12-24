@@ -22,7 +22,8 @@ test('Child wizard validates consent; workspace recovery replaces the old local 
   const directory = resolve(repository, '.test-child-rendered', randomUUID())
   await mkdir(directory, { recursive: true })
   const server = await createServer({
-    configFile: false, root: resolve(repository, 'app'), logLevel: 'error',
+    configFile: false, envDir: false, cacheDir: join(directory, 'cache'), root: resolve(repository, 'app'), logLevel: 'error',
+    optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-i18n', 'vue-router', 'pinia'] },
     plugins: [vue(), UnoCSS({ configFile: resolve(repository, 'app', 'unocss.config.ts') }), {
       name: 'child-desktop-fixture',
       resolveId: id => id === '/child-fixture.ts' ? '\0child-fixture' : id === 'virtual:shadow-pdf-assets' ? '\0fixture-pdf-assets' : undefined,

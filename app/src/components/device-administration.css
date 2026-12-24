@@ -1,48 +1,31 @@
 .device-administration {
-  margin-bottom: 1.5rem;
-  padding: 1rem;
-  border: 1px solid var(--c-border);
+  padding: 16px 18px;
   background: var(--c-bg-card);
   color: var(--c-text);
-  font-size: 0.8rem;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
-h2, h3, p, dl, dd { margin: 0; }
-h2 { font-size: 1rem; line-height: 1.4; }
-h3 { font-size: 0.85rem; line-height: 1.5; }
-p { max-width: 75ch; }
-p + p, p + button, .consent + button { margin-top: 0.65rem; }
-.device-section-header, .network-state, .invitation-values dd {
+h3, p, dl, dd { margin: 0; }
+h3 { font-size: 14px; line-height: 1.5; font-weight: 600; }
+p:not(.network-line) { max-width: 78ch; }
+p + p, p + button, .consent + button, .device-administration > p { margin-top: 10px; }
+.network-line, .network-state, .invitation-values dd, .transfer-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.5rem 1rem;
+  gap: 4px 12px;
 }
-.device-section-header { align-items: flex-start; margin-bottom: 1rem; }
-.device-section-header p, .device-hint, .pending-device p:not(.device-error) { color: var(--c-text-secondary); }
-.device-button {
-  min-height: 34px;
-  max-width: 100%;
-  padding: 0.35rem 0.7rem;
-  border: 1px solid var(--c-control-border);
-  border-radius: var(--radius-control);
-  background: var(--c-bg-card);
-  color: var(--c-text);
-  font: inherit;
-  line-height: 1.4;
-  cursor: pointer;
-}
-.device-button:hover:not(:disabled) { background: var(--c-bg-soft); border-color: var(--c-border-hover); }
-.device-button.primary { background: var(--c-primary-bg); border-color: var(--c-primary-bg); color: var(--c-text-on-primary); }
-.device-button.primary:hover:not(:disabled) { background: var(--c-primary-bg-hover); }
-.device-button:disabled { cursor: not-allowed; opacity: 0.55; }
-:is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--c-blue); outline-offset: 3px; }
-.device-error { margin: 0.75rem 0; padding: 0.65rem; background: var(--c-error-bg); color: var(--c-error); }
+.network-line code { font-size: 12px; }
+.transfer-heading { justify-content: space-between; gap: 12px; }
+.transfer-heading > div { flex: 1 1 240px; }
+.device-hint, .pending-device p:not(.device-error), .pending-section > p { color: var(--c-text-secondary); font-size: 12px; }
+.device-error { padding: 10px 12px; background: var(--c-error-bg); color: var(--c-error); }
 .device-error-text { color: var(--c-error); }
-.network-state { justify-content: flex-start; }
-.network-state + p, .network-setup, .invitation-section, .pending-section { margin-top: 0.8rem; }
+.warning, .pending-section > h3 { color: var(--c-warn); }
+.network-panel { margin-top: 14px; padding: 14px; background: var(--c-bg-soft); }
+.network-state, .network-panel > button + .network-setup { margin-top: 12px; }
+:is(input, select, textarea, summary):focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .network-fields { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem 1.5rem; margin-top: 0.75rem; }
 .network-fields label { display: grid; gap: 0.25rem; min-width: 0; max-width: 100%; }
 .network-fields input, .network-fields select {
@@ -58,7 +41,7 @@ summary { cursor: pointer; }
 .invitation-manual textarea {
   box-sizing: border-box; width: 100%; resize: vertical; padding: 0.5rem;
   border: 1px solid var(--c-control-border); border-radius: var(--radius-control);
-  background: var(--c-bg-input); color: var(--c-text); font: inherit;
+  background: var(--c-bg-input); color: var(--c-text); font: 12px/1.55 var(--font-mono, 'IBM Plex Mono', monospace); overflow-wrap: anywhere;
 }
 .consent { display: flex; align-items: flex-start; gap: 0.6rem; max-width: 75ch; margin-top: 0.85rem; cursor: pointer; }
 .consent input { flex: 0 0 auto; margin-top: 0.25rem; width: 16px; height: 16px; accent-color: var(--c-primary-bg); }
@@ -67,7 +50,17 @@ summary { cursor: pointer; }
 .invitation-values dt, .pending-device dt { color: var(--c-text-secondary); font-size: 0.75rem; }
 .invitation-values dd { justify-content: flex-start; }
 code, .fingerprint { font-family: var(--font-mono, 'IBM Plex Mono', ui-monospace, monospace); overflow-wrap: anywhere; word-break: break-word; }
-.request-facts, .decision-actions { max-width: 42rem; }
+.pending-section, .invitation-section { margin-top: 16px; }
+.pending-section > h3 + p { margin-top: 4px; }
+.request-facts, .decision-actions { max-width: 100%; }
+@container nodes (max-width: 560px) {
+  .device-administration { padding: 12px; }
+  .device-button, .network-fields input, .consent { min-height: 44px; }
+  .network-fields { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .device-button, .network-fields input, .consent, summary { min-height: 44px; }
+}
 .request-facts { border: 1px solid var(--c-border); }
 .request-facts > div { display: grid; grid-template-columns: minmax(0, 25%) minmax(0, 1fr); align-items: center; gap: 0.75rem; padding: 0.55rem 0.75rem; }
 .request-facts > div + div { border-top: 1px solid var(--c-border-soft); }
@@ -80,9 +73,8 @@ code, .fingerprint { font-family: var(--font-mono, 'IBM Plex Mono', ui-monospace
 .approval-progress { margin-top: 1rem; }
 @media (max-width: 600px) {
   .request-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
-  .device-administration { padding: 0.8rem; }
-  .device-button, .network-fields select, .network-fields input { min-height: 44px; }
-  .network-fields { display: grid; }
+  .device-administration { padding: 12px; }
+  .network-fields { display: grid; grid-template-columns: minmax(0, 1fr); }
   .network-fields select, .network-fields input { font-size: 16px; }
   .invitation-values dd { align-items: flex-start; }
   .invitation-values code { flex-basis: 100%; }

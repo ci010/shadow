@@ -20,7 +20,7 @@ test('phone settings browser verifies opt-in, pairing, revocation and narrow lay
 }, async () => {
   await withTempWorkspace(async directory => {
     const server = await createServer({
-      optimizeDeps: { noDiscovery: true, include: [] }, configFile: false, root: resolve(root, 'app'), logLevel: 'error',
+      optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-i18n'] }, configFile: false, envDir: false, cacheDir: join(directory, 'cache'), root: resolve(root, 'app'), logLevel: 'error',
       plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
         name: 'device-administration-fixture',
         resolveId: id => id === '/device-fixture.ts' ? '\0device-fixture' : undefined,
@@ -85,6 +85,9 @@ test('phone settings browser verifies opt-in, pairing, revocation and narrow lay
           const click = label => execute('Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()');
           try {
             await window.loadURL(new URL('__devices',process.env.DEVICE_UI_SMOKE_URL).href);
+            await wait('document.body.innerText.includes("Phone listener is off")');
+            assert.equal(await execute('!!document.querySelector("form")'),false);
+            await click('Phone access settings');
             await wait('!!document.querySelector("form")');
             assert.equal(await execute('document.querySelector("form button").disabled'),true);
             assert.equal(await execute('window.fixture.mutations.length'),0);

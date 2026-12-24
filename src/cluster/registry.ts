@@ -42,7 +42,7 @@ export class RegistryError extends Error {
   }
 }
 
-export interface PairingPresentationV1 extends Pick<PendingPairingV1, 'member' | 'memberSource'> {
+export interface PairingPresentationV1 extends Pick<PendingPairingV1, 'member' | 'memberSource' | 'invitedBy'> {
   offerId: string
   pendingId: PendingPairingId
   deviceId: DeviceId
@@ -156,6 +156,7 @@ export class InMemoryPairingNodeRegistry {
     const retry = this.#pending.get(presentation.pendingId)
     if (retry && retry.member?.kind === presentation.member?.kind
       && retry.member?.user === presentation.member?.user && retry.memberSource === presentation.memberSource
+      && retry.invitedBy === presentation.invitedBy
       && retry.deviceId === presentation.deviceId && retry.nodeId === presentation.nodeId
       && retry.credentialId === presentation.credentialId && !!retry.devicePublicKey
       && retry.devicePublicKey === presentation.devicePublicKey

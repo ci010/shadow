@@ -26,6 +26,7 @@ export interface DeviceInvitation {
 
 export interface PendingDevice {
   member?: { kind: 'new' | 'existing'; user: string }
+  invitedBy?: string
   version: 1
   pendingId: string
   deviceId: string
@@ -50,8 +51,14 @@ export class DeviceAdministrationAccessError extends Error {
   }
 }
 
-export function canAdministerDevices(context: { mode: InstallationContextV1['mode']; mainWorkspace?: boolean; mainConnection?: InstallationContextV1['mainConnection'] }): boolean {
-  return context.mode === 'main' || (context.mode === 'child' && (context.mainWorkspace === true || context.mainConnection === 'connected'))
+type DeviceContext = Pick<InstallationContextV1, 'mode'> & Partial<Pick<InstallationContextV1, 'mainWorkspace' | 'mainConnection'>>
+
+export function canAdministerDevices(context: DeviceContext): boolean {
+  return context.mode === 'main'
+}
+
+export function canInviteDevices(context: DeviceContext): boolean {
+  return canAdministerDevices(context) || (context.mode === 'child' && (context.mainWorkspace === true || context.mainConnection === 'connected'))
 }
 
 export function isLocalDeviceAddress(address: string): boolean {
@@ -141,6 +148,7 @@ export function parsePendingDevices(value: unknown): PendingDevice[] {
       || item.deviceIdentityFingerprint.length > 256 || !text(item.displayName) || !timestamp(item.requestedAt)) throw invalid()
     if (item.member !== undefined && (!record(item.member) || !username(item.member.user)
       || (item.member.kind !== 'new' && item.member.kind !== 'existing') || Object.keys(item.member).length !== 2)) throw invalid()
+    if (item.invitedBy !== undefined && (!username(item.invitedBy) || !record(item.member) || item.member.kind !== 'new')) throw invalid()
     ids.add(item.pendingId)
     return item as unknown as PendingDevice
   })
@@ -192,6 +200,12 @@ export async function deviceAdminRequest(
     throw new DeviceAdministrationAccessError()
   }
   const json = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+  if (response.status === 409 && path.endsWith('/approve') && json) {
+    const failure: unknown = await response.json()
+    if (record(failure) && failure.error === 'member_binding_incomplete') {
+      throw new Error(t('The execution node was approved, but the account was not linked. Remove the node on Main before pairing again with a new invitation.'))
+    }
+  }
   if (response.status === 404 && path.includes('/pending/')) {
     throw new Error(t('This pairing request is no longer pending. Refresh devices before trying again.'))
   }

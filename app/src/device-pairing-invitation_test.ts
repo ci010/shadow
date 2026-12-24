@@ -29,7 +29,7 @@ test('malformed and unsafe invitations fail without reflecting secrets', () => {
       'http://host/?pin=000012', 'http://host/#000012'].map(endpoint => wrap({ ...invitation, endpoint })),
   ]) {
     assert.throws(() => decodeChildInvitation(input, now), error =>
-      error instanceof Error && error.message === 'Invalid Child invitation. Copy the complete invitation from Main > Nodes.')
+      error instanceof Error && error.message === 'Invalid Child invitation. Ask the sender for the complete invitation.')
   }
 })
 

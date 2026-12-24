@@ -20,7 +20,8 @@ test('device administration browser verifies desktop/mobile layout, native conse
 }, async () => {
   await withTempWorkspace(async directory => {
     const server = await createServer({
-      configFile: false, root: resolve(root, 'app'), logLevel: 'error',
+      optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-i18n'] },
+      configFile: false, envDir: false, cacheDir: join(directory, 'cache'), root: resolve(root, 'app'), logLevel: 'error',
       plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
         name: 'device-administration-fixture',
         resolveId: id => id === '/device-fixture.ts' ? '\0device-fixture' : undefined,
@@ -63,7 +64,7 @@ test('device administration browser verifies desktop/mobile layout, native conse
             }
             if (path === '/nodes/v1') return Response.json({version:1,nodes:[{
               nodeId:'node-1',displayName:'Workshop Child',role:'child',
-              connection:state.connected?'connected':'offline',capabilities:[],
+              connection:state.connected?'connected':'offline',executionProtocol:'compatible',workdirs:[],support:{operations:[]},
             }]});
             throw new Error('Unexpected request '+path);
           };
@@ -108,7 +109,7 @@ test('device administration browser verifies desktop/mobile layout, native conse
           try {
             await window.loadURL(new URL('__devices',process.env.DEVICE_UI_SMOKE_URL).href);
             await wait('!!document.querySelector("#device-host")');
-            assert.equal(await execute('document.querySelector(".network-setup button").disabled'),true);
+            assert.equal(await execute('document.querySelector(".network-setup button[type=submit]").disabled'),true);
             assert.equal(await execute('document.querySelector(".network-setup input[type=checkbox]").checked'),false);
             assert.equal(await execute('window.fixture.mutations.length'),0);
             for(const width of [1200,390]) {
@@ -119,7 +120,7 @@ test('device administration browser verifies desktop/mobile layout, native conse
               assert.equal(await execute('document.querySelector("#device-host").getBoundingClientRect().right <= innerWidth'),true);
             }
             await execute('document.querySelector(".network-setup input[type=checkbox]").click()');
-            await wait('!document.querySelector(".network-setup button").disabled');
+            await wait('!document.querySelector(".network-setup button[type=submit]").disabled');
             await click('Enable device connection');
             await wait('document.body.innerText.includes("Device listener is on")');
             assert.deepEqual(await execute('window.fixture.mutations[0].body'),

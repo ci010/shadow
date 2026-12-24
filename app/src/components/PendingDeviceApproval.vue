@@ -8,6 +8,7 @@
         <dt>{{ t('Member') }}</dt>
         <dd><strong>{{ device.member.user }}</strong><span>{{ device.member.kind === 'new' ? t('New member') : t('Existing member') }}</span></dd>
       </div>
+      <div v-if="team && device.invitedBy"><dt>{{ t('Invited by') }}</dt><dd><bdi>{{ device.invitedBy }}</bdi></dd></div>
       <div v-if="team"><dt>{{ t('Device') }}</dt><dd><bdi>{{ device.displayName }}</bdi><span>{{ t('Child') }}</span></dd></div>
       <div><dt>{{ t('Device identity fingerprint') }}</dt><dd class="fingerprint">{{ device.deviceIdentityFingerprint }}</dd></div>
     </dl>
@@ -22,10 +23,10 @@
     </label>
     <p v-if="!device.credentialId" class="device-error">{{ t('This request has no credential identity. Pair again from an updated Child.') }}</p>
     <div class="decision-actions">
-      <button v-if="team" type="button" class="device-button" :disabled="disabled" @click="emit('reject', device)">
+      <button v-if="team" type="button" class="btn device-button" :disabled="disabled" @click="emit('reject', device)">
         {{ rejecting ? t('Rejecting…') : t('Reject request') }}
       </button>
-      <button type="button" class="device-button primary" :disabled="disabled || unidentified || !verified || !consented || !device.credentialId" @click="approve">
+      <button type="button" class="btn device-button primary" :disabled="disabled || unidentified || !verified || !consented || !device.credentialId" @click="approve">
         {{ busy ? t('Approving…') : t('Approve device') }}
       </button>
     </div>

@@ -16,7 +16,7 @@ iOS and Android devices. See [native builds and signing](../mobile/README.md).
 
 ### Trusted LAN: use the desktop app (no environment variables)
 
-In the authorized Main desktop app, open **Nodes → Phone access**. Review the
+In the authorized Main desktop app, open **Settings → Nodes → Phone access → Phone access settings**. Review the
 unencrypted LAN HTTP warning, acknowledge it, then choose **Enable / retry phone
 access**. Main automatically selects a private RFC1918 IPv4 interface and starts
 a separate phone-only listener (default port 3125). Its address, pairing-code
@@ -85,7 +85,7 @@ operator-managed rate limits, updates and operational review.
 
 ## Pair, disconnect and revoke
 
-Use **Create phone pairing code** and **Disconnect phone** in Nodes → Phone access.
+Choose **Create phone pairing code** in **Settings → Nodes → Phone access**. Expand **Phone access settings** to see paired sessions or **Disconnect phone**.
 Enter the address and pairing code shown in the UI in the phone app. **Pairing grants owner access to application data and
 actions**, including projects, chat, configuration and provider setup; it is not
 a multi-user or read-only authorization model. Do not share codes with others.
@@ -118,7 +118,7 @@ The native encrypted-storage container and device-only protection are unchanged.
 
 Disconnecting revokes the authorization. If a phone disconnects while offline,
 only its local credential can be cleared; remove its session on Main to confirm
-remote revocation. Use **Disconnect phone** next to the relevant session in Nodes → Phone access.
+remote revocation. Use **Disconnect phone** next to the relevant session in Nodes → Phone access → Phone access settings.
 
 Revocation and shutdown abort associated live streams and invalidate resource
 tickets; shutdown does not expire the paired authorization. File access tickets

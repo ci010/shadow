@@ -146,6 +146,12 @@ function backend(t: TestContext, network = disabledNetwork, devices: PendingDevi
     calls.push({ path, method, body, signal: init?.signal })
     if (state.denied && path !== '/nodes/v1') return Response.json({ error: 'unauthorized' }, { status: 401 })
     if (state.fail) return Response.json({ error: 'synthetic' }, { status: 503 })
+    if (path === '/api/team/account/memberOffer') {
+      const expiresAt = new Date(state.offerExpiry).toISOString()
+      const member = state.team ? { kind: 'new' } : { kind: 'existing', user: 'alex' }
+      const invitation = 'shadow-child:v1:' + btoa(JSON.stringify({ version: 1, offerId: 'team-1', pin: '000014', expiresAt, endpoint: state.network.endpoint, member }))
+      return Response.json({ invitation, expiresAt })
+    }
     if (path === '/nodes/v1/network') {
       if (method === 'PUT') state.network = {
         ...state.network, ...body, state: body.enabled ? 'listening' : 'disabled', endpoint: body.enabled ? `http://${body.host}:${body.port}` : null, error: null,
@@ -420,14 +426,14 @@ test('team desktop does not downgrade to legacy approvals if the pending respons
 })
 
 test('team approval binds both checks to the member and fingerprint, and does not imply connection', async t => {
-  const { state, calls } = backend(t, listeningNetwork, [{ ...pending, member: { kind: 'new', user: 'bob' } }])
+  const { state, calls } = backend(t, listeningNetwork, [{ ...pending, member: { kind: 'new', user: 'bob' }, invitedBy: 'alex' }])
   state.team = true
   const view = mount(t)
   await flush()
   await view.click('Invite a new member')
   const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
   assert.deepEqual(JSON.parse(atob(encoded.split(':').at(-1)!)).member, { kind: 'new' })
-  assert.match(view.text(), /bob.*New member/)
+  assert.match(view.text(), /bob.*New member.*Invited by.*alex/)
   await view.check('I verified the applicant')
   await view.check('I trust this device')
   const member = { kind: 'existing' as const, user: 'kim' }
@@ -460,7 +466,24 @@ test('team Main can reject unidentified requests but cannot approve them', async
   assert.doesNotMatch(view.text(), /No member identified|approved, but not connected|Request in progress|may have reached/)
 })
 
-test('team Main sees paired members; connected team Child only gets the self-service hint and inventory', async t => {
+test('a paired personal Child requests only a device invitation using Main’s advertised endpoint', async t => {
+  const { calls } = backend(t, listeningNetwork)
+  const main = createLocalMainAdminContext('http://127.0.0.1:3123')
+  const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
+  await flush()
+  assert.doesNotMatch(view.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing|Invite a new member/)
+  assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
+  await view.click('Create invitation')
+  const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
+  const offer = JSON.parse(atob(encoded.split(':').at(-1)!))
+  assert.equal(offer.endpoint, listeningNetwork.endpoint)
+  assert.equal(offer.member, undefined)
+  assert.deepEqual(calls.filter(c => c.path !== '/nodes/v1').map(c => [c.method, c.path]), [
+    ['GET', '/nodes/v1/network'], ['POST', '/pair/v1/offers'],
+  ])
+})
+
+test('team Main sees paired members; connected team Child can invite but cannot administer, approve or bind an existing account', async t => {
   const { state, calls } = backend(t, listeningNetwork)
   state.team = true
   state.nodes = [{ nodeId: 'node-2', displayName: 'Laptop', role: 'child', connection: 'offline', executionProtocol: 'compatible', workdirs: [], support: { operations: [] } }]
@@ -477,8 +500,30 @@ test('team Main sees paired members; connected team Child only gets the self-ser
   desktop.desktopTeam.role = 'child'
   const child = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
   await flush()
-  assert.match(child.text(), /avatar menu/)
+  assert.match(child.text(), /Invite a new member/)
+  assert.match(child.text(), /avatar.*Add device/)
   assert.match(child.text(), /Laptop/)
-  assert.doesNotMatch(child.text(), /Remove device|Phone access|Invite a new member|Refresh pairing/)
+  assert.doesNotMatch(child.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing/)
   assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
+  await child.click('Invite a new member')
+  const offer = calls.find(call => call.method === 'POST')!
+  assert.equal(offer.path, '/api/team/account/memberOffer')
+  assert.deepEqual(offer.body, {})
+  const invitation = () => child.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value
+  const payload = JSON.parse(atob(String(invitation()).split(':').at(-1)!))
+  assert.deepEqual(payload.member, { kind: 'new' })
+  assert.equal(payload.endpoint, listeningNetwork.endpoint)
+  assert.equal(child.button('Copy pairing invitation').props.disabled, false)
+  state.team = false // A stale backend sending a personal invitation must never be accepted.
+  await child.click('Create another invitation')
+  assert.equal(invitation(), undefined)
+  assert.match(child.text(), /Could not create an invitation/)
+  state.team = true
+  await child.click('Invite a new member')
+  assert.ok(invitation())
+  state.fail = true
+  await child.click('Refresh')
+  assert.equal(invitation(), undefined)
+  assert.equal(child.button('Invite a new member').props.disabled, true)
+  assert.ok(calls.every(call => call.path === '/nodes/v1' || call.path === '/api/team/account/memberOffer'))
 })

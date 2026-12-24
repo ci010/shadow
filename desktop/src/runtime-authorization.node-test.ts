@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   installRuntimeRequestAuthorization,
+  isPairedApiUrl,
   normalizeLoopbackOrigin,
 } from './runtime-authorization.js'
 
@@ -153,4 +154,21 @@ test('HMR uses the exact loopback HTTP authority, never leaking credentials to L
     assert.equal(webRequest.request(url, {}, 42).Authorization, undefined)
   }
   assert.equal(webRequest.request('ws://127.0.0.1:43123/', {}, 42, { parent: {} }).Authorization, undefined)
+})
+
+test('a paired renderer can request invitations at the Main mount, not administer devices', () => {
+  const apiBase = 'https://main.example.test/mount'
+  const auth = { apiBase, launchToken: '', deviceGrant: async () => 'fixture' }
+  const allowed = (method: string, path: string) => isPairedApiUrl(apiBase + path, method, auth)
+  assert.ok(allowed('GET', '/nodes/v1/network'))
+  assert.ok(allowed('POST', '/pair/v1/offers'))
+  assert.ok(allowed('POST', '/api/team/account/memberOffer'))
+  assert.equal(allowed('PUT', '/nodes/v1/network'), false)
+  assert.equal(allowed('GET', '/pair/v1/offers'), false)
+  assert.equal(allowed('GET', '/nodes/v1/pending'), false)
+  for (const path of ['/nodes/v1/pending/p/approve', '/nodes/v1/pending/p/reject', '/nodes/v1/id/revoke',
+    '/nodes/v1/mobile/pairing', '/projects/default/pair/v1/offers', '/pair/v1/present']) {
+    assert.equal(allowed('POST', path), false)
+  }
+  assert.equal(isPairedApiUrl('https://main.example.test/pair/v1/offers', 'POST', auth), false)
 })

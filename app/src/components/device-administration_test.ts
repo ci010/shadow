@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createLocalMainAdminContext } from '../installation-context.ts'
 import {
-  canAdministerDevices, defaultDeviceHost, deviceAdminRequest, deviceApprovalBody,
+  canAdministerDevices, canInviteDevices, defaultDeviceHost, deviceAdminRequest, deviceApprovalBody,
   deviceHostChoices, invitationRemaining, isLocalDeviceAddress, parseDeviceInvitation,
   parseDeviceNetwork, parseDeviceOffer, parsePendingDevices, parsePendingState, validateDeviceApproval, type DeviceNetwork, type PendingDevice,
 } from './device-administration.ts'
@@ -21,13 +21,18 @@ const pending: PendingDevice = {
   deviceIdentityFingerprint: 'a'.repeat(64), displayName: 'Test Child', requestedAt: '2026-09-20T12:00:00Z',
 }
 
-test('Main and connected Child expose device administration controls while offline Child and mobile client do not', () => {
+test('Main and paired Child can invite; network and approval controls stay on Main', () => {
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
   assert.equal(canAdministerDevices(main), true)
-  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainConnection: 'connected' }), true)
-  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainWorkspace: true, mainConnection: 'offline' }), true)
-  assert.equal(canAdministerDevices({ ...main, mode: 'child', mainConnection: 'offline' }), false)
-  assert.equal(canAdministerDevices({ ...main, mode: 'client' }), false)
+  assert.equal(canInviteDevices(main), true)
+  for (const context of [{ ...main, mode: 'child' as const }, { ...main, mode: 'child' as const, mainWorkspace: true, mainConnection: 'offline' as const }]) {
+    assert.equal(canAdministerDevices(context), false)
+    assert.equal(canInviteDevices(context), true)
+  }
+  for (const context of [{ ...main, mode: 'child' as const, mainConnection: 'offline' as const }, { ...main, mode: 'client' as const }]) {
+    assert.equal(canAdministerDevices(context), false)
+    assert.equal(canInviteDevices(context), false)
+  }
 })
 
 test('network choices stay on known private IPv4 addresses and default off loopback', () => {
@@ -57,6 +62,10 @@ test('team pairing rejects malformed identities, missing member approval and inc
   for (const member of [{ kind: 'new' }, { kind: 'existing', user: ' ' }, { kind: 'owner', user: 'bob' }]) {
     assert.throws(() => parsePendingState({ ...request, pending: [{ ...pending, member }] }), /invalid/)
   }
+  for (const invitedBy of [false, '', 'Invalid User', 'hello world', 1]) {
+    assert.throws(() => parsePendingDevices({ ...request, pending: [{ ...pending, member: { kind: 'new', user: 'bob' }, invitedBy }] }), /invalid/)
+  }
+  assert.throws(() => parsePendingDevices({ ...request, pending: [{ ...pending, invitedBy: 'alice' }] }), /invalid/)
   assert.throws(() => deviceApprovalBody(pending, true, true, true), /invalid/)
   const offer = { version: 1, offerId: 'offer-1', pin: '123456', expiresAt: '2026-09-20T12:00:00Z' }
   assert.throws(() => parseDeviceOffer(offer, true), /invalid/)
@@ -105,6 +114,8 @@ test('admin requests use the root gateway, carry no renderer secret, and propaga
 })
 
 test('administration failures explain authentication, stale requests and backend upgrades', async () => {
+  await assert.rejects(deviceAdminRequest('http://127.0.0.1:3123', '/nodes/v1/pending/id/approve', new AbortController().signal, 'POST', {},
+    async () => Response.json({ error: 'member_binding_incomplete' }, { status: 409 })), /execution node was approved.*account was not linked/)
   for (const [status, path, message] of [
     [401, '/nodes/v1/network', /authorized Main desktop/],
     [403, '/pair/v1/offers', /authorized Main desktop/],

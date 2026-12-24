@@ -1,4 +1,4 @@
-import { isMemberIntent, isMemberSource, type MemberOffer, type PendingPairingV1 } from './contracts.ts'
+import { isMemberIntent, isMemberInviter, isMemberSource, type MemberOffer, type PendingPairingV1 } from './contracts.ts'
 import {
   type InMemoryPairingNodeRegistry,
   type PairingPresentationV1,
@@ -12,7 +12,7 @@ export interface PinPairingOfferV1 {
   readonly expiresAt: string
 }
 
-export interface PinPairingPresentationV1 extends Omit<PairingPresentationV1, 'memberSource'> {
+export interface PinPairingPresentationV1 extends Omit<PairingPresentationV1, 'memberSource' | 'invitedBy'> {
   readonly pin: string
 }
 
@@ -119,7 +119,11 @@ export class PinPairingService {
 
   #publicMember(offer: MemberOffer): PinPairingOfferV1['member'] {
     if (this.#memberLive) {
-      if (offer.kind === 'new' && Object.keys(offer).length === 1) return { kind: 'new' }
+      if (offer.kind === 'new') {
+        if (Object.keys(offer).length === 1) return { kind: 'new' }
+        if (Object.keys(offer).length === 3 && isMemberInviter(offer.source, offer.invitedBy) &&
+          this.#memberLive({ ...offer }) === true) return { kind: 'new' }
+      }
       if (offer.kind === 'existing' && Object.keys(offer).length === 3 && isMemberSource(offer.source)) {
         const member = { kind: offer.kind, user: offer.user } as const
         if (isMemberIntent(member) && this.#memberLive({ ...offer }) === true) return member
@@ -171,13 +175,15 @@ export class PinPairingService {
       const { member } = presentation
       const offer = active.member
       if ((member !== undefined && !isMemberIntent(member)) || member?.kind !== offer?.kind ||
-        'memberSource' in presentation || (offer?.kind === 'existing' &&
-          (member?.user !== offer.user || this.#memberLive?.(offer) !== true))) {
+        'memberSource' in presentation || 'invitedBy' in presentation ||
+        (offer?.kind === 'existing' && member?.user !== offer.user) ||
+        (offer?.source !== undefined && this.#memberLive?.(offer) !== true)) {
         throw new PinPairingError('member-invalid', 'Invalid pairing member')
       }
       const pending = this.registry.presentOffer({
         ...registryPresentation,
-        ...(offer?.kind === 'existing' ? { memberSource: offer.source } : {}),
+        ...(offer?.source ? { memberSource: offer.source } : {}),
+        ...(offer?.kind === 'new' && offer.invitedBy ? { invitedBy: offer.invitedBy } : {}),
       }, now)
       this.#active.delete(presentation.offerId)
       await this.#onRegistryMutation(now)

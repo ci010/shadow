@@ -162,7 +162,11 @@ export async function createMainCluster(
         throw new TypeError('Pending pairing changed or incompatible')
       }
       if (members && pending.member?.kind === 'existing' && (!pending.memberSource ||
-        members.live({ ...pending.member, source: pending.memberSource }) !== true)) {
+        members.live({ kind: 'existing', user: pending.member.user, source: pending.memberSource }) !== true)) {
+        throw new TypeError('Member invitation inactive')
+      }
+      if (members && pending.member?.kind === 'new' && pending.memberSource && (!pending.invitedBy ||
+        members.live({ kind: 'new', source: pending.memberSource, invitedBy: pending.invitedBy }) !== true)) {
         throw new TypeError('Member invitation inactive')
       }
       let committed = false

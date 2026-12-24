@@ -86,7 +86,7 @@
 						</template>
 						<template v-else-if="!manualPairing">
 							<label class="field-label" for="child-invitation">{{ t('Team invitation') }}</label>
-							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste your invitation from Main')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!invitationPreview.error">
+							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste the complete invitation')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!invitationPreview.error">
 							<p id="child-invitation-help" class="field-help" :role="invitationPreview.error ? 'alert' : undefined">{{ invitationPreview.error || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('Your invitation determines the account. Keep it private.')) }}</p>
 						</template>
 						<template v-else>

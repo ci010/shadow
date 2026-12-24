@@ -1,53 +1,74 @@
 <template>
   <section class="phone-settings" aria-labelledby="phone-settings-title">
-    <h2 id="phone-settings-title">{{ t('Phone access') }}</h2>
-    <p>{{ t('Connect the Shadow phone app, not a Child execution device. Desktop administration stays on this computer.') }}</p>
+    <header class="access-row">
+      <span class="access-symbol i-lucide-smartphone" aria-hidden="true" />
+      <div class="access-label">
+        <h2 id="phone-settings-title">{{ t('Phone access') }}</h2>
+        <p v-if="network" class="phone-state" role="status">
+          <span>{{ network.state === 'listening' ? t('Phone listener is on') : network.state === 'error' ? t('Phone listener could not start') : t('Phone listener is off') }}</span>
+          <template v-if="network.state === 'listening'">
+            <span>{{ t('{count} paired sessions', { count: network.sessions.length }, network.sessions.length) }}</span>
+            <span v-if="network.endpoint?.startsWith('http:')" class="phone-warning">{{ t('Unencrypted HTTP') }}</span>
+          </template>
+        </p>
+      </div>
+      <div class="access-actions">
+        <button v-if="network" type="button" class="btn btn-sm ghost" :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ t('Phone access settings') }}<span :class="expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
+        </button>
+        <button v-if="network?.state === 'listening'" type="button" class="btn btn-sm" :disabled="busy" @click="createPairing">{{ t('Create phone pairing code') }}</button>
+        <button v-if="error && !expanded" type="button" class="btn btn-sm" :disabled="busy" @click="refresh">{{ t('Refresh phone access') }}</button>
+      </div>
+    </header>
     <p v-if="error" class="phone-error" role="alert">{{ error }}</p>
     <p v-if="status" role="status">{{ status }}</p>
-    <template v-if="network">
-      <p class="phone-state" :class="{ listening: network.state === 'listening' }" role="status">{{ network.state === 'listening' ? t('Phone listener is on') : network.state === 'error' ? t('Phone listener could not start') : t('Phone listener is off') }}</p>
-      <p v-if="network.error" class="phone-error" role="alert">{{ network.error }}</p>
-      <p v-if="network.managedByEnvironment">{{ t('Phone access is managed by SHADOW_MOBILE_* environment overrides. Remove them and restart Main to use app settings.') }}</p>
-      <details v-else class="phone-section" :open="network.state !== 'listening'">
-        <summary>{{ t('Phone access settings') }}</summary>
-      <form @submit.prevent="configure(true)">
-        <p>{{ t('The private LAN address is selected automatically when enabled. Settings are restored after restart. Retry after changing Wi-Fi or Ethernet.') }}</p>
-        <label>{{ t('Phone port (1024–65535)') }} <input v-model.number="port" type="number" min="1024" max="65535" required :disabled="busy" /></label>
-        <label class="phone-consent"><input v-model="acknowledged" type="checkbox" :disabled="busy" />{{ t('LAN HTTP is not encrypted: pairing codes, tokens and conversations can be read on this network. Use only a trusted LAN, never forward this port to the internet.') }}</label>
-        <button class="btn primary" :disabled="busy || !acknowledged">{{ t('Enable / retry phone access') }}</button>
-        <button v-if="network.enabled" type="button" class="btn" :disabled="busy" @click="configure(false)">{{ t('Turn off phone access') }}</button>
-      </form>
-      </details>
-      <div v-if="network.state === 'listening'" class="phone-section phone-pairing">
+    <p v-if="network?.error" class="phone-error" role="alert">{{ network.error }}</p>
+    <div v-if="network && pairing" class="phone-section phone-pairing">
+      <template v-if="remaining > 0">
         <h3>{{ t('Pair your phone') }}</h3>
         <p>{{ t('Copy the pairing details below and send them privately to your phone. Paste once in the Shadow phone app. For HTTP, also enable Allow LAN HTTP on the phone.') }}</p>
-        <code>{{ network.endpoint }}</code>
-        <p v-if="network.endpoint?.startsWith('http:')" class="phone-warning">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
-        <p>{{ t('Pairing codes expire in five minutes and work once. Share only with your phone.') }}</p>
-        <button type="button" class="btn" :disabled="busy" @click="createPairing">{{ t('Create phone pairing code') }}</button>
-        <div v-if="pairing && remaining > 0" class="phone-transfer">
-          <label>{{ t('Phone pairing details') }}<textarea readonly :value="pairingText" rows="4" spellcheck="false" /></label>
+        <p class="phone-warning">{{ t('Pairing codes expire in five minutes and work once. Share only with your phone.') }}</p>
+        <div class="phone-transfer">
+          <label>{{ t('Phone pairing details') }}<textarea readonly :value="pairingText" rows="3" spellcheck="false" @focus="($event.target as HTMLTextAreaElement).select()" /></label>
           <button type="button" class="btn primary" :disabled="remaining <= 0" @click="copy">{{ t('Copy phone pairing details') }}</button>
-          <p>{{ t('Expires at') }} {{ new Date(pairing.expiresAt).toLocaleTimeString() }}</p>
+          <span>{{ t('Expires at') }} {{ formatDateTime(pairing.expiresAt, { timeStyle: 'medium' }) }}</span>
         </div>
-        <p v-else-if="pairing" role="status">{{ t('Phone pairing code expired. Create another code.') }}</p>
-        </div>
-      <div v-if="network.state === 'listening'" class="phone-section">
+      </template>
+      <p v-else role="status">{{ t('Phone pairing code expired. Create another code.') }}</p>
+    </div>
+    <div v-if="network && expanded" class="phone-section">
+      <p>{{ t('Connect the Shadow phone app, not a Child execution device. Desktop administration stays on this computer.') }}</p>
+      <code v-if="network.endpoint">{{ network.endpoint }}</code>
+      <p v-if="network.endpoint?.startsWith('http:')" class="phone-warning">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
+      <template v-if="network.state === 'listening'">
         <h3>{{ t('Paired phone sessions') }}</h3>
         <p v-if="!network.sessions.length">{{ t('No authenticated phone sessions. Refresh after pairing.') }}</p>
         <div v-for="session in network.sessions" :key="session.id" class="phone-session">
-          <code>{{ session.id }}</code><span v-if="session.expiresAt === null">{{ t('Paired until removed on this computer or disconnected on the phone.') }}</span><span v-else>{{ t('Expires at') }} {{ new Date(session.expiresAt).toLocaleString() }}</span>
-          <button type="button" class="btn" :disabled="busy" @click="revoke(session.id)">{{ t('Disconnect phone') }}</button>
+          <div><code>{{ session.id }}</code>
+            <p v-if="session.expiresAt === null">{{ t('Paired until removed on this computer or disconnected on the phone.') }}</p>
+            <p v-else>{{ t('Expires at') }} {{ formatDateTime(session.expiresAt) }}</p>
+          </div>
+          <button type="button" class="btn btn-sm" :disabled="busy" @click="revoke(session.id)">{{ t('Disconnect phone') }}</button>
         </div>
-        <p>{{ t('If the phone cannot connect, check the same LAN, the selected address, port conflicts and OS firewall permission. Shadow does not change your firewall.') }}</p>
-      </div>
-    </template>
-    <button type="button" class="btn" :disabled="busy" @click="refresh">{{ t('Refresh phone access') }}</button>
+      </template>
+      <button type="button" class="btn btn-sm" :disabled="busy" @click="refresh">{{ t('Refresh phone access') }}</button>
+      <p v-if="network.managedByEnvironment">{{ t('Phone access is managed by SHADOW_MOBILE_* environment overrides. Remove them and restart Main to use app settings.') }}</p>
+      <form v-else @submit.prevent="configure(true)">
+        <p>{{ t('The private LAN address is selected automatically when enabled. Settings are restored after restart. Retry after changing Wi-Fi or Ethernet.') }}</p>
+        <label>{{ t('Phone port (1024–65535)') }} <input v-model.number="port" class="ui-field" type="number" min="1024" max="65535" required :disabled="busy" /></label>
+        <label class="phone-consent phone-warning"><input v-model="acknowledged" type="checkbox" :disabled="busy" />{{ t('LAN HTTP is not encrypted: pairing codes, tokens and conversations can be read on this network. Use only a trusted LAN, never forward this port to the internet.') }}</label>
+        <div class="controls">
+          <button class="btn" :class="{ primary: !network.enabled }" :disabled="busy || !acknowledged">{{ t('Enable / retry phone access') }}</button>
+          <button v-if="network.enabled" type="button" class="btn" :disabled="busy" @click="configure(false)">{{ t('Turn off phone access') }}</button>
+        </div>
+      </form>
+      <p>{{ t('If the phone cannot connect, check the same LAN, the selected address, port conflicts and OS firewall permission. Shadow does not change your firewall.') }}</p>
+    </div>
   </section>
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { t } from '../i18n.ts'
+import { formatDateTime, t } from '../i18n.ts'
 import { formatPhonePairing } from '../mobile-pairing.ts'
 import { deviceAdminRequest } from './device-administration.ts'
 interface State {
@@ -58,6 +79,8 @@ interface State {
 interface Pairing { url: string; code: string; expiresAt: string }
 const props = defineProps<{ apiBase: string }>()
 const network = ref<State>()
+const expanded = ref(false)
+defineExpose({ refresh })
 const port = ref(3125), acknowledged = ref(false), busy = ref(false), error = ref(''), status = ref('')
 const pairing = ref<Pairing>(), now = ref(Date.now())
 const remaining = computed(() => pairing.value ? Date.parse(pairing.value.expiresAt) - now.value : 0)
@@ -77,13 +100,15 @@ async function request(path: string, method = 'GET', body?: unknown) {
 function apply(value: unknown) {
   const state = value as State
   if (!state || !['disabled', 'listening', 'error'].includes(state.state) || !Array.isArray(state.sessions) || !Number.isInteger(state.port)) throw new Error(t('Phone access request failed. Retry on the Main desktop.'))
-  if (network.value?.endpoint !== state.endpoint) pairing.value = undefined
+  if (network.value?.endpoint !== state.endpoint || state.state !== 'listening') pairing.value = undefined
+  if (state.state === 'error') expanded.value = true
   network.value = state; port.value = state.port
 }
 function refresh() { return run(async () => { apply(await request('settings')) }) }
 function configure(enabled: boolean) { return run(async () => {
   pairing.value = undefined
   apply(await request('settings', 'PUT', { enabled, port: port.value, allowLanHttp: acknowledged.value }))
+  acknowledged.value = false
 }) }
 function createPairing() { return run(async () => {
   const value = await request('pairing', 'POST') as Pairing
@@ -101,29 +126,26 @@ async function copy() {
 onMounted(() => { void refresh(); clock = setInterval(() => { now.value = Date.now() }, 1000) })
 onUnmounted(() => { controller.abort(); clearInterval(clock); pairing.value = undefined })
 </script>
+<style scoped src="./node-access.css"></style>
 <style scoped>
-.phone-settings { border-top: 1px solid var(--c-border); padding-top: 20px; margin-top: 20px; display: grid; gap: 12px; min-width: 0; }
-h2 { font-size: 15px; font-weight: 600; } h3 { font-size: 13px; font-weight: 600; }
-p { color: var(--c-text-secondary); font-size: 13px; } form { display: grid; gap: 12px; }
-label { display: grid; gap: 6px; font-size: 13px; } .phone-consent { display: flex; align-items: flex-start; color: var(--c-warn); }
-input[type=number], textarea { background: var(--c-bg-input); color: var(--c-text); border: 1px solid var(--c-control-border); padding: 8px; max-width: 100%; }
-textarea { width: 100%; font-family: var(--font-mono, monospace); } code { overflow-wrap: anywhere; font-size: 12px; }
-.phone-error { color: var(--c-error); } .phone-session { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
-button { justify-self: start; } input:focus-visible, textarea:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-.phone-settings > h2, .phone-settings > p { margin: 0; }
-.phone-settings { max-width: 760px; }
-.phone-transfer { display: grid; gap: 12px; }
-.phone-transfer .btn { justify-self: start; }
+.phone-settings { padding: 16px 18px; display: grid; gap: 12px; min-width: 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.phone-section, form { border-top: 1px solid var(--c-border-soft); padding-top: 14px; display: grid; gap: 10px; min-width: 0; }
+.phone-state, .controls, .phone-session, .phone-transfer { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; }
+.phone-session { justify-content: space-between; padding-block: 6px; }
+.phone-session > div { flex: 1 1 240px; }
+.phone-session p, .phone-transfer span { color: var(--c-text-secondary); font-size: 12px; }
+p, h3 { margin: 0; }
+p { color: var(--c-text-secondary); }
+h3 { font-size: 13px; }
+.phone-error { color: var(--c-error); }
 .phone-warning { color: var(--c-warn); }
-.phone-section { border-top: 1px solid var(--c-border-soft); padding-top: 16px; display: grid; gap: 12px; min-width: 0; }
-.phone-section summary { cursor: pointer; min-height: 36px; font-weight: 600; }
-.phone-section h3 { margin: 0; font-size: 14px; }
-.phone-section p { margin: 0; }
-.phone-state { font-weight: 600; }
-.phone-state.listening { color: var(--c-success); }
-.phone-pairing > code { display: block; padding: 10px 12px; background: var(--c-bg-soft); overflow-wrap: anywhere; }
-.phone-pairing > .btn { justify-self: start; }
-.phone-section textarea { display: block; margin-top: 8px; padding: 12px; font-family: var(--font-mono, monospace); line-height: 1.6; resize: vertical; }
-.phone-section summary:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
-@media (max-width: 700px) { .phone-section summary { min-height: 44px; } .phone-pairing > .btn, .phone-transfer .btn { width: 100%; } }
+.phone-transfer label { width: 100%; }
+.phone-consent { display: flex; align-items: flex-start; gap: 8px; }
+.phone-consent input { width: 16px; height: 16px; flex: none; margin-top: 2px; accent-color: var(--c-primary-bg); }
+input[type=number] { max-width: 100%; width: 8rem; }
+textarea, code { font: 12px/1.6 var(--font-mono, 'IBM Plex Mono', monospace); user-select: text; }
+textarea { display: block; width: 100%; background: var(--c-bg-input); color: var(--c-text); border: 1px solid var(--c-control-border); padding: 8px; margin-top: 6px; resize: vertical; }
+button { justify-self: start; }
+input:focus-visible, textarea:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+@container nodes (max-width: 560px) { .phone-settings { padding: 12px; } }
 </style>

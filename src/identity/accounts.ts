@@ -98,7 +98,11 @@ export class Accounts {
 
   /** Called only after a verified browser request or a native gateway grant. */
   async desktop(action: string, data: Record<string, unknown>, actor: Principal) {
-    check(this.members?.active(actor) && (actor.id === 'main' || actor.id.startsWith('child:')))
+    check(this.members && this.members.active(actor) && (actor.id === 'main' || actor.id.startsWith('child:')))
+    if (action === 'memberOffer') {
+      check(actor.id.startsWith('child:') && !Object.keys(data).length)
+      return this.members.invite(actor, 'new')
+    }
     return (await this.account(action, data, actor)).body
   }
 

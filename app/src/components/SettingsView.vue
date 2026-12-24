@@ -1,9 +1,12 @@
 <template>
   <div class="settings-view">
-    <header class="settings-heading"><h1>{{ t('App settings') }}</h1><p v-if="section !== 'account' && section !== 'subscriptions'">{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p></header>
+    <header class="settings-heading">
+      <h1>{{ t('App settings') }}</h1>
+      <p v-if="['providers', 'models', 'web-search'].includes(section)">{{ t('Provider connections and web search settings are shared across Projects. Model defaults can be overridden by Projects and conversations.') }}</p>
+    </header>
     <p v-if="!sections.length" role="status">{{ t('Settings are managed by Main administrators.') }}</p>
     <div v-else class="settings-layout">
-      <UiSelect v-if="teamMode" class="compact-sections" :aria-label="t('Settings sections')" :value="section"
+      <UiSelect class="compact-sections" :aria-label="t('Settings sections')" :value="section"
         @change="$router.push({ name: 'settings', params: { section: ($event.target as HTMLSelectElement).value } })">
         <option v-for="item in sections" :key="item.id" :value="item.id">{{ item.label }}</option>
       </UiSelect>
@@ -74,7 +77,7 @@ const sections = computed(() => [
   { id: 'providers', get label() { return t('Providers') }, icon: 'i-lucide-cpu' },
   { id: 'models', get label() { return t('Models') }, icon: 'i-lucide-sliders-horizontal' },
   { id: 'web-search', get label() { return t('Web search') }, icon: 'i-lucide-search' },
-  { id: 'proxy', get label() { return t('Proxy') }, icon: 'i-lucide-network' },
+  { id: 'proxy', get label() { return t('Proxy') }, icon: 'i-lucide-waypoints' },
   { id: 'sounds', get label() { return t('Sounds') }, icon: 'i-lucide-volume-2' },
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
@@ -90,43 +93,32 @@ const section = computed(() => sections.value.find(item => item.id === (props.ed
 </script>
 
 <style scoped>
-.settings-view { box-sizing: border-box; width: 100%; max-width: 1240px; min-width: 0; margin: 0 auto; padding: 28px 24px 48px; color: var(--c-text); }
-.settings-heading { margin-bottom: 28px; }
-.settings-heading h1 { margin: 0 0 8px; font-size: 24px; }
-.settings-heading p { margin: 0; color: var(--c-text-secondary); font-size: 14px; }
-.settings-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 32px; }
-.settings-owner-hint { grid-column: 1 / -1; margin: 0; color: var(--c-text-secondary); }
-.settings-navigation { display: flex; flex-direction: column; gap: 4px; align-self: start; }
-.settings-navigation a { display: flex; align-items: center; gap: 10px; padding: 12px; color: var(--c-text-secondary); text-decoration: none; font-size: 14px; }
-.settings-navigation span { display: inline-block; width: 16px; height: 16px; }
-.settings-navigation a:hover, .settings-navigation .selected { background: var(--c-bg-muted); color: var(--c-text); }
-.settings-navigation .selected { font-weight: 600; }
+.settings-view { box-sizing: border-box; width: 100%; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 28px clamp(20px, 3.5%, 44px) 48px; color: var(--c-text); }
+.settings-heading { margin-bottom: 24px; }
+.settings-heading h1 { margin: 0; font-size: 21px; line-height: 28px; font-weight: 600; letter-spacing: -.02em; }
+.settings-heading p { margin: 6px 0 0; color: var(--c-text-secondary); font-size: 13px; line-height: 1.6; }
+.settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: clamp(20px, 3.5%, 40px); }
+.settings-navigation { display: grid; gap: 3px; align-self: start; position: sticky; top: 16px; max-height: calc(100dvh - 130px); overflow-y: auto; }
+.settings-navigation a { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 12px; color: var(--c-text-secondary); text-decoration: none; font-size: 13px; line-height: 20px; }
+.settings-navigation span { flex: none; width: 16px; height: 16px; }
+.settings-navigation a:hover { background: var(--c-bg-muted); color: var(--c-text); }
+.settings-navigation a.selected { color: var(--c-primary); background: var(--c-selection-bg); font-weight: 600; }
 .settings-navigation a:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
 .settings-section { width: 100%; min-width: 0; }
-/* Subpages share the column geometry; only individual fields may be narrower. */
 .settings-section > :deep(*) { box-sizing: border-box; width: 100%; max-width: none; margin-inline: 0; }
+.compact-sections { display: none; width: 100%; padding: 0; }
+.compact-sections :deep(.ui-select-trigger) { min-height: 44px; padding-inline: 10px; }
+@media (pointer: coarse) { .settings-navigation a { min-height: 44px; } }
 @media (max-width: 700px) {
-  .settings-view { padding: 20px 16px 32px; }
-  .settings-heading { margin-bottom: 20px; }
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .settings-navigation { flex-direction: row; flex-wrap: wrap; border-bottom: 1px solid var(--c-border); }
-  .settings-navigation a { flex: 1 0 auto; min-height: 44px; }
+  .settings-view { padding: 16px 16px 32px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .compact-sections { display: block; }
+  .settings-navigation, .settings-view:has(.compact-sections) .settings-heading { display: none; }
 }
 @container app-settings (max-width: 700px) {
-  .settings-view { padding: 20px 16px 32px; }
-  .settings-heading { margin-bottom: 20px; }
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .settings-navigation { flex-direction: row; flex-wrap: wrap; border-bottom: 1px solid var(--c-border); }
-  .settings-navigation a { flex: 1 0 auto; min-height: 44px; }
-}
-.compact-sections { display: none; width: 100%; }
-.compact-sections + nav .selected { background: var(--c-selection-bg); color: var(--c-primary); }
-@media (max-width: 700px) {
-  .compact-sections { display: block; }
-  .compact-sections + nav, .settings-view:has(.compact-sections) .settings-heading { display: none; }
-}
-@container app-settings (max-width: 700px) {
-  .compact-sections { display: block; }
-  .compact-sections + nav { display: none; }
+  .settings-view { padding: 16px 16px 32px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .compact-sections { display: block; min-height: 44px; }
+  .settings-navigation, .settings-view:has(.compact-sections) .settings-heading { display: none; }
 }
 </style>

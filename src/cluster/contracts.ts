@@ -34,7 +34,15 @@ export interface PairingOfferV1 {
 }
 
 export type MemberIntent = { kind: 'new' | 'existing'; user: string }
-export type MemberOffer = { kind: 'new' } | { kind: 'existing'; user: string; source: string }
+export type MemberOffer =
+  | { kind: 'new'; source?: never; invitedBy?: never }
+  | { kind: 'new'; source: string; invitedBy: string }
+  | { kind: 'existing'; user: string; source: string }
+
+export function isMemberInviter(source: unknown, invitedBy: unknown): boolean {
+  return isMemberSource(source) && source.startsWith('child:') && source.length > 6 &&
+    isMemberIntent({ kind: 'new', user: invitedBy })
+}
 
 export function isMemberIntent(value: unknown): value is MemberIntent {
   return isRecord(value) && Object.keys(value).length === 2 &&
@@ -51,6 +59,7 @@ export function isMemberSource(value: unknown): value is string {
 export interface PendingPairingV1 {
   member?: MemberIntent
   memberSource?: string
+  invitedBy?: string
   version: 1
   state: 'pending'
   pendingId: PendingPairingId
@@ -283,13 +292,15 @@ export function validatePairingNodeStateV1(
       'requestedAt',
       'member',
       'memberSource',
+      'invitedBy',
     ], errors)
-    if (value.member !== undefined && !isMemberIntent(value.member)) {
-      errors.push('invalid member intent')
-    }
-    if (isMemberIntent(value.member) && value.member.kind === 'existing'
-      ? !isMemberSource(value.memberSource) : value.memberSource !== undefined) {
-      errors.push('invalid member source')
+    const intent = isMemberIntent(value.member) ? value.member : undefined
+    if (value.member !== undefined && !intent) errors.push('invalid member intent')
+    if (intent?.kind === 'existing') {
+      if (!isMemberSource(value.memberSource) || value.invitedBy !== undefined) errors.push('invalid member source')
+    } else if (value.memberSource !== undefined || value.invitedBy !== undefined) {
+      // Main offers have neither field. A Child invitation must carry both.
+      if (intent?.kind !== 'new' || !isMemberInviter(value.memberSource, value.invitedBy)) errors.push('invalid member source')
     }
     for (const key of ['pendingId', 'offerId', 'deviceId', 'nodeId']) {
       requireIdentifier(value, key, errors)

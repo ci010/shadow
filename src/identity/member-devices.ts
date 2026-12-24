@@ -45,7 +45,9 @@ export class MemberDevices {
     return !!this.team.db.prepare('SELECT 1 FROM devices WHERE id=? AND user=?').get(id, user)
   }
 
-  live = (offer: MemberOffer) => offer.kind === 'new' || this.active({ user: offer.user, id: offer.source })
+  live = (offer: MemberOffer) => offer.kind === 'existing'
+    ? this.active({ user: offer.user, id: offer.source })
+    : offer.source === undefined || this.active({ user: offer.invitedBy, id: offer.source })
 
   approve = (pending: PendingPairingV1, commit: () => void): void => {
     const { member, nodeId, deviceId, credentialId, deviceIdentityFingerprint, offerId } = pending
@@ -85,6 +87,9 @@ export class MemberDevices {
         // The registry only permits the exact revoked identity to re-pair.
         db.prepare('DELETE FROM child_members WHERE node=?').run(row.node)
         if (row.kind === 'new') {
+          // The source is the exact, non-reusable Child binding, not the applicant.
+          // It can disappear while the registry snapshot is being saved.
+          if (row.source !== null && !this.linked().some(d => d.id === row.source)) continue
           if (!db.prepare('INSERT OR IGNORE INTO users(user) VALUES(?)').run(row.user).changes) continue
           db.prepare('DELETE FROM invitations WHERE user=?').run(row.user)
         } else if (!this.active({ user: String(row.user), id: String(row.source) })) continue
@@ -97,7 +102,7 @@ export class MemberDevices {
   canInvite() { return !!this.endpoint() }
 
   private readonly recent = new Map<string, { count: number; until: number }>()
-  async invite(actor: Principal) {
+  async invite(actor: Principal, kind: 'existing' | 'new' = 'existing') {
     const endpoint = this.endpoint(), cluster = this.cluster()
     if (!endpoint || !cluster.createMemberOffer || !this.active(actor)) throw new Error('Device networking unavailable')
     const now = Date.now()
@@ -106,7 +111,9 @@ export class MemberDevices {
     if (limit.count >= 5) throw new Error('Wait before creating another invitation')
     limit.count++
     this.recent.set(actor.user, limit)
-    const offer = await cluster.createMemberOffer({ kind: 'existing', user: actor.user, source: actor.id })
+    const offer = await cluster.createMemberOffer(kind === 'new'
+      ? { kind, invitedBy: actor.user, source: actor.id }
+      : { kind, user: actor.user, source: actor.id })
     if (!this.active(actor) || this.endpoint() !== endpoint) throw new Error('Device changed')
     return { invitation: 'shadow-child:v1:' + Buffer.from(JSON.stringify({ ...offer, endpoint })).toString('base64'),
       expiresAt: offer.expiresAt }

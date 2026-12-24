@@ -134,7 +134,12 @@ export function isPairedApiUrl(requestUrl: string, method: string | undefined, a
     if (method === 'OPTIONS') return false
     const prefix = base.pathname.replace(/\/+$/, '')
     if (!url.pathname.startsWith(`${prefix}/`)) return false
-    const path = url.pathname.slice(prefix.length).replace(/^\/projects\/[^/]+(?=\/)/, '')
+    const suffix = url.pathname.slice(prefix.length)
+    // Traditional pairing only: read Main's advertised address and request a single-use offer.
+    // Never forward the grant to network writes, phone controls, approvals or revocation.
+    if (suffix === '/nodes/v1/network') return method === 'GET'
+    if (suffix === '/pair/v1/offers') return method === 'POST'
+    const path = suffix.replace(/^\/projects\/[^/]+(?=\/)/, '')
     if (path === '/api/live/ws' && requestUrl.startsWith('ws')) return false // Upgrade uses the exact, one-use POST ticket.
     return /^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(path) || path === '/nodes/v1'
   } catch { return false }
