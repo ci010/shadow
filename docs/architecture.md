@@ -1736,7 +1736,7 @@ the schema; runtime correctness does not depend on a stale disclosure marker.
 | `message`, `subagent`, `call` | Authorized session messaging and temporary task/call execution |
 | `ask`, `reply` | Ordinary text input or structured decisions, authenticated recipient routing, correlated answers and configurable waiting |
 | `v:works`, dynamic `work_*` tools | Optional current notes/goal paths through VFS; typed mutations for assignment, progress and impact reviews |
-| `plan_write`, `sql`, `log` | Planning documents, guarded Project conventions/read-only current Work queries, structured knowledge logging |
+| `sql`, `log` | Guarded Project conventions/read-only current Work queries, structured knowledge logging |
 | `event_subscribe`, `signal_provider` (lazy) | Subscribe to internal normalized events or manage external providers; discover via `v:tools/events` (internal) or `v:tools/signals` (external) and invoke through `invoke_tool` |
 | Lazy tools | Events, cron, search/MCP/tool factories |
 
@@ -1795,8 +1795,7 @@ The note's controller or an authenticated human may explicitly reassign it.
 That operation does not cancel the prior executor or settle its side effects.
 Actual operation recovery belongs to the owning service, not an adoption or
 checkpoint requirement on the note.
-Session todos are a query view of shared items. `plan_write`
-remains a planning-document tool, not another authoritative task list.
+Session todos are a query view of shared items.
 Here active means a live, accepting session without pending recovery, not proof
 that a model turn is currently running.
 

@@ -197,7 +197,6 @@ import { PROJECT_CONVENTIONS_FILE, ProjectConventionFile } from '../../projects/
 import { MessageTool } from '../../tools/message.ts'
 import { channelTools } from '../../tools/channel.ts'
 import { CancelTool } from '../../tools/cancel.ts'
-import { PlanWriteTool } from '../../tools/plan-write.ts'
 import { ProcessManager } from '../../execution/processes/manager.ts'
 import { InitiativeStore } from '../../initiatives/store.ts'
 import { WorkAlignment } from '../../sessions/work-alignment.ts'
@@ -477,7 +476,6 @@ export async function createProjectRuntime(
       vfs,
     ),
   )
-  tools.register(new PlanWriteTool(workspace))
 
   // ── Execution hooks ───────────────────────────────────────────────
   tools.addHook(new MemoryLinkCheckHook(workspace))
@@ -2611,7 +2609,7 @@ export async function createProjectRuntime(
   // infrastructure; this profile is deliberately not a filesystem or network sandbox.
   if (coordinator) {
     for (const name of [
-      'read', 'write', 'plan_write', 'search', 'invoke_tool',
+      'read', 'write', 'search', 'invoke_tool',
       'sql', 'session', 'work', 'message', 'ask', 'reply', 'cancel', 'continuation', 'subagent', 'call',
     ]) {
       const tool = tools.get(name)

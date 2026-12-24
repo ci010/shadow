@@ -6,7 +6,6 @@ import { Bus } from '../bus/bus.ts'
 import { SessionTools, Tools } from './registry.ts'
 import { ReadTool } from './read.ts'
 import { WriteTool } from './filesystem.ts'
-import { PlanWriteTool } from './plan-write.ts'
 import { ExecTool } from './shell.ts'
 import { SearchTool } from './search.ts'
 import { ImportTool, type LoadableEntry } from './load-tool.ts'
@@ -56,7 +55,7 @@ import type { ChannelManager } from '../channels/manager.ts'
  *
  * Lazy tools (MCP servers and chrome-devtools)
  * are loaded on demand. Opt-in tools registered in the base
- * (plan_write, log, initiative) stay hidden unless an agent type
+ * (log, initiative) stay hidden unless an agent type
  * whitelists them.
  *
  * Regenerate snapshots after an intentional change with:
@@ -83,7 +82,6 @@ function buildBaseTools(loadable = new Map<string, LoadableEntry>()): Tools {
   const tools = new Tools(WORKSPACE)
   tools.register(new ReadTool(WORKSPACE))
   tools.register(new WriteTool(WORKSPACE))
-  tools.register(new PlanWriteTool(WORKSPACE))
   tools.register(
     new ExecTool(
       WORKSPACE,

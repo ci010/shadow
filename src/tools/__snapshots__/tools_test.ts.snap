@@ -95,35 +95,6 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
   {
     "type": "function",
     "function": {
-      "name": "plan_write",
-      "description": "Write or edit a planning document in Project Home/state/plans/. Shared task status belongs in Work items, not a second checklist.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "File path relative to Project Home/state/plans/ (e.g. \\"my-plan.md\\"). Subdirectories allowed."
-          },
-          "content": {
-            "type": "string",
-            "description": "Full file content, or replacement text when match is set."
-          },
-          "match": {
-            "type": "string",
-            "description": "Exact text to find for edit mode (find and replace)."
-          }
-        },
-        "required": [
-          "path",
-          "content"
-        ]
-      }
-    },
-    "optIn": true
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "exec",
       "description": "Run an OS command or bounded inline JavaScript. JavaScript has no Node APIs; its filesystem tool bridge is bound to the resolved workspace. Not a security sandbox.",
       "parameters": {
@@ -747,15 +718,6 @@ cancel
 subagent
 call
 sql
-`;
-
-exports[`tools — tool surface per agent type > plan 1`] = `
-read
-plan_write
-search
-invoke_tool
-ask
-reply
 `;
 
 exports[`tools — tool surface per agent type > reflector 1`] = `

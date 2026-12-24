@@ -24,8 +24,9 @@ test('ToolSet expands deterministically and builtin roles declare toolsets', asy
   assert.deepEqual(explore.toolsets, ['files.readonly', 'shell', 'interaction', 'sessions.readonly', 'work.readonly', 'knowledge'])
   assert.deepEqual(explore.allowedTools, ['read', 'search', 'exec', 'ask', 'reply', 'work'])
 
-  const customRole = parseAgentFile(`---\ndescription: Custom\ntoolsets: [files.readonly, planning]\n---\nPlan only.`, 'custom', '/tmp')
-  assert.deepEqual(customRole.allowedTools, ['read', 'search', 'plan_write'])
+  const customRole = parseAgentFile(`---\ndescription: Custom\ntoolsets: [files.readonly, interaction]\n---\nRead and ask questions.`, 'custom', '/tmp')
+  assert.deepEqual(customRole.allowedTools, ['read', 'search', 'ask', 'reply'])
+  assert.throws(() => expandToolSets(['planning']), /Unknown toolset/)
   assert.ok(BUILTIN_TOOLSETS.files)
   assert.ok(BUILTIN_TOOLSETS.workspace)
   assert.ok(BUILTIN_TOOLSETS.sessions)

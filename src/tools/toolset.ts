@@ -462,14 +462,6 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
       return parts.join('\n\n')
     },
   },
-  planning: {
-    id: 'planning',
-    description: 'Dedicated architecture/design plan output tool',
-    tools: ['plan_write'],
-    instruction: ({ offers }) => offers('plan_write')
-      ? '## Planning\n\nUse `plan_write` to save structured design/implementation plans as artifacts.'
-      : '',
-  },
   discord: {
     id: 'discord',
     description: 'Discord platform history, message inspection and attachment downloads',
