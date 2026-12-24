@@ -140,6 +140,11 @@ import { McpManager } from '../../mcp/manager.ts'
 import { SessionManager } from '../../sessions/session-manager.ts'
 import { SessionRetirement } from '../../sessions/retirement.ts'
 import { registerRetirementRoutes } from '../../sessions/retirement-routes.ts'
+import { homedir } from 'node:os'
+import { registerSessionImports } from '../../session-imports/routes.ts'
+import { SessionImportService } from '../../session-imports/service.ts'
+import { COPILOT_IMPORT_OPERATION, createImportDeviceSource } from '../../session-imports/devices.ts'
+import { SessionImportTool } from '../../tools/session-import.ts'
 import { SessionRetirementTool } from '../../tools/session-retirement.ts'
 import { REFLECTION_DIARY_AUTOMATION, REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_ID, SESSION_CLEANUP_AUTOMATION, SESSION_CLEANUP_DEFAULT_KEY } from '../../cron/defaults.ts'
 import { OrganizationController } from '../../projects/organization-controller.ts'
@@ -507,11 +512,11 @@ export async function createProjectRuntime(
   }
   const deviceHomeSupports = (nodeId: string, operation: string): boolean => mainCluster.registry.listWorkdirs(nodeId)
     .some(workdir => workdir.workdirId === DEVICE_HOME_WORKDIR && workdir.support.operations.includes(operation))
-  const deviceHomeAvailable = (nodeId: string, operation: string): boolean => {
-    if (coordinator) return false
+  const childHomeAdvertised = (nodeId: string, operation: string): boolean => {
     const target = mainCluster.workdirLookup({ version: 2, nodeId, workdirId: DEVICE_HOME_WORKDIR }, operation)
     return target.node === 'online' && !target.incompatible && target.workdir?.online === true && deviceHomeSupports(nodeId, operation)
   }
+  const deviceHomeAvailable = (nodeId: string, operation: string): boolean => !coordinator && childHomeAdvertised(nodeId, operation)
   const deviceExecutionOwner = (id: string) => deviceWebExecutionOwner(id, project.id,
     id => sessions.isManagedConversation(id) ? undefined : sessions.getSessionState(id))
   const recordRemoteJob = (jobId: string, pending: boolean) => dependencies.catalog.recordRemoteJob(project.id, jobId, pending)
@@ -1178,7 +1183,14 @@ export async function createProjectRuntime(
       const state = sessions.getSessionState(id)
       return state && isPresentationTopic(state, project.id) ? state.lastUserMessageAt : undefined
     },
-    evidence:(id,signal)=>sessions.getPresentationEvidence(id,signal),
+    evidence: async (id, signal) => {
+      // Work records can also carry a persisted observation independent of
+      // sessionForWork. Don't adopt it as a standalone human conversation.
+      if (sessions.getSessionState(id)?.createdBySessionId && initiatives.workSessionKeys(id).length) {
+        return { sources: [], partial: true }
+      }
+      return sessions.getPresentationEvidence(id, signal)
+    },
     activity:id=>sessions.getSessionState(id)?.lastActivityAt??'', physical:id=>{const state=sessions.getSessionState(id);return state?physicalSessionId(state):undefined},
     // Presentation commits do not mutate source sessions or their lineage.
     // Keep Work readers notified, but probe only the owning run's graph row;
@@ -1197,10 +1209,16 @@ export async function createProjectRuntime(
     }).sort((a, b) => (b.lastUserMessageAt ?? '').localeCompare(a.lastUserMessageAt ?? ''))
     const associations = initiatives.topicWorkLinks(topicStates.map(state => state.sessionId))
     organizationSessionsByWork.clear()
-    for (const state of topicStates) for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
+    for (const state of topicStates) {
+      // A human reply to an agent-created topic doesn't endorse its Work brief.
+      if (state.createdBySessionId) continue
+      for (const key of associations.get(state.sessionId)!) if (!organizationSessionsByWork.has(key)) organizationSessionsByWork.set(key, state.sessionId)
+    }
     const topics = topicStates.filter(state => !associations.get(state.sessionId)!.size).map(state => ({
       key: sessionTopicKey(state.sessionId), sessionCompleted: state.completed ?? false, sequence: sessionTopicSequence(state), legacySequence: legacySessionTopicSequence(state), changedAt: state.lastUserMessageAt ?? state.lastActivityAt ?? '',
-      title: sessionTopicTitle(state), definition: sessionTopicFocus(state) || sessionTopicTitle(state),
+      // Creator-authored labels and later model summaries aren't human evidence.
+      title: state.createdBySessionId ? state.sessionId : sessionTopicTitle(state),
+      definition: state.createdBySessionId ? state.sessionId : sessionTopicFocus(state) || sessionTopicTitle(state),
       observation: { sessionId: state.sessionId },
     }))
     return topics
@@ -1922,6 +1940,27 @@ export async function createProjectRuntime(
       cronService.hasSessionJob(id),
   })
   importTool.registerBuiltin('session_retirement', new SessionRetirementTool(retirement, sessions, cronService))
+  const importAvailable = () => !scope.closed && !dependencies.catalog.isDeleting(project.id)
+  // Coordinator mode permits only this narrow, opted-in Child read, never Main home access.
+  const childImportAvailable = (id: string) => childHomeAdvertised(id, 'filesystem.read') && childHomeAdvertised(id, COPILOT_IMPORT_OPERATION)
+  const importExecutor = new ProjectExecutor(project.id, mainCluster.remoteExecutor, request => {
+    if (request.operation !== COPILOT_IMPORT_OPERATION || request.workdirId !== DEVICE_HOME_WORKDIR ||
+      !importAvailable() || !childImportAvailable(request.nodeId)) denyAccess()
+  })
+  const importOptions = {
+    home: workspace, projectId: project.id, available: importAvailable,
+    hasFolder: (id: string) => !!folderRegistry.get(id),
+    devices: () => mainCluster.getNodeInventory().nodes.filter(node => node.connection !== 'revoked').map(node => ({
+      nodeId: node.nodeId, name: node.displayName, role: node.role,
+      available: node.connection === 'connected' && (node.role === 'main' ? !coordinator : childImportAvailable(node.nodeId)),
+    })),
+    source: createImportDeviceSource({ mainNodeId: localMainNodeId, home: homedir(), executor: importExecutor, available: childImportAvailable }),
+  }
+  const sessionImports = new SessionImportService(importOptions)
+  cleanup.push(registerSessionImports(app, { ...importOptions, service: sessionImports, authorize: dependencies.authorize }))
+  const sessionImportTool = new SessionImportTool(sessionImports, id => canCreateWorkspace(id) && importAvailable())
+  coordinator?.allow(sessionImportTool)
+  importTool.registerBuiltin(sessionImportTool.name, sessionImportTool, context => isDirectOwnerTurn(context) && canCreateWorkspace(context.sessionId))
   registerRetirementRoutes(app, {
     sessions, authorize: dependencies.authorize,
   })
@@ -1997,6 +2036,8 @@ export async function createProjectRuntime(
     return undefined
   }, Date.now, sessionId => learningRuntime.ledger.outcome(sessionId), {
     batches: pipeline => learningRuntime.ledger.profileBatches(pipeline),
+    encapsulation: window => learningRuntime.ledger.profileEncapsulation(window,
+      (entry, from, until) => stats.recall.skillReadBetween(entry, from, until), stats.complete),
     schedule: (id, from, asOf) => scheduleActivity.summary(id, from, asOf),
     efficiency: (id, from, asOf) => efficiency.summary(id, from, asOf),
   })

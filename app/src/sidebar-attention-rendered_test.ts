@@ -35,7 +35,16 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       name: 'attention-fixture', resolveId: id => id === '/fixture.ts' ? '\0fixture' : undefined,
       load(id) {
         if (id !== '\0fixture') return
-        return `import {createResourceApp} from '/src/stores/app.ts'; import {h} from 'vue';
+        return `import {createResourceApp} from '/src/stores/app.ts'; import {h, ref} from 'vue';
+          import {attentionSubmission,attentionHistory} from '/src/attention-feedback.ts';
+          import { i18n } from '/src/i18n.ts';
+          window.setLanguage=lang=>{i18n.global.locale.value=lang};
+          const current=ref('web:chat-legacy');
+          window.move=id=>{current.value=id};
+          window.send=()=>{
+            const args=[location.origin,'a',current.value];
+            attentionSubmission(...args)?.('req');attentionHistory(...args,[{role:'user',requestId:'req'}]);
+          };
           import {liveTransportKey} from '/src/stores/live.ts'; import Sidebar from '/src/components/AttentionSidebar.vue';
           import '/src/styles.css'; import 'virtual:uno.css';
           import {unreadAutomationResult} from '/src/reply-reads.ts';
@@ -44,8 +53,20 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
             localStorage.setItem(key,JSON.stringify([time]));
             window.dispatchEvent(new StorageEvent('storage',{key}));
           };
-          const app=createResourceApp({render:()=>h(Sidebar,{apiBase:location.origin,selectedProjectId:'a',selectedSessionId:'web:chat-legacy',
-            projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values})});
+          import ProjectChats from '/src/components/FoldersSidebar.vue';
+          import { ChatPinsKey } from '/src/sidebar-attention.ts';
+          const attention=ref(null);
+          const app=createResourceApp({render:()=>[h(Sidebar,{ref:attention,apiBase:location.origin,selectedProjectId:'a',selectedSessionId:current.value,
+            projects:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],onSelect:(...values)=>window.selected=values}),
+            h('div',{class:'project-fixture'},[h(ProjectChats,{grouped:true,projectId:'a',projectName:'Alpha',apiBase:location.origin+'/projects/a/',
+              activeSessionId:'',collapsed:new Set(),stages:{},sessionsLoading:false,sessionsError:'',
+              sessions:['archive','extra','legacy','agent'].map(id=>({sessionId:'web:chat-'+id,projectId:'a',depth:0,label:id,title:id,isDirectChat:true})),
+              onDelete:id=>window.deleted=id,onSelect:id=>window.opened=id})])]});
+          import {createRouter,createMemoryHistory} from 'vue-router';
+          const router=createRouter({history:createMemoryHistory(),routes:['project-workflows','project-board'].map(name=>({
+            name,path:'/:projectId/'+name,component:{render:()=>null}}))});
+          await router.push('/a/project-board');
+          app.use(router).provide(ChatPinsKey,attention);
           app.provide(liveTransportKey,{client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})});app.mount('#app');`
       },
       configureServer(server) { server.middlewares.use((req, res, next) => {
@@ -63,6 +84,8 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
           { sessionId: 'task:child', mode: 'task', parentSessionId: 'web:chat-extra', executionStatus: 'running' },
           { sessionId: 'web:chat-two', title: 'Blocked' },
           { sessionId: 'web:chat-legacy', title: 'Old chat' },
+          { sessionId: 'web:chat-archive', title: 'Older ' + (a ? 'A' : 'B'), lastUserMessageAt:'2025-01-01' },
+          { sessionId: 'web:chat-agent', title: 'Agent only', createdBySessionId:'web:chat-one' },
           { sessionId: 'web:chat-extra', title: 'More ' + (a ? 'A' : 'B'), lastUserMessageAt: at },
         ] }))
         else if (path.endsWith('/sessions/stages')) res.end(JSON.stringify({ activity: { 'web:chat-two': { stage: 'waiting', waitingForCall: !a } } }))
@@ -112,8 +135,79 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       assert.equal(await run('document.querySelector(".attention .session-delete")'),null);
       const recent=()=>run('[...document.querySelectorAll(".recent .tree-primary")].map(e=>e.textContent)');
       const original=await recent();assert.deepEqual(original.slice().sort(),['Design study','More A','More B','Old chat','Resume test']);
+      await wait('document.querySelector(".project-fixture .edit")');
+      assert.equal(await run('document.querySelectorAll(".project-fixture .edit").length'),3,'agent-only chat excluded');
+      await run('document.querySelector(".project-fixture .edit").focus()');
+      assert.equal(await run('getComputedStyle(document.activeElement).opacity'),'1');
+      const hoverChat=async (selector,title)=>{
+        await run('document.querySelector('+JSON.stringify(selector)+').closest(".hover-info-anchor").dispatchEvent(new PointerEvent("pointerenter",{pointerType:"mouse"}))');
+        await wait('document.querySelector(".session-info-title")?.textContent==='+JSON.stringify(title));
+      };
+      await hoverChat('.project-fixture .tree-select[aria-label="agent"]','agent');
+      assert.equal(await run('document.querySelector(".session-info-pin")'),null);
+      const actionIcons=()=>run('[...document.querySelectorAll(".session-info-actions button")].map(b=>{const icon=b.querySelector("span[aria-hidden=true]");return icon?.offsetWidth===14&&getComputedStyle(icon).maskImage!=="none"?icon.className:null})');
+      await hoverChat('.project-fixture .tree-select[aria-label="archive"]','archive');
+      assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Pin','Delete conversation']);
+      assert.deepEqual(await actionIcons(),['i-lucide-message-square-text','i-lucide-pin','i-lucide-trash-2']);
+      for(const lang of ['zh-CN','en']) {
+        await run('window.setLanguage('+JSON.stringify(lang)+')');
+        await wait('document.querySelector(".session-info-pin")?.textContent==='+JSON.stringify(lang==='en'?'Pin':'固定'));
+        assert.ok(await run('document.querySelector(".session-info-actions").scrollWidth<=document.querySelector(".session-info-actions").clientWidth'));
+      }
+      await click('.session-info-pin');
+      await wait('document.querySelector(".project-fixture [aria-pressed=true]")');
+      await hoverChat('.pins .tree-select','Alpha · Older A');
+      assert.deepEqual(await run('[...document.querySelectorAll(".session-info-actions button")].map(b=>b.textContent)'),['Open conversation','Unpin']);
+      assert.deepEqual(await actionIcons(),['i-lucide-message-square-text','i-lucide-pin-off']);
+      await click('.session-info-pin');
+      await wait('!document.querySelector(".pins")');
+      assert.deepEqual(await run('window.selected'),['a','cron:older','daily']);
+      await click('.project-fixture [aria-label="Pin chat: archive"]');
+      await wait('document.querySelector(".pins")?.textContent.includes("Older A")');
+      assert.equal(await run('document.querySelector(".pins").textContent.includes("Older B")'),false);
+      assert.equal(await run('!!window.opened || !!window.deleted'),false);
+      assert.equal(await run('document.querySelectorAll(".project-fixture .session-delete").length'),4);
+      await click('.project-fixture [aria-label="Unpin chat: archive"]');
+      await wait('!document.querySelector(".pins")');
+      await click('.project-fixture [aria-label="Pin chat: extra"]');
+      await wait('!document.querySelector(".recent").textContent.includes("More A")');
+      await click('.project-fixture [aria-label="Unpin chat: extra"]');
+      assert.deepEqual(await recent(),original);
       await click('.recent [aria-label="Beta · Resume test"]');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
-      await click('.suggestion-toggle');await click('.suggestions .edit');await click('form button:nth-child(3)');
+      const feedback=()=>run('Object.keys(localStorage).filter(k=>k.startsWith("shadow:attention-feedback:")&&!k.endsWith(":opt-in")).map(k=>({...JSON.parse(localStorage[k]),enabled:localStorage[k+":opt-in"]==="yes"}))');
+      assert.deepEqual(await feedback(),[]);
+      await click('.suggestion-toggle');
+      await click('.suggestions .tree-select');
+      await click('.suggestions .rating [aria-label="This grouping fits"]');
+      await wait('document.querySelector(".suggestions .rating [aria-pressed=true]")');
+      assert.equal((await feedback())[0].enabled,false);
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,1);
+      assert.equal(await run('document.querySelector(".suggestions .rating [aria-pressed=true] span").offsetWidth'),15);
+      await click('.suggestions .rating [aria-label="This grouping needs work"]');
+      await wait('document.querySelector(".suggestions .rating [aria-pressed=true] .i-lucide-thumbs-down")');
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,0);
+      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.down,1);
+      await click('.feedback-toggle');
+      assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
+      assert.equal(await run('document.querySelectorAll(".recent .rating").length'),2,'no appended current chat or other Project');
+      await click('.feedback input[type=checkbox]');
+      await wait('document.querySelector(".feedback").textContent.includes("Shown 1")');
+      assert.equal((await feedback())[0].enabled,true);
+      await click('.feedback-toggle');
+      await click('.recent .tree-select[aria-label^="Alpha · More A"]');
+      await run('window.move("web:chat-extra")');
+      await wait('document.querySelector(".recent .rating")');
+      await click('.recent .tree-select[aria-label^="Alpha · More A"]');
+      await run('window.send();window.send()');
+      await click('.feedback-toggle');
+      await wait('document.querySelector(".feedback").textContent.includes("Opened 1 · Continued 1")');
+      await run('window.move("web:chat-legacy")');
+      await click('.feedback .controls button:nth-child(2)');await click('.feedback .controls button:nth-child(2)');
+      await wait('document.querySelector(".feedback").textContent.includes("Feedback cleared")');
+      assert.deepEqual(await feedback(),[]);
+      await click('.feedback-toggle');
+      await click('.suggestions .tree-select');
+      await click('.suggestions .edit');await click('form button:nth-child(3)');
       await click('.pins h2 button');await click('[aria-label^=Restore]');
       await click('.suggestions .edit');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
       await click('form button[type=submit]');await click('.suggestions .edit');await click('form button:nth-child(2)');
@@ -133,6 +227,10 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       assert.equal(await run('!!document.querySelector(".pins .session-list-row .i-lucide-circle-check")'),true);
       assert.equal(await run('!!document.querySelector(".pins .session-delete")'),false);
       assert.deepEqual((await details('.pins')).find(r=>r[0]==='Design study').slice(1,3),['Alpha','shadow']);
+      await click('.project-fixture [aria-label="Unpin chat: legacy"]');
+      await wait('!document.querySelector(".pins").textContent.includes("Old chat")');
+      await click('.project-fixture [aria-label="Delete conversation archive"]');
+      assert.equal(await run('window.deleted'),'web:chat-archive');
       console.log('ATTENTION_OK');app.exit(0);
     }).catch(e=>{console.error(e);app.exit(1)});`)
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE

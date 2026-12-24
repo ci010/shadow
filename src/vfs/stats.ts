@@ -38,6 +38,7 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
           '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage summary (tokens, cache hit rate, tool calls), e.g. `v:stats/sessions/web%3Aexample`.',
           '- `v:stats/sessions/<URL-encoded logical ID>/requests` — Recent per-request model call metrics (time, model, input/cached/output tokens, cacheHitRate, durationMs).',
           '- `v:stats/automations/<URL-encoded feature ID>` — Rolling 24h. Append `/7d` or `/30d` for history, e.g. `v:stats/automations/learning%3Areflector/7d`. Daily rows use UTC session starts; scheduler attempts count handler returns/errors, not model sessions. Learning receipts count attempts; batch totals count current results of distinct touched batches; backlog is current, all dates. Where available, efficiency counts completed checks, source scans and sampled line overlap, not token waste. scheduleActivity.triggers separates Work events from fallback checks.',
+          '- `v:stats/automations/learning%3Aencapsulator` — encapsulation: input origins, distinct Skill paths and revisions, plus separate mature cohorts with ordinary-conversation body reads in the next 7/30 full UTC days. Name match only; see evidence and cohort dates.',
         ]
         return lines.join('\n')
       }

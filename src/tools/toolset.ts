@@ -333,7 +333,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     id: 'sessions',
     description: 'Peer session observation, durable peer creation and direct session messaging',
     tools: ['message', 'session_create', 'session_expose'],
-    dynamicTools: ['session_create', 'session_expose', 'context_handoff'],
+    dynamicTools: ['session_create', 'session_expose', 'session_import', 'context_handoff'],
     vfsPrefixes: ['v:sessions', 'v:agents'],
     information: ({ session, deps, mode, policyAllows }) => {
       // Only emit peer role templates here if delegation is not already emitting them.

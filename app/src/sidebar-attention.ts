@@ -1,6 +1,13 @@
+import type { InjectionKey, Ref } from 'vue'
 import type { AttentionSnapshot } from '../../src/projects/attention.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
 import { unreadAutomationResult, unreadReplies } from './reply-reads.ts'
+
+// One owner for direct pins, including local aliases, hidden state and feedback.
+export const ChatPinsKey: InjectionKey<Readonly<Ref<{
+  pinned(projectId: string, sessionId: string): boolean | undefined
+  togglePin(projectId: string, sessionId: string): void
+} | null>>> = Symbol('ChatPins')
 
 function unreadRun(row: SidebarSession, projectId: string) {
   if (!row.automation || row.projectId !== projectId) return
@@ -9,7 +16,7 @@ function unreadRun(row: SidebarSession, projectId: string) {
 
 export function projectUnreadCount(rows: SidebarSession[], projectId: string) {
   return rows.reduce((total, row) => total + (isAttentionChat(row, projectId)
-    ? unreadReplies(row).size : unreadRun(row, projectId) ? 1 : 0), 0)
+    ? unreadReplies(attentionChatRow(row)).size : unreadRun(row, projectId) ? 1 : 0), 0)
 }
 
 type AutomationShortcut = {
@@ -37,8 +44,20 @@ export function automationShortcuts(rows: SidebarSession[], projectId: string) {
 }
 
 export function isAttentionChat(row: SidebarSession, projectId: string) {
-  return row.isDirectChat && !row.automation && !row.createdBySessionId && !row.parentSessionId
-    && !row.channelAddress && (!row.projectId || row.projectId === projectId)
+  if (!row.isDirectChat || row.automation || row.parentSessionId || row.channelAddress || row.channelSource
+    || row.attentionEligible === false || (row.mode ?? 'session') !== 'session') return false
+  if (row.createdBySessionId === undefined) return !row.projectId || row.projectId === projectId
+  const at = row.lastUserMessageAt
+  return row.attentionEligible === true && !!row.createdBySessionId && row.projectId === projectId
+    && row.sessionId.startsWith('web:chat-') && !row.contextParentSessionId
+    && typeof at === 'string' && at.length === 24 && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at
+}
+
+/** The shared final-reply index also contains agent-only turns and callbacks.
+ * Without turn provenance even a post-admission reply may be unrelated. Keep
+ * human recency, but don't promote those cards or change ordinary read state. */
+export function attentionChatRow(row: SidebarSession): SidebarSession {
+  return row.createdBySessionId ? { ...row, finalReplyTimes: undefined } : row
 }
 
 export type AttentionDirection = {

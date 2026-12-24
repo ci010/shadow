@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="inline">
     <OverlayTransition>
     <div v-if="mode" class="folder-dialog-backdrop" @click.self="close" @keydown="dialogKeydown">
       <section ref="dialog" class="folder-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-dialog-title" tabindex="-1">
@@ -94,7 +94,7 @@ import { isAbsoluteFolderPath, suggestCloneDirectory } from '../folders-sidebar.
 import OverlayTransition from './OverlayTransition.vue'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
 
-const props = defineProps<{ mode: 'open' | 'remote' | 'clone' | null; client: FoldersClient; apiBase?: string }>()
+const props = defineProps<{ mode: 'open' | 'remote' | 'clone' | null; client: FoldersClient; apiBase?: string; inline?: boolean }>()
 const emit = defineEmits<{
   close: []
   registered: [folder: FolderRecord]

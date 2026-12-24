@@ -282,7 +282,12 @@ async function main() {
     assert.equal(await execute(`getComputedStyle(document.querySelector('.skeleton-message i')).animationName`), 'none')
     await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] })
     window.webContents.debugger.detach()
+    await execute(`window.__conversationFixture.unlinkedExecutions = [{ sessionId:'child', label:'Child' }]`)
+    await frame()
+    assert.equal(await execute(`!!document.querySelector('.unlinked-executions')`), false)
     await execute(`window.__showConversation()`)
+    await wait(`!!document.querySelector('.unlinked-executions')`)
+    await execute(`window.__conversationFixture.unlinkedExecutions = []`)
     await wait(`!!document.querySelector('.message-action') && !document.querySelector('.conversation-skeleton')`)
     const previewHeight = await execute(`5 * parseFloat(getComputedStyle(document.querySelector('.message-preview-body')).lineHeight)`)
     const collapsedHeight = await execute(`(() => {

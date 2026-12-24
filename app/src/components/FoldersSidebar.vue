@@ -36,7 +36,7 @@
         <p v-if="sessionsLoading" class="sidebar-note" :class="{ 'rail-note': isRail, 'rail-visually-hidden': sessions.length > 0 }" role="status"><span v-if="isRail" class="i-lucide-loader-circle w-4 h-4" aria-hidden="true" /><span :class="{ 'rail-visually-hidden': isRail }">{{ t('Loading conversations…') }}</span></p>
         <div v-if="sessionsError && !isRail" class="sidebar-error" role="alert"><p>{{ sessionsError }}</p><button class="text-action" @click="$emit('reload')">{{ t('Retry conversations') }}</button></div>
         <HoverInfo v-if="sessionsError && isRail" :text="sessionsError"><template #default="{ triggerProps }"><button class="rail-status-button" v-bind="triggerProps" :aria-label="t('Conversations unavailable. Retry conversations')" @click="$emit('reload')"><span class="i-lucide-circle-alert w-4 h-4" aria-hidden="true" /></button></template></HoverInfo>
-        <FolderSessionList :sessions="recentChats" :session-metadata="sessionMetadata" :depth="0" :rail="isRail" :active-session-id="activeSessionId" :collapsed="collapsed" :stages="stages" :executions-by-owner="executionsByOwner" @select="selectConversation" @delete="$emit('delete', $event)" @toggle="$emit('toggle', $event)" />
+        <FolderSessionList :sessions="recentChats" :pin-project="grouped ? projectId : undefined" :session-metadata="sessionMetadata" :depth="0" :rail="isRail" :active-session-id="activeSessionId" :collapsed="collapsed" :stages="stages" :executions-by-owner="executionsByOwner" @select="selectConversation" @delete="$emit('delete', $event)" @toggle="$emit('toggle', $event)" />
       </section>
       <section v-for="bot in chatGroups.bots" :key="bot.id" class="bot-conversations" :data-bot-id="bot.id">
         <TreeRow :label="bot.label" :title="`${bot.label}\n${bot.connection.label}\n${bot.platform}\n${bot.id}`"
@@ -406,6 +406,9 @@ onUnmounted(() => { window.removeEventListener('storage', refreshDraftActivity);
 .folders-scroll:empty { padding-block: 0; }
 .legacy-chats { display: flow-root; margin-top: var(--sidebar-section-gap); }
 .legacy-chats:first-child { margin-top: 0; }
+@media (hover: hover) and (pointer: fine) and (min-width: 701px) {
+  .legacy-chats :deep(.folder-session-row:not(:hover):not(:focus-within) .edit[aria-pressed=false]) { opacity: 0; }
+}
 .bot-connection { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-inline-start: 6px; flex-shrink: 0; color: var(--c-text-secondary); }
 .bot-connection > span:not(.working-wave) { width: 13px; height: 13px; }
 .bot-connection[data-state="connected"] { color: var(--c-success); }

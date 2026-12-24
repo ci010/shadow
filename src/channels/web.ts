@@ -1,3 +1,4 @@
+import { parseCopilotBackground } from '../shared/copilot-background.ts'
 import { parseInputReferences } from '../shared/input-references.ts'
 import { imageFromBytes, readImage, MAX_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
 import { presenceReportSchema } from '../sessions/presence.ts'
@@ -18,8 +19,8 @@ import { compress } from 'hono/compress'
 import { nativeMediaKind } from '../video/native-media.ts'
 import { hasMediaHeader, MAX_PRIVATE_MEDIA_BYTES, MEDIA_HEADER_BYTES, resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
 import { streamToUploads, sessionWorkspacePath } from '../utils/paths.ts'
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { resolveSessionLocations } from '../sessions/locality.ts'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { localFolderWorkdirRef, resolveSessionLocations } from '../sessions/locality.ts'
 import { resolveNativeVideoPreview } from '../sessions/native-video-preview.ts'
 import { FolderError } from '../folders/registry.ts'
 import { isConfigObject, parseSessionConfigPatch, type SessionConfigPatch } from '../sessions/config-patch.ts'
@@ -63,6 +64,7 @@ function outboundPayload(msg: OutboundMessage) {
   return {
     event: msg.event ?? 'response', content: msg.content, done: msg.done ?? false,
     media: msg.media, usage: msg.usage, toolCall: msg.toolCall,
+    ...(typeof msg.metadata?.mediaSource === 'string' ? { mediaSource: msg.metadata.mediaSource } : {}),
     toolCallId: msg.toolCallId, toolName: msg.toolName,
     responseContext: msg.responseContext,
   }
@@ -531,6 +533,20 @@ export class WebChannel extends AbstractChannel {
       const sessionId = `${this.name}:${chatId}`
       if (!this.canSubmit(sessionId)) return c.json({ error: 'conversation_read_only' }, 403)
       const state = await this.sessionManager?.getSessionState(sessionId)
+      const copilotBackground = parseCopilotBackground(rawBody.copilotBackground)
+      if (rawBody.copilotBackground !== undefined) {
+        if (!copilotBackground || !content?.trim() || content.trimStart().startsWith('/') || retry || delivery
+          || rawBody.references !== undefined || parentChatId || parentSessionId || forkAt !== undefined) {
+          return c.json({ error: 'invalid_copilot_background' }, 400)
+        }
+        const { projectId, folderId, nodeId, workdirId } = copilotBackground
+        if (!state || this.sessionManager?.projectId !== projectId || state.projectId !== projectId
+          || state.folderId !== folderId || state.workdir?.nodeId !== nodeId || state.workdir.workdirId !== workdirId) {
+          return c.json({ error: 'copilot_destination_mismatch' }, 403)
+        }
+        const { workdir } = resolveSessionLocations(this.workspace, state, undefined, this.sessionManager.workdirLookup)
+        if (!workdir.available || workdir.locality !== 'remote') return c.json({ error: 'copilot_destination_unavailable' }, 403)
+      }
       // Parent linkage must exist before admission.
       if (!state) {
         if (parentChatId) {
@@ -567,6 +583,7 @@ export class WebChannel extends AbstractChannel {
             senderName: 'web-user',
             ...(retry ? { retry: true } : { clientDeviceName: this.clientDeviceName?.(c.req.raw) }),
             ...(delivery === 'queue' ? { delivery } : {}),
+            ...(copilotBackground ? { copilotBackground } : {}),
           },
           media,
         )
@@ -754,6 +771,28 @@ export class WebChannel extends AbstractChannel {
         ? relative(mediaRoot, isAbsolute(rawPath) ? rawPath : resolve(locations.sessionDataDir, rawPath))
         : isAbsolute(rawPath) ? relative(mediaRoot, rawPath) : rawPath
       let resolved = await resolveSessionMediaPath(mediaRoot, mediaPath)
+      // Only a direct match against the conversation workdir can become a file
+      // editor. Private uploads and history-authorized outputs below grant one
+      // file, never its directory. File APIs independently authorize every read.
+      if (resolved && explicitSessionId === undefined && existingState && c.req.method === 'HEAD' && c.req.query('canvas') === '1'
+        && /\.html?$/i.test(mediaPath)) {
+        const response = await mediaFileResponse(resolved, c.req.raw)
+        const folderId = existingState.folderId
+        const target = resolve(mediaRoot, mediaPath)
+        const managed = workdir.path === locations.sessionDataDir
+        const upload = !escapesRoot(uploadsRoot, target)
+        // Only canonicalize uploads to relative media paths if they cannot
+        // collide with an identically named file in another workdir.
+        const source = managed ? (upload ? { attachment: true } : { sessionWorkspace: true })
+          : !upload && folderId && workdir.workdir.workdirId === localFolderWorkdirRef(folderId).workdirId ? { folderId } : undefined
+        if (source && response.ok) {
+          const path = relative(workdir.path, target).split(sep).join('/')
+          response.headers.set('X-Shadow-Canvas-File', encodeURIComponent(JSON.stringify({ path, ...source })))
+          response.headers.set('Access-Control-Expose-Headers', 'X-Shadow-Canvas-File')
+          response.headers.set('Cache-Control', 'no-store')
+        }
+        return response
+      }
       if (!resolved && !privateUpload && !isAbsolute(rawPath)) {
         const candidate = resolve(locations.sessionDataDir, rawPath)
         if (!escapesRoot(uploadsRoot, candidate) && await resolveSessionMediaPath(locations.sessionDataDir, 'uploads')) {

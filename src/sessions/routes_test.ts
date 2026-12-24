@@ -1003,3 +1003,23 @@ test('navigation summary exposes touchedFolderIds and invalidates cache when tou
   const secondBody = await second.json() as { sessions: Array<{ sessionId: string; touchedFolderIds?: string[] }> }
   assert.deepEqual(secondBody.sessions[0]?.touchedFolderIds, ['folder-b'])
 })
+
+test('navigation revalidates agent-created attention eligibility independently of admission time', async () => {
+  const state: SessionState = { projectId: 'p', sessionId: 'web:chat-created', segmentIndex: 0,
+    topic: 'Created', createdBySessionId: 'creator', parentSessionId: null }
+  const manager = { projectId: 'p', listSummaryStates: async () => [state], inputs: new Map(),
+    historySessionSummary: SessionManager.prototype.historySessionSummary, getSessionInferenceDefaults: () => null } as unknown as SessionManager
+  const app = new Hono()
+  sessionsApiPlugin(manager)(app)
+  const load = async () => (await (await app.request('/api/sessions/summary?scope=navigation')).json()).sessions[0]
+  assert.equal((await load()).attentionEligible, false)
+  state.lastUserMessageAt = '2025-01-01T01:00:00.000Z'
+  assert.equal((await load()).attentionEligible, true)
+  state.channelBoundary = { bindingId: 'private-channel' } as SessionState['channelBoundary']
+  const blocked = await load()
+  assert.equal(blocked.attentionEligible, false)
+  assert.equal(blocked.lastUserMessageAt, state.lastUserMessageAt)
+  assert.equal(JSON.stringify(blocked).includes('private-channel'), false)
+  delete state.channelBoundary
+  assert.equal((await load()).attentionEligible, true)
+})

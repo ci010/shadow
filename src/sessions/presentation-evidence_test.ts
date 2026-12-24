@@ -49,6 +49,28 @@ for (const [name, Store] of [['JSONL', JsonlSessionStore], ['SQLite', SqliteSess
     assert.equal(busy.partial, true)
     assert.deepEqual(busy.sources.filter(s => s.kind === 'human'), history.sources.filter(s => s.kind === 'human'))
     assert.equal(busy.sources.at(-1)?.text, 'report 99')
+    const at = '2025-01-01T01:00:00.000Z'
+    const takeover = { ...state, createdBySessionId: 'creator', lastUserMessageAt: at }
+    const direct = { sessionId: state.sessionId, id: 'input', at,
+      text: 'human correction\n\n<workflow-reference-context>\nprivate snapshot\n</workflow-reference-context>',
+      profileSource: { channel: 'web', senderId: 'web-user' } }
+    const user = { timestamp: at, role: 'user' as const, content: [
+      { type: 'text' as const, text: '<sender id="web-user" name="web-user" chat="direct" />' },
+      { type: 'text' as const, text: 'rendered context' },
+    ] }
+    await store.appendMessages(physicalSessionId(state, 1), [
+      user, { ...user, direct_input: { ...direct, sessionId: 'other' } },
+      { ...user, direct_input: { ...direct, profileSource: { channel: 'bot', senderId: 'web-user' } } },
+      { ...user, direct_input: { ...direct, profileSource: undefined } },
+      { ...user, direct_input: direct },
+      { timestamp: at, role: 'assistant', content: 'autonomous response', responseContext: {
+        version: 1, turnId: 'after', responseId: 'after:0', userInvolved: true, source: { kind: 'user' } } },
+      { ...user, content: [{ type: 'text', text: '<sender id="worker" source="session" />' }, ...user.content] },
+    ])
+    const recovered = await readPresentationEvidence(store, takeover, new AbortController().signal)
+    assert.deepEqual(recovered.sources, [{ id: 'record:108', sessionId: state.sessionId, physicalId: physicalSessionId(state, 1),
+      at, kind: 'human', text: 'human correction' }])
+    assert.deepEqual((await readPresentationEvidence(store, { ...takeover, lastUserMessageAt: undefined }, new AbortController().signal)).sources, [])
     const aborted = new AbortController(); aborted.abort()
     await assert.rejects(readPresentationEvidence(store, state, aborted.signal))
   } finally { if ('close' in store) store.close() }
@@ -60,6 +82,19 @@ test('only live same-Project direct human roots can enter organization', () => {
   for (const patch of [{ projectId: 'q' }, { sessionId: 'bot:other' }, { mode: 'task' }, { mode: 'call' },
     { parentSessionId: 'other' }, { createdBySessionId: 'other' }, { automation: {} }, { retirement: {} },
     { channelBoundary: {} }, { sessionId: `web:chat-${'a'.repeat(60)}` }]) {
+    assert.equal(isPresentationTopic({ ...state, ...patch } as SessionState, 'p'), false)
+  }
+})
+
+test('creator lineage requires a host admission, never activity, and cannot override isolation', () => {
+  const state: SessionState = { projectId: 'p', sessionId: 'web:chat-one', segmentIndex: 0,
+    createdBySessionId: 'creator', lastUserMessageAt: '2025-01-01T00:00:00.000Z', lastActivityAt: '2025-01-02T00:00:00.000Z' }
+  assert.ok(isPresentationTopic(state, 'p'))
+  assert.equal(isPresentationTopic(state, 'q'), false)
+  for (const patch of [{ lastUserMessageAt: undefined }, { lastUserMessageAt: '2025' }, { lastUserMessageAt: '9999-01-01T00:00:00.000Z' },
+    { sessionId: 'bot:other' }, { mode: 'task' }, { mode: 'call' }, { parentSessionId: 'other' }, { parent: {} },
+    { automation: {} }, { automaticWork: {} }, { channelBoundary: {} }, { channelSource: {} }, { serviceGeneration: 'old' },
+    { retirement: {} }, { agentType: 'work-organizer' }]) {
     assert.equal(isPresentationTopic({ ...state, ...patch } as SessionState, 'p'), false)
   }
 })

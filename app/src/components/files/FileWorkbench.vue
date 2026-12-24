@@ -155,17 +155,18 @@
           <WorkflowManager :api-base="apiBase" :project-id="projectId ?? ''" :active="shown(projectTabKey('workflows'))" />
         </div></EditorViewHost>
 
-        <EditorViewHost v-for="file in tabs.files" :key="`${contextKey}:${fileTabKey(file)}`" :descriptor="descriptor(fileTabKey(file), file.entry.name, fileIcon(file.entry.name))" :selected="tabs.selected === fileTabKey(file)" :active="active">
+        <EditorViewHost v-for="file in tabs.files" :key="`${contextKey}:${fileTabKey(file)}`" :descriptor="descriptor(fileTabKey(file), file.entry.name, fileIcon(file.entry.name))" :initial-side="initialFileSide(file)" :selected="tabs.selected === fileTabKey(file)" :active="active">
         <div :id="panelId(fileTabKey(file))" class="file-document" role="tabpanel" :aria-labelledby="tabId(fileTabKey(file))">
           <FileDiffPreview v-if="(sessionId || folderId) && file.view === 'diff'" :api-base="apiBase" :session-id="file.source?.sessionId ?? sessionId" :folder-id="file.source ? file.source.folderId : folderId" :session-workspace="file.source?.sessionWorkspace"
             :path="file.path" :active="shown(fileTabKey(file))" :selection-active="focused(fileTabKey(file))"
             :can-quote="canQuote" :revision="diffGitRevision" @quote="emit('quote', $event)" @open-source="openFile({ path: file.path, entry: file.entry, source: file.source })" />
           <FilePreviewModal v-else-if="sessionId || folderId" :ref="value => setFilePreview(fileTabKey(file), value)" inline :api-base="apiBase" :session-id="file.source?.sessionId ?? sessionId" :folder-id="file.source ? file.source.folderId : folderId" :session-workspace="file.source?.sessionWorkspace"
-            :remote="file.source?.sessionWorkspace ? false : (file.source?.remote ?? remote)"
+            :attachment-url="file.attachmentPath ? buildMediaUrl(apiBase, file.source?.sessionId ?? sessionId, file.attachmentPath) ?? undefined : undefined"
+            :remote="file.attachmentPath || file.source?.sessionWorkspace ? false : (file.source?.remote ?? remote)"
             :context-key="contextKey" @image-context="emit('image-context', $event)" @image-busy="emit('image-busy', $event)"
             :active="shown(fileTabKey(file))" :selection-active="focused(fileTabKey(file))" :can-quote="canQuote"
             :entry="file.entry" :dir="file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''"
-            @quote="emit('quote', $event)" @close="closeFile(fileTabKey(file))" />
+            @quote="quoteFile(file, $event)" @close="closeFile(fileTabKey(file))" />
         </div></EditorViewHost>
       </div>
     </div>
@@ -184,6 +185,7 @@ import FilePreviewModal from './FilePreviewModal.vue'
 import FileDiffPreview from './FileDiffPreview.vue'
 import { isPermanentDocumentTab } from '../../file-workbench.ts'
 import { fileIcon } from '../../file-icons.ts'
+import { buildMediaUrl } from '../../media-url.ts'
 import HoverInfo from '../HoverInfo.vue'
 import OverlayTransition from '../OverlayTransition.vue'
 import KnowledgeView from '../KnowledgeView.vue'
@@ -257,6 +259,9 @@ function editorId(key: string) {
   const file = tabs.value.files.find(file => fileTabKey(file) === key)
   if (file) {
     const source = file.source?.sessionWorkspace ? ['session', file.source.sessionId ?? props.sessionId ?? props.contextKey] : ['folder', file.source?.folderId ?? props.folderId ?? props.sessionId]
+    // A Canvas has a live document and a quote destination. Two conversations
+    // about one folder file must not share a frame or write to each other's draft.
+    if (isHtml(file)) return JSON.stringify([props.projectId, 'canvas', props.sessionId || props.contextKey, source, key])
     return JSON.stringify([props.projectId, 'file', source, key])
   }
   return `${owner || id}:${key}`
@@ -374,9 +379,26 @@ defineExpose({
   showConversation: () => selectTab(''),
   openLinkedFile,
 })
+function isHtml(file: OpenFile) { return !file.view && !file.entry.archive && /^\.html?$/i.test(file.entry.ext) }
+function initialFileSide(file: OpenFile) {
+  if (!groups || !isHtml(file)) return 'left'
+  const conversation = groups.side(editorId('')) ?? 'left'
+  const other = conversation === 'left' ? 'right' : 'left'
+  const split = groups.state(props.projectId ?? '')[other].length > 0
+  return !mobileLayout.value && (split || width.value >= 900) ? other : conversation
+}
+async function quoteFile(file: OpenFile, text: string) {
+  if (isHtml(file) && !shown('')) {
+    selectTab('')
+    await nextTick()
+  }
+  emit('quote', text)
+}
 function openLinkedFile(file: OpenFile) {
-  fileSpace.value = file.source?.sessionWorkspace ? 'session' : props.folderId ? 'project' : 'session'
   openFile(file.source ? file : { ...file, source: props.folderId ? { folderId: props.folderId } : { sessionWorkspace: true } })
+  // Do not pull the explorer open over the conversation or the rendered page.
+  if (isHtml(file)) return
+  fileSpace.value = file.source?.sessionWorkspace ? 'session' : props.folderId ? 'project' : 'session'
   revealVersion.value++
   if (wide.value && explorerAvailable.value) {
     if (props.remote) remoteExpanded.value = true

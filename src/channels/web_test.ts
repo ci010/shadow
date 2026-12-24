@@ -78,8 +78,10 @@ test('live event envelopes and parallel tool IDs are forwarded only to the ownin
     }
     const responseContext = createResponseContext('turn', { kind: 'session', sessionId: 'web:peer' }, 'session', 'web')
     bus.emit('message.outbound', { event: 'response', channel: 'web', chatId: 'owner',
-      content: 'Exact final result', media: ['report.txt'], responseContext, done: true })
+      content: 'Exact final result', media: ['report.txt'], responseContext, done: true,
+      metadata: { mediaSource: 'MEDIA:report.txt\nExact final result' } })
     const payload = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    assert.equal(payload.mediaSource, 'MEDIA:report.txt\nExact final result')
     assert.deepEqual(payload.responseContext, responseContext)
     assert.equal(payload.content, 'Exact final result')
     assert.deepEqual(payload.media, ['report.txt'])
@@ -445,6 +447,30 @@ test('web media rejects links that escape the session workdir', async () => {
   }
 })
 
+test('HTML Canvas maps only authorized workdir files, not single-file private uploads', async t => {
+  const workspace = await createTempWorkspace()
+  t.after(() => rm(workspace, { recursive: true }))
+  const folder = join(workspace, 'project')
+  const uploads = join(sessionWorkspacePath(workspace, 'web:owner'), 'uploads')
+  await mkdir(folder)
+  await mkdir(uploads, { recursive: true })
+  await writeFile(join(folder, '探针 #2.HTM'), '<p>local</p>')
+  await writeFile(join(uploads, 'paper.html'), '<p>private</p>')
+  const { app, channel } = await createWebApp(workspace, sessionId => ({
+    sessionId, folderId: 'f', workdir: localFolderWorkdirRef('f'),
+  }), () => ({ node: 'online', workdir: { online: true, path: folder } }))
+  t.after(() => channel.stop())
+  const head = (path: string) => app.request(`/api/media?canvas=1&chatId=owner&path=${encodeURIComponent(path)}`, { method: 'HEAD' })
+  const local = await head(join(folder, '探针 #2.HTM'))
+  assert.equal(local.headers.get('Access-Control-Expose-Headers'), 'X-Shadow-Canvas-File')
+  assert.deepEqual(JSON.parse(decodeURIComponent(local.headers.get('X-Shadow-Canvas-File')!)), { path: '探针 #2.HTM', folderId: 'f' })
+  for (const path of ['uploads/paper.html', join(uploads, 'paper.html')]) {
+    const upload = await head(path)
+    assert.equal(upload.status, 200)
+    assert.equal(upload.headers.get('X-Shadow-Canvas-File'), null)
+  }
+})
+
 test('generated absolute workdir attachments use inherited ownership, not arbitrary sibling sessions', async () => {
   const workspace = await createTempWorkspace()
   const file = join(sessionWorkspacePath(workspace, 'web:owner'), 'runs', 'review notes', 'report.html')
@@ -460,6 +486,23 @@ test('generated absolute workdir attachments use inherited ownership, not arbitr
       assert.match(response.headers.get('Content-Disposition')!, /^attachment;/)
       assert.equal(await response.text(), method === 'HEAD' ? '' : '<html>Generated report</html>')
     }
+    const upload = join(sessionWorkspacePath(workspace, 'web:owner'), 'uploads', 'report.htm')
+    await mkdir(join(upload, '..'), { recursive: true })
+    await writeFile(upload, '<p>uploaded</p>')
+    for (const path of [upload, 'uploads/report.htm']) {
+      const metadata = await app.request(`/api/media?chatId=child&canvas=1&path=${encodeURIComponent(path)}`, { method: 'HEAD' })
+      assert.deepEqual(JSON.parse(decodeURIComponent(metadata.headers.get('X-Shadow-Canvas-File')!)), {
+        attachment: true, path: 'uploads/report.htm',
+      })
+    }
+    for (const path of [file, 'runs/review notes/report.html']) {
+      const metadata = await app.request(`/api/media?chatId=child&canvas=1&path=${encodeURIComponent(path)}`, { method: 'HEAD' })
+      assert.deepEqual(JSON.parse(decodeURIComponent(metadata.headers.get('X-Shadow-Canvas-File')!)), {
+        sessionWorkspace: true, path: 'runs/review notes/report.html',
+      })
+      assert.equal(await metadata.text(), '')
+    }
+    assert.equal((await app.request(`/api/media?chatId=sibling&canvas=1&path=${encodeURIComponent(file)}`, { method: 'HEAD' })).status, 404)
     assert.equal((await app.request(`/api/media?chatId=sibling&path=${encodeURIComponent(file)}`)).status, 404)
     assert.equal((await app.request(`/api/media?sessionId=web%3Achild&path=${encodeURIComponent(file)}`)).status, 404)
     const ranged = await app.request(`/api/media?chatId=child&path=${encodeURIComponent(file)}`, { headers: { Range: 'bytes=0-5' } })

@@ -105,7 +105,9 @@ its session-aware asset resolution, file preview and authorized download behavio
 Missing, malformed or unsupported metadata stays text; code examples stay code.
 Repeated identical history image data can share the existing deduplicated preview.
 
-Old prose, MEDIA markers and file annotations keep their existing compatibility.
+Assistant MEDIA directives render in Markdown reading order, both from the Web
+response's optional `mediaSource` and from stored source text. Attachments without
+positions (including older text-plus-media events) follow the body.
 No stored history is rewritten. Retry already resends the original text/media
 without appending another reference block. New references are not reconstructed
 from stale drafts. This change is scoped to the Web composer, not a rewrite of

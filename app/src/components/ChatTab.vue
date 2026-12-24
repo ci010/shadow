@@ -124,7 +124,7 @@
           <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
           <p v-if="embedded && sessionsError" class="composer-error" role="alert">{{ sessionsError }}</p>
           <p v-if="composerError && (viewingPhysicalId || !isDirectChat)" class="composer-error" role="alert">{{ composerError }}</p>
-          <details v-if="unlinkedExecutions.length" class="unlinked-executions history-disclosure">
+          <details v-if="(!loadingHistory || messages.length > 0) && unlinkedExecutions.length" class="unlinked-executions history-disclosure">
             <summary><span class="history-chevron i-lucide-chevron-right" aria-hidden="true" /><span>{{ t('Other execution traces') }}</span><span class="history-count">{{ unlinkedExecutions.length }}</span></summary>
             <div class="history-executions">
               <p>{{ t('These executions have no matching tool call in this loaded history.') }}</p>
@@ -217,14 +217,16 @@
               <GenerationPreview v-if="msg.liveView === 'draft'" :feed="generationFeed" />
               <template v-else>
               <div v-if="!msg.sessionSource && msg.role === 'user' && msg.senderName" class="chat-sender">{{ msg.senderName }}</div>
-              <MarkdownContent v-if="msg.attachmentBody.text" class="chat-content prose" :text="msg.attachmentBody.text" :render-content="renderMarkdown" />
+              <template v-for="(part, partIndex) in msg.attachmentBody.parts ?? [msg.attachmentBody]" :key="partIndex">
+                <MarkdownContent v-if="part.text" class="chat-content prose" :text="part.text" :render-content="renderMarkdown" />
+                <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
+              </template>
               <div
                 v-if="memberWritable && isDirectChat && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
               </div>
-              <MessageAttachments :paths="msg.attachmentBody.paths"               :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               <div
                 v-if="memberWritable && followUpOptions(msg)"
                 class="ask-options"
@@ -585,6 +587,7 @@ import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.t
 import { mergeInputDelivery } from '../chat-input-delivery.ts'
 import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
+import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
@@ -1709,7 +1712,7 @@ function autoResize() {
  * LLM sees on each turn without scrolling through chat history.
  */
 const compactionSummary = computed(() => {
-  for (const msg of messages.value) {
+  for (const msg of messages.value.slice(timelinePrefixLength.value)) {
     if (msg.isSummary && msg.content) return msg.content
   }
   return ''
@@ -1824,6 +1827,7 @@ interface ChatMsg {
   toolCall?: { name: string; arguments: Record<string, unknown> }
   usage?: CostUsage & { promptTokens: number; completionTokens: number; totalTokens: number }
   media?: string[]
+  attachmentBody?: ReturnType<typeof messageAttachments>
   options?: string[]
   /** Round-trippable reasoning (DeepSeek). */
   reasoningContent?: string
@@ -1906,7 +1910,7 @@ function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physi
     if (container && retained && historyBrowsing.value) container.scrollTop += retained.getBoundingClientRect().top - anchorTop
   })
 }
-async function prependOlderSegment(): Promise<void> {
+async function prependOlderSegment(mode: 'browse' | 'opening' = 'browse'): Promise<void> {
   if (!canLoadOlder.value || loadingHistory.value || historyRequest) return
   if (currentHistoryStart.value > 0) {
     browseHistory()
@@ -1921,19 +1925,23 @@ async function prependOlderSegment(): Promise<void> {
   historyRequest = controller
   loadingHistory.value = true
   const container = messagesContainer.value
-  browseHistory()
+  if (mode === 'browse') browseHistory()
   try {
     const res = await chatResources.readDocument(buildUrl(`/api/sessions/${encodeURIComponent(id)}`, { display: 'true' }), chatReadScope(), AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), 'physical-history-v1')
     if (!res.ok) throw new Error(t('Could not load this historical segment. Refresh to retry.'))
     const data = await res.json()
     if (controller.signal.aborted) return
     const segment = { id, previousId: data.previousPhysicalId ?? null, messages: tagTimelineMessages(mergeCommandResults(collapseHistory(data.messages ?? []), data.commandResults)), decisions: [] }
-    const restore = container ? captureHistoryScroll(container, false) : undefined
+    const restore = mode === 'browse' && container ? captureHistoryScroll(container, false) : undefined
     olderSegments.value = [segment, ...olderSegments.value]
     const expanded = [...expandedThinking]
     expandedThinking.clear()
     expanded.forEach(index => expandedThinking.add(index + segment.messages.length))
     messages.value = [...segment.messages, ...tagTimelineMessages(messages.value)]
+    if (mode === 'opening') {
+      scrollToBottom()
+      return
+    }
     composerError.value = ''
     await nextTick()
     // Retain the old row across any newly inserted boundary on this first
@@ -1971,7 +1979,7 @@ function returnToLatest(): void {
 }
 
 const displayMessages = computed(() => messages.value.map(msg => ({
-  ...msg, attachmentBody: messageAttachments(msg.content, msg.media),
+  ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant'),
 })))
 
 const inlineExecutions = computed(() => inlineExecutionMessages(
@@ -2146,7 +2154,7 @@ const presentationRows = computed(() => {
   const tail: typeof rows = []
   function append(liveView: ChatMsg['liveView'], timelineKey: string, text = '', paths: string[] = []) {
     tail.push({ idx: displayMessages.value.length + tail.length, msg: {
-      role: 'assistant', content: text, liveView, timelineKey, attachmentBody: { text, paths },
+      role: 'assistant', content: text, liveView, timelineKey, attachmentBody: messageAttachments(text, paths, true),
       ...(liveView === 'stream' ? { timestamp: streamTimestamp.value } : {}),
     } })
   }
@@ -2304,11 +2312,12 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
           const rawText = rawTextContent(cur)
           const rawMedia = rawMediaContent(cur)
           if (rawText) {
-            const { text, paths: media, options } = messageAttachments(rawText)
-            const entry: ChatMsg = { role: 'assistant', content: text, timestamp: cur.timestamp,
+            const attachmentBody = messageAttachments(rawText, rawMedia, true)
+            const { text, paths: media, options } = attachmentBody
+            const entry: ChatMsg = { role: 'assistant', content: text, attachmentBody, timestamp: cur.timestamp,
               responseContext: parseResponseContext(cur.responseContext) }
             if (cur.usage) entry.usage = cur.usage
-            if (media.length > 0 || rawMedia.length > 0) entry.media = [...media, ...rawMedia]
+            if (media.length) entry.media = media
             if (options?.length) entry.options = options
             if (cur.reasoning_content) entry.reasoningContent = cur.reasoning_content
             if (cur.reasoning_text) entry.reasoningText = cur.reasoning_text
@@ -2987,7 +2996,10 @@ function canReplaceSidebarTab(): boolean {
 }
 /** Transfer once into the selected empty composer. From this point the normal
  * send path owns uploads, first-session allocation, retry and unsent recovery. */
-function submitFirstMessage({ text, files, folderId, settings }: import('../compose-first.ts').FirstMessage): boolean {
+function submitFirstMessage({ text, files, folderId, settings, copilotBackground }: import('../compose-first.ts').FirstMessage): boolean {
+  if (copilotBackground && (copilotBackground.projectId !== (props.projectId || liveProjectId(props.apiBase))
+    || copilotBackground.folderId !== folderId || copilotBackground.nodeId !== draftRemote.value?.nodeId
+    || copilotBackground.workdirId !== draftRemote.value?.workdirId || text.trimStart().startsWith('/'))) return false
   if (disposed || !props.managed || !props.selectedOwner || !paneActive.value || props.embedded || props.inspection
     || props.sessionId || !isReusableEmptyDraft() || draft.value.folder?.id !== folderId
     || (draftRemote.value && !folderId) || answeringQuestion.value || awaitingAskSnapshot.value || isExecution.value
@@ -3013,7 +3025,7 @@ function submitFirstMessage({ text, files, folderId, settings }: import('../comp
   modelOverride.value = settings.model || ''
   inputText.value = text
   pendingAttachments.value = attachments
-  void sendMessage(undefined, { composeFirst: true })
+  void sendMessage(undefined, { composeFirst: true, copilotBackground })
   return true
 }
 
@@ -3096,7 +3108,9 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     followBottom = from === undefined && (!container || container.scrollHeight - container.scrollTop - container.clientHeight < 32)
     const pending = delivery?.map(({ status, ...entry }): ChatMsg => ({ role: 'user', ...entry, delivery: status }))
     const previous = viewingPhysicalId.value ? [] : messages.value.slice(timelinePrefixLength.value)
-    let history = mergeCommandResults(collapseHistory(data.history ?? []), data.commandResults)
+    const persisted = collapseHistory(data.history ?? [])
+    if (!props.embedded && activeSessionId.value === sessionId) attentionHistory(props.apiBase, props.projectId || liveProjectId(props.apiBase), sessionId, persisted)
+    let history = mergeCommandResults(persisted, data.commandResults)
     if (physicalIdBefore && data.currentPhysicalId === physicalIdBefore) {
       // An older-page read must not discard live rows delivered after the
       // server built its snapshot. Retain only stable IDs absent from history.
@@ -3333,7 +3347,7 @@ function searchVisibilityChanged(value: boolean) {
   if (!value) searchSegments = []
 }
 function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
-  const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: messageAttachments(msg.content, msg.media) }))
+  const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant') }))
   const executions = inlineExecutionMessages(displayed, allSessions.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
@@ -3675,6 +3689,7 @@ interface StreamPayload {
   event?: 'response' | 'tool_call' | 'tool_result' | 'session_message' | 'turn_finished' | 'command_result'
   receipt?: CommandReceipt
   content?: string
+  mediaSource?: string
   done?: boolean
   media?: string[]
   usage?: CostUsage & { promptTokens: number; completionTokens: number; totalTokens: number }
@@ -3689,6 +3704,7 @@ function isStreamPayload(value: unknown): value is StreamPayload {
   if (!isRecord(value)
     || (value.event !== undefined && !['response', 'tool_call', 'tool_result', 'session_message', 'turn_finished', 'command_result'].includes(String(value.event)))
     || (value.content !== undefined && typeof value.content !== 'string')
+    || (value.mediaSource !== undefined && typeof value.mediaSource !== 'string')
     || (value.done !== undefined && typeof value.done !== 'boolean')
     || (value.media !== undefined && (!Array.isArray(value.media) || !value.media.every(item => typeof item === 'string')))
     || (value.toolCallId !== undefined && typeof value.toolCallId !== 'string')
@@ -3771,9 +3787,10 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
       state.timestamp ??= new Date().toISOString()
       streamTimestamp.value = state.timestamp
     }
-    if (payload.content) {
+    const source = payload.mediaSource ?? payload.content
+    if (source) {
       state.timestamp ??= new Date().toISOString()
-      state.accumulated += payload.content
+      state.accumulated += source
       streamContent.value = state.accumulated
       streamTimestamp.value = state.timestamp
       scrollToBottom()
@@ -3793,8 +3810,9 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
 
 function flushStreamResponse(state: StreamState, usage?: ChatMsg['usage']) {
   if (state.accumulated || state.media?.length || usage) {
-    const { text, paths, options } = messageAttachments(state.accumulated, state.media)
-    messages.value.push({ role: 'assistant', content: text, timestamp: state.timestamp, timelineKey: streamTimelineKey.value,
+    const attachmentBody = messageAttachments(state.accumulated, state.media, true)
+    const { text, paths, options } = attachmentBody
+    messages.value.push({ role: 'assistant', content: text, attachmentBody, timestamp: state.timestamp, timelineKey: streamTimelineKey.value,
       responseContext: state.responseContext, ...(usage ? { usage } : {}), ...(paths.length ? { media: paths } : {}), ...(options?.length ? { options } : {}) })
   }
   state.accumulated = ''
@@ -3827,6 +3845,7 @@ function acceptTranscript(text: string, autoSend: boolean) {
 
 async function sendMessage(overrideContent?: string, opts?: {
   composeFirst?: boolean
+  copilotBackground?: import('../compose-first.ts').FirstMessage['copilotBackground']
   queue?: boolean
   parentSessionId?: string
   retry?: boolean
@@ -3904,6 +3923,8 @@ async function sendMessage(overrideContent?: string, opts?: {
   const captureDraftKey = gltfDraftKey.value
   const captureApiBase = props.apiBase
   const captureProjectId = props.projectId || liveProjectId(captureApiBase)
+  const confirmResume = !startingDraft && !retry && !isCommand && !props.embedded && paneActive.value && !viewingPhysicalId.value
+    ? attentionSubmission(captureApiBase, captureProjectId, activeSessionId.value) : undefined
   preparingSend.value = startingDraft
   composerError.value = ''
   let accepted = false
@@ -3990,6 +4011,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       if (uploadedMedia.length > 0) payload.media = uploadedMedia
     } else {
       payload.content = messageContent
+      if (opts?.copilotBackground) payload.copilotBackground = opts.copilotBackground
       if (references.length) payload.references = references
       if (uploadedMedia.length > 0) payload.media = uploadedMedia
       if (!isCommand) {
@@ -4032,6 +4054,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
+    if (!admission.commandReceipt && generation === sessionSelectionGeneration) confirmResume?.(admission.requestId)
     if (!retry) referenceDraft.admitted(referenceDraftKey, references)
     if (sentOtioReferences.length) otioReferenceDraft.remove(referenceDraftKey, new Set(sentOtioReferences.map(item => item.key)))
     if (sentGltfReferences.length) gltfReferenceDraft.remove(referenceDraftKey, new Set(sentGltfReferences.map(item => item.key)))
@@ -4068,6 +4091,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (failedMessage && !accepted) failedMessage.delivery = rejected ? 'failed' : 'unconfirmed'
     if (isCommand || followUp || !activeSessionId.value || !messageAdded || rejected || optimisticMessage) {
       composerError.value = err instanceof Error ? err.message : t('Could not start the conversation. Retry.')
+      if (opts?.copilotBackground && !accepted) composerError.value += ' ' + t('Copilot background was not confirmed. Check the conversation history before trying again from Imports.')
     } else {
       messages.value.push({ role: 'assistant', content: t('Error: {err}', { err: err }), isError: true, timestamp: new Date().toISOString() })
     }
@@ -4154,7 +4178,18 @@ watch([opening, canReadReplies, () => !!activeSession.value, messagesContainer, 
   if (!container || !canReadReplies.value || !activeSession.value || searchOpen.value || viewingPhysicalId.value) return
   if (opening.value === 'pending') {
     const first = unreadCount.value ? pendingReads.value.keys().next().value : undefined
-    if (!first) { takeOverReading(); return }
+    if (!first) {
+      if (historyRequest || loadingHistory.value) return
+      takeOverReading()
+      // A fresh compact/handoff can contain only context and runtime events.
+      // Fetch one predecessor, without entering manual history browsing.
+      if (!historyBrowsing.value && !olderSegments.value.length && currentHistoryStart.value === 0
+        && messages.value.some(msg => msg.isSummary)
+        && messages.value.every(msg => msg.isSummary || msg.isSystemEvent)) {
+        void prependOlderSegment('opening')
+      }
+      return
+    }
     unreadBoundary.value = first
     browseHistory()
     opening.value = 'seeking'

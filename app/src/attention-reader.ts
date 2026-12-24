@@ -5,7 +5,7 @@ import { projectBase } from './api-url.ts'
 import { createSnapshot, type ProjectLiveState } from './project-live-state.ts'
 import { projectJson } from './projects.ts'
 import { affectsSessionResource } from './session-invalidation.ts'
-import { automationShortcuts, isAttentionChat } from './sidebar-attention.ts'
+import { attentionChatRow, automationShortcuts, isAttentionChat } from './sidebar-attention.ts'
 import { activeSubagentsByOwner } from './subagent-executions.ts'
 import { sessionListMetadata } from './session-list-metadata.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
@@ -40,7 +40,7 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
   const automations = computed(() => automationShortcuts(rows.value, projectId))
   const chats = computed(() => new Map(rows.value
     .filter(row => isAttentionChat(row, projectId))
-    .map(row => [row.sessionId, row])))
+    .map(row => [row.sessionId, attentionChatRow(row)])))
   const waiting = computed(() => {
     const activity = lease.activity.state
     if (activity.error || lease.sessions.state.error) return []

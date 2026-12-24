@@ -155,6 +155,10 @@ conversation WS snapshot after its recent history tail has been consumed.
 Delivery invalidation, reset, failed refresh or disconnection requires recovery;
 a recent tail never replaces an expanded window or a selected physical segment.
 Small conditional history responses for an expanded window remain expected.
+When a conversation opens with only a compaction or handoff summary and
+optional system events, ChatTab loads one preceding physical segment over
+HTTP and follows the latest messages. Unread positioning takes precedence;
+further history remains available through normal paging.
 
 ## SSE endpoint
 

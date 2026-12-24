@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { basename, dirname, extname, relative, resolve, sep } from 'node:path'
 import type { Context } from 'hono'
 import { MIME_BY_EXT } from './local-files.ts'
+import { canvasInspector } from '../shared/html-canvas.ts'
 
 const TTL = 5 * 60_000
 const MAX_LEASES = 128
@@ -94,6 +95,9 @@ export class HtmlPreviewLeases {
         }
         if (this.leases.get(match[1]!) !== lease || lease.owner?.aborted || lease.expires <= this.now()) return deny()
         const assets = `${lease.publicBase}/api/html-preview/${match[1]}/`
+        if (bytes && url.searchParams.get('canvas') === '1' && /\.html?$/i.test(target)) {
+          bytes = Buffer.concat([bytes, Buffer.from(canvasInspector)])
+        }
         return new Response(bytes, { headers: {
           'Content-Type': MIME_BY_EXT[extname(target).toLowerCase()] ?? 'application/octet-stream',
           'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',

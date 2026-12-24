@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { automationShortcuts, isAttentionChat, projectUnreadCount, rankAttention, resumeChats } from './sidebar-attention.ts'
+import { parseSessionSummary } from './session-summary-snapshot.ts'
+import { attentionChatRow, automationShortcuts, isAttentionChat, projectUnreadCount, rankAttention, resumeChats } from './sidebar-attention.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
 
 const time = (day: number, hour = 12) => Date.UTC(2026, 0, day, hour)
@@ -146,4 +147,27 @@ test('automation shortcuts count unread runs per project and job without joining
   assert.equal(projectUnreadCount([...rows, chat], 'q'), 1)
   assert.deepEqual(resumeChats([...shortcuts, other!, { projectId: 'p', sessionId: chat.sessionId, latestUnreadAt: at(9) }], time(10), 1)
     .map(row => row.sessionId), [chat.sessionId, 'cron:5', 'cron:4', 'cron:3'])
+})
+
+test('only host-confirmed independent Web takeovers resume; agent replies never drive attention', () => {
+  const at = (day: number) => new Date(time(day)).toISOString()
+  const wire = { sessionId: 'web:chat-created', mode: 'session', parentSessionId: null, createdBySessionId: 'creator',
+    lastUserMessageAt: at(5), lastActivityAt: at(14), finalReplyTimes: [at(3), at(10)] }
+  const parse = (attentionEligible?: unknown) => parseSessionSummary({ sessions: [{ ...wire, attentionEligible }] }, 'p')[0]!
+  const row = parse(true)
+  assert.equal(isAttentionChat(row, 'p'), true)
+  assert.equal(isAttentionChat(row, 'q'), false)
+  for (const flag of [false, undefined, 'true', 1]) assert.equal(isAttentionChat(parse(flag), 'p'), false)
+  for (const patch of [{ mode: 'task' }, { mode: 'call' }, { automation: {} }, { parentSessionId: 'parent' },
+    { channelAddress: {} }, { channelSource: {} }, { projectId: undefined }, { lastUserMessageAt: undefined },
+    { lastUserMessageAt: '2026' }, { sessionId: 'other' }]) {
+    assert.equal(isAttentionChat({ ...row, ...patch } as SidebarSession, 'p'), false)
+  }
+  const chat = attentionChatRow(row)
+  assert.equal(chat.finalReplyTimes, undefined)
+  assert.deepEqual(row.finalReplyTimes, wire.finalReplyTimes)
+  assert.equal(projectUnreadCount([row], 'p'), 0)
+  const candidate = { ...chat, projectId: 'p' }
+  assert.deepEqual(resumeChats([candidate], time(6)), [candidate])
+  assert.deepEqual(resumeChats([candidate], time(14)), [])
 })

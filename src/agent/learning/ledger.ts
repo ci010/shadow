@@ -1,5 +1,7 @@
 import { checkpoint, attestedDispositions, prepareCheckpoint, remaining } from './encapsulation.ts'
 import { MaintenanceGate } from './maintenance-gate.ts'
+import { encapsulationProfile } from './encapsulation-profile.ts'
+import type { EncapsulationWindow } from '../../cron/profile.ts'
 import { mediaReview } from './media-gaps.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { correctionRequest, correctionRecovery, type CorrectionRequest } from './recovery.ts'
@@ -194,6 +196,10 @@ export class LearningLedger {
         && batch.events.some(event => event.id === log.id && isDeepStrictEqual(event, log))
     })
   }
+  private lastDiscovery?: { at: string; eligible: number; offered: number }
+  profileEncapsulation(window: EncapsulationWindow, readBetween: (entry: string, fromDay: string, untilDay: string) => boolean, complete: boolean) {
+    return { ...encapsulationProfile(this.state.batches, window, readBetween, complete), lastDiscovery: this.lastDiscovery }
+  }
   profileBatches(pipeline: Pipeline) {
     return this.state.batches.filter(batch => batch.pipeline === pipeline && !batch.excluded).map(batch => ({
       createdAt: batch.createdAt, attempts: [...batch.attempts], state: batch.state, parked: this.parked(batch),
@@ -275,15 +281,24 @@ export class LearningLedger {
   logsFor(pipeline: 'encapsulator' | 'soulReflector', retained: LearningLog[] = []): LearningLog[] {
     const consumed = new Set([...this.state.consumed[pipeline], ...this.state.batches
       .filter(batch => batch.pipeline === pipeline && batch.state !== 'done' && !batch.excluded).flatMap(batch => batch.inputEvents.map(log => log.id))])
-    const candidates = [...this.state.batches.filter(batch => batch.pipeline === 'reflector' && batch.state === 'done')
-      .flatMap(batch => batch.events), ...retained.filter(log => !this.state.batches.some(batch =>
-        batch.events.some(known => known.id === log.id)))]
+    const candidates: LearningLog[] = []
+    const known = retained.length ? new Set<string>() : undefined
+    for (const batch of this.state.batches) {
+      if (known) for (const event of batch.events) known.add(event.id)
+      if (batch.pipeline === 'reflector' && batch.state === 'done') candidates.push(...batch.events)
+    }
+    for (const log of retained) if (!known?.has(log.id)) candidates.push(log)
     const seen = new Set(consumed)
-    return structuredClone(candidates.filter(log => {
+    const eligible = candidates.filter(log => {
       if (seen.has(log.id) || this.retiredDocumentReference(log)) return false
       seen.add(log.id)
       return true
-    }).slice(0, pipeline === 'encapsulator' ? 8 : 40))
+    })
+    const offered = eligible.slice(0, pipeline === 'encapsulator' ? 8 : 40)
+    // This is the latest pre-selection inventory, not proof of a new batch:
+    // selection can still prefer a pending retry. Never rescan Wiki for stats.
+    if (pipeline === 'encapsulator') this.lastDiscovery = { at: new Date().toISOString(), eligible: eligible.length, offered: offered.length }
+    return structuredClone(offered)
   }
   create(pipeline: Pipeline, sources: LearningSource[], inputEvents: LearningLog[]): LearningBatch {
     if (inputEvents.some(log => this.retiredDocumentReference(log))) throw new Error('Retired document references cannot enter a new learning batch')

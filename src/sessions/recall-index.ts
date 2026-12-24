@@ -20,6 +20,18 @@ export class RecallIndex {
       CREATE TABLE IF NOT EXISTS memory_recall_v2 (day TEXT NOT NULL, entry TEXT NOT NULL, source TEXT NOT NULL,
         reads INTEGER NOT NULL, PRIMARY KEY(day,entry,source));
       CREATE TABLE IF NOT EXISTS recall_cursor (id INTEGER PRIMARY KEY CHECK(id=1), offset INTEGER NOT NULL);`)
+    // Upgrade once: replay the metadata journal, not sessions. Existing lifetime
+    // counters retain their own event guard; day evidence has an independent key.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_read_day'").get()) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.exec(`CREATE TABLE skill_read_day (entry TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(entry,day)) WITHOUT ROWID;
+          DELETE FROM recall_cursor; COMMIT`)
+      } catch (error) { db.exec('ROLLBACK'); throw error }
+    }
+  }
+  skillReadBetween(entry: string, fromDay: string, untilDay: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM skill_read_day WHERE entry=? AND day>=? AND day<? LIMIT 1').get(entry, fromDay, untilDay)
   }
   record(entry: string, source: Kind, origin: RecallOrigin = 'unknown') {
     const event: Event = { id: randomUUID(), entry, source, version: 2, origin, day: new Date().toISOString().slice(0, 10) }
@@ -30,6 +42,11 @@ export class RecallIndex {
   private apply(event: Event) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      if (event.version === 2 && event.origin === 'conversation' && event.source === 'skill'
+        && /^\d{4}-\d{2}-\d{2}$/.test(event.day) && Number.isFinite(Date.parse(event.day))
+        && new Date(event.day).toISOString().startsWith(event.day)) {
+        this.db.prepare('INSERT OR IGNORE INTO skill_read_day VALUES (?,?)').run(event.entry, event.day)
+      }
       if (this.db.prepare('INSERT OR IGNORE INTO recall_event VALUES (?)').run(event.id).changes) {
         const suffix = event.version === 2 && event.origin === 'conversation' ? '_v2' : ''
         // Legacy/unknown records remain available in the original tables, never in the corrected projection.

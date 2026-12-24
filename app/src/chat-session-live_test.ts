@@ -303,6 +303,22 @@ for (const source of [
   assert.equal(state.inputText, 'Keep this exact unsent draft')
 })
 
+test('Web responses and history preserve MEDIA placement between Markdown sections', t => {
+  const state = fixture(t).mount('a').state()
+  state.messages = []
+  const mediaSource = '## Settings\n\nMEDIA:/a b.png\n\nNext\nMEDIA:b.png\nEnd\nOPTION: Continue'
+  state.applyStreamPayload({ event: 'response', content: '## Settings\n\n\n\nNext\n\nEnd\nOPTION: Continue',
+    mediaSource, media: ['/a b.png', 'b.png'], done: true }, { accumulated: '' })
+  const history = state.collapseHistory([{ role: 'assistant', content: mediaSource }])
+  for (const msg of [state.messages[0], history[0]]) {
+    assert.deepEqual(msg.attachmentBody.parts, [
+      { text: '## Settings', paths: ['/a b.png'] }, { text: 'Next', paths: ['b.png'] }, { text: 'End', paths: [] },
+    ])
+    assert.deepEqual(msg.options, ['Continue'])
+    assert.equal(msg.content, '## Settings\n\n\n\nNext\n\nEnd')
+  }
+})
+
 test('media-only event-triggered responses and invalid display metadata never lose the body or attachments', async t => {
   const f = fixture(t)
   const state = f.mount('a').state()

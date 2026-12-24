@@ -15,11 +15,11 @@
       <div v-if="item.kind !== 'image' || !item.url || failed.has(item.path)" class="attachment-details">
         <component :is="item.url ? 'button' : 'div'" class="attachment-main" :class="{ 'attachment-open': item.url }"
           :type="item.url ? 'button' : undefined" :aria-label="item.url ? t('Preview {name}', { name: item.name }) : undefined"
-          @click="openAttachment(item)">
-          <span class="attachment-icon" :class="item.kind === 'video' ? 'i-lucide-file-video' : item.kind === 'audio' ? 'i-lucide-file-audio' : 'i-lucide-file'" aria-hidden="true" />
+          :aria-busy="opening === item.path" @click="openAttachment(item)">
+          <span class="attachment-icon" :class="isCanvas(item) ? 'i-lucide-panels-top-left' : item.kind === 'video' ? 'i-lucide-file-video' : item.kind === 'audio' ? 'i-lucide-file-audio' : 'i-lucide-file'" aria-hidden="true" />
           <span class="attachment-description">
             <span class="attachment-name" :title="item.name">{{ item.name }}</span>
-            <span class="attachment-type">{{ item.extension ? item.extension.toUpperCase() + t(' file') : t('File') }}</span>
+            <span class="attachment-type">{{ opening === item.path ? t('Loading…') : isCanvas(item) ? t('HTML Canvas') : item.extension ? item.extension.toUpperCase() + t(' file') : t('File') }}</span>
           </span>
         </component>
         <HoverInfo v-if="canReveal(item)" :text="t('Show in file explorer')" v-slot="{ triggerProps }">
@@ -61,13 +61,13 @@ import { canRevealAttachment, createAttachmentReveal } from '../attachment-revea
 import { buildMediaUrl } from '../media-url.ts'
 import { imageFileFromElement, startMediaImageDrag } from '../media-image-actions.ts'
 import { useMobileResources } from '../mobile-resources.ts'
-import { attachmentExtension, attachmentKind, attachmentName } from '../message-attachments.ts'
+import { attachmentExtension, attachmentKind, attachmentName, canvasFile } from '../message-attachments.ts'
 import type { ImagePreview } from '../image-viewer.ts'
 import type { OpenFile } from '../file-workbench.ts'
 import type { SessionDetails } from '../session-details.ts'
 
-const props = defineProps<{ paths: string[]; apiBase: string; sessionId: string; workdir?: SessionDetails['workdir'] }>()
-defineEmits<{ preview: [image: ImagePreview]; open: [file: OpenFile] }>()
+const props = defineProps<{ paths: string[]; apiBase: string; sessionId: string; workdir?: SessionDetails['workdir']; htmlCanvas?: boolean }>()
+const emit = defineEmits<{ preview: [image: ImagePreview]; open: [file: OpenFile] }>()
 const failed = reactive(new Set<string>())
 const resources = useMobileResources()
 const downloads = useFileDownload()
@@ -104,9 +104,36 @@ function startImageDrag(event: DragEvent, item: Item) {
   endImageDrag()
   releaseImageDrag = startMediaImageDrag(event.dataTransfer, `media:${props.sessionId}:${item.path}`, file)
 }
-function openAttachment(item: Item) {
+const opening = ref<string>()
+let canvasRequest: AbortController | undefined
+function isCanvas(item: Item) {
+  return props.htmlCanvas && !resources.native && /^html?$/.test(item.extension) && !/^(https?:|data:)/i.test(item.path)
+}
+function cancelCanvas() {
+  canvasRequest?.abort()
+  canvasRequest = undefined
+  opening.value = undefined
+}
+watch(() => JSON.stringify([props.apiBase, props.sessionId, props.paths, props.htmlCanvas]), cancelCanvas, { flush: 'sync' })
+onBeforeUnmount(cancelCanvas)
+async function openAttachment(item: Item) {
   if (!item.url) return
-  preview.value = { url: item.url, entry: { name: item.name, ext: item.extension ? `.${item.extension}` : '', type: 'file', size: 0, mtime: null } }
+  cancelCanvas()
+  const entry: FileEntry = { name: item.name, ext: item.extension ? `.${item.extension}` : '', type: 'file', size: 0, mtime: null }
+  if (!isCanvas(item)) { preview.value = { url: item.url, entry }; return }
+  const controller = canvasRequest = new AbortController()
+  opening.value = item.path
+  let file: OpenFile | undefined
+  try {
+    const url = new URL(item.url)
+    url.searchParams.set('canvas', '1')
+    const response = await fetch(url, { method: 'HEAD', cache: 'no-store', redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) })
+    if (response.ok) file = canvasFile(response.headers.get('X-Shadow-Canvas-File'), props.sessionId)
+  } catch { /* No file mapping: the tab can only request the original authorized attachment. */ }
+  if (controller.signal.aborted) return
+  opening.value = undefined
+  canvasRequest = undefined
+  emit('open', file ?? { path: item.name, entry, attachmentPath: item.path, source: { sessionId: props.sessionId } })
 }
 const desktop = typeof window === 'undefined' ? undefined : window.shadowDesktop?.fileExplorer
 const revealState = reactive({ pending: new Set<string>(), error: false })

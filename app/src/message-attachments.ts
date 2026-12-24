@@ -25,6 +25,23 @@ export function attachmentFile(path: string, workdir?: SessionDetails['workdir']
   return conversationFilePath(relative)
 }
 
+/** Never reconstruct a workdir from an absolute display path or an attachment basename. */
+export function canvasFile(header: string | null, sessionId: string): OpenFile | undefined {
+  if (!header) return
+  try {
+    const data = JSON.parse(decodeURIComponent(header))
+    if (typeof data?.path !== 'string' || !/\.html?$/i.test(data.path)) return
+    const file = conversationFilePath(data.path)
+    if (!file || file.path !== data.path) return
+    if (data.attachment !== undefined) {
+      if (data.attachment !== true || !file.path.startsWith('uploads/')) return
+      return { ...file, source: { sessionId }, attachmentPath: file.path }
+    }
+    if (data.sessionWorkspace === true && data.folderId === undefined) return { ...file, source: { sessionWorkspace: true } }
+    if (typeof data.folderId === 'string' && data.folderId && data.sessionWorkspace === undefined) return { ...file, source: { folderId: data.folderId } }
+  } catch { /* Non-Canvas servers still support the original, single-file attachment. */ }
+}
+
 export function attachmentName(path: string): string {
   if (/^data:image\//i.test(path)) return t('Image')
   let name = path
@@ -52,7 +69,8 @@ export function attachmentKind(path: string): AttachmentKind {
 export function messageAttachments(
   content: string,
   media: readonly string[] = [],
-): { text: string; paths: string[]; options?: string[] } {
+  inline = false,
+): { text: string; paths: string[]; options?: string[]; parts?: { text: string; paths: string[] }[] } {
   // Shield XML-looking references from the legacy MEDIA/[file:] grammars too.
   // Attribute text (including a forged path or code example) is never media input.
   let placeholder = '\u0000attachment-reference:'
@@ -62,7 +80,13 @@ export function messageAttachments(
     xmlBlocks.push(block)
     return `${placeholder}${xmlBlocks.length - 1}\u0000`
   })
-  const parsed = parseMediaFromContent(shielded)
+  // Keep positions through file/XML/OPTION cleanup without interpreting Markdown twice.
+  const separator = `${placeholder}media\u0000`
+  const positioned: string[] = []
+  const parsed = parseMediaFromContent(shielded, inline ? path => {
+    positioned.push(path)
+    return `\n${separator}`
+  } : undefined)
   const attachmentOrder = [...media, ...(parsed.media ?? [])]
   const paths = new Set(attachmentOrder)
   const text = parsed.text.replace(
@@ -90,5 +114,17 @@ export function messageAttachments(
     },
   ).trim()
   const { text: cleanText, options } = parseFollowUpOptions(projected)
-  return options ? { text: cleanText, paths: [...paths], options } : { text: cleanText, paths: [...paths] }
+  const body = { paths: [...paths], ...(options ? { options } : {}) }
+  if (!positioned.length) return { ...body, text: cleanText }
+  const chunks = cleanText.split(separator)
+  const parts: { text: string; paths: string[] }[] = []
+  const remaining = new Set(paths)
+  for (const [index, chunk] of chunks.entries()) {
+    const path = positioned[index]
+    const text = chunk.trim()
+    if (text || !parts.length) parts.push({ text, paths: [] })
+    if (path && remaining.delete(path)) parts[parts.length - 1]!.paths.push(path)
+  }
+  parts[parts.length - 1]!.paths.push(...remaining)
+  return { ...body, text: cleanText.replaceAll(`\n${separator}`, '').replaceAll(separator, '').trim(), parts }
 }

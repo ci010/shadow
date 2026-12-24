@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
+import { Hono } from 'hono'
+import { getRequestListener } from '@hono/node-server'
+import { registerSessionImports } from '../../src/session-imports/routes.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
@@ -20,10 +23,37 @@ const options = {
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }
 
-async function runDraftFixture(t: test.TestContext, scenario: string) {
+async function runDraftFixture(t: test.TestContext, scenario: string, childClient = false) {
   const directory = resolve(root, '.test-artifacts', `draft-tabs-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
-  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
+  const imports = new Hono()
+  const closeImports = registerSessionImports(imports, {
+    home: directory, projectId: 'a', authorize: () => true, available: () => true,
+    hasFolder: id => folders.some(folder => folder.id === id),
+    devices: () => [
+      { nodeId: 'fixture-main', role: 'main', name: 'Main test', available: true },
+      { nodeId: 'fixture-child', role: 'child', name: 'Child test', available: true },
+    ],
+    source: {
+      async scan(node, path) {
+        assert.equal(node, 'fixture-child')
+        assert.equal(path, '~/.copilot/session-state')
+        return { indexPresent: true, keys: [{ key: 'auto', log: false, workspace: false, partial: true, turns: 24 }] }
+      },
+      async read(node, path, key, name) {
+        assert.equal(node, 'fixture-child')
+        assert.equal(path, '~/.copilot/session-state')
+        assert.equal(key, 'auto')
+        assert.equal(name, 'index.turns')
+        return new Blob([[
+          { type: 'session.start', data: { sessionId: key, indexTurns: 24 } },
+          ...Array.from({ length: 24 }, (_, i) => ({ type: 'user.message', data: { content: `Auto import ${i}` } })),
+        ].map(row => JSON.stringify(row)).join('\n')]).stream()
+      },
+    },
+  })
+  const importHandler = getRequestListener(new Hono().route('/projects/a', imports).fetch)
+  t.after(() => { closeImports(); return rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }) })
   const projects = [{ id: 'a', name: 'Project A', createdAt: '2026-01-01' }]
   const folders = [
     { id: 'folder-1', name: 'Alpha', path: '/synthetic/alpha', createdAt: '2026-01-01', projectId: 'a' },
@@ -52,6 +82,7 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
           import {createRouter,createMemoryHistory} from 'vue-router';
           import Workspace from '/src/components/ProjectsWorkspace.vue';
           import {setLocalePreference} from '/src/i18n.ts';
+          import {createInstallationContextProvider} from '/src/composables/useInstallationContext.ts';
           import '/src/styles.css';
           import 'virtual:uno.css';
           setLocalePreference('en');
@@ -87,6 +118,15 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
               for(const [name,value] of Object.entries(patch)) { if(value===null) delete config[name]; else config[name]=value; }
               return Response.json({key,config});
             }
+            if(path.startsWith('/projects/a/api/session-imports')) {
+              if(new Headers(init.headers).get('X-Shadow-Import-Project')!=='a') throw Error('Missing explicit Project');
+              if(init.method==='POST') window.fixture.imports=(window.fixture.imports||[]).concat(path);
+              return request(url,init);
+            }
+            if(path.endsWith('/api/chat/upload') && window.fixture.imports) {
+              const file=init.body.get('file');window.fixture.upload=JSON.parse(await file.text());
+              return Response.json({path:'uploads/'+file.name});
+            }
             if(path.endsWith('/api/chat/send')) {
               const payload=JSON.parse(init.body);window.fixture.sends.push({path,payload});
               window.fixture.config={...payload.config};
@@ -100,6 +140,9 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
             observeHost:(_base,callback)=>{callback({phase:'live'});return()=>{}},
             client:()=>({subscribe:()=>({close(){},ready:async()=>{}})}),
           });
+          if (${JSON.stringify(childClient)}) app.use(createInstallationContextProvider({
+            mode:'child',localNodeId:'fixture-child',version:1,mainConnection:'connected',mainLatencyMs:null,apiBase:location.origin,
+          }));
           app.use(router);
           router.push({name:'chat',params:{projectId:'a'}});
           router.isReady().then(()=>app.mount('#app'));`
@@ -110,6 +153,7 @@ async function runDraftFixture(t: test.TestContext, scenario: string) {
           const json = (body: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
           if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
           if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) return next()
+          if (path.startsWith('/projects/a/api/session-imports')) return importHandler(req, res)
           if (path === '/api/projects') return json({ projects })
           if (path === '/api/app/model-defaults') return json({ model: 'app-default@demo', temperature: 0.5, reasoningEffort: 'high',
             overrides: { model: 'app-default@demo' }, inherited: { model: 'built-in', temperature: 0.7 } })
@@ -582,3 +626,118 @@ test('Option A draft lifecycle: single reusable empty draft per Project, sidebar
       assert.equal(await run('document.activeElement.textContent'),'keep on close');
       assert.equal(await run('window.fixture.sends.length'),3);
 `))
+
+
+test('Copilot import requires a destination and sends only a reviewed attachment with a fresh request', options, t => runDraftFixture(t, `
+      await run('document.querySelector(".compose-trigger").click()');
+      await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+      await run('document.querySelector(".compose-first [aria-haspopup=dialog]").click()');
+      await wait('document.querySelector("dialog[open] select")');
+      assert.equal(await run('!!document.querySelector("dialog input")'),false);
+      await run('{const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))}');
+      await wait('document.querySelector("dialog fieldset input[type=file]:enabled")');
+      await run('const pick=document.querySelector("dialog fieldset input[type=file]"), transfer=new DataTransfer();transfer.items.add(new File([[{type:"user.message",data:{content:"A sample question"}},{type:"tool.execution_start",data:{toolName:"demo",arguments:"never replay"}}].map(x=>JSON.stringify(x)).join(String.fromCharCode(10))],"events.jsonl"));pick.files=transfer.files;pick.dispatchEvent(new Event("change"))');
+      await wait('document.querySelector("dialog > .primary, dialog > .row > .primary:enabled")');
+      assert.deepEqual(await run('fixture.imports'),['/projects/a/api/session-imports/preview']);
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
+      await wait('document.querySelectorAll("dialog .events .entry").length===2');
+      await run('const q=document.querySelector("dialog input[type=search]");q.value="sample";q.dispatchEvent(new Event("input"))');
+      await wait('document.querySelectorAll("dialog .events .entry").length===1');
+      await run('document.querySelector("dialog input[type=checkbox]").click()');
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
+      await wait('document.querySelector("dialog textarea")?.value.includes("sample")');
+      await run('const summary=document.querySelector("dialog textarea");summary.value="Edited excerpt";summary.dispatchEvent(new Event("input"))');
+      await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
+      await wait('document.querySelector(".import-background")');
+      assert.equal(await run('fixture.sends.length'),0);
+      assert.equal(await run('document.querySelector(".compose-first .composer-send").disabled'),true);
+      await run('const editor=document.querySelector(".compose-first .reference-composer");editor.textContent="Review this";editor.dispatchEvent(new Event("input",{bubbles:true}))');
+      await run('document.querySelector(".compose-first .composer-send").click()');
+      await wait('fixture.sends.length===1');
+      const {upload,sends}=await run('({upload:fixture.upload,sends:fixture.sends})');
+      assert.equal(upload.summary,'Edited excerpt');assert.deepEqual(upload.sourceLines,[1]);assert.equal(upload.projectId,'a');
+      assert.equal(sends[0].path,'/projects/a/api/chat/send');
+      assert.match(sends[0].payload.content,/Review this/);
+      assert.doesNotMatch(JSON.stringify(sends),/Edited excerpt|never replay|sample question/);
+`))
+
+test('Copilot import directory keeps independent archives, reopens the mapped workspace and shows raw lines', options, t => runDraftFixture(t, `
+  await run('document.querySelector(".compose-trigger").click()');
+  await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+  const openImports = async () => {
+    await run('document.querySelector(".compose-first [aria-haspopup=dialog]").click()');
+    await wait('document.querySelector("dialog[open] select")');
+    await run('{const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))}');
+    await wait('document.querySelector("dialog fieldset input[type=file]:enabled")');
+  };
+  await openImports();
+  await run(\`(()=>{
+    const input=document.querySelector('.batch input[type=file]'), transfer=new DataTransfer();
+    const files=['a','b'].map(key=>Object.defineProperty(new File([JSON.stringify({type:'user.message',data:{content:'shared'}})+String.fromCharCode(10)+'broken'],'events.jsonl'), 'webkitRelativePath', {value:'session-state/'+key+'/events.jsonl'}));
+    for(const key of ['a','b','missing']) files.push(Object.defineProperty(new File(['cwd: /synthetic/alpha'],'workspace.yaml'), 'webkitRelativePath', {value:'session-state/'+key+'/workspace.yaml'}));
+    Object.defineProperty(input,'files',{value:files});input.dispatchEvent(new Event('change'));
+  })()\`);
+  await wait('document.querySelector(".batch .primary")');
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelector(".batch select")?.options.length===4');
+  assert.equal(await run('document.querySelectorAll(".batch select").length'),1);
+  assert.ok(await run('document.querySelector(".batch .primary").disabled'));
+  await run('const f=document.querySelector(".batch select");f.value="folder-1";f.dispatchEvent(new Event("change"))');
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelectorAll("dialog fieldset .entry").length===2');
+  assert.equal(await run('fixture.sends.length'),0);
+  await run('document.querySelector("dialog header button").click()');
+  await openImports();
+  await wait('document.querySelectorAll("dialog fieldset .entry").length===2');
+  await run('document.querySelector("dialog fieldset .name").click()');
+  await wait('document.querySelector("dialog .events")');
+  await run('[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="Original JSONL").click()');
+  await wait('document.querySelector(".source-reader textarea")?.value.includes("broken")');
+  await run('[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="Conversation view").click()');
+  await run('document.querySelector("dialog .events input").click()');
+  await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
+  await wait('document.querySelector("dialog textarea")?.value.includes("shared")');
+  await run('document.querySelector("dialog > .primary, dialog > .row > .primary").click()');
+  await wait('document.querySelector(".import-background")?.textContent.includes("Alpha")');
+  await run('const e=document.querySelector(".compose-first .reference-composer");e.textContent="Continue";e.dispatchEvent(new Event("input",{bubbles:true}))');
+  await run('document.querySelector(".compose-first .composer-send").click()');
+  await wait('fixture.sends.length===1');
+  assert.deepEqual(await run('fixture.allocations'),['/projects/a/api/folders/folder-1/sessions']);
+  assert.equal(await run('fixture.sends[0].payload.chatId'),'chat-repo');
+`))
+
+test('Copilot import preselects the actual Child and editable default path without reading until preview', options, t => runDraftFixture(t, `
+  await run('document.querySelector(".compose-trigger").click()');
+  await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');
+  await run('document.querySelector(".compose-first [aria-haspopup=dialog]").click()');
+  await wait('document.querySelector("dialog[open] select")');
+  await run('const dest=document.querySelector("dialog select");dest.value="a";dest.dispatchEvent(new Event("change"))');
+  await wait('document.querySelector(".source-device")?.value==="fixture-child"');
+  assert.equal(await run('document.querySelector(".batch .fields input").value'),'~/.copilot/session-state');
+  await run('const locationField=document.querySelector(".batch .fields input");locationField.value="~/backup";locationField.dispatchEvent(new Event("input"))');
+  assert.equal(await run('locationField.value'),'~/backup');
+  for (const device of ['fixture-main','fixture-child']) {
+    await run('{const deviceField=document.querySelector(".source-device");deviceField.value='+JSON.stringify(device)+';deviceField.dispatchEvent(new Event("change"))}');
+    assert.equal(await run('locationField.value'),'~/.copilot/session-state');
+  }
+  assert.equal(await run('fixture.imports'),undefined);
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelector(".batch .group select")?.options.length===4');
+  assert.equal(await run('fixture.imports.length'),2);
+  await run('const group=document.querySelector(".batch .group select");group.value="";group.dispatchEvent(new Event("change"))');
+  await run('document.querySelector(".batch .primary").click()');
+  await wait('document.querySelector("dialog fieldset .entry")?.textContent.includes("Auto import")');
+  await run('document.querySelector("dialog fieldset .name").click()');
+  await wait('document.querySelectorAll("dialog .events .entry").length===20');
+  assert.ok(await run('document.querySelector("dialog").innerText.includes("Partial history")'));
+  await run('document.querySelector("dialog .events input").click()');
+  await run('[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="Next").click()');
+  await wait('document.querySelectorAll("dialog .events .entry").length===4');
+  await run('const search=document.querySelector("dialog input[type=search]");search.value="import 23";search.dispatchEvent(new Event("input"))');
+  await wait('document.querySelectorAll("dialog .events .entry").length===1 && document.querySelector("dialog .events").textContent.includes("import 23")');
+  await run('document.querySelector("dialog .events input").click()');
+  await run('document.querySelector("dialog > .row > .primary").click()');
+  await wait('document.querySelector("dialog textarea")?.value.includes("Auto import 23")');
+  assert.ok(await run('document.querySelector("dialog textarea").value.includes("Auto import 0")'));
+  assert.equal(await run('fixture.sends.length'),0);
+`, true))

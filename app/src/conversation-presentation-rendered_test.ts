@@ -46,7 +46,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   assert(start >= 0 && end > start)
   const skeleton = template.match(/<ConversationSkeleton[\s\S]*?\/>/)?.[0]
   assert.ok(skeleton, 'Use the actual loading condition and activity binding')
-  const continuityStart = template.indexOf('<details v-if="unlinkedExecutions.length"')
+  const continuityStart = template.search(/<details\b[^>]*?v-if="[^"]*unlinkedExecutions\.length"/)
   assert(continuityStart >= 0 && continuityStart < start)
   const segmentNavigation = template.match(/<SegmentNavigation[\s\S]*?<\/SegmentNavigation>/)?.[0].replace(/<ConversationHistoryMenu[\s\S]*?\/>/, '')
   assert.ok(segmentNavigation)
@@ -116,6 +116,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
           import { useConversationNavigation } from '/src/composables/useConversationNavigation.ts';
           import { render } from '/conversation-rows.js';
           const state = reactive({ loadingHistory:true, messages:[], visible:true, conversationDocumentVisible:true,
+            replyReadTarget:() => undefined,
             readingLayout:false, mobileLayout:false,
             activePanel:'conversation', route:{name:'chat'}, viewingPhysicalId:null, activeSessionId:'web:owner',
             streaming:false, streamPhase:undefined, streamContent:'', streamMedia:[], streamTimestamp:null, streamResponseContext:undefined, isDirectChat:true, requestBusy:false, currentRecovery:null,

@@ -57,6 +57,19 @@ export interface AutomationEfficiency {
   /** New counters are sampled only where available, not backfilled as zero. */
   scanHints?: { since: string; count: number; cacheHits: number; rechecks: number }
 }
+export interface RecallCohort {
+  anchorFromDay: string; anchorUntilDayExclusive: string
+  eligibleTargets: number; observedTargets: number
+}
+export interface EncapsulationProfile {
+  lastDiscovery?: { at: string; eligible: number; offered: number }
+  inputByOrigin: { reflectorLog: number; retainedLog: number; wikiSnapshot: number; wikiRevision: number; unknown: number }
+  skillReceipts: number; uniqueSkillTargets: number; revisedTargets: number; repeatedRevisions: number
+  unanchoredSkillReceipts: number
+  recalledWithin7d: RecallCohort; recalledWithin30d: RecallCohort
+  indexCoverage: 'complete' | 'partial'
+  evidence: string
+}
 export interface AutomationProfile {
   featureId: string
   window: { from: string; asOf: string; timezone: 'UTC'; semantics: 'events_completed_in_window_runs_started_in_window' }
@@ -68,6 +81,7 @@ export interface AutomationProfile {
   efficiency?: AutomationEfficiency
   learningOutcomes?: LearningReceipts
   learningBatches?: LearningBatches
+  encapsulation?: EncapsulationProfile
   /** Nonempty UTC start-date buckets only. First and last dates can be partial. */
   daily?: Array<{ date: string; runs: AutomationProfile['runs']; committedRuns?: number; learningOutcomes?: LearningReceipts }>
   runs: { total: number; completed: number; failed: number; partial: number; cancelled: number; running: number; unknown: number; full: number; delta: number }

@@ -39,9 +39,12 @@
         <WorkingWave v-if="isAnimating(session)" class="session-working-wave" />
         <span v-if="unread.get(session.sessionId)" class="reply-count" aria-hidden="true">{{ unread.get(session.sessionId) }}</span>
       </template>
-      <template v-if="$slots.actions || (allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId))" #actions>
+      <template v-if="$slots.actions || canDelete(session) || (pinProject && pins?.pinned(pinProject, session.sessionId) !== undefined)" #actions>
         <slot name="actions" :session="session">
-          <HoverInfo v-if="allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
+          <FocusEditButton v-if="pinProject && pins && pins.pinned(pinProject, session.sessionId) !== undefined"
+            pin :name="session.label" :pinned="pins.pinned(pinProject, session.sessionId)"
+            @click="pins.togglePin(pinProject, session.sessionId)" />
+          <HoverInfo v-if="canDelete(session)" :text="t('Delete conversation')" :disabled="!showInfo"><template #default="{ triggerProps }">
             <button class="session-delete" v-bind="triggerProps" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="$emit('delete', session.sessionId)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
           </template></HoverInfo>
         </slot>
@@ -66,8 +69,17 @@
           </div>
           <p v-if="delegatedLabel(session)">{{ delegatedLabel(session) }}</p>
           <div class="session-info-actions">
-            <button type="button" class="session-info-open" @click="$emit('select', session.sessionId); close()">{{ t('Open conversation') }}</button>
-            <button v-if="allowDelete && canWriteSession(session.projectId, session.sessionId) && !isDisplayOnlyConversation(session.sessionId)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">{{ t('Delete conversation') }}</button>
+            <button type="button" class="session-info-open" @click="$emit('select', session.sessionId); close()">
+              <span class="i-lucide-message-square-text" aria-hidden="true" />{{ t('Open conversation') }}
+            </button>
+            <button v-if="pinProject && pins && pins.pinned(pinProject, session.sessionId) !== undefined" type="button" class="session-info-pin"
+              @click="close(); pins.togglePin(pinProject, session.sessionId)">
+              <template v-if="pins.pinned(pinProject, session.sessionId)"><span class="i-lucide-pin-off" aria-hidden="true" />{{ t('Unpin') }}</template>
+              <template v-else><span class="i-lucide-pin" aria-hidden="true" />{{ t('Pin') }}</template>
+            </button>
+            <button v-if="canDelete(session)" type="button" class="session-info-delete" :aria-label="t('Delete conversation {label}', { label: session.label })" @click="close(); $emit('delete', session.sessionId)">
+              <span class="i-lucide-trash-2" aria-hidden="true" />{{ t('Delete conversation') }}
+            </button>
           </div>
           <template v-if="descendants(session).length">
             <h4>{{ t('Related conversations') }}</h4>
@@ -83,10 +95,11 @@
 <script setup lang="ts">
 import { isDisplayOnlyConversation } from '../discord-navigation.ts'
 import { t } from '../i18n.ts'
+import { computed, inject } from 'vue'
+import { ChatPinsKey } from '../sidebar-attention.ts'
+import FocusEditButton from './FocusEditButton.vue'
 import { canWriteSession, personal, otherOwner, teamMode } from '../team.ts'
 import MemberAvatar from './MemberAvatar.vue'
-const author = (session: SidebarSession) => otherOwner(session.projectId, session.sessionId)
-import { computed } from 'vue'
 import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
 import SessionListItem from './SessionListItem.vue'
@@ -98,7 +111,9 @@ import CopyableId from './CopyableId.vue'
 import { rootSessionFamilies } from '../folder-rail.ts'
 import { isAnimatingStage, isWorkingStage, prominentWorkingStage } from '../session-activity.ts'
 import { subagentActivityLabel, summarizeSubagents } from '../subagent-executions.ts'
+const pins = inject(ChatPinsKey, undefined)
 const props = withDefaults(defineProps<{
+  pinProject?: string
   sessionMetadata?: (session: SidebarSession) => { folder: string; node?: string; folderTitle?: string; folderTone?: number; time: string; absoluteTime: string }
   sessionSubtitle?: (session: SidebarSession) => string
   sessions: SidebarSession[]
@@ -113,6 +128,9 @@ const props = withDefaults(defineProps<{
   allowDelete?: boolean
 }>(), { depth: 0, rail: false, showInfo: true, allowDelete: true })
 defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }>()
+const author = (session: SidebarSession) => otherOwner(session.projectId, session.sessionId)
+const canDelete = (session: SidebarSession) => props.allowDelete && !isDisplayOnlyConversation(session.sessionId)
+  && canWriteSession(session.projectId, session.sessionId)
 const parents = computed(() => new Set(props.sessions.map(sessionNavigationParent)))
 const families = computed(() => rootSessionFamilies(props.sessions))
 const displayedSessions = computed(() => props.rail ? families.value.map(family => family[0]) : visibleSessions(props.sessions, props.collapsed))
@@ -182,8 +200,9 @@ function isWorking(session: SidebarSession) { return isWorkingStage(activityStag
 .session-info-related { max-height: min(204px, 30dvh); overflow: auto; overscroll-behavior: contain; }
 .session-info h4 { margin: 16px 0 6px; font-size: 12px; font-weight: 500; color: var(--c-text-secondary); }
 .session-info-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.session-info-open, .session-info-delete { padding: 6px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: transparent; color: var(--c-text); font: inherit; cursor: pointer; }
-.session-info-open:hover { background: var(--c-bg-muted); }
+.session-info-open, .session-info-pin, .session-info-delete { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: transparent; color: var(--c-text); font: inherit; cursor: pointer; }
+.session-info-actions button > span { width: 14px; height: 14px; flex-shrink: 0; }
+.session-info-open:hover, .session-info-pin:hover { background: var(--c-bg-muted); }
 .session-info-delete { color: var(--c-error); }
 .session-info-delete:hover { background: var(--c-error-bg); }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
