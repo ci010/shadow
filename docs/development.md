@@ -396,6 +396,18 @@ SSO, host and organization policy, not mandatory reauthentication. Legacy
 `authentication` recovery records remain valid; both JSONL and SQLite keep the
 same recovery metadata shape.
 
+## Automation reply interaction preview
+
+Run `pnpm exec node --import tsx --test app/src/automation-reply-rendered_test.ts`
+with a display available. The Electron fixture mounts the real Projects workspace
+and injects in-memory run and conversation data. It opens a published result
+older than the latest run, submits a question, returns to the original result
+and resumes the same conversation. Only the fixture supplies `AutomationRepliesKey`;
+normal app sessions do not offer this preview or send messages to a run.
+To capture the successful desktop and narrow-window states, set `SHADOW_REPLY_SHOTS`
+to a new, empty, existing directory. Without this variable the test also exercises
+a rejected send and retry. No Main instance, model, or real schedule is used.
+
 ## Observing chat history network traffic
 
 The chat view uses an explicit, memory-only snapshot protocol for

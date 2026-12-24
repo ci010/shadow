@@ -114,6 +114,7 @@
           <ChannelGroupContext v-if="/^(qq:|feishu:|bot:)/.test(activeSessionId) && !viewingPhysicalId" :key="activeSessionId" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :group-key="activeSession?.channelAddress ? serviceGroupKey(activeSession.channelAddress) : undefined" :session-id="activeSessionId" :active="visible && chatRouteActive" />
           <ChannelInboxNotice v-if="activeSession?.channelSource" :source="activeSession.channelSource" />
           <div class="chat-message-list">
+          <AutomationDiscussionLink v-if="discussion && isDirectChat" :link="discussion" original @open="openDiscussion(discussion, true)" />
           <div v-if="!viewingPhysicalId && (currentHistoryStart > 0 || oldestPhysicalId)" class="timeline-older">
             <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="takeOverReading(); prependOlderSegment()">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
@@ -274,6 +275,7 @@
           </div>
           </template>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" v-reply-read="pendingFailure" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
+          <AutomationDiscussionLink v-if="discussion && publishedRun" :link="discussion" @open="openDiscussion(discussion)" />
           <InlineAskRound v-for="round in askRounds.unlinked" :key="round.requestId" :round="round"
               :editable="canEditAskRound(round)" :drafts="inlineDraft?.answers ?? []" :target="inlineDraft?.focused ?? -1"
               :busy="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0" :loading="yieldQuestion?.loading"
@@ -353,8 +355,10 @@
           <p v-if="modelSelection?.error.value" class="composer-error" role="alert">{{ modelSelection.error.value }}</p>
         </div>
 
-        <!-- Input (direct-chat only) -->
-        <div v-if="memberWritable && (!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
+        <!-- The result reply is a separate first-send path, never a write to the run. -->
+        <AutomationReply v-if="replies && publishedRun && !discussion" ref="replyEditor" :key="activeSessionId"
+          :replies="replies" :project-id="memberProject" :run-session-id="activeSessionId" :admitted="replySent" />
+        <div v-else-if="memberWritable && (!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
           <div v-if="providerNotice" class="resume-bar provider-failure" :role="providerReadiness?.checking.value ? 'status' : 'alert'">
             <div><strong>{{ t('Model provider is not ready') }}</strong><p>{{ providerNotice }}</p>
               <button v-if="providerReadiness?.canConfigure.value" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
@@ -690,6 +694,9 @@ import { automationChatLocation } from '../automations.ts'
 import { useAutomationConversation } from '../composables/useAutomationConversation.ts'
 import AutomationConversationInfo from './AutomationConversationInfo.vue'
 import AutomationResultMessage from './AutomationResultMessage.vue'
+import AutomationReply from './AutomationReply.vue'
+import AutomationDiscussionLink from './AutomationDiscussionLink.vue'
+import { AutomationRepliesKey, useDiscussionNavigation, type ResultDiscussion } from '../automation-reply.ts'
 import { automationResult } from '../automation-result.ts'
 import { provideModelSelection, useModelSelection } from '../model-selection.ts'
 import { isRecord, type SidebarSession } from '../folders-sidebar.ts'
@@ -2217,6 +2224,25 @@ const runResult = computed(() => {
   if (result && failure) return { ...result, timestamp: ref.attentionAt, summary: timedOut ? t('Timed out') : result.summary }
   return result
 })
+const replies = inject(AutomationRepliesKey, undefined)
+const replyEditor = ref<InstanceType<typeof AutomationReply>>()
+const openDiscussion = useDiscussionNavigation(() => canReplaceSidebarTab(true))
+const publishedRun = computed(() => {
+  const source = activeSession.value?.automation
+  return !!replies && !webTeam && !props.inspection && !props.embedded && memberWritable.value
+    && !!runResult.value && source?.contextMode === 'fresh' && source.config?.source === 'cron' && !!source.attentionAt
+})
+const discussion = computed(() => {
+  if (!replies || webTeam || props.inspection || props.embedded || viewingPhysicalId.value || loadingHistory.value) return
+  const link = replies.find(memberProject.value, activeSessionId.value)
+  if (link?.projectId !== memberProject.value) return
+  if (publishedRun.value && link.runSessionId === activeSessionId.value) return link
+  if (isDirectChat.value && link.sessionId === activeSessionId.value) return link
+})
+function replySent(link: ResultDiscussion) {
+  if (!disposed && paneActive.value && conversationFocused.value && link.projectId === memberProject.value
+    && link.runSessionId === activeSessionId.value) void openDiscussion(link)
+}
 const conversationTitle = computed(() => dedicatedRunTitle(activeSession.value) || activeSessionName.value)
 watch(() => [props.automationRun, props.visible] as const, ([run, visible]) => {
   if (run && visible) {
@@ -2985,11 +3011,14 @@ function hasLiveWork(): boolean {
 // Sidebar replacement is deliberately stricter than the composer busy indicator:
 // only a known idle/inactive, loaded and empty conversation — or an empty
 // unsent draft — may lose its tab.
-function canReplaceSidebarTab(): boolean {
+function canReplaceSidebarTab(forDiscussion = false): boolean {
+  if (replyEditor.value?.protectedDraft()) return false
   if (!activeSessionId.value) return isReusableEmptyDraft()
   const activity = projectLease?.activity.state
   const activityKnown = !!activity?.value && !activity.loading && !activity.error
-  return canReplaceIdleConversation(sessionStage.value, !activityKnown || !activeSession.value
+  // A published one-shot never becomes an idle chat after settlement.
+  const settledRun = forDiscussion && publishedRun.value && (sessionStage.value === 'completed' || sessionStage.value === 'failed')
+  return canReplaceIdleConversation(settledRun ? 'inactive' : sessionStage.value, !activityKnown || !activeSession.value
     || loadingHistory.value || sessionsLoading.value || !!sessionsError.value || !!composerError.value
     || requestBusy.value
     || submissionBusy.value || !!activeAsk.value || activeSubagents.value.length > 0
