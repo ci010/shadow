@@ -320,7 +320,8 @@ session storage and its ancestors cannot be selected as Project folders.
 **Clone repository** still clones on Main; its parent directory is chosen through
 the same in-app browser (Main only), and existing destinations are never replaced.
 A folder's **+** starts a conversation in that folder. A new draft does not create a session until its first message is
-sent. Selecting the Project name expands or collapses its sidebar group without leaving the current view.
+sent. Drag files or images onto the new chat composer to attach them to the draft without sending it.
+Selecting the Project name expands or collapses its sidebar group without leaving the current view.
 Knowledge and project settings remain available
 from the sidebar. Opening another conversation from the sidebar (or session quick-open)
 closes only the previously selected Conversation tab when its live state is positively

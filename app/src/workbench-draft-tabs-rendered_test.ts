@@ -215,6 +215,20 @@ async function runDraftFixture(t: test.TestContext, scenario: string, childClien
   assert.match(output, /DRAFT_TABS_OPTION_A_OK/)
 }
 
+test('new chat accepts files and images dropped on the editor without sending', options, t => runDraftFixture(t, `
+      await run('document.querySelector(".compose-trigger").click()');
+      await wait('document.querySelector(".compose-first .reference-composer")');
+      await run('window.dropDraft = (type) => { const data = new DataTransfer(); data.items.add(new File(["text"], "notes.txt", {type:"text/plain"})); data.items.add(new File(["image"], "photo.png", {type:"image/png"})); return document.querySelector(".compose-first .reference-composer").dispatchEvent(new DragEvent(type, {bubbles:true, cancelable:true, dataTransfer:data})) }; undefined');
+      assert.equal(await run('window.dropDraft("dragover")'),false);
+      await wait('document.querySelector(".compose-first .attachment-drop-target")');
+      await run('window.dropDraft("drop")');
+      await wait('document.querySelectorAll(".compose-first .attachment-chip").length===2');
+      assert.equal(await run('document.querySelector(".compose-first .attachment-caption").textContent'),'notes.txt');
+      assert.equal(await run('document.querySelector(".compose-first .attachment-thumb").alt'),'photo.png');
+      assert.equal(await run('!!document.querySelector(".compose-first .attachment-drop-target")'),false);
+      assert.equal(await run('window.fixture.sends.length'),0);
+`))
+
 test('a project handoff keeps the draft instead of sending an unavailable model or effort', options, t => runDraftFixture(t, `
       await run('document.querySelector(".compose-trigger").click()');
       await wait('document.querySelector(".compose-first .model-label")?.textContent==="fixture"');

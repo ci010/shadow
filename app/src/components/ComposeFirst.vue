@@ -156,6 +156,26 @@ function chooseFolder(folder?: FolderRecord) {
 function attach(files: File[]) {
   if (props.active && !props.busy && files.length) emit('update:files', [...props.files, ...files])
 }
+const attachmentDropTarget = ref(false)
+function dragOver(event: DragEvent) {
+  const data = event.dataTransfer
+  if (!data?.types.includes('Files')) return
+  event.preventDefault()
+  attachmentDropTarget.value = props.active && !props.busy
+  data.dropEffect = attachmentDropTarget.value ? 'copy' : 'none'
+}
+function dragLeave(event: DragEvent) {
+  if (event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+  attachmentDropTarget.value = false
+}
+function dropFiles(event: DragEvent) {
+  attachmentDropTarget.value = false
+  const data = event.dataTransfer
+  if (!data?.types.includes('Files')) return
+  event.preventDefault()
+  event.stopPropagation()
+  attach(Array.from(data.files))
+}
 function paste(event: ClipboardEvent) {
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'))
   if (!images.length) return
@@ -178,6 +198,7 @@ function remove(key: string) {
 const composing = ref(false)
 watch(() => props.active, active => {
   if (active) return
+  attachmentDropTarget.value = false
   choosing.value = false
   preview.value = undefined
   composing.value = false
@@ -248,7 +269,8 @@ function editorKeydown(event: KeyboardEvent) {
           : t('Enter a new request to send with the imported background.') }}</span>
         <button class="composer-control" :disabled="busy" @click="removeImport">{{ t('Remove imported background') }}</button>
       </div>
-      <div class="composer-box">
+      <div class="composer-box" :class="{ 'attachment-drop-target': attachmentDropTarget }"
+        @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
           @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
         <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
@@ -283,7 +305,7 @@ function editorKeydown(event: KeyboardEvent) {
               :api-base="apiBase" :project-id="project?.id" :busy="busy" />
           </div>
           <div class="composer-submit">
-            <span class="composer-hint" role="status">{{ busy ? t('Sending...') : t('Enter to send · Shift+Enter for a new line') }}</span>
+            <span class="composer-hint" role="status">{{ busy ? t('Sending...') : attachmentDropTarget ? t('Drop files to attach') : t('Enter to send · Shift+Enter for a new line') }}</span>
             <HoverInfo :text="t('Send message')" v-slot="{ triggerProps }">
               <button v-bind="triggerProps" class="composer-send send" :disabled="!ready" :aria-label="t('Send message')" @click="submit">
                 <span class="i-lucide-arrow-up w-5 h-5" aria-hidden="true" />
