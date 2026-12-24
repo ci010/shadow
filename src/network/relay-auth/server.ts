@@ -64,13 +64,15 @@ export function createRelayAuth(options: Options) {
   async function dispatch(req: IncomingMessage) {
     const route = req.url
     const proof = route === '/v1/redeem' || route === '/v1/receipt'
-    if (req.method !== 'POST' || !route || (!proof && !['/v1/tickets', '/v1/sync', '/v1/cancel'].includes(route))) return 404
+    if (req.method !== 'POST' || !route || (!proof && !['/v1/check', '/v1/tickets', '/v1/sync', '/v1/cancel'].includes(route))) return 404
     if (!proof && !admin(req)) return 403
     const data = await body(req, route === '/v1/sync' ? 80 * 1024 : 1024)
     if (!data) return 400
     const fields = Object.keys(data).length
     const { ticketHash, expiresAt, ticket, endpointId, signature, revision, endpoints } = data
     switch (route) {
+      case '/v1/check':
+        return fields === 0 ? 200 : 400
       case '/v1/tickets':
         if (fields !== 2 || !isHex32(ticketHash) || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)) return 400
         return store.issue(ticketHash, expiresAt) ? 200 : 400

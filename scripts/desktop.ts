@@ -31,7 +31,7 @@ if (mode !== 'package') {
 if (target) {
   if (mode !== 'package') await runPnpm(['build:app'])
   // Reuse the same checked Vite output as development (or the verified prepared build).
-  await stageBackend(process.cwd(), resolve('desktop/backend'))
+  await stageBackend(process.cwd(), resolve('desktop/backend'), target)
   // Prepared JS comes from Linux; native resources come from this target runner.
   // Stage them only after verification, without mutating the prepared outputs.
   await copyAgentDesktopAssets(process.cwd(), resolve('desktop/backend/dist'))

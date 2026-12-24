@@ -42,6 +42,8 @@ export interface ChildReconnectPolicy {
 }
 
 export interface ChildRuntimeOptions {
+  /** Ephemeral transport origin, never used as a pairing identity. */
+  readonly apiBase?: () => string
   readonly reconnect?: Partial<ChildReconnectPolicy>
   readonly timers?: ChildRuntimeTimers
   readonly connectionChanged?: (state: 'connecting' | 'connected' | 'offline', error: string | null) => void
@@ -110,11 +112,11 @@ export function startChildRuntime(
     if (shutdownPromise !== undefined) return shutdownPromise
     shutdownPromise = (async () => {
       abortController.abort()
-      await activeConnection?.close()
-      await ready.catch(() => {})
-      await supervisor
-
       const errors: unknown[] = []
+      try { await activeConnection?.close() } catch (error) { errors.push(error) }
+      await ready.catch(() => {})
+      try { await supervisor } catch (error) { errors.push(error) }
+
       for (const service of started.toReversed()) {
         try {
           await service.shutdown()
@@ -140,7 +142,7 @@ export function startChildRuntime(
       try {
         options.connectionChanged?.('connecting', null)
         const connection = await dependencies.mainConnector.connect({
-          endpoint: config.mainEndpoint,
+          endpoint: options.apiBase?.() ?? config.mainEndpoint,
           localNodeId: config.localNodeId,
           signal: abortController.signal,
         })
@@ -161,7 +163,8 @@ export function startChildRuntime(
           error instanceof Error && /status (401|403)/.test(error.message)
             ? 'Main has not authorized this device. Compare the fingerprint and approve on Main; a rejected or revoked device also cannot connect.'
             : 'Main is unavailable or authentication failed. Check Main, the endpoint and trusted network; retrying automatically.')
-        console.warn('[child] Main connection failed; retrying:', error instanceof Error ? error.message : 'unknown connection error')
+        if (config.mainEndpoint.startsWith('iroh:')) console.warn('[child] Iroh connection failed; check Main approval, LAN and relay. Retrying.')
+        else console.warn('[child] Main connection failed; retrying:', error instanceof Error ? error.message : 'unknown connection error')
       }
 
       try {

@@ -183,7 +183,8 @@ function registerGatewayRoutes(
       normalizeGatewayUpgradeRequest(c)
       opts.clientAddresses?.inherit(original, c.req.raw)
       const incoming: unknown = typeof c.env === 'object' && c.env !== null && 'incoming' in c.env ? c.env.incoming : undefined
-      if (incoming instanceof IncomingMessage && incoming.socket.remoteAddress) {
+      // Preserve a transport identity associated by the host with this exact socket.
+      if (incoming instanceof IncomingMessage && incoming.socket.remoteAddress && !opts.clientAddresses?.resolve(c.req.raw)) {
         opts.clientAddresses?.capture(c.req.raw, { transport: 'tcp', hostname: incoming.socket.remoteAddress })
       }
     } catch {

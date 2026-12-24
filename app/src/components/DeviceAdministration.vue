@@ -4,19 +4,34 @@
       <span class="access-symbol i-lucide-network" aria-hidden="true" />
       <div class="access-label">
         <h2 id="device-pairing-title">{{ accessDenied ? t('Device pairing needs desktop access') : t('Pair a Child device') }}</h2>
-        <p v-if="network" class="network-line">
+        <template v-if="iroh">
+          <template v-if="iroh.state === 'listening'">
+            <p v-if="iroh.addresses.length">{{ t('Encrypted LAN connection is on. No server required.') }}</p>
+            <p v-else-if="!iroh.relayUrl">{{ t('No LAN address available. Check Main’s network.') }}</p>
+          </template>
+          <p v-else-if="iroh.state === 'error'"><span class="device-error-text">{{ t('Encrypted connection failed to start. Check Main and retry.') }}</span></p>
+          <p v-else>{{ inviteOnly ? t('Ask Main to enable encrypted connections.') : t('Connect computers on your LAN without a server.') }}</p>
+          <p v-if="iroh.relayUrl && iroh.enabled" class="network-line">
+            <span v-if="iroh.relayState === 'online'">{{ t('Relay online') }}</span>
+            <span v-else-if="iroh.relayState === 'connecting'">{{ t('Connecting to relay…') }}</span>
+            <span v-else class="warning">{{ t('Relay unavailable. LAN connections do not need the relay.') }}</span>
+            <code>{{ iroh.relayUrl }}</code>
+          </p>
+        </template>
+        <p v-if="network && (!iroh || network.enabled)" class="network-line">
           <span :class="{ 'device-error-text': network.state === 'error' }">{{ network.state === 'listening' ? t('Device listener is on') : network.state === 'error' ? t('Device listener could not start') : t('Device listener is off') }}</span>
           <code v-if="network.endpoint">{{ network.endpoint }}</code>
           <span v-if="network.state === 'listening'" class="warning">{{ t('Unencrypted HTTP') }}</span>
         </p>
-        <p v-else-if="loading" role="status">{{ t('Loading device connection settings…') }}</p>
+        <p v-else-if="loading && !iroh && !inviteOnly" role="status">{{ t('Loading device connection settings…') }}</p>
       </div>
       <div class="access-actions">
         <button v-if="!inviteOnly && (!embedded || loadError)" type="button" class="btn btn-sm device-button" :disabled="loading || !!action" @click="refresh">{{ loading ? t('Checking…') : accessDenied ? t('Retry desktop access') : t('Refresh pairing') }}</button>
-        <button v-if="network?.state === 'listening'" type="button" class="btn btn-sm ghost device-button" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
+        <button v-if="iroh && !inviteOnly && iroh.state !== 'listening'" type="button" class="btn primary device-button" :disabled="!!action || !!loadError" @click="saveIroh({ enabled: true })">{{ t('Enable encrypted connections') }}</button>
+        <button v-if="!iroh && network?.state === 'listening'" type="button" class="btn btn-sm ghost device-button" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
           {{ t('Connection settings') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
         </button>
-        <button v-if="inviteOnly || network?.state === 'listening'" type="button" class="btn device-button invite-action" :class="{ primary: !remaining }" :disabled="!!action || !!loadError || unavailable" @click="createInvitation">
+        <button v-if="iroh ? iroh.state === 'listening' : inviteOnly || network?.state === 'listening'" type="button" class="btn device-button invite-action" :class="{ primary: !remaining }" :disabled="!!action || !!loadError || unavailable || !checked" @click="createInvitation(!!iroh)">
           <span class="i-lucide-plus" aria-hidden="true" />
           {{ action === 'invitation' ? t('Creating invitation…') : invitation ? t('Create another invitation') : t('Create invitation') }}
         </button>
@@ -24,7 +39,12 @@
     </header>
     <p v-if="loadError" class="device-error" role="alert">{{ loadError }}</p>
     <p v-if="actionError" class="device-error" role="alert">{{ actionError }}</p>
-    <div v-if="network" :hidden="network.state === 'listening' && !showNetwork" class="network-panel">
+    <EncryptedDeviceSettings v-if="iroh && !inviteOnly" :status="iroh" :disabled="!!action || !!loadError" :save-settings="saveIroh" />
+    <button v-if="iroh && network" type="button" class="btn btn-sm ghost device-button legacy-toggle" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
+      {{ t('Legacy HTTP connection') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
+    </button>
+    <div v-if="network && (!iroh || showNetwork)" :hidden="network.state === 'listening' && !showNetwork" class="network-panel">
+      <button v-if="iroh && network.state === 'listening'" type="button" class="btn btn-sm device-button" :disabled="!!action || !!loadError" @click="createInvitation(false)">{{ t('Create HTTP invitation') }}</button>
       <p v-if="network.error" class="device-error" role="alert">{{ network.error }}</p>
       <p v-if="network.state === 'listening'" class="device-hint">{{ t('Authenticated HTTP test connection · not encrypted. Only device traffic is exposed; Main’s app and administration stay on loopback. Turning this off disconnects remote devices.') }}</p>
       <button v-if="network.enabled" type="button" class="btn btn-sm device-button" :disabled="!!action || !!loadError" @click="disableNetwork">{{ t('Turn off listener') }}</button>
@@ -66,6 +86,7 @@
         </template>
       </div>
     </div>
+    <button v-if="inviteOnly && iroh" type="button" class="btn btn-sm ghost device-button legacy-toggle" :disabled="!!action || !!loadError || unavailable" @click="createInvitation(false)">{{ t('Create HTTP invitation') }}</button>
     <div v-if="invitation" class="invitation-section">
       <div class="transfer-heading">
         <div>
@@ -74,11 +95,14 @@
         </div>
         <button type="button" class="device-button btn primary" :disabled="!remaining || !!loadError || unavailable" @click="copy(invitationText, t('Pairing invitation'))"><span class="i-lucide-copy" aria-hidden="true" />{{ t('Copy pairing invitation') }}</button>
       </div>
+      <p v-if="invitation.version === 2" class="device-hint">{{ invitation.relayUrl ? t('Encrypted invitation with relay access') : t('Encrypted LAN invitation') }} · <code>{{ invitationEndpoint }}</code></p>
+      <p v-else-if="invitationEndpoint.startsWith('http:')" class="warning">{{ t('Unencrypted HTTP') }}</p>
+      <p v-if="inviteOnly" class="device-hint">{{ t('Review and approve the new computer on Main.') }}</p>
       <details class="invitation-manual">
         <summary>{{ t('Manual transfer') }}</summary>
         <label for="device-invitation-text">{{ t('Complete invitation') }}</label>
         <textarea id="device-invitation-text" :value="remaining ? invitationText : ''" readonly rows="3" spellcheck="false" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
-        <dl class="invitation-values">
+        <dl v-if="invitation.version === 1" class="invitation-values">
           <div><dt>{{ t('Main endpoint') }}</dt><dd><code>{{ invitationEndpoint }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitationEndpoint, 'Endpoint')">{{ t('Copy endpoint') }}</button></dd></div>
           <div><dt>{{ t('Invitation ID') }}</dt><dd><code>{{ invitation.offerId }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.offerId, 'Invitation ID')">{{ t('Copy ID') }}</button></dd></div>
           <div><dt>PIN</dt><dd><code>{{ remaining ? invitation.pin : t('Expired') }}</code><button type="button" class="device-button btn btn-sm" :disabled="!remaining" @click="copy(invitation.pin, 'PIN')">{{ t('Copy PIN') }}</button></dd></div>
@@ -114,7 +138,9 @@ import UiSelect from './UiSelect.vue'
 import { t, formatDateTime } from '../i18n.ts'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { NodeInventoryEntry } from '../node-inventory.ts'
-import { encodeChildInvitation } from '../device-pairing-invitation.ts'
+import EncryptedDeviceSettings from './EncryptedDeviceSettings.vue'
+import { parseIrohStatus, type IrohSettings, type IrohStatus } from '../iroh-device.ts'
+import { decodeChildInvitation, encodeChildInvitation } from '../device-pairing-invitation.ts'
 import PendingDeviceApproval from './PendingDeviceApproval.vue'
 import {
   defaultDeviceHost, deviceAdminRequest, deviceHostChoices, DeviceAdministrationAccessError, invitationRemaining,
@@ -128,7 +154,10 @@ const showNetwork = ref(false)
 const network = ref<DeviceNetwork>()
 const pending = ref<PendingDevice[]>([])
 const approved = ref<Array<{ nodeId: string; displayName: string }>>([])
-const invitation = ref<DeviceInvitation>()
+const iroh = ref<IrohStatus>()
+const checked = ref(false)
+const invitation = ref<DeviceInvitation | { version: 2; expiresAt: string; relayUrl?: string }>()
+const invitationText = ref('')
 const invitationEndpoint = ref('')
 const host = ref('')
 const port = ref(3124)
@@ -142,7 +171,6 @@ const copyStatus = ref('')
 const now = ref(Date.now())
 const choices = computed(() => network.value ? deviceHostChoices(network.value) : [])
 const remaining = computed(() => invitation.value ? invitationRemaining(invitation.value, now.value) : 0)
-const invitationText = computed(() => invitation.value ? encodeChildInvitation(invitationEndpoint.value, invitation.value) : '')
 const canEnable = computed(() => !action.value && !loadError.value && httpAcknowledged.value
   && choices.value.some(choice => choice.address === host.value) && Number.isInteger(port.value) && port.value >= 1024 && port.value <= 65535)
 let poll: ReturnType<typeof setTimeout> | undefined
@@ -160,7 +188,7 @@ function stopRead() {
 
 function applyNetwork(value: DeviceNetwork) {
   const first = !network.value
-  if (invitationEndpoint.value && value.endpoint !== invitationEndpoint.value) {
+  if (invitation.value?.version === 1 && value.endpoint !== invitationEndpoint.value) {
     clearInvitation()
   }
   network.value = value
@@ -168,20 +196,29 @@ function applyNetwork(value: DeviceNetwork) {
   if (first) port.value = value.port
 }
 
+function applyIroh(value?: IrohStatus) {
+  if (invitation.value?.version === 2 && (value?.state !== 'listening' || (value.endpointId && `iroh://${value.endpointId}` !== invitationEndpoint.value)
+    || (invitation.value.relayUrl && invitation.value.relayUrl !== value.relayUrl))) clearInvitation()
+  iroh.value = value
+  checked.value = true
+}
+
 async function refresh() {
   stopRead()
-  if (props.inviteOnly || !mounted || document.hidden || action.value) return
+  if (props.unavailable || !mounted || document.hidden || action.value) return
   const controller = new AbortController()
   readController = controller
   loading.value = true
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
-    const [settings, requests] = await Promise.all([
-      deviceAdminRequest(props.apiBase, '/nodes/v1/network', signal).then(parseDeviceNetwork),
-      deviceAdminRequest(props.apiBase, '/nodes/v1/pending', signal).then(parsePendingDevices),
+    const [encrypted, settings, requests] = await Promise.all([
+      deviceAdminRequest(props.apiBase, '/nodes/v1/iroh', signal).then(value => value === undefined ? undefined : parseIrohStatus(value)),
+      props.inviteOnly ? undefined : deviceAdminRequest(props.apiBase, '/nodes/v1/network', signal).then(parseDeviceNetwork),
+      props.inviteOnly ? [] : deviceAdminRequest(props.apiBase, '/nodes/v1/pending', signal).then(parsePendingDevices),
     ])
     if (readController !== controller) return
-    applyNetwork(settings)
+    applyIroh(encrypted)
+    if (settings) applyNetwork(settings)
     pending.value = requests
     loadError.value = ''
     accessDenied.value = false
@@ -207,6 +244,8 @@ function failure(cause: unknown): string {
 function clearUnauthorizedState() {
   accessDenied.value = true
   network.value = undefined
+  iroh.value = undefined
+  checked.value = false
   pending.value = []
   approved.value = []
   clearInvitation()
@@ -221,7 +260,10 @@ async function mutate(name: string, run: (signal: AbortSignal) => Promise<void>)
   action.value = name
   actionError.value = ''
   try {
-    await run(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
+    // Relay setup verifies HTTPS, an actual temporary admission, key storage
+    // and roster delivery. Do not abandon the UI halfway through that sequence.
+    const timeout = name === 'iroh' ? 90_000 : 15_000
+    await run(AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]))
   } catch (cause) {
     if (actionController === controller) {
       if (props.inviteOnly) {
@@ -252,6 +294,14 @@ function cancelAction() {
   actionError.value = t('Stopped waiting. Main may still have applied the request. Refresh and check its state before retrying.')
   emit('changed')
   void refresh()
+}
+
+async function saveIroh(settings: IrohSettings) {
+  if (props.inviteOnly || !iroh.value) return
+  await mutate('iroh', async signal => {
+    const value = parseIrohStatus(await deviceAdminRequest(props.apiBase, '/nodes/v1/iroh', signal, 'PUT', settings))
+    if (!signal.aborted) applyIroh(value)
+  })
 }
 
 async function enableNetwork() {
@@ -298,13 +348,25 @@ async function requestInvitation(signal: AbortSignal) {
   return { ...offer, endpoint: settings.endpoint }
 }
 
-async function createInvitation() {
+async function createInvitation(encrypted: boolean) {
   if (props.unavailable) return
   await mutate('invitation', async signal => {
-    const { endpoint, ...offer } = await requestInvitation(signal)
-    if (signal.aborted || props.unavailable) return
-    invitationEndpoint.value = endpoint
-    invitation.value = offer
+    if (encrypted) {
+      const response = await deviceAdminRequest(props.apiBase, '/pair/v2/offers', signal, 'POST')
+      if (signal.aborted || props.unavailable) return
+      if (!response || typeof response !== 'object' || !('invitation' in response) || typeof response.invitation !== 'string') throw new Error(t('Invalid encrypted connection status. Refresh and check Main.'))
+      const offer = decodeChildInvitation(response.invitation)
+      if (offer.version !== 2 || (iroh.value?.endpointId && offer.endpoint !== `iroh://${iroh.value.endpointId}`)) throw new Error(t('Invalid encrypted connection status. Refresh and check Main.'))
+      invitationText.value = response.invitation
+      invitationEndpoint.value = offer.endpoint
+      invitation.value = { version: 2, expiresAt: offer.expiresAt, relayUrl: offer.relayUrl }
+    } else {
+      const { endpoint, ...offer } = await requestInvitation(signal)
+      if (signal.aborted || props.unavailable) return
+      invitationText.value = encodeChildInvitation(endpoint, offer)
+      invitationEndpoint.value = endpoint
+      invitation.value = offer
+    }
     now.value = Date.now()
     copyStatus.value = ''
   })
@@ -347,18 +409,23 @@ function visibilityChanged() {
 }
 function clearInvitation() {
   invitation.value = undefined
+  invitationText.value = ''
   invitationEndpoint.value = ''
   copyStatus.value = ''
 }
 watch(() => props.unavailable, blocked => {
-  if (blocked) { cancelAction(); clearInvitation() }
+  if (blocked) { stopRead(); cancelAction(); clearInvitation() }
+  else void refresh()
 })
-defineExpose({ refresh })
+watch(remaining, seconds => { if (!seconds) invitationText.value = '' })
+defineExpose({ refresh, iroh })
 watch(() => props.apiBase, () => {
   stopRead()
   cancelAction()
   showNetwork.value = false
   network.value = undefined
+  iroh.value = undefined
+  checked.value = false
   pending.value = []
   approved.value = []
   clearInvitation()
@@ -388,6 +455,7 @@ onUnmounted(() => {
 <style scoped src="./device-administration.css"></style>
 
 <style scoped>
+.legacy-toggle { margin-top: 10px; color: var(--c-text-secondary); }
 .network-fields .ui-select {
   max-width: 100%; min-width: 0; min-height: 36px; padding: 0.35rem 0.5rem;
   border: 1px solid var(--c-control-border); border-radius: var(--radius-control);

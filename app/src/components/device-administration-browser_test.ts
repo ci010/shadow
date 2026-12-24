@@ -29,6 +29,7 @@ test('device administration browser verifies desktop/mobile layout, native conse
           import 'uno.css'; import '/src/styles.css';
           import { createApp } from 'vue';
           import Nodes from '/src/components/NodesView.vue';
+          import Wizard from '/src/FirstRunWizard.vue';
           Object.defineProperty(document, 'hidden', { value: false });
           const fingerprint = '0123456789abcdef'.repeat(4);
           const state = window.fixture = {
@@ -44,6 +45,19 @@ test('device administration browser verifies desktop/mobile layout, native conse
           window.fetch = async (input, init) => {
             const path = new URL(input, location.href).pathname;
             if (init?.method === 'PUT' || init?.method === 'POST') state.mutations.push({path, body:init.body ? JSON.parse(init.body) : null});
+            if (path === '/nodes/v1/iroh') {
+              if (!state.iroh) return new Response(null, {status:404});
+              if (init?.method === 'PUT') {
+                state.iroh.enabled = JSON.parse(init.body).enabled;
+                state.iroh.state = state.iroh.enabled ? 'listening' : 'disabled';
+              }
+              return Response.json(state.iroh);
+            }
+            if (path === '/pair/v2/offers') {
+              const transport={kind:'iroh', endpointId:state.iroh.endpointId, addresses:state.iroh.addresses};
+              const offer={version:2, offerId:'new-offer', pin:'000012', expiresAt:new Date(Date.now()+300000).toISOString(), transport};
+              return Response.json({invitation:'shadow-child:v2:'+btoa(JSON.stringify(offer)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')},{status:201});
+            }
             if (path === '/nodes/v1/network') {
               if (init?.method === 'PUT') {
                 Object.assign(state.network, JSON.parse(init.body));
@@ -68,7 +82,19 @@ test('device administration browser verifies desktop/mobile layout, native conse
             }]});
             throw new Error('Unexpected request '+path);
           };
-          createApp(Nodes, {apiBase:location.origin}).mount('#app');
+          const main = createApp(Nodes, {apiBase:location.origin});
+          main.mount('#app');
+          let mounted=main;
+          state.openWizard=(pinned=false)=>{
+            mounted.unmount();
+            const initialState={version:1, revision:3, mode:'child', step:pinned?'enter-pairing-offer':'re-pair-child'};
+            const api={bootstrap:{
+              childSetup:async()=>({endpoint:'iroh://'+state.iroh.endpointId, endpointPinned:pinned, saved:true, workdir:'/test/work', dataDir:'/test/data', displayName:'Workshop Child'}),
+              pairChild:async input=>{state.pair=input;return {ok:true,state:{...initialState,step:'complete'}}},
+            }};
+            mounted=createApp(Wizard,{api, initialState});
+            mounted.mount('#app');
+          };
         `,
         configureServer(server) {
           server.middlewares.use((request, response, next) => {
@@ -176,6 +202,57 @@ test('device administration browser verifies desktop/mobile layout, native conse
             await execute('window.fixture.connected=true');
             await click('Refresh');
             await wait('document.body.innerText.includes("is connected. Its available")');
+            await execute('window.fixture.iroh={enabled:false,state:"disabled",endpointId:"a".repeat(64),addresses:["192.168.1.15:3831"],relayState:"disabled",peers:{}}');
+            await click('Refresh');
+            await wait('document.body.innerText.includes("Enable encrypted connections")');
+            await click('Enable encrypted connections');
+            await wait('document.body.innerText.includes("Encrypted LAN connection is on")');
+            await execute('document.querySelector(".network-panel summary").click()');
+            await wait('!!document.querySelector(".network-panel input[type=password]")');
+            assert.equal(await execute('document.documentElement.scrollWidth <= innerWidth'),true,'No relay overflow');
+            const field=(type,value)=>execute('(()=>{const input=document.querySelector(".network-panel input[type='+type+']");input.value='+JSON.stringify(value)+';input.dispatchEvent(new Event("input"))})()');
+            await field('url','https://relay.example.com');
+            await field('password','synthetic-token');
+            await field('url','https://other.example.com');
+            assert.equal(await execute('document.querySelector(".network-panel input[type=password]").value.length'),0);
+            await field('password','another-test-token');
+            await click('Save relay');
+            await wait('document.querySelector(".network-panel input[type=password]").value.length===0');
+            await wait('!document.querySelector(".invite-action").disabled');
+            await execute('window.fixture.copyFails=false; document.querySelector(".invite-action").click()');
+            await wait('document.body.innerText.includes("Encrypted LAN invitation")');
+            await click('Copy pairing invitation');
+            await wait('window.fixture.copied.startsWith("shadow-child:v2:")');
+            await execute('window.fixture.openWizard()');
+            await wait('document.querySelector("#child-invitation")?.disabled===false');
+            const paste=async value=>execute('(()=>{const input=document.querySelector("#child-invitation");input.value='+value+';input.dispatchEvent(new Event("input"))})()');
+            await paste('"shadow-child:v1:"+btoa(JSON.stringify({version:1,endpoint:"https://other.example.com",offerId:"other",pin:"123456",expiresAt:new Date(Date.now()+120000).toISOString()}))');
+            await wait('document.body.innerText.includes("saved Main")');
+            assert.equal(await execute('document.querySelector(".primary-button").disabled'),true);
+            await paste('window.fixture.copied');
+            await click('Continue');
+            await wait('!!document.querySelector("#child-name")');
+            await click('Continue');
+            await wait('!!document.querySelector("#child-workdir")');
+            assert.equal(await execute('document.querySelectorAll(".consent-row input").length'),1);
+            assert.equal(await execute('document.querySelector(".primary-button").disabled'),true);
+            assert.equal(await execute('document.documentElement.scrollWidth <= innerWidth'),true,'No Main ID overflow');
+            await execute('document.querySelector(".consent-row input").click()');
+            await click('Submit access request');
+            await wait('!!window.fixture.pair');
+            assert.equal(await execute('window.fixture.pair.irohInvitation===window.fixture.copied'),true);
+            assert.deepEqual(await execute('(({irohInvitation,...fields})=>fields)(window.fixture.pair)'),{
+              endpoint:'iroh://'+'a'.repeat(64),offerId:'new-offer',pin:'000012',allowInsecureLocalTransport:false,
+              displayName:'Workshop Child',workdir:'/test/work',dataDir:'/test/data',executionConsent:true,
+            });
+            await execute('window.fixture.openWizard(true)');
+            await wait('document.body.innerText.includes("cannot switch Main or use HTTP")');
+            assert.equal(await execute('document.body.innerText.includes("Use legacy pairing details")'),false);
+            await paste('"shadow-child:v1:"+btoa(JSON.stringify({version:1,endpoint:"http://192.168.1.9:43125",offerId:"other",pin:"123456",expiresAt:new Date(Date.now()+120000).toISOString()}))');
+            await wait('document.body.innerText.includes("saved Main")');
+            assert.equal(await execute('document.querySelector(".primary-button").disabled'),true);
+            await paste('window.fixture.copied');
+            await wait('!document.querySelector(".primary-button").disabled');
             console.log('DEVICE_UI_SMOKE_OK');
           } finally {window.destroy();}
         }

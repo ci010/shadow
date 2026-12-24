@@ -5,7 +5,7 @@
 ## 网络和证书
 
 - 用专用域名（下例 `relay.example.org`）直接解析到服务器。保证发布的所有 A/AAAA 地址都可达；不要用只转发 HTTP 的 CDN。放行并按需转发 TCP 443（HTTPS relay，容器内 4443）、UDP 7842（QUIC 地址发现，QAD）、TCP 8443（Auth HTTPS）。Docker 发布端口可能绕过宿主机防火墙规则，另检查上游安全组。
-- 事先为该域名签发客户端信任的 TLS 证书（例如用 DNS-01），准备含中间证书的 PEM 链和匹配的未加密 PEM 私钥。两个服务共用该域名和证书，不自动签发或续期。
+- 事先为该域名签发 Node 和原生 Iroh 都信任的 TLS 证书（优先使用公共可信 CA，例如用 DNS-01 验证域名），准备含中间证书的 PEM 链和匹配的未加密 PEM 私钥。两个服务共用该域名和证书，不自动签发或续期。仅配置 `NODE_EXTRA_CA_CERTS` 或 `SSL_CERT_FILE` 不代表原生绑定信任私有 CA：隔离环境中出现过 Node 校验通过、原生客户端报 `UnknownCA`、未到达回调的情况。不要关闭 TLS 校验。用 [Shadow 的原生探针](../../docs/iroh.md#optional-self-hosted-relay) 验证。
 - Relay 要求 `iroh-relay-v3`；客户端地址必须与签名绑定的公网 URL `https://relay.example.org/` 一致，不使用容器端口。Auth 基址是 `https://relay.example.org:8443/`。metrics 已关闭，HTTP 探测仅在容器回环上监听。
 - Relay 仅在 Compose 网络内向 `http://auth:8787/internal/check` 发送带独立 Bearer 和 `X-Iroh-Endpoint-Id` 的 POST。8787 不发布；不要把不受信任的容器接入该网络，也不要把此路径代理到外部。只有 HTTP 200 且正文恰为 `true` 才放行。Auth 尚未就绪或失联时，新接入会失败，待恢复后重试。
 
@@ -49,6 +49,8 @@ openssl s_client -brief -verify_return_error -verify_hostname "$RELAY_DOMAIN" \
   -connect "$RELAY_DOMAIN:443" -servername "$RELAY_DOMAIN" </dev/null
 curl -sS -o /dev/null -w '%{http_code}\n' "https://$RELAY_DOMAIN:8443/internal/check"
 ```
+
+管理端保存配置前可向 `https://relay.example.org:8443/v1/check` 发送 `POST`，带 `Authorization: Bearer <admin>` 和 `Content-Type: application/json`，正文为 `{}`。仅 HTTP 200 且响应为 `{"ok":true}` 表示 Auth 接受管理凭据。该接口不修改允许列表、版本或票据，也不验证数据库可写、内部回调或 relay 握手。旧版 Auth 可能返回 404，需先更新 Auth。
 
 用实际客户端走完授权并测试连接。新库无授权；管理端同步允许列表或设备兑换有效票据后才能接入。**回调仅在建立 relay 连接时检查**，撤销不保证断开已有连接；必要时重启 relay（影响所有 relay 客户端）。这也不终止已建立的点对点直连，不替代应用层鉴权，且不限制 QAD。
 

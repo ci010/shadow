@@ -1,3 +1,4 @@
+import { decodeIrohInvitation, irohPrefix } from './iroh-device.ts'
 import { t } from './i18n.ts'
 import { parseDeviceInvitation, type DeviceInvitation } from './components/device-administration.ts'
 
@@ -23,12 +24,14 @@ export function encodeChildInvitation(endpoint: string, invitation: DeviceInvita
   return prefix + btoa(JSON.stringify(validate({ ...invitation, endpoint })))
 }
 
-export function decodeChildInvitation(text: string, now = Date.now()): ChildInvitation {
-  let invitation: ChildInvitation
+export function decodeChildInvitation(text: string, now = Date.now()) {
+  let invitation: ChildInvitation | ReturnType<typeof decodeIrohInvitation>
   try {
     const input = text.trim()
-    if (input.length > 4096 || !input.startsWith(prefix)) throw invalid()
-    invitation = validate(JSON.parse(atob(input.slice(prefix.length))))
+    if (input.length > 4096) throw invalid()
+    if (input.startsWith(irohPrefix)) invitation = decodeIrohInvitation(input)
+    else if (input.startsWith(prefix)) invitation = validate(JSON.parse(atob(input.slice(prefix.length))))
+    else throw invalid()
   } catch {
     throw invalid()
   }

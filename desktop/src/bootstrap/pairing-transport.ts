@@ -1,7 +1,12 @@
+export function isIrohEndpoint(endpoint: string): boolean {
+  return /^iroh:\/\/[0-9a-f]{64}$/.test(endpoint)
+}
+
 /** Deliberately conservative desktop HTTP exception: literal LAN/VPN addresses only.
  * DNS endpoints require HTTPS (except localhost), avoiding public plaintext opt-in.
  */
 export function childTransportError(endpoint: string, consent: boolean) {
+  if (isIrohEndpoint(endpoint)) return consent ? 'Disable insecure HTTP for Iroh pairing.' : null
   let url: URL
   try { url = new URL(endpoint) } catch { return 'Enter a valid Main HTTP(S) endpoint.' }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return 'Use an HTTP(S) endpoint without credentials, query or fragment.'

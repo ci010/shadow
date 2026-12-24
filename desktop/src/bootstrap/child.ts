@@ -1,4 +1,4 @@
-import { childTransportError } from './pairing-transport.js'
+import { childTransportError, isIrohEndpoint } from './pairing-transport.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
@@ -11,6 +11,7 @@ import { resolveRuntimePaths, type RuntimePathsInput } from '../sidecar/runtime-
 export interface ChildPairInput {
   readonly endpoint: string
   readonly offerId: string
+  readonly irohInvitation?: string
   readonly pin: string
   readonly displayName: string
   readonly dataDir: string
@@ -35,6 +36,7 @@ export interface ChildSetupInfo {
   readonly endpoint: string
   readonly allowInsecureLocalTransport: boolean
   readonly saved: boolean
+  readonly endpointPinned?: boolean
   readonly fingerprint?: string
   readonly identityIssue?: 'identity-conflict' | 'identity-unreadable'
 }
@@ -48,31 +50,40 @@ export function parseChildPairInput(value: unknown): ChildPairInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Child pairing options are invalid')
   const v = value as Record<string, unknown>
   const fields = ['endpoint', 'offerId', 'pin', 'displayName', 'dataDir', 'workdir', 'allowInsecureLocalTransport', 'executionConsent']
+  const iroh = typeof v.endpoint === 'string' && isIrohEndpoint(v.endpoint)
+  if (iroh) fields.push('irohInvitation')
   if (Object.keys(v).length !== fields.length || Object.keys(v).some(key => !fields.includes(key))
-    || typeof v.endpoint !== 'string' || v.endpoint.length > 2048
     || typeof v.offerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(v.offerId)
     || typeof v.pin !== 'string' || !/^\d{6}$/.test(v.pin)
     || typeof v.displayName !== 'string' || !v.displayName.trim() || v.displayName.length > 128 || /[\u0000-\u001f]/u.test(v.displayName)
-    || typeof v.allowInsecureLocalTransport !== 'boolean' || v.executionConsent !== true) {
+    || v.executionConsent !== true) {
     throw new TypeError('Provide an endpoint, offer ID, six-digit PIN, device name and explicit execution consent')
+  }
+  // Only check the envelope here. The backend verifies its contents against the target and offer.
+  const invitation = v.irohInvitation
+  if (iroh && (typeof invitation !== 'string' || invitation.length > 4096 || !/^shadow-child:v2:[A-Za-z0-9_-]+$/.test(invitation))) {
+    throw new TypeError('Provide a complete Iroh pairing invitation')
+  }
+  return {
+    ...parseChildLocation(v), offerId: v.offerId, pin: v.pin,
+    displayName: v.displayName.trim(), executionConsent: true,
+    ...(iroh && typeof invitation === 'string' ? { irohInvitation: invitation } : {}),
+  }
+}
+
+function parseChildLocation(v: Record<string, unknown>) {
+  if (typeof v.endpoint !== 'string' || v.endpoint.length > 2048 || typeof v.allowInsecureLocalTransport !== 'boolean') {
+    throw new TypeError('Invalid Child transport settings')
   }
   const transportError = childTransportError(v.endpoint, v.allowInsecureLocalTransport)
   if (transportError) throw new TypeError(transportError)
-  const endpoint = new URL(v.endpoint)
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
-    || (endpoint.protocol === 'http:' && !v.allowInsecureLocalTransport)) {
-    throw new TypeError('Use HTTPS, or explicitly consent to trusted LAN/VPN HTTP testing')
-  }
+  const endpoint = isIrohEndpoint(v.endpoint) ? v.endpoint : new URL(v.endpoint).href.replace(/\/+$/, '')
   const dataDir = normalizeMainDirectoryPath(v.dataDir)
   const workdir = normalizeMainDirectoryPath(v.workdir)
   if (dataDir === parse(dataDir).root || workdir === parse(workdir).root || overlaps(dataDir, workdir)) {
     throw new TypeError('Child home and work folder must be separate, non-overlapping folders, not drive roots')
   }
-  return {
-    endpoint: endpoint.href.replace(/\/+$/, ''), offerId: v.offerId, pin: v.pin,
-    displayName: v.displayName.trim(), dataDir, workdir,
-    allowInsecureLocalTransport: v.allowInsecureLocalTransport, executionConsent: true,
-  }
+  return { endpoint, dataDir, workdir, allowInsecureLocalTransport: v.allowInsecureLocalTransport }
 }
 
 function overlaps(a: string, b: string): boolean {
@@ -81,6 +92,12 @@ function overlaps(a: string, b: string): boolean {
     return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !parse(path).root)
   }
   return contains(a, b) || contains(b, a)
+}
+
+// A pending presentation may have arrived even if no approval receipt was saved.
+async function hasIrohBinding(dataDir: string) {
+  try { await access(join(dataDir, 'iroh-target.v1.json')); return true }
+  catch (error) { if (isMissingRuntimeConfig(error)) return false; throw error }
 }
 
 // Inspect public identity metadata only; never return credential contents across IPC.
@@ -109,7 +126,7 @@ async function inspectChildIdentity(dataDir: string, nodeId?: string): Promise<P
 export class FileChildBootstrap implements ChildBootstrap {
   constructor(
     readonly configPath: string,
-    readonly runPairing: (input: Pick<ChildPairInput, 'offerId' | 'pin' | 'displayName'>, rePair?: boolean) => Promise<void>,
+    readonly runPairing: (input: Pick<ChildPairInput, 'offerId' | 'pin' | 'displayName' | 'irohInvitation'>, rePair?: boolean) => Promise<void>,
     readonly defaultHome = join(homedir(), '.shadow-child'),
     readonly defaultWorkdir = join(homedir(), 'Shadow-work'),
     readonly validateFolders?: (paths: readonly string[]) => Promise<void>,
@@ -121,7 +138,7 @@ export class FileChildBootstrap implements ChildBootstrap {
       const identity = await inspectChildIdentity(config.dataDir, config.localNodeId)
       return { dataDir: config.dataDir, workdir: config.workdirs[0].rootPath, displayName: hostname(),
         endpoint: config.mainEndpoint, allowInsecureLocalTransport: config.allowInsecureLocalTransport, saved: true,
-        ...identity }
+        ...identity, ...(isIrohEndpoint(config.mainEndpoint) && await hasIrohBinding(config.dataDir) ? { endpointPinned: true } : {}) }
     } catch (error) {
       if (!isMissingRuntimeConfig(error)) throw error
       return { dataDir: this.defaultHome, workdir: this.defaultWorkdir, displayName: hostname(),
@@ -146,9 +163,9 @@ export class FileChildBootstrap implements ChildBootstrap {
       || (Object.hasOwn(value, 'allowDeviceHome') && typeof value.allowDeviceHome !== 'boolean')
       || Object.keys(value).length !== (Object.hasOwn(value, 'allowDeviceHome') ? 8 : 7)
       || Object.keys(value.workdirs[0]).sort().join(',') !== 'displayName,rootPath,workdirId') throw new TypeError('Saved Child configuration is invalid')
-    parseChildPairInput({ endpoint: value.mainEndpoint, offerId: 'validate', pin: '000000', displayName: 'Child',
+    parseChildLocation({ endpoint: value.mainEndpoint,
       dataDir: value.dataDir, workdir: value.workdirs[0].rootPath,
-      allowInsecureLocalTransport: value.allowInsecureLocalTransport, executionConsent: true })
+      allowInsecureLocalTransport: value.allowInsecureLocalTransport })
     await this.validateFolders?.([value.dataDir, value.workdirs[0].rootPath])
     return value
   }
@@ -168,6 +185,9 @@ export class FileChildBootstrap implements ChildBootstrap {
       || config.allowInsecureLocalTransport !== input.allowInsecureLocalTransport)
     if (rePair && changed) throw new Error('Keep the saved Main endpoint, transport and work folder when pairing again.')
     if (config && changed) {
+      if (isIrohEndpoint(config.mainEndpoint) && config.mainEndpoint !== input.endpoint && await hasIrohBinding(config.dataDir)) {
+        throw new Error('Use an invitation from the original Iroh Main. It may already have received this request.')
+      }
       try {
         await access(join(config.dataDir, 'credentials', 'device-credential.v1.json'))
         throw new Error('This Child has already paired. Restore its saved endpoint and folders to resume safely.')
@@ -194,7 +214,8 @@ export class FileChildBootstrap implements ChildBootstrap {
         await rename(staging, this.configPath)
       } finally { await rm(staging, { force: true }) }
     }
-    await this.runPairing({ offerId: input.offerId, pin: input.pin, displayName: input.displayName }, rePair)
+    await this.runPairing({ offerId: input.offerId, pin: input.pin, displayName: input.displayName,
+      ...(input.irohInvitation ? { irohInvitation: input.irohInvitation } : {}) }, rePair)
   }
 }
 
@@ -229,7 +250,12 @@ export function createBackendPairingCommand(pathsInput: RuntimePathsInput): Back
     })
     active.add(child)
     let output = ''
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Pairing timed out. Check Main and retry; the saved identity is retained.')) }, 25_000)
+    // Iroh recovery may probe for 15s before a separate 25s pairing attempt, plus key-store I/O.
+    const timeoutMs = input.irohInvitation ? 60_000 : 25_000
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error('Pairing timed out. Check Main and retry; the saved identity is retained.'))
+    }, timeoutMs)
     child.stdout.on('data', chunk => { if (output.length < 4096) output += String(chunk) })
     // Backend diagnostics must never echo pairing input into Electron logs.
     child.stderr.resume()
@@ -238,7 +264,8 @@ export function createBackendPairingCommand(pathsInput: RuntimePathsInput): Back
     child.once('close', code => {
       active.delete(child)
       clearTimeout(timer)
-      if (code === 0 && output.trim() === '{"version":1,"state":"pending"}') resolve()
+      if (code === 0 && (output.trim() === '{"version":1,"state":"pending"}' ||
+        (rePair && input.irohInvitation && output.trim() === '{"version":1,"state":"route-restored"}'))) resolve()
       else reject(new Error(pairingDiagnostic(output)))
     })
     child.stdin.end(JSON.stringify(input))

@@ -2,24 +2,55 @@ import { createHash } from 'node:crypto'
 import type { SecretKey } from '@number0/iroh'
 import type { PinPairingOfferV1 } from '../../cluster/pin-pairing.ts'
 import { isClusterIdentifier } from '../../cluster/contracts.ts'
+import { officialRelay, privateAddress } from './endpoint.ts'
 
 const prefix = 'shadow-child:v2:'
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 const endpointPattern = /^[a-f0-9]{64}$/
+
+export type IrohTarget = { kind: 'iroh'; endpointId: string; addresses: string[]; relayUrl?: string }
+
+export function parseIrohTarget(value: unknown): IrohTarget {
+  const invalid = new Error('Invalid Iroh target')
+  if (!value || typeof value !== 'object') throw invalid
+  const fields = ['kind', 'endpointId']
+  if (Object.hasOwn(value, 'addresses')) fields.push('addresses')
+  if (Object.hasOwn(value, 'relayUrl')) fields.push('relayUrl')
+  if (!exact(value, fields) || value.kind !== 'iroh' || typeof value.endpointId !== 'string' ||
+    !endpointPattern.test(value.endpointId)) throw invalid
+  const addresses = fields.includes('addresses') ? value.addresses : []
+  if (!Array.isArray(addresses) || addresses.length > 8 ||
+    !Array.from(addresses).every(a => typeof a === 'string' && privateAddress(a)) ||
+    new Set(addresses).size !== addresses.length) throw invalid
+  const target: IrohTarget = { kind: 'iroh', endpointId: value.endpointId, addresses: [...addresses] }
+  if (fields.includes('relayUrl')) {
+    if (typeof value.relayUrl !== 'string') throw invalid
+    target.relayUrl = relayOrigin(value.relayUrl)
+  } else if (!addresses.length) throw invalid
+  return target
+}
 
 export interface IrohInvitation {
   version: 2
   offerId: string
   pin: string
   expiresAt: string
-  transport: { kind: 'iroh'; endpointId: string; relayUrl: string; admissionTicket: string }
+  transport: (IrohTarget & { admissionTicket?: string }) |
+    { kind: 'iroh'; endpointId: string; relayUrl: string; admissionTicket: string; addresses?: never }
+}
+
+export function encodeInvitation(offer: PinPairingOfferV1, transport: IrohInvitation['transport']) {
+  const invitation: IrohInvitation = { version: 2, offerId: offer.offerId, pin: offer.pin, expiresAt: offer.expiresAt, transport }
+  const text = prefix + Buffer.from(JSON.stringify(invitation)).toString('base64url')
+  parseIrohInvitation(text)
+  return text
 }
 
 /** The management service always uses the relay host's separate HTTPS port.
  * Never take an admin destination from a Child request or an invitation. */
 export function relayOrigin(address: string): string {
   const url = new URL(address)
-  if (url.protocol !== 'https:' || url.port || (address !== url.origin && address !== url.origin + '/')) {
+  if (url.protocol !== 'https:' || officialRelay(url) || url.port || (address !== url.origin && address !== url.origin + '/')) {
     throw new Error('Expected a canonical https://relay-host origin on port 443')
   }
   return url.origin
@@ -44,14 +75,18 @@ export function parseIrohInvitation(text: string, now = Date.now()): IrohInvitat
     !isClusterIdentifier(value.offerId) || typeof value.pin !== 'string' || !/^\d{6}$/.test(value.pin) ||
     typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))) throw invalid
   const t = value.transport
-  if (!exact(t, ['kind', 'endpointId', 'relayUrl', 'admissionTicket']) || t.kind !== 'iroh' ||
-    typeof t.endpointId !== 'string' || !endpointPattern.test(t.endpointId) || typeof t.relayUrl !== 'string' ||
-    typeof t.admissionTicket !== 'string' || !tokenPattern.test(t.admissionTicket)) throw invalid
-  let relayUrl: string
-  try { relayUrl = relayOrigin(t.relayUrl) } catch { throw invalid }
+  if (!t || typeof t !== 'object' || Array.isArray(t)) throw invalid
+  const { admissionTicket, ...raw } = t as Record<string, unknown>
+  let target: IrohTarget
+  try { target = parseIrohTarget(raw) } catch { throw invalid }
+  let transport: IrohInvitation['transport'] = target
+  if (target.relayUrl) {
+    if (typeof admissionTicket !== 'string' || !tokenPattern.test(admissionTicket)) throw invalid
+    transport = Object.hasOwn(raw, 'addresses') ? { ...target, admissionTicket } :
+      { kind: 'iroh', endpointId: target.endpointId, relayUrl: target.relayUrl, admissionTicket }
+  } else if (admissionTicket !== undefined) throw invalid
   if (Date.parse(value.expiresAt) <= now) throw new Error('Iroh device invitation expired')
-  return { version: 2, offerId: value.offerId, pin: value.pin, expiresAt: value.expiresAt,
-    transport: { kind: 'iroh', relayUrl, endpointId: t.endpointId, admissionTicket: t.admissionTicket } }
+  return { version: 2, offerId: value.offerId, pin: value.pin, expiresAt: value.expiresAt, transport }
 }
 
 export function hashTicket(ticket: string): string {
@@ -99,11 +134,9 @@ export function relayAdmin(address: string, token: string, send: RelayFetch = fe
     post(origin, 'tickets', { ticketHash: hashTicket(ticket), expiresAt }, signal, send, token)
   return {
     reserve,
-    async invite(offer: PinPairingOfferV1, endpointId: string, ticket: string, signal: AbortSignal) {
-      const transport = { kind: 'iroh' as const, endpointId, relayUrl: origin, admissionTicket: ticket }
-      const invitation: IrohInvitation = { version: 2, offerId: offer.offerId, pin: offer.pin, expiresAt: offer.expiresAt, transport }
-      const text = prefix + Buffer.from(JSON.stringify(invitation)).toString('base64url')
-      parseIrohInvitation(text)
+    check: (signal: AbortSignal) => post(origin, 'check', {}, signal, send, token),
+    async invite(offer: PinPairingOfferV1, endpointId: string, ticket: string, signal: AbortSignal, addresses: string[] = []) {
+      const text = encodeInvitation(offer, { kind: 'iroh', endpointId, relayUrl: origin, admissionTicket: ticket, addresses })
       await reserve(ticket, Date.parse(offer.expiresAt), signal)
       return text
     },
@@ -118,7 +151,18 @@ export async function redeemInvitation(text: string, key: SecretKey, signal: Abo
   const { admissionTicket: ticket, relayUrl, endpointId: mainId } = invitation.transport
   const endpointId = key.public().toString()
   if (endpointId === mainId) throw new Error('Cannot join this endpoint to itself')
-  await redeemRelayTicket(relayUrl, ticket, key, signal, send)
+  signal.throwIfAborted()
+  if (relayUrl && ticket) {
+    try { await redeemRelayTicket(relayUrl, ticket, key, signal, send) }
+    catch (error) {
+      signal.throwIfAborted()
+      if (!invitation.transport.addresses?.length || !(error instanceof TypeError ||
+        (error instanceof Error && error.name === 'TimeoutError'))) throw error
+      // Only network failures can fall back to direct QUIC with the same pinned
+      // Main, never a rejection. The PIN and single-use offer remain mandatory.
+      return { ...invitation, transport: { kind: 'iroh' as const, endpointId: mainId, addresses: invitation.transport.addresses } }
+    }
+  }
   return invitation
 }
 

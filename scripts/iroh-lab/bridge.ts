@@ -3,8 +3,11 @@ import { once } from 'node:events'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import type { BiStream, Connection } from '@number0/iroh'
-import { openLoopbackEndpointForTest, SHADOW_ALPN } from '../../src/network/iroh/endpoint.ts'
+import { openLoopbackEndpointForTest, DATA_ALPN } from '../../src/network/iroh/endpoint.ts'
 
+import { listenChild as listenOptimized, serveApproved } from '../../src/network/iroh/transport.ts'
+
+export const baseline = process.argv.includes('--baseline')
 const chunkSize = 64 * 1024
 const streamLimit = 24
 export function counters() {
@@ -84,6 +87,7 @@ function pool(conn: Connection) {
 }
 
 export async function listenChild(conn: Connection) {
+  if (!baseline) return listenOptimized(async () => conn)
   const p = pool(conn)
   const server = createServer({ allowHalfOpen: true, highWaterMark: chunkSize }, socket => {
     if (!p.available()) { p.stats.refused++; socket.destroy(); return }
@@ -102,6 +106,18 @@ export async function listenChild(conn: Connection) {
 }
 
 export function serveFixture(conn: Connection, targetPort: number) {
+  if (!baseline) {
+    const sockets = new Set<Socket>()
+    const close = () => { for (const socket of sockets) socket.destroy() }
+    void serveApproved(conn, async () => {
+      const socket = createConnection({ host: '127.0.0.1', port: targetPort, allowHalfOpen: true })
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+      await once(socket, 'connect')
+      return socket
+    }).catch(close)
+    return { close, stats: () => ({ active: sockets.size }) }
+  }
   const p = pool(conn)
   async function accept() {
     while (true) {
@@ -125,7 +141,7 @@ export async function createLoopbackBridge(targetPort: number) {
   async function shutdown() { await Promise.all([main.close(), child.close()]) }
   try {
     const [client, server] = await Promise.all([
-      child.connect(main.addr(), SHADOW_ALPN), (async () => {
+      child.connect(main.addr(), DATA_ALPN), (async () => {
         const next = await main.acceptNext()
         if (!next) throw new Error('No Iroh peer')
         return (await next.accept()).connect()
@@ -135,7 +151,7 @@ export async function createLoopbackBridge(targetPort: number) {
     const host = serveFixture(server, targetPort)
     const local = await listenChild(client)
     return { port: local.port, stats: local.stats, hostStats: host.stats, async close() {
-      local.close(); host.close(); client.close(0n, new Uint8Array()); await shutdown()
+      await local.close(); host.close(); client.close(0n, new Uint8Array()); await shutdown()
     } }
   } catch (error) { await shutdown(); throw error }
 }

@@ -8,6 +8,7 @@ import ts from 'typescript'
 import { createInstallationContextProvider, useInstallationContext } from '../composables/useInstallationContext.ts'
 import { createLocalMainAdminContext, type InstallationContextV1 } from '../installation-context.ts'
 import type { NodeInventoryEntry } from '../node-inventory.ts'
+import type { IrohStatus } from '../iroh-device.ts'
 import type { DeviceNetwork, PendingDevice } from './device-administration.ts'
 
 interface Element {
@@ -41,7 +42,9 @@ function loadComponent(url: URL): Component {
   new Function('require', 'module', 'exports', outputText)(
     // This host renderer has no DOM option/MutationObserver APIs. Keep the
     // administration-to-select contract; UiSelect's browser behavior is tested separately.
-    (id: string) => id.endsWith('/UiSelect.vue') ? { default: defineComponent({
+    (id: string) => id.endsWith('/UiInput.vue') ? { default: defineComponent({
+      inheritAttrs: false, setup: (_props, { attrs }) => () => h('input', attrs),
+    }) } : id.endsWith('/UiSelect.vue') ? { default: defineComponent({
       inheritAttrs: false,
       setup: (_props, { attrs, slots }) => () => h('select', attrs, slots.default?.()),
     }) } : id.endsWith('.vue') ? { default: loadComponent(new URL(id, url)) }
@@ -103,7 +106,7 @@ function mount(t: TestContext, name = 'DeviceAdministration', context?: Installa
     await target.props.onClick()
     await flush()
   }
-  const check = async (label: string, value = true) => {
+  const check = async (label: string, value: boolean | string = true) => {
     const input = find('label', label).children.find(node => node.tag === 'input')!
     assert.ok(input)
     assert.notEqual(input.props.disabled, true)
@@ -136,7 +139,7 @@ const pending: PendingDevice = {
 }
 function backend(t: TestContext, network = disabledNetwork, devices: PendingDevice[] = []) {
   const calls: Array<{ path: string; method: string; body?: any; signal?: AbortSignal | null }> = []
-  const state = { network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
+  const state = { iroh: undefined as IrohStatus | undefined, network: structuredClone(network), pending: structuredClone(devices), nodes: [] as NodeInventoryEntry[], offerExpiry: Date.now() + 300_000, fail: false, failListener: false, failLoopback: false, failRemoval: false, denied: false }
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input).pathname
     const method = init?.method ?? 'GET'
@@ -144,6 +147,20 @@ function backend(t: TestContext, network = disabledNetwork, devices: PendingDevi
     calls.push({ path, method, body, signal: init?.signal })
     if (state.denied && path !== '/nodes/v1') return Response.json({ error: 'unauthorized' }, { status: 401 })
     if (state.fail) return Response.json({ error: 'synthetic' }, { status: 503 })
+    if (path === '/nodes/v1/iroh') {
+      if (!state.iroh) return new Response(null, { status: 404 })
+      if (method === 'PUT') {
+        state.iroh.enabled = body.enabled
+        state.iroh.state = body.enabled ? 'listening' : 'disabled'
+        if ('relayUrl' in body) state.iroh.relayUrl = body.relayUrl ?? undefined
+      }
+      return Response.json(state.iroh)
+    }
+    if (path === '/pair/v2/offers') {
+      const transport = { kind: 'iroh', endpointId: state.iroh?.endpointId, addresses: state.iroh?.addresses }
+      const offer = { version: 2, offerId: 'offer-2', pin: '000012', expiresAt: new Date(state.offerExpiry).toISOString(), transport }
+      return Response.json({ invitation: 'shadow-child:v2:' + Buffer.from(JSON.stringify(offer)).toString('base64url') }, { status: 201 })
+    }
     if (path === '/nodes/v1/network') {
       if (method === 'PUT') state.network = {
         ...state.network, ...body, state: body.enabled ? 'listening' : 'disabled', endpoint: body.enabled ? `http://${body.host}:${body.port}` : null, error: null,
@@ -389,7 +406,7 @@ test('rendered unmount aborts in-flight administration reads', async t => {
     return await new Promise<Response>((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
   })
   const view = mount(t)
-  assert.equal(signals.length, 2)
+  assert.equal(signals.length, 3)
   view.unmount()
   assert.equal(signals.every(signal => signal.aborted), true)
   await flush()
@@ -400,6 +417,7 @@ test('canceling an invitation waits for a fresh read and ignores a late mutation
   let offerSignal: AbortSignal | undefined
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input).pathname
+    if (path === '/nodes/v1/iroh') return new Response(null, { status: 404 })
     if (path === '/nodes/v1/network') return Response.json(listeningNetwork)
     if (path === '/nodes/v1/pending') return Response.json({ version: 1, pending: [] })
     assert.equal(path, '/pair/v1/offers')
@@ -426,13 +444,13 @@ test('a paired Child requests only a device invitation using Main’s advertised
   const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
   await flush()
   assert.doesNotMatch(view.text(), /Remove device|Phone access|Approve device|Connection settings|Refresh pairing/)
-  assert.deepEqual(calls.map(call => call.path), ['/nodes/v1'])
+  assert.deepEqual(calls.map(call => call.path), ['/nodes/v1', '/nodes/v1/iroh'])
   await view.click('Create invitation')
   const encoded = String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value)
   const offer = JSON.parse(atob(encoded.split(':').at(-1)!))
   assert.equal(offer.endpoint, listeningNetwork.endpoint)
   assert.deepEqual(Object.keys(offer).sort(), ['endpoint', 'expiresAt', 'offerId', 'pin', 'version'])
-  assert.deepEqual(calls.filter(c => c.path !== '/nodes/v1').map(c => [c.method, c.path]), [
+  assert.deepEqual(calls.filter(c => c.path !== '/nodes/v1' && c.path !== '/nodes/v1/iroh').map(c => [c.method, c.path]), [
     ['GET', '/nodes/v1/network'], ['POST', '/pair/v1/offers'],
   ])
 })
@@ -455,4 +473,71 @@ test('Child sees anonymous activity and clears its invitation when inventory bec
   await child.click('Refresh')
   assert.equal(invitation(), undefined)
   assert.equal(child.button('Create invitation').props.disabled, true)
+})
+
+function encryptedStatus(): IrohStatus {
+  return { enabled: true, state: 'listening', endpointId: 'a'.repeat(64), addresses: ['192.168.1.12:1234'], relayState: 'disabled', peers: {} }
+}
+
+test('Main can enable with a relay alone and warns before changing or removing it', async t => {
+  const { calls, state } = backend(t)
+  state.iroh = { ...encryptedStatus(), enabled: false, state: 'disabled', addresses: [], endpointId: undefined }
+  const view = mount(t)
+  await flush()
+  assert.doesNotMatch(view.text(), /Turn off encrypted connections/)
+  await view.check('Relay URL', 'https://relay.example.com')
+  assert.equal(view.button('Enable with relay').props.disabled, true)
+  const adminToken = 'synthetic-test-only'.repeat(2)
+  await view.check('Relay admin token', adminToken)
+  assert.equal(view.button('Enable with relay').props.disabled, false)
+  await view.submit()
+  assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.path, c.body]), [
+    ['/nodes/v1/iroh', { enabled: true, relayUrl: 'https://relay.example.com', adminToken }],
+  ])
+  assert.match(view.text(), /may leave remote devices offline/)
+  await view.check('Relay URL', 'https://other.example.com')
+  assert.equal(view.button('Save relay').props.disabled, true)
+  assert.match(view.text(), /same LAN as Main or use a new invitation/)
+})
+
+test('Main enables encrypted LAN without a port, relay or insecure consent; relay errors do not block invitations', async t => {
+  const { calls, state } = backend(t)
+  state.iroh = { ...encryptedStatus(), enabled: false, state: 'disabled' }
+  const view = mount(t)
+  await flush()
+  assert.doesNotMatch(view.text(), /trusted LAN|Device port/)
+  await view.click('Enable encrypted connections')
+  assert.deepEqual(calls.find(call => call.method === 'PUT')?.body, { enabled: true })
+  await view.check('Relay URL', 'https://relay.example.com')
+  assert.equal(view.button('Save relay').props.disabled, true)
+  await view.check('Relay admin token', 'synthetic-token')
+  assert.equal(view.button('Save relay').props.disabled, false)
+  state.iroh.relayState = 'error'
+  await view.submit()
+  assert.deepEqual(calls.filter(call => call.method === 'PUT').at(-1)?.body, {
+    enabled: true, relayUrl: 'https://relay.example.com', adminToken: 'synthetic-token',
+  })
+  assert.match(view.text(), /Relay unavailable/)
+  assert.doesNotMatch(view.text(), /synthetic-token/)
+  await view.click('Create invitation')
+  assert.match(String(view.nodes().find(node => node.props.id === 'device-invitation-text')?.props.value), /^shadow-child:v2:/)
+  assert.match(view.text(), /Encrypted LAN invitation/)
+  assert.doesNotMatch(view.text(), /000012/)
+  await view.click('Remove relay')
+  await view.click('Turn off encrypted connections')
+  assert.deepEqual(calls.filter(call => call.method === 'PUT').slice(-2).map(call => call.body), [{ enabled: true, relayUrl: null }, { enabled: false }])
+  assert.doesNotMatch(view.text(), /Copy pairing invitation/)
+})
+
+test('approved Child issues an encrypted invitation to Main but has no management controls', async t => {
+  const { calls, state } = backend(t)
+  state.iroh = encryptedStatus()
+  const main = createLocalMainAdminContext('http://127.0.0.1:3123')
+  const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
+  await flush()
+  await view.click('Create invitation')
+  assert.match(view.text(), /iroh:\/\/a{64}/)
+  assert.doesNotMatch(view.text(), /Remove device|Approve device|Turn off encrypted|Relay admin token/)
+  assert.deepEqual([...new Set(calls.map(c => c.path))], ['/nodes/v1', '/nodes/v1/iroh', '/pair/v2/offers'])
+  assert.deepEqual(calls.filter(c => c.method !== 'GET').map(c => c.method), ['POST'])
 })

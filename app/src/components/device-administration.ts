@@ -126,7 +126,7 @@ export function parsePendingDevices(value: unknown): PendingDevice[] {
   })
 }
 
-export function invitationRemaining(invitation: DeviceInvitation, now: number): number {
+export function invitationRemaining(invitation: Pick<DeviceInvitation, 'expiresAt'>, now: number): number {
   return Math.max(0, Math.ceil((Date.parse(invitation.expiresAt) - now) / 1000))
 }
 
@@ -166,6 +166,7 @@ export async function deviceAdminRequest(
     headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
+  if (method === 'GET' && path === '/nodes/v1/iroh' && response.status === 404) return undefined
   if (response.status === 401 || response.status === 403) {
     throw new DeviceAdministrationAccessError()
   }

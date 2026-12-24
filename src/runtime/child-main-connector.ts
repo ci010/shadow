@@ -29,6 +29,7 @@ export interface ChildMainConnectorOptions {
   }) => Promise<string>
   readonly transport?: Omit<NodeWebSocketTransportOptions, 'signal'>
   readonly session: ChildNodeConnectionSessionOptions
+  readonly irohHeartbeat?: boolean
 }
 
 const localCloseInfo: DuplexCloseInfo = {
@@ -168,6 +169,20 @@ export class ChildMainConnector implements MainConnector {
       await disconnected
       if (options.signal.aborted) throw options.signal.reason
       throw error
+    }
+
+    if (this.#options.irohHeartbeat) {
+      const tick = async () => {
+        if (session.state !== 'authenticated') return
+        session.sendHeartbeat()
+        await session.checkLiveness()
+      }
+      const heartbeat = setInterval(() => {
+        void tick().catch(() => session.close({ code: 'transport-failed', reason: 'Child heartbeat failed', clean: false }))
+          .catch(() => {})
+      }, 15_000)
+      heartbeat.unref?.()
+      void disconnected.then(() => clearInterval(heartbeat))
     }
 
     let closePromise: Promise<void> | undefined

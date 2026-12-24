@@ -1,8 +1,40 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { isIPv4 } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import type { Endpoint } from '@number0/iroh'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 
 export const SHADOW_ALPN = new TextEncoder().encode('shadow/device/1')
+export const DATA_ALPN = Buffer.from('shadow/device-data/1')
+
+export function privateHost(host: string) {
+  return isIPv4(host) && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)/.test(host)
+}
+
+export function privateAddress(address: string) {
+  const match = /^([\d.]+):([1-9]\d{0,4})$/.exec(address)
+  return !!match && privateHost(match[1]) && Number(match[2]) <= 65535
+}
+
+export function lanHost() {
+  const interfaces = Object.entries(networkInterfaces()).flatMap(([name, records]) =>
+    (records ?? []).filter(i => !i.internal && privateHost(i.address)).map(i => ({ name, address: i.address })))
+  // Prefer Wi-Fi/Ethernet over VPN or container bridges when both are private.
+  return (interfaces.find(i => /^(en|eth|wl|wi-fi|以太网|无线局域网)/i.test(i.name)) ?? interfaces[0])?.address
+}
+
+export function officialRelay(url: URL) {
+  return /(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net)\.?$/.test(url.hostname)
+}
+
+const configured = new WeakMap<Endpoint, { relay?: string; host?: string }>()
+export function configuredRelay(ep: Endpoint) { return configured.get(ep)?.relay }
+
+export function localAddresses(ep: Endpoint): string[] {
+  const host = configured.get(ep)?.host
+  return ep.addr().directAddresses().filter(a => privateAddress(a) &&
+    (host ? a.startsWith(host + ':') : !a.startsWith('127.'))).slice(0, 8)
+}
 
 // Secret Service expects text. Keep a distinct record format and storage slot
 // even when Shadow device credentials use the same logical identifier.
@@ -52,12 +84,20 @@ interface EndpointOptions {
   secretKey: Uint8Array
   accept: boolean
   signal?: AbortSignal
+  host?: string
+  port?: number
+}
+
+export async function openDeviceEndpoint(options: EndpointOptions & { relayUrl?: string }): Promise<Endpoint> {
+  const port = options.port ?? (options.accept && options.host !== '127.0.0.1' ? 43972 : 0)
+  if (options.relayUrl !== undefined) return openPrivateEndpoint({ ...options, port, relayUrl: options.relayUrl })
+  return bind({ ...options, port }, null)
 }
 
 export async function openPrivateEndpoint(options: EndpointOptions & { relayUrl: string }): Promise<Endpoint> {
   options.signal?.throwIfAborted()
   const url = URL.parse(options.relayUrl)
-  if (!url || url.protocol !== 'https:' || url.port === '0' ||
+  if (!url || url.protocol !== 'https:' || officialRelay(url) || url.port === '0' ||
     (options.relayUrl !== url.origin && options.relayUrl !== url.origin + '/')) {
     throw new TypeError('Expected a private HTTPS relay origin')
   }
@@ -65,28 +105,34 @@ export async function openPrivateEndpoint(options: EndpointOptions & { relayUrl:
 }
 
 export async function openLoopbackEndpointForTest(options: EndpointOptions): Promise<Endpoint> {
-  return bind(options, null)
+  return bind({ ...options, host: '127.0.0.1' }, null)
 }
 
 // Never use Endpoint.bind or N0DisableRelay: both install public discovery.
 // The caller owns close() once binding succeeds; native bind has no abort API.
-async function bind({ secretKey, accept, signal }: EndpointOptions, relay: URL | null): Promise<Endpoint> {
+async function bind({ secretKey, accept, signal, host, port = 0 }: EndpointOptions, relay: URL | null): Promise<Endpoint> {
   signal?.throwIfAborted()
+  if (host !== undefined && !privateHost(host)) throw new TypeError('Expected a private IPv4 address')
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TypeError('Invalid UDP port')
+  if (!relay && !host) {
+    host = lanHost()
+    if (!host) throw new Error('No private IPv4 interface available for Iroh')
+  }
   const { Endpoint, RelayMode, RelayProtocolVersion } = await import('@number0/iroh')
   signal?.throwIfAborted()
   const builder = Endpoint.builder()
   builder.applyMinimal()
   builder.secretKey(secretKey)
-  builder.alpns(accept ? [SHADOW_ALPN] : [])
+  builder.alpns(accept ? [SHADOW_ALPN, DATA_ALPN] : [])
   builder.minRelayProtocolVersion(RelayProtocolVersion.V3)
-  if (relay) {
-    builder.relayMode(RelayMode.customFromUrls([relay.href]))
-  } else {
-    builder.relayMode(RelayMode.disabled())
-    builder.bindAddr('127.0.0.1:0')
+  builder.relayMode(relay ? RelayMode.customFromUrls([relay.href]) : RelayMode.disabled())
+  if (host) {
+    builder.bindAddr(`${host}:${port}`)
+    // bindAddr overrides one address family only. Never leave v6 on [::] for LAN.
     builder.bindAddr('[::1]:0')
-  }
+  } else if (port) builder.bindAddr(`0.0.0.0:${port}`)
   const endpoint = await builder.bind()
+  configured.set(endpoint, { host, relay: relay?.origin })
   if (signal?.aborted) {
     await endpoint.close()
     signal.throwIfAborted()

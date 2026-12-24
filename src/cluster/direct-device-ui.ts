@@ -45,6 +45,7 @@ export function directDeviceCapturePath(request: Request) {
 
 interface Grant {
   readonly authentication: DeviceAuthenticationV1
+  readonly transport: 'iroh' | 'legacy'
   readonly epoch: string
   readonly audience: string
   readonly expiresAt: number
@@ -55,7 +56,9 @@ export class DirectDeviceUi {
   private readonly grants = new Map<string, Grant>()
   private readonly timer: ReturnType<typeof setInterval>
   private readonly stopObserving: () => void
-  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now) {
+  constructor(private readonly cluster: MainCluster, private readonly enabled: () => boolean, private readonly now = Date.now,
+    private readonly acceptsDevice: (request: Request, nodeId: string) => boolean = () => true,
+    private readonly isIroh: (request: Request) => boolean = () => false) {
     this.timer = setInterval(() => this.prune(), 1000)
     this.timer.unref()
     this.stopObserving = cluster.observeInventory(() => this.prune())
@@ -73,9 +76,12 @@ export class DirectDeviceUi {
       }
     }
   }
-  reset() {
-    for (const grant of this.grants.values()) grant.lifetime.abort()
-    this.grants.clear()
+  reset(transport?: 'iroh' | 'legacy') {
+    for (const [key, grant] of this.grants) {
+      if (transport && grant.transport !== transport) continue
+      grant.lifetime.abort()
+      this.grants.delete(key)
+    }
   }
   close() { this.stopObserving(); clearInterval(this.timer); this.reset() }
   hasCredential(request: Request) { return /^ShadowDevice(?: |$)/i.test(request.headers.get('authorization') ?? '') }
@@ -84,9 +90,9 @@ export class DirectDeviceUi {
     const url = new URL(request.url)
     if (!token || !directDeviceUiPath(url.pathname, request.method)) return
     const grant = this.grants.get(hash(token))
-    if (!grant || grant.audience !== url.origin || grant.expiresAt <= this.now() || grant.lifetime.signal.aborted) return
+    if (!grant || (grant.transport === 'iroh') !== this.isIroh(request) || grant.audience !== url.origin || grant.expiresAt <= this.now() || grant.lifetime.signal.aborted) return
     const node = this.approved(grant.authentication)
-    if (node && epoch(node) === grant.epoch) return { grant, node }
+    if (node && epoch(node) === grant.epoch && this.acceptsDevice(request, node.nodeId)) return { grant, node }
   }
   admittedNode(request: Request): ApprovedNodeV1 | undefined { return this.admit(request)?.node }
   authorize = (request: Request): boolean => !!this.admit(request)
@@ -107,7 +113,7 @@ export class DirectDeviceUi {
         const proof = decodeDeviceChallengeProtocol(c.req.header('X-Shadow-Device-Proof') ?? '')
         const authentication = proof && await this.cluster.authority.verify(proof, audience(c.req.url))
         const node = authentication && this.approved(authentication)
-        if (!node) return c.json({ error: 'device_ui_unauthorized' }, 401)
+        if (!node || !this.acceptsDevice(c.req.raw, node.nodeId)) return c.json({ error: 'device_ui_unauthorized' }, 401)
         this.prune()
         const sameDevice = [...this.grants].filter(([, grant]) => grant.authentication.credentialId === authentication.credentialId)
         // Bound grant churn per device so one paired peer cannot exhaust all slots.
@@ -119,6 +125,7 @@ export class DirectDeviceUi {
         const token = randomBytes(32).toString('base64url')
         const expiresAt = this.now() + lifetimeMs
         this.grants.set(hash(token), { authentication, epoch: epoch(node), expiresAt,
+          transport: this.isIroh(c.req.raw) ? 'iroh' : 'legacy',
           audience: new URL(c.req.url).origin, lifetime: new AbortController() })
         return c.json({ version: 1, token, expiresAt })
       })

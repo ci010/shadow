@@ -30,6 +30,70 @@ test('Child IPC validates consent, transport, PIN, fields and filesystem scope b
   assert.equal(parseChildPairInput({ ...input(), endpoint: 'https://main.test', allowInsecureLocalTransport: false }).endpoint, 'https://main.test')
 })
 
+const irohEndpoint = `iroh://${'ab'.repeat(32)}`
+const irohInvitation = `shadow-child:v2:${Buffer.from('{"fixture":true}').toString('base64url')}`
+function irohInput(path = root): ChildPairInput {
+  return { ...input(path), endpoint: irohEndpoint, allowInsecureLocalTransport: false, irohInvitation }
+}
+
+test('Iroh IPC requires a canonical peer, secure transport and bounded v2 invitation only for Iroh', () => {
+  const valid = irohInput()
+  assert.deepEqual(parseChildPairInput(valid), valid)
+  const max = irohInvitation.padEnd(4096, 'A')
+  assert.equal(parseChildPairInput({ ...valid, irohInvitation: max }).irohInvitation, max)
+  for (const value of [
+    { ...input(), irohInvitation }, { ...valid, allowInsecureLocalTransport: true },
+    { ...input(), endpoint: irohEndpoint, allowInsecureLocalTransport: false },
+    ...[undefined, '', 'shadow-child:v1:e30', 'shadow-child:v2:', `${irohInvitation}=`, max + 'A']
+      .map(irohInvitation => ({ ...valid, irohInvitation })),
+    ...[irohEndpoint + '/', irohEndpoint.toUpperCase(), irohEndpoint.slice(0, -1), irohEndpoint + '?a']
+      .map(endpoint => ({ ...valid, endpoint })),
+  ]) assert.throws(() => parseChildPairInput(value), TypeError)
+})
+
+test('Iroh retry preserves v1 identity, not invitation, and startup uses only the bridge API', async t => {
+  const directory = join(root, randomUUID())
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const configPath = join(directory, 'config.json')
+  const raw = irohInput(directory)
+  const failed = new FileChildBootstrap(configPath, async () => { throw new Error('offline') })
+  await assert.rejects(failed.pair(raw), /offline/)
+  const first = await failed.readConfig()
+  assert.equal(first.version, 1)
+  assert.equal(first.mainEndpoint, irohEndpoint)
+  assert.equal(first.allowInsecureLocalTransport, false)
+  const child = new FileChildBootstrap(configPath, async payload => {
+    assert.deepEqual(payload, { offerId: raw.offerId, pin: raw.pin, displayName: raw.displayName, irohInvitation })
+  })
+  assert.equal((await child.info()).endpoint, irohEndpoint)
+  assert.equal('irohInvitation' in await child.info(), false)
+  // A lost pending receipt must not let the wizard overwrite the only way back.
+  await writeFile(join(raw.dataDir, 'iroh-target.v1.json'), '{}')
+  assert.equal((await child.info()).endpointPinned, true)
+  await assert.rejects(child.pair(input(directory)), /original Iroh Main/)
+  await assert.rejects(child.pair({ ...raw, endpoint: `iroh://${'cd'.repeat(32)}` }), /original Iroh Main/)
+  assert.deepEqual(await child.readConfig(), first)
+  const apiBase = 'http://127.0.0.1:47952'
+  const coordinator = new BootstrapCoordinator(new AtomicFileBootstrapStateStorage(join(directory, 'wizard.json')),
+    { writeMain: async () => {} }, { initialize: async () => {} },
+    { start: async options => {
+      assert.deepEqual(options, { role: 'child', port: 0, requireIrohBridge: true })
+      return { phase: 'ready', role: 'child', apiBase }
+    } }, new AtomicLaunchProfileStore(join(directory, 'launch.json')),
+    { readMain: async () => { throw new Error('unexpected Main') } }, undefined, child)
+  await coordinator.dispatch({ type: 'select-role', mode: 'child' })
+  assert.equal((await handlePairChild(coordinator, [raw])).ok, true)
+  assert.deepEqual(await child.readConfig(), first)
+  const result = await coordinator.ensureRuntime()
+  assert.ok(result.ok)
+  assert.equal(result.context.apiBase, apiBase)
+  assert.equal(result.context.localNodeId, first.localNodeId)
+  for (const name of ['config.json', 'wizard.json', 'launch.json']) {
+    const text = await readFile(join(directory, name), 'utf8')
+    for (const secret of [irohInvitation, raw.pin, raw.offerId, apiBase]) assert.ok(!text.includes(secret))
+  }
+})
+
 test('failed pairing retains identity without PIN and allows endpoint correction but not a new home', async t => {
   const directory = join(root, randomUUID())
   await mkdir(directory, { recursive: true })
@@ -92,6 +156,31 @@ test('pairing is privileged, persists Child role and resumes local runtime witho
   assert.equal((await coordinator.pairChild(input(directory))).ok, false)
 })
 
+test('Iroh recovery has a 60s subprocess budget while LAN retains 25s', async t => {
+  const directory = join(root, randomUUID())
+  const backend = join(directory, 'resources', 'backend', 'dist', 'src')
+  await mkdir(backend, { recursive: true })
+  await writeFile(join(backend, 'index.js'), 'process.stdin.resume(); setInterval(() => {}, 1000)')
+  const command = createBackendPairingCommand({ executablePath: process.execPath, appPath: directory,
+    resourcesPath: join(directory, 'resources'), userDataPath: join(directory, 'profile'), packaged: true })
+  t.after(async () => {
+    await command.stop()
+    await rm(directory, { recursive: true, force: true })
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const payload = { offerId: 'retry', pin: '123456', displayName: 'Child' }
+  const lan = assert.rejects(command(payload), /Pairing timed out/)
+  let settled = false
+  const iroh = assert.rejects(command({ ...payload, irohInvitation }, true).finally(() => { settled = true }), /Pairing timed out/)
+  t.mock.timers.tick(25_000)
+  await lan
+  t.mock.timers.tick(34_999)
+  await Promise.resolve()
+  assert.equal(settled, false)
+  t.mock.timers.tick(1)
+  await iroh
+})
+
 test('packaged pairing subprocess receives PIN only on stdin and can be stopped on desktop quit', async t => {
   const directory = join(root, randomUUID())
   const backend = join(directory, 'resources', 'backend', 'dist', 'src')
@@ -103,6 +192,7 @@ test('packaged pairing subprocess receives PIN only on stdin and can be stopped 
     const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (process.argv.includes(input.pin) || process.argv[2] !== 'child' || process.argv[3] !== 'pair'
       || process.argv[4] !== '--config') process.exit(2);
+    if (input.offerId === 'iroh' && (input.irohInvitation !== '${irohInvitation}' || process.argv.length !== 6)) process.exit(2);
     if (process.argv[6] === '--re-pair') {
       process.stdout.write(JSON.stringify({version:1,state:'failed',code:'already-approved'}));
       process.exitCode = 1;
@@ -112,6 +202,7 @@ test('packaged pairing subprocess receives PIN only on stdin and can be stopped 
   const command = createBackendPairingCommand({ executablePath: process.execPath, appPath: directory,
     resourcesPath: join(directory, 'resources'), userDataPath: join(directory, 'profile'), packaged: true })
   await command({ offerId: 'offer-1', pin: '123456', displayName: 'Child' })
+  await command({ offerId: 'iroh', pin: '123456', displayName: 'Child', irohInvitation })
   await assert.rejects(command({ offerId: 'fresh', pin: '123456', displayName: 'Child' }, true), /revoke it in Device management/)
   const pending = command({ offerId: 'wait', pin: '123456', displayName: 'Child' })
   const failed = assert.rejects(pending, /Pairing failed/)

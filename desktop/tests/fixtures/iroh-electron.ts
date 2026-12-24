@@ -37,7 +37,9 @@ async function renderer(endpoint: string, folder: string, size: number) {
   const reader = response.body!.getReader()
   let offset = start
   while (true) {
-    const { done, value } = await reader.read()
+    const { done, value } = await reader.read().catch(error => {
+      throw Error(`Range read failed at byte ${offset} of ${end + 1}: ${error.message}`)
+    })
     if (done) break
     for (const byte of value) if (byte !== offset++ % 251) throw Error(`bad byte ${offset - 1}`)
   }

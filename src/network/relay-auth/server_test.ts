@@ -68,6 +68,23 @@ async function fixture(t: TestContext) {
   }
 }
 
+test('management check requires admin and an empty JSON object, without changing admissions or revision', async t => {
+  const { post, sync, check, external } = await fixture(t)
+  const a = invitation(), b = invitation()
+  assert.equal(await sync(1, a.endpointId), 200)
+  assert.equal(await post('tickets', b.issue), 200)
+  assert.equal(await post('check', {}, ''), 403)
+  assert.equal(await post('check', {}, callbackToken), 403)
+  for (const data of [null, [], '', undefined, { endpoints: [] }]) assert.equal(await post('check', data), 400)
+  assert.equal((await fetch(`${external}/v1/check`, { headers: { Authorization: `Bearer ${adminToken}` } })).status, 404)
+  assert.equal(await post('check', {}), 200)
+  assert.equal(await check(a.endpointId), 200)
+  assert.equal(await check(b.endpointId), 403)
+  assert.equal(await sync(1), 409)
+  assert.equal(await sync(2), 200)
+  assert.equal(await post('redeem', b.redeem), 200)
+})
+
 test('split routes, credentials and durable monotonically versioned snapshots', async t => {
   const { sync, check, post, internal, external, restart } = await fixture(t)
   const a = invitation().endpointId

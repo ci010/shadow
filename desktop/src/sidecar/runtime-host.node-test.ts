@@ -328,3 +328,28 @@ test('development replacement stops the old supervisor and publishes fresh autho
   await host.stop()
   assert.equal(second.stopCount, 1)
 })
+
+test('Iroh runtime publishes Child authorization only for an exact dynamic IPv4 bridge origin', async () => {
+  const launch = { role: 'child', port: 0, requireIrohBridge: true } as const
+  for (const invalid of [`iroh://${'ab'.repeat(32)}`, 'https://main.example.test', 'http://localhost:45124',
+    'http://127.0.0.1', 'http://127.0.0.1:0', 'http://127.0.0.1:45124/', 'http://127.0.0.1:45124/api',
+    'http://192.168.0.1:45124', 'http://[::1]:45124', 'http://127.0.0.1:65536']) {
+    const { host, supervisor, authorizations } = createHost()
+    const pending = host.start(launch)
+    supervisor.ready(invalid)
+    await assert.rejects(pending, /invalid API origin/)
+    assert.deepEqual(authorizations, [null])
+    assert.equal(supervisor.stopCount, 1)
+  }
+  const { host, supervisor, authorizations } = createHost()
+  const pending = host.start(launch)
+  const apiBase = 'http://127.0.0.1:45124'
+  supervisor.ready(apiBase)
+  assert.deepEqual(await pending, { phase: 'ready', role: 'child', apiBase })
+  const auth = authorizations[0] as import('../runtime-authorization.js').RuntimeAuthorization
+  assert.equal(auth.apiBase, apiBase)
+  assert.equal(auth.launchToken, '')
+  assert.equal(typeof auth.deviceGrant, 'function')
+  assert.throws(() => host.start({ role: 'child', port: 0 }), /cannot change while active/)
+  await host.stop()
+})

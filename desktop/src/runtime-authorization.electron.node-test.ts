@@ -113,14 +113,14 @@ test('real Electron uses Main HTTP/WS directly and preserves sandboxed previews 
 })
 
 // Opt in to a disposable full Main (not the synthetic gateway above). Run from
-// the repository root with SHADOW_ELECTRON_LAB=direct or =bridge and
+// the repository root with SHADOW_ELECTRON_LAB=direct, =bridge or =integrated and
 // node --import tsx --test desktop/src/runtime-authorization.electron.node-test.ts
 const lab = process.env.SHADOW_ELECTRON_LAB
 test('Electron workbench over a paired full Main device listener', {
   skip: !lab || (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY),
   timeout: 100_000,
 }, async t => {
-  assert.ok(lab === 'direct' || lab === 'bridge')
+  assert.ok(lab === 'direct' || lab === 'bridge' || lab === 'integrated')
   const root = resolve(repository, '.tmp', `electron-device-${randomUUID()}`)
   await mkdir(root, { recursive: true })
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -147,6 +147,10 @@ test('Electron workbench over a paired full Main device listener', {
     const [code] = await once(child, 'close')
     assert.equal(code, 0, output)
     assert.match(output, /PAIRED_WORKBENCH_OK/)
+    if (lab === 'integrated') {
+      assert.match(output, /PAIRED_RECONNECTED/)
+      assert.match(output, /PAIRED_REVOKED/)
+    }
     console.log(output.split('\n').filter(line => line.startsWith('PAIRED_')).join('\n'))
   } finally { clearTimeout(timer) }
 })

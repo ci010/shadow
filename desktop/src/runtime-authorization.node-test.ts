@@ -171,3 +171,45 @@ test('a paired renderer can request invitations at the Main mount, not administe
   }
   assert.equal(isPairedApiUrl('https://main.example.test/pair/v1/offers', 'POST', auth), false)
 })
+
+test('Iroh bridge grants stay on the trusted top frame, exact port and invitation routes', async () => {
+  const apiBase = 'http://127.0.0.1:49152'
+  const peer = `iroh://${'ab'.repeat(32)}`
+  type Session = Parameters<typeof installRuntimeRequestAuthorization>[0]
+  let send!: Parameters<Session['webRequest']['onBeforeSendHeaders']>[1]
+  let trusted = true
+  const update = installRuntimeRequestAuthorization({ webRequest: {
+    onBeforeSendHeaders: (_, listener) => { send = listener },
+  } }, details => trusted && details.webContentsId === 42)
+  const request = (url: string, method: string, webContentsId = 42, parent: unknown = null) =>
+    new Promise<string | undefined>(resolve => {
+      send({ url, method, webContentsId, frame: { parent }, requestHeaders: {} },
+        response => resolve(response.requestHeaders.Authorization))
+    })
+  let grants = 0
+  const auth = { apiBase, launchToken: '', deviceGrant: async () => { grants++; return 'fixture' } }
+  update(auth)
+  const read = apiBase + '/nodes/v1/iroh'
+  const offer = apiBase + '/pair/v2/offers'
+  assert.equal(await request(read, 'GET'), 'ShadowDevice fixture')
+  assert.equal(await request(offer, 'POST'), 'ShadowDevice fixture')
+  assert.equal(await request(read, 'POST'), undefined)
+  assert.equal(await request(offer, 'GET'), undefined)
+  assert.equal(await request(offer, 'POST', 7), undefined)
+  assert.equal(await request(read, 'GET', 42, {}), undefined)
+  assert.equal(await request(read.replace('49152', '49153'), 'GET'), undefined)
+  assert.equal(await request(read.replace('http:', 'ws:'), 'GET'), undefined)
+  for (const route of ['/nodes/v1/id/revoke', '/nodes/v1/pending/p/approve', '/pair/v2/present', '/projects/default/pair/v2/offers']) {
+    assert.equal(await request(apiBase + route, 'POST'), undefined)
+  }
+  assert.equal(grants, 2)
+  const stale = request(offer, 'POST')
+  update({ ...auth, apiBase: peer })
+  assert.equal(await stale, undefined)
+  assert.equal(await request(peer + '/nodes/v1/iroh', 'GET'), undefined)
+  assert.equal(grants, 3)
+  update(auth)
+  const navigating = request(read, 'GET')
+  trusted = false
+  assert.equal(await navigating, undefined)
+})

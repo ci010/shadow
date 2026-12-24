@@ -17,7 +17,7 @@ const root = process.cwd()
 assert.equal(process.env.HOME, root)
 assert.match(root, /electron-device-[\da-f-]{36}$/)
 const mode = process.argv[2]
-assert.ok(mode === 'bridge' || mode === 'direct')
+assert.ok(mode === 'bridge' || mode === 'direct' || mode === 'integrated')
 const host = '127.0.0.1'
 const origin = (port: number) => `http://${host}:${port}`
 async function availablePort() {
@@ -29,11 +29,15 @@ async function availablePort() {
   return address.port
 }
 
+function memoryStore(): ProtectedDeviceKeyStore {
+  const keys = new Map<string, Uint8Array>()
+  return { providerId: 'test-memory', load: async key => keys.get(key)?.slice() ?? null,
+    save: async (key, value) => { keys.set(key, value.slice()) } }
+}
+
 async function grant(endpoint: string, admin: (path: string, method: string, body?: unknown) => Promise<any>) {
   const { offerId, pin } = await admin('/pair/v1/offers', 'POST')
-  const keys = new Map<string, Uint8Array>()
-  const keyStore: ProtectedDeviceKeyStore = { providerId: 'test-memory', load: async key => keys.get(key)?.slice() ?? null,
-    save: async (key, value) => { keys.set(key, value.slice()) } }
+  const keyStore = memoryStore()
   const localNodeId = 'electron-child', dataDir = join(root, 'child')
   const signal = AbortSignal.timeout(15_000)
   const { pendingId, reference } = await pairProductionChild({ version: 1, mode: 'child', localNodeId, dataDir,
@@ -52,6 +56,30 @@ async function grant(endpoint: string, admin: (path: string, method: string, bod
   const session = await fetch(endpoint + DEVICE_UI_SESSION, { method: 'POST', headers: { 'X-Shadow-Device-Proof': proof }, signal })
   assert.equal(session.status, 200)
   return (await session.json()).token as string
+}
+
+async function runElectron(folder: string, size: number, endpoint: string, token: string, disconnect: () => Promise<void>) {
+  // Windows GUI Electron does not reliably inherit stdin. The disposable host
+  // reads this once before loading any page; no token on argv or in Vue.
+  await writeFile(join(root, 'fixture-grant.json'), JSON.stringify({ endpoint, token, folder, size }),
+    { flag: 'wx', mode: 0o600 })
+  const electron = spawn(createRequire(import.meta.url)('electron'), ['electron.cjs'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const closed = once(electron, 'close')
+  try {
+    let ready = false, disconnected = false
+    for await (const line of createInterface({ input: electron.stdout })) {
+      if (line === 'PAIRED_STREAM_OK') {
+        ready = true
+        await disconnect()
+      }
+      if (line === 'PAIRED_DISCONNECTED') disconnected = true
+    }
+    assert.equal((await closed)[0], 0)
+    assert(ready && disconnected)
+  } finally {
+    if (electron.exitCode === null && !electron.signalCode) electron.kill('SIGKILL')
+    await closed
+  }
 }
 
 async function run() {
@@ -81,53 +109,42 @@ async function run() {
   }
   const { startMainRuntime } = await import('../../../src/runtime/main/start.ts')
   const main = await startMainRuntime(ConfigSchema.parse(config), { configPath, localNodeId: 'electron-main',
-    clusterSnapshotPath: join(root, 'devices', 'registry.json'), gateway: { host, port, launchCredential } })
+    clusterSnapshotPath: join(root, 'devices', 'registry.json'), gateway: { host, port, launchCredential },
+    ...(mode === 'integrated' && { iroh: { host, keyStore: memoryStore() } }) })
   type Bridge = Awaited<ReturnType<typeof import('../../../scripts/iroh-lab/bridge.ts').createLoopbackBridge>>
   let bridge: Bridge | undefined
   try {
     await main.ready
-    const devicePort = await availablePort()
-    assert.notEqual(port, devicePort)
-    const state = await admin('/nodes/v1/network', 'PUT', { version: 1, enabled: true, host, port: devicePort, allowInsecureLocalTransport: true })
-    assert.equal(state.endpoint, origin(devicePort))
     const { folder } = await admin('/projects/default/api/folders/register', 'POST', { path: files })
-    if (mode === 'bridge') {
-      const { createLoopbackBridge } = await import('../../../scripts/iroh-lab/bridge.ts')
-      bridge = await createLoopbackBridge(devicePort)
-    }
-    const endpoint = origin(bridge?.port ?? devicePort)
-    allowed.add(endpoint)
-    for (const path of ['/local/v1/readiness', '/api/projects']) assert.equal((await fetch(endpoint + path)).status, 404)
-    const token = await grant(endpoint, admin)
-    // Windows GUI Electron does not reliably inherit stdin. The disposable host
-    // reads this once before loading any page; no token on argv or in Vue.
-    await writeFile(join(root, 'fixture-grant.json'), JSON.stringify({ endpoint, token, folder: folder.id, size: bytes.length }),
-      { flag: 'wx', mode: 0o600 })
-    const electron = spawn(createRequire(import.meta.url)('electron'), ['electron.cjs'], { stdio: ['ignore', 'pipe', 'inherit'] })
-    const closed = once(electron, 'close')
-    try {
-      let ready = false, disconnected = false
-      for await (const line of createInterface({ input: electron.stdout })) {
-        if (line === 'PAIRED_STREAM_OK') {
-          ready = true
-          if (bridge) {
-            const stats = bridge.stats()
-            console.log('PAIRED_BRIDGE', JSON.stringify(stats))
-            assert(stats.active > 0 && stats.tx > 0 && stats.rx >= 3 * 1024 * 1024)
-            assert(stats.queuePeak <= 128 * 1024, 'expected at most one chunk past the socket high water mark')
-            const closing = bridge
-            bridge = undefined
-            await closing.close()
-            assert.equal(closing.stats().active, 0)
-          } else await admin('/nodes/v1/network', 'PUT', { version: 1, enabled: false, host, port: devicePort, allowInsecureLocalTransport: true })
-        }
-        if (line === 'PAIRED_DISCONNECTED') disconnected = true
+    const workbench = runElectron.bind(null, folder.id, bytes.length)
+    if (mode === 'integrated') {
+      const { integrated } = await import('./iroh-integrated.ts')
+      await integrated(root, memoryStore(), allowed, admin, workbench)
+    } else {
+      const devicePort = await availablePort()
+      assert.notEqual(port, devicePort)
+      const state = await admin('/nodes/v1/network', 'PUT', { version: 1, enabled: true, host, port: devicePort, allowInsecureLocalTransport: true })
+      assert.equal(state.endpoint, origin(devicePort))
+      if (mode === 'bridge') {
+        const { createLoopbackBridge } = await import('../../../scripts/iroh-lab/bridge.ts')
+        bridge = await createLoopbackBridge(devicePort)
       }
-      assert.equal((await closed)[0], 0)
-      assert(ready && disconnected)
-    } finally {
-      if (electron.exitCode === null && !electron.signalCode) electron.kill('SIGKILL')
-      await closed
+      const endpoint = origin(bridge?.port ?? devicePort)
+      allowed.add(endpoint)
+      for (const path of ['/local/v1/readiness', '/api/projects']) assert.equal((await fetch(endpoint + path)).status, 404)
+      const token = await grant(endpoint, admin)
+      await workbench(endpoint, token, async () => {
+        if (bridge) {
+          const stats = bridge.stats()
+          console.log('PAIRED_BRIDGE', JSON.stringify(stats))
+          assert(stats.active > 0 && stats.tx > 0 && stats.rx >= 3 * 1024 * 1024)
+          assert(stats.queuePeak <= 128 * 1024, 'expected at most one chunk past the socket high water mark')
+          const closing = bridge
+          bridge = undefined
+          await closing.close()
+          assert.equal(closing.stats().active, 0)
+        } else await admin('/nodes/v1/network', 'PUT', { version: 1, enabled: false, host, port: devicePort, allowInsecureLocalTransport: true })
+      })
     }
   } finally {
     try { await bridge?.close() } finally { await main.shutdown(); await main.finished }

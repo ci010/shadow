@@ -15,12 +15,10 @@ import {
   type WizardState,
   type MainWizardState,
 } from '../wizard/state-machine.js'
+import { isIrohEndpoint } from './pairing-transport.js'
+import type { RuntimeLaunchOptions } from '../sidecar/runtime-host.js'
 
-export interface MainRuntimeStartOptions {
-  readonly role: 'main' | 'child'
-  readonly port: number
-  readonly localExecutor?: boolean
-}
+export type MainRuntimeStartOptions = RuntimeLaunchOptions
 
 export interface MainRuntimeStatus {
   readonly phase: string
@@ -315,7 +313,10 @@ export class BootstrapCoordinator {
         : await this.configReader.readMain()
       if (!config) return { ok: false, code: 'runtime-unavailable' }
       if (current.mode === 'main') await this.validateMainDirectory?.([config.dataDir])
-      const status = await this.runtimeHost.start(profile.role === 'child' ? { role: 'child', port: 0 } : profile)
+      const status = await this.runtimeHost.start(profile.role === 'child' ? {
+        role: 'child', port: 0,
+        ...('mainEndpoint' in config && isIrohEndpoint(config.mainEndpoint) ? { requireIrohBridge: true } : {}),
+      } : profile)
       if (status.phase !== 'ready' || status.apiBase === undefined) {
         const failure = startupFailure(status)
         return { ok: false, code: 'runtime-unavailable', ...(failure ? { failure } : {}) }

@@ -38,6 +38,7 @@ export interface RuntimeLaunchOptions {
   readonly role: SidecarRole
   readonly port: number
   readonly localExecutor?: boolean
+  readonly requireIrohBridge?: boolean
 }
 
 export type RuntimeTokenFactory = () => string
@@ -72,7 +73,7 @@ export function resolveRuntimePaths(input: RuntimePathsInput): RuntimePaths {
 }
 
 // Migrate old saved ports at the runtime boundary without rewriting profiles.
-// Child never binds a port; an isolated dev Main can override the shared default.
+// Child chooses its own bridge port; an isolated dev Main can override the shared default.
 export function resolveRuntimeLaunchOptions(
   options: RuntimeLaunchOptions,
   packaged: boolean,
@@ -98,6 +99,7 @@ export class RuntimeHost {
   private readonly tokenFactory: RuntimeTokenFactory
   private supervisor: SidecarSupervisor | undefined
   private launchRequest: SidecarStartRequest | undefined
+  private requireIrohBridge = false
   private startPromise: Promise<SidecarStatus> | undefined
   private stopPromise: Promise<void> | undefined
   private stopping = false
@@ -145,6 +147,7 @@ export class RuntimeHost {
         ? {}
         : { localExecutor: options.localExecutor }),
     }
+    this.requireIrohBridge = Boolean(options.requireIrohBridge)
     this.launchRequest = request
     this.supervisor ??= this.options.supervisorFactory(options.role)
     const supervisor = this.supervisor
@@ -157,7 +160,11 @@ export class RuntimeHost {
       }
       if (status.role !== request.role) throw new Error('Runtime returned a mismatched role')
       const apiBase = status.role === 'child' ? normalizePairedEndpoint(status.apiBase) : normalizeLoopbackOrigin(status.apiBase)
-      if (apiBase === null) {
+      // An Iroh node ID names the durable peer, never a renderer origin. Only
+      // accept the literal ephemeral bridge origin from inherited Child IPC.
+      if (apiBase === null || (this.requireIrohBridge && (status.role !== 'child'
+        || normalizeLoopbackOrigin(status.apiBase) !== status.apiBase
+        || !/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(status.apiBase)))) {
         throw new Error('Runtime returned an invalid API origin')
       }
       this.options.onAuthorizationChanged?.(status.role === 'child' ? {
@@ -207,6 +214,7 @@ export class RuntimeHost {
     if (
       active.role !== options.role ||
       active.port !== options.port ||
+      this.requireIrohBridge !== Boolean(options.requireIrohBridge) ||
       Boolean(active.localExecutor) !== Boolean(options.localExecutor)
     ) {
       throw new Error(

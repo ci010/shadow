@@ -20,12 +20,13 @@ export const backendExternals = ['@jsquash/png', '@jsquash/webp', '@number0/iroh
 
 // Like esbuild, the N-API loader resolves a platform-specific optional dependency
 // relative to itself, not the repository. Prepared bundles are host-native.
-function irohNativePackage(): string {
-  const base = `@number0/iroh-${process.platform}-${process.arch}`
-  if (process.platform === 'win32') return `${base}-msvc`
-  if (process.platform !== 'linux') return base
+type NativeTarget = Pick<NodeJS.Process, 'platform' | 'arch'>
+export function irohNativePackage({ platform, arch }: NativeTarget = process): string {
+  const base = `@number0/iroh-${platform}-${arch}`
+  if (platform === 'win32') return `${base}-msvc`
+  if (platform !== 'linux') return base
   const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } }
-  return `${base}-${header.glibcVersionRuntime ? 'gnu' : 'musl'}${process.arch === 'arm' ? 'eabihf' : ''}`
+  return `${base}-${header.glibcVersionRuntime ? 'gnu' : 'musl'}${arch === 'arm' ? 'eabihf' : ''}`
 }
 
 /** Compile direct TS entries into the same relocatable layout used in dev and production.
@@ -177,12 +178,45 @@ export async function bundleBackend(root: string, target: string): Promise<void>
 }
 
 /** Packaging reuses exactly the checked dev/prepared output, never recompiles it. */
-export async function stageBackend(root: string, target: string): Promise<void> {
+export async function stageBackend(root: string, target: string, desktop?: NativeTarget): Promise<void> {
   assertResourceTarget(root, target)
   // Check before deleting a previous staged resource.
   await readFile(join(root, 'dist/src/index.js'))
   await rm(target, { recursive: true, force: true })
-  await cp(join(root, 'dist'), join(target, 'dist'), { recursive: true })
+  const staged = join(target, 'dist')
+  await cp(join(root, 'dist'), staged, { recursive: true })
+  if (!desktop) return
+
+  // Prepared JS may come from Ubuntu. Resolve optional packages from their
+  // installed loaders (pnpm), but check against the verified prepared versions.
+  const modules = join(staged, 'node_modules')
+  const require = createRequire(resolve(root, 'package.json'))
+  for (const [loader, native] of [
+    ['@number0/iroh', irohNativePackage(desktop)],
+    ['esbuild', `@esbuild/${desktop.platform}-${desktop.arch}`],
+  ] as const) {
+    const prepared = JSON.parse(await readFile(join(modules, loader, 'package.json'), 'utf8'))
+    const manifest = require.resolve(`${loader}/package.json`)
+    const installed = JSON.parse(await readFile(manifest, 'utf8'))
+    const binding = createRequire(manifest).resolve(`${native}/package.json`)
+    const metadata = JSON.parse(await readFile(binding, 'utf8'))
+    if (installed.name !== loader || metadata.name !== native || installed.version !== prepared.version
+      || metadata.version !== prepared.version || prepared.optionalDependencies?.[native] !== metadata.version) {
+      throw new Error(`Incompatible desktop binding: ${native} (expected ${prepared.version})`)
+    }
+    const scope = join(modules, dirname(native))
+    for (const name of await readdir(scope)) {
+      if (loader === 'esbuild' || name.startsWith('iroh-')) {
+        await rm(join(scope, name), { recursive: true })
+      }
+    }
+    // esbuild's installer can hard-link a native executable into bin/esbuild.
+    if (loader === 'esbuild') {
+      await rm(join(modules, loader), { recursive: true })
+      await cp(dirname(manifest), join(modules, loader), { recursive: true, dereference: true })
+    }
+    await cp(dirname(binding), join(modules, native), { recursive: true, dereference: true })
+  }
 }
 
 function assertResourceTarget(root: string, target: string): void {

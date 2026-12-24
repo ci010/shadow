@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Connection, Endpoint } from '@number0/iroh'
 import { presentPinPairing, type PinPairingClientOptions } from '../../cluster/pin-pairing-client.ts'
 import { SHADOW_ALPN } from './endpoint.ts'
-import type { RelayController } from './controller.ts'
+import type { DeviceController } from './controller.ts'
 import type { IrohInvitation } from './admission.ts'
 
 // One bounded bidirectional stream, one presentation. No peer-selected URL, host,
@@ -28,7 +28,7 @@ function guard(connection: Connection, signal: AbortSignal) {
   return () => signal.removeEventListener('abort', close)
 }
 
-export async function receivePresentation(connection: Connection, controller: RelayController,
+export async function receivePresentation(connection: Connection, controller: DeviceController,
   dispatch: (req: Request) => Response | Promise<Response>, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   const release = guard(connection, deadline)

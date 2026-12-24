@@ -59,6 +59,7 @@ export interface ApprovedNodeV1 {
   displayName: string
   approvedAt: string
   irohEndpointId?: string
+  irohUpgrade?: true
 }
 
 export interface RevokedNodeV1 {
@@ -72,6 +73,7 @@ export interface RevokedNodeV1 {
   displayName: string
   approvedAt: string
   irohEndpointId?: string
+  irohUpgrade?: true
   revokedAt: string
   reason: string
 }
@@ -299,6 +301,7 @@ export function validatePairingNodeStateV1(
       'displayName',
       'approvedAt',
       'irohEndpointId',
+      'irohUpgrade',
       ...(value.state === 'revoked' ? ['revokedAt', 'reason'] : []),
     ], errors)
     for (const key of ['deviceId', 'nodeId', 'credentialId']) {
@@ -310,6 +313,9 @@ export function validatePairingNodeStateV1(
     requireTimestamp(value, 'approvedAt', errors)
     if (value.irohEndpointId !== undefined && (!isIrohHex(value.irohEndpointId) || !value.devicePublicKey)) {
       errors.push('invalid Iroh endpoint binding')
+    }
+    if (value.irohUpgrade !== undefined && (value.irohUpgrade !== true || !isIrohHex(value.irohEndpointId))) {
+      errors.push('invalid Iroh upgrade marker')
     }
     if (value.state === 'revoked') {
       requireTimestamp(value, 'revokedAt', errors)

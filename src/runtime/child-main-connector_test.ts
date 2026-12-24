@@ -153,6 +153,43 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error('condition was not reached')
 }
 
+test('Iroh heartbeat detects silent Main after reconnect; HTTP has no periodic heartbeat', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: baseTime.getTime() })
+  let pair = socketPair()
+  const create = (irohHeartbeat: boolean) => new ChildMainConnector({
+    localHello: hello, authentication, executor: new IdleExecutor(), workdirs: () => [], support: () => capability,
+    webSocketFactory: () => asWebSocket(pair.client), irohHeartbeat,
+    session: { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 },
+  })
+  const iroh = create(true)
+  for (const client of [iroh, iroh, create(false)]) {
+    pair = socketPair()
+    const main = new NodeConnectionSession(approvedRegistry(), acceptAuthenticatedNodeWebSocket(asWebSocket(pair.server)),
+      hello, { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 })
+    const mainRun = main.run()
+    const send = t.mock.method(pair.client, 'send')
+    const connection = await client.connect({ endpoint: 'http://127.0.0.1:1234', localNodeId: authentication.nodeId, signal: t.signal })
+    await waitFor(() => send.mock.calls.some(call => String(call.arguments[0]).includes('support')))
+    const beats = () => send.mock.calls.filter(call => String(call.arguments[0]).includes('heartbeat')).length
+    t.mock.timers.tick(14_999)
+    assertEquals(beats(), 0)
+    t.mock.timers.tick(1)
+    if (client === iroh) {
+      await waitFor(() => beats() === 1)
+      t.mock.timers.tick(30_000)
+      await waitFor(() => pair.client.closeCalls > 0)
+    } else {
+      t.mock.timers.tick(30_000)
+      await Promise.resolve()
+      assertEquals(beats(), 0)
+      assertEquals(pair.client.closeCalls, 0)
+      await connection.close()
+    }
+    await connection.disconnected
+    await mainRun
+  }
+})
+
 test('nodeWebSocketUrl maps HTTP origins and preserves base prefixes', () => {
   assertEquals(
     nodeWebSocketUrl('http://main.test').href,

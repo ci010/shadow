@@ -47,6 +47,8 @@ import { StartupTimings } from '../startup-timings.ts'
 import { createGltfCaptureOwner } from '../../gateway/gltf-capture-auth.ts'
 import { DIRECT_DEVICE_UI_ROUTES, directDeviceCapturePath, directDeviceUiPath, DirectDeviceUi } from '../../cluster/direct-device-ui.ts'
 import { MainDeviceNetwork } from './device-network.ts'
+import { MainIrohNetwork } from './iroh-network.ts'
+import { irohUpgradePlugin } from '../../cluster/iroh-upgrade.ts'
 import { mobileGatewayConfig } from '../../gateway/mobile-access.ts'
 import { MainMobileNetwork } from './mobile-network.ts'
 import { a2aRequestProject } from '../../a2a/config.ts'
@@ -141,7 +143,8 @@ export async function startProjectHost(
   // Reuse the exact authenticated HTTP request or socket ticket for device presence.
   const liveOwners = new WeakSet<Request>()
   const authorizeOwner = async (request: Request) => {
-    if (!launchCredential || !await authorizeMainNodeInventory(request, launchCredential, clientAddresses)) return false
+    if (clientAddresses.resolve(request).startsWith('iroh:') || !launchCredential ||
+      !await authorizeMainNodeInventory(request, launchCredential, clientAddresses)) return false
     liveOwners.add(request)
     return true
   }
@@ -185,8 +188,16 @@ export async function startProjectHost(
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
   let deviceNetwork: MainDeviceNetwork | undefined
+  const iroh = new MainIrohNetwork({ app, directory: options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices,
+    addresses: clientAddresses, overrides: options.iroh, owner: authorizeOwner, viewer: request => !!directUi?.authorize(request),
+    guard: request => deviceNetwork ? deviceNetwork.guardDedicatedRequest(request, true) : new Response(null, { status: 404 }),
+    invalidate: () => directUi?.reset('iroh'),
+  })
   const mainCluster = await startup.measure('cluster', () => createMainCluster({
-    acceptsConnection: () => deviceNetwork?.enabled === true,
+    acceptsConnection: () => deviceNetwork?.enabled === true || iroh.enabled,
+    acceptsDevice: (request, nodeId) => (iroh.isIroh(request) || !!deviceNetwork?.enabled) && iroh.accepts(request, nodeId),
+    isIroh: request => iroh.isIroh(request),
+    irohPairing: iroh.pairing,
     authorizeInventory: authorize,
     viewerInventory: (inventory, request) => liveOwners.has(request) || directUi?.authorize(request)
       ? deviceUsage(inventory) : inventory,
@@ -207,7 +218,7 @@ export async function startProjectHost(
     localHello: { protocolMajor: 1, protocolMinor: 0, implementationVersion: '0.1.0', features: ['workdir-execution-v2'] },
     authorizeOfferCreation: request => !!directUi?.authorize(request) || authorizeOwner(request),
     authorizeNodeAdministration: authorizeOwner,
-    clientKey: request => clientAddresses.resolve(request),
+    clientKey: request => iroh.pairing.peer(request) ?? clientAddresses.resolve(request),
   }))
   cleanup.push(() => mainCluster.closeNodeConnections())
   const authorizeLiveTopic = (topic: RealtimeTopic) => topic.kind === 'projects' ||
@@ -217,13 +228,18 @@ export async function startProjectHost(
     sharedPort: options.gateway?.port ?? Number(process.env.GATEWAY_PORT ?? process.env.REST_API_PORT ?? 3124),
     authorizeViewer: request => directUi?.authorize(request) ?? false,
     hasViewerCredential: request => directUi?.hasCredential(request) ?? false,
-    invalidateUi: () => directUi?.reset(),
+    invalidateUi: () => directUi?.reset('legacy'),
     configPath: resolve(options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices, 'device-network.v1.json'),
     cluster: mainCluster,
     clientAddresses,
     authorize: request => (request.method === 'GET' && !!directUi?.authorize(request)) || authorizeOwner(request),
   })
-  directUi = new DirectDeviceUi(mainCluster, () => network.enabled)
+  directUi = new DirectDeviceUi(mainCluster, () => network.enabled || iroh.enabled, Date.now,
+    (request, nodeId) => (iroh.isIroh(request) || network.enabled) && iroh.accepts(request, nodeId),
+    request => iroh.isIroh(request))
+  const upgrade = irohUpgradePlugin({ cluster: () => mainCluster, target: () => iroh.target(),
+    viewer: request => !iroh.isIroh(request) && network.enabled ? directUi?.admittedNode(request) : undefined })
+  cleanup.push(() => iroh.shutdown())
   cleanup.push(() => directUi?.close())
   cleanup.push(() => network.shutdown())
   await network.init()
@@ -325,7 +341,10 @@ export async function startProjectHost(
     // The node-ws adapter dispatches upgrades through Hono directly, bypassing
     // serveGateway's HTTP request guard. Apply the dedicated-listener policy here too.
     const incoming: unknown = typeof c.env === 'object' && c.env !== null && 'incoming' in c.env ? c.env.incoming : undefined
-    if (incoming instanceof IncomingMessage && network.isDedicatedSocket(incoming.socket.localAddress, incoming.socket.localPort)) {
+    if (incoming instanceof IncomingMessage && iroh.isListener(incoming.socket.localPort)) {
+      const denied = iroh.guard(c.req.raw, incoming.socket)
+      if (denied) return denied
+    } else if (incoming instanceof IncomingMessage && network.isDedicatedSocket(incoming.socket.localAddress, incoming.socket.localPort)) {
       const denied = network.guardDedicatedRequest(c.req.raw)
       if (denied) return denied
     }
@@ -333,11 +352,11 @@ export async function startProjectHost(
   })
   const deviceIngress = [...MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS, ...DIRECT_DEVICE_UI_ROUTES]
   for (const { method, path } of deviceIngress) app.on(method, path, async (c, next) => {
-    if (!network.enabled) return c.notFound()
+    if (!network.enabled && !iroh.isIroh(c.req.raw) && !iroh.pairing.peer(c.req.raw)) return c.notFound()
     if (c.req.header('Origin')) return c.json({ error: 'browser_access_not_allowed' }, 403)
     await next()
   })
-  registerGatewayRoutes(app, [mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
+  registerGatewayRoutes(app, [mobileAccess.plugin(), ...mainCluster.plugins, directUi.plugin(), network.plugin(), iroh.plugin(), upgrade, localControl.plugin(), providerSetup.plugin(), appModelDefaultsPlugin(sharedConfigStore), appAgentVersionDefaultsPlugin(sharedConfigStore, () => activeConfig), appCompactionPlugin(sharedConfigStore, () => activeConfig), appWebSearchPlugin(sharedConfigStore, () => activeConfig), appProxyPlugin(sharedConfigStore, () => activeConfig), providerPlugin(() => provider, () => providerSetup.status())], {
     launchCredential, requireCredential: true, clientAddresses,
     delegatedViewer: { authorize: directUi.authorize, ownerSignal: directUi.ownerSignal,
       hasCredential: request => directUi!.hasCredential(request), allowsCrossOrigin: directDeviceUiPath, allowsCaptureBinding: directDeviceCapturePath },
@@ -429,6 +448,7 @@ export async function startProjectHost(
     runtimes.clear()
     stores.clear()
     await clean(() => providerSetup.dispose())
+    await clean(() => iroh.shutdown())
     await clean(() => network.shutdown())
     await clean(() => mainCluster.closeNodeConnections())
     await clean(() => businessGateway.shutdown())
@@ -439,6 +459,7 @@ export async function startProjectHost(
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
   })()
   try {
+    await iroh.init(mainCluster)
     await startup.measure('gateway', () => businessGateway.ready)
     await mobileAccess.init()
     await startup.measure('projects', async () => {

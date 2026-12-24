@@ -1,20 +1,34 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { Connection } from '@number0/iroh'
 import type { MainCluster, MainClusterOptions } from '../../cluster/main-cluster.ts'
-import { hashTicket, RelayRevisionConflict, type relayAdmin } from './admission.ts'
+import { encodeInvitation, hashTicket, RelayRevisionConflict, type relayAdmin } from './admission.ts'
+
+interface DeviceOptions {
+  mainId: string
+  addresses: () => string[]
+  relay?: { admin: ReturnType<typeof relayAdmin>; dbPath: string }
+}
+
+export function createDeviceController(options: DeviceOptions) {
+  return new DeviceController(options.mainId, options.addresses, options.relay)
+}
 
 /** One writer per private relay. The durable Shadow registry is authoritative;
  * the small journal tracks monotonically numbered deliveries, not node approvals. */
-export class RelayController {
-  private readonly db: DatabaseSync
+export class DeviceController {
+  private readonly db?: DatabaseSync
   private readonly mainId: string
-  private readonly admin: ReturnType<typeof relayAdmin>
+  private readonly addresses?: () => string[]
+  private readonly admin?: ReturnType<typeof relayAdmin>
   private readonly requests = new WeakMap<Request, string>()
   private readonly connections = new Map<Connection, string>()
   private readonly abort = new AbortController()
   private cluster?: MainCluster
+  private suspended = false
   private unsubscribe?: () => void
   private running?: Promise<void>
+  private retirement?: Promise<void>
+  private readonly reservations = new Set<Promise<string>>()
   private retry?: NodeJS.Timeout
   private delay = 1000
   private dirty = false
@@ -23,11 +37,13 @@ export class RelayController {
   private forceSync = false
   private conflict?: RelayRevisionConflict
 
-  constructor(dbPath: string, mainId: string, admin: ReturnType<typeof relayAdmin>) {
+  constructor(mainId: string, addresses?: () => string[], relay?: DeviceOptions['relay']) {
     if (!/^[a-f0-9]{64}$/.test(mainId)) throw new Error('Invalid Main endpoint ID')
     this.mainId = mainId
-    this.admin = admin
-    this.db = new DatabaseSync(dbPath)
+    this.addresses = addresses
+    if (!relay) return
+    this.admin = relay.admin
+    this.db = new DatabaseSync(relay.dbPath)
     try {
       this.db.exec(`CREATE TABLE IF NOT EXISTS relay_state (
         id INTEGER PRIMARY KEY CHECK (id=1), main TEXT NOT NULL, revision INTEGER NOT NULL);
@@ -41,29 +57,45 @@ export class RelayController {
   readonly pairing: NonNullable<MainClusterOptions['irohPairing']> = {
     peer: request => this.requests.get(request),
     issue: async (offer, signal, ticket) => {
-      if (!this.cluster || this.abort.signal.aborted || this.conflict || !this.synced) throw new Error('Relay is offline')
+      const stop = AbortSignal.any([signal, this.abort.signal])
+      stop.throwIfAborted()
+      if (!this.cluster || this.suspended) throw new Error('Device controller is not available')
+      const addresses = this.addresses?.() ?? []
+      const local = () => encodeInvitation(offer, { kind: 'iroh', endpointId: this.mainId, addresses })
+      if (!this.db || !this.admin || this.retirement || this.conflict || !this.synced || this.failure) {
+        if (!addresses.length) throw new Error('Relay is offline and no LAN address is available')
+        return local()
+      }
       const hash = hashTicket(ticket)
       // On a restart the PIN store is lost. Cancel unsubmitted tickets; keep pending requests.
       this.db.prepare('INSERT INTO issued(hash,offer,discard_after) VALUES(?,?,?)')
         .run(hash, offer.offerId, Date.parse(offer.expiresAt) + 10 * 60_000)
+      const reservation = this.admin.invite(offer, this.mainId, ticket, stop, addresses)
+      this.reservations.add(reservation)
       try {
-        return await this.admin.invite(offer, this.mainId, ticket, AbortSignal.any([signal, this.abort.signal]))
+        const invitation = await reservation
+        stop.throwIfAborted()
+        if (this.retirement) throw new Error('Relay retiring')
+        return invitation
       } catch (error) {
         if (!this.abort.signal.aborted) this.cancel(hash)
+        stop.throwIfAborted()
+        if (addresses.length) return local()
         throw error
-      }
+      } finally { this.reservations.delete(reservation) }
     },
     rejected: hash => this.cancel(hash),
   }
 
   private cancel(hash: string) {
-    if (this.abort.signal.aborted) return
+    if (this.abort.signal.aborted || !this.db) return
     this.db.prepare('UPDATE issued SET cancelled=1 WHERE hash=?').run(hash)
     this.schedule()
   }
 
-  attach(cluster: MainCluster) {
+  attach(cluster: MainCluster, suspended = false) {
     if (this.cluster || this.abort.signal.aborted) throw new Error('Relay controller already attached or closed')
+    this.suspended = suspended
     this.cluster = cluster
     this.unsubscribe = cluster.observeInventory(() => this.schedule())
     this.schedule()
@@ -117,13 +149,13 @@ export class RelayController {
         conn.close(1n, Buffer.from('Device revoked'))
       }
     }
-    if (this.conflict) return
+    if (!this.db || this.conflict || this.retirement) return
     this.dirty = true
     if (this.running) return
     clearTimeout(this.retry)
     this.running = this.drain().finally(() => {
       this.running = undefined
-      if (this.abort.signal.aborted) return
+      if (this.abort.signal.aborted || this.retirement) return
       if (this.dirty) this.schedule()
       else if (this.failure) {
         this.retry = setTimeout(() => this.schedule(), this.delay).unref()
@@ -132,8 +164,31 @@ export class RelayController {
     })
   }
 
-  async reconcile() {
+  /** Only for an explicit relay change. On success stay retired until close;
+   * on failure restore normal reconciliation without losing uncancelled rows. */
+  async retireRelay(): Promise<void> {
+    if (!this.db) return
+    if (this.retirement) return this.retirement
     if (!this.cluster || this.abort.signal.aborted) throw new Error('Relay is offline')
+    clearTimeout(this.retry)
+    this.retirement = (async () => {
+      await Promise.allSettled([...this.reservations])
+      await this.running
+      if (this.conflict) throw this.conflict
+      this.forceSync = this.dirty = true
+      await this.drain(true)
+      if (this.conflict) throw this.conflict
+      if (this.failure || this.abort.signal.aborted) throw new Error('Relay retirement incomplete')
+    })().catch(error => {
+      this.retirement = undefined
+      this.schedule()
+      throw error
+    })
+    return this.retirement
+  }
+
+  async reconcile() {
+    if (!this.cluster || this.abort.signal.aborted || this.retirement) throw new Error('Relay is offline')
     this.forceSync = true
     this.schedule()
     while (this.running) await this.running
@@ -141,12 +196,13 @@ export class RelayController {
     if (this.failure || this.abort.signal.aborted) throw new Error('Relay reconciliation incomplete')
   }
 
-  private async drain() {
+  private async drain(retire = this.suspended) {
+    if (!this.admin || !this.db) return
     const signal = this.abort.signal
     while (this.dirty && !signal.aborted) {
       this.dirty = false
       try {
-        const ids = [...this.approved()].sort()
+        const ids = retire ? [] : [...this.approved()].sort()
         const snapshot = JSON.stringify(ids)
         if (this.forceSync || this.synced !== snapshot) {
           this.forceSync = false
@@ -173,7 +229,7 @@ export class RelayController {
         this.db.prepare('DELETE FROM issued WHERE discard_after<=?').run(Date.now())
         for (const row of this.db.prepare('SELECT * FROM issued').all()) {
           if (this.dirty) break
-          if (!row.cancelled && active.has(String(row.offer))) continue
+          if (!retire && !row.cancelled && active.has(String(row.offer))) continue
           await this.admin.cancel(String(row.hash), signal)
           this.db.prepare('DELETE FROM issued WHERE hash=?').run(row.hash)
         }
@@ -199,6 +255,13 @@ export class RelayController {
     for (const conn of this.connections.keys()) conn.close(0n, Buffer.from('Main shutdown'))
     this.connections.clear()
     await this.running
-    if (this.db.isOpen) this.db.close()
+    await this.retirement?.catch(() => {})
+    if (this.db?.isOpen) this.db.close()
+  }
+}
+
+export class RelayController extends DeviceController {
+  constructor(dbPath: string, mainId: string, admin: ReturnType<typeof relayAdmin>) {
+    super(mainId, undefined, { dbPath, admin })
   }
 }

@@ -72,18 +72,20 @@
 						</template>
 						<template v-else-if="!manualPairing">
 							<label class="field-label" for="child-invitation">{{ t('Main invitation') }}</label>
-							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste the complete invitation')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!invitationPreview.error">
-							<p id="child-invitation-help" class="field-help" :role="invitationPreview.error ? 'alert' : undefined">{{ invitationPreview.error || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('One paste includes Main’s address and pairing details. Keep the invitation private.')) }}</p>
+							<p v-if="savedEndpoint" class="field-help">{{ isIrohEndpoint(savedEndpoint) ? t('This device can only use a new encrypted invitation from the same Main to reconnect. You cannot switch Main or use HTTP.') : t('For a saved HTTP or HTTPS connection, pair again using the same Main address and protocol. If the device is still approved, ask Main to revoke it in Device management first, then approve the new request.') }}</p>
+							<input id="child-invitation" v-model="invitationText" type="password" class="directory-input" :placeholder="t('Paste the complete invitation')" required :disabled="busy" autocomplete="off" spellcheck="false" aria-describedby="child-invitation-help" :aria-invalid="!!targetError">
+							<p id="child-invitation-help" class="field-help" :role="targetError ? 'alert' : undefined">{{ targetError || (invitationPreview.endpoint ? t('Main: {endpoint}', { endpoint: invitationPreview.endpoint }) : t('One paste includes Main’s address and pairing details. Keep the invitation private.')) }}</p>
 						</template>
 						<template v-else>
 							<label class="field-label" for="child-endpoint">{{ t('Main device endpoint') }}</label>
 							<input id="child-endpoint" v-model="child.endpoint" class="directory-input" type="url" placeholder="http://192.168.1.10:3124" required :disabled="busy" autocomplete="off">
+							<p v-if="targetError" role="alert" class="field-help">{{ targetError }}</p>
 							<div class="child-fields">
 								<div><label class="field-label" for="child-offer">{{ t('Offer ID') }}</label><input id="child-offer" v-model="child.offerId" class="directory-input" required :disabled="busy" autocomplete="off"></div>
 								<div><label class="field-label" for="child-pin">{{ t('Six-digit PIN') }}</label><input id="child-pin" v-model="child.pin" class="directory-input" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required :disabled="busy" autocomplete="off"></div>
 							</div>
 						</template>
-						<button v-if="selectedRole === 'child'" type="button" class="link" :disabled="busy" @click="togglePairingMode">{{ manualPairing ? t('Paste invitation instead') : t('Use legacy pairing details') }}</button>
+						<button v-if="selectedRole === 'child' && !isIrohEndpoint(savedEndpoint)" type="button" class="link" :disabled="busy" @click="togglePairingMode">{{ manualPairing ? t('Paste invitation instead') : t('Use legacy pairing details') }}</button>
 					</template>
 					<template v-else-if="childStep === 1">
 						<div class="destination"><span>{{ endpoint }} · Child</span><button type="button" class="link" :disabled="busy" @click="backToInvitation">{{ t('Change invitation') }}</button></div>
@@ -93,20 +95,22 @@
 					</template>
 					<template v-else>
 						<h1 id="setup-title">{{ t('Confirm device access') }}</h1>
-						<p class="lead">{{ t('The Main maintainer must review and approve this computer after you submit.') }}</p>
+						<p class="lead">{{ savedEndpoint && encrypted ? t('If this device is still approved, it can reconnect without another approval. Otherwise, Main must approve the request.') : t('The Main maintainer must review and approve this computer after you submit.') }}</p>
 						<dl class="summary">
 							<div><dt>{{ t('Connect to') }}</dt><dd>{{ endpoint }}</dd><dd>Main</dd></div>
+							<div v-if="'relayUrl' in invitationPreview && invitationPreview.relayUrl"><dt>{{ t('Relay URL') }}</dt><dd>{{ invitationPreview.relayUrl }}</dd></div>
 							<div><dt>{{ t('This computer') }}</dt><dd>{{ child.displayName.trim() }}</dd><dd>Child</dd></div>
 						</dl>
-						<label v-if="!endpoint.startsWith('https:')" class="consent-row"><input v-model="child.allowInsecureLocalTransport" type="checkbox" :disabled="busy"><span>{{ t('Use HTTP on a trusted LAN/VPN for testing only. Traffic and the PIN are not encrypted. Never use this on the public internet; device authentication remains required.') }}</span></label>
+						<label v-if="!encrypted && !endpoint.startsWith('https:')" class="consent-row"><input v-model="child.allowInsecureLocalTransport" type="checkbox" :disabled="busy"><span>{{ t('Use HTTP on a trusted LAN/VPN for testing only. Traffic and the PIN are not encrypted. Never use this on the public internet; device authentication remains required.') }}</span></label>
 						<p v-if="transportError" class="notice error-notice" role="alert">{{ t(transportError) }}</p>
 						<label class="field-label" for="child-home">{{ t('Child data folder') }}</label>
 						<div class="directory-field"><input id="child-home" v-model="child.dataDir" class="directory-input" required :disabled="busy || childSaved"><button type="button" class="secondary-button" :disabled="busy || childSaved" @click="pickChildFolder('dataDir')">{{ t('Browse…') }}</button></div>
 						<label class="field-label" for="child-workdir">{{ t('Shared work folder') }}</label>
 						<div class="directory-field"><input id="child-workdir" v-model="child.workdir" class="directory-input" required :disabled="busy || state.step === 're-pair-child'"><button type="button" class="secondary-button" :disabled="busy || state.step === 're-pair-child'" @click="pickChildFolder('workdir')">{{ t('Browse…') }}</button></div>
-						<details class="field-help"><summary>{{ t('Folder requirements') }}</summary>{{ t('Use separate folders, not a drive root. Child home stays fixed after the first attempt so retries retain this device\'s identity. You can correct the endpoint and work folder until pairing succeeds. No existing data is moved or deleted.') }}</details>
+						<details class="field-help"><summary>{{ t('Folder requirements') }}</summary>{{ t('Use separate folders, not a drive root. Child home stays fixed after the first attempt so retries retain this device\'s identity. No existing data is moved or deleted.') }}</details>
 						<label class="consent-row"><input v-model="executionConsent" type="checkbox" :disabled="busy" required><span>{{ t('I allow the approved Main to read/write the work folder, create managed workdirs under Child home, and execute commands as my OS account.') }} <strong>{{ t('Shell access is not a sandbox and can access other host files.') }}</strong> {{ t('Pair only with a Main you trust with this access.') }}</span></label>
-						<p class="field-help">{{ t('After approval, this Child can operate Main’s projects, sessions and application settings without another login. Workspace traffic uses the same device transport; trusted-network HTTP is not encrypted.') }}</p>
+						<p v-if="encrypted" class="field-help">{{ t('After approval, this Child can use Main’s projects, sessions and settings over an encrypted connection without another login.') }}</p>
+						<p v-else class="field-help">{{ t('After approval, this Child can operate Main’s projects, sessions and application settings without another login. Workspace traffic uses the same device transport; trusted-network HTTP is not encrypted.') }}</p>
 					</template>
 					<div v-if="childFingerprint" class="notice" role="status">
 						<strong>{{ t('This device\'s fingerprint') }}</strong><code class="pairing-fingerprint">{{ childFingerprint }}</code>
@@ -187,7 +191,7 @@ import { createModelDefaultsClient } from './model-defaults.ts'
 import { createProviderSetupClient, providerDisplayName, type ProviderSetupStatus } from './provider-setup.ts'
 import type { InstallationContextV1 } from './installation-context.ts'
 import shadowLogo from './assets/shadow-logo.png'
-import { childTransportError } from '../../desktop/src/bootstrap/pairing-transport.ts'
+import { childTransportError, isIrohEndpoint } from '../../desktop/src/bootstrap/pairing-transport.ts'
 import { decodeChildInvitation } from './device-pairing-invitation.ts'
 import {
 	commitMainDirectoryChoice,
@@ -256,6 +260,15 @@ const invitationPreview = computed(() => {
 })
 const childStep = ref(0)
 const endpoint = computed(() => manualPairing.value ? child.value.endpoint : invitationPreview.value.endpoint)
+const savedEndpoint = ref('')
+const encrypted = computed(() => !manualPairing.value && isIrohEndpoint(endpoint.value))
+const targetError = computed(() => {
+	if (manualPairing.value && isIrohEndpoint(endpoint.value)) return t('Paste the complete invitation for encrypted pairing.')
+	if (endpoint.value && savedEndpoint.value && endpoint.value.replace(/\/+$/, '') !== savedEndpoint.value) {
+		return t('To pair again, use an invitation from the saved Main: {endpoint}', { endpoint: savedEndpoint.value })
+	}
+	return invitationPreview.value.error
+})
 const transportError = computed(() => childTransportError(endpoint.value, child.value.allowInsecureLocalTransport))
 const child = ref({ endpoint: '', offerId: '', pin: '', displayName: '', dataDir: '', workdir: '', allowInsecureLocalTransport: false })
 
@@ -272,7 +285,7 @@ const canAdvance = computed(() => {
 	if (busy.value) return false
 	if (selectedRole.value === 'main') return true
 	if (state.value?.mode === 'child' && childSetupBlocked.value) return false
-	if (!endpoint.value || invitationPreview.value.error) return false
+	if (!endpoint.value || targetError.value) return false
 	if (manualPairing.value && (!child.value.offerId.trim() || !/^\d{6}$/.test(child.value.pin))) return false
 	if (childStep.value === 0) return true
 	if (!child.value.displayName.trim()) return false
@@ -310,7 +323,7 @@ async function advance() {
 		return
 	}
 	if (state.value?.mode === null) await chooseRole()
-	if (state.value?.mode === 'child' && !childSetupBlocked.value) childStep.value = 1
+	if (state.value?.mode === 'child' && canAdvance.value) childStep.value = 1
 }
 
 const currentStepIndex = computed(() => {
@@ -379,6 +392,8 @@ async function loadChild(): Promise<void> {
 		const info = await props.api.bootstrap.childSetup()
 		child.value = { ...child.value, endpoint: child.value.endpoint || info.endpoint, dataDir: info.dataDir,
 			workdir: info.workdir, displayName: child.value.displayName || info.displayName, allowInsecureLocalTransport: false }
+		savedEndpoint.value = info.endpointPinned || (state.value.step === 're-pair-child' && info.saved) ? info.endpoint : ''
+		if (isIrohEndpoint(savedEndpoint.value)) manualPairing.value = false
 		childSaved.value = info.saved || !!info.identityIssue
 		childSetupBlocked.value = !!info.identityIssue
 		if (info.identityIssue) actionError.value = t('Child identity conflicts with the saved configuration or cannot be read. Restore the matching Child configuration; existing identity data is retained.')
@@ -397,7 +412,7 @@ async function pickChildFolder(field: 'dataDir' | 'workdir'): Promise<void> {
 }
 
 async function pairChild(): Promise<void> {
-	if (busy.value || childSetupBlocked.value || !executionConsent.value || transportError.value) return
+	if (busy.value || childSetupBlocked.value || !executionConsent.value || targetError.value || transportError.value) return
 	busy.value = true
 	actionError.value = ''
 	try {
@@ -405,6 +420,7 @@ async function pairChild(): Promise<void> {
 		const invitation = manualPairing.value ? child.value : decodeChildInvitation(invitationText.value)
 		if (!child.value.displayName.trim()) throw new Error(t('Your invitation or device name is invalid. Go back and check the details.'))
 		const result = await props.api.bootstrap.pairChild({ ...child.value,
+			...(encrypted.value ? { irohInvitation: invitationText.value.trim(), allowInsecureLocalTransport: false } : {}),
 			endpoint: invitation.endpoint, offerId: invitation.offerId, pin: invitation.pin, executionConsent: true })
 		if (!result.ok) throw new Error(t('Child setup could not be saved. Retry this step.'))
 		state.value = result.state
@@ -627,6 +643,8 @@ h1 { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.2; }
 .summary div { display: grid; grid-template-columns: 22% 1fr auto; gap: 8px; align-items: center; min-height: 45px; padding: 4px 14px; box-sizing: border-box; }
 .summary div + div { border-top: 1px solid var(--line); }
 .summary dd { margin: 0; }
+.destination span, #child-invitation-help, .summary dd { min-width: 0; overflow-wrap: anywhere; }
+.destination span, .summary div:first-child dd:first-of-type { font-family: var(--font-mono, monospace); }
 .summary dt, .summary dd:last-child { color: var(--muted); font-size: 12px; }
 .actions { display: flex; justify-content: flex-end; margin-top: 26px; }
 button { font: inherit; }

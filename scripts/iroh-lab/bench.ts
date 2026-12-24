@@ -12,13 +12,14 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Endpoint, EndpointAddr, EndpointId, RelayMode, type Connection } from '@number0/iroh'
 import { WebSocketServer } from 'ws'
-import { listenChild, serveFixture } from './bridge.ts'
+import { baseline, listenChild, serveFixture } from './bridge.ts'
 
 const MiB = 1024 ** 2
 const block = Buffer.alloc(64 * 1024, 0x53)
-const alpn = Buffer.from('shadow/iroh-lab/1')
-const liveAlpn = Buffer.from('shadow/iroh-lab/echo/1')
-const compact = process.argv[6] === '--small'
+const version = baseline ? '1' : '2'
+const alpn = Buffer.from('shadow/iroh-lab/' + version)
+const liveAlpn = Buffer.from('shadow/iroh-lab/echo/' + version)
+const compact = process.argv.includes('--small')
 const root = join(import.meta.dirname, '../..')
 const bind = async (http: Server, host = '127.0.0.1', port = 0) => {
   http.listen(port, host)

@@ -6,6 +6,8 @@ import { verifyAgentDesktopAssets } from './agent-desktop-integrity.ts'
 import { verifyReleaseManifest } from './release-manifest.ts'
 import { ARIA2_VERSION, aria2Executable } from './aria2-package.ts'
 import { desktopTarget } from './desktop-target.ts'
+import { nativeProbeArgs } from './verify-desktop-native.ts'
+import { isolatedEnvironment } from './packaged-verification.ts'
 import { SAFEGIT_VERSION, safegitTarget } from '../src/execution/git/safegit.ts'
 import {
   assertMacIconEncoding, assertOutsideRepository, backendCommand, backendResourceReport, bounded, createVerificationDirectory, descendants, fetchBounded,
@@ -82,6 +84,14 @@ try {
     version: 1, mode: 'main', dataDir, localNodeId: 'packaging-smoke',
   }))
   const port = await reservePort()
+  stage = 'relocated Iroh and esbuild native bindings'
+  const dependencies = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')).dependencies
+  const nativeReport = await runCommand(join(relocated, target.executableRelativePath),
+    nativeProbeArgs(dependencies['@number0/iroh']), {
+      cwd: join(relocated, target.resourcesRelativePath, 'backend', 'dist'),
+      env: isolatedEnvironment(scratch, '', port),
+    }, 15_000, stage)
+  assert.match(nativeReport, /^SHADOW_NATIVE_OK\r?$/m)
   const credentialFile = join(scratch, 'service-credential')
   await writeFile(credentialFile, `${token}\n`, { mode: 0o600 })
   const env = serviceEnvironment(scratch, credentialFile, port)

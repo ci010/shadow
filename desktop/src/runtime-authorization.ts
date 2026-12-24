@@ -66,7 +66,8 @@ export function installRuntimeRequestAuthorization(
             if (headers.Authorization && details.method === 'POST' && /\/html-preview$/.test(new URL(details.url).pathname)) {
               admitted['X-Shadow-Preview-Base'] = authorization.apiBase
             }
-            callback({ requestHeaders: current === authorization ? admitted : requestHeaders })
+            // Grant IPC may finish after a restart or renderer navigation.
+            callback({ requestHeaders: current === authorization && isTrustedRequest(details) ? admitted : requestHeaders })
           }, () => callback({ requestHeaders }))
         } else {
           callback({ requestHeaders: { ...requestHeaders, Authorization: `Bearer ${authorization.launchToken}` } })
@@ -78,7 +79,7 @@ export function installRuntimeRequestAuthorization(
   )
 
   return (authorization) => {
-    current = authorization !== null && (authorization.deviceGrant ? normalizePairedEndpoint(authorization.apiBase) !== null : isLoopbackOrigin(authorization.apiBase))
+    current = authorization !== null && (authorization.deviceGrant ? normalizePairedEndpoint(authorization.apiBase) === authorization.apiBase : isLoopbackOrigin(authorization.apiBase))
       ? authorization
       : null
   }
@@ -111,6 +112,7 @@ function isLoopbackOrigin(apiBase: string): boolean {
 export function normalizePairedEndpoint(value: string): string | null {
   if (childTransportError(value, true)) return null
   const url = new URL(value)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
   return url.origin + url.pathname.replace(/\/+$/, '')
 }
 
@@ -126,19 +128,21 @@ export function runtimeUrl(base: string, pathname: string): URL {
 export function isPairedApiUrl(requestUrl: string, method: string | undefined, authorization: RuntimeAuthorization): boolean {
   try {
     const url = new URL(requestUrl)
+    const protocol = url.protocol
     if (url.protocol === 'ws:') url.protocol = 'http:'
     if (url.protocol === 'wss:') url.protocol = 'https:'
     const base = new URL(authorization.apiBase)
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') return false
     if (url.origin !== base.origin || url.username || url.password) return false
     if (!authorization.deviceGrant) return true
     if (method === 'OPTIONS') return false
     const prefix = base.pathname.replace(/\/+$/, '')
     if (!url.pathname.startsWith(`${prefix}/`)) return false
     const suffix = url.pathname.slice(prefix.length)
-    // Traditional pairing only: read Main's advertised address and request a single-use offer.
+    // Pairing only: read Main's advertised address and request a single-use offer.
     // Never forward the grant to network writes, phone controls, approvals or revocation.
-    if (suffix === '/nodes/v1/network') return method === 'GET'
-    if (suffix === '/pair/v1/offers') return method === 'POST'
+    if (suffix === '/nodes/v1/network' || suffix === '/nodes/v1/iroh') return method === 'GET' && url.protocol === protocol
+    if (suffix === '/pair/v1/offers' || suffix === '/pair/v2/offers') return method === 'POST' && url.protocol === protocol
     const path = suffix.replace(/^\/projects\/[^/]+(?=\/)/, '')
     if (path === '/api/live/ws' && requestUrl.startsWith('ws')) return false // Upgrade uses the exact, one-use POST ticket.
     return /^\/(?:api(?:\/|$)|(?:host\/)?v1\/query(?:\/|$))/.test(path) || path === '/nodes/v1'

@@ -269,12 +269,12 @@ export class MainDeviceNetwork {
     return [this.server, this.loopbackServer].some(listener => listener && listener.addr.hostname === address && listener.addr.port === port)
   }
 
-  guardDedicatedRequest = (request: Request): Response | undefined => {
+  guardDedicatedRequest = (request: Request, encrypted = false): Response | undefined => {
     const path = new URL(request.url).pathname
     if (DEVICE_ROUTES.has(`${request.method} ${path}`)) {
       return request.headers.has('Origin') ? Response.json({ error: 'browser_access_not_allowed' }, { status: 403 }) : undefined
     }
-    if (this.options.sharedGateway && this.enabled) {
+    if (this.options.sharedGateway && (encrypted || this.enabled)) {
       if (this.options.authorizeViewer?.(request)) return
       if (this.options.hasViewerCredential?.(request) && directDeviceUiPath(path, request.method)) {
         return Response.json({ error: 'unauthorized' }, { status: 401,
@@ -314,7 +314,7 @@ export class MainDeviceNetwork {
     this.loopbackShared = false
     this.options.invalidateUi?.()
     await Promise.all([server?.shutdown(), loopbackServer?.shutdown(),
-      hadIngress ? this.options.cluster.disconnectNodeConnections('Device network configuration changed') : undefined])
+      hadIngress ? this.options.cluster.disconnectNodeConnections('Device network configuration changed', 'legacy') : undefined])
   }
 
   private reportLoopbackFailure(port: number, error: unknown): void {
