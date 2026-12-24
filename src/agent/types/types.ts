@@ -2,7 +2,7 @@ import type { ReasoningEffort, ThinkingConfig } from '../llm-config.ts'
 import type { ExecutionMode } from '../../sessions/execution-mode.ts'
 
 export interface AgentTypeDefinition {
-  /** Unique name: 'general', 'sub', 'explore', 'eval', 'plan', or user-defined */
+  /** Unique name: 'general', 'sub', 'explore', 'verify', or user-defined */
   name: string
   /** One-line description for LLM context / tooling */
   description: string

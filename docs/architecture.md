@@ -1422,7 +1422,7 @@ Runtime types are parsed from
 `src/agent/types/builtin/<name>/AGENT.md` and workspace `agents/<name>/AGENT.md`.
 Frontmatter controls tool allow/block lists, default execution mode, skills/Soul
 inclusion, model settings, and visibility. Existing built-ins include `general`,
-`sub`, `explore`, `plan`, `verify`, `reflector`, `encapsulator`, and
+`sub`, `explore`, `verify`, `reflector`, `encapsulator`, and
 `soul-reflector`. New General runs use `general/AGENT.md`; the global prompt
 assembly defaults to V2. Historical `general-v2` and `general-legacy` IDs remain
 resolvable for persisted runs, not new role choices. Root repository `AGENTS.md`

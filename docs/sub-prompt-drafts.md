@@ -29,7 +29,7 @@ normal session creation or delegation uses the ordinary prompt, never a saved dr
 
 ## Roles and authority
 
-General (`general`), `sub`, `plan`, `verify`, `explore`, and local Project-defined
+General (`general`), `sub`, `verify`, `explore`, and local Project-defined
 roles use the same draft store and assembly. Historical `general-v2` and
 `general-legacy` draft revisions can still be inspected using their original IDs;
 to try one again, save the body as a new `general` draft.
@@ -86,7 +86,7 @@ the scope or tools of a particular live conversation.
 ## Version evidence and diagnosis
 
 `SHADOW_BUILTIN_PROMPT_VERSION=v1` or `v2` selects assembly for new `general`,
-`sub`, `verify`, `plan` and `explore` executions (default `v2`). This is separate
+`sub`, `verify` and `explore` executions (default `v2`). This is separate
 from the role definition ID and draft revision. The old `agentVersionDefaults.general`
 config value is accepted for compatibility but no longer selects a definition.
 New sessions persist the assembly

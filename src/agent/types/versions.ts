@@ -2,7 +2,6 @@
 export const BUILTIN_AGENT_VERSIONS = [
   { role: 'general', defaultVersion: 'v1', versions: [{ version: 'v1', agentType: 'general' }] },
   { role: 'explore', defaultVersion: 'v1', versions: [{ version: 'v1', agentType: 'explore' }] },
-  { role: 'plan', defaultVersion: 'v1', versions: [{ version: 'v1', agentType: 'plan' }] },
   { role: 'sub', defaultVersion: 'v1', versions: [{ version: 'v1', agentType: 'sub' }] },
   { role: 'verify', defaultVersion: 'v1', versions: [{ version: 'v1', agentType: 'verify' }] },
 ] as const
@@ -11,8 +10,8 @@ export type BuiltinAgentRole = typeof BUILTIN_AGENT_VERSIONS[number]['role']
 export type AgentVersionDefaults = Partial<Record<string, string>>
 
 export function isBuiltinAgentVersion(role: string, version: string): boolean {
-  // Accept saved values from before General definition selection was retired.
-  return (role === 'general' && version === 'v2') ||
+  // Accept legacy configuration without advertising retired definitions.
+  return (role === 'general' && version === 'v2') || (role === 'plan' && version === 'v1') ||
     BUILTIN_AGENT_VERSIONS.some(entry => entry.role === role && entry.versions.some(option => option.version === version))
 }
 

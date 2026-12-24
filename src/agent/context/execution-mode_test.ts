@@ -143,11 +143,10 @@ test('prompt guides expose only current delegation modes and permitted coordinat
   assert.doesNotMatch(call, /### Delegation|### Questions and decisions|### Messaging|fire-and-forget|process keeps running|timeout_ms: 0/)
   assert.match(call, /foreground-only/)
 
-  for (const role of roles.filter(role => ['explore', 'verify', 'plan'].includes(role.name))) {
+  for (const role of roles.filter(role => ['explore', 'verify'].includes(role.name))) {
     for (const mode of EXECUTION_MODES) {
       const prompt = (await provider.getPromptSection({ ...ctx, agent: role, mode }))!
       assert.doesNotMatch(prompt, /### Delegation|### Messaging|You may create/)
-      if (role.name === 'plan') assert.doesNotMatch(prompt, /### Shell/)
       if (mode !== 'call') assert.doesNotMatch(prompt, /blocking call|leaf call/)
     }
   }

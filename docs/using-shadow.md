@@ -511,14 +511,8 @@ not interrupt the running response or retarget messages already in the queue.
 Use **Ctrl+Enter** to queue a separate turn. Guidance merged into the current
 turn continues with that turn’s settings.
 
-In **App settings → Models → Agent version defaults**, select the built-in Agent
-versions independently of model preferences. General V2 is the default for new
-ordinary Web conversations that don't specify an Agent. Select V1 to use the
-previous General definition for future conversations. Existing conversations,
-explicit Web Agent choices, Bot configurations, and scheduled jobs retain their
-roles. Explore, Plan, Subagent, and Verify show the versions available for new
-ordinary delegations; currently each ships only V1. When delegating, a qualified
-selector such as `explore@v1` pins that version rather than using the default.
+For new delegations, a qualified selector such as `explore@v1` pins the built-in
+role version. The built-in specialist roles are `explore`, `sub`, and `verify`.
 Version pinning selects a definition, not an immutable snapshot of the full
 prompt: current project context, tools, and memory can still change.
 

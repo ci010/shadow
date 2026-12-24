@@ -31,7 +31,7 @@ Do not choose a tool that would change unrelated content just to satisfy this pr
 <!-- /capability -->`
 
 function toolDiscoveryGuidance(ctx: SessionPromptContext): string {
-  if (ctx.agent.source === 'builtin' && ['sub', 'verify', 'plan', 'explore'].includes(ctx.agent.name)) {
+  if (ctx.agent.source === 'builtin' && ['sub', 'verify', 'explore'].includes(ctx.agent.name)) {
     return capabilityPrompt(`## Tool discovery and recovery
 
 Use the live tool schema, not copied examples. Correct invalid arguments against the returned contract rather than guessing another tool ID. Tool discovery does not grant authorization.

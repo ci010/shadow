@@ -6,7 +6,7 @@ import { applyReplacement } from './filesystem.ts'
 import { isWindows } from '../utils/runtime.ts'
 
 /**
- * Scoped write tool for the plan agent.
+ * Scoped write tool for agents with the planning toolset.
  * Only writes to `<Project Home>/state/plans/` — prevents arbitrary file writes.
  */
 export class PlanWriteTool implements Tool {

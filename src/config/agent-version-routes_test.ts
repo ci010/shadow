@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Hono } from 'hono'
 import { getBuiltinAgentTypes } from '../agent/types/builtins.ts'
-import { BUILTIN_AGENT_VERSIONS } from '../agent/types/versions.ts'
+import { BUILTIN_AGENT_VERSIONS, delegatedBuiltinSelection } from '../agent/types/versions.ts'
 import { AppProviderConfigStore, ProjectConfigStore } from '../projects/config-store.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { appAgentVersionDefaultsPlugin } from './agent-version-routes.ts'
@@ -12,6 +12,10 @@ import { ConfigSchema } from './schema.ts'
 
 test('every built-in Agent version references a shipped definition and each default exists', async () => {
   const definitions = new Map((await getBuiltinAgentTypes()).map(agent => [agent.name, agent]))
+  assert.equal(definitions.has('plan'), false)
+  assert.equal(delegatedBuiltinSelection('plan'), undefined)
+  assert.equal(delegatedBuiltinSelection('plan@v1'), undefined)
+  ConfigSchema.parse({ agent: { model: 'synthetic' }, agentVersionDefaults: { plan: 'v1' } })
   const ids = new Set<string>()
   for (const role of BUILTIN_AGENT_VERSIONS) {
     assert(role.versions.some(option => option.version === role.defaultVersion))

@@ -216,7 +216,6 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         for (const [role, marker, mode] of [
           ['sub', /Complete the assigned outcome/, 'session'],
           ['verify', /Verification is not repair/, 'task'],
-          ['plan', /Do not execute the plan/, 'session'],
           ['explore', /Stay read-only/, 'session'],
         ] as const) {
           const response = await f.app.request(previewUrl.replace('/general/', `/${role}/`), owner)
@@ -463,7 +462,7 @@ Scoped request sentinel.
         vfs.mount('v:agents', 'role preview', preview.read, preview.list)
         const vfsContext = { signal: new AbortController().signal } as ExecutionContext
         const owner = { headers: { 'x-owner': 'yes' } }
-        for (const role of ['general', 'sub', 'verify', 'plan', 'explore']) {
+        for (const role of ['general', 'sub', 'verify', 'explore']) {
           for (const version of ['v1', 'v2'] as const) {
             process.env[key] = version
             const result = await f.app.request(`/api/agent-types/${role}/context?channel=web&rolePreview=owner-web`, owner)
@@ -525,7 +524,7 @@ Scoped request sentinel.
         assert.equal(f.requests.length, 0, 'save, preview and idle session creation must not start inference')
         const revision = 'a'.repeat(64)
         const draft = { revision, markdown: 'Use the assembly verification sentinel.' }
-        for (const role of ['general', 'sub', 'verify', 'plan', 'explore', 'custom-draft']) for (const version of ['v1', 'v2'] as const) {
+        for (const role of ['general', 'sub', 'verify', 'explore', 'custom-draft']) for (const version of ['v1', 'v2'] as const) {
           const sessionId = `web:${role}-${version}`
           const mode = role === 'verify' ? 'task' : 'session'
           const subDraft = role === 'sub' && version === 'v1' ? draft : undefined

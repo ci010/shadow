@@ -179,7 +179,7 @@ test('Work-enabled restrictive roles use the actual lazy catalog without the leg
   assert.equal(base.get('work'), undefined)
   assert(!base.getDefinitions().some(def => def.function.name === 'work'))
   const roles = (await getBuiltinAgentTypes()).filter(role => role.allowedTools?.includes('work'))
-  assert.deepEqual(roles.map(role => role.name).sort(), ['explore', 'plan', 'verify'])
+  assert.deepEqual(roles.map(role => role.name).sort(), ['explore', 'verify'])
   for (const role of roles) {
     const tools = new SessionTools(base, WORKSPACE, role.allowedTools, role.blockedTools)
     try {
