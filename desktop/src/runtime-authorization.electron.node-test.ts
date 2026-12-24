@@ -111,3 +111,42 @@ test('real Electron uses Main HTTP/WS directly and preserves sandboxed previews 
   assert.match(output, /DIRECT_CHILD_RENDERER_OK file/)
   assert.match(output, /DIRECT_CHILD_RENDERER_OK vite/)
 })
+
+// Opt in to a disposable full Main (not the synthetic gateway above). Run from
+// the repository root with SHADOW_ELECTRON_LAB=direct or =bridge and
+// node --import tsx --test desktop/src/runtime-authorization.electron.node-test.ts
+const lab = process.env.SHADOW_ELECTRON_LAB
+test('Electron workbench over a paired full Main device listener', {
+  skip: !lab || (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY),
+  timeout: 100_000,
+}, async t => {
+  assert.ok(lab === 'direct' || lab === 'bridge')
+  const root = resolve(repository, '.tmp', `electron-device-${randomUUID()}`)
+  await mkdir(root, { recursive: true })
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
+  const fixtures = join(repository, 'desktop/tests/fixtures')
+  const { build } = require('esbuild') as typeof import('esbuild')
+  await build({ entryPoints: [join(fixtures, 'iroh-electron.ts')], outfile: join(root, 'electron.cjs'),
+    bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'silent' })
+  const env: NodeJS.ProcessEnv = { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+    UI_DIST_DIR: join(root, 'ui'), GITHUB_COPILOT_TOKEN_DIR: join(root, 'empty-auth'), TSX_DISABLE_CACHE: '1' }
+  for (const key of ['PATH', 'SystemRoot', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LANG']) {
+    if (process.env[key]) env[key] = process.env[key]
+  }
+  const child = spawn(process.execPath, ['--import', 'tsx', join(fixtures, 'iroh-main.ts'), lab], {
+    env, cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+  })
+  let output = ''
+  child.stdout.on('data', value => { output += value })
+  child.stderr.on('data', value => { output += value })
+  const timer = setTimeout(() => {
+    if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
+    else child.kill('SIGKILL')
+  }, 85_000)
+  try {
+    const [code] = await once(child, 'close')
+    assert.equal(code, 0, output)
+    assert.match(output, /PAIRED_WORKBENCH_OK/)
+    console.log(output.split('\n').filter(line => line.startsWith('PAIRED_')).join('\n'))
+  } finally { clearTimeout(timer) }
+})

@@ -45,6 +45,7 @@ export interface PendingPairingV1 {
   credentialId?: DeviceCredentialId
   displayName: string
   requestedAt: string
+  iroh?: { endpointId: string; ticketHash: string }
 }
 
 export interface ApprovedNodeV1 {
@@ -57,6 +58,7 @@ export interface ApprovedNodeV1 {
   credentialId: DeviceCredentialId
   displayName: string
   approvedAt: string
+  irohEndpointId?: string
 }
 
 export interface RevokedNodeV1 {
@@ -69,6 +71,7 @@ export interface RevokedNodeV1 {
   credentialId: DeviceCredentialId
   displayName: string
   approvedAt: string
+  irohEndpointId?: string
   revokedAt: string
   reason: string
 }
@@ -264,7 +267,16 @@ export function validatePairingNodeStateV1(
       'credentialId',
       'displayName',
       'requestedAt',
+      'iroh',
     ], errors)
+    if (value.iroh !== undefined) {
+      if (!isRecord(value.iroh) || !isIrohHex(value.iroh.endpointId) || !isIrohHex(value.iroh.ticketHash)
+        || !value.devicePublicKey || !value.credentialId) {
+        errors.push('invalid pending Iroh binding')
+      } else {
+        hasOnlyKeys(value.iroh, ['endpointId', 'ticketHash'], errors)
+      }
+    }
     for (const key of ['pendingId', 'offerId', 'deviceId', 'nodeId']) {
       requireIdentifier(value, key, errors)
     }
@@ -286,6 +298,7 @@ export function validatePairingNodeStateV1(
       'credentialId',
       'displayName',
       'approvedAt',
+      'irohEndpointId',
       ...(value.state === 'revoked' ? ['revokedAt', 'reason'] : []),
     ], errors)
     for (const key of ['deviceId', 'nodeId', 'credentialId']) {
@@ -295,6 +308,9 @@ export function validatePairingNodeStateV1(
     requireOptionalEd25519PublicKey(value, errors)
     requireDisplayText(value, 'displayName', 256, errors)
     requireTimestamp(value, 'approvedAt', errors)
+    if (value.irohEndpointId !== undefined && (!isIrohHex(value.irohEndpointId) || !value.devicePublicKey)) {
+      errors.push('invalid Iroh endpoint binding')
+    }
     if (value.state === 'revoked') {
       requireTimestamp(value, 'revokedAt', errors)
       requireString(value, 'reason', errors)
@@ -304,6 +320,10 @@ export function validatePairingNodeStateV1(
   }
 
   return result(errors, value as unknown as PairingNodeStateV1)
+}
+
+export function isIrohHex(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 }
 
 function requireOptionalEd25519PublicKey(

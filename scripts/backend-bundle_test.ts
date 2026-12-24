@@ -44,7 +44,11 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
     assert.equal(await directoryFingerprint(join(target, 'dist')), fingerprint)
     await rm(prepared, { recursive: true, force: true })
     assert.deepEqual((await readdir(join(target, 'dist/node_modules'))).sort(),
-      ['@esbuild', '@jsquash', 'chrome-devtools-mcp', 'esbuild', 'typescript', 'wasm-feature-detect'])
+      ['@esbuild', '@jsquash', '@number0', 'chrome-devtools-mcp', 'esbuild', 'typescript', 'wasm-feature-detect'])
+    const irohPackages = (await readdir(join(target, 'dist/node_modules/@number0'))).sort()
+    assert.equal(irohPackages.length, 2)
+    assert.equal(irohPackages[0], 'iroh')
+    assert.ok(irohPackages[1].startsWith(`iroh-${process.platform}-${process.arch}`))
     assert.match(await readFile(join(target, 'dist/THIRD-PARTY-NOTICES.txt'), 'utf8'), /hono@/)
     assert.ok((await readdir(join(target, 'dist/_chunks'))).length > 1, 'entries should share chunks')
     for (const entry of backendEntries) {
@@ -81,6 +85,12 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
     // Electron's Node mode. Port 1 is synthetic; tools/list never acquires CDP.
     const chromeProbe = `
       import assert from 'node:assert/strict';
+      import { createRequire } from 'node:module';
+      const require = createRequire(${JSON.stringify(join(target, 'dist/package.json'))});
+      const iroh = require('@number0/iroh');
+      assert.equal(iroh.__napiBindingTarget, 'native');
+      assert.equal(iroh.SecretKey.generate().toBytes().length, 32);
+      assert.ok(require.cache[require.resolve('@number0/' + ${JSON.stringify(irohPackages[1])})]);
       import { bundledChromeAdapter } from ${JSON.stringify(pathToFileURL(join(target, 'dist/src/browser/chrome-adapter.js')).href)};
       import { McpConnection } from ${JSON.stringify(pathToFileURL(join(target, 'dist/src/mcp/client.js')).href)};
       const launch = bundledChromeAdapter();
