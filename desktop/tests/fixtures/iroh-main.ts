@@ -99,10 +99,13 @@ async function run() {
     allowed.add(endpoint)
     for (const path of ['/local/v1/readiness', '/api/projects']) assert.equal((await fetch(endpoint + path)).status, 404)
     const token = await grant(endpoint, admin)
-    const electron = spawn(createRequire(import.meta.url)('electron'), ['electron.cjs'], { stdio: ['pipe', 'pipe', 'inherit'] })
+    // Windows GUI Electron does not reliably inherit stdin. The disposable host
+    // reads this once before loading any page; no token on argv or in Vue.
+    await writeFile(join(root, 'fixture-grant.json'), JSON.stringify({ endpoint, token, folder: folder.id, size: bytes.length }),
+      { flag: 'wx', mode: 0o600 })
+    const electron = spawn(createRequire(import.meta.url)('electron'), ['electron.cjs'], { stdio: ['ignore', 'pipe', 'inherit'] })
     const closed = once(electron, 'close')
     try {
-      electron.stdin.end(JSON.stringify({ endpoint, token, folder: folder.id, size: bytes.length }))
       let ready = false, disconnected = false
       for await (const line of createInterface({ input: electron.stdout })) {
         if (line === 'PAIRED_STREAM_OK') {

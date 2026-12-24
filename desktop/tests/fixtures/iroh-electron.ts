@@ -48,8 +48,10 @@ async function renderer(endpoint: string, folder: string, size: number) {
 app.setPath('userData', join(process.cwd(), 'profile'))
 app.on('window-all-closed', () => {})
 async function run() {
-  let input = ''
-  for await (const chunk of process.stdin) input += chunk
+  const { readFile, unlink } = await import('node:fs/promises')
+  const path = join(process.cwd(), 'fixture-grant.json')
+  const input = await readFile(path, 'utf8')
+  await unlink(path)
   const { token, endpoint, folder, size } = JSON.parse(input)
   await app.whenReady()
   const target = session.defaultSession

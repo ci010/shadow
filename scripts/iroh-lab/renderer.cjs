@@ -5,10 +5,12 @@ app.setPath('userData', process.env.SHADOW_LAB_PROFILE)
 const bases = JSON.parse(process.env.SHADOW_LAB_BASES)
 
 // Serialized into the renderer. All measurements are wall clock, including busy event-loop delays.
-async function measure(size) {
+async function measure(size, live) {
+  const small = size === 2
+  const up = small ? 2 : 32, parallel = small ? 2 : size / 2
   const MiB = 1024 * 1024
   const timeout = AbortSignal.timeout(45000)
-  const ws = new WebSocket(location.origin.replace('http:', 'ws:') + '/echo')
+  const ws = new WebSocket((live || location.origin).replace('http:', 'ws:') + '/echo')
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(Error('WebSocket failed')) })
   const latencies = []
   let next = 0
@@ -27,6 +29,7 @@ async function measure(size) {
   const span = async work => {
     const start = next, at = performance.now()
     latencies.length = 0
+    ping() // A short local transfer may finish before the next 10 ms tick.
     await work()
     const seconds = (performance.now() - at) / 1000
     const sent = next - start
@@ -55,27 +58,29 @@ async function measure(size) {
     await read(2)
     const idle = await span(() => delay(650))
     const download = await span(() => read(size))
-    const payload = new Uint8Array(32 * MiB).fill(0x39)
+    const payload = new Uint8Array(up * MiB).fill(0x39)
     const upload = await span(async () => {
       const res = await fetch('/upload', { method: 'POST', body: payload, signal: timeout })
       if (Number(await res.text()) !== payload.length) throw Error('Upload truncated')
     })
-    const concurrent = await span(() => Promise.all([read(size / 2), read(size / 2)]))
-    const slow = await span(() => read(32, 1500))
-    const rate = (n, time) => +(n / time.elapsed).toFixed(1)
-    return { idle, download, upload, concurrent, slow, downMiBs: rate(size, download), upMiBs: rate(32, upload),
-      parallelMiBs: rate(size, concurrent), openPings: pending.size }
+    const concurrent = await span(() => Promise.all([read(parallel), read(parallel)]))
+    const slow = await span(() => read(up, 1500))
+    const rate = (n, time) => +(n / time.elapsed).toFixed(2)
+    return { idle, download, upload, concurrent, slow, downMiBs: rate(size, download), upMiBs: rate(up, upload),
+      parallelMiBs: rate(2 * parallel, concurrent), openPings: pending.size }
   } finally { clearInterval(timer); ws.close() }
 }
 
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, sandbox: true,
     nodeIntegration: false, backgroundThrottling: false } })
-  for (const [mode, base] of bases) {
-    assert.ok(['direct', 'bridge'].includes(mode))
+  const size = process.env.SHADOW_LAB_SMALL === '1' ? 2 : 96
+  for (const [mode, base, live] of bases) {
+    assert.ok(['direct', 'bridge', 'split'].includes(mode))
     await win.loadURL(base + '/page')
     console.log('LAB_START ' + mode)
-    const result = await win.webContents.executeJavaScript(`(${measure.toString()})(96)`)
+    const result = await win.webContents.executeJavaScript(`(${measure.toString()})(${size},${JSON.stringify(live || null)})
+      .catch(e=>{throw new Error(${JSON.stringify(mode)} + ': ' + String(e))})`)
     console.log('LAB_RESULT ' + JSON.stringify({ mode, ...result }))
   }
   win.destroy()

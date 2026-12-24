@@ -17,6 +17,8 @@ import { listenChild, serveFixture } from './bridge.ts'
 const MiB = 1024 ** 2
 const block = Buffer.alloc(64 * 1024, 0x53)
 const alpn = Buffer.from('shadow/iroh-lab/1')
+const liveAlpn = Buffer.from('shadow/iroh-lab/echo/1')
+const compact = process.argv[6] === '--small'
 const root = join(import.meta.dirname, '../..')
 const bind = async (http: Server, host = '127.0.0.1', port = 0) => {
   http.listen(port, host)
@@ -31,7 +33,7 @@ async function endpoint(host: string) {
   const builder = Endpoint.builder()
   builder.applyMinimal()
   builder.relayMode(RelayMode.disabled())
-  builder.alpns([alpn])
+  builder.alpns([alpn, liveAlpn])
   builder.bindAddr(host + ':0')
   // iroh otherwise creates a wildcard IPv6 socket even with an explicit v4 address.
   builder.bindAddr('[::1]:0')
@@ -62,6 +64,7 @@ async function serve(host: string, peer: string, port: number) {
   const ep = await endpoint(host)
   const ws = new WebSocketServer({ noServer: true, maxPayload: 256, perMessageDeflate: false })
   let expected = '', fixture: ReturnType<typeof serveFixture> | undefined
+  let live: ReturnType<typeof serveFixture> | undefined
   let sent = 0
   const period = meters()
   const service = (external: boolean) => {
@@ -115,6 +118,7 @@ async function serve(host: string, peer: string, port: number) {
   await bind(direct, host, port)
   const shutdown = async () => {
     fixture?.close()
+    live?.close()
     for (const client of ws.clients) client.terminate()
     ws.close()
     for (const server of [local, direct]) { server.closeAllConnections(); server.close() }
@@ -130,6 +134,11 @@ async function serve(host: string, peer: string, port: number) {
       const conn = await (await next.accept()).connect()
       if (conn.remoteId().toString() !== expected) { conn.close(1n, new Uint8Array()); continue }
       conn.setReceiveWindow(BigInt(4 * MiB))
+      if (Buffer.from(conn.alpn()).equals(liveAlpn)) {
+        if (live) { conn.close(1n, new Uint8Array()); continue }
+        live = serveFixture(conn, target)
+        continue
+      }
       fixture = serveFixture(conn, target)
       await conn.closed()
       break
@@ -137,14 +146,17 @@ async function serve(host: string, peer: string, port: number) {
   } finally { clearTimeout(expiry); if (!ep.isClosed()) await shutdown() }
 }
 
-async function runElectron(direct: string, bridge: string, stats: () => object) {
+async function runElectron(direct: string, bridge: string, stats: () => object, realtime?: string) {
   const electron = createRequire(join(root, 'desktop/package.json'))('electron') as string
   const tmp = join(root, '.tmp')
   await mkdir(tmp, { recursive: true })
   const profile = await mkdtemp(join(tmp, 'iroh-lab-'))
   const ab = [['direct', direct], ['bridge', bridge]]
+  // Rotate the order for small-link runs to avoid always measuring one path last.
+  const rounds = realtime ? [...ab, ['split', bridge, realtime], ab[1], ['split', bridge, realtime], ab[0],
+    ['split', bridge, realtime], ...ab] : [...ab, ...ab.toReversed(), ...ab]
   const env = { ...process.env, SHADOW_LAB_PROFILE: profile,
-    SHADOW_LAB_BASES: JSON.stringify([...ab, ...ab.toReversed(), ...ab]) }
+    SHADOW_LAB_SMALL: compact ? '1' : '0', SHADOW_LAB_BASES: JSON.stringify(rounds) }
   Reflect.deleteProperty(env, 'ELECTRON_RUN_AS_NODE')
   const child = spawn(electron, [join(import.meta.dirname, 'renderer.cjs')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let sample: ReturnType<typeof meters> | undefined, runs = 0
@@ -162,7 +174,7 @@ async function runElectron(direct: string, bridge: string, stats: () => object) 
   const timeout = setTimeout(() => child.kill(), 138_000)
   try {
     const [code] = await once(child, 'close')
-    assert.equal(code, 0); assert.equal(runs, 6)
+    assert.equal(code, 0); assert.equal(runs, rounds.length)
   } finally {
     clearTimeout(timeout); sample?.(); lines.close()
     await rm(profile, { force: true, recursive: true, maxRetries: 10, retryDelay: 200 })
@@ -203,14 +215,17 @@ async function run(host: string, peer: string, port: number) {
     const response = await fetch(`${direct}/hello/${ep.id()}`, { redirect: 'error', signal: AbortSignal.timeout(5000) })
     const { id, addr } = await response.json()
     assert.ok(typeof addr === 'string' && addr.startsWith(peer + ':') && /^\d+$/.test(addr.split(':')[1]))
-    conn = await ep.connect(new EndpointAddr(EndpointId.fromString(id), undefined, [addr]), alpn)
+    const target = new EndpointAddr(EndpointId.fromString(id), undefined, [addr])
+    const live = compact ? await listenChild(await ep.connect(target, liveAlpn)) : undefined
+    conn = await ep.connect(target, alpn)
     conn.setReceiveWindow(BigInt(4 * MiB))
     const child = await listenChild(conn)
     try {
-      await runElectron(direct, `http://127.0.0.1:${child.port}`, child.stats)
+      await runElectron(direct, `http://127.0.0.1:${child.port}`, child.stats, live && `http://127.0.0.1:${live.port}`)
+      if (live) console.log('LAB_LIVE', JSON.stringify(live.stats()))
       await stalled(direct, child.port, child)
       console.log('LAB_PATH', JSON.stringify({ direct: conn.paths().some(p => p.isSelected && p.isIp), stats: conn.stats() }))
-    } finally { child.close() }
+    } finally { live?.close(); child.close() }
   } finally { clearTimeout(timeout); conn?.close(0n, new Uint8Array()); await ep.close() }
 }
 
