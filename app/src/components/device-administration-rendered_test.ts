@@ -479,6 +479,29 @@ function encryptedStatus(): IrohStatus {
   return { enabled: true, state: 'listening', endpointId: 'a'.repeat(64), addresses: ['192.168.1.12:1234'], relayState: 'disabled', peers: {} }
 }
 
+test('Main polls for unconfirmed relay withdrawal and retries only the disable request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, state } = backend(t)
+  state.iroh = { enabled: false, state: 'disabled', addresses: [], relayUrl: 'https://relay.example.com', relayState: 'disabled', peers: {} }
+  const view = mount(t)
+  await flush()
+  assert.doesNotMatch(view.text(), /withdrawal/)
+  state.iroh.relayState = 'error'
+  t.mock.timers.tick(5_000)
+  await flush()
+  assert.match(view.text(), /off locally.*not confirmed withdrawal/)
+  assert.ok(calls.every(c => c.method === 'GET'))
+  await view.click('Retry relay withdrawal')
+  assert.deepEqual(calls.filter(c => c.method !== 'GET').map(c => [c.method, c.path, c.body]), [
+    ['PUT', '/nodes/v1/iroh', { enabled: false }],
+  ])
+  assert.match(view.text(), /not confirmed withdrawal/)
+  state.iroh.relayState = 'disabled'
+  t.mock.timers.tick(5_000)
+  await flush()
+  assert.doesNotMatch(view.text(), /withdrawal/)
+})
+
 test('Main restores encrypted settings on the existing refresh without blocking legacy listener controls', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { calls, state } = backend(t, listeningNetwork)
@@ -576,6 +599,10 @@ test('approved Child issues an encrypted invitation to Main but has no managemen
   await flush()
   assert.match(view.text(), /Main is restoring encrypted connection settings/)
   assert.doesNotMatch(view.text(), /Ask Main to enable|Create invitation|Encrypted LAN connection is on/)
+  state.iroh = { enabled: false, state: 'disabled', addresses: [], relayUrl: 'https://relay.example.com', relayState: 'error', peers: {} }
+  t.mock.timers.tick(5_000)
+  await flush()
+  assert.doesNotMatch(view.text(), /Retry relay withdrawal|Enable encrypted connections|Relay admin token/)
   state.iroh = encryptedStatus()
   t.mock.timers.tick(5_000)
   await flush()

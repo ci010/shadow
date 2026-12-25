@@ -67,7 +67,7 @@ export async function runChildPairingCli(
     // consume the new pairing ticket or commit any hints for an approved peer.
     const hint = offer && (rePair || !existing) ? { kind: 'iroh' as const, endpointId: offer.transport.endpointId,
       addresses: offer.transport.addresses ?? [], ...(offer.transport.relayUrl && { relayUrl: offer.transport.relayUrl }) } : undefined
-    const bridge = invitation ? await iroh.openChildBridge(child, signal, hint) : undefined
+    const bridge = invitation ? await iroh.openChildBridge(child, signal, { hint }) : undefined
     try {
       if (bridge && hint) {
         const grant = await requestDeviceUiGrant(bridge.apiBase, resolved, signal, overrides.fetchChallenge)

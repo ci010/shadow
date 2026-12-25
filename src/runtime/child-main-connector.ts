@@ -60,6 +60,7 @@ export function nodeWebSocketUrl(endpoint: string | URL): URL {
 export class ChildMainConnector implements MainConnector {
   readonly #options: ChildMainConnectorOptions
   readonly #sessions = new Set<ChildNodeConnectionSession>()
+  readonly #pendingIroh = new Set<AbortController>()
   #shutdownPromise: Promise<void> | undefined
 
   constructor(options: ChildMainConnectorOptions) {
@@ -84,6 +85,7 @@ export class ChildMainConnector implements MainConnector {
 
   shutdown(): Promise<void> {
     if (this.#shutdownPromise) return this.#shutdownPromise
+    for (const pending of this.#pendingIroh) pending.abort()
     this.#shutdownPromise = Promise.all(
       [...this.#sessions].map((session) => session.close(localCloseInfo)),
     ).then(() => undefined)
@@ -115,59 +117,87 @@ export class ChildMainConnector implements MainConnector {
       options.signal.throwIfAborted()
     }
 
-    const transport = await connectNodeWebSocket(
-      nodeWebSocketUrl(options.endpoint),
-      {
-        ...this.#options.transport,
-        ...(authenticationProtocol
-          ? { protocols: authenticationProtocol }
-          : {}),
-        signal: options.signal,
-        webSocketFactory: this.#options.webSocketFactory,
-      },
-    )
-    const session = new ChildNodeConnectionSession(
-      transport,
-      this.#options.localHello,
-      this.#options.authentication,
-      this.#options.executor,
-      this.#options.session,
-    )
-    this.#sessions.add(session)
-    const onAbort = () => void session.close(abortedCloseInfo)
-    options.signal.addEventListener('abort', onAbort, { once: true })
-    if (options.signal.aborted) onAbort()
+    let signal = options.signal
+    let clearDeadline: (() => void) | undefined
+    if (this.#options.irohHeartbeat) {
+      if (this.#shutdownPromise) throw new Error('Child main connector has shut down')
+      // One budget for upgrade and authentication, not discovery or the live session.
+      const pending = new AbortController()
+      this.#pendingIroh.add(pending)
+      signal = AbortSignal.any([signal, pending.signal])
+      const timer = setTimeout(() => {
+        pending.abort(new DOMException('Iroh WebSocket handshake timed out', 'TimeoutError'))
+      }, 15_000)
+      clearDeadline = () => {
+        clearTimeout(timer)
+        this.#pendingIroh.delete(pending)
+      }
+    }
 
-    const running = session.run()
-    running.catch(() => {})
-    const disconnected = running.then(
-      () => undefined,
-      () => undefined,
-    )
-    void disconnected.then(() => {
-      options.signal.removeEventListener('abort', onAbort)
-      this.#sessions.delete(session)
-    })
+    let session: ChildNodeConnectionSession
+    let disconnected: Promise<void>
+    try {
+      const transport = await connectNodeWebSocket(
+        nodeWebSocketUrl(options.endpoint),
+        {
+          ...this.#options.transport,
+          ...(authenticationProtocol
+            ? { protocols: authenticationProtocol }
+            : {}),
+          signal,
+          webSocketFactory: this.#options.webSocketFactory,
+        },
+      )
+      session = new ChildNodeConnectionSession(
+        transport,
+        this.#options.localHello,
+        this.#options.authentication,
+        this.#options.executor,
+        this.#options.session,
+      )
+      this.#sessions.add(session)
+      const onAbort = () => void session.close(abortedCloseInfo)
+      signal.addEventListener('abort', onAbort, { once: true })
+      if (signal.aborted) onAbort()
+
+      const running = session.run()
+      running.catch(() => {})
+      disconnected = running.then(
+        () => undefined,
+        () => undefined,
+      )
+      void disconnected.then(() => {
+        signal.removeEventListener('abort', onAbort)
+        this.#sessions.delete(session)
+      })
+    } catch (error) {
+      clearDeadline?.()
+      throw error
+    }
 
     try {
-      await session.authenticated
-      options.signal.throwIfAborted()
+      try {
+        await session.authenticated
+      } finally {
+        clearDeadline?.()
+      }
+      signal.throwIfAborted()
       const workdirs = await this.#options.workdirs()
       for (const workdir of workdirs) await session.advertiseWorkdirWhenReady(workdir)
       const support = await this.#options.support()
-      options.signal.throwIfAborted()
+      signal.throwIfAborted()
       await session.advertiseNodeSupportWhenReady(support)
-      options.signal.throwIfAborted()
+      signal.throwIfAborted()
     } catch (error) {
       await session.close(
-        options.signal.aborted ? abortedCloseInfo : {
+        signal.aborted ? abortedCloseInfo : {
           code: 'authentication-failed',
           reason: error instanceof Error ? error.message : String(error),
           clean: false,
         },
       )
       await disconnected
-      if (options.signal.aborted) throw options.signal.reason
+      if (signal.aborted) throw signal.reason
       throw error
     }
 

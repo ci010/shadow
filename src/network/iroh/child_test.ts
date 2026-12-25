@@ -164,14 +164,22 @@ test('Iroh Child: stable identities across recovery, isolated origin, shared dat
       events.emit('message', { type: 'shadow-child-control-v1', operation, id: 1 })
       return (await reply)[0].result
     }
+    // Stop Main completely. While the supervisor is redialing a stale address,
+    // local HTTP and desktop grants must not join or initiate a 12s dial.
+    await main.close()
+    let challenges = 0
     const runtime = await startProductionChildRuntime(config, paths, { keyStore, desktopChannel: ipc,
-      fetchChallenge: async () => new Response(null, { status: 403 }) })
+      fetchChallenge: async () => { challenges++; return new Response(null, { status: 403 }) } })
     try {
       await runtime.ready
       const ready = await query('readiness')
       assert.equal(ready.ready, true)
       assert.match(ready.endpoint, /^http:\/\/127\.0\.0\.1:\d+$/)
       assert.equal((await query('status')).mainEndpoint, ready.endpoint)
+      const timeout = AbortSignal.timeout(1500)
+      await assert.rejects(fetch(`${ready.endpoint}/api/projects`, { signal: timeout }), { message: 'fetch failed' })
+      assert.equal(await query('grant'), null)
+      assert.equal(challenges, 0)
     } finally { await runtime.shutdown() }
     keys.clear()
     await assert.rejects(openChildBridge(child, t.signal), /Missing paired iroh endpoint key/)

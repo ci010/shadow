@@ -9,6 +9,7 @@ import { DATA_ALPN, loadEndpointKey, openDeviceEndpoint, privateHost, SHADOW_ALP
 import { submitPresentation } from './enrollment.ts'
 import { listenChild } from './transport.ts'
 import { dialDevice } from './discovery.ts'
+import { watchListener } from './restart.ts'
 
 interface ChildIdentity {
   dataDir: string
@@ -109,7 +110,8 @@ export async function pairIrohChild(child: ChildIdentity, text: string, offerId:
 
 /** The listener stays stable across reconnects. A relay change takes effect only
  * on the next QUIC dial; it must never tear down active workbench streams. */
-export async function openChildBridge(child: ChildIdentity, signal: AbortSignal, hint?: IrohTarget) {
+export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
+  { hint, supervised = false }: { hint?: IrohTarget; supervised?: boolean } = {}) {
   const { binding, bytes } = await identity(child, false, signal)
   if (!binding) throw new Error('Missing paired Iroh target')
   // A replacement invitation is only a dial hint, not a new identity or a
@@ -131,6 +133,12 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
       if (conn.remoteId().toString() !== target.endpointId || !Buffer.from(conn.alpn()).equals(DATA_ALPN)) {
         throw new Error('Unexpected Iroh Main connection')
       }
+      if (supervised && binding && !target.relayUrl) {
+        const ep = endpoint
+        // An authenticated refresh may have replaced stale port hints since
+        // the first dial. This LAN-only check never adopts or writes a route.
+        void watchListener(conn, signal => dialDevice(ep, binding.target, DATA_ALPN, signal), stopped).catch(() => {})
+      }
       connection = conn
       return conn
     } catch (error) {
@@ -139,11 +147,16 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
       throw error
     }
   }
-  const listener = await listenChild(async () => {
+  const connect = async (allowDial: boolean) => {
     stopped.throwIfAborted()
     if (connection && connection.closeReason() === null) return connection
+    if (!allowDial) throw new Error('Iroh Main offline')
     return dialing ??= dial(dialHint ?? binding.target).finally(() => { dialing = undefined })
-  })
+  }
+  // Only the running Child's connection supervisor redials. A stale workbench
+  // request must neither wait behind discovery nor get sent after reconnect.
+  // Standalone pairing/upgrade probes have no supervisor and dial on demand.
+  const listener = await listenChild(() => connect(!supervised))
   const apiBase = `http://127.0.0.1:${listener.port}`
   let refresh: Promise<void> | undefined
   let online: AbortController | undefined
@@ -164,6 +177,7 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
   }
   return {
     apiBase, refreshTarget,
+    async connect() { await connect(true) },
     online(grant: (signal: AbortSignal) => Promise<string | null>) {
       if (online || stopped.aborted) return
       online = new AbortController()

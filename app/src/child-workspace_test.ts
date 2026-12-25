@@ -1,6 +1,53 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createChildWorkspaceConnection } from './child-workspace.ts'
+import { createLiveClientPool } from './composables/useLiveClient.ts'
+import { createLiveClient, type LiveStatus } from './live-client.ts'
+import { socketFixture } from './live-socket-test-helper.ts'
+import { createProjectLiveState } from './project-live-state.ts'
+
+const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test('late first live ACK recovers a failed Child catalog with one shared catch-up read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const base = 'http://fixture'
+  const wire = socketFixture()
+  const pool = createLiveClientPool((host, options) => createLiveClient(host, { ...options, ...wire.options }))
+  let reads = 0
+  const owner = createProjectLiveState(pool, {
+    request: async () => Response.json({ projects: [] }, { status: ++reads === 1 ? 503 : 200 }),
+  })
+  const catalog = owner.acquireCatalog(base)
+  let probes = 0
+  const connection = createChildWorkspaceConnection(base, {
+    observeHost: pool.observeHost,
+    async catalogProbe(signal) {
+      await (++probes === 1 ? catalog.read() : catalog.refresh())
+      signal.throwIfAborted()
+      if (catalog.state.error || !catalog.state.value) throw new Error('catalog unavailable')
+    },
+  })
+  t.after(() => { connection.dispose(); catalog.release(); owner.dispose(); pool.dispose() })
+  const first = connection.refresh()
+  t.mock.timers.tick(0)
+  const socket = await wire.open()
+  t.mock.timers.tick(750) // Initial snapshot gate opens before subscription readiness.
+  await flush()
+  t.mock.timers.tick(50)
+  await first
+  assert.equal(reads, 1)
+  assert.equal(connection.available.value, false)
+  socket.ack()
+  await flush()
+  t.mock.timers.tick(50)
+  await flush()
+  assert.equal(catalog.state.error, '')
+  assert.equal(connection.available.value, true)
+  assert.equal(connection.error.value, null)
+  t.mock.timers.tick(60_000)
+  assert.equal(reads, 2)
+  assert.equal(probes, 2)
+})
 
 test('Child starts checking, enters workspace without another invitation, falls back offline and reconnects', async () => {
   let status = 503
@@ -184,4 +231,58 @@ test('shared catalog health probe is bounded without aborting its shared owner',
     await Promise.resolve()
     assert.equal(connection.available.value, false, 'A late shared result cannot overwrite the failed probe')
   } finally { connection.dispose() }
+})
+
+test('live during a Child probe retries only after failure, once per transition', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let status!: (value: LiveStatus) => void
+  const probes: Array<{ resolve: () => void; reject: () => void }> = []
+  const connection = createChildWorkspaceConnection('http://fixture', {
+    observeHost: (_, callback) => { status = callback; callback({ phase: 'live' }); return () => {} },
+    catalogProbe: () => new Promise<void>((resolve, reject) => probes.push({ resolve, reject })),
+  })
+  t.after(() => connection.dispose())
+  assert.equal(probes.length, 0, 'synchronous status must not preempt mount')
+  const first = connection.refresh()
+  status({ phase: 'reconnecting' }); status({ phase: 'live' }); status({ phase: 'live' })
+  assert.equal(probes.length, 1)
+  probes[0].reject()
+  await first
+  assert.equal(probes.length, 2)
+  probes[1].reject()
+  await flush()
+  status({ phase: 'live' })
+  t.mock.timers.tick(29_999)
+  assert.equal(probes.length, 2)
+  t.mock.timers.tick(1)
+  assert.equal(probes.length, 3)
+  status({ phase: 'connecting' }); status({ phase: 'live' })
+  probes[2].resolve()
+  await flush()
+  assert.equal(connection.available.value, true)
+  assert.equal(probes.length, 3)
+})
+
+test('hidden and disposed Child ignore live retries, including pending ones', async () => {
+  const page = Object.assign(new EventTarget(), { hidden: false })
+  let status!: (value: LiveStatus) => void
+  let probes = 0
+  const connection = createChildWorkspaceConnection('http://fixture', {
+    document: page,
+    observeHost: (_, callback) => { status = callback; return () => {} },
+    async catalogProbe() { probes++; throw new Error('offline') },
+  })
+  const first = connection.refresh()
+  status({ phase: 'live' })
+  page.hidden = true; page.dispatchEvent(new Event('visibilitychange'))
+  await first
+  status({ phase: 'error' }); status({ phase: 'live' })
+  assert.equal(probes, 1)
+  page.hidden = false; page.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(probes, 2)
+  status({ phase: 'error' }); status({ phase: 'live' })
+  connection.dispose()
+  status({ phase: 'error' }); status({ phase: 'live' })
+  await flush()
+  assert.equal(probes, 2)
 })

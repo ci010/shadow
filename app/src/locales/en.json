@@ -5,6 +5,8 @@
   "Encrypted connection failed to start. Check Main and retry.": "Encrypted connection failed to start. Check Main and retry.",
   "Ask Main to enable encrypted connections.": "Ask Main to enable encrypted connections.",
   "Connect computers on your LAN without a server.": "Connect computers on your LAN without a server.",
+  "Encrypted connections are off locally. The relay has not confirmed withdrawal.": "Encrypted connections are off locally. The relay has not confirmed withdrawal.",
+  "Retry relay withdrawal": "Retry relay withdrawal",
   "Relay online": "Relay online",
   "Connecting to relay…": "Connecting to relay…",
   "Relay unavailable. LAN connections do not need the relay.": "Relay unavailable. LAN connections do not need the relay.",

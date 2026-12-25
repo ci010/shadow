@@ -9,6 +9,7 @@ const group = '239.255.78.31'
 const port = 43971
 const loopback = '127.0.0.1'
 const lastQuery = new WeakMap<Endpoint, number>()
+const queryIntervalMs = 2000
 
 // Discovery only supplies a hint. QUIC authenticates the requested endpoint ID.
 // Fresh challenges avoid sending stable device IDs or any pairing/application data.
@@ -83,8 +84,8 @@ export function startDiscovery(ep: Endpoint): () => void {
 }
 
 function lookup(ep: Endpoint, id: string, signal: AbortSignal): Promise<string | undefined> {
-  const now = Date.now()
-  if (signal.aborted || now - (lastQuery.get(ep) ?? 0) < 2000) return Promise.resolve(undefined)
+  const now = performance.now()
+  if (signal.aborted || now - (lastQuery.get(ep) ?? -Infinity) < queryIntervalMs) return Promise.resolve(undefined)
   lastQuery.set(ep, now)
   const nonce = randomBytes(16)
   const request = Buffer.concat([nonce, tag(id, nonce)])
@@ -172,7 +173,12 @@ export async function dialDevice(ep: Endpoint, target: IrohTarget, alpn: Uint8Ar
         // Main may still be restarting when the first discovery packet arrives.
         // Retry only while the stale direct dial is outstanding. Never start a
         // duplicate relay dial or keep probing after a successful connection.
-        else if (!found && lookups < 3) timer = setTimeout(refresh, 2100)
+        else if (!found && lookups < 3) {
+          // The 500ms reply window is part of the interval. Adding it twice
+          // can push a restored listener past the live client's next retry.
+          const elapsed = performance.now() - (lastQuery.get(ep) ?? 0)
+          timer = setTimeout(refresh, Math.max(0, queryIntervalMs + 50 - elapsed))
+        }
       } catch (error) { if (!deadline.aborted && !pending) finish(error) }
     }
     if (addresses.length) void attempt(addresses)

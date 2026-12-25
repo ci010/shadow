@@ -1,6 +1,6 @@
-/** node --import tsx scripts/iroh-acceptance.ts local [seconds] [--restart | --reconnect]
- * Or run main <private IPv4> [seconds] first. Via a trusted channel, set its
- * printed IROH_ACCEPT_MAIN on child <private IPv4> [seconds], then copy only
+/** node --import tsx scripts/iroh-acceptance.ts local [seconds] [--restart | --reconnect | --crash (loopback only)] [--sqlite]
+ * Or run main <IPv4> [seconds] [--restart | --reconnect | --crash (loopback only)] [--sqlite] first. Via a trusted channel, set its
+ * printed IROH_ACCEPT_MAIN on child <IPv4> [seconds], then copy only
  * Child's public ID to Main's printed child.txt. Require PASS on both hosts.
  * Each run needs fresh IDs. Only a single pinned QUIC exchange carries secrets.
  */
@@ -23,10 +23,8 @@ const loopback = '127.0.0.1'
 const origin = 'http://127.0.0.1:5273'
 const nodeId = 'iroh-acceptance-child', workdirId = 'acceptance-only'
 const [mode, address, timeout] = process.argv.slice(2).filter(arg => !arg.startsWith('--'))
-// Local only: keep the Project unpublished until the retained WS observes it unavailable.
-const restart = process.argv.includes('--restart') ? {
-  sessionId: '', release: Promise.withResolvers<void>(),
-} : undefined
+const crash = process.argv.includes('--crash')
+const restart = crash || process.argv.includes('--restart')
 const host = mode === 'local' ? loopback : address
 const seconds = Number((mode === 'local' ? address : timeout) ?? 240)
 const longIdle = mode !== 'child' && process.argv.includes('--long-idle')
@@ -35,6 +33,24 @@ const dpapi = process.argv.includes('--dpapi')
 const target = process.env.IROH_ACCEPT_MAIN
 const log = console.log.bind(console)
 const idPattern = /^[a-f0-9]{64}$/
+const stage = { main: 'startup', child: 'startup' }
+class ControlError extends Error {}
+function control<T>(operation: Promise<T>) {
+  return operation.catch(() => { throw new ControlError() })
+}
+function category(error: unknown) {
+  if (error instanceof ControlError) return 'control-io'
+  if (error instanceof assert.AssertionError) return 'assertion'
+  if (!(error instanceof Error)) return 'runtime'
+  if (error.name === 'TimeoutError') return 'request-timeout'
+  if (error.name === 'AbortError') return 'aborted'
+  if (['timeout', 'interrupted', 'unhandled', 'HTTP failure'].includes(error.message)) return error.message
+  if (error.message === 'Opening handshake has timed out') return 'handshake-timeout'
+  if (error.message === 'fetch failed') return 'fetch-failed'
+  const code = (error as NodeJS.ErrnoException).code
+  return code && ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES', 'ECONNRESET', 'ETIMEDOUT'].includes(code) ? code : 'runtime'
+}
+const lifetime = new AbortController()
 const shutdowns = new Set<() => Promise<void>>()
 async function store(directory: string): Promise<ProtectedDeviceKeyStore> {
   if (dpapi) {
@@ -50,6 +66,7 @@ async function store(directory: string): Promise<ProtectedDeviceKeyStore> {
 }
 async function until<T>(probe: () => Promise<T | undefined>): Promise<T> {
   for (;;) {
+    lifetime.signal.throwIfAborted()
     const result = await probe()
     if (result !== undefined) return result
     await delay(150)
@@ -120,28 +137,30 @@ async function exerciseUpgrade(root: string, json: ReturnType<typeof api>, mainI
 // pinned test exchanges (invitation delivery, recovery and revocation receipts).
 async function send(stream: BiStream, text: string) {
   const sender = stream.send
-  await sender.writeAll(Buffer.from(text))
-  await sender.finish()
+  await control(sender.writeAll(Buffer.from(text)))
+  await control(sender.finish())
 }
 async function receive(stream: BiStream, limit: number) {
-  return Buffer.from(await stream.recv.readToEnd(limit)).toString()
+  return Buffer.from(await control(stream.recv.readToEnd(limit))).toString()
 }
 async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
-  const next = await ep.acceptNext()
+  stage.main = 'control-handshake'
+  const next = await control(ep.acceptNext())
   assert(next)
-  const conn = await (await next.accept()).connect()
+  const conn = await control((await control(next.accept())).connect())
   assert.equal(conn.remoteId().toString(), await pinned)
   assert(Buffer.from(conn.alpn()).equals(SHADOW_ALPN))
-  const stream = await conn.acceptBi()
+  const stream = await control(conn.acceptBi())
   const fingerprint = await receive(stream, 64)
   assert.match(fingerprint, /^sha256:[\w-]{43}$/)
+  stage.main = 'pairing'
   log('[main] verified pinned recipient; starting isolated Main')
   const { startMainRuntime } = await import('../src/runtime/main/start.ts')
   const { ConfigSchema } = await import('../src/config/schema.ts')
   const home = join(root, 'home')
   await mkdir(home)
   const configPath = join(root, 'fixture.json')
-  const raw = { agent: { workspace: home, model: 'fixture@openai' }, network: { proxyEnabled: false },
+  const raw = { agent: { workspace: home, model: 'fixture@openai', sessionStorage: process.argv.includes('--sqlite') ? 'sqlite' : 'jsonl' }, network: { proxyEnabled: false },
     providers: { openai: { baseUrl: 'http://127.0.0.1:1/v1' } }, channels: {}, mcp: {}, learning: { enabled: false } }
   await writeFile(configPath, JSON.stringify(raw))
   const port = await freePort(), launchCredential = randomUUID()
@@ -149,10 +168,12 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
   const options = { configPath, localNodeId: 'acceptance-main',
     clusterSnapshotPath: join(root, 'devices', 'registry.v1.json'), gateway: { host: loopback, port, launchCredential },
     iroh: { keyStore: await store(join(root, 'devices')), host } }
-  let currentHost = startMainRuntime(ConfigSchema.parse(raw), options)
-  const runtime = await currentHost
+  const fixture = crash ? await import('./iroh-lab/crash-main.ts') : undefined
+  lifetime.signal.throwIfAborted()
+  let currentHost = fixture ? fixture.crashableMain(options) : startMainRuntime(ConfigSchema.parse(raw), options)
+  const release = Promise.withResolvers<void>()
   const stop = async () => {
-    restart?.release.resolve()
+    release.resolve()
     await (await currentHost).shutdown()
   }
   type State = { state: string; endpointId: string; addresses: string[] }
@@ -164,7 +185,9 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
   })
   shutdowns.add(stop)
   try {
+    const runtime = await currentHost
     await runtime.ready
+    lifetime.signal.throwIfAborted()
     await settledNetwork('disabled')
     log('[main] enable Iroh')
     await json('/nodes/v1/iroh', 'PUT', { enabled: true })
@@ -182,7 +205,7 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
     await json(`/nodes/v1/pending/${encodeURIComponent(pending.pendingId)}/approve`, 'POST', { version: 1, expectedDeviceIdentityFingerprint: fingerprint })
     // Simulate an approved but stranded Child. Recovery uses only the same
     // pinned Main; the new route must come from the authenticated workbench.
-    const recovery = await conn.openBi()
+    const recovery = await control(conn.openBi())
     const fresh = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
     await send(recovery, fresh.invitation)
     assert.equal(await receive(recovery, 32), 'route-restored')
@@ -220,16 +243,24 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
       const again = await json<{ content: string }>(`${project}/sessions/${encodeURIComponent(created.sessionId)}/preview?path=ready.txt`)
       assert.equal(again.content, preview.content)
     }
-    if (restart) restart.sessionId = created.sessionId
-    const barrier = await conn.openBi()
-    await send(barrier, restart || reconnect ? 'reconnect' : 'read-verified')
+    stage.main = 'subscription-barrier'
+    const barrier = await control(conn.openBi())
+    const action = restart ? 'restart' : reconnect ? 'reconnect' : 'read-verified'
+    await send(barrier, action === 'read-verified' ? action : `${action}:${created.sessionId}`)
     assert.equal(await receive(barrier, 16), 'still-online')
     if (restart || reconnect) {
+      stage.main = 'cycle-listener'
       const initial = await settledNetwork('listening')
       if (restart) await runtime.shutdown()
       else await json('/nodes/v1/iroh', 'PUT', { enabled: false })
-      const offline = await conn.acceptBi()
-      assert.equal(await receive(offline, 16), 'offline')
+      // Recreate a crashed Main immediately. Waiting for Child to notice first
+      // would test only native idle expiry, not detection of a new listener.
+      const disconnected = async () => {
+        const offline = await control(conn.acceptBi())
+        assert.equal(await receive(offline, 16), 'offline')
+        return offline
+      }
+      const offline = crash ? undefined : await disconnected()
       if (!restart) {
         assert.notEqual((await node())?.connection, 'connected')
         // Listener-only case: leave Main down through the first LAN lookup.
@@ -244,42 +275,69 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
           log('[main] restarting isolated host; waiting for live subscription during Project startup')
           const { startProjectHost } = await import('../src/runtime/main/host.ts')
           const { createProjectRuntime } = await import('../src/runtime/main/project-runtime.ts')
-          // startMainRuntime already initialized process networking. Rebuild the entire
-          // host with the production factory, gating only publication of Project.ready.
+          // Only the normal restart has already initialized this process.
+          if (crash) {
+            const { initializeBackendNetwork } = await import('../src/execution/network/backend.ts')
+            await initializeBackendNetwork(false)
+          }
+          // Gate only publication of Project.ready, not the actual gateway or connector.
           const gatewayReady = Promise.withResolvers<void>()
+          lifetime.signal.throwIfAborted()
           currentHost = startProjectHost(ConfigSchema.parse(raw), options, async (config, deps) => {
             gatewayReady.resolve()
             const project = await createProjectRuntime(config, deps)
-            return { ...project, ready: project.ready.then(() => restart.release.promise) }
+            return { ...project, ready: project.ready.then(() => release.promise) }
           })
           await Promise.race([gatewayReady.promise, currentHost])
         } else await json('/nodes/v1/iroh', 'PUT', { enabled: true })
         const resumed = await settledNetwork('listening')
         assert.equal(resumed.endpointId, initial.endpointId)
+        stage.main = 'disconnect-barrier'
+        const receipt = offline ?? await disconnected()
+        if (crash) log('[main] detected loss of the killed Main process', { ms: Math.round(performance.now() - start) })
+        if (restart) {
+          stage.main = 'project-barrier'
+          const observed = await control(conn.acceptBi())
+          assert.equal(await receive(observed, 16), 'unavailable')
+          release.resolve()
+          await send(observed, 'released')
+        }
+        stage.main = 'host-ready'
         await (await currentHost).ready
-        await send(offline, 'enabled')
-        const online = await conn.acceptBi()
+        stage.main = 'await-rejoin'
+        await send(receipt, 'enabled')
+        const online = await control(conn.acceptBi())
         assert.equal(await receive(online, 16), 'rejoined')
+        stage.main = 'rejoin-read'
         await until(async () => (await node())?.workdirs.find(w => w.online && w.workdirId === workdirId))
         const again = await json<{ content: string }>(`${project}/sessions/${encodeURIComponent(created.sessionId)}/preview?path=ready.txt`)
-        assert.equal(again.content, restart ? `restarted:${fingerprint}` : preview.content)
+        assert.equal(again.content, `restarted:${fingerprint}`)
         assert.equal((await transportState()).peers[nodeId]?.path, 'direct')
         log('[main] original session read after reconnect', { changedPort: resumed.addresses[0] !== initial.addresses[0], ms: Math.round(performance.now() - start) })
+        stage.main = 'verify-rejoin'
         await send(online, 'verified')
+        const ready = await control(conn.acceptBi())
+        assert.equal(await receive(ready, 16), 'ready-to-revoke')
       } finally { clearInterval(alive) }
     }
+    stage.main = 'revoke'
     log('[main] Child read verified; revoking')
     const revoked = await json<{ state: string }>(`/nodes/v1/${nodeId}/revoke`, 'POST')
     assert.equal(revoked.state, 'revoked')
+    stage.main = 'revoked-inventory'
     const after = await node()
     assert(!after || (after.connection === 'revoked' && !after.workdirs.some(w => w.online)))
-    const receipt = await conn.acceptBi()
+    stage.main = 'disconnect-receipt'
+    const receipt = await control(conn.acceptBi())
     assert.equal(await receive(receipt, 32), 'disconnected')
+    stage.main = 'revoked-gateway'
     assert(!Object.hasOwn((await transportState()).peers, nodeId))
     await json('/api/projects')
+    stage.main = 'final-receipt'
     await send(receipt, 'revoked')
-    await conn.closed()
+    await control(conn.closed())
     log('[main] confirmed disconnect with gateway still up')
+    stage.main = 'shutdown'
   } finally { await stop(); shutdowns.delete(stop) }
 }
 
@@ -302,15 +360,15 @@ class Desktop extends EventEmitter {
 }
 
 // No manual refresh or HTTP snapshot fallback: the original observers must receive
-// all three read models again on the socket that saw the unavailable Project.
-async function observeRestart(base: string, desktop: Desktop, fixture: NonNullable<typeof restart>) {
+// all three snapshots again after a full restart, or resume their cursors.
+async function observeRestart(base: string, desktop: Desktop, sessionId: string, fullRestart: boolean) {
   const { createLiveClient } = await import('../app/src/live-client.ts')
   const { parseSessionActivitySnapshot } = await import('../src/sessions/activity-snapshot.ts')
-  const projectId = 'default', sessionId = fixture.sessionId
+  const projectId = 'default', observed = Promise.withResolvers<void>()
   assert(sessionId)
   let generation = 0, unavailable = 0, restored = 0, failed = false
   let chat = 0, navigation = 0, activity = 0
-  let closed: Promise<void> | undefined
+  let currentSocket: WebSocket | undefined, closed: Promise<void> | undefined
   const client = createLiveClient(base, {
     async ticket(url, signal) {
       assert.equal(url, base + '/api/live/ws')
@@ -327,6 +385,7 @@ async function observeRestart(base: string, desktop: Desktop, fixture: NonNullab
       const socket = new WebSocket(url, protocols, { origin, handshakeTimeout: 10_000 })
       socket.on('error', () => {})
       socket.once('open', () => {
+        currentSocket = socket
         generation++
         closed = new Promise(resolve => socket.once('close', () => resolve()))
       })
@@ -334,6 +393,7 @@ async function observeRestart(base: string, desktop: Desktop, fixture: NonNullab
       // its own typings narrow addEventListener to the four WS event names.
       return socket as unknown as globalThis.WebSocket
     },
+    diagnostic({ stage, code }) { if (stage !== 'stream') log('[child] live retry', stage, code) },
     status({ phase }) { if (phase === 'error') failed = true },
   })
   const dispose = async () => client.dispose()
@@ -341,11 +401,11 @@ async function observeRestart(base: string, desktop: Desktop, fixture: NonNullab
   const observer = { event() {}, reset() {} }
   await client.subscribe({ kind: 'projects' }, observer).ready()
   assert(client.canOpenConversation())
-  client.subscribe({ kind: 'sessions', projectId }, { ...observer, reset(reason) {
+  const sessions = client.subscribe({ kind: 'sessions', projectId }, { ...observer, reset(reason) {
     if (generation > 1 && reason === 'project-removed') {
       unavailable = generation
       log('[child] retained subscription observed unavailable Project')
-      fixture.release.resolve()
+      observed.resolve()
     }
     if (reason === 'project-restored') {
       // No cached or partial snapshots may satisfy the post-restore checks.
@@ -353,32 +413,44 @@ async function observeRestart(base: string, desktop: Desktop, fixture: NonNullab
       restored = generation
     }
   } })
-  client.subscribe({ kind: 'session-summary', projectId, scope: 'navigation' }, { ...observer, projectionSnapshot(snapshot) {
+  const summary = client.subscribe({ kind: 'session-summary', projectId, scope: 'navigation' }, { ...observer, projectionSnapshot(snapshot) {
     const { data } = snapshot as { data: { sessions: { sessionId: string }[] } }
     assert(data.sessions.some(row => row.sessionId === sessionId))
     navigation = generation
   } })
-  client.subscribe({ kind: 'session-stages', projectId }, { ...observer, projectionSnapshot(snapshot) {
+  const stages = client.subscribe({ kind: 'session-stages', projectId }, { ...observer, projectionSnapshot(snapshot) {
     parseSessionActivitySnapshot((snapshot as { data: unknown }).data)
     activity = generation
   } })
-  client.subscribe({ kind: 'chat', projectId, sessionId }, { ...observer, conversationSnapshot(snapshot) {
+  const conversation = client.subscribe({ kind: 'chat', projectId, sessionId }, { ...observer, conversationSnapshot(snapshot) {
     const { details, chat: view } = snapshot as { details: { sessionId: string }; chat: { history: unknown[] } }
     assert.equal(details.sessionId, sessionId)
     assert(Array.isArray(view.history))
     chat = generation
   }, conversationRefreshFailed() { failed = true } })
-  const complete = () => until(async () => {
+  const complete = (expected: number) => until(async () => {
     assert(!failed)
-    if (generation && chat === generation && navigation === generation && activity === generation) return generation
+    assert(generation <= expected)
+    if (generation === expected && chat === generation && navigation === generation && activity === generation) return true
   })
-  assert.equal(await complete(), 1)
+  await complete(1)
   log('[child] chat, navigation and activity subscribed')
   return {
+    unavailable: observed.promise,
     async restored() {
-      const current = await complete()
-      assert(current === 2 && current === unavailable && restored === current)
+      if (fullRestart) {
+        await complete(2)
+        assert(unavailable === 2 && restored === 2)
+      }
+      // A listener cycle preserves the epoch: cursor resume need not resend snapshots.
+      await until(async () => generation >= 2 || undefined)
+      await Promise.all([sessions, summary, stages, conversation].map(s => s.ready()))
+      assert(generation === 2 && !failed && client.canOpenConversation())
       log('[child] chat, navigation and activity automatically restored on the same replacement WS')
+    },
+    beforeRevoke() {
+      assert.equal(generation, 2)
+      assert.equal(currentSocket?.readyState, WebSocket.OPEN)
     },
     async revoked() {
       assert(closed)
@@ -390,9 +462,33 @@ async function observeRestart(base: string, desktop: Desktop, fixture: NonNullab
   }
 }
 
+function validTarget(destination: string) {
+  const parts = destination.split('@')
+  return parts.length === 2 && idPattern.test(parts[0]) && privateAddress(parts[1]) &&
+    parts[1].startsWith(loopback + ':') === (host === loopback)
+}
+
+// An unavailable bridge may reject locally. An unanswered request isn't a
+// rejection, and the desktop must not hand out its cached grant while offline.
+async function assertOffline(base: string, desktop: Desktop, authorization: string, timeoutMs: number) {
+  const started = performance.now()
+  const signal = AbortSignal.timeout(timeoutMs)
+  assert.equal(await desktop.request('grant'), null)
+  signal.throwIfAborted()
+  const response = await fetch(base + '/api/projects', { headers: { Authorization: authorization }, signal, redirect: 'error' })
+    .catch(error => {
+      signal.throwIfAborted()
+      if (error instanceof TypeError && error.message === 'fetch failed') return null
+      throw error
+    })
+  await response?.body?.cancel()
+  assert(response === null || response.status === 401 || response.status === 403)
+  log('[child] stale HTTP refused', { stage: stage.child, result: response?.status ?? 'disconnected', ms: Math.round(performance.now() - started) })
+}
+
 async function child(root: string, ep: Endpoint, destination: string) {
-  const [id, addr, extra] = destination.split('@')
-  assert(!extra && idPattern.test(id) && privateAddress(addr) && addr.startsWith(loopback + ':') === (mode === 'local'))
+  const [id, addr] = destination.split('@')
+  assert(validTarget(destination))
   const { EndpointAddr, EndpointId } = await import('@number0/iroh')
   const { ProtectedEd25519DeviceCredentialProvider } = await import('../src/cluster/device-credentials.ts')
   const { deriveRuntimePaths } = await import('../src/runtime/runtime-cli.ts')
@@ -402,9 +498,10 @@ async function child(root: string, ep: Endpoint, destination: string) {
   const keyStore = await store(join(root, 'child-data'))
   const keyId = 'device-key-' + createHash('sha256').update(`${nodeId}:desktop-pair:0`).digest('hex')
   const identity = await new ProtectedEd25519DeviceCredentialProvider(keyStore).loadOrCreateKey(keyId, AbortSignal.timeout(5000))
-  const conn = await ep.connect(new EndpointAddr(EndpointId.fromString(id), undefined, [addr]), SHADOW_ALPN)
+  stage.child = 'control-handshake'
+  const conn = await control(ep.connect(new EndpointAddr(EndpointId.fromString(id), undefined, [addr]), SHADOW_ALPN))
   assert.equal(conn.remoteId().toString(), id)
-  const stream = await conn.openBi()
+  const stream = await control(conn.openBi())
   await send(stream, identity.deviceIdentityFingerprint)
   log('[child] pinned sender; waiting for sealed invitation')
   // The operator may take longer than the native QUIC idle timeout to
@@ -423,12 +520,14 @@ async function child(root: string, ep: Endpoint, destination: string) {
   await writeFile(bootstrap, JSON.stringify(config))
   const paths = deriveRuntimePaths(bootstrap, config.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
   async function* input() { yield JSON.stringify({ offerId, pin, displayName: 'Acceptance Child', irohInvitation }) }
+  stage.child = 'pairing'
   log('[child] real pairing CLI')
   await runChildPairingCli(['--config', bootstrap], input(), () => {}, { keyStore })
-  const recovery = await conn.acceptBi()
+  const recovery = await control(conn.acceptBi())
   const fresh = await receive(recovery, 4096)
   const parsed = parseIrohInvitation(fresh)
   assert.equal(parsed.transport.endpointId, transport.endpointId)
+  assert(!parsed.transport.relayUrl && parsed.transport.addresses?.every(a => a.split(':')[0] === addr.split(':')[0]))
   const bindingPath = join(config.dataDir, 'iroh-target.v1.json')
   const binding = JSON.parse(await readFile(bindingPath, 'utf8'))
   const reference = await readFile(paths.childCredentialPath, 'utf8')
@@ -444,11 +543,13 @@ async function child(root: string, ep: Endpoint, destination: string) {
   const processManager = new ProcessManager()
   processManager.spawn = async () => { throw new Error('No processes in acceptance') }
   const desktopChannel = new Desktop()
-  const runtime = await startProductionChildRuntime(config, paths, { keyStore, desktopChannel, processManager })
-  const stop = () => runtime.shutdown()
+  lifetime.signal.throwIfAborted()
+  const starting = startProductionChildRuntime(config, paths, { keyStore, desktopChannel, processManager })
+  const stop = async () => (await starting).shutdown()
   shutdowns.add(stop)
   try {
-    await runtime.ready
+    await (await starting).ready
+    lifetime.signal.throwIfAborted()
     const status = () => desktopChannel.request<{ connection: string; mainEndpoint: string }>('status')
     const { mainEndpoint: base } = await until(async () => {
       const state = await status()
@@ -471,10 +572,13 @@ async function child(root: string, ep: Endpoint, destination: string) {
     log('[child] can invite through Main, cannot administer the network')
     log('[child] Realtime WS ticket and subscribe')
     const path = '/api/live/ws'
+    stage.child = 'ws-ticket'
     const ticket = await json<{ protocol: string; proof: string }>(path, 'POST')
+    stage.child = 'ws-handshake'
     const live = new WebSocket(base.replace('http:', 'ws:') + path, [ticket.protocol, ticket.proof], { origin, handshakeTimeout: 10_000 })
     try {
       await once(live, 'open')
+      stage.child = 'ws-subscribe'
       assert.equal(live.protocol, ticket.protocol)
       const message = once(live, 'message')
       live.send(JSON.stringify({ type: 'subscribe', id: 1, subscriptions: [{ topic: { kind: 'projects' } }] }))
@@ -487,21 +591,37 @@ async function child(root: string, ep: Endpoint, destination: string) {
       log('[child] subscribed; publish marker and wait for disconnect')
       await writeFile(join(rootPath, 'ready.tmp'), `subscribed:${identity.deviceIdentityFingerprint}`)
       await rename(join(rootPath, 'ready.tmp'), join(rootPath, 'ready.txt'))
-      const barrier = await conn.acceptBi()
-      const instruction = await receive(barrier, 16)
-      assert(instruction === 'read-verified' || instruction === 'reconnect')
+      const barrier = await control(conn.acceptBi())
+      const instruction = await receive(barrier, 512)
+      const cycle = /^(restart|reconnect):([\w:.-]+)$/.exec(instruction)
+      assert(instruction === 'read-verified' || cycle)
       await json('/api/projects')
       assert.equal((await status()).connection, 'connected')
       assert.equal(live.readyState, WebSocket.OPEN)
-      const subscriptions = restart && await observeRestart(base, desktopChannel, restart)
+      stage.child = 'live-subscribe'
+      const fullRestart = cycle?.[1] === 'restart'
+      const subscriptions = cycle && await observeRestart(base, desktopChannel, cycle[2], fullRestart)
+      stage.child = 'await-disconnect'
       await send(barrier, 'still-online')
       await closed
       await until(async () => (await status()).connection !== 'connected' ? true : undefined)
       let lastGrant = Authorization
-      if (instruction === 'reconnect') {
-        const offline = await conn.openBi()
+      if (subscriptions) {
+        stage.child = 'offline-http-2s'
+        await assertOffline(base, desktopChannel, Authorization, 2000)
+        stage.child = 'offline-receipt'
+        const offline = await control(conn.openBi())
         await send(offline, 'offline')
+        if (fullRestart) {
+          stage.child = 'project-barrier'
+          await subscriptions.unavailable
+          const observed = await control(conn.openBi())
+          await send(observed, 'unavailable')
+          assert.equal(await receive(observed, 16), 'released')
+        }
+        stage.child = 'await-enabled'
         assert.equal(await receive(offline, 16), 'enabled')
+        stage.child = 'rejoin-grant'
         await until(async () => (await status()).connection === 'connected' ? true : undefined)
         assert.equal((await status()).mainEndpoint, base)
         const next = await desktopChannel.request<string>('grant')
@@ -510,33 +630,43 @@ async function child(root: string, ep: Endpoint, destination: string) {
         await api(base, lastGrant)('/api/projects')
         // Check old authorization against a live, reconnected gateway, not a timeout.
         await json('/api/projects', 'GET', undefined, 401)
-        if (subscriptions) {
-          await subscriptions.restored()
-          await writeFile(join(rootPath, 'ready.txt'), `restarted:${identity.deviceIdentityFingerprint}`)
-        }
-        const online = await conn.openBi()
+        stage.child = 'live-restore'
+        await subscriptions.restored()
+        await writeFile(join(rootPath, 'ready.txt'), `restarted:${identity.deviceIdentityFingerprint}`)
+        stage.child = 'rejoin-receipt'
+        const online = await control(conn.openBi())
         await send(online, 'rejoined')
         assert.equal(await receive(online, 16), 'verified')
+        stage.child = 'pre-revoke'
+        const ready = await control(conn.openBi())
+        subscriptions.beforeRevoke()
+        await send(ready, 'ready-to-revoke')
+        stage.child = 'await-revocation'
         log('[child] reconnected; renewed grant works and old grant was refused')
         await until(async () => (await status()).connection !== 'connected' ? true : undefined)
       }
+      stage.child = 'revoked-ws'
       await subscriptions?.revoked()
-      const response = await fetch(base + '/api/projects', { headers: { Authorization: lastGrant }, signal: AbortSignal.timeout(8000), redirect: 'error' })
-        .catch(error => { if (error instanceof TypeError && error.message === 'fetch failed') return null; throw error })
-      assert(response === null || response.status === 401 || response.status === 403)
+      stage.child = 'stale-http-8s'
+      await assertOffline(base, desktopChannel, lastGrant, 8000)
       log('[child] socket closed, node disconnected, stale grant unavailable')
-      const receipt = await conn.openBi()
+      stage.child = 'final-receipt'
+      const receipt = await control(conn.openBi())
       await send(receipt, 'disconnected')
       assert.equal(await receive(receipt, 32), 'revoked')
       conn.close(0n, Buffer.from('receipt acknowledged'))
+      stage.child = 'shutdown'
     } finally { live.terminate() }
   } finally { await stop(); shutdowns.delete(stop) }
 }
 
 async function run(root: string) {
   const endpoints: Endpoint[] = []
+  let closing: Promise<void> | undefined
+  const close = () => closing ??= Promise.all(endpoints.map(ep => ep.close())).then(() => {})
+  shutdowns.add(close)
   async function open(accept: boolean) {
-    const ep = await openDeviceEndpoint({ host, accept, secretKey: randomBytes(32) })
+    const ep = await openDeviceEndpoint({ host, accept, port: 0, secretKey: randomBytes(32), signal: lifetime.signal })
     endpoints.push(ep)
     return ep
   }
@@ -563,26 +693,36 @@ async function run(root: string) {
       })
       await main(root, sender, pinned)
     }
-  } finally { await Promise.all(endpoints.map(ep => ep.close())) }
+  } finally {
+    if (stage.main === 'shutdown') stage.main = 'endpoint-close'
+    if (stage.child === 'shutdown') stage.child = 'endpoint-close'
+    await close()
+    shutdowns.delete(close)
+  }
 }
 
 // Standalone CLI only. Set the environment before importing runtime services;
 // report fixed stage labels, never arbitrary logs, response bodies or errors.
 async function cli() {
-  const lan = Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && privateHost(i.address))
+  const lan = host === loopback ? [] : Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && privateHost(i.address))
   if (!['main', 'child', 'local'].includes(mode) || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800 ||
-    (restart && (mode !== 'local' || reconnect || dpapi)) ||
-    (mode !== 'local' && !lan.some(i => i?.address === host)) || (mode === 'child' && (!target || lanHost() !== host))) {
-    log('Usage: local [seconds] [--restart | --reconnect] | main <local private IPv4> [seconds] [--reconnect] | child <default LAN IPv4> [seconds] with IROH_ACCEPT_MAIN')
+    (restart && (mode === 'child' || reconnect || dpapi)) ||
+    (crash && (host !== loopback || process.argv.includes('--restart'))) ||
+    (mode === 'child' && (process.argv.includes('--sqlite') || process.argv.includes('--reconnect'))) ||
+    (host !== loopback && (!lan.some(i => i?.address === host) || (mode === 'child' && lanHost() !== host))) ||
+    (mode === 'child' && (!target || !validTarget(target)))) {
+    log('Usage: local [seconds] [--restart | --reconnect | --crash (loopback only)] [--sqlite] | main <127.0.0.1 or local private IPv4> [seconds] [--restart | --reconnect | --crash (loopback only)] [--sqlite] | child <127.0.0.1 or default LAN IPv4> [seconds] with IROH_ACCEPT_MAIN')
     process.exit(2)
   }
   const root = await mkdtemp(join(await realpath(tmpdir()), 'shadow-iroh-acceptance-'))
   const cwd = process.cwd()
   const abort = Promise.withResolvers<never>()
-  const timer = setTimeout(() => abort.reject(new Error('timeout')), seconds * 1000)
-  process.once('SIGINT', () => abort.reject(new Error('interrupted')))
-  process.once('SIGTERM', () => abort.reject(new Error('interrupted')))
-  process.on('unhandledRejection', () => abort.reject(new Error('unhandled')))
+  const cancel = (reason: string) => { lifetime.abort(); abort.reject(new Error(reason)) }
+  const timer = setTimeout(() => cancel('timeout'), seconds * 1000)
+  process.once('SIGINT', () => cancel('interrupted'))
+  process.once('SIGTERM', () => cancel('interrupted'))
+  process.on('unhandledRejection', () => cancel('unhandled'))
+  let running: Promise<void> | undefined
   let ok = false
   try {
     for (const key of Object.keys(process.env)) {
@@ -597,7 +737,7 @@ async function cli() {
     console.log = console.info = console.debug = console.warn = () => {}
     console.error = (label, error) => {
       if (label === '[projects:default] Startup failed' && error instanceof Error) {
-        log('Project startup failed at', error.stack?.match(/src\/[\w/.-]+\.ts:\d+:\d+/g)?.slice(0, 3))
+        log('Project startup failed', category(error))
       }
     }
     const original = globalThis.fetch
@@ -606,20 +746,32 @@ async function cli() {
       assert(url.hostname === loopback && url.protocol === 'http:')
       return original(input, { ...init, redirect: 'error' })
     }
-    await Promise.race([run(root), abort.promise])
+    running = run(root)
+    await Promise.race([running, abort.promise])
     ok = true
   } catch (error) {
-    const location = error instanceof Error ? error.stack?.match(/iroh-acceptance\.ts:\d+:\d+/)?.[0] : undefined
-    log('Failure', error instanceof Error && ['timeout', 'interrupted', 'unhandled'].includes(error.message) ? error.message : location ?? 'runtime')
+    log('Failure', mode === 'local' ? stage : stage[mode as 'main' | 'child'], category(error))
   } finally {
     clearTimeout(timer)
-    if (shutdowns.size) await Promise.race([Promise.allSettled([...shutdowns].map(stop => stop())), delay(5000)])
+    lifetime.abort()
+    if (!ok || shutdowns.size) {
+      const drained = Promise.allSettled([running, ...[...shutdowns].map(stop => stop())])
+      if (!await Promise.race([drained, delay(5000)])) { log('Failure cleanup timeout'); ok = false }
+    }
     process.chdir(cwd)
     // On Windows, helper processes can briefly retain handles on the synthetic home.
-    try { await rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 }) }
-    catch (error) { log('Cleanup required:', root, (error as NodeJS.ErrnoException).code); ok = false }
+    for (let attempt = 0; ; attempt++) {
+      try { await rm(root, { recursive: true, force: true }); break }
+      catch (error) {
+        const reason = category(error)
+        if (attempt >= 10 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(reason)) {
+          log('Failure cleanup', reason); ok = false; break
+        }
+        await delay(250)
+      }
+    }
   }
   log(mode, ok ? 'PASS' : 'FAIL')
   process.exit(ok ? 0 : 1)
 }
-if (import.meta.main) await cli()
+if (import.meta.main) await cli().catch(error => { log('Failure setup-or-cleanup', category(error)); process.exit(1) })

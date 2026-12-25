@@ -153,6 +153,89 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error('condition was not reached')
 }
 
+test('Iroh shares one post-proof deadline across upgrade and authentication, then reconnects', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let pair = socketPair()
+  let attempts = 0
+  const workdirs = Promise.withResolvers<[]>()
+  let authenticated = false
+  const client = new ChildMainConnector({
+    localHello: hello, authentication, executor: new IdleExecutor(), irohHeartbeat: true,
+    authenticationProtocol: async () => {
+      t.mock.timers.tick(20_000)
+      return 'shadow-node-v1.signed-proof'
+    },
+    webSocketFactory: () => {
+      attempts++
+      return asWebSocket(pair.client)
+    },
+    workdirs: () => {
+      authenticated = true
+      return workdirs.promise
+    },
+    support: () => capability,
+    session: { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 },
+  })
+  const connect = () => client.connect({ endpoint: 'http://main.test', localNodeId: authentication.nodeId, signal: t.signal })
+  for (const attempt of [1, 2]) {
+    pair = socketPair()
+    pair.client.readyState = FakeWebSocket.CONNECTING
+    const send = t.mock.method(pair.client, 'send')
+    const connecting = connect()
+    await waitFor(() => attempts === attempt)
+    t.mock.timers.tick(10_000)
+    if (attempt === 2) {
+      pair.client.readyState = FakeWebSocket.OPEN
+      pair.client.dispatchEvent(new Event('open'))
+      await waitFor(() => send.mock.calls.length === 2)
+    }
+    t.mock.timers.tick(4_999)
+    assertEquals(pair.client.closeCalls, 0)
+    t.mock.timers.tick(1)
+    await assertRejects(connecting, { name: 'TimeoutError' })
+    assertEquals(pair.client.closeCalls, 1)
+  }
+
+  pair = socketPair()
+  const main = new NodeConnectionSession(approvedRegistry(), acceptAuthenticatedNodeWebSocket(asWebSocket(pair.server)),
+    hello, { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 })
+  const mainRun = main.run()
+  const connecting = connect()
+  await waitFor(() => authenticated)
+  t.mock.timers.tick(60_000)
+  assertEquals(pair.client.closeCalls, 0)
+  workdirs.resolve([])
+  const connection = await connecting
+  await connection.close()
+  await mainRun
+})
+
+test('shutdown cancels a pending Iroh upgrade; HTTP does not acquire the deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const irohHeartbeat of [true, false]) {
+    const socket = new FakeWebSocket()
+    socket.readyState = FakeWebSocket.CONNECTING
+    const controller = new AbortController()
+    const client = new ChildMainConnector({
+      localHello: hello, authentication, executor: new IdleExecutor(), irohHeartbeat,
+      authenticationProtocol: async () => 'shadow-node-v1.signed-proof',
+      webSocketFactory: () => asWebSocket(socket), workdirs: () => [], support: () => capability,
+      session: { maxOutboundQueue: 8, heartbeatTimeoutMs: 30_000 },
+    })
+    const connecting = client.connect({ endpoint: 'http://main.test', localNodeId: authentication.nodeId, signal: controller.signal })
+    await Promise.resolve()
+    if (irohHeartbeat) await client.shutdown()
+    else {
+      t.mock.timers.tick(60_000)
+      assertEquals(socket.closeCalls, 0)
+      controller.abort()
+    }
+    await assertRejects(connecting, { name: 'AbortError' })
+    t.mock.timers.tick(60_000)
+    assertEquals(socket.closeCalls, 1)
+  }
+})
+
 test('Iroh heartbeat detects silent Main after reconnect; HTTP has no periodic heartbeat', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: baseTime.getTime() })
   let pair = socketPair()

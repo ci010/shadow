@@ -218,7 +218,7 @@ export async function startProductionChildRuntime(
       },
     )
     const child = { ...config, dataDir: paths.dataDir, keyStore }
-    if (isIrohMainEndpoint(config.mainEndpoint)) bridge = await openChildBridge(child, signal)
+    if (isIrohMainEndpoint(config.mainEndpoint)) bridge = await openChildBridge(child, signal, { supervised: true })
     else if (!await matchesLegacyUpgrade(paths.dataDir, config.localNodeId, reference.credentialId, config.mainEndpoint)) {
       await hasMatchingChildBinding(child)
     }
@@ -240,6 +240,9 @@ export async function startProductionChildRuntime(
     workdirs: () => workdirs.workdirs,
     webSocketFactory: options.webSocketFactory,
     authenticationProtocol: async ({ endpoint, authentication, signal }) => {
+      // Discovery has its own deadline. Start the challenge budget only once
+      // the pinned transport is available, not while Main is restarting.
+      await bridge?.connect()
       const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
       const credential = await resolveDeviceCredentialForConnect(
         credentialProvider,
@@ -267,19 +270,21 @@ export async function startProductionChildRuntime(
   let connectionEpoch = 0
   let grant: { token: string; expiresAt: number } | undefined
   let grantRequest: Promise<string | null> | undefined
+  let grantEpoch = new AbortController()
   let lastInvalidation = 0
   const requestGrant = (signal: AbortSignal) => {
+    if (bridge && connection !== 'connected') return Promise.resolve(null)
     if (grant && grant.expiresAt > Date.now() + 60_000) return Promise.resolve(grant.token)
+    const epoch = grantEpoch.signal
     return grantRequest ??= (async () => {
-      const capturedEpoch = connectionEpoch
-      const bounded = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      const bounded = AbortSignal.any([signal, epoch, AbortSignal.timeout(8000)])
       const credential = await resolveDeviceCredentialForConnect(credentialProvider, reference,
         { endpoint: config.mainEndpoint, localNodeId: config.localNodeId, signal: bounded })
       const value = await requestDeviceUiGrant(apiBase(), credential, bounded, options.fetchChallenge)
-      if (!value || capturedEpoch !== connectionEpoch) return null
+      if (!value || bounded.aborted) return null
       grant = value
       return grant.token
-    })().finally(() => { grantRequest = undefined })
+    })().finally(() => { if (!epoch.aborted) grantRequest = undefined })
   }
   const desktop = options.desktopChannel ? new ChildDesktopControl(options.desktopChannel, {
       get endpoint() { return apiBase() },
@@ -309,7 +314,13 @@ export async function startProductionChildRuntime(
     mainConnector: connector,
     localControl: desktop,
   }, { apiBase, connectionChanged: (state, error) => {
-    if ((connection === 'connected') !== (state === 'connected')) { connectionEpoch++; grant = undefined }
+    if ((connection === 'connected') !== (state === 'connected')) {
+      connectionEpoch++
+      grant = undefined
+      grantRequest = undefined
+      grantEpoch.abort()
+      grantEpoch = new AbortController()
+    }
     connection = state
     connectionError = error && bridge
       ? 'Iroh Main unavailable. Check device approval or revocation, LAN connectivity and private relay; retrying automatically.'

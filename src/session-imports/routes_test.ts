@@ -9,6 +9,7 @@ import { ProjectCatalog } from '../projects/catalog.ts'
 import { registerProjectGateway } from '../projects/gateway.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { registerSessionImports } from './routes.ts'
+import { SessionImportService } from './service.ts'
 
 const input = [
   { type: 'session.start', data: { sessionId: 'external' } },
@@ -22,6 +23,53 @@ function request(app: Hono, project: string, path = '', body?: string, target = 
     method, body, headers: { 'X-Shadow-Import-Project': target, 'content-type': 'text/plain;charset=utf-8' },
   })
 }
+
+test('Project close cancels and drains yielding SQLite timeline iterators', t => withTempWorkspace(async home => {
+  const service = new SessionImportService({ home, projectId: 'default', available: () => true })
+  const db = service.store()
+  db.exec(`INSERT INTO copilot_timelines VALUES ('default','test','v1',1);
+    INSERT INTO copilot_timeline_events VALUES ('default','test',0,1,'user',NULL,NULL,NULL,NULL)`)
+  // Force readTimeline to yield at its first row without a huge fixture or sleep.
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock += 20)
+  const searches = ['one', 'two'].map(query => assert.rejects(
+    service.timeline('test', 1, query, t.signal), { name: 'AbortError' },
+  ))
+  const closing = service.close()
+  assert(db.isOpen)
+  await closing
+  assert.equal(db.isOpen, false)
+  await Promise.all(searches)
+}))
+
+test('Project close joins an in-flight archive rollback before releasing its home', { timeout: 5000 }, () => withTempWorkspace(async home => {
+  const options = { home, projectId: 'default', available: () => true }
+  const service = new SessionImportService(options)
+  const db = service.store()
+  const signal = new AbortController().signal
+  const stream = () => new Response(input).body!
+  const preview = await service.ingest(stream(), undefined, signal, undefined, () => true)
+  const writing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  const commit = service.ingest(stream(), undefined, signal, { previewId: preview.id }, async () => {
+    if (db.isTransaction) {
+      writing.resolve()
+      await resume.promise
+    }
+    return true
+  })
+  await Promise.race([writing.promise, commit])
+  const closing = Promise.all([service.close(), service.close()])
+  const rejected = assert.rejects(commit, { name: 'AbortError' })
+  setImmediate(resume.resolve)
+  assert.throws(() => service.store(), /project_unavailable/)
+  assert(db.isOpen && db.isTransaction)
+  await closing
+  assert.equal(db.isOpen, false)
+  await rejected
+  const restarted = new SessionImportService(options)
+  try { assert.deepEqual(restarted.references(0, 10), []) }
+  finally { await restarted.close() }
+}))
 
 test('explicit Project, owner checks, preview without persistence, scoped deduplication, restart and deletion', () => withTempWorkspace(async root => {
   const catalog = new ProjectCatalog(join(root, 'catalog'))

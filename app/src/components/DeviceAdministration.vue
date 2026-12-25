@@ -11,6 +11,10 @@
             <p v-else-if="!iroh.relayUrl">{{ t('No LAN address available. Check Main’s network.') }}</p>
           </template>
           <p v-else-if="iroh.state === 'error'"><span class="device-error-text">{{ t('Encrypted connection failed to start. Check Main and retry.') }}</span></p>
+          <p v-else-if="relayWithdrawalPending" class="network-line" role="status">
+            <span class="warning">{{ t('Encrypted connections are off locally. The relay has not confirmed withdrawal.') }}</span>
+            <code>{{ iroh.relayUrl }}</code>
+          </p>
           <p v-else>{{ inviteOnly ? t('Ask Main to enable encrypted connections.') : t('Connect computers on your LAN without a server.') }}</p>
           <p v-if="!irohStarting && iroh.relayUrl && iroh.enabled" class="network-line">
             <span v-if="iroh.relayState === 'online'">{{ t('Relay online') }}</span>
@@ -28,6 +32,7 @@
       </div>
       <div class="access-actions">
         <button v-if="!inviteOnly && (!embedded || loadError)" type="button" class="btn btn-sm device-button" :disabled="loading || !!action" @click="refresh">{{ loading ? t('Checking…') : accessDenied ? t('Retry desktop access') : t('Refresh pairing') }}</button>
+        <button v-if="relayWithdrawalPending && !inviteOnly" type="button" class="btn btn-sm device-button" :disabled="!!action || !!loadError" @click="saveIroh({ enabled: false })">{{ t('Retry relay withdrawal') }}</button>
         <button v-if="iroh && !inviteOnly && !irohStarting && iroh.state !== 'listening'" type="button" class="btn primary device-button" :disabled="!!action || !!loadError" @click="saveIroh({ enabled: true })">{{ t('Enable encrypted connections') }}</button>
         <button v-if="!iroh && network?.state === 'listening'" type="button" class="btn btn-sm ghost device-button" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
           {{ t('Connection settings') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
@@ -157,6 +162,8 @@ const pending = ref<PendingDevice[]>([])
 const approved = ref<Array<{ nodeId: string; displayName: string }>>([])
 const iroh = ref<IrohStatus>()
 const irohStarting = computed(() => iroh.value?.state === 'starting')
+const relayWithdrawalPending = computed(() => iroh.value?.state === 'disabled' && !iroh.value.enabled
+  && !!iroh.value.relayUrl && iroh.value.relayState === 'error')
 const checked = ref(false)
 const invitation = ref<DeviceInvitation | { version: 2; expiresAt: string; relayUrl?: string }>()
 const invitationText = ref('')

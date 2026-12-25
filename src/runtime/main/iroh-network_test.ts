@@ -93,6 +93,159 @@ test('Iroh is opt-in, rejects delegated writes and invalid origins, persists ide
   await missing.close()
 })
 
+test('fixed-host transient bind and accept failures recover the original endpoint without rereading credentials', { timeout: 15_000 }, async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const provision = await start(root, keys)
+  try { assert.equal((await provision.put({ enabled: true })).status, 200) } finally { await provision.close() }
+  const id = provision.network.state().endpointId
+  const reads = t.mock.method(keys, 'load')
+  const { EndpointBuilder } = await import('@number0/iroh')
+  const bind = t.mock.method(EndpointBuilder.prototype, 'bind', async () => {
+    throw Object.assign(new Error('Synthetic network outage'), { code: 'EADDRNOTAVAIL' })
+  }, { times: 2 })
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
+  const instance = await start(root, keys)
+  t.after(instance.close)
+  const { network } = instance
+  async function tick(ms: number) {
+    t.mock.timers.tick(ms)
+    await network['operation']
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  assert.equal(network.state().state, 'error')
+  await tick(5000)
+  assert.equal(bind.mock.callCount(), 2)
+  await tick(5000)
+  assert.equal(network.state().state, 'error')
+  await tick(5000)
+  assert.equal(network.target()?.endpointId, id)
+  const active = network['runtime']!
+  const firstChange = Promise.withResolvers<void>()
+  const changed = t.mock.method(active.endpoint, 'networkChange', async () => {})
+  changed.mock.mockImplementationOnce(() => firstChange.promise)
+  const stopDiscovery = t.mock.method(active, 'stopDiscovery')
+  const overrides = network['options'].overrides!
+  // Simulate an absent interface without ever falling back to a real LAN.
+  Object.assign(overrides, { host: '' })
+  await tick(5000)
+  assert.equal(network['runtime'], active)
+  Object.assign(overrides, { host: '127.0.0.1' })
+  await tick(5000)
+  await tick(5000)
+  assert.equal(changed.mock.callCount(), 1)
+  firstChange.reject(new Error('Transient change failure'))
+  await tick(0)
+  assert.equal(stopDiscovery.mock.callCount(), 0)
+  await tick(5000)
+  assert.equal(changed.mock.callCount(), 2)
+  assert.equal(stopDiscovery.mock.callCount(), 1)
+  const responder = active.stopDiscovery
+  assert.notEqual(responder, stopDiscovery)
+  await tick(60_000)
+  assert.equal(changed.mock.callCount(), 2)
+  assert.equal(active.stopDiscovery, responder)
+  assert.equal(network['runtime'], active)
+  // Real native acceptNext ends when its underlying UDP endpoint closes.
+  await active.endpoint.close()
+  while (network.enabled) await delay(5, undefined, { signal: t.signal })
+  await tick(5000)
+  assert.equal(network.target()?.endpointId, id)
+  assert.notEqual(network['runtime'], active)
+  assert.equal(instance.invalidated(), 1)
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(keys.keys.size, 1)
+  await network['runtime']!.endpoint.close()
+  while (network.enabled) await delay(5, undefined, { signal: t.signal })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const realBind = EndpointBuilder.prototype.bind
+  t.mock.method(EndpointBuilder.prototype, 'bind', async function (this: InstanceType<typeof EndpointBuilder>) {
+    entered.resolve()
+    await release.promise
+    return realBind.call(this)
+  })
+  const retrying = tick(10_000)
+  await entered.promise
+  const cancelled = once(network['recovering']!.signal, 'abort', { signal: t.signal })
+  const disabling = instance.put({ enabled: false })
+  try { await cancelled } finally { release.resolve() }
+  await retrying
+  assert.equal((await disabling).status, 200)
+  assert.equal(instance.invalidated(), 2, 'do not publish a stale listener before disabling')
+  await tick(120_000)
+  assert.equal(network.state().state, 'disabled')
+  assert.equal(reads.mock.callCount(), 1)
+})
+
+test('a failed listener still reconciles the relay roster and receives rejected tickets', async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const provision = await start(root, keys)
+  try { assert.equal((await provision.put({ enabled: true })).status, 200) } finally { await provision.close() }
+  const path = join(root, 'iroh-network.v1.json')
+  const settings = JSON.parse(await readFile(path, 'utf8'))
+  settings.relay = { url: 'https://relay.invalid', slot: `iroh-admin-${crypto.randomUUID()}` }
+  await keys.save(settings.relay.slot, Buffer.from('x'.repeat(40)))
+  await writeFile(path, JSON.stringify(settings))
+  const { EndpointBuilder } = await import('@number0/iroh')
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => { throw new Error('ENETDOWN') })
+  let status = 200
+  const sent = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }, { status }))
+  const instance = await start(root, keys)
+  try {
+    assert.equal(instance.network.state().state, 'error')
+    const controller = instance.network['suspended']!
+    await controller.reconcile()
+    const rejected = t.mock.method(controller.pairing, 'rejected')
+    instance.network.pairing.rejected('a'.repeat(64))
+    assert.equal(rejected.mock.callCount(), 1)
+    assert.deepEqual(JSON.parse(String(sent.mock.calls[0].arguments[1]?.body)).endpoints, [settings.id])
+    status = 503
+    await assert.rejects(controller.reconcile())
+    assert.equal(instance.network.state().relayState, 'error')
+    const disable = () => instance.put({ enabled: false })
+    assert.equal((await disable()).status, 200)
+    const withdrawal = instance.network['suspended']!
+    await assert.rejects(withdrawal.reconcile())
+    assert.equal(instance.network.state().state, 'disabled')
+    assert.equal(instance.network.state().relayState, 'error')
+    const reads = t.mock.method(keys, 'load')
+    status = 200
+    assert.equal((await (await disable()).json()).relayState, 'disabled')
+    assert.equal(withdrawal.status, 'idle')
+    assert.deepEqual(JSON.parse(String(sent.mock.calls.at(-1)!.arguments[1]?.body)).endpoints, [])
+    status = 409
+    await assert.rejects(withdrawal.reconcile())
+    assert.equal(withdrawal.status, 'conflict')
+    const attempts = sent.mock.callCount()
+    assert.equal((await (await disable()).json()).relayState, 'error')
+    assert.equal(sent.mock.callCount(), attempts)
+    assert.equal(reads.mock.callCount(), 0)
+  } finally { await instance.close() }
+  assert.equal(instance.network['recovery'], undefined)
+})
+
+test('only a transient endpoint bind failure schedules recovery', async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const provision = await start(root, keys)
+  try { assert.equal((await provision.put({ enabled: true })).status, 200) } finally { await provision.close() }
+  const { EndpointBuilder } = await import('@number0/iroh')
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => { throw new Error('Permission denied') })
+  const denied = await start(root, keys)
+  try {
+    assert.equal(denied.network.state().state, 'error')
+    assert.equal(denied.network['recovery'], undefined)
+  } finally { await denied.close() }
+  t.mock.method(keys, 'load', async () => { throw new Error('ENETDOWN') })
+  const unavailable = await start(root, keys)
+  try {
+    assert.equal(unavailable.network.state().state, 'error')
+    assert.equal(unavailable.network['recovery'], undefined)
+  } finally { await unavailable.close() }
+})
+
 test('corrupt Iroh settings stay visible and cannot mint a replacement identity', async t => {
   const { root } = await folderFixture(t)
   const path = join(root, 'iroh-network.v1.json')

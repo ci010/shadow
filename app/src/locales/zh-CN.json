@@ -5,6 +5,8 @@
   "Encrypted connection failed to start. Check Main and retry.": "加密连接启动失败，请检查 Main 后重试。",
   "Ask Main to enable encrypted connections.": "请先在 Main 上启用加密连接。",
   "Connect computers on your LAN without a server.": "连接同一局域网中的电脑，无需服务器。",
+  "Encrypted connections are off locally. The relay has not confirmed withdrawal.": "本地加密连接已停用，但中继尚未确认撤回。",
+  "Retry relay withdrawal": "重试中继撤回",
   "Relay online": "中继在线",
   "Connecting to relay…": "正在连接中继…",
   "Relay unavailable. LAN connections do not need the relay.": "中继不可用。局域网连接不依赖中继。",

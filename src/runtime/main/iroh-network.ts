@@ -17,6 +17,7 @@ import { createDeviceController, type DeviceController } from '../../network/iro
 import { startDiscovery } from '../../network/iroh/discovery.ts'
 import { DATA_ALPN, lanHost, loadEndpointKey, localAddresses, openDeviceEndpoint, SHADOW_ALPN } from '../../network/iroh/endpoint.ts'
 import { receivePresentation } from '../../network/iroh/enrollment.ts'
+import { announceListener, listenerMarker } from '../../network/iroh/restart.ts'
 import { serveApproved } from '../../network/iroh/transport.ts'
 import type { MainRuntimeOptions } from './contracts.ts'
 
@@ -48,7 +49,24 @@ interface Runtime {
   relayBound: boolean
   relayError: boolean
   checking?: Promise<void>
+  linkLost?: boolean
+  changing?: boolean
+  changeRetry?: { due: number; delay: number }
 }
+
+// Only classify errors from opening the UDP endpoint, never from loading a
+// credential, validating the identity, writing settings or opening the journal.
+function transientBind(error: unknown) {
+  const message = `${(error as NodeJS.ErrnoException)?.code} ${error}`
+  if (/\b(?:EADDRNOTAVAIL|EADDRINUSE|ENETDOWN|ENETUNREACH)\b/i.test(message) ||
+    /address already in use|cannot assign requested address|network is down|network is unreachable|No private IPv4 interface available for Iroh/i.test(message)) return true
+  // Native Iroh can report only a localized OS message and a numeric errno.
+  const errno = Number(/os error (\d+)\b/i.exec(message)?.[1])
+  const codes = { darwin: [48, 49, 50, 51], linux: [98, 99, 100, 101], win32: [10048, 10049, 10050, 10051] }
+  return codes[process.platform as keyof typeof codes]?.includes(errno) ?? false
+}
+
+type Relay = Parameters<typeof createDeviceController>[0]['relay']
 const slotPattern = /^iroh-(main|admin)-[a-f0-9-]{36}$/
 const id = (name: 'main' | 'admin') => `iroh-${name}-${randomUUID()}`
 function parseConfig(config: Settings) {
@@ -100,7 +118,10 @@ export class MainIrohNetwork {
   private lastSync = 0
   private pending = 0
   private refreshing = false
-  private attemptedHost?: string
+  private recovery?: { due: number; secretKey: Uint8Array }
+  private recovering?: AbortController
+  private backoff = 5000
+  private stableAt = 0
 
   constructor(private readonly options: Options) {
     this.file = join(options.directory, 'iroh-network.v1.json')
@@ -115,7 +136,7 @@ export class MainIrohNetwork {
       return result
     },
     peer: request => this.runtime?.controller.pairing.peer(request),
-    rejected: hash => this.runtime?.controller.pairing.rejected(hash),
+    rejected: hash => (this.runtime?.controller ?? this.suspended)?.pairing.rejected(hash),
   }
 
   /** An Iroh stream must also present a credential for the same approved node. */
@@ -201,24 +222,63 @@ export class MainIrohNetwork {
     const active = this.runtime
     if (this.stopped || this.refreshing || !this.settings?.enabled || this.invalid) return
     if (active?.relayBound && Date.now() - this.lastSync > 120_000 && !active.checking) this.sync(active)
-    if (this.options.overrides?.host) return
-    const host = lanHost()
-    if (!host && !this.settings.relay) return
-    if (active?.relayBound) {
-      if (host !== active.host) {
-        active.host = host
-        active.stopDiscovery()
-        void active.endpoint.networkChange().then(() => {
-          if (this.runtime === active && host === active.host) active.stopDiscovery = startDiscovery(active.endpoint)
-        }).catch(() => {})
-      }
+    const settings = this.settings
+    const recovery = this.recovery
+    if (!active && (!recovery || Date.now() < recovery.due)) return
+    const host = this.options.overrides?.host ?? lanHost()
+    if (!host && !active?.relayBound && !this.suspended) {
+      if (active) active.linkLost = true
       return
     }
-    if (active?.host === host || (!active && this.failed && this.attemptedHost === host)) return
+    if (active && (active.relayBound || active.host === host)) {
+      if (host !== active.host) {
+        active.host = host
+        active.linkLost = true
+        active.changeRetry = undefined
+      }
+      if (!active.linkLost || active.changing || Date.now() < (active.changeRetry?.due ?? 0)) return
+      active.changing = true
+      active.linkLost = false
+      // Keep the old responder until the native endpoint has refreshed its addresses.
+      void active.endpoint.networkChange().then(() => {
+        if (this.stopped || this.runtime !== active || active.linkLost) return
+        active.stopDiscovery()
+        active.stopDiscovery = startDiscovery(active.endpoint)
+        active.changeRetry = undefined
+      }).catch(() => {
+        if (this.stopped || this.runtime !== active || active.linkLost) return
+        const delay = Math.min((active.changeRetry?.delay ?? 2500) * 2, 60_000)
+        active.changeRetry = { due: Date.now() + delay, delay }
+        active.linkLost = true
+      }).finally(() => { active.changing = false })
+      return
+    }
     this.refreshing = true
     void this.serial(async () => {
-      if (this.settings?.enabled && !this.stopped) await this.activate(this.settings)
+      if (this.stopped || settings !== this.settings || active !== this.runtime || recovery !== this.recovery) return
+      if (recovery) {
+        const attempt = this.recovering = new AbortController()
+        try {
+          const signal = AbortSignal.any([attempt.signal, this.activationSignal()])
+          await this.listen(settings, recovery.secretKey, signal)
+        } finally {
+          this.recovering = undefined
+          // A rejected settings write may leave the old configuration intact.
+          if (!attempt.signal.aborted && this.recovery === recovery) this.recovery = undefined
+        }
+      } else await this.activate(settings)
     }).catch(() => { this.failed = true }).finally(() => { this.refreshing = false })
+  }
+
+  // Reuse the validated key while offline, not a new Keychain request on
+  // every tick. A short-lived listener must not reset a crash loop's delay.
+  private retry(secretKey: Uint8Array) {
+    if (this.stopped) return
+    const now = Date.now()
+    if (this.runtime && now >= this.stableAt) this.backoff = 5000
+    this.recovery = { secretKey, due: now + this.backoff }
+    this.backoff = Math.min(this.backoff * 2, 60_000)
+    this.failed = true
   }
 
   private sync(active: Runtime) {
@@ -237,12 +297,9 @@ export class MainIrohNetwork {
       this.failed = false
       if (!settings.relay) return
     }
-    this.attemptedHost = this.options.overrides?.host ?? lanHost()
-    const lifetime = new AbortController()
-    const signal = AbortSignal.any([this.lifetime.signal, lifetime.signal, AbortSignal.timeout(15_000)])
+    const signal = this.activationSignal()
     const store = this.store()
-    let relay: Parameters<typeof createDeviceController>[0]['relay']
-    let relayError = false
+    let relay: Relay
     if (settings.relay) {
       try {
         const token = await store.load(settings.relay.slot, signal)
@@ -252,7 +309,6 @@ export class MainIrohNetwork {
           admin: relayAdmin(settings.relay.url, Buffer.from(token).toString()) }
       } catch {
         if (requireRelay) throw new Error('New relay credential unavailable')
-        relayError = true
       }
     }
     signal.throwIfAborted()
@@ -264,14 +320,43 @@ export class MainIrohNetwork {
       return
     }
     const secretKey = await loadEndpointKey(store, settings.slot, !settings.id, signal)
+    await this.listen(settings, secretKey, signal, relay)
+  }
+
+  private activationSignal() {
+    return AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15_000)])
+  }
+
+  private async listen(settings: Settings, secretKey: Uint8Array, signal: AbortSignal, relay?: Relay) {
+    // Only a relay controller survives an interrupted listener. Configuration
+    // changes close it in activate() before reading any new credentials.
+    const existing = this.suspended
+    const relayBound = !!relay || !!existing
+    const lifetime = new AbortController()
     const host = this.options.overrides?.host
-    const bind = (port: number) => openDeviceEndpoint({ secretKey, accept: true, host, port, relayUrl: relay && settings.relay?.url, signal })
+    const attemptedHost = host ?? lanHost()
+    const relayError = !!settings.relay && !relayBound
+    const addresses = () => this.runtime ? localAddresses(this.runtime.endpoint) : []
+    const bind = (port: number) => openDeviceEndpoint({ secretKey, accept: true, host, port, relayUrl: relayBound ? settings.relay?.url : undefined, signal })
     // The N-API handle can retain its UDP port after close until the wrapper
     // is collected. Re-enable immediately without relying on GC. Only the
     // address hint changes; discovery and the pinned identity remain valid.
     const ep = await bind(settings.port).catch(error => {
       if (!settings.port || !/address already in use|os error (?:48|98|10048)\b/i.test(String(error))) throw error
       return bind(0)
+    }).catch(async error => {
+      // Never retry a draft configuration or attach an unverified roster.
+      if (settings === this.settings && !signal.aborted && transientBind(error)) {
+        const { SecretKey } = await import('@number0/iroh')
+        signal.throwIfAborted()
+        if (SecretKey.fromBytes(secretKey).public().toString() !== settings.id) throw new Error('Main endpoint identity changed')
+        if (relay && !existing) {
+          this.suspended = createDeviceController({ mainId: settings.id, addresses, relay })
+          this.suspended.attach(this.cluster!)
+        }
+        this.retry(secretKey)
+      }
+      throw error
     })
     let gateway: GatewayServer | undefined, controller: DeviceController | undefined, stopDiscovery: (() => void) | undefined
     try {
@@ -281,7 +366,7 @@ export class MainIrohNetwork {
       if (!addr) throw new Error('Missing Main UDP listener')
       const next = { ...settings, id: mainId, port: Number(addr.split(':')[1]) }
       await mkdir(this.options.directory, { recursive: true })
-      controller = createDeviceController({ mainId, addresses: () => localAddresses(ep), relay })
+      controller = existing ?? createDeviceController({ mainId, addresses, relay })
       gateway = serveGateway(this.options.app, { host: '127.0.0.1', port: 0, sharedWebSockets: true, clientAddresses: this.options.addresses })
       await gateway.ready
       this.listeners.add(gateway.addr.port)
@@ -291,27 +376,34 @@ export class MainIrohNetwork {
       // Shutdown may have begun during the atomic file write. Never attach a
       // new controller, submit a roster or publish a listener after cancellation.
       this.lifetime.signal.throwIfAborted()
-      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: this.attemptedHost, relayBound: !!relay, relayError }
-      controller.attach(this.cluster!)
+      this.recovering?.signal.throwIfAborted()
+      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: attemptedHost, relayBound, relayError }
+      if (!existing) controller.attach(this.cluster!)
+      this.suspended = undefined
       this.runtime = active
+      this.stableAt = Date.now() + 60_000
       this.failed = false
-      if (relay) this.sync(active)
+      if (relayBound) this.sync(active)
       void this.accept(active).catch(() => {
         if (this.runtime === active) void this.serial(async () => {
-          if (this.runtime === active) { this.failed = true; await this.stop() }
+          if (this.runtime !== active || this.stopped) return
+          // Keep observing inventory and ticket rejection during a transport outage.
+          this.retry(ep.secretKey().toBytes())
+          await this.stop(true)
         }).catch(() => {})
       })
     } catch (error) {
       lifetime.abort()
       stopDiscovery?.()
       if (gateway) this.listeners.delete(gateway.addr.port)
-      await Promise.allSettled([controller?.close(), gateway?.shutdown(), ep.close()])
+      await Promise.allSettled([existing ? undefined : controller?.close(), gateway?.shutdown(), ep.close()])
       throw error
     }
   }
 
   private async accept(active: Runtime) {
     const ep = active.endpoint
+    const marker = listenerMarker()
     while (!active.lifetime.signal.aborted) {
       const incoming = await ep.acceptNext()
       if (!incoming) break
@@ -331,6 +423,7 @@ export class MainIrohNetwork {
             const node = this.cluster!.registry.getApprovedNodes().find(node => node.irohEndpointId === peerId)
             if (!node || this.peers.size >= 32) throw new Error('Endpoint not approved')
             active.controller.trackApproved(conn, node.nodeId)
+            void announceListener(conn, marker).catch(() => { /* Optional; never required for admission. */ })
             this.peers.set(conn, node.nodeId)
             try { await serveApproved(conn, () => this.bridgeSocket(active, conn)) }
             finally { this.peers.delete(conn) }
@@ -355,8 +448,12 @@ export class MainIrohNetwork {
     } catch (error) { socket.destroy(); throw error }
   }
 
-  private async stop() {
-    if (this.suspended) { await this.suspended.close(); this.suspended = undefined }
+  private async stop(recovering = false) {
+    if (!recovering) {
+      this.recovery = undefined
+      this.backoff = 5000
+      if (this.suspended) { await this.suspended.close(); this.suspended = undefined }
+    } else if (this.runtime?.relayBound) this.suspended = this.runtime.controller
     const active = this.runtime
     if (!active) return
     this.runtime = undefined
@@ -367,7 +464,7 @@ export class MainIrohNetwork {
     for (const { socket } of this.sockets.values()) socket.destroy()
     this.sockets.clear()
     this.peers.clear()
-    try { await Promise.all([active.controller.close(), active.endpoint.close(), active.gateway.shutdown()]) }
+    try { await Promise.all([this.suspended ? undefined : active.controller.close(), active.endpoint.close(), active.gateway.shutdown()]) }
     finally { this.listeners.delete(port) }
   }
 
@@ -404,7 +501,12 @@ export class MainIrohNetwork {
     const { enabled, url, token } = update(input, previous)
     if (!enabled && !previous) return
     if (previous && !token && previous.enabled === enabled && previous.relay?.url === url && !this.failed &&
-        ((!enabled && !this.runtime) || (enabled && this.runtime && !this.runtime.relayError))) return
+        ((!enabled && !this.runtime) || (enabled && this.runtime && !this.runtime.relayError))) {
+      // Retry a failed withdrawal in place. Never reopen a conflicted journal
+      // or reload credentials just because the owner repeats Disable.
+      if (!enabled && this.suspended?.status === 'retrying') await this.suspended.reconcile().catch(() => {})
+      return
+    }
     const slot = previous?.slot ?? id('main')
     let relay = previous?.relay
     if (url && token) {
@@ -453,12 +555,12 @@ export class MainIrohNetwork {
     }
     const relay = this.settings?.relay
     const online = active?.endpoint.homeRelayStatus().some(s => s.isConnected)
-    const failed = active?.relayError || ['conflict', 'retrying'].includes(active?.controller.status ?? '')
+    const failed = active?.relayError || ['conflict', 'retrying'].includes((active?.controller ?? this.suspended)?.status ?? '')
     const state = this.stopped ? 'disabled' : this.starting ? 'starting' : active ? 'listening'
       : this.invalid || this.failed ? 'error' : 'disabled'
     return { enabled: !!this.settings?.enabled, state,
       endpointId: this.settings?.id, addresses: this.target()?.addresses ?? [], relayUrl: relay?.url, peers,
-      relayState: !active || !relay ? 'disabled' : failed ? 'error' : online ? 'online' : 'connecting',
+      relayState: !relay ? 'disabled' : failed ? 'error' : !active ? 'disabled' : online ? 'online' : 'connecting',
       ...(this.invalid || this.failed ? { error: 'iroh_network_unavailable' } : {}) }
   }
 
@@ -486,6 +588,9 @@ export class MainIrohNetwork {
         if (c.req.header('content-type')?.split(';')[0] !== 'application/json') return c.json({ error: 'json_required' }, 415)
         try {
           const input: unknown = await c.req.json()
+          // A native bind cannot be interrupted. Do not publish its result
+          // while an owner write waits for that operation to drain.
+          this.recovering?.abort()
           await this.serial(() => this.configure(input))
           return c.json(this.state())
         } catch (error) {
