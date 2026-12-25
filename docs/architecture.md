@@ -135,6 +135,17 @@ the `createProjectRuntime` composition factory:
    reservations commit in catalog order even if an earlier Project fails.
    JSONL pointer reads validate each file as it arrives, but results and errors
    still follow directory order. Logs and state formats do not change.
+   The Project validates the transferred startup snapshot in place, checks
+   archive references live and still gives other callers isolated copies.
+
+Each Project's realtime readers and publishers become available when that
+Project is ready, without waiting for slower siblings. Main queues historical
+statistics enumeration/backfill and the first due knowledge scan until all
+initial Project starts settle. These tasks were already asynchronous; deferral
+keeps them from competing with startup. At most two backfills and one initial
+knowledge check run concurrently across Projects, including later starts and
+retries. Live statistics writes are not deferred. Shutdown drops queued work
+and the owning services drain running work before storage closes.
 
 Project skill catalogs read at most 16 entries per batch; bundled skill and
 Agent catalogs use batches of eight. Each batch drains before publishing its

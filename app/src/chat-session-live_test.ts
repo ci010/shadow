@@ -1599,9 +1599,9 @@ for (const submission of ['rejected send', 'question answer', 'inline answer']) 
 
 // Exercise actual live-client dispatch/ACK ordering. Only the transport and
 // unrelated project projections are stubbed; the chat subscription stays live.
-async function pendingHistoryRefresh(t: TestContext) {
+async function openHistory(t: TestContext, sessionId = root, cold = false) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const topic = { kind: 'chat', projectId: 'a', sessionId: root } as const
+  const topic = { kind: 'chat', projectId: 'a', sessionId } as const
   const sent: Array<{ type: string; id: number; conversations?: unknown[] }> = []
   const socket = Object.assign(new EventTarget(), {
     send(text: string) { sent.push(JSON.parse(text)) }, close() {},
@@ -1612,17 +1612,21 @@ async function pendingHistoryRefresh(t: TestContext) {
   const frame = (value: object) => socket.dispatchEvent(new MessageEvent('message', {
     data: JSON.stringify({ cursor: `00000000-0000-4000-8000-000000000000:${++sequence}`, ...value }),
   }))
-  const ready = chatClient.subscribe({ kind: 'projects' }, { event() {}, reset() {} }).ready()
+  if (!cold) {
+    const ready = chatClient.subscribe({ kind: 'projects' }, { event() {}, reset() {} }).ready()
+    t.mock.timers.tick(0)
+    await flush()
+    socket.dispatchEvent(new Event('open'))
+    frame({ type: 'subscribed', id: sent.shift()!.id, conversationOpen: true,
+      added: [{ topic: { kind: 'projects' }, reason: 'initial' }], removed: [], rejected: [] })
+    await ready
+  }
+  const f = fixture(t, true, !cold, { chatClient })
+  const state = f.mount('a', sessionId).state()
+  state.allSessions = graph().sessions
+  const load = sessionId === root ? state.loadDirectChat() : state.loadReadonlySession()
   t.mock.timers.tick(0)
-  await flush()
-  socket.dispatchEvent(new Event('open'))
-  frame({ type: 'subscribed', id: sent.shift()!.id, conversationOpen: true,
-    added: [{ topic: { kind: 'projects' }, reason: 'initial' }], removed: [], rejected: [] })
-  await ready
-  const f = fixture(t, true, true, { chatClient })
-  const state = f.mount('a').state()
-  const load = state.loadDirectChat()
-  t.mock.timers.tick(0)
+  if (cold) { await flush(); socket.dispatchEvent(new Event('open')) }
   const ack = (index: number, history: unknown[]) => {
     const command = sent[index]
     assert.equal(command?.type, 'openConversation')
@@ -1630,10 +1634,59 @@ async function pendingHistoryRefresh(t: TestContext) {
     frame({ type: 'subscribed', id: command.id, conversationOpen: true,
       added: index ? [] : [{ topic, reason: 'initial' }], removed: [], rejected: [],
       conversations: [{ topic, data: { inputDelivery: [],
-        chat: { chatId: root.slice(4), currentPhysicalId: 'segment', historyStart: 0, history } } }],
+        chat: { chatId: sessionId.slice(4), currentPhysicalId: 'segment', historyStart: 0, history } } }],
     })
   }
   const invalidate = () => frame({ type: 'event', topic, payload: { event: 'conversation_history_changed' } })
+  return { ...f, state, sent, ack, invalidate, chatClient, topic, frame, load }
+}
+
+for (const [id, cold] of [[root, true], [root, false], [task, false]] as const) {
+  test(`restored snapshot releases ${id} before ${cold ? 750 : 10000}ms fallback`, async t => {
+    const { sent, frame, topic, ack, state, load, requests } = await openHistory(t, id, cold)
+    let loaded = false
+    void load.then(() => { loaded = true })
+    frame({ type: 'subscribed', id: sent[0]!.id, conversationOpen: true,
+      added: [{ topic, unavailable: true }], removed: [], rejected: [] })
+    await flush()
+    assert.equal(loaded, false)
+    frame({ type: 'topic-reset', reason: 'project-restored', topics: [topic], unavailable: [] })
+    await flush()
+    assert.equal(loaded, false)
+    ack(1, [{ role: 'user', content: 'Restored' }])
+    await flush()
+    assert.equal(loaded, true)
+    assert.equal(state.messages[0]?.content, 'Restored')
+    t.mock.timers.tick(10000)
+    await flushHistory(t)
+    assert.equal(sent.length, 2)
+    assert.deepEqual(requests.map(r => r.path).filter(path => path.endsWith('/chat/session') || path.endsWith(`/sessions/${encodeURIComponent(id)}`)), [])
+  })
+}
+
+for (const id of [root, task]) test(`failed authorized restore of ${id} falls back once before the history deadline`, async t => {
+  const { sent, frame, topic, requests } = await openHistory(t, id)
+  const reads = () => requests.filter(r => r.path.endsWith('/chat/session') || r.path.endsWith(`/sessions/${encodeURIComponent(id)}`))
+  frame({ type: 'subscribed', id: sent[0]!.id, conversationOpen: true,
+    added: [{ topic, unavailable: true }], removed: [], rejected: [] })
+  await flushHistory(t)
+  assert.equal(reads().length, 0)
+  frame({ type: 'topic-reset', reason: 'project-restored', topics: [topic], unavailable: [] })
+  await flushHistory(t)
+  assert.equal(reads().length, 0)
+  frame({ type: 'subscribed', id: sent[1]!.id, conversationOpen: true,
+    added: [], removed: [], rejected: [], conversations: [{ topic, error: 'conversation_changed' }] })
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  t.mock.timers.tick(10000)
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  assert.equal(sent.length, 2)
+})
+
+async function pendingHistoryRefresh(t: TestContext) {
+  const f = await openHistory(t)
+  const { state, sent, ack, invalidate, load } = f
   ack(0, [])
   await load
   invalidate()
@@ -1647,7 +1700,7 @@ async function pendingHistoryRefresh(t: TestContext) {
     assert.ok(post)
     return { post, sending }
   }
-  return { ...f, state, sent, ack, invalidate, content, submit, chatClient, topic }
+  return { ...f, content, submit }
 }
 
 test('a history invalidation newer than a queued ACK survives POST rejection', async t => {

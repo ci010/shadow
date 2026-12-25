@@ -1528,6 +1528,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketInputDelivery = data.inputDelivery
       socketHistoryFallback = false
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery, replacing }
+      snapshot.received()
       socketSnapshotRefresh.received()
       const started = startData(data, sessionId)
       if (started.details?.workdir) currentWorkdir.value = started.details.workdir
@@ -1539,6 +1540,9 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketInputDelivery = undefined
       firstSocketSnapshot = undefined
       socketHistoryFallback = true
+      // An authorized restore can fail to obtain a stable snapshot. Release
+      // the initial read to HTTP without waiting for the old readiness timer.
+      snapshot.received()
       socketSnapshotRefresh.failed()
       drainSocketHistory()
     },

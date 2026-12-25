@@ -65,7 +65,14 @@ export function createProjectLiveState(
       }
       return next
     }
+    let topology: 'project-removed' | 'project-restored' | undefined
+    function receivedRestoredSnapshots() {
+      // A rejected domain ready() won't resolve again. Wait for both validated
+      // projections so opening the gate cannot reset a still-recovering peer.
+      if (topology === 'project-restored' && !started && sessions.hasSnapshot && activity.hasSnapshot) gate.received()
+    }
     const sessions = createLiveProjection(pool, { base, topic: { kind: 'session-summary', projectId, scope: summaryScope },
+      changed: receivedRestoredSnapshots,
       legacy: false, parse: value => parseSessionSummary(value, projectId), load: signal => summaryLoader.load(signal), field: 'sessions', key: 'sessionId', reconcile(value) {
       directory = new Set(value.map(session => session.sessionId))
       if ([...unknownActivity].some(id => !directory!.has(id))) sessions.invalidate()
@@ -86,7 +93,7 @@ export function createProjectLiveState(
       return next
     }
     const activityReader = createConditionalProjectJson<Activity>(scope, '/api/sessions/stages', parseSessionActivity, request)
-    const activity = createLiveProjection<Activity>(pool, { base, topic: { kind: 'session-stages', projectId }, legacy: false, parse: parseSessionActivity, load: async signal => {
+    const activity = createLiveProjection<Activity>(pool, { base, topic: { kind: 'session-stages', projectId }, legacy: false, changed: receivedRestoredSnapshots, parse: parseSessionActivity, load: async signal => {
       overlay = new Map()
       return activityReader.load(signal)
     }, reconcile(result: Activity) {
@@ -108,7 +115,13 @@ export function createProjectLiveState(
       for (const observer of observers) observer.reset?.(reason)
       if (reason === 'project-removed' || reason === 'project-restored') {
         // Legacy peers only deliver topology resets on the domain topic.
-        sessions.reset(reason); activity.reset(reason)
+        // An ACK can publish snapshots before the domain reset. Removal cleared
+        // both revisions, so any intervening snapshots already cover this gap.
+        const restoring = topology === 'project-removed' && reason === 'project-restored'
+        topology = reason
+        if (!restoring || !sessions.hasSnapshot) sessions.reset(reason)
+        if (!restoring || !activity.hasSnapshot) activity.reset(reason)
+        if (!started) { receivedRestoredSnapshots(); return }
       } else if (reason !== 'subscription') {
         if (!sessions.hasSnapshot) sessions.reset()
         if (!activity.hasSnapshot) activity.reset()

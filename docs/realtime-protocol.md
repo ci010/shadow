@@ -39,6 +39,16 @@ watermark only for accepted and available topics in the acknowledged set; do
 not use it for rejected or inactive topics. Runtime changes send scoped
 `{type:"topic-reset", cursor, topics, reason, unavailable}` messages without
 resetting other Projects. If the Project is deleted, its topics are removed.
+
+During Main startup, a catalog Project is known but unavailable until its own
+runtime is ready. Main advertises conversation and projection support even
+before the first runtime is ready, but does not read or publish pending Project
+data. After authorization is checked again, `project-restored` prompts fresh
+reads. If readiness races a new subscription, the unavailable membership ACK
+precedes the restoration notice. A validated chat snapshot releases the initial
+history wait even if initial readiness was rejected. An authorized failed
+reopen can fall back to HTTP; an unavailable topic alone cannot authorize it.
+
 Commands are limited to 128 distinct topics, 32 KiB of topic JSON, and 64 KiB
 per frame. Invalid commands close the socket; clients can reconnect with
 per-topic cursors or recover through snapshots.

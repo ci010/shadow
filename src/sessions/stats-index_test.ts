@@ -15,6 +15,24 @@ import { SqliteSessionStore } from './session-store-sqlite.ts'
 import { StatsIndex } from './stats-index.ts'
 import { usageProvider } from './usage.ts'
 
+test('closing the stats index drains deferred history enumeration without starting log reads', async () => {
+  const index = new StatsIndex(':memory:')
+  const gate = Promise.withResolvers<void>()
+  let calls = 0, reads = 0, closed = false
+  const store = { countSessionLog: async () => { reads++; return 0 } } as unknown as import('./session-store.ts').SessionStore
+  const source = async () => { calls++; await gate.promise; return [{ sessionId: 's', projectId: 'p', segmentIndex: 0 }] }
+  const first = index.backfill(store, source, 'p')
+  assert.equal(index.backfill(store, source, 'p'), first)
+  const closing = index.close().then(() => { closed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(closed, false)
+  gate.resolve()
+  await Promise.all([first, closing])
+  assert.equal(calls, 1)
+  assert.equal(reads, 0)
+  assert.equal(index.complete, false)
+})
+
 const asOf = Date.parse('2026-10-11T12:00:00Z')
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}: rebuild and live writes share dedupe and do not read source at query time`, async () => {
   await withTempWorkspace(async root => {

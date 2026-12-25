@@ -226,6 +226,7 @@ test('host starts Projects concurrently with bounded pressure and waits for thei
     const releases: Array<() => void> = []
     const entered: string[] = []
     const stopped: string[] = []
+    const maintenance: string[] = []
     let active = 0
     let peak = 0
     let resolved = false
@@ -238,6 +239,10 @@ test('host starts Projects concurrently with bounded pressure and waits for thei
     let runtime: MainRuntimeHandle | undefined
     const starting = startProjectHost(config, { gateway: { host: '127.0.0.1', port: 0 } }, async (_config, dependencies) => {
       entered.push(dependencies.project.id)
+      dependencies.deferStartupMaintenance!({
+        stats: async () => { maintenance.push(`stats:${dependencies.project.id}`) },
+        knowledge: async () => { maintenance.push(`knowledge:${dependencies.project.id}`) },
+      })
       active++
       peak = Math.max(peak, active)
       const ready = Promise.withResolvers<void>()
@@ -265,11 +270,15 @@ test('host starts Projects concurrently with bounded pressure and waits for thei
       releases[1]()
       await wait(() => entered.length === 5)
       assert.equal(peak, 3)
+      assert.deepEqual(maintenance, [], 'early projects must not start background scans during sibling recovery')
       for (const release of releases) release()
       runtime = await starting
       assert.equal(resolved, true)
       assert.equal(active, 0)
       assert.equal(new Set(entered).size, 5)
+      assert.deepEqual(maintenance, [])
+      await wait(() => maintenance.length === 10)
+      assert.deepEqual(maintenance.sort(), entered.flatMap(id => [`stats:${id}`, `knowledge:${id}`]).sort())
     } finally {
       // Allow any workers entering during cleanup to finish as well.
       const draining = setInterval(() => { for (const release of releases) release() }, 5)
@@ -277,6 +286,50 @@ test('host starts Projects concurrently with bounded pressure and waits for thei
       finally { clearInterval(draining) }
     }
     assert.equal(new Set(stopped).size, 5)
+  })
+})
+
+test('a refused delete during startup restores the original socket after admission reopens', { timeout: 15000 }, async () => {
+  await withTempWorkspace(async root => {
+    const reservation = createServer().listen(0, '127.0.0.1')
+    await once(reservation, 'listening')
+    const address = reservation.address()
+    assert(address && typeof address !== 'string')
+    await new Promise<void>(resolve => reservation.close(() => resolve()))
+    const gateway = { host: '127.0.0.1', port: address.port, launchCredential: 'synthetic-startup' }
+    const base = `http://${gateway.host}:${gateway.port}`
+    const signal = AbortSignal.timeout(5000)
+    const headers = { authorization: `Bearer ${gateway.launchCredential}` }
+    const config = ConfigSchema.parse({ agent: { workspace: join(root, 'home') }, channels: {}, mcp: {} })
+    const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>()
+    const starting = startProjectHost(config, { gateway }, async (_, dependencies) => {
+      const publisher = dependencies.realtimeHub!.registerProject(dependencies.project.id)
+      entered.resolve()
+      return { app: new Hono(), folders: new FolderRegistry(dependencies.home), ready: ready.promise,
+        async shutdown() { publisher.close() }, updateConfig() {} }
+    })
+    let socket: WebSocket | undefined
+    try {
+      await entered.promise
+      const ticket = await fetch(base + '/api/live/ws', { method: 'POST', headers, signal })
+      const { protocol, proof } = await ticket.json()
+      socket = new WebSocket(base.replace('http:', 'ws:') + '/api/live/ws', [protocol, proof])
+      await once(socket, 'open', { signal })
+      const topic = { kind: 'sessions', projectId: 'default' }
+      const ack = once(socket, 'message', { signal })
+      socket.send(JSON.stringify({ type: 'subscribe', id: 1, subscriptions: [{ topic }] }))
+      assert.equal(JSON.parse(String((await ack)[0])).added[0].unavailable, true)
+      // The second DELETE can report busy only while the first awaits startup.
+      const deletes = [1, 2].map(() => fetch(base + '/api/projects/default', { method: 'DELETE', headers, signal }).then(r => r.json()))
+      assert.equal((await Promise.race(deletes)).error, 'project_busy')
+      const restored = once(socket, 'message', { signal })
+      ready.resolve()
+      assert.deepEqual((await Promise.all(deletes)).map(r => r.error).sort(), ['default_project_required', 'project_busy'])
+      const reset = JSON.parse(String((await restored)[0]))
+      assert.equal(reset.reason, 'project-restored')
+      assert.deepEqual(reset.topics, [topic])
+      assert.deepEqual(reset.unavailable, [])
+    } finally { ready.resolve(); socket?.close(); await (await starting).shutdown() }
   })
 })
 

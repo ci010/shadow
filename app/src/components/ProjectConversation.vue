@@ -56,7 +56,9 @@ const providers = computed(() => {
   for (const provider of catalog.value?.value.value?.providers ?? []) labels.set(provider.id, provider)
   return [...labels.values()]
 })
-const error = ref('')
+const configError = ref('')
+const selectionError = ref('')
+const error = computed(() => configError.value || selectionError.value)
 const loading = ref(false)
 let request: AbortController | undefined
 let previousDefault: string | undefined
@@ -66,9 +68,9 @@ provideModelSelection({
   effortsForModel: model => catalog.value?.value.value?.efforts.get(model),
   async loadCatalog(signal) { await catalog.value?.read(signal) },
   async select(model) {
-    if (!model.trim()) { error.value = t('Choose a model for this conversation.'); return }
+    if (!model.trim()) { selectionError.value = t('Choose a model for this conversation.'); return }
     current.value = model
-    error.value = ''
+    selectionError.value = ''
   },
 })
 async function load() {
@@ -77,11 +79,11 @@ async function load() {
   const controller = new AbortController()
   request = controller
   loading.value = true
-  error.value = ''
+  configError.value = selectionError.value = ''
   try {
     await client.load(controller.signal) // The subscription alone publishes configuration.
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : t('Could not load project models. Retry.')
+    if (!controller.signal.aborted) configError.value = cause instanceof Error ? cause.message : t('Could not load project models. Retry.')
   } finally { if (request === controller) loading.value = false }
 }
 function accept(config: ProjectConfig | undefined) {
@@ -92,6 +94,7 @@ function accept(config: ProjectConfig | undefined) {
     configuredProviders.value = []
     return
   }
+  configError.value = ''
   if (!current.value || current.value === previousDefault) current.value = config.agent.model
   previousDefault = config.agent.model
   defaultReasoning.value = configReasoning(config)

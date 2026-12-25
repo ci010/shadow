@@ -11,22 +11,9 @@ import { SqliteSessionStore } from '../sessions/session-store-sqlite.ts'
 import type { ProjectCatalog } from './catalog.ts'
 import type { WorkdirRefV2 } from '../sessions/locality.ts'
 import { isManagedWorkdir } from '../execution/managed-workdir.ts'
+import { assertStatesOwnership } from '../sessions/startup-state-snapshot.ts'
 
-/** Loading a Project never adopts an unowned or foreign session. */
-export async function assertSessionProjectOwnership(store: SessionStore, projectId: string): Promise<void> {
-  assertStatesOwnership(await store.listAllStates(), projectId)
-  for (const ref of await store.listArchiveReferences?.() ?? []) {
-    if (ref.projectId !== projectId) throw new Error('Archived session does not belong to project ' + projectId)
-  }
-}
-
-function assertStatesOwnership(states: Record<string, SessionState>, projectId: string): void {
-  for (const state of Object.values(states)) {
-    if (state.projectId !== projectId) {
-      throw new Error(`Session ${state.sessionId} does not belong to project ${projectId}`)
-    }
-  }
-}
+export { assertSessionProjectOwnership } from '../sessions/startup-state-snapshot.ts'
 
 export interface StartupOwnershipStates {
   jsonl?: Record<string, SessionState>

@@ -288,7 +288,6 @@ import { StartupTimings } from '../startup-timings.ts'
 import { cleanupTempFiles, workspacePath } from '../../utils/paths.ts'
 import { isCronEventPayload } from '../../cron/events.ts'
 import type { ProjectRuntime, ProjectRuntimeDependencies } from '../../projects/runtime.ts'
-import { assertSessionProjectOwnership } from '../../projects/session-ownership.ts'
 import { startupStateSnapshot } from '../../sessions/startup-state-snapshot.ts'
 import { EvalBridgeRuntime } from '../../script-runtime/bridge.ts'
 import { getProjectScope } from '../../projects/scope.ts'
@@ -841,7 +840,7 @@ export async function createProjectRuntime(
   cleanup.push(() => stats.close())
   cleanup.push(startupStates.close)
   cleanup.push(() => sessionStore.close?.())
-  await startup.measure('ownership', () => assertSessionProjectOwnership(sessionStore, project.id))
+  await startup.measure('ownership', () => startupStates.assertOwnership(project.id))
   // HTTP remains read-only/disabled for apply. The owner-only dynamic document
   // entry below is separate; constructors never classify, prepare or recover.
   // Epoch/history activation remains unsupported.
@@ -2724,8 +2723,6 @@ export async function createProjectRuntime(
     organizationController.start()
   })
   await ready
-  void sessions.listHistoryStates().then(states => stats.backfill(aliasStore, states, project.id))
-    .catch(error => console.error('[stats] Historical backfill failed', error))
   await cronService.ensureDefaultJob(REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_AUTOMATION)
   await cronService.ensureDefaultJob(SESSION_CLEANUP_DEFAULT_KEY, SESSION_CLEANUP_AUTOMATION)
   await cronService.ensureDefaultJob(WORK_DISPATCH_DEFAULT_KEY, WORK_DISPATCH_AUTOMATION)
@@ -2745,11 +2742,26 @@ export async function createProjectRuntime(
   events.registerManagedSource({ source: 'github', kind: 'custom', description: 'Explicit Project GitHub resource subscriptions' })
   github.start()
   a2a.validate()
-  void knowledgeSchedule.start().catch(error => console.error('[knowledge] Scheduled scan failed', error))
   // Local readiness must not wait for external platform authentication or networking.
   // Admission starts only after the session runtime can receive channel messages.
   await channels.startAll(app, { waitForConnections: false })
   sessions.startSessionFollowUps(id => cronService.hasSessionJob(id))
+  // Live stats writes and the maintenance timer are already wired. Only the
+  // historical walk and the initial due-date check compete with sibling boot.
+  const maintenance = {
+    stats: () => stats.backfill(aliasStore, () => sessions.listHistoryStates(), project.id),
+    knowledge: async () => {
+      try { await knowledgeSchedule.start() }
+      catch (error) {
+        if (!shutdownPromise || !(error instanceof Error && error.name === 'AbortError')) throw error
+      }
+    },
+  }
+  if (dependencies.deferStartupMaintenance) dependencies.deferStartupMaintenance(maintenance)
+  else {
+    void maintenance.stats().catch(error => console.error('[stats] Historical backfill failed', error))
+    void maintenance.knowledge().catch(error => console.error('[knowledge] Scheduled scan failed', error))
+  }
   startup.ready()
   console.info('[main] All services started')
   const taskbarWorking = () => {

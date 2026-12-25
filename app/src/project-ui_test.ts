@@ -63,6 +63,31 @@ function mountScript(t: TestContext, filename: string, props: Record<string, unk
 const settle = () => new Promise(resolve => setTimeout(resolve, 10))
 const config = (model: string) => ({ agent: { model, workspace: 'C:\\synthetic', temperature: .7 }, learning: {} })
 
+test('ProjectConversation accepts recovered defaults after a failed load without a third GET', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async (ms = 0) => { await new Promise(resolve => setImmediate(resolve)); t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async () => ++reads === 1
+    ? Response.json({ message: 'Not ready' }, { status: 503 }) : Response.json(config('restored')))
+  const observers: import('./live-client.ts').LiveObserver[] = []
+  const pool = { client: () => ({ subscribe(_topic: unknown, observer: import('./live-client.ts').LiveObserver) {
+    observers.push(observer); return { ready: async () => {}, close() {} }
+  } }) }
+  const state = mountScript(t, 'ProjectConversation.vue', {
+    apiBase: 'http://restore-fixture/projects/a/', projectId: 'a', projectName: 'A', sessionId: '', visible: true, selectedOwner: true,
+  }, undefined, { '../composables/useLiveClient.ts': { useLiveClientPool: () => pool } })
+  await tick()
+  assert.match(state().error, /503/)
+  for (const observer of observers) observer.reset('project-removed')
+  assert.ok(state().error)
+  for (const observer of observers) observer.reset('project-restored')
+  await tick(50); await tick()
+  assert.equal(state().current, 'restored')
+  assert.equal(state().error, '')
+  assert.equal(await state().prepareFirstMessage(new AbortController().signal), true)
+  assert.equal(reads, 2)
+})
+
 test('project deletion confirmation matches the captured name, prevents duplicates and retains failures for retry', async t => {
   const requests: Array<{ init?: RequestInit; finish: (value: unknown, status?: number) => void }> = []
   t.mock.method(globalThis, 'fetch', (_input: unknown, init?: RequestInit) => new Promise<Response>(resolve => {

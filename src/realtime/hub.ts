@@ -140,6 +140,8 @@ export class RealtimeHub {
   private journal: JournalEntry[] = []
   private journalBytes = 0
   private clients = new Set<Client>()
+  // Only promoted leases participate in reader lookup, inventory and fan-out.
+  private readonly pendingProjects = new Map<string, Project>()
   private projects = new Map<string, Project>()
   private closed = false
   private readonly encoder = new TextEncoder()
@@ -161,7 +163,8 @@ export class RealtimeHub {
       journalCount: 2048, journalBytes: 4 * 1024 * 1024,
       clientBytes: 8 * 1024 * 1024, heartbeatMs: 15_000, telemetryMs: 1000,
       diagnostic: (reason, timing) => console.warn(`[realtime] ${reason}${timing ? ` ${JSON.stringify(timing)}` : ''}`), ...options,
-      projectExists: options.projectExists ?? (id => this.projects.has(id)),
+      deferProjectReady: options.deferProjectReady ?? false,
+      projectExists: options.projectExists ?? (id => this.projects.has(id) || this.pendingProjects.has(id)),
     }
     for (const key of ['journalCount', 'journalBytes', 'clientBytes', 'heartbeatMs', 'telemetryMs'] as const) {
       if (!Number.isSafeInteger(this.options[key]) || this.options[key] < 1) throw new TypeError(`Invalid ${key}`)
@@ -182,6 +185,13 @@ export class RealtimeHub {
   }
 
   projectReady(projectId: string): void {
+    if (this.closed) return
+    if (this.options.deferProjectReady) {
+      const pending = this.pendingProjects.get(projectId)
+      if (!pending) return
+      this.pendingProjects.delete(projectId)
+      this.projects.set(projectId, pending)
+    }
     const project = this.projects.get(projectId)
     // Main's workdir online flags change when a runtime becomes available,
     // not when its publisher lease is registered. Other Projects get no reset.
@@ -194,14 +204,17 @@ export class RealtimeHub {
   }
 
   registerProject(projectId: string, telemetry?: RealtimeTelemetry, conversation?: Project['conversation'], presence?: Project['presence'], projection?: ProjectionReader, generation?: Project['generation']): RealtimePublisher & GenerationPublisher {
-    if (this.closed || !isRealtimeTopic({ kind: 'sessions', projectId }) || this.projects.has(projectId)) {
+    if (this.closed || !isRealtimeTopic({ kind: 'sessions', projectId }) || this.projects.has(projectId) || this.pendingProjects.has(projectId)) {
       throw new TypeError('Invalid or duplicate realtime project')
     }
     const project: Project = { telemetry, conversation, presence, projection, generation, tails: new Map(), watermarks: new Map() }
-    this.catalogMutation = ++this.mutation
-    this.projects.set(projectId, project)
-    for (const client of this.clients) {
-      if (client.topics.some(topic => topic.projectId === projectId)) client.refresh('project-restored', projectId)
+    if (this.options.deferProjectReady) this.pendingProjects.set(projectId, project)
+    else {
+      this.catalogMutation = ++this.mutation
+      this.projects.set(projectId, project)
+      for (const client of this.clients) {
+        if (client.topics.some(topic => topic.projectId === projectId)) client.refresh('project-restored', projectId)
+      }
     }
     const active = () => !this.closed && this.projects.get(projectId) === project
     return {
@@ -251,6 +264,10 @@ export class RealtimeHub {
         if (active()) this.publish({ kind: 'resources', projectId }, { event: 'invalidate', resource })
       },
       close: () => {
+        if (this.pendingProjects.get(projectId) === project) {
+          this.pendingProjects.delete(projectId)
+          return
+        }
         if (!active()) return
         this.catalogMutation = ++this.mutation
         this.projects.delete(projectId)
@@ -442,7 +459,7 @@ export class RealtimeHub {
     const active = new Map<string, { topic: RealtimeTopic; release(): void }>()
     const decoder = new TextDecoder()
     const projected = new Map<string, { revision: string; data: unknown }>()
-    const refreshing = new Set<string>()
+    const refreshing = new Map<string, Project>()
     const dirty = new Set<string>()
     const isProjection = (topic: RealtimeTopic): topic is ProjectionTopic => (projectionKinds as readonly string[]).includes(topic.kind)
     const projectionRetries = new Map<string, { attempt: number; timer?: ReturnType<typeof setTimeout> }>()
@@ -500,14 +517,17 @@ export class RealtimeHub {
     }
     const refreshProjection = async (topic: ProjectionTopic) => {
       const key = realtimeTopicKey(topic)
+      const lease = this.projects.get(topic.projectId)
+      if (!lease) return
       dirty.add(key)
-      if (refreshing.has(key) || updating || projectionRetries.get(key)?.timer !== undefined) return
-      refreshing.add(key)
+      if (refreshing.get(key) === lease || updating || projectionRetries.get(key)?.timer !== undefined) return
+      refreshing.set(key, lease)
       try {
         let conflicts = 0
         while (!ended && dirty.delete(key) && active.has(key)) {
           const result = await readProjection(topic)
           if (ended || !active.has(key) || !authorizeTopic(topic)) return
+          if (lease !== this.projects.get(topic.projectId)) return
           if (updating) { dirty.add(key); return }
           // An event can land between readProjection resolving and this await.
           if (!result || result.mutation !== this.projectionMutation(topic)) {
@@ -527,6 +547,9 @@ export class RealtimeHub {
           projected.set(key, next)
         }
       } catch (error) {
+        // Closing a lease already reset its topics. A late reader from that
+        // lease must not tear down the socket during the next startup.
+        if (lease !== this.projects.get(topic.projectId)) return
         if (error instanceof ProjectionChanged && !ended && active.has(key)) {
           // Retain the gap even if no more domain events are published; retry
           // this topic with capped backoff instead of spinning or closing WS.
@@ -538,7 +561,9 @@ export class RealtimeHub {
           this.diagnoseSocket('projection-update-failed')
           client.close(new Error('Realtime projection failed; reconnect and resnapshot'))
         }
-      } finally { refreshing.delete(key) }
+      } finally {
+        if (refreshing.get(key) === lease) refreshing.delete(key)
+      }
     }
 
     const send = (text: string) => {
@@ -562,9 +587,12 @@ export class RealtimeHub {
     }
     const availability = (projectId: string, reason: ResetReason, removed: boolean) => {
       const topics = [...active.values()].map(entry => entry.topic).filter(topic => topic.projectId === projectId)
+      const unavailable: RealtimeTopic[] = []
       for (const topic of topics) {
         const key = realtimeTopicKey(topic)
-        if (removed) remove(key)
+        const denied = reason === 'project-restored' && this.options.deferProjectReady && !authorizeTopic(topic)
+        if (denied || !this.projects.has(projectId)) unavailable.push(topic)
+        if (removed || denied) remove(key)
         else {
           const entry = active.get(key)!
           entry.release()
@@ -572,8 +600,7 @@ export class RealtimeHub {
         }
       }
       client.topics = [...active.values()].map(entry => entry.topic)
-      send(JSON.stringify({ type: 'topic-reset', cursor: this.cursor, topics, reason,
-        unavailable: this.projects.has(projectId) ? [] : topics }))
+      send(JSON.stringify({ type: 'topic-reset', cursor: this.cursor, topics, reason, unavailable }))
       // Restoration is followed by the client's explicit snapshot command.
       // Its failure stays on the per-topic ACK path rather than starting a
       // parallel potentially fatal push before it can ACK.
@@ -653,8 +680,10 @@ export class RealtimeHub {
         const projects = [...this.projects.values()]
         const ack: RealtimeSubscriptionAck = {
           type: 'subscribed', id: lastId, cursor: this.cursor, added: [], removed: [], rejected: [],
-          ...(projects.some(project => project.projection) ? { projectionSnapshots: true } : {}),
-          ...(projects.some(project => project.conversation) ? { conversationOpen: true } : {}),
+          // Main supports both snapshot commands before the first runtime
+          // registers. Clients need these flags to request them on restoration.
+          ...(this.options.deferProjectReady || projects.some(project => project.projection) ? { projectionSnapshots: true } : {}),
+          ...(this.options.deferProjectReady || projects.some(project => project.conversation) ? { conversationOpen: true } : {}),
           ...(projects.some(project => project.presence) ? { socketPresence: true } : {}),
         }
         const desired = new Map<string, typeof command.subscriptions[number]>()
@@ -664,12 +693,21 @@ export class RealtimeHub {
             ack.rejected.push(topic)
           } else desired.set(realtimeTopicKey(topic), entry)
         }
+        // A project can become ready while another project's read is pending.
+        // Pin missing leases for this command; new topics aren't addressable
+        // by topic-reset until the socket has received their membership ACK.
+        const waiting = new Set<string>()
+        if (this.options.deferProjectReady) for (const { topic } of desired.values()) {
+          if (topic.projectId && !this.projects.has(topic.projectId)) waiting.add(topic.projectId)
+        }
         const opening = new Set<string>()
         let conversationMutation = this.mutation
-        if ('conversations' in command && command.conversations) {
+        // Only a known, starting Project waits for restoration. Rejected opens
+        // still get their ordered error entry, without invoking a reader.
+        const topics = 'conversations' in command && command.conversations?.filter(topic => !waiting.has(topic.projectId))
+        if (topics && topics.length) {
           updating = true
           watchSubscription('conversation')
-          const topics = command.conversations
           // A stable journal interval avoids publishing an async snapshot on
           // the wrong side of an append, rollover, or activity notification.
           for (let attempt = 0; attempt < 3; attempt++) {
@@ -704,7 +742,7 @@ export class RealtimeHub {
         let unstableBatch = false
         const projectionReads: Array<{ topic: ProjectionTopic; value: { revision: string; data: unknown } }> = []
         const projectionTopics = [...desired].flatMap(([key, { topic, snapshot }]) =>
-          isProjection(topic) && (!active.has(key) || snapshot) ? [topic] : [])
+          isProjection(topic) && !waiting.has(topic.projectId) && (!active.has(key) || snapshot) ? [topic] : [])
         updating = true
         const timing = projectionTopics.length ? new ProjectionTiming() : undefined
         if (timing) watchSubscription('projection', timing)
@@ -757,9 +795,12 @@ export class RealtimeHub {
         clearSubscriptionTimer()
         if (ended) return
         if (!unstableBatch && ack.projections?.some(entry => entry.error)) this.diagnoseSocket('subscription-projection-failed')
-        for (const topic of projectionTopics) {
+        const recheck = this.options.deferProjectReady ? [...desired.values()].map(entry => entry.topic) : projectionTopics
+        for (const topic of recheck) {
           if (authorizeTopic(topic)) continue
-          desired.delete(realtimeTopicKey(topic))
+          const key = realtimeTopicKey(topic)
+          desired.delete(key)
+          opening.delete(key)
           ack.rejected.push(topic)
         }
         if (ack.projections) ack.projections = ack.projections.filter(entry => desired.has(realtimeTopicKey(entry.topic)))
@@ -767,17 +808,23 @@ export class RealtimeHub {
           ack.conversations = ack.conversations.map(({ topic }) => ({ topic, error: 'conversation_changed' }))
           opening.clear()
         }
+        if (this.options.deferProjectReady && ack.conversations) {
+          ack.conversations = ack.conversations.map(entry => desired.has(realtimeTopicKey(entry.topic))
+            ? entry : { topic: entry.topic, error: 'conversation_unavailable' })
+        }
         updating = false
         for (const [key, entry] of active) if (!desired.has(key)) {
           ack.removed.push(entry.topic)
           remove(key)
         }
+        const restored: RealtimeTopic[] = []
         const replayAfter = new Map<string, number>()
         for (const [key, { topic, cursor, conversation }] of desired) {
           if (conversation) client.conversationTopics!.add(key)
           if (active.has(key)) continue
           const { reason, after } = this.resume([topic], opening.has(key) || isProjection(topic) ? this.cursor : cursor)
-          const unavailable = topic.kind !== 'projects' && !this.projects.has(topic.projectId)
+          const unavailable = topic.kind !== 'projects' && (waiting.has(topic.projectId) || !this.projects.has(topic.projectId))
+          if (unavailable && this.projects.has(topic.projectId)) restored.push(topic)
           active.set(key, { topic, release: this.subscribeTelemetry(topic) })
           client.keys.add(key)
           ack.added.push({ topic, ...(reason ? { reason } : {}), ...(unavailable ? { unavailable: true } : {}) })
@@ -812,6 +859,8 @@ export class RealtimeHub {
         }
         ack.cursor = this.cursor
         if (!send(JSON.stringify(ack))) return
+        if (restored.length && !send(JSON.stringify({ type: 'topic-reset', reason: 'project-restored',
+          cursor: this.cursor, topics: restored, unavailable: [] }))) return
         // Include failed opens even on previously added topics: a capability
         // discovery ACK can precede observer initialization.
         const reconcile = new Set(ack.added.map(({ topic }) => realtimeTopicKey(topic)))
@@ -935,6 +984,7 @@ export class RealtimeHub {
     for (const project of this.projects.values()) {
       for (const tail of project.tails.values()) clearInterval(tail.timer)
     }
+    this.pendingProjects.clear()
     this.projects.clear()
     this.journal = []
     this.journalBytes = 0
@@ -942,6 +992,8 @@ export class RealtimeHub {
 }
 
 export interface RealtimeHubOptions {
+  /** Main starts serving catalog subscriptions before its runtime leases are ready. */
+  deferProjectReady?: boolean
   projectExists?: (projectId: string) => boolean
   journalCount?: number
   journalBytes?: number

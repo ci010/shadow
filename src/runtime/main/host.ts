@@ -37,7 +37,8 @@ import { appModelDefaultsPlugin } from '../../config/model-routes.ts'
 import { appWebSearchPlugin } from '../../config/web-search-routes.ts'
 import { projectPaths, projectBasePath } from '../../projects/contracts.ts'
 import { registerProjectGateway } from '../../projects/gateway.ts'
-import type { ProjectRuntime, ProjectRuntimeFactory } from '../../projects/runtime.ts'
+import type { ProjectRuntime, ProjectRuntimeFactory, ProjectStartupMaintenance } from '../../projects/runtime.ts'
+import { StartupMaintenanceQueue } from './startup-maintenance.ts'
 import { reserveRemoteSessionWorkdirs, type StartupOwnershipStates } from '../../projects/session-ownership.ts'
 import { OtelStore } from '../../otel/store.ts'
 import { initializeNodeTelemetry } from '../../otel/runtime.ts'
@@ -130,7 +131,7 @@ export async function startProjectHost(
 
   async function startHostServices(): Promise<MainRuntimeHandle> {
   const app = new Hono()
-  const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id) })
+  const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id), deferProjectReady: true })
   cleanup.push(() => realtimeHub.close())
   cleanup.push(catalog.observeProjects(() => realtimeHub.invalidateProjects()))
   const hostOtelStore = new OtelStore(appPaths.hostTelemetry)
@@ -192,6 +193,9 @@ export async function startProjectHost(
   const starts = new Map<string, Promise<void>>()
   const deletions = new Set<string>()
   let stopping = false
+  const maintenance = new StartupMaintenanceQueue(scope => !stopping && scopes.get(scope.projectId) === scope
+    && runtimes.has(scope.projectId) && !catalog.isDeleting(scope.projectId))
+  cleanup.push(() => maintenance.close())
   let activeConfig = config
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
@@ -296,6 +300,7 @@ export async function startProjectHost(
         onChanged: changed => runtimes.get(id)?.updateConfig(changed),
       })
       let runtime: ProjectRuntime | undefined
+      let deferred: ProjectStartupMaintenance | undefined
       try {
         const projectStartup = new StartupTimings('project', id)
         const projectConfig = await projectStartup.measure('config', () => store.init())
@@ -303,6 +308,7 @@ export async function startProjectHost(
           presence, deviceUsage,
           debugProjects: createProjectDebugBridge(scope, debugHost),
           startupSessionStates: startupStates,
+          deferStartupMaintenance: tasks => { deferred = tasks },
           project, home: paths.home, scope, catalog, configStore: store, diagnostics,
           mainCluster, copilotAuth, accountHome: hostHome, authorize, authorizeViewerCapture, realtimeHub,
           webClientDeviceName: request => directUi?.displayName(request),
@@ -317,7 +323,10 @@ export async function startProjectHost(
         stores.set(id, store)
         runtimes.set(id, runtime)
         failures.delete(id)
-        realtimeHub.projectReady(id)
+        // A DELETE may be waiting for this start. Keep the lease pending
+        // until that request either commits deletion or restores admission.
+        if (!deletions.has(id)) realtimeHub.projectReady(id)
+        if (deferred) maintenance.enqueue(scope, deferred)
       } catch (error) {
         if (runtime) await scope.run(() => runtime!.shutdown()).catch(cleanup => console.error(`[projects:${id}] Cleanup failed`, cleanup))
         scope.close()
@@ -414,13 +423,19 @@ export async function startProjectHost(
           const scope = scopes.get(id)
           // Revoke HTTP and A2A admission before draining the runtime.
           stores.delete(id)
+          if (scope) maintenance.remove(scope)
           if (runtime && scope) await scope.run(() => runtime.shutdown())
           runtimes.delete(id)
           scope?.close()
           scopes.delete(id)
           failures.delete(id)
         })
-      } finally { deletions.delete(id) }
+      } finally {
+        deletions.delete(id)
+        // A rejected deletion (e.g. Project busy) must not strand existing
+        // subscribers. projectReady only promotes a still-pending lease.
+        if (!stopping && runtimes.has(id) && !catalog.isDeleting(id)) realtimeHub.projectReady(id)
+      }
     },
     lookup: id => {
       const runtime = !deletions.has(id) && runtimes.get(id)
@@ -436,6 +451,7 @@ export async function startProjectHost(
   let shutdownPromise: Promise<void> | undefined
   shutdown = () => shutdownPromise ??= (async () => {
     stopping = true
+    maintenance.close()
     directUi?.close()
     realtimeHub.close()
     localControl.markStopping()
@@ -481,6 +497,7 @@ export async function startProjectHost(
     startupSessionStates.clear()
     localControl.markReady()
     startup.ready()
+    maintenance.open()
   } catch (error) {
     await shutdown().catch(cleanup => console.error('[projects] Host cleanup failed', cleanup))
     throw error

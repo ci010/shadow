@@ -601,3 +601,28 @@ test('automation resource notifications are project scoped and closed publisher 
     assert.equal(hub.cursor, cursor)
   } finally { await stream.cancel(); hub.close() }
 })
+
+test('deferred SSE does not read pending leases and shutdown discards unpromoted leases', async () => {
+  const hub = new RealtimeHub({ deferProjectReady: true })
+  let reads = 0
+  const register = (id: string) => hub.registerProject(id, undefined, undefined, undefined, undefined, () => { reads++; return undefined })
+  register('one')
+  const pending = register('two')
+  const stream = read(hub.connect([chat()], new AbortController().signal))
+  try {
+    assert.equal((await stream.next()).type, 'reset')
+    assert.deepEqual(await stream.next(), { type: 'unavailable', cursor: hub.cursor, topics: [chat()] })
+    assert.equal((await stream.next()).type, 'ready')
+    assert.equal(reads, 0)
+    const cursor = hub.cursor
+    hub.projectReady('one')
+    assert.deepEqual(await stream.next(), { type: 'reset', cursor, reason: 'project-restored' })
+    assert.equal((await stream.next()).type, 'ready')
+    assert.equal((await stream.next()).type, 'event')
+    assert.equal(reads, 1)
+  } finally { hub.close() }
+  hub.projectReady('two')
+  pending.invalidateSessions()
+  assert.equal((await stream.reader.read()).done, true)
+  assert.deepEqual(hub.stats, { clients: 0, projects: 0, journalCount: 0, journalBytes: 0 })
+})

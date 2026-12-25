@@ -67,3 +67,24 @@ test('failed shared reads are removed for retry', async () => {
   await assert.rejects(coalescedRead(request, 'failure', async () => { throw new Error('offline') }), /offline/)
   assert.equal(await coalescedRead(request, 'failure', async () => 'recovered'), 'recovered')
 })
+
+test('a config reader joining a dispatched retry does not schedule another GET', async t => {
+  const pool = { client: () => ({ subscribe: () => ({ ready: async () => {}, close() {} }) }) }
+  let reads = 0
+  const dispatched = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>()
+  const client = createProjectSettingsClient('http://fixture/projects/a', async () => {
+    if (++reads === 1) throw new Error('offline')
+    if (reads > 2) throw new Error('duplicate read')
+    dispatched.resolve()
+    return response.promise
+  }, pool)
+  t.after(client.release)
+  await assert.rejects(client.load(), /offline/)
+  const retry = client.load()
+  await dispatched.promise
+  const joined = client.load()
+  await new Promise(resolve => setImmediate(resolve))
+  response.resolve(Response.json(config('restored')))
+  for (const value of await Promise.all([retry, joined])) assert.equal(value.agent.model, 'restored')
+  assert.equal(reads, 2)
+})

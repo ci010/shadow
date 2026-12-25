@@ -10,7 +10,15 @@ import type { ProjectConfigStore } from './config-store.ts'
 import type { ProjectRecord } from './contracts.ts'
 import type { RealtimeHub } from '../realtime/hub.ts'
 
+/** Optional work that must never gate local readiness or session admission. */
+export interface ProjectStartupMaintenance {
+  stats(): Promise<void>
+  knowledge(): Promise<void>
+}
+
 export interface ProjectRuntimeDependencies {
+  /** Main admits these after initial boot. Standalone runtimes run them locally. */
+  deferStartupMaintenance?: (tasks: ProjectStartupMaintenance) => void
   presence?: import('../sessions/presence.ts').UserPresence
   deviceUsage?: (inventory: import('../cluster/node-inventory.ts').NodeInventoryResponse) => import('../cluster/node-inventory.ts').NodeInventoryResponse
   /** Single-use ownership scan, only during the initial host boot. */
