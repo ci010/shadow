@@ -2608,7 +2608,10 @@ Three internal mechanisms must not be conflated:
 1. **Bus:** in-memory typed notifications with immediate subscribers and bounded
    polling buffers/aggregators. A work queue exists only after `declareQueue`;
    composition explicitly declares `message.outbound` before publishing, preserving
-   FIFO messages sent before the channel consumer starts. Ordinary notification
+   FIFO messages sent before the channel consumer starts. The dispatcher drains
+   unaddressed `cron` events for fresh runs without attempting BOT delivery:
+   observers see them, but the run ID is not a recipient. Automation result
+   notifications follow their own routing. Ordinary notification
    topics never accumulate hidden consume buffers. Async/sync observer failures
    reach the error reporter; notification emission is not an input-acceptance API.
    Shutdown stops session producers, then drains the outbound dispatcher before

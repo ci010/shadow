@@ -75,3 +75,36 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`QQ dispatch f
     }
   })
 })
+
+test('fresh cron progress and replies remain observable without BOT delivery or failure receipts', async () => {
+  await withTempWorkspace(async workspace => {
+    const projectId = 'p', bus = new Bus()
+    const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, {} as SessionManager,
+      async () => assert.fail('No input'), {
+        projectId, instanceStore: new BotInstanceStore({ projectId, path: join(workspace, 'bots.json') }),
+      })
+    const observed: string[] = [], failed: string[] = [], attempted: string[] = []
+    bus.on('message.outbound', msg => { observed.push(msg.channel) })
+    bus.on('channel.delivery.failed', fact => { failed.push(fact.channel) })
+    const deliver = manager.deliver.bind(manager)
+    manager.deliver = msg => { attempted.push(msg.channel); return deliver(msg) }
+    try {
+      const cron = { channel: 'cron', chatId: 'run', content: 'internal' }
+      for (const event of ['tool_call', 'tool_result', 'response'] as const) {
+        bus.emit('message.outbound', { ...cron, event, done: event === 'response' })
+      }
+      await manager.startAll(new Hono())
+      const address = { projectId, botInstanceId: 'missing', conversationId: 'run', platform: 'discord' }
+      // Neither a conflicting address nor a missing source BOT is observer-only.
+      for (const channel of ['cron', 'discord']) {
+        bus.emit('message.outbound', { ...cron, channel, channelAddress: address, event: 'response', done: true })
+      }
+      await manager.stopAll()
+      assert.deepEqual(observed, ['cron', 'cron', 'cron', 'cron', 'discord'])
+      assert.deepEqual(attempted, ['cron', 'discord'])
+      assert.deepEqual(failed, ['cron', 'discord'])
+    } finally {
+      await manager.stopAll(); bus.stopAll()
+    }
+  })
+})
