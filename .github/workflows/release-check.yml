@@ -23,6 +23,9 @@ on:
       skip_linux:
         type: boolean
         default: false
+      skip_tests:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       target:
@@ -117,15 +120,18 @@ jobs:
           node scripts/download-agent-desktop.ts win32 x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native Windows release tests
+        if: ${{ !inputs.skip_tests }}
         run: pnpm test:release
       - name: Native process crash and recovery regressions
+        if: ${{ !inputs.skip_tests }}
         run: pnpm exec node --import tsx --test src/execution/processes/guardian_test.ts src/execution/shell-journal_test.ts src/sessions/session-recovery_test.ts
       - uses: ./.github/actions/build-aria2
-      - name: Package and verify shared application on Windows
+      - name: Package shared application on Windows
         run: pnpm desktop:package
       - name: Verify packaged application on Windows
+        if: ${{ !inputs.skip_tests }}
         run: pnpm test:packaged
-      - name: Upload verified Windows installer
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: shadow-windows-x64
@@ -168,27 +174,28 @@ jobs:
       - name: Prepare pinned official desktop CLI
         run: node scripts/download-agent-desktop.ts
       - name: Native macOS release tests
-        if: runner.os == 'macOS'
+        if: ${{ !inputs.skip_tests && runner.os == 'macOS' }}
         run: pnpm test:release
       - name: Native process crash and recovery regressions
+        if: ${{ !inputs.skip_tests }}
         run: pnpm exec node --import tsx --test src/execution/processes/guardian_test.ts src/execution/shell-journal_test.ts src/sessions/session-recovery_test.ts
       - name: Native Linux release tests
-        if: runner.os == 'Linux'
+        if: ${{ !inputs.skip_tests && runner.os == 'Linux' }}
         run: xvfb-run --auto-servernum pnpm test:release
       - uses: ./.github/actions/build-aria2
-      - name: Package and verify shared application on macOS
+      - name: Package shared application on macOS
         if: runner.os == 'macOS'
         run: pnpm desktop:package
-      - name: Package and verify shared application on Linux
+      - name: Package shared application on Linux
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum pnpm desktop:package
       - name: Verify packaged application on macOS
-        if: runner.os == 'macOS'
+        if: ${{ !inputs.skip_tests && runner.os == 'macOS' }}
         run: pnpm test:packaged
       - name: Verify packaged application on Linux
-        if: runner.os == 'Linux'
+        if: ${{ !inputs.skip_tests && runner.os == 'Linux' }}
         run: xvfb-run --auto-servernum pnpm test:packaged
-      - name: Upload verified portable application
+      - name: Upload portable application
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

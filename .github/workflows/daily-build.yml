@@ -53,3 +53,4 @@ jobs:
     with:
       target: desktop
       skip_linux: true
+      skip_tests: true

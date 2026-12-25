@@ -639,9 +639,11 @@ packaging. Failed builds do not advance the successful baseline and are retried
 on the next scheduled/manual run. This is commit-based, not a 24-hour timestamp
 filter, so changes are not lost when a scheduled run is delayed or missed.
 
-Daily builds reuse the release-check workflow's shared preparation, native tests,
-packaging and packaged-application checks, for Windows x64, macOS arm64 and macOS
-x64 only. Normal release checks retain Linux/mobile coverage. Download the
+Daily builds reuse shared typechecking, compilation and native packaging for
+Windows x64, macOS arm64 and macOS x64. They skip native release tests, recovery
+regressions and packaged-application tests. A successful daily build means the
+packages were built and uploaded, not runtime-tested. Normal release checks
+retain all tests and Linux/mobile coverage. Download the
 `shadow-windows-x64`, `shadow-macos-arm64` and `shadow-macos-x64` artifacts from
 the daily run; installers are retained for 14 days. These are unsigned development
 builds (macOS uses ad-hoc signing, without notarization), not published GitHub
