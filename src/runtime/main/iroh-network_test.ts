@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ConfigSchema } from '../../config/schema.ts'
+import { FolderRegistry } from '../../folders/registry.ts'
+import { startProjectHost } from './host.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { Hono } from 'hono'
@@ -99,3 +105,113 @@ test('corrupt Iroh settings stay visible and cannot mint a replacement identity'
   assert.equal(await readFile(path, 'utf8'), '{')
   assert.equal(keyStore.keys.size, 0)
 })
+
+for (const outcome of ['restore', 'failure', 'shutdown'] as const) {
+  test(`local Project readiness is independent of a blocked Iroh key store: ${outcome}`, { timeout: 15_000 }, async t => {
+    const { root, workspace } = await folderFixture(t)
+    const keys = store()
+    const provision = await start(root, keys)
+    let original: string
+    try {
+      const grant = await provision.put({ enabled: true })
+      assert.equal(grant.status, 200)
+      original = (await grant.json()).endpointId
+    } finally { await provision.close() }
+    const configPath = join(root, 'iroh-network.v1.json')
+    const saved = await readFile(configPath, 'utf8')
+    const address = '127.0.0.1'
+    const reservation = createServer().listen(0, address)
+    await once(reservation, 'listening')
+    const addr = reservation.address()
+    assert(addr && typeof addr !== 'string')
+    await new Promise<void>(resolve => reservation.close(() => resolve()))
+    const launchCredential = 'synthetic-iroh-host-restore'
+    const entered = Promise.withResolvers<AbortSignal>()
+    const release = Promise.withResolvers<void>()
+    const projectStopped = Promise.withResolvers<void>()
+    let reads = 0, writes = 0, drained = false
+    const starting = startProjectHost(ConfigSchema.parse({ agent: { workspace }, channels: {}, mcp: {} }), {
+      clusterSnapshotPath: join(root, 'registry.v1.json'), localExecutor: false,
+      gateway: { launchCredential, host: address, port: addr.port },
+      iroh: { host: address, keyStore: {
+        providerId: keys.providerId,
+        async load(key, signal) {
+          reads++
+          entered.resolve(signal)
+          // Simulate a platform helper that takes time to exit after cancellation.
+          try {
+            await release.promise
+            if (outcome === 'failure') throw new Error('Synthetic store unavailable')
+            return await keys.load(key)
+          } finally { drained = true }
+        },
+        async save() { writes++; throw new Error('Unexpected key creation') },
+      } },
+    }, async (_, deps) => {
+      const lease = deps.realtimeHub!.registerProject(deps.project.id)
+      return { app: new Hono().get('/api/fixture', c => c.json({ ok: true })),
+        folders: new FolderRegistry(deps.home), ready: Promise.resolve(),
+        updateConfig() {}, async shutdown() { lease.close(); projectStopped.resolve() } }
+    })
+    const timeout = AbortSignal.timeout(8000)
+    const request = (path: string, method = 'GET', body?: unknown) => fetch(`http://${address}:${addr.port}${path}`, {
+      headers: { authorization: `Bearer ${launchCredential}`, 'content-type': 'application/json' },
+      signal: timeout, method, body: JSON.stringify(body),
+    })
+    const status = async () => {
+      const response = await request(route)
+      assert.equal(response.status, 200)
+      return response.json() as Promise<{ enabled: boolean; state: string; endpointId: string; addresses: string[] }>
+    }
+    // Release on a failed readiness barrier too, so a regression cannot strand the host.
+    timeout.addEventListener('abort', () => release.resolve(), { once: true })
+    try {
+      const [host, keySignal] = await Promise.all([starting, entered.promise])
+      await host.ready
+      assert.equal((await request('/local/v1/readiness')).status, 200)
+      assert.deepEqual(await (await request('/projects/default/api/fixture')).json(), { ok: true })
+      const pending = await status()
+      assert.equal(pending.state, 'starting')
+      assert.equal(pending.enabled, true)
+      assert.deepEqual(pending.addresses, [])
+      assert.equal(pending.endpointId, original)
+      assert.equal((await request('/pair/v2/offers', 'POST')).status, 503)
+      const conflict = await request(route, 'PUT', { enabled: false })
+      assert.equal(conflict.status, 409)
+      assert.deepEqual(await conflict.json(), { error: 'iroh_starting' })
+      assert.equal(drained, false)
+      if (outcome === 'shutdown') {
+        let stopped = false
+        const stopping = host.shutdown()
+        assert.equal(host.shutdown(), stopping)
+        const shutdown = stopping.then(() => { stopped = true })
+        assert.equal(keySignal.aborted, true)
+        await projectStopped.promise
+        assert.equal(drained, false, 'the Project must close before the key helper exits')
+        assert.equal((await request('/projects/default/api/fixture')).status, 503)
+        assert.equal(stopped, false)
+        release.resolve()
+        await shutdown
+        assert.equal(drained, true)
+        assert.equal(await readFile(configPath, 'utf8'), saved)
+      } else {
+        release.resolve()
+        let current = await status()
+        while (current.state === 'starting') {
+          await delay(10, undefined, { signal: timeout })
+          current = await status()
+        }
+        assert.equal(current.state, outcome === 'restore' ? 'listening' : 'error')
+        assert.equal(current.endpointId, original)
+        assert.equal((await request('/pair/v2/offers', 'POST')).status, outcome === 'restore' ? 201 : 503)
+        assert.equal((await request('/local/v1/readiness')).status, 200)
+        if (outcome === 'failure') assert.equal(await readFile(configPath, 'utf8'), saved)
+      }
+      assert.equal(reads, 1)
+      assert.equal(writes, 0)
+    } finally {
+      release.resolve()
+      await (await starting).shutdown()
+    }
+  })
+}

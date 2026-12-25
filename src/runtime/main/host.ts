@@ -459,11 +459,12 @@ export async function startProjectHost(
       }
     },
     lookup: id => {
-      const runtime = !deletions.has(id) && runtimes.get(id)
+      const runtime = !stopping && !deletions.has(id) && runtimes.get(id)
       const scope = scopes.get(id)
       return runtime && scope ? { app: runtime.app, run: callback => scope.run(callback) } : undefined
     },
-    status: id => catalog.isDeleting(id) ? { state: 'failed', error: 'Deletion is pending. Retry deleting this project.' }
+    status: id => stopping ? { state: 'failed', error: 'Project host is stopping.' }
+      : catalog.isDeleting(id) ? { state: 'failed', error: 'Deletion is pending. Retry deleting this project.' }
       : runtimes.has(id) ? { state: 'ready' } : failures.has(id)
       ? { state: 'failed', error: failures.get(id) } : { state: 'starting' },
   })
@@ -483,6 +484,9 @@ export async function startProjectHost(
         else errors.push(error)
       }
     }
+    // Cancel now. A native bind may still be draining, but it must not hold
+    // Project teardown open. Join before closing the shared cluster below.
+    const irohClosed = clean(() => iroh.shutdown())
     await clean(() => mobileAccess.shutdown())
     await clean(() => Promise.allSettled(starts.values()))
     for (const [id, runtime] of runtimes) {
@@ -493,8 +497,8 @@ export async function startProjectHost(
     runtimes.clear()
     stores.clear()
     await clean(() => providerSetup.dispose())
-    await clean(() => iroh.shutdown())
     await clean(() => network.shutdown())
+    await irohClosed
     await clean(() => mainCluster.closeNodeConnections())
     await clean(() => businessGateway.shutdown())
     await clean(stopInbox)
@@ -504,8 +508,10 @@ export async function startProjectHost(
     if (errors.length) throw new AggregateError(errors, 'Main shutdown failed')
   })()
   try {
-    await iroh.init(mainCluster)
     await startup.measure('gateway', () => businessGateway.ready)
+    // Restore only after the gateway can serve, but do not delay local Projects
+    // or desktop Ready on optional key storage and UDP binding.
+    void iroh.init(mainCluster)
     await mobileAccess.init()
     await startup.measure('projects', async () => {
       // Bound disk/watcher pressure while avoiding one slow Project delaying every other start.

@@ -12,7 +12,7 @@ const sourceHeader = z.object({
 }).strict()
 
 const deviceLocation = z.object({ nodeId: z.string().min(1).max(512), path: z.string().max(4096) }).strict()
-const deviceItem = deviceLocation.extend({ key: sourceHeader.shape.sourceKey, partial: z.boolean().optional() })
+const deviceItem = deviceLocation.extend({ key: sourceHeader.shape.sourceKey, partial: z.boolean().optional(), workspace: z.boolean().optional() })
 const deviceAction = z.discriminatedUnion('action', [
   deviceLocation.extend({ action: z.literal('scan') }),
   deviceItem.extend({ action: z.literal('preview') }),
@@ -87,7 +87,7 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
         return c.json(result)
       }
       return c.json(await service.fromDevice(input.nodeId, input.path, input.key, signal,
-        input.action === 'import' ? input : undefined, authorize, input.partial))
+        input.action === 'import' ? input : undefined, authorize, input))
     } catch (error) { return failure(c, error) }
   })
   routes.get('/:id/line', c => {

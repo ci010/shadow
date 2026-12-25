@@ -89,6 +89,8 @@ export class MainIrohNetwork {
   private invalid = false
   private failed = false
   private stopped = false
+  private startup?: Promise<void>
+  private starting = true
   private operation: Promise<unknown> = Promise.resolve()
   private readonly peers = new Map<Connection, string>()
   private readonly sockets = new Map<number, { socket: Socket; connection: Connection }>()
@@ -160,16 +162,39 @@ export class MainIrohNetwork {
     } finally { await rm(tmp, { force: true }) }
   }
 
-  async init(cluster: MainCluster) {
+  /** Reserve the whole restore, including the initial file read, in the same
+   * lane as writes and shutdown. Main does not join this promise at startup. */
+  init(cluster: MainCluster): Promise<void> {
+    if (this.startup) return this.startup
+    if (this.stopped) return Promise.resolve()
     this.cluster = cluster
-    try { this.settings = parseConfig(JSON.parse(await readFile(this.file, 'utf8'))) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.invalid = true
-    }
-    if (this.settings && (this.settings.enabled || this.settings.relay)) {
-      await this.serial(() => this.activate(this.settings!)).catch(() => { this.failed = true })
-    }
-    this.timer = setInterval(() => this.refresh(), 5000).unref()
+    const start = performance.now()
+    this.startup = this.serial(async () => {
+      const signal = this.lifetime.signal
+      try {
+        this.settings = parseConfig(JSON.parse(await readFile(this.file, { encoding: 'utf8', signal })))
+      } catch (error) {
+        if (!signal.aborted && (error as NodeJS.ErrnoException).code !== 'ENOENT') this.invalid = true
+      }
+      if (signal.aborted) return
+      // Disabled listeners may still need to reconcile a withdrawn relay roster.
+      if (this.settings && (this.settings.enabled || this.settings.relay)) {
+        try { await this.activate(this.settings) }
+        catch { if (!signal.aborted) this.failed = true }
+      }
+      if (signal.aborted) return
+      this.starting = false
+      this.timer = setInterval(() => this.refresh(), 5000).unref()
+      if (this.invalid || this.failed || this.runtime || this.suspended) {
+        const state = this.invalid || this.failed ? 'error' : this.runtime ? 'listening' : 'disabled'
+        console.info('[iroh] ' + JSON.stringify({ phase: 'restore', state, durationMs: Math.round(performance.now() - start) }))
+      }
+    }).catch(() => {
+      // A detached startup must never leave the settings UI stuck in starting.
+      this.starting = false
+      if (!this.stopped) this.failed = true
+    })
+    return this.startup
   }
 
   private refresh() {
@@ -230,6 +255,7 @@ export class MainIrohNetwork {
         relayError = true
       }
     }
+    signal.throwIfAborted()
     if (!settings.enabled) {
       if (relay) {
         this.suspended = createDeviceController({ mainId: settings.id, addresses: () => [], relay })
@@ -262,6 +288,9 @@ export class MainIrohNetwork {
       stopDiscovery = startDiscovery(ep)
       signal.throwIfAborted()
       await this.save(next)
+      // Shutdown may have begun during the atomic file write. Never attach a
+      // new controller, submit a roster or publish a listener after cancellation.
+      this.lifetime.signal.throwIfAborted()
       const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: this.attemptedHost, relayBound: !!relay, relayError }
       controller.attach(this.cluster!)
       this.runtime = active
@@ -425,7 +454,9 @@ export class MainIrohNetwork {
     const relay = this.settings?.relay
     const online = active?.endpoint.homeRelayStatus().some(s => s.isConnected)
     const failed = active?.relayError || ['conflict', 'retrying'].includes(active?.controller.status ?? '')
-    return { enabled: !!this.settings?.enabled, state: active ? 'listening' : this.invalid || this.failed ? 'error' : 'disabled',
+    const state = this.stopped ? 'disabled' : this.starting ? 'starting' : active ? 'listening'
+      : this.invalid || this.failed ? 'error' : 'disabled'
+    return { enabled: !!this.settings?.enabled, state,
       endpointId: this.settings?.id, addresses: this.target()?.addresses ?? [], relayUrl: relay?.url, peers,
       relayState: !active || !relay ? 'disabled' : failed ? 'error' : online ? 'online' : 'connecting',
       ...(this.invalid || this.failed ? { error: 'iroh_network_unavailable' } : {}) }
@@ -448,6 +479,10 @@ export class MainIrohNetwork {
       app.put(path, bodyLimit({ maxSize: 2048, onError: c => c.json({ error: 'body_too_large' }, 413) }), async c => {
         c.header('Cache-Control', 'no-store')
         if (!await this.options.owner(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)
+        if (this.starting && !this.stopped) {
+          c.header('Retry-After', '1')
+          return c.json({ error: 'iroh_starting' }, 409)
+        }
         if (c.req.header('content-type')?.split(';')[0] !== 'application/json') return c.json({ error: 'json_required' }, 415)
         try {
           const input: unknown = await c.req.json()

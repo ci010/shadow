@@ -1,4 +1,4 @@
-/** node --import tsx scripts/iroh-acceptance.ts local [seconds]
+/** node --import tsx scripts/iroh-acceptance.ts local [seconds] [--restart | --reconnect]
  * Or run main <private IPv4> [seconds] first. Via a trusted channel, set its
  * printed IROH_ACCEPT_MAIN on child <private IPv4> [seconds], then copy only
  * Child's public ID to Main's printed child.txt. Require PASS on both hosts.
@@ -22,7 +22,11 @@ import { parseIrohInvitation } from '../src/network/iroh/admission.ts'
 const loopback = '127.0.0.1'
 const origin = 'http://127.0.0.1:5273'
 const nodeId = 'iroh-acceptance-child', workdirId = 'acceptance-only'
-const [mode, address, timeout] = process.argv.slice(2)
+const [mode, address, timeout] = process.argv.slice(2).filter(arg => !arg.startsWith('--'))
+// Local only: keep the Project unpublished until the retained WS observes it unavailable.
+const restart = process.argv.includes('--restart') ? {
+  sessionId: '', release: Promise.withResolvers<void>(),
+} : undefined
 const host = mode === 'local' ? loopback : address
 const seconds = Number((mode === 'local' ? address : timeout) ?? 240)
 const longIdle = mode !== 'child' && process.argv.includes('--long-idle')
@@ -142,15 +146,29 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
   await writeFile(configPath, JSON.stringify(raw))
   const port = await freePort(), launchCredential = randomUUID()
   const json = api(`http://${loopback}:${port}`, `Bearer ${launchCredential}`)
-  const runtime = await startMainRuntime(ConfigSchema.parse(raw), { configPath, localNodeId: 'acceptance-main',
+  const options = { configPath, localNodeId: 'acceptance-main',
     clusterSnapshotPath: join(root, 'devices', 'registry.v1.json'), gateway: { host: loopback, port, launchCredential },
-    iroh: { keyStore: await store(join(root, 'devices')), host } })
-  const stop = () => runtime.shutdown()
+    iroh: { keyStore: await store(join(root, 'devices')), host } }
+  let currentHost = startMainRuntime(ConfigSchema.parse(raw), options)
+  const runtime = await currentHost
+  const stop = async () => {
+    restart?.release.resolve()
+    await (await currentHost).shutdown()
+  }
+  type State = { state: string; endpointId: string; addresses: string[] }
+  const settledNetwork = (expected: 'disabled' | 'listening') => until(async () => {
+    const state = await json<State>('/nodes/v1/iroh')
+    if (state.state === 'starting') return
+    assert.equal(state.state, expected)
+    return state
+  })
   shutdowns.add(stop)
   try {
     await runtime.ready
+    await settledNetwork('disabled')
     log('[main] enable Iroh')
-    const encrypted = await json<{ endpointId: string }>('/nodes/v1/iroh', 'PUT', { enabled: true })
+    await json('/nodes/v1/iroh', 'PUT', { enabled: true })
+    const encrypted = await settledNetwork('listening')
     if (mode === 'local') await exerciseUpgrade(root, json, encrypted.endpointId)
     log('[main] issue v2 offer')
     const { invitation } = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
@@ -202,32 +220,49 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
       const again = await json<{ content: string }>(`${project}/sessions/${encodeURIComponent(created.sessionId)}/preview?path=ready.txt`)
       assert.equal(again.content, preview.content)
     }
+    if (restart) restart.sessionId = created.sessionId
     const barrier = await conn.openBi()
-    await send(barrier, reconnect ? 'reconnect' : 'read-verified')
+    await send(barrier, restart || reconnect ? 'reconnect' : 'read-verified')
     assert.equal(await receive(barrier, 16), 'still-online')
-    if (reconnect) {
-      type State = { endpointId: string; addresses: string[] }
-      const initial = await json<State>('/nodes/v1/iroh')
-      await json('/nodes/v1/iroh', 'PUT', { enabled: false })
+    if (restart || reconnect) {
+      const initial = await settledNetwork('listening')
+      if (restart) await runtime.shutdown()
+      else await json('/nodes/v1/iroh', 'PUT', { enabled: false })
       const offline = await conn.acceptBi()
       assert.equal(await receive(offline, 16), 'offline')
-      assert.notEqual((await node())?.connection, 'connected')
-      // Leave Main down through the first LAN lookup. The separate fixture
-      // channel supplies neither the new UDP port nor a replacement invitation.
-      await delay(2000)
+      if (!restart) {
+        assert.notEqual((await node())?.connection, 'connected')
+        // Listener-only case: leave Main down through the first LAN lookup.
+        await delay(2000)
+      }
       const start = performance.now()
-      const resumed = await json<State>('/nodes/v1/iroh', 'PUT', { enabled: true })
-      assert.equal(resumed.endpointId, initial.endpointId)
       const alive = setInterval(() => {
         try { conn.sendDatagram(Buffer.from([0])) } catch { clearInterval(alive) }
       }, 5000)
       try {
+        if (restart) {
+          log('[main] restarting isolated host; waiting for live subscription during Project startup')
+          const { startProjectHost } = await import('../src/runtime/main/host.ts')
+          const { createProjectRuntime } = await import('../src/runtime/main/project-runtime.ts')
+          // startMainRuntime already initialized process networking. Rebuild the entire
+          // host with the production factory, gating only publication of Project.ready.
+          const gatewayReady = Promise.withResolvers<void>()
+          currentHost = startProjectHost(ConfigSchema.parse(raw), options, async (config, deps) => {
+            gatewayReady.resolve()
+            const project = await createProjectRuntime(config, deps)
+            return { ...project, ready: project.ready.then(() => restart.release.promise) }
+          })
+          await Promise.race([gatewayReady.promise, currentHost])
+        } else await json('/nodes/v1/iroh', 'PUT', { enabled: true })
+        const resumed = await settledNetwork('listening')
+        assert.equal(resumed.endpointId, initial.endpointId)
+        await (await currentHost).ready
         await send(offline, 'enabled')
         const online = await conn.acceptBi()
         assert.equal(await receive(online, 16), 'rejoined')
         await until(async () => (await node())?.workdirs.find(w => w.online && w.workdirId === workdirId))
         const again = await json<{ content: string }>(`${project}/sessions/${encodeURIComponent(created.sessionId)}/preview?path=ready.txt`)
-        assert.equal(again.content, preview.content)
+        assert.equal(again.content, restart ? `restarted:${fingerprint}` : preview.content)
         assert.equal((await transportState()).peers[nodeId]?.path, 'direct')
         log('[main] original session read after reconnect', { changedPort: resumed.addresses[0] !== initial.addresses[0], ms: Math.round(performance.now() - start) })
         await send(online, 'verified')
@@ -263,6 +298,95 @@ class Desktop extends EventEmitter {
     const reply = once(this, String(id))
     this.emit('message', { type: 'shadow-child-control-v1', id, operation })
     return (await reply)[0]
+  }
+}
+
+// No manual refresh or HTTP snapshot fallback: the original observers must receive
+// all three read models again on the socket that saw the unavailable Project.
+async function observeRestart(base: string, desktop: Desktop, fixture: NonNullable<typeof restart>) {
+  const { createLiveClient } = await import('../app/src/live-client.ts')
+  const { parseSessionActivitySnapshot } = await import('../src/sessions/activity-snapshot.ts')
+  const projectId = 'default', sessionId = fixture.sessionId
+  assert(sessionId)
+  let generation = 0, unavailable = 0, restored = 0, failed = false
+  let chat = 0, navigation = 0, activity = 0
+  let closed: Promise<void> | undefined
+  const client = createLiveClient(base, {
+    async ticket(url, signal) {
+      assert.equal(url, base + '/api/live/ws')
+      const grant = await desktop.request<string>('grant')
+      if (!grant) return
+      const response = await fetch(url, { method: 'POST', signal, redirect: 'error',
+        headers: { Authorization: `ShadowDevice ${grant}`, Origin: origin } })
+      if (!response.ok) { await response.body?.cancel(); return }
+      const { protocol, proof } = await response.json()
+      return [protocol, proof]
+    },
+    socket(url, protocols) {
+      assert.equal(url, base.replace('http:', 'ws:') + '/api/live/ws')
+      const socket = new WebSocket(url, protocols, { origin, handshakeTimeout: 10_000 })
+      socket.on('error', () => {})
+      socket.once('open', () => {
+        generation++
+        closed = new Promise(resolve => socket.once('close', () => resolve()))
+      })
+      // ws implements the browser event subset consumed by createLiveClient;
+      // its own typings narrow addEventListener to the four WS event names.
+      return socket as unknown as globalThis.WebSocket
+    },
+    status({ phase }) { if (phase === 'error') failed = true },
+  })
+  const dispose = async () => client.dispose()
+  shutdowns.add(dispose)
+  const observer = { event() {}, reset() {} }
+  await client.subscribe({ kind: 'projects' }, observer).ready()
+  assert(client.canOpenConversation())
+  client.subscribe({ kind: 'sessions', projectId }, { ...observer, reset(reason) {
+    if (generation > 1 && reason === 'project-removed') {
+      unavailable = generation
+      log('[child] retained subscription observed unavailable Project')
+      fixture.release.resolve()
+    }
+    if (reason === 'project-restored') {
+      // No cached or partial snapshots may satisfy the post-restore checks.
+      assert(chat === 1 && navigation === 1 && activity === 1 && !failed)
+      restored = generation
+    }
+  } })
+  client.subscribe({ kind: 'session-summary', projectId, scope: 'navigation' }, { ...observer, projectionSnapshot(snapshot) {
+    const { data } = snapshot as { data: { sessions: { sessionId: string }[] } }
+    assert(data.sessions.some(row => row.sessionId === sessionId))
+    navigation = generation
+  } })
+  client.subscribe({ kind: 'session-stages', projectId }, { ...observer, projectionSnapshot(snapshot) {
+    parseSessionActivitySnapshot((snapshot as { data: unknown }).data)
+    activity = generation
+  } })
+  client.subscribe({ kind: 'chat', projectId, sessionId }, { ...observer, conversationSnapshot(snapshot) {
+    const { details, chat: view } = snapshot as { details: { sessionId: string }; chat: { history: unknown[] } }
+    assert.equal(details.sessionId, sessionId)
+    assert(Array.isArray(view.history))
+    chat = generation
+  }, conversationRefreshFailed() { failed = true } })
+  const complete = () => until(async () => {
+    assert(!failed)
+    if (generation && chat === generation && navigation === generation && activity === generation) return generation
+  })
+  assert.equal(await complete(), 1)
+  log('[child] chat, navigation and activity subscribed')
+  return {
+    async restored() {
+      const current = await complete()
+      assert(current === 2 && current === unavailable && restored === current)
+      log('[child] chat, navigation and activity automatically restored on the same replacement WS')
+    },
+    async revoked() {
+      assert(closed)
+      await closed
+      assert.equal(generation, 2)
+      await dispose()
+      shutdowns.delete(dispose)
+    },
   }
 }
 
@@ -369,6 +493,7 @@ async function child(root: string, ep: Endpoint, destination: string) {
       await json('/api/projects')
       assert.equal((await status()).connection, 'connected')
       assert.equal(live.readyState, WebSocket.OPEN)
+      const subscriptions = restart && await observeRestart(base, desktopChannel, restart)
       await send(barrier, 'still-online')
       await closed
       await until(async () => (await status()).connection !== 'connected' ? true : undefined)
@@ -385,12 +510,17 @@ async function child(root: string, ep: Endpoint, destination: string) {
         await api(base, lastGrant)('/api/projects')
         // Check old authorization against a live, reconnected gateway, not a timeout.
         await json('/api/projects', 'GET', undefined, 401)
+        if (subscriptions) {
+          await subscriptions.restored()
+          await writeFile(join(rootPath, 'ready.txt'), `restarted:${identity.deviceIdentityFingerprint}`)
+        }
         const online = await conn.openBi()
         await send(online, 'rejoined')
         assert.equal(await receive(online, 16), 'verified')
         log('[child] reconnected; renewed grant works and old grant was refused')
         await until(async () => (await status()).connection !== 'connected' ? true : undefined)
       }
+      await subscriptions?.revoked()
       const response = await fetch(base + '/api/projects', { headers: { Authorization: lastGrant }, signal: AbortSignal.timeout(8000), redirect: 'error' })
         .catch(error => { if (error instanceof TypeError && error.message === 'fetch failed') return null; throw error })
       assert(response === null || response.status === 401 || response.status === 403)
@@ -441,8 +571,9 @@ async function run(root: string) {
 async function cli() {
   const lan = Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && privateHost(i.address))
   if (!['main', 'child', 'local'].includes(mode) || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800 ||
+    (restart && (mode !== 'local' || reconnect || dpapi)) ||
     (mode !== 'local' && !lan.some(i => i?.address === host)) || (mode === 'child' && (!target || lanHost() !== host))) {
-    log('Usage: local [seconds] | main <local private IPv4> [seconds] | child <default LAN IPv4> [seconds] with IROH_ACCEPT_MAIN')
+    log('Usage: local [seconds] [--restart | --reconnect] | main <local private IPv4> [seconds] [--reconnect] | child <default LAN IPv4> [seconds] with IROH_ACCEPT_MAIN')
     process.exit(2)
   }
   const root = await mkdtemp(join(await realpath(tmpdir()), 'shadow-iroh-acceptance-'))

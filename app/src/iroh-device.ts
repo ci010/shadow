@@ -48,7 +48,7 @@ export function decodeIrohInvitation(text: string) {
 
 export interface IrohStatus {
   enabled: boolean
-  state: 'disabled' | 'listening' | 'error'
+  state: 'disabled' | 'starting' | 'listening' | 'error'
   endpointId?: string
   addresses: string[]
   relayUrl?: string
@@ -60,7 +60,7 @@ export interface IrohSettings { enabled: boolean; relayUrl?: string | null; admi
 
 export function parseIrohStatus(value: unknown): IrohStatus {
   if (!record(value) || typeof value.enabled !== 'boolean'
-    || (value.state !== 'disabled' && value.state !== 'listening' && value.state !== 'error')
+    || (value.state !== 'disabled' && value.state !== 'starting' && value.state !== 'listening' && value.state !== 'error')
     || (value.relayState !== 'disabled' && value.relayState !== 'connecting' && value.relayState !== 'online' && value.relayState !== 'error')
     || (value.endpointId !== undefined && !endpoint(value.endpointId)) || !lanAddresses(value.addresses)
     || (value.relayUrl !== undefined && !relayOrigin(value.relayUrl)) || !record(value.peers)

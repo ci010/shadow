@@ -5,13 +5,14 @@
       <div class="access-label">
         <h2 id="device-pairing-title">{{ accessDenied ? t('Device pairing needs desktop access') : t('Pair a Child device') }}</h2>
         <template v-if="iroh">
-          <template v-if="iroh.state === 'listening'">
+          <p v-if="irohStarting" role="status">{{ t('Main is restoring encrypted connection settings…') }}</p>
+          <template v-else-if="iroh.state === 'listening'">
             <p v-if="iroh.addresses.length">{{ t('Encrypted LAN connection is on. No server required.') }}</p>
             <p v-else-if="!iroh.relayUrl">{{ t('No LAN address available. Check Main’s network.') }}</p>
           </template>
           <p v-else-if="iroh.state === 'error'"><span class="device-error-text">{{ t('Encrypted connection failed to start. Check Main and retry.') }}</span></p>
           <p v-else>{{ inviteOnly ? t('Ask Main to enable encrypted connections.') : t('Connect computers on your LAN without a server.') }}</p>
-          <p v-if="iroh.relayUrl && iroh.enabled" class="network-line">
+          <p v-if="!irohStarting && iroh.relayUrl && iroh.enabled" class="network-line">
             <span v-if="iroh.relayState === 'online'">{{ t('Relay online') }}</span>
             <span v-else-if="iroh.relayState === 'connecting'">{{ t('Connecting to relay…') }}</span>
             <span v-else class="warning">{{ t('Relay unavailable. LAN connections do not need the relay.') }}</span>
@@ -27,7 +28,7 @@
       </div>
       <div class="access-actions">
         <button v-if="!inviteOnly && (!embedded || loadError)" type="button" class="btn btn-sm device-button" :disabled="loading || !!action" @click="refresh">{{ loading ? t('Checking…') : accessDenied ? t('Retry desktop access') : t('Refresh pairing') }}</button>
-        <button v-if="iroh && !inviteOnly && iroh.state !== 'listening'" type="button" class="btn primary device-button" :disabled="!!action || !!loadError" @click="saveIroh({ enabled: true })">{{ t('Enable encrypted connections') }}</button>
+        <button v-if="iroh && !inviteOnly && !irohStarting && iroh.state !== 'listening'" type="button" class="btn primary device-button" :disabled="!!action || !!loadError" @click="saveIroh({ enabled: true })">{{ t('Enable encrypted connections') }}</button>
         <button v-if="!iroh && network?.state === 'listening'" type="button" class="btn btn-sm ghost device-button" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
           {{ t('Connection settings') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
         </button>
@@ -39,7 +40,7 @@
     </header>
     <p v-if="loadError" class="device-error" role="alert">{{ loadError }}</p>
     <p v-if="actionError" class="device-error" role="alert">{{ actionError }}</p>
-    <EncryptedDeviceSettings v-if="iroh && !inviteOnly" :status="iroh" :disabled="!!action || !!loadError" :save-settings="saveIroh" />
+    <EncryptedDeviceSettings v-if="iroh && !inviteOnly && !irohStarting" :status="iroh" :disabled="!!action || !!loadError" :save-settings="saveIroh" />
     <button v-if="iroh && network" type="button" class="btn btn-sm ghost device-button legacy-toggle" :aria-expanded="showNetwork" @click="showNetwork = !showNetwork">
       {{ t('Legacy HTTP connection') }}<span :class="showNetwork ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
     </button>
@@ -155,6 +156,7 @@ const network = ref<DeviceNetwork>()
 const pending = ref<PendingDevice[]>([])
 const approved = ref<Array<{ nodeId: string; displayName: string }>>([])
 const iroh = ref<IrohStatus>()
+const irohStarting = computed(() => iroh.value?.state === 'starting')
 const checked = ref(false)
 const invitation = ref<DeviceInvitation | { version: 2; expiresAt: string; relayUrl?: string }>()
 const invitationText = ref('')
@@ -297,7 +299,7 @@ function cancelAction() {
 }
 
 async function saveIroh(settings: IrohSettings) {
-  if (props.inviteOnly || !iroh.value) return
+  if (props.inviteOnly || !iroh.value || irohStarting.value) return
   await mutate('iroh', async signal => {
     const value = parseIrohStatus(await deviceAdminRequest(props.apiBase, '/nodes/v1/iroh', signal, 'PUT', settings))
     if (!signal.aborted) applyIroh(value)
@@ -349,7 +351,7 @@ async function requestInvitation(signal: AbortSignal) {
 }
 
 async function createInvitation(encrypted: boolean) {
-  if (props.unavailable) return
+  if (props.unavailable || (encrypted && iroh.value?.state !== 'listening')) return
   await mutate('invitation', async signal => {
     if (encrypted) {
       const response = await deviceAdminRequest(props.apiBase, '/pair/v2/offers', signal, 'POST')

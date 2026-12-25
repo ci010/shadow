@@ -56,17 +56,26 @@ runtime command must be updated; setup does not silently skip the connection.
 
 ## Import a GitHub Copilot session
 
-In **New conversation**, select a Project, open **Import sessions** next to
-Attach files, then explicitly select the destination in the dialog (including
-Default). To change destinations, close the dialog and switch Projects first.
-Use the same dialog to reopen or delete saved archives.
+In **New conversation**, open **Import sessions** next to Attach files.
+Choose the source and click **Scan sessions**. Check the **Destination project**
+(defaults to the current selection), then click **Import**. You can choose a
+different Project right in the dialog. No Workspace mapping, draft or message
+selection is required.
+
+Each supported session becomes an ordinary chat in the destination Project.
+Open it from the sidebar or search its title with **Open session**
+(Ctrl/Command+Shift+R). The sidebar has the same recent-chat limit as usual.
+Older messages are in the previous history segment. When you send a message,
+Shadow continues the same chat with one handoff containing the Copilot origin,
+a reference to earlier history and a bounded excerpt of recent messages.
+Import does not call a model, replay tools, or restore approvals.
 
 The **Source directory** field starts at `~/.copilot/session-state` on the
 selected device. A desktop with a matching installation identity preselects
-itself. Click **Preview sessions** without browsing. The tilde resolves against
+itself. You can scan without browsing. The tilde resolves against
 the account running Shadow on that device, including on Windows. Edit the path
 under that home directory to use another session-state location. Switching
-devices clears the previous preview and restores the default path. A web client
+devices restores the default path. A web client
 without a reliable device identity needs an explicit device choice. Automatic
 Child access requires an online compatible Child advertising import support
 and opted into device-home reads; an unavailable Child never falls back to Main.
@@ -92,54 +101,39 @@ local snapshot. The whole database is never uploaded. A missing/incompatible
 schema, an unstable snapshot, a legacy Child or an index over 512 MiB including
 WAL can leave recovery unavailable. The index reader supports up to 50,000
 session IDs and up to 50,000 rows / 32 MiB per reconstructed session. Check
-warnings and retry from a stable source. **Browse this client** is log-only:
+warnings and retry from a stable source. **Choose folder** is log-only:
 it sees nonempty session folders exposed by the browser, never SQLite rows.
 There is no GitHub connection or guarantee for other App versions, regular
 Chat, IDE data, cloud-only sessions, or other Copilot products.
 
-**Check for sensitive data first.** Preview transfers the chosen logs, optional
-`workspace.yaml` and, in device mode, eligible reconstructed messages to Main.
-Single-file preview starts when you select the file. Main temporarily stages
-these inputs; only confirmation saves an archive. They can contain secrets,
-tool output and internal records. Do not import data you would not store in the
-selected Project. No model calls, tool replay or repository copies are involved.
+**Check for sensitive data first.** Scanning lists sources without creating
+chats or registering directories. Import sends logs, optional `workspace.yaml`
+and eligible reconstructed turns to Main for verification and storage. These
+can contain secrets and tool output. Only import sources you trust.
 
-1. Preview the directory. For each group, select an existing Workspace in the
-   destination Project, register a directory via the device picker, or choose
-   archive only. Registration is a separate permission change and is not undone
-   by cancelling import. The source folder is a hint, never a registration path.
-   Hints come from `session.start.data.context.cwd` and optional top-level YAML
-   `cwd` or `git_root` (best effort, not a stable App schema). Mismatches or
-   missing hints require individual choices. A tool's cwd is not a project root.
-2. Confirm import. Each log commits independently. Retry failures or reselect the
-   directory after reopening. The report shows imported, existing, missing and
-   failed sources. Limited projections overlap those counts. Directory snapshots
-   include the source folder key, submitted workspace metadata and log bytes in
-   their identity. Identical snapshots reuse their mapping; changed inputs and
-   standalone imports can produce separate entries. Reopen an archive to remap it.
-3. Find entries by title, source folder or ID. **Original JSONL** reads the full
-   source in ~64 KiB pages, including blank, damaged, duplicate and unknown lines.
-   Compare the source line count, byte count and SHA-256 with the original file.
-   Non-UTF-8 input is rejected. No attachment files are copied. Long archives
-   have a searchable, paged conversation view (20 events per page). Selections
-   survive navigation and searches. Large previews may only sample recent
-   messages until import completes. Previously limited archives with a saved
-   source are indexed when opened. Archives lacking source bytes require the
-   same original file to be reimported. Unknown records, generated prompts and
-   malformed lines stay in the source, not the timeline. Individual lines over
-   16 MiB are omitted from the structured view and counted as truncated.
-   Search covers the displayed text (up to 65,536 characters per event), tool
-   names and call IDs. Use the source link on shortened excerpts to read more.
-4. Select messages or original text and edit the summary (50 selections or raw
-   lines, 6,000 characters). **Attach to new draft** selects the mapped Workspace.
-   A missing mapping must be repaired or explicitly cleared. Send a new request
-   to start a native Shadow conversation. Local destinations use a JSON attachment;
-   remote ones receive a separate untrusted history event after destination checks,
-   not a file on the remote host. No historical instruction or approval is restored.
+For device imports Shadow reuses or registers an existing directory on the
+source device as a Workspace in the destination Project. It checks the session
+start `context.cwd` and top-level YAML `cwd` or `git_root`, not a tool's cwd.
+The normal picker and Project ownership checks apply. Client uploads have no
+verified source device: they can reuse a unique exact match but cannot grant
+access to new directories. Missing, conflicting or unavailable directories
+leave the chat without a Workspace and are reported. No repository is copied.
 
-Archives live in `state/session-imports.sqlite` within the Project, separate from
-native logs. Deletion removes the archive, not registered Workspaces, source files
-or reviewed copies already sent to native conversations.
+Each chat is saved independently. Cancelling keeps saved chats and registered
+Workspaces. Retry failed items, or import the same sources again. An identical
+snapshot reuses its live chat without resetting later messages. A device scan can
+fill in a missing Workspace before the chat has been continued. To convert an older
+archive-only import, import the same source into the same Project again. A
+changed log, folder key, workspace metadata or standalone upload can produce
+a separate chat.
+
+Chat history includes recognized user and assistant text in source order
+(up to 65,536 characters per message, skipping lines over 16 MiB), not generated
+prompts, tool executions or attachments. Files without recognizable dialogue
+cannot become chats. Source snapshots, including unrecognized records, are
+retained separately in the Project's `state/session-imports.sqlite` for audit
+and deduplication. Deleting a chat does not remove that snapshot, the original
+files or Workspace registrations.
 
 ### Import through an Agent
 
@@ -166,11 +160,11 @@ these before asking the Agent to confirm import. `confirmed` is the Agent's
 explicit commit flag, not a separate host approval dialog. The receipt is
 session-bound and temporary (15 minutes, up to 32 batches per Project runtime).
 `import` checks the same input again; changed sources need a new preview.
-Optionally supply `mappings: [{"group":1,"folderId":"<existing-folder-id>"}]`.
-Only already registered Workspaces in this Project are accepted. Omitted groups
-remain unbound. `status` and `list` accept a zero-based `offset` for pagination.
-Reusing a receipt skips its completed items. Open **Import sessions** to review
-history, repair mappings or prepare a handoff. No command replays old calls.
+Import creates ordinary chats and automatically reuses or registers source
+Workspaces as described above. The optional compatibility parameter `mappings`
+can only reference existing Workspaces in this Project. `status` and `list`
+accept a zero-based `offset` for pagination. Reusing a receipt skips completed
+items. The result includes the native `sessionId` for each imported chat.
 
 ## Desktop applications
 

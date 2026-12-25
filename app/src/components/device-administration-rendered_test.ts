@@ -479,6 +479,44 @@ function encryptedStatus(): IrohStatus {
   return { enabled: true, state: 'listening', endpointId: 'a'.repeat(64), addresses: ['192.168.1.12:1234'], relayState: 'disabled', peers: {} }
 }
 
+test('Main restores encrypted settings on the existing refresh without blocking legacy listener controls', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, state } = backend(t, listeningNetwork)
+  state.iroh = { enabled: false, state: 'starting', addresses: [], relayState: 'disabled', peers: {} }
+  const view = mount(t)
+  await flush()
+  await view.click('Legacy HTTP connection')
+  assert.match(view.text(), /Main is restoring encrypted connection settings/)
+  assert.doesNotMatch(view.text(), /Enable encrypted|Relay admin token|Create invitation|failed to start|Encrypted LAN connection is on/)
+  assert.notEqual(view.button('Turn off listener').props.disabled, true)
+  assert.ok(calls.every(call => call.method === 'GET'))
+  await view.click('Create HTTP invitation')
+  assert.deepEqual(calls.filter(c => c.method !== 'GET').map(c => c.path), ['/pair/v1/offers'])
+  assert.match(view.text(), /offer-1/)
+  state.iroh = encryptedStatus()
+  t.mock.timers.tick(5_000)
+  await flush()
+  assert.doesNotMatch(view.text(), /restoring encrypted/)
+  assert.match(view.text(), /Turn off encrypted connections/)
+  await view.click('Create another invitation')
+  assert.deepEqual(calls.filter(c => c.method !== 'GET').map(c => c.path), ['/pair/v1/offers', '/pair/v2/offers'])
+  assert.match(view.text(), /Encrypted LAN invitation/)
+})
+
+test('Child checks HTTP only on explicit request and cannot start a disabled legacy listener', async t => {
+  const { calls, state } = backend(t)
+  state.iroh = { ...encryptedStatus(), state: 'starting' }
+  const main = createLocalMainAdminContext('http://127.0.0.1:3123')
+  const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
+  await flush()
+  assert.doesNotMatch(view.text(), /Create invitation/)
+  assert.ok(!calls.some(c => c.path === '/nodes/v1/network'))
+  await view.click('Create HTTP invitation')
+  assert.ok(calls.some(c => c.path === '/nodes/v1/network'))
+  assert.ok(calls.every(c => c.method === 'GET'))
+  assert.match(view.text(), /Could not create an invitation/)
+})
+
 test('Main can enable with a relay alone and warns before changing or removing it', async t => {
   const { calls, state } = backend(t)
   state.iroh = { ...encryptedStatus(), enabled: false, state: 'disabled', addresses: [], endpointId: undefined }
@@ -531,9 +569,15 @@ test('Main enables encrypted LAN without a port, relay or insecure consent; rela
 
 test('approved Child issues an encrypted invitation to Main but has no management controls', async t => {
   const { calls, state } = backend(t)
-  state.iroh = encryptedStatus()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  state.iroh = { ...encryptedStatus(), state: 'starting' }
   const main = createLocalMainAdminContext('http://127.0.0.1:3123')
   const view = mount(t, 'NodesView', { ...main, mode: 'child', mainWorkspace: true })
+  await flush()
+  assert.match(view.text(), /Main is restoring encrypted connection settings/)
+  assert.doesNotMatch(view.text(), /Ask Main to enable|Create invitation|Encrypted LAN connection is on/)
+  state.iroh = encryptedStatus()
+  t.mock.timers.tick(5_000)
   await flush()
   await view.click('Create invitation')
   assert.match(view.text(), /iroh:\/\/a{64}/)

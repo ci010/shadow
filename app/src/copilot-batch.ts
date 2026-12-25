@@ -1,5 +1,5 @@
 import type { InstallationContextV1 } from './installation-context.ts'
-import type { importClient, Meta } from './session-imports.ts'
+import type { importClient } from './session-imports.ts'
 
 type Client = ReturnType<typeof importClient>
 export type SourceDevice = Awaited<ReturnType<Client['devices']>>[number]
@@ -16,12 +16,11 @@ interface BatchRow {
   key: string
   partial?: boolean
   turns?: number
-  preview?: Meta
-  saved?: { archive: Meta; duplicate: boolean }
+  saved?: Awaited<ReturnType<Client['save']>>
   error?: string
 }
 
-interface BrowserRow extends BatchRow { device?: never; log?: File; workspace?: File }
+interface BrowserRow extends BatchRow { device?: never; single?: boolean; log?: File; workspace?: File }
 interface DeviceRow extends BatchRow { device: { nodeId: string; path: string }; log: boolean; workspace: boolean }
 export type SourceRow = BrowserRow | DeviceRow
 
@@ -48,57 +47,51 @@ export function collectSources(files: Iterable<File>): BrowserRow[] {
   return [...rows.values()]
 }
 
-export function groupKey(row: SourceRow) {
-  const meta = row.preview
-  return meta?.sourceFolder && !meta.folderConflict ? `folder:${meta.sourceFolder}` : `source:${row.key}`
-}
-
 export function sourceCounts(rows: SourceRow[]) {
-  const counts = { total: rows.length, imported: 0, existing: 0, missing: 0, partial: 0, unsupported: 0, failed: 0 }
+  const counts = { total: rows.length, imported: 0, existing: 0, missing: 0, partial: 0, workspaceWarnings: 0, failed: 0 }
   for (const row of rows) {
     if (row.saved) row.saved.duplicate ? counts.existing++ : counts.imported++
+    if (row.saved?.workspaceWarning) counts.workspaceWarnings++
     if (row.partial) counts.partial++
     else if (!row.log) counts.missing++
-    // A raw-only archive is also a successful import.
-    if ((row.saved?.archive ?? row.preview)?.rawOnly || row.error === 'unsupported_format') counts.unsupported++
     if (row.error) counts.failed++
   }
   return counts
 }
 
-export type BatchAction = 'preview' | 'save'
-export function pending(rows: SourceRow[], action: BatchAction) {
-  return rows.filter((row): row is DeviceRow | (BrowserRow & { log: File }) =>
-    (!!row.log || !!row.device && !!row.partial) && !row.saved && !!row.preview === (action === 'save'))
+export function pendingImport(row: SourceRow) {
+  return (row.log || row.partial) && !row.saved && row.error !== 'unsupported_format' && row.error !== 'too_large'
 }
 
+// Always obtain a fresh preview in the same Project as the write, including on retry.
 export async function runBatch(
-  rows: SourceRow[], action: BatchAction, client: Pick<Client, 'preview' | 'save' | 'previewDevice' | 'saveDevice'>,
-  signal: AbortSignal, mappings: ReadonlyMap<string, string>, progress: (key: string) => void,
+  rows: SourceRow[], client: Pick<Client, 'preview' | 'save' | 'previewDevice' | 'saveDevice'>,
+  signal: AbortSignal, progress: (index: number, total: number) => void,
 ) {
-  for (const row of pending(rows, action)) {
+  const pending = rows.filter(pendingImport)
+  for (const [index, row] of pending.entries()) {
     if (signal.aborted) break
-    const folderId = mappings.get(groupKey(row))
-    // An empty string means explicit archive-only. Never infer a registration from metadata.
-    if (action === 'save' && folderId === undefined) continue
-    progress(row.key)
+    progress(index + 1, pending.length)
     try {
-      if (action === 'save' && row.preview) {
-        const saved = row.device
-          ? await client.saveDevice(row.device.nodeId, row.device.path, row.key, row.preview.id, folderId || undefined, row.partial)
-          : await client.save(row.log, row.preview.id, { sourceKey: row.key, workspace: row.workspace }, folderId || undefined)
-        if (!signal.aborted) row.saved = saved
-      } else {
-        const preview = row.device
-          ? await client.previewDevice(row.device.nodeId, row.device.path, row.key, row.partial)
-          : await client.preview(row.log, { sourceKey: row.key, workspace: row.workspace })
-        if (!signal.aborted) row.preview = preview
+      if (row.device) {
+        const { nodeId, path } = row.device
+        const preview = await client.previewDevice(nodeId, path, row.key, row.partial, row.workspace)
+        if (signal.aborted) break
+        const result = await client.saveDevice(nodeId, path, row.key, preview.id, row.partial, row.workspace)
+        if (signal.aborted) break
+        row.saved = result
+      } else if (row.log) {
+        const source = row.single ? undefined : { sourceKey: row.key, workspace: row.workspace }
+        const preview = await client.preview(row.log, source)
+        if (signal.aborted) break
+        const result = await client.save(row.log, preview.id, source)
+        if (signal.aborted) break
+        row.saved = result
       }
-      if (!signal.aborted) row.error = undefined
+      row.error = undefined
     } catch (cause) {
       if (signal.aborted) break
       row.error = cause instanceof Error && cause.message || 'request'
-      if (row.error === 'preview_changed') row.preview = undefined
     }
   }
 }

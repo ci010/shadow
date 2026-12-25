@@ -32,7 +32,7 @@ export function deleteTimeline(db: DatabaseSync, projectId: string, id: string) 
 
 // Source pages are independently UTF-8 decodable. Discard the rest of an
 // oversized line without losing the line number or interpreting its suffix.
-function* lines(db: DatabaseSync, projectId: string, id: string) {
+export function* sourceLines(db: DatabaseSync, projectId: string, id: string) {
   const pages = db.prepare('SELECT body FROM copilot_source_pages WHERE project_id=? AND import_id=? ORDER BY page')
   let pending = '', size = 0
   for (const page of pages.iterate(projectId, id)) {
@@ -118,7 +118,7 @@ export async function buildTimeline(db: DatabaseSync, projectId: string, id: str
   }
 
   let deadline = performance.now() + 12
-  for (const source of lines(db, projectId, id)) {
+  for (const source of sourceLines(db, projectId, id)) {
     if (performance.now() >= deadline) {
       await setImmediate(undefined, { signal })
       deadline = performance.now() + 12

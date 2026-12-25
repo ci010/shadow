@@ -143,6 +143,7 @@ import { registerRetirementRoutes } from '../../sessions/retirement-routes.ts'
 import { homedir } from 'node:os'
 import { registerSessionImports } from '../../session-imports/routes.ts'
 import { SessionImportService } from '../../session-imports/service.ts'
+import { importWorkspaces } from '../../session-imports/workspace.ts'
 import { COPILOT_IMPORT_OPERATION, createImportDeviceSource } from '../../session-imports/devices.ts'
 import { SessionImportTool } from '../../tools/session-import.ts'
 import { SessionRetirementTool } from '../../tools/session-retirement.ts'
@@ -1965,6 +1966,7 @@ export async function createProjectRuntime(
   })
   const importOptions = {
     home: workspace, projectId: project.id, available: importAvailable,
+    chat: { sessions, workspace: importWorkspaces(folderRegistry, folderPicker, localMainNodeId) },
     hasFolder: (id: string) => !!folderRegistry.get(id),
     devices: () => mainCluster.getNodeInventory().nodes.filter(node => node.connection !== 'revoked').map(node => ({
       nodeId: node.nodeId, name: node.displayName, role: node.role,

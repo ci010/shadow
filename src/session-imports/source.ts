@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import { isAlias, isMap, isNode, parseDocument, visit } from 'yaml'
 import { projectDataPaths } from '../utils/data-paths.ts'
-import { parseCopilot } from './copilot.ts'
+import { copilotMessage, parseCopilot } from './copilot.ts'
 
 const PAGE = 64 * 1024
 const PROJECTION_LIMIT = 8 * 1024 * 1024
@@ -155,9 +155,7 @@ class SourceScan {
       if (id && this.sessionId && this.sessionId !== id) this.idConflict = true
       this.folder ??= folder
       this.sessionId ??= id
-    } else if ((type === 'user.message' || type === 'assistant.message') && typeof data.content === 'string' && data.content.trim()) {
-      // Strip tool requests, but keep parseCopilot's generated-prompt filters.
-      if (type === 'user.message' && (data.isAutopilotContinuation === true || /^(skill-|agent-|system$)/i.test(typeof data.source === 'string' ? data.source : ''))) return
+    } else if (copilotMessage(row)) {
       const content = data.content.length <= 4096 ? data.content : data.content.slice(0, 4095).replace(/[\uD800-\uDBFF]$/, '') + '…'
       this.tail.push({ line: this.lines, clipped: content !== data.content, row: JSON.stringify({ type, data: { content } }) })
       if (this.tail.length > 16) this.tail.shift()

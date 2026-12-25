@@ -52,6 +52,7 @@ import type { Bus } from '../bus/bus.ts'
 import type { ProjectScope } from '../projects/scope.ts'
 import { channelSessionId, channelAddressFromSessionId, deriveSessionId, type InboundMessage } from '../bus/events.ts'
 import type { HandoffManager } from './handoff/manager.ts'
+import { saveInitialHandoff, type InitialHandoff } from './handoff/initial.ts'
 import type { ChatMessage, LLMProvider, LLMResponseUsage } from '../providers/provider.ts'
 import { ImportTool } from '../tools/load-tool.ts'
 import { SessionTools, Tools, type TrustedExecutionLimits } from '../tools/registry.ts'
@@ -2185,6 +2186,8 @@ export class SessionManager {
       description?: string
       focus?: string
       automaticWork?: SessionState['automaticWork']
+      /** Host-only, previous text history plus a fresh continuation segment. */
+      initialHandoff?: InitialHandoff
       /** Host-authored setup record; persisted without scheduling an inference. Never guest supplied. */
       setupInstructions?: string
       preloadTools?: Record<string, string[]>
@@ -2429,8 +2432,15 @@ export class SessionManager {
           content: stateFields.automationBackground,
         }), timestamp: ts, automation_reference: state.automationReplyTo })
       }
-      await this.store.createSessionLog(physicalSessionId, initial)
-      await this.store.saveState(sessionId, state)
+      const seed = stateFields?.initialHandoff
+      if (seed) {
+        if (!useWebDefault || parent || mode !== 'session' || state.sessionKind || state.createdBySessionId ||
+          state.automationReplyTo || initial.length !== 1) throw new Error('Initial handoff requires an ordinary Web chat')
+        await saveInitialHandoff(this.store, state, startEvent, seed)
+      } else {
+        await this.store.createSessionLog(physicalSessionId, initial)
+        await this.store.saveState(sessionId, state)
+      }
       this.sessionStates[sessionId] = state
       this.deps.bus.emit('session.changed', { sessionId })
     } finally {
@@ -2572,6 +2582,31 @@ export class SessionManager {
       await this.store.saveState(sessionId, { ...state, automaticWork })
       state.automaticWork = automaticWork
     })
+  }
+
+  /** A later verified scan can supply a missing Workspace. Never change the
+   * execution target of a chat that has been activated or continued. */
+  async bindInitialHandoffWorkspace(sessionId: string,
+    resolve: () => Promise<{ folderId?: string; workdir?: WorkdirRefV2 }>): Promise<void> {
+    await this.withSessionPreparation(sessionId, () => this.withStateCreation(sessionId, async () => {
+      const state = this.sessionStates[sessionId]
+      if (!state || !this.isOrdinaryWebSession(sessionId) || state.mode !== 'session' || state.retirement ||
+        state.folderId || state.workdir || state.segmentIndex !== 1 || state.lastUserMessageAt ||
+        this.sessions[sessionId] || this.acceptedInputs.has(sessionId)) return
+      const current = physicalSessionId(state)
+      if (await this.store.countSessionLog(current) !== 1 || typeof (await this.store.readFirstRecord(current))?.summary_context !== 'string') return
+      const release = this.acquireFolderAccess()
+      try {
+        const { folderId, workdir } = await resolve()
+        if (!folderId || !workdir || this.stopped || this.deleting.has(sessionId)) return
+        if (!this.deps.ownsFolder?.(folderId) || !this.deps.ownsWorkdir?.(workdir)) throw new Error('Workspace belongs to another Project')
+        const next = { ...state, folderId, workdir }
+        this.deps.assertSessionFolder?.(next)
+        await this.store.saveState(sessionId, next)
+        Object.assign(state, next)
+        this.deps.bus.emit('session.changed', { sessionId })
+      } finally { release() }
+    }))
   }
 
   /** Bind only a host-created automatic executor that has never admitted work. */

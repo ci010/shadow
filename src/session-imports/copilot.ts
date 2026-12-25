@@ -41,6 +41,17 @@ function argumentsText(value: unknown, onOversize?: () => void): string {
   }
 }
 
+/** The only records eligible to become ordinary historical chat messages. */
+export function copilotMessage(row: unknown) {
+  if (!record(row) || row.checkpoint === true || !record(row.data)) return
+  const { data } = row
+  const role = row.type === 'user.message' ? 'user' : row.type === 'assistant.message' ? 'assistant' : undefined
+  if (!role || !string(data.content).trim()) return
+  // Exclude generated continuation, skill and inter-agent prompts.
+  if (role === 'user' && (data.isAutopilotContinuation === true || /^(skill-|agent-|system$)/i.test(string(data.source)))) return
+  return { role, content: string(data.content) } as const
+}
+
 /** Project a single record without retaining other rows or executing requests. */
 export function projectCopilotRow(
   row: unknown, line: number, add: (event: ImportedEvent) => void,
@@ -59,14 +70,10 @@ export function projectCopilotRow(
 
   if (!record(row) || row.checkpoint === true || !record(row.data)) return
   const data = row.data
+  const message = copilotMessage(row)
+  if (message) add({ line, kind: message.role, text: message.content })
   switch (row.type) {
-    case 'user.message':
-      // Exclude generated continuation, skill and inter-agent prompts.
-      if (data.isAutopilotContinuation === true || /^(skill-|agent-|system$)/i.test(string(data.source))) return
-      if (string(data.content).trim()) add({ line, kind: 'user', text: string(data.content) })
-      break
     case 'assistant.message':
-      if (string(data.content).trim()) add({ line, kind: 'assistant', text: string(data.content) })
       if (Array.isArray(data.toolRequests)) {
         if (data.toolRequests.length > (options.maxRequests ?? Infinity)) throw new Error('too_large')
         for (const request of data.toolRequests) call(request)
