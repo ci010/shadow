@@ -15,108 +15,94 @@ class FakeWindow extends EventEmitter {
 
 const authorization = { apiBase: 'http://127.0.0.1:3123', launchToken: 'synthetic-taskbar-token' }
 const settle = () => new Promise(resolve => setImmediate(resolve))
-const snapshot = (stage = 'inactive') =>
-  Response.json({ activity: stage === 'inactive' ? {} : { task: { stage } } })
+const snapshot = (working: boolean) => Response.json({ working })
+const active = [2, { mode: 'indeterminate' }]
 
 function fixture(t: TestContext) {
   const window = new FakeWindow()
   const errors: string[] = []
   const calls: { url: URL; init: RequestInit }[] = []
-  let projects = ['default', 'second-project']
-  const responses = new Map<string, () => Response>([
-    ['default', () => snapshot('idle')],
-    ['second-project', () => snapshot()],
-  ])
+  const server = { respond: () => snapshot(false) }
   const activity = new TaskbarActivity(window, {
     onError: message => { errors.push(message) },
     fetch: async (input, init) => {
-      const url = new URL(input)
-      calls.push({ url, init: init! })
-      assert.equal(url.origin, authorization.apiBase)
-      assert.equal(init?.method, 'GET')
-      assert.equal(init.redirect, 'error')
-      assert.equal(init.cache, 'no-store')
-      assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${authorization.launchToken}`)
-      if (url.pathname === '/api/projects') return Response.json({ projects: projects.map(id => ({ id })) })
-      const id = url.pathname.split('/')[2]!
-      assert.equal(url.pathname, `/projects/${id}/api/sessions/stages`)
-      return responses.get(id)!()
+      calls.push({ url: new URL(input), init: init! })
+      return server.respond()
     },
   })
   t.after(() => activity.dispose())
-  return { window, activity, responses, errors, calls, setProjects: (ids: string[]) => { projects = ids } }
+  return { window, activity, server, errors, calls }
 }
 
-test('native progress aggregates every project, survives partial completion and clears at the last idle turn', async t => {
+test('native progress polls only the authenticated aggregate once per 1500 ms, even while working', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture(t)
   assert.equal(f.calls.length, 0, 'No requests before Main authorization')
-  f.responses.set('second-project', () => snapshot('llm'))
   f.activity.setAuthorization(authorization)
   await settle()
-  assert.deepEqual(f.window.progress, [[-1], [2, { mode: 'indeterminate' }]])
-  assert.equal(f.calls.length, 3)
-  for (const phase of ['tool', 'waiting', 'rate-limit'] as const) {
-    f.responses.set('second-project', () => snapshot(phase))
-    await f.activity.refresh()
-    assert.equal(f.window.progress.length, 2, 'Do not reset the native animation on each snapshot')
+  f.activity.setAuthorization({ ...authorization })
+  t.mock.timers.tick(1499)
+  assert.equal(f.calls.length, 1)
+  f.server.respond = () => snapshot(true)
+  t.mock.timers.tick(1)
+  await settle()
+  assert.deepEqual(f.window.progress, [[-1], active])
+  for (let i = 2; i < 40; i++) {
+    t.mock.timers.tick(1500)
+    await settle()
   }
-  f.responses.set('default', () => snapshot('tool'))
-  f.responses.set('second-project', () => snapshot('idle'))
-  await f.activity.refresh()
-  assert.equal(f.window.progress.length, 2)
-  f.responses.set('default', () => snapshot())
-  await f.activity.refresh()
+  assert.equal(f.calls.length, 40)
+  for (const { url, init } of f.calls) {
+    assert.equal(url.href, `${authorization.apiBase}/api/taskbar-activity`)
+    assert.equal(init.method, 'GET')
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.cache, 'no-store')
+    assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${authorization.launchToken}`)
+  }
+  assert.equal(f.window.progress.length, 2, 'Do not reset the native animation on each snapshot')
+  f.server.respond = () => snapshot(false)
+  t.mock.timers.tick(1500)
+  await settle()
   assert.deepEqual(f.window.progress.at(-1), [-1])
   assert.deepEqual(f.errors, [])
 })
 
-test('catalog refresh includes new projects and drops deleted ones without reading their sessions again', async t => {
+test('failed snapshots clear stale progress, deduplicate diagnostics and recover without a catalog fallback', async t => {
   const f = fixture(t)
-  f.setProjects(['default'])
+  f.server.respond = () => snapshot(true)
   f.activity.setAuthorization(authorization)
   await settle()
-  f.responses.set('second-project', () => snapshot('tool'))
-  f.setProjects(['default', 'second-project'])
-  await f.activity.refresh()
-  assert.deepEqual(f.window.progress.at(-1), [2, { mode: 'indeterminate' }])
-  f.setProjects(['default'])
-  const before = f.calls.length
-  await f.activity.refresh()
-  assert.equal(f.calls.length - before, 2)
-  assert.deepEqual(f.window.progress.at(-1), [-1])
-})
-
-test('malformed or failed snapshots are reported without hiding another project still working', async t => {
-  const f = fixture(t)
-  f.responses.set('default', () => Response.json({ error: 'unavailable' }, { status: 503 }))
-  f.responses.set('second-project', () => snapshot('llm'))
-  f.activity.setAuthorization(authorization)
-  await settle()
-  assert.deepEqual(f.window.progress.at(-1), [2, { mode: 'indeterminate' }])
-  assert.match(f.errors[0]!, /HTTP 503/)
-  await f.activity.refresh()
-  assert.equal(f.errors.length, 1, 'Deduplicate persistent failures, not every poll')
-  for (const invalid of [null, { stages: {} }, { activity: [] }, { activity: { task: { stage: 'unknown' } } }]) {
-    f.responses.set('default', () => Response.json(invalid))
+  for (const status of [401, 403, 404, 503]) {
+    f.server.respond = () => Response.json({ working: true }, { status })
+    const before = f.calls.length
     await f.activity.refresh()
-    assert.deepEqual(f.window.progress.at(-1), [2, { mode: 'indeterminate' }])
-    assert.match(f.errors.at(-1)!, /Invalid session activity/)
+    await f.activity.refresh()
+    assert.equal(f.calls.length - before, 2)
+    assert.deepEqual(f.window.progress.at(-1), [-1])
+    assert.match(f.errors.at(-1)!, new RegExp(`HTTP ${status}`))
+    f.server.respond = () => snapshot(true)
+    await f.activity.refresh()
+    assert.deepEqual(f.window.progress.at(-1), active)
   }
-  f.responses.set('second-project', () => snapshot())
-  await f.activity.refresh()
-  assert.deepEqual(f.window.progress.at(-1), [-1], 'Unknown activity must not leave a stale endless spinner')
+  assert.equal(f.errors.length, 4)
 })
 
-test('starting and failed project runtimes cannot run agents and are not retried or initialized by observation', async t => {
+test('invalid responses cannot start progress or leak response and transport details', async t => {
   const f = fixture(t)
-  for (const [id, state] of [['default', 'starting'], ['second-project', 'failed']]) {
-    f.responses.set(id!, () => Response.json({ state, error: 'project_unavailable' }, { status: 503 }))
-  }
   f.activity.setAuthorization(authorization)
   await settle()
-  assert.deepEqual(f.errors, [])
+  for (const body of [null, {}, [], { working: 'true' }, { working: 1 }]) {
+    f.server.respond = () => Response.json(body)
+    await f.activity.refresh()
+  }
+  f.server.respond = () => new Response('synthetic-detail')
+  await f.activity.refresh()
+  f.server.respond = () => new Response('synthetic-detail', { headers: { 'Content-Type': 'application/json' } })
+  await f.activity.refresh()
+  f.server.respond = () => { throw new Error('synthetic-detail') }
+  await f.activity.refresh()
   assert.deepEqual(f.window.progress, [[-1]])
-  assert.equal(f.calls.length, 3)
+  assert.deepEqual(f.errors, ['Invalid taskbar activity snapshot', 'Taskbar activity response is not JSON', 'Could not read Main activity'])
 })
 
 test('revoked or replaced authorization aborts reads and stale results cannot restore progress', async t => {
@@ -128,17 +114,19 @@ test('revoked or replaced authorization aborts reads and stale results cannot re
   })
   t.after(() => activity.dispose())
   activity.setAuthorization(authorization)
-  requests[0]!.resolve(Response.json({ projects: [{ id: 'default' }] }))
+  activity.setAuthorization({ ...authorization, apiBase: 'http://127.0.0.1:3133', launchToken: 'new-synthetic-token' })
+  assert.equal(requests[0]!.init.signal!.aborted, true)
+  assert.equal(requests[1]!.url.origin, 'http://127.0.0.1:3133')
+  assert.equal(new Headers(requests[1]!.init.headers).get('authorization'), 'Bearer new-synthetic-token')
+  requests[0]!.resolve(snapshot(true))
   await settle()
   activity.setAuthorization(null)
   assert.equal(requests[1]!.init.signal!.aborted, true)
-  requests[1]!.resolve(snapshot('llm'))
+  requests[1]!.resolve(snapshot(true))
   await settle()
-  assert.deepEqual(window.progress, [[-1]])
-  activity.setAuthorization({ ...authorization, apiBase: 'http://127.0.0.1:3133', launchToken: 'new-synthetic-token' })
-  assert.equal(requests[2]!.url.origin, 'http://127.0.0.1:3133')
+  activity.setAuthorization(authorization)
   activity.dispose()
-  requests[2]!.resolve(Response.json({ projects: [] }))
+  requests[2]!.resolve(snapshot(true))
   await settle()
   assert.equal(requests[2]!.init.signal!.aborted, true)
   assert.deepEqual(window.progress, [[-1]])
@@ -149,10 +137,10 @@ test('native polling does not depend on renderer visibility and closes with its 
   const f = fixture(t)
   f.activity.setAuthorization(authorization)
   await settle()
-  f.responses.set('default', () => snapshot('tool'))
+  f.server.respond = () => snapshot(true)
   t.mock.timers.tick(1500)
   await settle()
-  assert.deepEqual(f.window.progress.at(-1), [2, { mode: 'indeterminate' }])
+  assert.deepEqual(f.window.progress.at(-1), active)
   const calls = f.calls.length
   f.window.destroyed = true
   f.window.emit('closed')
@@ -170,10 +158,11 @@ test('timeouts abort a hung poll, report the failure and retry without overlappi
   const signals: AbortSignal[] = []
   const activity = new TaskbarActivity(window, {
     onError: message => { errors.push(message) },
-    fetch: (_input, init) => new Promise((_resolve, reject) => {
+    fetch: (_input, init) => new Promise((resolve, reject) => {
       const signal = init!.signal!
       signals.push(signal)
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      if (signals.length > 1) resolve(snapshot(true))
+      else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     }),
   })
   t.after(() => activity.dispose())
@@ -186,49 +175,15 @@ test('timeouts abort a hung poll, report the failure and retry without overlappi
   assert.match(errors[0]!, /timed out/)
   t.mock.timers.tick(1500)
   assert.equal(signals.length, 2)
-  activity.dispose()
   await settle()
+  assert.deepEqual(window.progress.at(-1), active)
 })
 
-test('only loopback authorization and path-safe project identifiers are accepted', async t => {
+test('only authenticated loopback origins are accepted', t => {
   const f = fixture(t)
   for (const apiBase of ['https://example.com', 'http://localhost:3123', 'http://127.0.0.1:3123/projects/default', 'http://user:pass@127.0.0.1:3123']) {
     assert.throws(() => f.activity.setAuthorization({ ...authorization, apiBase }), /authenticated loopback/)
   }
+  assert.throws(() => f.activity.setAuthorization({ ...authorization, launchToken: '' }), /authenticated loopback/)
   assert.equal(f.calls.length, 0)
-  f.setProjects(['../elsewhere'])
-  f.activity.setAuthorization(authorization)
-  await settle()
-  assert.equal(f.calls.length, 1)
-  assert.match(f.errors[0]!, /Invalid project activity identity/)
-})
-
-test('project reads have a four-request concurrency ceiling and expose working state without waiting for slower projects', async t => {
-  const window = new FakeWindow()
-  const pending: ((response: Response) => void)[] = []
-  let concurrent = 0
-  let maximum = 0
-  const activity = new TaskbarActivity(window, {
-    onError: message => assert.fail(message),
-    fetch: async input => {
-      if (new URL(input).pathname === '/api/projects') {
-        return Response.json({ projects: Array.from({ length: 10 }, (_, i) => ({ id: `project-${i}` })) })
-      }
-      maximum = Math.max(maximum, ++concurrent)
-      try {
-        return await new Promise<Response>(resolve => { pending.push(resolve) })
-      } finally { concurrent-- }
-    },
-  })
-  t.after(() => activity.dispose())
-  activity.setAuthorization(authorization)
-  await settle()
-  assert.equal(pending.length, 4)
-  for (let index = 0; index < 10; index++) {
-    pending[index]!(snapshot(index === 0 ? 'llm' : 'idle'))
-    await settle()
-    assert.deepEqual(window.progress.at(-1), [2, { mode: 'indeterminate' }])
-  }
-  assert.equal(maximum, 4)
-  assert.equal(concurrent, 0)
 })

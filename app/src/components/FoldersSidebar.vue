@@ -132,7 +132,7 @@ import { prominentWorkingStage } from '../session-activity.ts'
 import { activeSubagentsByOwner, summarizeSubagents } from '../subagent-executions.ts'
 import { clampSidebarWidth, sidebarWidthBounds } from '../sidebar-resize.ts'
 import { createFoldersClient, type CloneView, type FolderRecord } from '../folders-client.ts'
-import { automationSessionOwners, groupFolderSessions, sortSidebarChats, FOLDER_ACTIONS, type SidebarSession } from '../folders-sidebar.ts'
+import { sidebarInventory, sidebarSelection, groupVisibleSessions, sortSidebarChats, FOLDER_ACTIONS, type SidebarSession } from '../folders-sidebar.ts'
 import { projectUnreadCount } from '../sidebar-attention.ts'
 import { botPlatformLabel, groupBotConversations, restoreCollapsedBots, saveCollapsedBots, type SidebarBot } from '../bot-sidebar.ts'
 
@@ -187,8 +187,11 @@ watch(() => folderLease.value?.state.value, state => {
   if (state?.status === 'forbidden') registeredFolders.value = []
   else if (state?.value) registeredFolders.value = registeredFolders.value.filter(row => !state.value!.some(item => item.id === row.id))
 })
-const groups = computed(() => groupFolderSessions(folders.value, props.sessions, props.grouped
-  ? { activeSessionId: props.activeSessionId, draftActivity: draftActivity.value, orderActivity: orderActivity.value } : undefined))
+const inventory = computed(() => sidebarInventory(props.sessions))
+const selection = computed(() => sidebarSelection(inventory.value.regular, props.grouped
+  ? { draftActivity: draftActivity.value, orderActivity: orderActivity.value } : undefined))
+const visibleRows = computed(() => selection.value(props.activeSessionId))
+const groups = computed(() => groupVisibleSessions(folders.value, visibleRows.value, inventory.value.automations))
 // Count the full project inventory, not just the ten rows shown below the heading.
 const projectUnread = computed(() => projectUnreadCount(props.sessions, props.projectId ?? ''))
 const executionsByOwner = computed(() => activeSubagentsByOwner(props.sessions, props.stages))
@@ -235,7 +238,7 @@ function toggleBot(id: string) {
     catch { /* Disclosure still works when browser storage is unavailable. */ }
   }
 }
-const activeAutomation = computed(() => automationSessionOwners(props.sessions).get(props.activeSessionId))
+const activeAutomation = computed(() => inventory.value.owners.get(props.activeSessionId))
 const loading = computed(() => folderLease.value?.state.value.loading ?? false)
 const error = computed(() => folderLease.value?.state.value.error ?? '')
 const cloneStatus = ref<CloneView>({ state: 'idle' })

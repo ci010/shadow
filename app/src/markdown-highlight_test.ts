@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createMarkdown } from './markdown.ts'
-import { prepareMarkdownLanguage } from './markdown-highlight.ts'
+import { computed } from 'vue'
+import { prepareMarkdownLanguage, renderWithPlainFences } from './markdown-highlight.ts'
 
 const markdown = createMarkdown({ math: false })
 const render = (source: string) => markdown.render(source)
@@ -48,4 +49,25 @@ test('Markdown fences pair theme-aware surfaces with light and dark syntax palet
       assert.ok(css.includes(`${selector} .${prefix}-${color} { color: #${color}; }`))
     }
   }
+})
+
+test('plain component fences never subscribe to grammar loads; standalone renders track only the requested language', async () => {
+  const source = '~~~py\nprint("<tag>")\n~~~'
+  let plainCalls = 0
+  let standaloneCalls = 0
+  const plain = computed(() => { plainCalls++; return renderWithPlainFences(render, source) })
+  const standalone = computed(() => { standaloneCalls++; return render(source) })
+  assert.match(plain.value, /data-fence="python"/)
+  assert.doesNotMatch(standalone.value, /shiki|data-fence/)
+  await prepareMarkdownLanguage('python')
+  assert.match(standalone.value, /class="shiki"/)
+  assert.match(plain.value, /&lt;tag&gt;/)
+  assert.doesNotMatch(renderWithPlainFences(render, source), /shiki/)
+  assert.throws(() => renderWithPlainFences(() => { throw Error('fixture') }, source))
+  assert.match(render(source), /class="shiki"/)
+  await prepareMarkdownLanguage('json')
+  assert.match(standalone.value, /class="shiki"/)
+  assert.doesNotMatch(plain.value, /shiki/)
+  assert.equal(plainCalls, 1)
+  assert.equal(standaloneCalls, 2)
 })

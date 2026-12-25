@@ -25,17 +25,54 @@ export function pendingToolCalls(messages: ChatMessage[]): NonNullable<ChatMessa
 
 /** Mark interrupted work without changing its transcript or executing anything. */
 export async function prepareSessionRecovery(store: SessionStore, state: SessionState): Promise<void> {
+  const source = await readRecoverySource(store, state)
+  if (source) await applyRecovery(store, source)
+}
+
+/** Only prefetch bounded tails. Full scans and all mutations stay in input order. */
+export async function readRecoverySource(store: SessionStore, state: SessionState, stats?: { tailReads: number }) {
   if (state.mode !== 'session') return
   const prior = parseSessionRecovery(state.recovery)
   // A settled completed session without stale recovery metadata cannot become interrupted on restart.
   if (state.executionStatus === 'completed' && !prior) return
   const physicalId = physicalSessionId(state)
+  const { executionStatus, lastActivityAt, recovery, automationReplyTo } = state
+  // A user/assistant resets the pending batch. For a new recovery we also
+  // need an audience reset, not just tools or a legacy assistant without
+  // responseContext. A persisted recovery retains its original audience.
+  let seenMessage = false
+  if (stats && store.readRecoveryTail) stats.tailReads++
+  const tail = await store.readRecoveryTail?.(physicalId, row => {
+    if (!row || (automationReplyTo && row.automation_reference === automationReplyTo)) return false
+    const role = String(row.role)
+    if (role !== 'user' && role !== 'assistant' && role !== 'tool') return false
+    // A final assistant settles the session without consulting the audience.
+    if (!seenMessage && role === 'assistant' && (!Array.isArray(row.tool_calls) || !row.tool_calls.length)) return true
+    seenMessage = true
+    return role === 'user' && (!!prior || row.name !== '__work_realignment__')
+      || role === 'assistant' && (!!prior || row.responseContext !== undefined)
+  })
+  const current = () => state.mode === 'session' && state.executionStatus === executionStatus
+    && state.lastActivityAt === lastActivityAt && state.recovery === recovery
+    && state.automationReplyTo === automationReplyTo && physicalSessionId(state) === physicalId
+  return { state, prior, physicalId, tail, current }
+}
+
+export async function applyRecovery(
+  store: SessionStore, source: NonNullable<Awaited<ReturnType<typeof readRecoverySource>>>,
+  stats?: { writes: number; writeMs: number; fullReads: number; fullRows: number },
+): Promise<void> {
+  const { state, prior, physicalId, tail } = source
   let lastRole: string | undefined
   let finalResponse = false
   let userInvolved = false
   const pending = new Set<string>()
-  for await (const record of store.readSessionLog(physicalId)) {
+  if (stats && !tail) stats.fullReads++
+  for await (const record of tail?.rows ?? store.readSessionLog(physicalId)) {
+    if (stats && !tail) stats.fullRows++
     if (!['user', 'assistant', 'tool'].includes(String(record.role))) continue
+    // A source-only chat has no human request to resume or execute.
+    if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue
     lastRole = String(record.role)
     if (lastRole === 'user') {
       if (record.name !== '__work_realignment__') {
@@ -54,14 +91,10 @@ export async function prepareSessionRecovery(store: SessionStore, state: Session
     finalResponse = lastRole === 'assistant' && calls.length === 0
   }
   if (!lastRole || finalResponse || state.executionStatus === 'completed') {
-    if (prior || (finalResponse && state.executionStatus !== 'completed')) {
-      delete state.recovery
-      if (finalResponse) state.executionStatus = 'completed'
-      await store.saveState(state.sessionId, state)
-    }
-    return
-  }
-  if (!prior) {
+    if (!prior && (!finalResponse || state.executionStatus === 'completed')) return
+    delete state.recovery
+    if (finalResponse) state.executionStatus = 'completed'
+  } else if (!prior) {
     state.recovery = {
       id: crypto.randomUUID(),
       reason: state.executionStatus === 'cancelled' ? 'stopped' : state.executionStatus === 'failed' ? 'failed' : 'interrupted',
@@ -69,9 +102,13 @@ export async function prepareSessionRecovery(store: SessionStore, state: Session
       pendingToolCalls: pending.size,
     }
     if (state.executionStatus !== 'failed') state.executionStatus = 'cancelled'
-    await store.saveState(state.sessionId, state)
   } else if (prior.pendingToolCalls !== pending.size) {
     state.recovery = { ...prior, pendingToolCalls: pending.size }
-    await store.saveState(state.sessionId, state)
-  }
+  } else return
+
+  if (!stats) return store.saveState(state.sessionId, state)
+  stats.writes++
+  const start = performance.now()
+  try { await store.saveState(state.sessionId, state) }
+  finally { stats.writeMs += performance.now() - start }
 }

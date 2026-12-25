@@ -41,7 +41,7 @@ function createSettingsResource(pool: ResourceLivePool, base: string, load: (sig
     async read(signal?: AbortSignal, fresh = false) {
       await callerRead(live.getPromise(), signal)
       signal?.throwIfAborted()
-      if (!live.revoked && (fresh || snapshot.state.error)) invalidate('explicit-read')
+      if (!live.revoked && (fresh || (snapshot.state.error && !snapshot.state.loading))) invalidate('explicit-read')
       await callerRead(snapshot.read(), signal)
       if (snapshot.state.error) throw new Error(snapshot.state.error)
       if (snapshot.state.status === 'disposed') throw new DOMException('Settings resource disposed', 'AbortError')

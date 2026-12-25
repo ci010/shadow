@@ -90,8 +90,12 @@ export function createLiveResourceRefresh(pool: ResourceLivePool, options: {
         return
       }
       if (reason === 'project-restored') {
+        const initialRestore = revoked && !initialized
         revoked = false; recovered = false
         scheduleFallback()
+        // The original ready() rejected while Main was starting. Begin the
+        // authoritative HTTP read now rather than waiting for its deadline.
+        if (initialRestore) { initial.received(); return }
       }
       initial.reset()
     },

@@ -104,6 +104,14 @@ session inputs. Calls without any usage make token totals explicitly partial.
 Old JSONL and SQLite records need no rewrite: coverage is computed while reading
 existing usage records. Missing historical cache counts remain unknown.
 
+Opening a conversation does not traverse earlier segments or descendant logs
+for totals. Full details are fetched on expansion if needed. Each store keeps a
+bounded, in-memory usage evidence cache (8 MiB, at most 2,048 segments, up to
+512 KiB each), without message text or tool arguments. A changed segment is
+reread; missing or unstable live log stamps prevent reuse. Session membership,
+legacy response IDs and cross-segment call deduplication are evaluated on each
+details request. The cache is not persisted or used for model context.
+
 ## Project usage activity
 
 The Project usage summary includes model and tool call rankings for Today, Past

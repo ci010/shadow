@@ -16,6 +16,7 @@ import { SkillToolDeclarationsSchema } from './tool-declarations.ts'
  */
 export async function scanSkillsDirectory(
   dir: string,
+  mode: 'workspace' | 'builtin' = 'workspace',
 ): Promise<Map<string, Skill>> {
   const skills = new Map<string, Skill>()
   let entries: string[]
@@ -25,16 +26,20 @@ export async function scanSkillsDirectory(
     return skills
   }
 
-  for (const entry of entries) {
-    if (entry.startsWith('.')) continue
-
-    const skillDir = join(dir, entry)
-    const info = await stat(skillDir).catch(() => null)
-    if (!info?.isDirectory()) continue
-
-    const skill = await loadSingleSkill(skillDir, entry)
-    if (skill) {
-      skills.set(skill.meta.name, skill)
+  // Limit open files and outstanding reads even during multi-Project boot.
+  // Serial per-skill stat/read chains otherwise pay a scheduling delay at
+  // every await when other Projects are doing synchronous startup work.
+  const batchSize = mode === 'builtin' ? 8 : 16
+  const visible = entries.filter(entry => !entry.startsWith('.'))
+  for (let i = 0; i < visible.length; i += batchSize) {
+    const batch = visible.slice(i, i + batchSize)
+    const loaded = await Promise.allSettled(batch.map(entry => loadSingleSkill(join(dir, entry), entry)))
+    // Drain outstanding reads, then apply errors and last-wins names in
+    // directory order, not in the order that the filesystem replied.
+    for (const result of loaded) {
+      if (result.status === 'rejected') throw result.reason
+      const skill = result.value
+      if (skill) skills.set(skill.meta.name, skill)
     }
   }
   return skills

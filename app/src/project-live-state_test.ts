@@ -884,3 +884,36 @@ test('domain readiness cannot race slow negotiated initial projections with dupl
     assert.equal(reads, 0); assert.equal(refreshes, 0)
   } finally { lease.release(); store.dispose() }
 })
+
+for (const first of ['stages', 'summary', 'ack']) test(`restored snapshots unblock the ChatTab sessions read before fallback (${first} first)`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const observers = new Map<string, LiveObserver>()
+  let reads = 0, refreshes = 0
+  const store = createProjectLiveState({ client: () => ({ subscribe(topic, observer) {
+    observers.set(topic.kind, observer)
+    return { ready: async () => { throw new Error('unavailable') }, close() {}, refreshProjection() { refreshes++; return true } }
+  } }) }, { request: async () => { reads++; throw new Error('Unexpected HTTP') } })
+  t.after(() => store.dispose())
+  const lease = store.acquireProject('http://fixture', 'a')
+  let mounted = false
+  void lease.sessions.read().then(() => { mounted = true })
+  for (const observer of observers.values()) observer.reset('project-removed')
+  await flush()
+  assert.equal(mounted, false)
+  assert.equal(lease.sessions.state.status, 'forbidden')
+  const restore = () => observers.get('sessions')!.reset('project-restored')
+  if (first !== 'ack') restore()
+  await flush()
+  assert.equal(mounted, false, 'restoration alone is not a summary')
+  const stages = () => observers.get('session-stages')!.projectionSnapshot!({ event: 'snapshot', revision: 'stages', data: { activity: {} } })
+  if (first === 'stages') stages()
+  observers.get('session-summary')!.projectionSnapshot!({ event: 'snapshot', revision: 'summary', data: graph('Restored') })
+  if (first !== 'stages') stages()
+  if (first === 'ack') restore()
+  await flush()
+  assert.equal(lease.sessions.state.value?.[0]?.title, 'Restored')
+  assert.equal(mounted, true)
+  t.mock.timers.tick(11_000); await flush()
+  assert.equal(reads, 0)
+  assert.equal(refreshes, first === 'ack' ? 0 : 2, 'request only missing snapshots on restoration')
+})

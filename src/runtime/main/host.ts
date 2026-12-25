@@ -1,4 +1,5 @@
 import { projectStoragePath } from '../../utils/data-paths.ts'
+import { readStatePool } from '../../sessions/state-read-pool.ts'
 import { installChannelSessionsAtStartup } from '../../sessions/channel-session-startup.ts'
 import { UserPresence } from '../../sessions/presence.ts'
 import type { NodeInventoryResponse } from '../../cluster/node-inventory.ts'
@@ -24,7 +25,7 @@ import { createAggregatedProvider } from '../../providers/factory.ts'
 import { providerPlugin } from '../../providers/routes.ts'
 import { createMainCluster, MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS } from '../../cluster/main-cluster.ts'
 import { AtomicFileRegistrySnapshotAdapter } from '../../cluster/persistence.ts'
-import { GatewayClientAddressRegistry, registerGatewayRoutes, resolveLaunchCredential, serveGateway } from '../../gateway/server.ts'
+import { GatewayClientAddressRegistry, isLoopbackGatewayRequest, registerGatewayRoutes, resolveLaunchCredential, serveGateway } from '../../gateway/server.ts'
 import { authorizeMainNodeInventory, mainLocalNodeInventory } from '../node-inventory.ts'
 import { LocalRuntimeControl } from '../local-control.ts'
 import { createProjectScope } from '../../projects/scope.ts'
@@ -36,7 +37,8 @@ import { appModelDefaultsPlugin } from '../../config/model-routes.ts'
 import { appWebSearchPlugin } from '../../config/web-search-routes.ts'
 import { projectPaths, projectBasePath } from '../../projects/contracts.ts'
 import { registerProjectGateway } from '../../projects/gateway.ts'
-import type { ProjectRuntime, ProjectRuntimeFactory } from '../../projects/runtime.ts'
+import type { ProjectRuntime, ProjectRuntimeFactory, ProjectStartupMaintenance } from '../../projects/runtime.ts'
+import { StartupMaintenanceQueue } from './startup-maintenance.ts'
 import { reserveRemoteSessionWorkdirs, type StartupOwnershipStates } from '../../projects/session-ownership.ts'
 import { OtelStore } from '../../otel/store.ts'
 import { initializeNodeTelemetry } from '../../otel/runtime.ts'
@@ -72,20 +74,15 @@ export async function startProjectHost(
     }
   }
   const channelMigrationFailures = new Set<string>()
-  let initialOwnershipScan = true
   const startupSessionStates = new Map<string, StartupOwnershipStates>()
   const failures = new Map<string, string>()
-  const inspectSessionOwnership = async (id: string): Promise<StartupOwnershipStates | undefined> => {
+  const inspectSessionOwnership = async (id: string, reserveAfter?: Promise<void>): Promise<StartupOwnershipStates | undefined> => {
     const snapshot: StartupOwnershipStates = {}
     catalog.setSessionOwnershipAvailable(id, false)
     try {
       if (channelMigrationFailures.has(id)) throw new Error('Channel migration requires host restart after repair')
-      if (initialOwnershipScan) {
-        try { await installChannelSessionsAtStartup(projectStoragePath(projectPaths(hostHome, id).home, '.sessions'), id) }
-        catch (error) { channelMigrationFailures.add(id); throw error }
-      }
       await measureStartupProfile('ownership-project', () =>
-        reserveRemoteSessionWorkdirs(projectPaths(hostHome, id).home, catalog, id, snapshot),
+        reserveRemoteSessionWorkdirs(projectPaths(hostHome, id).home, catalog, id, snapshot, reserveAfter),
       { projectOrdinal: startupProjectOrdinal(id) })
       catalog.setSessionOwnershipAvailable(id, true)
       return snapshot
@@ -98,14 +95,29 @@ export async function startProjectHost(
     }
   }
   await startup.measure('ownership', async () => {
-    for (const project of catalog.list()) {
-      if (catalog.isDeleting(project.id)) continue
-      const snapshot = await inspectSessionOwnership(project.id)
-      if (snapshot) startupSessionStates.set(project.id, snapshot)
+    const projects = catalog.list().filter(project => !catalog.isDeleting(project.id))
+    // Exclusive boot-only swaps stay serial and finish before any store opens.
+    for (const { id } of projects) {
+      catalog.setSessionOwnershipAvailable(id, false)
+      try { await installChannelSessionsAtStartup(projectStoragePath(projectPaths(hostHome, id).home, '.sessions'), id) }
+      catch { channelMigrationFailures.add(id) }
     }
+    // Overlap independent disk reads, not catalog writes. Even a failed scan
+    // must wait for its predecessor before releasing the next reservation.
+    let tail = Promise.resolve()
+    await readStatePool(projects, async ({ id }) => {
+      const previous = tail
+      const done = Promise.withResolvers<void>()
+      tail = done.promise
+      try {
+        const snapshot = await inspectSessionOwnership(id, previous)
+        if (snapshot) startupSessionStates.set(id, snapshot)
+      } finally {
+        await previous
+        done.resolve()
+      }
+    }, 3)
   })
-
-  initialOwnershipScan = false
 
   const cleanup: Array<() => unknown> = []
   try {
@@ -121,7 +133,7 @@ export async function startProjectHost(
 
   async function startHostServices(): Promise<MainRuntimeHandle> {
   const app = new Hono()
-  const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id) })
+  const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id), deferProjectReady: true })
   cleanup.push(() => realtimeHub.close())
   cleanup.push(catalog.observeProjects(() => realtimeHub.invalidateProjects()))
   const hostOtelStore = new OtelStore(appPaths.hostTelemetry)
@@ -184,6 +196,9 @@ export async function startProjectHost(
   const starts = new Map<string, Promise<void>>()
   const deletions = new Set<string>()
   let stopping = false
+  const maintenance = new StartupMaintenanceQueue(scope => !stopping && scopes.get(scope.projectId) === scope
+    && runtimes.has(scope.projectId) && !catalog.isDeleting(scope.projectId))
+  cleanup.push(() => maintenance.close())
   let activeConfig = config
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
@@ -301,6 +316,7 @@ export async function startProjectHost(
         onChanged: changed => runtimes.get(id)?.updateConfig(changed),
       })
       let runtime: ProjectRuntime | undefined
+      let deferred: ProjectStartupMaintenance | undefined
       try {
         const projectStartup = new StartupTimings('project', id)
         const projectConfig = await projectStartup.measure('config', () => store.init())
@@ -308,6 +324,7 @@ export async function startProjectHost(
           presence, deviceUsage,
           debugProjects: createProjectDebugBridge(scope, debugHost),
           startupSessionStates: startupStates,
+          deferStartupMaintenance: tasks => { deferred = tasks },
           project, home: paths.home, scope, catalog, configStore: store, diagnostics,
           mainCluster, copilotAuth, accountHome: hostHome, authorize, authorizeViewerCapture, realtimeHub,
           webClientDeviceName: request => directUi?.displayName(request),
@@ -322,7 +339,10 @@ export async function startProjectHost(
         stores.set(id, store)
         runtimes.set(id, runtime)
         failures.delete(id)
-        realtimeHub.projectReady(id)
+        // A DELETE may be waiting for this start. Keep the lease pending
+        // until that request either commits deletion or restores admission.
+        if (!deletions.has(id)) realtimeHub.projectReady(id)
+        if (deferred) maintenance.enqueue(scope, deferred)
       } catch (error) {
         if (runtime) await scope.run(() => runtime!.shutdown()).catch(cleanup => console.error(`[projects:${id}] Cleanup failed`, cleanup))
         scope.close()
@@ -391,6 +411,22 @@ export async function startProjectHost(
     authorizeTopic: (request, topic) => authorizeLiveTopic(topic) &&
       (!!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
   })
+  app.get('/api/taskbar-activity', async c => {
+    c.header('Cache-Control', 'no-store')
+    if (!isLoopbackGatewayRequest(c.req.raw, clientAddresses) || !await authorizeOwner(c.req.raw)) {
+      return c.json({ error: 'unauthorized' }, 401)
+    }
+    // Only ready Projects enter runtimes. No catalog, session IDs or stage data leave Main.
+    let failed = false
+    for (const { id } of catalog.list()) {
+      const runtime = runtimes.get(id), scope = scopes.get(id)
+      if (stopping || !runtime || !scope || scope.closed || deletions.has(id) || catalog.isDeleting(id)) continue
+      try {
+        if (scope.run(() => runtime.taskbarWorking?.())) return c.json({ working: true })
+      } catch { failed = true } // Another Project can still establish positive activity.
+    }
+    return failed ? c.json({ error: 'activity_unavailable' }, 503) : c.json({ working: false })
+  })
   const hostDiagnostics = new Hono()
   otelPlugin(hostOtelStore)(hostDiagnostics)
   app.route('/host', hostDiagnostics)
@@ -406,13 +442,19 @@ export async function startProjectHost(
           const scope = scopes.get(id)
           // Revoke HTTP and A2A admission before draining the runtime.
           stores.delete(id)
+          if (scope) maintenance.remove(scope)
           if (runtime && scope) await scope.run(() => runtime.shutdown())
           runtimes.delete(id)
           scope?.close()
           scopes.delete(id)
           failures.delete(id)
         })
-      } finally { deletions.delete(id) }
+      } finally {
+        deletions.delete(id)
+        // A rejected deletion (e.g. Project busy) must not strand existing
+        // subscribers. projectReady only promotes a still-pending lease.
+        if (!stopping && runtimes.has(id) && !catalog.isDeleting(id)) realtimeHub.projectReady(id)
+      }
     },
     lookup: id => {
       const runtime = !deletions.has(id) && runtimes.get(id)
@@ -428,6 +470,7 @@ export async function startProjectHost(
   let shutdownPromise: Promise<void> | undefined
   shutdown = () => shutdownPromise ??= (async () => {
     stopping = true
+    maintenance.close()
     directUi?.close()
     realtimeHub.close()
     localControl.markStopping()
@@ -475,6 +518,7 @@ export async function startProjectHost(
     startupSessionStates.clear()
     localControl.markReady()
     startup.ready()
+    maintenance.open()
   } catch (error) {
     await shutdown().catch(cleanup => console.error('[projects] Host cleanup failed', cleanup))
     throw error

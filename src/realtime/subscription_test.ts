@@ -220,6 +220,83 @@ class DiagnosticSocket extends EventEmitter {
 }
 const flushDiagnostics = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
 
+test('subscription churn retries only at the batch watermark, with bounded kind diagnostics', async () => {
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  let pulls = 0
+  hub.registerProject('private-project', undefined, undefined, undefined, () => {
+    pulls++
+    hub.invalidateProjects()
+    return { secret: 'private-content' }
+  })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const socket = new DiagnosticSocket()
+      hub.connectSocket(socket as unknown as WebSocket, () => true)
+      socket.subscribe()
+      await flushDiagnostics()
+      assert.equal(JSON.parse(socket.frames[0]).projections[0].error, 'projection_unavailable')
+      socket.close()
+    }
+    assert.equal(pulls, 6)
+    assert.equal(diagnostics.length, 1)
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private-/)
+    assert.partialDeepStrictEqual(diagnostics[0], ['projection-batch-unstable', {
+      retries: 2, kinds: [{ kind: 'folders', reads: 3 }],
+    }])
+  } finally { hub.close() }
+})
+
+test('blocked projection phase reports dispatch delay, reader and baseline even before timers run', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  hub.registerProject('private-project', undefined, undefined, undefined, topic => {
+    if (topic.kind === 'folders') now += 1300
+    return { toJSON() { now += 400; return 'private-content' } }
+  })
+  const socket = new DiagnosticSocket()
+  hub.connectSocket(socket as unknown as WebSocket, () => true)
+  try {
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', id: 1,
+      subscriptions: ['folders', 'nodes'].map(kind => ({ topic: { kind, projectId: 'private-project' } })),
+    })), false)
+    await flushDiagnostics()
+    assert.equal(JSON.parse(socket.frames[0]).projections.length, 2)
+    assert.deepEqual(diagnostics, [['subscription-slow-projection', {
+      elapsedMs: 2100, retries: 0,
+      kinds: [
+        { kind: 'folders', reads: 1, pending: 0, maxQueueMs: 0, maxCallMs: 1300, maxReadMs: 1300, maxBaselineMs: 400 },
+        { kind: 'nodes', reads: 1, pending: 0, maxQueueMs: 1300, maxCallMs: 0, maxReadMs: 400, maxBaselineMs: 400 },
+      ],
+    }]])
+  } finally { hub.close() }
+})
+
+test('timer includes pending reads and does not duplicate the completion warning', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 })
+  t.mock.method(performance, 'now', () => Date.now())
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  const pending = Promise.withResolvers<unknown>()
+  hub.registerProject('private-project', undefined, undefined, undefined, () => pending.promise)
+  const socket = new DiagnosticSocket()
+  hub.connectSocket(socket as unknown as WebSocket, () => true)
+  try {
+    socket.subscribe()
+    t.mock.timers.tick(2000)
+    assert.partialDeepStrictEqual(diagnostics, [['subscription-slow-projection', {
+      elapsedMs: 2000, retries: 0, kinds: [{ kind: 'folders', pending: 1, maxReadMs: 2000 }],
+    }]])
+    t.mock.timers.tick(31_000)
+    pending.resolve([])
+    await flushDiagnostics()
+    assert.equal(diagnostics.length, 1)
+    assert.equal(JSON.parse(socket.frames.at(-1)!).type, 'subscribed')
+  } finally { hub.close() }
+})
+
 test('socket diagnostics classify failures without leaking errors and throttle across reconnects', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 0 })
   const diagnostics: string[] = []
@@ -316,5 +393,139 @@ test('successful ACK clears slow timer and later projection push failure is diag
     assert.equal(hub.stats.clients, 0)
     t.mock.timers.tick(60_000)
     assert.deepEqual(diagnostics, ['projection-update-failed'])
+  } finally { hub.close() }
+})
+
+test('a stale projection push neither blocks the replacement lease nor disconnects it on late failure', async () => {
+  const diagnostics: string[] = []
+  const hub = new RealtimeHub({ deferProjectReady: true, projectExists: () => true, diagnostic: reason => diagnostics.push(reason) })
+  const socket = new DiagnosticSocket()
+  const projectId = 'main'
+  const topic = { kind: 'folders', projectId }
+  const gate = Promise.withResolvers<unknown>()
+  let pending = false, revision = 0
+  const old = hub.registerProject(projectId, undefined, undefined, undefined, () => pending ? gate.promise : { revision })
+  const subscribe = (id: number) => socket.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', id,
+    subscriptions: [{ topic, snapshot: true }] })), false)
+  try {
+    hub.projectReady(projectId)
+    hub.connectSocket(socket as unknown as WebSocket, () => true)
+    subscribe(1)
+    await flushDiagnostics()
+    pending = true
+    old.invalidateResource!('folders')
+    old.close()
+    const next = hub.registerProject(projectId, undefined, undefined, undefined, () => ({ revision }))
+    hub.projectReady(projectId)
+    subscribe(2)
+    await flushDiagnostics()
+    revision++
+    next.invalidateResource!('folders')
+    await flushDiagnostics()
+    assert.deepEqual(socket.frames.map(frame => JSON.parse(frame).type), ['subscribed', 'topic-reset', 'topic-reset', 'subscribed', 'event'])
+    gate.reject(new Error('old reader closed'))
+    await flushDiagnostics()
+    assert.equal(hub.stats.clients, 1)
+    assert.deepEqual(diagnostics, [])
+  } finally { hub.close() }
+})
+
+test('deferred leases stay unavailable through failed startup, then restore once and serve snapshots', async () => {
+  const calls: string[] = [], diagnostics: string[] = []
+  const hub = new RealtimeHub({ deferProjectReady: true, projectExists: id => id === 'main', diagnostic: reason => diagnostics.push(reason) })
+  const socket = new DiagnosticSocket()
+  const projectId = 'main'
+  const chat = { kind: 'chat', projectId, sessionId: 'web:test' }
+  const folders = { kind: 'folders', projectId }
+  const topics = [chat, folders, { kind: 'logs', projectId }, { kind: 'resources', projectId }]
+  const open = (id: number) => socket.emit('message', Buffer.from(JSON.stringify({ type: 'openConversation', id,
+    subscriptions: topics.map(topic => ({ topic, snapshot: true })), conversations: [chat] })), false)
+  const report = () => socket.emit('message', Buffer.from(JSON.stringify({ type: 'presence', projectId, report: {
+    clientId: crypto.randomUUID(), visible: true, focused: true, interactionAgeMs: 3,
+    system: { idleSeconds: 1, locked: false, display: 'attached' },
+  } })), false)
+  const register = () => hub.registerProject(projectId, {
+    latest() { calls.push('latest'); return 0 }, query() { calls.push('query'); return [] },
+  }, async () => { calls.push('conversation'); return { data: { ready: true } } }, () => calls.push('presence'),
+  () => { calls.push('projection'); return { folders: [] } }, () => { calls.push('generation'); return undefined })
+  try {
+    hub.connectSocket(socket as unknown as WebSocket, () => true)
+    open(1)
+    await flushDiagnostics()
+    const ack = JSON.parse(socket.frames.shift()!)
+    assert.equal(ack.projectionSnapshots, true)
+    assert.equal(ack.conversationOpen, true)
+    assert.deepEqual(ack.added, topics.map(topic => ({ topic, ...(topic === folders ? {} : { reason: 'initial' }), unavailable: true })))
+    const failed = register()
+    assert.throws(register, /duplicate/)
+    failed.close()
+    hub.projectReady(projectId)
+    const publisher = register()
+    failed.close()
+    open(2)
+    await flushDiagnostics()
+    assert.equal(JSON.parse(socket.frames.shift()!).id, 2)
+    report()
+    publisher.chat(chat.sessionId, 'hidden')
+    publisher.generation(chat.sessionId, { event: 'generation', kind: 'reset' })
+    publisher.invalidateResource!('folders')
+    hub.invalidateNodeInventory()
+    assert.equal(hub.stats.journalCount, 0)
+    assert.deepEqual(socket.frames, [])
+    assert.deepEqual(calls, [])
+    hub.projectReady(projectId)
+    hub.projectReady(projectId)
+    failed.chat(chat.sessionId, 'late')
+    assert.deepEqual(socket.frames.splice(0).map(frame => JSON.parse(frame)), [
+      { type: 'topic-reset', cursor: hub.cursor, reason: 'project-restored', topics, unavailable: [] },
+    ])
+    report()
+    open(3)
+    await flushDiagnostics()
+    const restored = JSON.parse(socket.frames.shift()!)
+    assert.deepEqual(restored.conversations[0].data, { ready: true, generation: null })
+    assert.deepEqual(restored.projections[0].snapshot.data, { folders: [] })
+    assert.deepEqual(calls, ['latest', 'presence', 'conversation', 'projection', 'generation'])
+    assert.deepEqual(diagnostics, [])
+  } finally { hub.close() }
+})
+
+test('readiness during async membership ACK restores only new authorized topics after ACK, fencing inventory', async () => {
+  const gate = Promise.withResolvers<void>()
+  const diagnostics: string[] = []
+  const hub = new RealtimeHub({ deferProjectReady: true, diagnostic: reason => diagnostics.push(reason) })
+  const socket = new DiagnosticSocket()
+  let online = false
+  hub.registerProject('other', undefined, undefined, undefined, async () => {
+    const snapshot = { online }
+    await gate.promise
+    return snapshot
+  })
+  hub.projectReady('other')
+  const main = hub.registerProject('main', undefined, async () => ({ data: { ready: true } }))
+  const chat = { kind: 'chat', projectId: 'main', sessionId: 'web:test' }
+  const denied = { kind: 'sessions', projectId: 'main' }
+  const nodes = { kind: 'nodes', projectId: 'other' }
+  try {
+    hub.connectSocket(socket as unknown as WebSocket, topic => !online || topic.kind !== 'sessions')
+    const subscriptions = [chat, nodes, denied].map(topic => ({ topic }))
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'openConversation', id: 1, conversations: [chat], subscriptions })), false)
+    online = true
+    hub.projectReady('main')
+    assert.deepEqual(socket.frames, [])
+    gate.resolve()
+    await flushDiagnostics()
+    const ack = JSON.parse(socket.frames.shift()!)
+    assert.equal(ack.added[0].unavailable, true)
+    assert.deepEqual(ack.rejected, [denied])
+    assert.deepEqual(ack.projections[0].snapshot.data, { online: true })
+    assert.deepEqual(JSON.parse(socket.frames.shift()!), { type: 'topic-reset', cursor: hub.cursor, topics: [chat],
+      reason: 'project-restored', unavailable: [] })
+    main.invalidateSessions()
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'openConversation', id: 2, conversations: [chat], subscriptions })), false)
+    await flushDiagnostics()
+    assert.deepEqual(JSON.parse(socket.frames.shift()!).conversations[0].data, { ready: true })
+    assert.deepEqual(socket.frames, [])
+    assert.deepEqual(diagnostics, [])
   } finally { hub.close() }
 })

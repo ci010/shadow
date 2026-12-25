@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { PrivateDocument, assertPrivateFileBoundary } from '../utils/private-document.ts'
 import { writePrivateFile } from '../config/store.ts'
 import { parseAgentFile } from '../agent/types/parse.ts'
+import { inferenceSettings, type InferenceSettings } from '../agent/llm-config.ts'
 import type { AgentTypesManager, AgentTypeDefinition } from '../agent/types/manager.ts'
 import type { BotInstanceStore } from './bot-store.ts'
 import type { MemoryDomains } from '../memory/domains.ts'
@@ -104,18 +105,45 @@ export class IntegrationStore {
     return () => this.listeners.delete(listener)
   }
 
-  snapshot(): State {
+  snapshot(): State { return this.checkedSnapshot() }
+  private checkedSnapshot(packaged?: Set<string>): State {
     if (this.botPublishing) throw new IntegrationError('bot_deployment_busy','BOT publication is in progress. Retry shortly.',409)
-    return this.readState()
+    return this.readState(packaged)
   }
-  private readState():State {
+  private readState(packaged?: Set<string>): State {
     this.document.assertCurrent()
     const state = this.document.read(), deployed = this.deployedBots?.()
     if (!deployed) return state
     const agents = new Set(state.agents.map(agent => agent.id)), bindings = new Set(state.bindings.map(binding => binding.id))
     if (deployed.agents.some(agent => agents.has(agent.id)) || deployed.bindings.some(binding => bindings.has(binding.id))) throw new IntegrationError('bot_identity_collision','BOT identity collides with mutable channel configuration.')
+    if (packaged) for (const agent of deployed.agents) packaged.add(agent.id)
     return {...state,agents:[...state.agents,...deployed.agents],bindings:[...state.bindings,...deployed.bindings]}
   }
+
+  /** Detached display data for one inventory pull. Resolve packaged identity
+   * from the very same verified deployment, never from a later re-scan. */
+  inferenceInventory() {
+    const packaged = new Set<string>()
+    const { agents, bindings } = this.checkedSnapshot(packaged)
+    const profiles = new Map(agents.map(agent => [agent.id, agent]))
+    const settings = new Map<string, InferenceSettings | null>()
+    return {
+      bindings,
+      defaults: (id: string) => {
+        const cached = settings.get(id)
+        if (cached !== undefined) return cached
+        const profile = profiles.get(id)
+        if (!profile) return null
+        // On a validation failure only this profile is unavailable for the pull.
+        settings.set(id, null)
+        if (!packaged.has(id)) this.assertStandaloneFile(profile)
+        const value = inferenceSettings(this.definition(profile))
+        settings.set(id, value)
+        return value
+      },
+    }
+  }
+
   agents(): IntegrationAgent[] { return this.snapshot().agents }
   bindings(): DiscordBinding[] { return this.snapshot().bindings }
   deploymentIssues(): Array<{ agentId: string; message: string }> {
@@ -159,9 +187,10 @@ export class IntegrationStore {
   }
 
   restoreAgents(): void {
-    for (const agent of this.agents()) {
+    const packaged = new Set<string>()
+    for (const agent of this.checkedSnapshot(packaged).agents) {
       try {
-        const fileBacked = this.assertAgentFile(agent)
+        const fileBacked = !packaged.has(agent.id) && this.assertStandaloneFile(agent)
         this.options.agents.setWorkspaceType(agent.name, this.definition(agent), fileBacked)
       } catch (error) {
         if (!(error instanceof IntegrationError)) throw error
@@ -176,7 +205,9 @@ export class IntegrationStore {
   }
   private assertAgentFile(agent: IntegrationAgent): boolean {
     if (this.packagedAgent(agent.id)) return false
-
+    return this.assertStandaloneFile(agent)
+  }
+  private assertStandaloneFile(agent: IntegrationAgent): boolean {
     const path = join(this.agentDirectory(agent.name), 'AGENT.md')
     let content: string
     try {

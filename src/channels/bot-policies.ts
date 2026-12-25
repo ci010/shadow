@@ -2,9 +2,15 @@ import { assertServiceOutput, stampServiceOutput } from '../bots/service-output.
 import { channelAddressFromSessionId, channelSessionId } from '../bus/events.ts'
 import { ConversationAssignmentUnavailable, type ConversationPolicies } from '../bots/conversation-policy.ts'
 import type { DirectoryBots } from '../bots/runtime.ts'
+import { conversationBindingKey } from '../bots/contracts.ts'
 import type { BotInstanceStore } from './bot-store.ts'
 import { ChannelSetupError } from './setup.ts'
 import { IntegrationError } from './integration-store.ts'
+
+function unavailableAssignment(error: unknown): boolean {
+  return error instanceof ConversationAssignmentUnavailable || error instanceof ChannelSetupError && error.code === 'unknown_bot'
+    || error instanceof IntegrationError && ['binding_required', 'bot_disabled', 'observation_disabled'].includes(error.code)
+}
 
 /** Enforced on session admission and policy refresh, including non-adapter inputs. */
 export function botConversationPolicies(store: BotInstanceStore, existing: ConversationPolicies, directory?: DirectoryBots): ConversationPolicies {
@@ -43,6 +49,45 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
     return policy
   }
   return {
+    createInventoryInferenceReader() {
+      const readIntegration = existing.createInventoryInferenceReader?.()
+      const connections = new Map<string, { platform: string; enabled: boolean }>()
+      let assignments: ReturnType<DirectoryBots['inventoryInference']> | undefined
+      return id => {
+        if (retiredAddress.test(id)) return null
+        try {
+          const address = channelAddressFromSessionId(id)
+          // Discord observations and delegated contexts can have no inbox address.
+          if (!address) return readIntegration ? readIntegration(id) : existing.resolve(id)?.agent
+          if (address.projectId !== store.projectId || id !== channelSessionId(address)) return null
+          const key = address.botInstanceId
+          store.assertAccess(key)
+          let connection = connections.get(key)
+          if (!connection) {
+            const { platform, enabled } = store.get(key)
+            connection = { platform, enabled }
+            connections.set(key, connection)
+          }
+          if (!connection.enabled || connection.platform !== address.platform) return null
+          if (directory && ['qq', 'feishu', 'wechat'].includes(address.platform)) {
+            if (!assignments) {
+              // Report a failed scan once, keep this pull unavailable and retry on the next pull.
+              try { assignments = directory.inventoryInference() }
+              catch (error) { assignments = new Map(); throw error }
+            }
+            return assignments.get(conversationBindingKey(address)) ?? null
+          }
+          if (address.platform === 'wechat') return null
+          if (address.platform === 'discord' && readIntegration) return readIntegration(id) ?? null
+          const service = existing.resolve(id)
+          return service?.binding.enabled ? service.agent : null
+        } catch (error) {
+          if (unavailableAssignment(error) || error instanceof IntegrationError &&
+            ['agent_missing', 'agent_definition_unavailable'].includes(error.code)) return null
+          throw error
+        }
+      }
+    },
     personal: id => {
       const bot = botFor(id)
       resolve(id) // Live assignment, connection and Project checks.
@@ -93,8 +138,7 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
     inspect(id) {
       try { return resolve(id) }
       catch (error) {
-        if (error instanceof ConversationAssignmentUnavailable || error instanceof ChannelSetupError && error.code === 'unknown_bot'
-          || error instanceof IntegrationError && ['binding_required', 'bot_disabled', 'observation_disabled'].includes(error.code)) return undefined
+        if (unavailableAssignment(error)) return undefined
         throw error
       }
     },

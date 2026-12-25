@@ -24,7 +24,7 @@
 <script setup lang="ts">
 import { t } from '../i18n.ts'
 import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useServiceGroups, projectGroupConversations, observedGroupId } from '../service-groups.ts'
+import { useServiceGroups, projectGroupConversations, observedGroupId, observedGroupKey } from '../service-groups.ts'
 import FoldersSidebar from './FoldersSidebar.vue'
 import HoverInfo from './HoverInfo.vue'
 import SessionDeleteDialog from './SessionDeleteDialog.vue'
@@ -44,7 +44,6 @@ import { useLiveClientPool } from '../composables/useLiveClient.ts'
 
 const props = defineProps<{
   apiBase: string; project: ProjectRecord; selectedProjectId: string; selectedSessionId: string
-  navigationKey: string
   draftFolderId?: string; remoteFolders: boolean
   folderRevision?: number
   selectedAutomationId?: string
@@ -68,16 +67,18 @@ const retrying = ref(false)
 const { groups: observedGroups } = useServiceGroups(() => ({ apiBase: scope.value, projectId: props.project.id, active: runtimeState.value === 'ready' }))
 const displayBots = computed(() => bots.value)
 const displaySessions = computed(() => projectGroupConversations(sessions.value, observedGroups.value, props.project.id, bots.value))
+const sessionIds = computed(() => new Set(sessions.value.map(session => session.sessionId)))
+const automationOwners = computed(() => automationSessionOwners(sessions.value))
 const deletion = ref<SessionDeletionTarget>()
 watch(() => [displaySessions.value, props.selectedSessionId, props.selectedProjectId], () => {
-  if (props.selectedProjectId !== props.project.id) return
+  if (props.selectedProjectId !== props.project.id || observedGroupKey(props.selectedSessionId) === undefined) return
   const session = displaySessions.value.find(s => s.groupObservation && s.sessionId !== props.selectedSessionId && observedGroupId(s.groupObservation) === props.selectedSessionId)
   if (session) emit('select', session.sessionId)
 })
 watch(() => [sessions.value, loading.value, props.selectedProjectId, props.selectedSessionId, props.selectedAutomationId] as const, () => {
   if (props.selectedProjectId !== props.project.id || !props.selectedSessionId || loading.value) return
-  if (!sessions.value.some(session => session.sessionId === props.selectedSessionId)) return
-  emit('session-automation', props.selectedSessionId, automationSessionOwners(sessions.value).get(props.selectedSessionId)?.jobId)
+  if (!sessionIds.value.has(props.selectedSessionId)) return
+  emit('session-automation', props.selectedSessionId, automationOwners.value.get(props.selectedSessionId)?.jobId)
 })
 let controller: AbortController | undefined
 const lifetime = new AbortController()

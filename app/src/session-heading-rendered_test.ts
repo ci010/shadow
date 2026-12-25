@@ -251,3 +251,63 @@ test('web session exposure is project scoped, copies the LAN address, and refres
   assert.ok(!view.text().includes(address))
   assert.ok(!requests.slice(6).some(request => request.url.includes('session-expose')))
 })
+
+test('deferred socket usage loads only inside the popover and never replaces pushed identity', async t => {
+  const scope = { apiBase: 'http://fixture/projects/a', sessionId: 'web:one' }
+  const heading = { sessionId: scope.sessionId, name: 'Pushed heading', workdir: { kind: 'local' as const, displayPath: '/fixture/pushed' },
+    usage: null, usageDeferred: true as const, usageScope: 'session' as const, context: { usedTokens: 10, windowTokens: 100 } }
+  const start = Vue.shallowRef<ConversationStartState>({ ...scope, phase: 'socket', data: { details: heading } })
+  const requests: Array<{ signal: AbortSignal; respond: (n: number) => void }> = []
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => new Promise<Response>(resolve => {
+    assert.equal(String(url), 'http://fixture/projects/a/api/sessions/web%3Aone/details')
+    requests.push({ signal: init.signal!, respond: n => resolve(Response.json({ ...heading, name: 'Stale heading',
+      usageDeferred: undefined, usage: { promptTokens: n, completionTokens: 1, totalTokens: n + 1 } })) })
+  }))
+  const view = mount(t, 'SessionHeading.vue', { ...scope, name: 'Catalog', physicalId: null, revision: 0, active: true }, undefined, start)
+  await settle()
+  assert.match(view.text(), /Pushed heading/)
+  assert.equal(requests.length, 0)
+  await view.button().click(); await settle()
+  requests[0].respond(456); await settle()
+  assert.match(view.text(), /456\s+input/)
+  assert.doesNotMatch(view.text(), /Stale heading/)
+  start.value = { ...scope, phase: 'socket', data: { details: { ...heading, name: 'Updated heading' } } }
+  await settle()
+  assert.equal(requests.length, 2)
+  assert.doesNotMatch(view.text(), /456\s+input/)
+  for (const name of ['Revision A', 'Revision B']) {
+    start.value = { ...scope, phase: 'socket', data: { details: { ...heading, name } } }
+    await settle()
+  }
+  assert.equal(requests.length, 2, 'a burst must not starve the pending aggregate')
+  assert.equal(requests[1].signal.aborted, false)
+  requests[1].respond(555); await settle()
+  assert.equal(requests.length, 3, 'one trailing refresh for the burst')
+  assert.match(view.text(), /Revision B/)
+  view.state.sessionId = 'web:two'; await settle()
+  assert.ok(requests[2].signal.aborted)
+  requests[2].respond(777); await settle()
+  assert.doesNotMatch(view.text(), /777\s+input|Updated heading/)
+})
+
+test('HTTP fallback upgrades an unfinished heading read when the user opens details', async t => {
+  const scope = { apiBase: 'http://fixture/projects/a', sessionId: 'web:one' }
+  const heading = { sessionId: scope.sessionId, name: 'Current', workdir: { kind: 'local', displayPath: '/fixture' },
+    usage: null, usageDeferred: true, usageScope: 'session', context: { usedTokens: null, windowTokens: 100 } }
+  const requests: Array<{ url: string; signal: AbortSignal; resolve: (response: Response) => void }> = []
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => new Promise<Response>(resolve => {
+    requests.push({ url: String(url), signal: init.signal!, resolve })
+  }))
+  const view = mount(t, 'SessionHeading.vue', { ...scope, name: 'Catalog', physicalId: 'old-1', revision: 0, active: true })
+  await settle()
+  assert.match(requests[0].url, /details\?physicalId=old-1&view=heading$/)
+  await view.button().click(); await settle()
+  assert.ok(requests[0].signal.aborted)
+  assert.match(requests[1].url, /details\?physicalId=old-1$/)
+  requests[1].resolve(Response.json({ ...heading, usageDeferred: undefined, usage: { promptTokens: 456, completionTokens: 1, totalTokens: 457 } }))
+  await settle()
+  requests[0].resolve(Response.json({ ...heading, name: 'Stale' }))
+  await settle()
+  assert.match(view.text(), /456\s+input/)
+  assert.doesNotMatch(view.text(), /Stale/)
+})

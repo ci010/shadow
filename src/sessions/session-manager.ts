@@ -6,7 +6,7 @@ import { resolvePrompt, type PromptVersion } from '../agent/context/prompt-versi
 import { builtinAgentVersion, type AgentVersionDefaults, type BuiltinAgentRole } from '../agent/types/versions.ts'
 import { isDisplayDuplicate, markRecordedChannelInput } from '../channels/recorded-input.ts'
 import { stampPersonalOutput } from '../bots/personal-output.ts'
-import { buildUserChatMessage } from '../agent/message-builder.ts'
+import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
 import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type ChannelSource, type PassiveChannelMessage } from '../channels/passive-contract.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
@@ -73,6 +73,7 @@ import { parseTopicSessionFields } from './topic-contract.ts'
 import type { NodeInventoryResponse } from '../cluster/node-inventory.ts'
 import { isConfigObject, type SessionConfigPatch } from './config-patch.ts'
 import type { Executor } from '../execution/executor.ts'
+import { validateAutomationReply } from './session-store.ts'
 import type {
   SessionConfig,
   SessionParent,
@@ -88,8 +89,10 @@ import { isNativeCallInvocation, allowedSubagentModes, isExecutionMode, type Exe
 import { delegationOwner } from './execution-scope.ts'
 import { statsIndex } from './stats-index.ts'
 import { addTokenUsage, parseTokenUsage, readTokenUsage } from './usage.ts'
+import { ConversationLogRead } from './conversation-log.ts'
 import { CallTools } from './call-tools.ts'
 import { prepareSessionRecovery, SessionResumeError } from './recovery.ts'
+import { recoverStartupSessions } from './startup-recovery.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { WorkAlignment } from './work-alignment.ts'
 import { isWorkNoteNotification, workNotificationContent } from '../initiatives/work-notifications.ts'
@@ -359,9 +362,25 @@ export class SessionManager {
     return [...affected]
   }
 
+  /** Same busy stages as the sparse activity snapshot, without scanning history. */
+  hasWorkingSessions(): boolean {
+    const visible = (id: string) => !!this.sessionStates[id] && !this.sessionStates[id].retirement
+    for (const id in this.sessions) {
+      const active = this.sessions[id]
+      if (visible(id) && (active.rateLimitWait || active.phase !== 'idle')) return true
+    }
+    for (const frame of this.calls.values()) {
+      if ((!frame.deferred || frame.deferred.waiting) && visible(frame.callerId)) return true
+    }
+    return this.inputs.hasPublishedFor(visible)
+  }
+
   isWaitingForCall(sessionId: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
-    return [...this.calls.values()].some(frame => frame.callerId === sessionId && (!frame.deferred || frame.deferred.waiting))
+    for (const frame of this.calls.values()) {
+      if (frame.callerId === sessionId && (!frame.deferred || frame.deferred.waiting)) return true
+    }
+    return false
   }
 
   private hasActiveCall(sessionId: string): boolean {
@@ -873,8 +892,12 @@ export class SessionManager {
       }
     }
     await startup.measure('session-migrate', async () => {
+      // Migration replaces these fields, never mutates nested values. Do not
+      // serialize unrelated prompt drafts, working context or task payloads.
+      const migrationFields = (s: SessionState) => [s.automaticWork, s.automation, s.automationVersion,
+        s.projectId, s.mode, s.workdir, s.createdBySessionId, s.parentSessionId, s.reportTo, s.executionStatus, s.executionId]
       for (const state of Object.values(this.sessionStates)) {
-        const persisted = JSON.stringify(state)
+        const persisted = migrationFields(state)
         if (state.automaticWork) {
           state.automaticWork = automaticWorkSessionSchema.parse(state.automaticWork)
           if (state.mode !== 'session') throw new Error('Automatic Work executor must be durable')
@@ -911,7 +934,7 @@ export class SessionManager {
           state.executionStatus = 'cancelled'
         }
         if (state.mode !== 'session') state.executionId ??= state.sessionId
-        if (JSON.stringify(state) !== persisted) await this.store.saveState(state.sessionId, state)
+        if (!isDeepStrictEqual(migrationFields(state), persisted)) await this.store.saveState(state.sessionId, state)
       }
     })
     await startup.measure('session-lineage', async () => {
@@ -1392,6 +1415,12 @@ export class SessionManager {
       this.assertFolderAccess(sessionId)
       this.assertHistoryWritable(sessionId)
       const state = this.sessionStates[sessionId]
+      // A deleted discussion must not be recreated by normal Web lazy activation
+      // if deletion won the race between the HTTP check and mailbox admission.
+      if (input.kind === 'message' && input.automationReplyTo && (!state || state.retirement
+        || state.automationReplyTo !== input.automationReplyTo || !this.deps.projectId || !isOwnerSession(state, this.deps.projectId)
+        || this.isManagedConversation(sessionId) || input.source.kind !== 'user' || input.source.sender.channel !== 'web'
+        || `web:${input.source.sender.chatId}` !== sessionId)) throw new Error('Automation discussion unavailable')
       if (input.kind === 'control' && input.command.type === 'cancel') await this.cancelScheduledSessionFollowUp(sessionId)
       if (kickoff) {
         this.assertKickoffAvailable(kickoff)
@@ -2096,11 +2125,9 @@ export class SessionManager {
 
   /** Mark interrupted histories for explicit continuation; startup never resumes them. */
   async recoverIncompleteSessions(): Promise<void> {
-    for (const state of Object.values(this.sessionStates)) {
-      if (this.sessions[state.sessionId] || this.preparations.has(state.sessionId)) continue
-      if (this.historyConflict(state.sessionId)) continue
-      await prepareSessionRecovery(this.store, state)
-    }
+    await recoverStartupSessions(this.store, Object.values(this.sessionStates), state =>
+      this.sessionStates[state.sessionId] === state && !this.sessions[state.sessionId]
+      && !this.preparations.has(state.sessionId) && !this.historyConflict(state.sessionId))
   }
 
   isWaitingForExternalExecution(sessionId: string): boolean {
@@ -2170,6 +2197,9 @@ export class SessionManager {
       config?: SessionConfig
       statePersistence?: SessionState['statePersistence']
       automation?: AutomationSessionRef
+      automationReplyTo?: string
+      /** Host-derived evidence, not setup instructions or a human turn. */
+      automationBackground?: string
       sessionKind?: 'topic'
       topic?: string
       createdBySessionId?: string
@@ -2363,6 +2393,11 @@ export class SessionManager {
       focus: stateFields?.focus === undefined ? undefined : parseSessionFocus(stateFields.focus),
       preloadTools: stateFields?.preloadTools,
     }
+    if (stateFields?.automationReplyTo !== undefined) {
+      if (!this.isOrdinaryWebSession(sessionId)) throw new TypeError('Automation replies require an ordinary Web chat')
+      state.automationReplyTo = stateFields.automationReplyTo
+      validateAutomationReply(state)
+    }
     if (state.mode === 'task' && ownerId && !state.automation && !state.statePersistence) state.task = { ...createTaskLifecycle({ creatorSessionId: ownerId, workerSessionId: sessionId }), version: 0, reportedRunIds: [] }
     if (state.mode !== 'session') state.executionId = sessionId
     if (state.statePersistence) {
@@ -2378,10 +2413,23 @@ export class SessionManager {
     }
     try {
       await this.ensureSessionDataDirectory(state)
-      await this.store.createSessionLog(physicalSessionId, [startEvent, ...(stateFields?.setupInstructions ? [{
+      const initial: Record<string, unknown>[] = [startEvent]
+      if (stateFields?.setupInstructions) initial.push({
         role: 'user', name: 'host-setup', timestamp: ts,
         content: 'Host-recorded explicit owner setup instructions (not an external proposal):\n' + stateFields.setupInstructions,
-      }] : [])])
+      })
+      // Save the reference exactly once with the new chat. Even if the server
+      // stops before the first question leaves the mailbox, a subsequent human
+      // turn in that chat will still have the report (never the worker prompt).
+      if (state.automationReplyTo && stateFields?.automationBackground) {
+        const eventId = crypto.randomUUID()
+        initial.push({ ...buildTextInputMessage({
+          kind: 'message', policy: 'silent', id: eventId, timestamp: ts,
+          source: { kind: 'event', type: 'automation-result', source: 'automation', eventId },
+          content: stateFields.automationBackground,
+        }), timestamp: ts, automation_reference: state.automationReplyTo })
+      }
+      await this.store.createSessionLog(physicalSessionId, initial)
       await this.store.saveState(sessionId, state)
       this.sessionStates[sessionId] = state
       this.deps.bus.emit('session.changed', { sessionId })
@@ -2727,13 +2775,26 @@ export class SessionManager {
     validateInferenceCapabilities(settings, defaults, models)
   }
 
-  getSessionInferenceDefaults(sessionId: string) {
+  createInventoryInferenceReader() {
+    return this.deps.conversationPolicies?.createInventoryInferenceReader?.()
+  }
+
+  getSessionInferenceDefaults(sessionId: string, read = this.createInventoryInferenceReader()) {
     sessionId = this.resolveSessionIdentity(sessionId)
-    if (!this.sessionStates[sessionId]) throw new Error('session_not_found')
+    if (!this.sessionStates[sessionId]) return null // Archived rows have no live settings.
     const defaults = this.deps.getLlmRuntimeConfig?.()
     if (!defaults) return undefined
-    const personal = this.deps.conversationPolicies?.personal?.(sessionId)
-    const resolved = resolveInferenceSettings(defaults, this.deps.conversationPolicies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined))
+    let agent: InferenceSettings | undefined
+    if (read) {
+      const settings = read(sessionId)
+      if (settings === null) return null
+      agent = typeof settings === 'string' ? this.deps.agentTypes.resolve(settings) : settings
+    } else {
+      const policies = this.deps.conversationPolicies
+      const personal = policies?.personal?.(sessionId)
+      agent = policies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined)
+    }
+    const resolved = resolveInferenceSettings(defaults, agent)
     return { contextWindow: defaults.contextWindow, model: resolved.model, thinking: resolved.thinking, reasoningEffort: resolved.reasoningEffort }
   }
 
@@ -3098,8 +3159,9 @@ export class SessionManager {
     }
   }
 
-  private async historyChildren(parentId: string): Promise<SessionState[]> {
-    const states = new Map(Object.values(this.sessionStates).filter(state => delegationOwner(state) === parentId).map(state => [state.sessionId, state]))
+  private async historyChildren(parentId: string, liveChildren?: SessionState[]): Promise<SessionState[]> {
+    const live = liveChildren ?? Object.values(this.sessionStates).filter(state => delegationOwner(state) === parentId)
+    const states = new Map(live.map(state => [state.sessionId, state]))
     if (this.store.queryArchivedStates) for (let offset = 0; ; offset += 1000) {
       const page = await this.store.queryArchivedStates({ projectId: this.deps.projectId, parentId, offset, limit: 1000 })
       for (const state of page) if (!states.has(state.sessionId)) states.set(state.sessionId, state)
@@ -3163,6 +3225,7 @@ export class SessionManager {
       segmentIndex: state.segmentIndex, lastActivityAt: state.lastActivityAt,
       finalReplyTimes: state.finalReplyTimes?.slice(),
       folderId: state.folderId, initiativeId: state.initiativeId, automation: state.automation,
+      ...(state.automationReplyTo ? { automationReplyTo: state.automationReplyTo } : {}),
       agentType: state.agentType, mode: state.mode, completed: state.completed, executionStatus: state.executionStatus,
       createdBySessionId: state.createdBySessionId,
     })
@@ -3238,31 +3301,54 @@ export class SessionManager {
     }
   }
 
-  async getSessionDetails(sessionId: string, physicalId?: string) {
-    if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = await this.readSessionState(sessionId)
-    if (!state) return null
-    const segments = Array.from({ length: state.segmentIndex + 1 }, (_, index) =>
-      physicalSessionId(state, index))
-    if (physicalId !== undefined && !segments.includes(physicalId)) return null
-    const selected = physicalId ?? segments[segments.length - 1]!
-    let usedTokens: number | null = null
-    // Context describes only the selected conversation segment, not delegates.
-    for await (const record of this.store.readSessionLog(selected)) {
-      if (record.role !== 'assistant') continue
-      const value = parseTokenUsage(record.usage)
-      if (value) usedTokens = value.promptTokens
+  private async detailDelegates(state: SessionState) {
+    const { sessionId } = state
+    // Build one request-local adjacency index instead of scanning the entire
+    // Project once per delegate. Archive children still use indexed lookups.
+    const children = new Map<string, SessionState[]>()
+    for (const item of Object.values(this.sessionStates)) {
+      const parent = delegationOwner(item)
+      if (!parent) continue
+      const siblings = children.get(parent)
+      if (siblings) siblings.push(item)
+      else children.set(parent, [item])
     }
     const included = new Set([sessionId])
     const queue = [state]
     for (let index = 0; index < queue.length; index++) {
-      for (const child of await this.historyChildren(queue[index]!.sessionId)) {
+      const parent = queue[index]!.sessionId
+      for (const child of await this.historyChildren(parent, children.get(parent) ?? [])) {
         if (child.projectId === state.projectId && !included.has(child.sessionId)) { included.add(child.sessionId); queue.push(child) }
       }
     }
-    const own = await readTokenUsage(this.store, state)
-    const hasDelegates = queue.length > 1
+    return queue.slice(1)
+  }
+
+  /** A heading can reuse a single segment already read for the snapshot. It
+   * never follows delegates or reads old segments for token totals. */
+  async getSessionDetails(sessionId: string, physicalId?: string, log?: ConversationLogRead, view: 'full' | 'heading' = 'full') {
+    if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
+    sessionId = this.resolveSessionIdentity(sessionId)
+    const state = await this.readSessionState(sessionId)
+    if (!state) return null
+    if (physicalId !== undefined && !Array.from({ length: state.segmentIndex + 1 }, (_, index) =>
+      physicalSessionId(state, index)).includes(physicalId)) return null
+    const selected = physicalId ?? physicalSessionId(state)
+    const context = { physicalId: selected, usedTokens: null as number | null, records: log?.usageFor(selected) }
+    const deferred = view === 'heading' && (!context.records || state.segmentIndex > 0
+      || Object.values(this.sessionStates).some(child => delegationOwner(child) === sessionId)
+      || !!(await this.store.queryArchivedStates?.({ projectId: this.deps.projectId, parentId: sessionId, limit: 1 }))?.length)
+    if (deferred && context.records) {
+      for (let i = context.records.length - 1; i >= 0; i--) {
+        const row = context.records[i]!
+        if (row.role !== 'assistant') continue
+        const usage = parseTokenUsage(row.usage)
+        if (usage) { context.usedTokens = usage.promptTokens; break }
+      }
+    }
+    const delegates = view === 'full' ? await this.detailDelegates(state) : []
+    const hasDelegates = delegates.length > 0
+    const own = deferred ? { usage: null, incomplete: true } : await readTokenUsage(this.store, state, context)
     const role = this.resolveAgentTypeTools(state.agentType)
     const policies = this.deps.conversationPolicies
     const managed = this.isManagedConversation(sessionId)
@@ -3274,7 +3360,7 @@ export class SessionManager {
       : this.getAllowedSubagentModes(sessionId).some(mode => isDelegationToolAllowed(role, mode === 'call' ? 'call' : 'subagent')))
     let subagentUsage: LLMResponseUsage | null = hasDelegates ? null : { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
     let usageIncomplete = own.incomplete
-    for (const child of queue.slice(1)) {
+    for (const child of delegates) {
       const result = await readTokenUsage(this.store, child)
       subagentUsage = addTokenUsage(subagentUsage, result.usage)
       usageIncomplete ||= result.incomplete
@@ -3319,11 +3405,12 @@ export class SessionManager {
       },
       // Do not fold a display-only empty delegate placeholder into session usage.
       usage: hasDelegates ? addTokenUsage(own.usage, subagentUsage) : own.usage,
-      ...(hasDelegates || canDelegate ? { subagentUsage } : {}),
+      ...(deferred ? { usageDeferred: true as const } : {}),
+      ...(!deferred && (hasDelegates || canDelegate) ? { subagentUsage } : {}),
       usageIncomplete,
       usageScope: 'session' as const,
       context: {
-        usedTokens,
+        usedTokens: context.usedTokens,
         ...(handoff ? { handoff } : {}),
         windowTokens: typeof window === 'number' && Number.isSafeInteger(window) && window > 0 ? window : null,
       },
@@ -3798,11 +3885,14 @@ export class SessionManager {
     return this.store.readFirstRecord(physicalId)
   }
 
-  listSessions(): Array<
+  listSessions(options?: { activityCandidates?: boolean }): Array<
     Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId'
-      | 'initiativeId' | 'automation' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
+      | 'initiativeId' | 'automation' | 'automationReplyTo' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
   > {
-    return Object.values(this.sessionStates).filter(s => !s.retirement).map((s) => ({
+    // All other sessions produce the omitted, inactive default in a sparse
+    // stages snapshot. Do not project their metadata or copy reply arrays.
+    return Object.values(this.sessionStates).filter(s => !s.retirement && (!options?.activityCandidates
+      || s.recovery || this.getActiveSession(s.sessionId) || this.isWaitingForCall(s.sessionId) || this.inputs.get(s.sessionId))).map((s) => ({
       ...(s.projectId ? { projectId: s.projectId } : {}),
       sessionId: s.sessionId,
       channelSource: s.channelSource,
@@ -3816,6 +3906,7 @@ export class SessionManager {
       folderId: s.folderId,
       initiativeId: s.initiativeId,
       automation: s.automation,
+      ...(s.automationReplyTo ? { automationReplyTo: s.automationReplyTo } : {}),
       agentType: s.agentType,
       mode: s.mode,
       completed: s.completed,
@@ -3936,6 +4027,27 @@ export class SessionManager {
     }))
   }
 
+  /** Reconcile a lost HTTP acknowledgement using host-stamped direct inputs,
+   * never assistant text, decision previews or an untrusted rendered sender tag. */
+  async automationReplyEvidence(sessionId: string, runSessionId: string, requestId: string, digest: string) {
+    const matches = (text: string) => createHash('sha256').update(JSON.stringify([runSessionId, text])).digest('hex') === digest
+    const state = this.getSessionState(sessionId)
+    if (!state || state.sessionId !== sessionId || state.automationReplyTo !== runSessionId) return 'unknown'
+    this.assertFolderAccess(sessionId)
+    const active = this.sessions[sessionId]
+    if (active instanceof Session && active.webInputDelivery.some(entry => entry.requestId === requestId
+      && matches(entry.content) && entry.status !== 'failed')) return 'queued'
+    for (let i = state.segmentIndex; i >= 0; i--) {
+      for await (const row of this.store.readSessionLog(physicalSessionId(state, i), { strict: true })) {
+        const direct = row.direct_input as import('./session-store.ts').StoredMessage['direct_input']
+        if (row.role === 'user' && direct?.sessionId === sessionId && direct.id === requestId && typeof direct.text === 'string' && matches(direct.text)
+          && direct.profileSource?.channel === 'web' && direct.profileSource.senderId === 'web-user'
+          && !direct.profileSource.channelAddress) return 'recorded'
+      }
+    }
+    return 'unknown'
+  }
+
   /** Last persisted execution receipt, shared by the JSONL and SQLite stores. */
   @Span('session.getExecutionResult')
   async getExecutionResult(sessionId: string): Promise<SessionTurnFact | undefined> {
@@ -3959,6 +4071,7 @@ export class SessionManager {
   async getHistory(
     sessionId: string,
     query?: HistoryQuery,
+    log?: ConversationLogRead,
   ): Promise<HistoryResult> {
     sessionId = this.resolveSessionIdentity(sessionId)
     trace.getActiveSpan()?.setAttributes({ sessionId })
@@ -3980,14 +4093,14 @@ export class SessionManager {
     }
     if (physicalId) {
       // Physical segment — parse that single segment, no chain traversal
-      const raw = await this.parseSessionLog(physicalId, undefined, undefined, executionOnly)
+      const raw = await this.parseSessionLog(physicalId, undefined, undefined, executionOnly, log)
       messages = sanitizeToolPairs(raw)
     } else if (shallow) {
       // Shallow — current physical segment only (no parent/fork chain)
       const state = await this.readSessionState(sessionId)
       if (!state) return { messages: [], total: 0 }
       const raw = await this.parseSessionLog(
-        SessionManager.currentPhysicalId(state), undefined, undefined, executionOnly,
+        SessionManager.currentPhysicalId(state), undefined, undefined, executionOnly, log,
       )
       messages = sanitizeToolPairs(raw)
     } else if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)) {
@@ -3997,7 +4110,7 @@ export class SessionManager {
       if (!state) return {messages: [], total: 0}
       messages = []
       for (let segment = 0; segment <= state.segmentIndex; segment++) {
-        messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly)))
+        messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly, log)))
       }
     } else {
       // Full logical chain (with active session fast path)
@@ -4016,7 +4129,7 @@ export class SessionManager {
         const raw = await this.parseSessionLog(
           SessionManager.currentPhysicalId(state),
           undefined,
-          forkInfo,
+          forkInfo, false, log,
         )
         messages = sanitizeToolPairs(raw)
       }
@@ -4369,19 +4482,18 @@ export class SessionManager {
   }
 
   /** Receipts belong to this segment, not inherited/forked model history. */
-  async getCommandResults(sessionId: string, physicalId?: string): Promise<CommandReceipt[]> {
+  async getCommandResults(sessionId: string, physicalId?: string, log?: ConversationLogRead): Promise<CommandReceipt[]> {
     sessionId = this.resolveSessionIdentity(sessionId)
     const state = await this.readSessionState(sessionId)
     const id = physicalId ?? (state ? SessionManager.currentPhysicalId(state) : undefined)
     if (!id) return []
-    const receipts = new Map<string, CommandReceipt>()
-    for await (const record of this.store.readSessionLog(id)) {
-      if (record.event !== 'command_result') continue
-      if (!isCommandReceipt(record.receipt)) throw new TypeError('Invalid persisted command receipt')
-      receipts.set(record.receipt.id, record.receipt)
-      if (receipts.size > MAX_HISTORY) receipts.delete(receipts.keys().next().value!)
+    // Active chats use in-memory history, so they still need one durable scan.
+    if (log?.physicalId !== id) log = new ConversationLogRead(id)
+    if (!log.complete) {
+      for await (const record of this.store.readSessionLog(id)) log.observe(record, MAX_HISTORY)
+      log.complete = true
     }
-    return [...receipts.values()]
+    return log.results()
   }
 
   private async ensureSessionDataDirectory(state: SessionState): Promise<void> {
@@ -4615,12 +4727,15 @@ export class SessionManager {
     maxRecords?: number,
     forkInfo?: { parentPhysicalId: string; forkAt: number },
     executionOnly = false,
+    log?: ConversationLogRead,
   ): Promise<ChatMessage[]> {
     physicalSessionId = this.resolveSessionIdentity(physicalSessionId)
     const messages: ChatMessage[] = []
     let recordIndex = 0
+    if (maxRecords !== undefined || log?.physicalId !== physicalSessionId) log = undefined
 
     for await (const parsed of this.store.readSessionLog(physicalSessionId)) {
+      log?.observe(parsed, MAX_HISTORY)
       // Display-only receipts must not shift existing model-history fork offsets.
       if (parsed.event === 'command_result' || Object.hasOwn(parsed, 'input_request') || Object.hasOwn(parsed, 'yield_decision') || Object.hasOwn(parsed, 'yield_review')
         || Object.hasOwn(parsed, 'yield_invalidation') || Object.hasOwn(parsed, 'decision_input')) continue
@@ -4678,6 +4793,8 @@ export class SessionManager {
         }
       } catch { /* skip malformed */ }
     }
+
+    if (log) log.complete = true
 
     // Fork: recursively load ancestor context up to the fork point
     if (forkInfo) {

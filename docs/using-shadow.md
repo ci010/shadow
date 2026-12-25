@@ -233,6 +233,12 @@ Main saves reading progress and shares it with connected clients, including Chil
 
 For a scheduled automation that starts a fresh conversation each time, ask Shadow to show every report, show only failures, or flag results that meet a condition (for example, “Only show me new issues that need a release decision”). [Attention](tools-and-automations.md#scheduled-conversations) is off by default. Each Project groups the latest 100 flagged results per automation into one shortcut in **Pick up a conversation**. Its count is the number of unseen results. Selecting it opens the newest unread run, not necessarily the last run. Seeing that result card marks only that run read. The shortcut disappears when the count reaches zero; the runs remain in automation history.
 
+## Replying to a published result
+
+Open a flagged automation result from **Pick up a conversation** or from the run history. Type in **Reply to this result…** and send. Reading the result alone starts nothing. The first send opens an ordinary conversation in this Project, with a reference to the report and your question. This doesn't resume the worker or change the schedule. Later runs keep their own history.
+
+Use **View original run** to check the report, and **Continue conversation** on that report to return to the same chat. A result that has already been read is still eligible. If the discussion was archived or deleted, confirm that you want a new chat before sending. If a workspace is offline, reconnect it and retry. If delivery is uncertain, check the linked chat before asking again; Shadow does not automatically repeat the request.
+
 ## Completion notifications
 
 In **App settings > Sounds**, choose a final reply tone and control question

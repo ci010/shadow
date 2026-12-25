@@ -4,8 +4,12 @@
 SystemPromptCard, knowledge entries and Markdown inside answer-HTML fragments.
 Callers retain their own DOMPurify policy and mobile-resource replacement.
 System prompts disable raw HTML; answer fences are opt-in only for chat.
-Shared lazy Shiki highlighting stays synchronous and invalidates Vue rendering
-when a grammar finishes loading. `markdown-it-cjk-friendly` adjusts inline delimiter
+`MarkdownContent` renders sanitized plain code first. Visible fences are
+highlighted in a shared module worker, with bounded DOM work per frame. Copy
+uses the original text; selection delays replacement. Hidden or superseded
+blocks do not hold up visible work. If a grammar or worker fails, plain text
+remains available. Synchronous consumers outside `MarkdownContent` subscribe
+only to the grammars they use. `markdown-it-cjk-friendly` adjusts inline delimiter
 scanning for CJK emphasis and strikethrough punctuation boundaries in every shared
 parser instance. Space-padded strong-label compatibility remains a separate display
 adapter before text joining, respecting code, links, escapes, raw HTML and math

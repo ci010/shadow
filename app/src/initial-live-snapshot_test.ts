@@ -48,3 +48,12 @@ test('failed readiness does not swallow later recovery resets', async t => {
   gate.reset(); assert.equal(reads, 2)
   gate.dispose()
 })
+test('received snapshot covers a pending ready catchup without suppressing later resets', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(); t.after(() => f.gate.dispose())
+  f.gate.received()
+  assert.equal(f.reads(), 1)
+  f.ready(); await settle(); t.mock.timers.tick(750)
+  assert.equal(f.reads(), 1)
+  f.gate.reset(); assert.equal(f.reads(), 2)
+})

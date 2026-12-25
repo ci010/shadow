@@ -130,6 +130,7 @@ for (const variant of [
           else if (path === '/api/projects') json({ projects: [{ id: 'fixture', name: 'Fixture project', createdAt: '' }] })
           else if (path === '/api/workflows') json({ version: 1, kind: 'full', cursor: 'fixture',
             snapshot: { projectId: 'fixture', definitions: [workflow], runs: [] } })
+          else if (path === '/api/automation-replies' && request.method === 'GET') json({ discussion: null })
           else if (path === '/api/automations') {
             const send = () => json({ automations: [automation] })
             if (hold && !variant.transition) pending.push(send)

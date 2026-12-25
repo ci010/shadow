@@ -83,6 +83,35 @@ export class ConversationArchive {
     this.membership.set(id, archived)
     return archived
   }
+  private async archivedIds(ids: string[]): Promise<Set<string>> {
+    const archived = new Set<string>()
+    for (let i = 0; i < ids.length;) {
+      if (this.closed) throw new Error('Archive closed')
+      const misses: string[] = []
+      let bytes = 0
+      while (i < ids.length && misses.length < 256) {
+        const id = ids[i]
+        const cached = this.membership.get(id)
+        if (cached === undefined) {
+          const size = Buffer.byteLength(JSON.stringify(id)) + 1
+          if (misses.length && bytes + size > BLOCK_BYTES) break
+          bytes += size
+          misses.push(id)
+        } else if (cached) archived.add(id)
+        i++
+      }
+      if (!misses.length) continue
+      // Admit one batch at a time through the same FIFO as commit/abort. Publish
+      // each reply immediately, never replay earlier negatives after a transfer.
+      const flags = await this.rpc<boolean[]>('hasMany', { ids: misses })
+      if (this.closed) throw new Error('Archive closed')
+      misses.forEach((id, index) => {
+        this.membership.set(id, flags[index])
+        if (flags[index]) archived.add(id)
+      })
+    }
+    return archived
+  }
   private operation<T>(fn: () => Promise<T>): Promise<T> {
     return Promise.resolve().then(() => { if (this.closed) throw new Error('Archive closed'); return fn() })
   }
@@ -234,8 +263,9 @@ export class ConversationArchive {
       const original = store[method].bind(store)
       ;(store as any)[method] = () => this.operation(async () => {
         const result = await original()
-        if (Array.isArray(result)) { const out = []; for (const row of result) if (!await this.has(row.sessionId)) out.push(row); return out }
-        for (const id of Object.keys(result)) if (await this.has(id)) delete result[id]
+        const archived = await this.archivedIds(Array.isArray(result) ? result.map(row => row.sessionId) : Object.keys(result))
+        if (Array.isArray(result)) return result.filter(row => !archived.has(row.sessionId))
+        for (const id of archived) delete result[id]
         return result
       })
     }
@@ -252,6 +282,8 @@ export class ConversationArchive {
       }
     }
     const hasArchive = (id: string) => this.has(id)
+    const tail = store.readRecoveryTail?.bind(store)
+    if (tail) store.readRecoveryTail = async (id, boundary) => await hasArchive(id) ? undefined : tail(id, boundary)
     store.readSessionLog = async function* (id, options) {
       if (!await hasArchive(id)) { yield* read(id, options); return }
       let offset = 0

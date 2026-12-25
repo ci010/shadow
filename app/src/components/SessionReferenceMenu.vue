@@ -57,13 +57,19 @@ const query = computed(() => sessionReferenceQuery(props.text, props.selectionSt
 const dismissed = ref(false)
 const selected = ref(0)
 const open = computed(() => props.active && props.focused && query.value !== null && !dismissed.value)
-const matches = computed(() => filterReferenceSessions(props.sessions, props.sessionId, query.value?.query ?? ''))
+// The selection watcher evaluates matches even when the menu is hidden.
+// A missing token isn't an empty @ query: don't subscribe to every session title.
+const matches = computed(() => query.value === null ? [] : filterReferenceSessions(props.sessions, props.sessionId, query.value.query))
 const activeId = computed(() => open.value && matches.value[selected.value] ? optionId(selected.value) : undefined)
 const position = ref<Record<string, string>>({})
 const folders = ref<FolderRecord[]>([])
 const now = ref(Date.now())
-const clock = setInterval(() => { now.value = Date.now() }, 15_000)
-onUnmounted(() => clearInterval(clock))
+watch(open, (visible, _, onCleanup) => {
+  if (!visible) return
+  now.value = Date.now()
+  const clock = setInterval(() => { now.value = Date.now() }, 15_000)
+  onCleanup(() => clearInterval(clock))
+}, { immediate: true })
 const delegated = computed(() => activeSubagentsByOwner(props.sessions, props.stages ?? {}))
 function delegatedFor(session: SidebarSession) {
   return summarizeSubagents(delegated.value.get(session.sessionId) ?? [], props.stages ?? {})

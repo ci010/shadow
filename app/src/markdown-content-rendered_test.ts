@@ -22,12 +22,14 @@ test('MarkdownContent caches long history while preserving reactive rendering an
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const { descriptor } = parse(await readFile(resolve(root, 'app/src/components/ChatTab.vue'), 'utf8'))
-  const streamingMarkdown = descriptor.template!.content.match(/<MarkdownContent v-if="streamContent"[^>]+\/>/)?.[0]
+  const streamingMarkdown = descriptor.template!.content.match(/<MarkdownContent v-if="part\.text"[^>]+\/>/)?.[0]
   assert.ok(streamingMarkdown, 'Streaming responses must use the shared Markdown renderer')
   const compiledStream = compileTemplate({ source: streamingMarkdown, filename: 'StreamingMarkdown.vue', id: 'stream-markdown' })
   assert.deepEqual(compiledStream.errors, [])
   const script = `import {createApp,h,ref,reactive,nextTick} from 'vue';
 import {render as renderStream} from '/streaming-markdown.js';
+import {createMarkdown} from '/src/markdown.ts';
+import {prepareMarkdownLanguage} from '/src/markdown-highlight.ts';
 import {marked} from 'marked';
 import DOMPurify from 'dompurify';
 import MarkdownContent from '/src/components/MarkdownContent.vue';
@@ -78,7 +80,7 @@ try {
   check(nodes()[42].querySelector('p strong')?.textContent==='updated-message','attribute update lost HTML');
   app.unmount();
   // Use the actual ChatTab streaming markup: waiting for ask must not leave raw Markdown.
-  const live=reactive({streamContent:'**Regional prices**\\n\\n| Region | Cost |\\n| --- | --- |\\n| Tokyo | $11 |',renderMarkdown:text=>DOMPurify.sanitize(marked.parse(text))});
+  const live=reactive({get part(){return {text:this.streamContent}},streamContent:'**Regional prices**\\n\\n| Region | Cost |\\n| --- | --- |\\n| Tokyo | $11 |',renderMarkdown:text=>DOMPurify.sanitize(marked.parse(text))});
   const streamApp=createApp({components:{MarkdownContent},setup:()=>live,render:renderStream});
   streamApp.mount('#app');await nextTick();
   check(document.querySelector('#app strong')?.textContent==='Regional prices','streaming bold was rendered as plain text');
@@ -136,6 +138,55 @@ try {
   await click('.message-copy-actions .copy-icon-control:last-child button');
   check(htmlCalls===beforeLongMount+1,'long message click did not render exactly once');
   longApp.unmount();
+  // A warm grammar must not make the initial 54-block render synchronous.
+  const md=createMarkdown({math:false});
+  await prepareMarkdownLanguage('js');
+  const fence=i=>'~~~js\\nconst value'+i+' = "<img src=x onerror=bad()>";\\n~~~\\n';
+  const message=ref(Array.from({length:54},(_,i)=>fence(i)).join('\\n'));
+  let parses=0;
+  const sanitize=text=>{parses++;return DOMPurify.sanitize(md.render(text))};
+  const fenceApp=createApp({setup:()=>()=>h('main',{style:'height:100px;overflow:auto'},[
+    h(MarkdownContent,{text:message.value,renderContent:sanitize})
+  ])});
+  fenceApp.mount('#app');await nextTick();await nextTick();
+  const pres=()=>Array.from(document.querySelectorAll('#app pre'));
+  check(pres().length===54 && !document.querySelector('pre.shiki'),'first render must contain plain fences');
+  const first=pres()[0].querySelector('code');
+  const initial=first.textContent;
+  const selection=document.getSelection();selection.selectAllChildren(first);
+  await click('pre .code-copy button');
+  check(writes.at(-1)===initial && initial.includes('<img') && !document.querySelector('pre img'),'unsafe or lossy plain copy');
+  selection.selectAllChildren(first);
+  const waitFor=async(predicate,message)=>{for(let n=0;n<250;n++){if(predicate())return;await new Promise(r=>setTimeout(r,20))}throw Error(message)};
+  await prepareMarkdownLanguage('python');
+  await waitFor(()=>document.querySelector('pre.shiki'),'no visible worker highlights');
+  check(parses===1 && !first.childElementCount && selection.getRangeAt(0).toString()===initial,'highlight disturbed selection or invalidated renderer');
+  const last=pres().at(-1);
+  check(!last.querySelector('span.sl-24292e') && !last.classList.contains('shiki'),'offscreen highlighter ran');
+  selection.removeAllRanges();
+  await waitFor(()=>first.querySelector('span'),'deselected fence did not resume');
+  check(first.textContent===initial && !first.querySelector('img, [style], [onerror]'),'tokens changed escaped source');
+  await click('pre .code-copy button');check(writes.at(-1)===initial,'highlight changed copy');
+  const pane=document.querySelector('#app main');pane.scrollTop=pane.scrollHeight;
+  await waitFor(()=>last.classList.contains('shiki'),'scroll did not activate last block');
+  check(parses===1 && document.querySelectorAll('pre.shiki').length<20,'scroll highlighted entire history');
+  message.value=fence(55);await nextTick();message.value=fence(56);await nextTick();
+  await waitFor(()=>document.querySelector('pre.shiki'),'stream did not settle');
+  check(pres().length===1 && pres()[0].querySelector('code').textContent.includes('value56') && parses===3,'stale stream tokens');
+  const originalPost=Worker.prototype.postMessage;
+  let stalled=false;
+  Worker.prototype.postMessage=function(...args){
+    if(args[0]?.text?.includes('value58')){stalled=true;return}
+    return originalPost.apply(this,args);
+  };
+  try {
+    message.value=fence(58);await nextTick();
+    await waitFor(()=>stalled,'worker did not start the stale fence');
+    message.value=fence(59);await nextTick();
+    await waitFor(()=>document.querySelector('pre.shiki code')?.textContent.includes('value59'),'obsolete worker blocked visible code');
+  } finally {Worker.prototype.postMessage=originalPost}
+  message.value=fence(57);await nextTick();const detached=pres()[0];fenceApp.unmount();
+  await new Promise(r=>setTimeout(r,160));check(!detached.classList.contains('shiki'),'unmounted timer painted');
   // Deterministic frames, real MarkdownContent and real history rail. Record
   // actual sanitizer/render calls in each DOM commit, not a timing threshold.
   const nativeMatchMedia=window.matchMedia.bind(window);
@@ -155,7 +206,7 @@ try {
     const reveal=async(index,signal)=>progressive.reveal(historyRevealRow(index,rows.value,new Map(),decisionAfter.value)?.key ?? '',signal);
     const render=text=>{progressiveCalls++;return DOMPurify.sanitize(marked.parse(text))};
     return ()=>h('main',[
-      h('div',{ref:container,style:'height:100px;overflow:auto'},progressive.mountedRows.value.flatMap(row=>[h(MarkdownContent,{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key,text:row.text,renderContent:render,style:'display:block;height:40px'}),...(showDecision.value && decisionAfter.value.has(row.idx) ? [h('article',{key:'external-decision','data-msg-idx':99},decision.question)] : [])])),
+      h('div',{ref:container,style:'height:100px;overflow:auto'},progressive.mountedRows.value.flatMap(row=>[h(MarkdownContent,{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key,text:row.text,renderContent:render,style:'display:block;height:40px'}),...(showDecision.value && decisionAfter.value.has(row.idx) ? [h('article',{key:'external-decision',class:'yield-decision','data-msg-idx':99},decision.question)] : [])])),
       h(MessageHistoryRail,{entries:[...rows.value.map(row=>({index:row.idx,kind:'user',label:'User',source:'User',preview:row.text,timestamp:'2026-01-01T00:00:00Z'})),...(showDecision.value ? [{index:99,kind:'decision',label:'Decision',source:'User',preview:decision.question,timestamp:'2026-01-01T00:00:00Z'}] : [])],container:container.value,active:enabled.value,reveal})
     ])
   }});

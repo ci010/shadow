@@ -1,10 +1,11 @@
 import { projectHistoryMessages, recentHistoryWindow } from '../shared/history-wire.ts'
 import { physicalSessionId } from './session-identity.ts'
 import type { SessionManager } from './session-manager.ts'
+import { ConversationLogRead } from './conversation-log.ts'
 
 /** Shared conversation display read model; the caller owns transport authorization. */
 export async function readConversationHistory(
-  sessions: SessionManager, channel: string, chatId: string, query: URLSearchParams,
+  sessions: SessionManager, channel: string, chatId: string, query: URLSearchParams, log?: ConversationLogRead,
 ) {
   const sessionId = `${channel}:${chatId}`
   // A draft has no session until prepare/send. Never preview a missing,
@@ -14,6 +15,7 @@ export async function readConversationHistory(
     return { error: 'session_not_found', status: 404 } as const
   }
   const initialPhysicalId = physicalSessionId(initialState)
+  log ??= new ConversationLogRead(initialPhysicalId)
   const recent = query.get('historyWindow') === 'recent'
   // Legacy readers retain the full context contract; the conversation tab
   // requests context separately only when opening Diagnosis.
@@ -22,9 +24,9 @@ export async function readConversationHistory(
   // Keep offsets stable within a physical segment even when its logical
   // history grows beyond the legacy endpoint's rolling message cap.
   const { messages: history } = await sessions.getHistory(
-    sessionId, recent ? { maxMessages: Number.MAX_SAFE_INTEGER } : undefined,
+    sessionId, recent ? { maxMessages: Number.MAX_SAFE_INTEGER } : undefined, log,
   )
-  const commandResults = await sessions.getCommandResults(sessionId)
+  const commandResults = await sessions.getCommandResults(sessionId, undefined, log)
   const decisionRecords: unknown[] = []
   const state = sessions.getSessionState(sessionId)
   if (!state) return { error: 'session_not_found', status: 404 } as const
@@ -42,12 +44,13 @@ export async function readConversationHistory(
 
 /** Shared logical history projection; physical IDs stay on the cold HTTP route. */
 export async function readLogicalConversationHistory(sessions: SessionManager, key: string, query: URLSearchParams,
-  { offset, pageSize, shallow }: { offset?: number; pageSize?: number; shallow: boolean },
+  { offset, pageSize, shallow }: { offset?: number; pageSize?: number; shallow: boolean }, log?: ConversationLogRead,
 ) {
   const beforeState = await sessions.readSessionState(key)
+  if (beforeState) log ??= new ConversationLogRead(physicalSessionId(beforeState))
   const { messages, total } = await sessions.getHistory(
     key,
-    { offset, pageSize, shallow },
+    { offset, pageSize, shallow }, log,
   )
   // Include segment info so the UI can navigate to previous segments
   const state = await sessions.readSessionState(key)
@@ -66,7 +69,7 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
     pageSize,
     ...(window ? { historyStart: window.start } : {}),
     messages: window?.messages ?? projectHistoryMessages(messages, query.get('display') === 'true'),
-    commandResults: await sessions.getCommandResults(key),
+    commandResults: await sessions.getCommandResults(key, undefined, log),
     decisionRecords: [],
     segmentIndex,
     currentPhysicalId,

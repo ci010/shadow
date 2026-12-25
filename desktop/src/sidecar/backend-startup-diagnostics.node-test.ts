@@ -21,8 +21,9 @@ test('startup errors retain diagnostic codes and source frames without sensitive
   assert.equal(backendStartupError('provider-key=secret\n'), undefined)
 })
 
-test('agent and session startup substages retain timings without exposing project identity', () => {
+test('channel, agent and session startup substages retain timings without exposing project identity', () => {
   const phases = [
+    'channels-init', 'bot-discovery', 'bot-wakes',
     'agent-mcp', 'agent-skills', 'agent-types', 'agent-watchers', 'agent-sessions',
     'session-load', 'session-migrate', 'session-lineage', 'session-task-history', 'session-reports', 'session-recovery',
   ]

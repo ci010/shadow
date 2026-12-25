@@ -18,7 +18,7 @@ export function inlineMessageActions(
   const entries = new Map<number, MessageAction>()
   const excluded = new Set<number>()
   const pairs = pairToolResults(messages)
-  const labels = new Map(sessions.map(session => [session.sessionId, session.label]))
+  let recipients: Map<string, SidebarSession> | undefined
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]
     if (message.event !== 'tool_call') continue
@@ -26,6 +26,7 @@ export function inlineMessageActions(
     if (call.name !== 'message') continue
     const target = typeof call.args.sessionId === 'string' ? call.args.sessionId.trim() : ''
     const sessionId = /^[^:\s]+:.+/.test(target) ? target : undefined
+    if (sessionId && !recipients) recipients = new Map(sessions.map(session => [session.sessionId, session]))
     const resultIndex = pairs.get(index)
     const result = resultIndex === undefined ? undefined : messages[resultIndex]
     const text = result?.content
@@ -33,7 +34,7 @@ export function inlineMessageActions(
     const recorded = !!sessionId && text?.startsWith(`Message sent to ${sessionId} (silent).`)
     entries.set(index, {
       sessionId,
-      recipient: (sessionId && labels.get(sessionId)) || target || t('Unknown recipient'),
+      recipient: (sessionId && recipients?.get(sessionId)?.label) || target || t('Unknown recipient'),
       content: typeof call.args.content === 'string' ? call.args.content : '',
       status: text === undefined ? 'pending'
         : /^(?:Error:|ERROR\b|Failed\b)/i.test(text.trimStart()) ? 'failed'

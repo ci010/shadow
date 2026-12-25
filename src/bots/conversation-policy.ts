@@ -28,7 +28,12 @@ import type { ChannelBoundary } from '../channels/integration-contract.ts'
 // paths must continue to reject it instead of treating it as a grant.
 export class ConversationAssignmentUnavailable extends Error {}
 
+/** Display only, scoped to one inventory pull. A role name selects personal
+ * defaults, undefined inherits the Project and null denotes unavailable. */
+export type InventoryInferenceReader = (sessionId: string) => import('../agent/llm-config.ts').InferenceSettings | string | null | undefined
+
 export interface ConversationPolicies {
+  createInventoryInferenceReader?(): InventoryInferenceReader
   personal?(sessionId: string): {
     agent: string
     prompt: string

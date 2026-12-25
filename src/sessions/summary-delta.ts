@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { Context } from 'hono'
+import { summaryRowJSON } from './summary-read-model.ts'
 
 /** Bounded, per-runtime transport history only; never an authoritative read cache. */
 export function createSummaryResponder(maxBytes = 16 * 1024 * 1024, maxEntries = 8, immutableRows = false) {
-  const serialized = new WeakMap<object, string>()
   let latest: { scope: string; refs: object[]; body: string; etag: string } | undefined
   const history = new Map<string, { scope: string; rows: Map<string, string>; bytes: number }>()
   let bytes = 0
@@ -14,13 +14,7 @@ export function createSummaryResponder(maxBytes = 16 * 1024 * 1024, maxEntries =
     const scope = JSON.stringify([projectId ?? null, c.req.url])
     const same = immutableRows && latest?.scope === scope && latest.refs.length === sessions.length
       && sessions.every((row, i) => row === latest!.refs[i])
-    const encode = (row: T): string => {
-      const cached = immutableRows ? serialized.get(row) : undefined
-      if (cached !== undefined) return cached
-      const text = JSON.stringify(row)
-      if (immutableRows) serialized.set(row, text)
-      return text
-    }
+    const encode = (row: T): string => immutableRows ? summaryRowJSON(row) : JSON.stringify(row)
     const body = same ? latest!.body : `{"sessions":[${sessions.map(encode).join(',')}]}`
     const etag = same ? latest!.etag : `"${createHash('sha256').update(scope).update('\n').update(body).digest('hex')}"`
     if (!same) latest = immutableRows && Buffer.byteLength(body) <= maxBytes

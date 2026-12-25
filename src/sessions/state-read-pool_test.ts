@@ -4,7 +4,7 @@ import { readStatePool } from './state-read-pool.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { join } from 'node:path'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 
 test('state read pool bounds concurrency at eight and preserves input order', async () => {
   let active = 0, peak = 0
@@ -53,5 +53,30 @@ test('parallel JSON state reads preserve malformed files and report them for Pro
     await writeFile(join(root, 'invalid-owner.json'), JSON.stringify({ sessionId: 'web:bad', ownershipVersion: 9000 }))
     await assert.rejects(store.listAllStates(), /ownership/i)
     await assert.rejects(store.listSessions(), /ownership/i)
+  })
+})
+
+test('JSONL scans respect directory order across multi-chunk UTF-8 and small pointers', async () => {
+  await withTempWorkspace(async root => {
+    const store = new JsonlSessionStore(root)
+    try {
+      await store.init()
+      await writeFile(join(root, 'a.json'), '')
+      await writeFile(join(root, 'b.json'), '')
+      const paths = (await readdir(root, { withFileTypes: true }))
+        .filter(entry => entry.name.endsWith('.json')).map(entry => join(root, entry.name))
+      const payload = '数据🌐'.repeat(110_000)
+      const first = { ownershipVersion: 2, sessionId: 'web:first', segmentIndex: 0, payload }
+      const second = { ownershipVersion: 2, sessionId: 'web:second', segmentIndex: 1 }
+      await writeFile(paths[0]!, JSON.stringify(first))
+      await writeFile(paths[1]!, JSON.stringify(second))
+      const states = await store.listAllStates()
+      assert.deepEqual(Object.keys(states), [first.sessionId, second.sessionId])
+      assert.equal(Reflect.get(states[first.sessionId]!, 'payload'), payload)
+
+      await writeFile(paths[0]!, JSON.stringify({ ...first, ownershipVersion: 999 }))
+      await writeFile(paths[1]!, '{broken')
+      await assert.rejects(store.listAllStates(), /Unsupported ownership format/)
+    } finally { store.close() }
   })
 })

@@ -56,6 +56,8 @@ export class AgentApp {
 
   async start(startup = new StartupTimings('project')): Promise<void> {
     await startup.measure('agent-mcp', () => this.mcpManager.ensureLoaded())
+    // Load mutable Agent files last, immediately before installing their
+    // watcher: a longer skill scan must not hide concurrent role edits.
     await startup.measure('agent-skills', () => this.skills.load())
     await startup.measure('agent-types', () => this.agentTypes.load())
     await startup.measure('agent-watchers', () => {

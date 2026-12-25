@@ -135,3 +135,11 @@ test('session details preserve cost units and incomplete estimates on total and 
     assert.throws(() => parseSessionDetails({ ...details, usage: { ...details.usage, costs } }, details.sessionId), /session details/)
   }
 })
+
+test('only explicitly deferred headings omit total and delegated usage', () => {
+  const heading = { ...details, usage: null, usageDeferred: true }
+  assert.equal(parseSessionDetails(heading, details.sessionId).usageDeferred, true)
+  for (const patch of [{ usage: details.usage }, { subagentUsage: null }, { usageScope: 'segment' }, { usageDeferred: 'true' }]) {
+    assert.throws(() => parseSessionDetails({ ...heading, ...patch }, details.sessionId), /session details/)
+  }
+})

@@ -95,3 +95,24 @@ test('organization status refreshes only its work reader, not automation catalog
   work.event('organization'); t.mock.timers.tick(50)
   assert.equal(work.reads(), 5, 'hidden/disposed panels cannot refresh')
 })
+
+test('early resource restoration releases the initial read once without waiting for fallback', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let observer!: LiveObserver
+  const reads: string[] = []
+  const resource = createLiveResourceRefresh({ client: () => ({ subscribe(_, value) {
+    observer = value
+    return { ready: async () => { throw new Error('unavailable') }, close() {} }
+  } }) }, { base: 'http://fixture/projects/p', projectId: 'p', resource: 'config',
+    revoke() {}, refresh: reason => { reads.push(reason!) } })
+  t.after(() => resource.dispose())
+  observer.reset('project-removed')
+  await Promise.resolve()
+  t.mock.timers.tick(100)
+  assert.equal(reads.length, 0)
+  observer.reset('project-restored')
+  assert.deepEqual(reads, ['initial'])
+  await resource.getPromise()
+  t.mock.timers.tick(750)
+  assert.deepEqual(reads, ['initial'])
+})

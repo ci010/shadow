@@ -116,3 +116,28 @@ test('navigation retains a window per job by attention time, not run start, line
   assert.ok(!ids.includes('run:3'))
   assert.equal((await read('full')).filter(row => row.automation?.attentionAt).length, 108)
 })
+
+test('navigation skips hidden histories and resolves visible fallback titles with bounded concurrency', async () => {
+  const states = automationInventory(100)
+  for (const state of states) delete state.name
+  let active = 0, peak = 0
+  const reads: string[] = []
+  const manager = {
+    listSummaryStates: async () => states,
+    historySessionSummary: SessionManager.prototype.historySessionSummary,
+    getSessionInferenceDefaults: () => undefined, inputs: new Map(),
+    getFirstUserMessage: async (id: string) => {
+      reads.push(id); peak = Math.max(peak, ++active)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      active--
+      return `Title of ${id}`
+    },
+  } as unknown as SessionManager
+  const app = new Hono(); sessionsApiPlugin(manager)(app)
+  const response = await app.request('/api/sessions/summary?scope=navigation')
+  const rows = (await response.json()).sessions as Array<{ sessionId: string; title: string }>
+  assert.ok(peak > 1 && peak <= 8)
+  assert.ok(!reads.includes('run:2'))
+  assert.equal(reads.length, rows.length)
+  for (const row of rows) assert.equal(row.title, `Title of ${row.sessionId}`)
+})

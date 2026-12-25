@@ -16,6 +16,17 @@ export type ExecutionStatus = 'pending' | 'running' | 'waiting' | 'completed' | 
 export class ContextResetMetadataError extends Error {}
 export class DecisionOwnerMetadataError extends Error {}
 
+export function validateAutomationReply(state: SessionState): void {
+  const source = state.automationReplyTo
+  if (source === undefined) return
+  if (typeof source !== 'string' || !/^cron:[A-Za-z0-9_-]{1,128}$/.test(source)
+    || !/^web:chat-[A-Za-z0-9_-]+$/.test(state.sessionId) || state.mode !== 'session'
+    || state.parent || state.parentSessionId != null || state.parentToolCallId || state.automation || state.statePersistence
+    || state.channelSource || state.channelBoundary || state.sessionKind || state.createdBySessionId || state.automaticWork) {
+    throw new TypeError('Invalid automation reply origin or destination')
+  }
+}
+
 export function parseDecisionOwner(value: unknown): string | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > 512) {
@@ -41,6 +52,9 @@ export function parseFinalReplyTimes(value: unknown): string[] | undefined {
   return value.slice(-FINAL_REPLY_LIMIT).filter(at => typeof at === 'string' && at.length === 24
     && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at)
 }
+
+export const RECOVERY_TAIL_BYTES = 1024 * 1024
+export const RECOVERY_TAIL_ROWS = 1024
 
 export interface SessionRecovery {
   id: string
@@ -212,6 +226,8 @@ export interface SessionState {
   /** Persisted v2: projectId is the runtime owner, folderId the directory resource. */
   ownershipVersion?: 2
   automation?: AutomationSessionRef
+  /** Host-authored source run's logical session ID. Navigation only, never authority. */
+  automationReplyTo?: string
   /** Stops legacy address classification from being applied to newly created records. */
   automationVersion?: 1
   projectId?: string
@@ -368,6 +384,10 @@ export interface SessionStore {
 
   /** Read all raw records from a physical session log, in order. */
   readSessionLog(sessionId: string, options?: { strict?: boolean }): AsyncIterable<Record<string, unknown>>
+  /** Visit whole records newest-first until the caller proves a recovery boundary.
+   * Return that suffix in chronological order, or the entire log (including
+   * [] for absent/empty logs). Undefined requires the ordinary full reader. */
+  readRecoveryTail?(physicalId: string, boundary: (row: Record<string, unknown>) => boolean): Promise<{ rows: Record<string, unknown>[] } | undefined>
   /** Append messages to a physical session log. */
   appendMessages(sessionId: string, messages: StoredMessage[]): Promise<void>
   /** Write the initial records for a new physical session (start + optional init). */
@@ -383,7 +403,7 @@ export interface SessionStore {
   /** Delete a physical session log. */
   deleteSessionLog(sessionId: string): Promise<void>
 
-  /** Cheap live physical log hint for negative scans. Not an authorization,
+  /** Cheap live physical log hint for negative scans and transient usage reuse. Not an authorization,
    * message count, archival identity or durable watermark. */
   liveLogStamp?(physicalId: string): Promise<string | undefined>
 

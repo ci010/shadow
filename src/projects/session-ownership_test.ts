@@ -36,7 +36,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
   })
 }
 
-test('remote reservations reject a foreign persistence format before committing claims', async () => {
+test('remote reservations reject a foreign persistence format before committing claims', async t => {
   await withTempWorkspace(async root => {
     const home = join(root, 'project-home')
     const directory = projectStoragePath(home, '.sessions')
@@ -49,7 +49,8 @@ test('remote reservations reject a foreign persistence format before committing 
       workdir: { version: 2, nodeId: 'child', workdirId: 'grant' },
     })
 
-    test('remote reservations validate and collect each persistence snapshot only once', async t => {
+    // Restore the prototype spies before the outer fixture also scans both formats.
+    await t.test('remote reservations validate and collect each persistence snapshot only once', async t => {
       await withTempWorkspace(async root => {
         const home = join(root, 'home')
         const directory = projectStoragePath(home, '.sessions')

@@ -5,7 +5,10 @@ import { test } from 'node:test'
 import type { WebSocket } from 'ws'
 import { RealtimeHub } from './hub.ts'
 import { SessionReadThrough } from '../sessions/read-through.ts'
-import { isRealtimeTopic, realtimeTopicKey } from './protocol.ts'
+import { createSessionInventoryReader } from '../sessions/routes.ts'
+import type { SessionManager } from '../sessions/session-manager.ts'
+import { projectionBaseline } from './projections.ts'
+import { isRealtimeTopic, realtimeTopicKey, type RealtimeSessionChange } from './protocol.ts'
 import { parseRealtimeSubscription } from './subscription.ts'
 import { projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 
@@ -193,5 +196,305 @@ test('projection snapshots use the existing bounded slow-client disconnect polic
     for (let count = 0; count < 100 && socket.readyState === 1; count++) await setImmediate()
     assert.equal(socket.readyState, 3)
     assert.equal(socket.frames.length, 0)
+  } finally { f.hub.close() }
+})
+
+test('summary reads only for directory dependencies; other projection triggers remain independent', async () => {
+  let summaries = 0, stages = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') { summaries++; return { sessions: [] } }
+    if (topic.kind === 'session-stages') { stages++; return {} }
+    io++; return { runs: [] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, { ...summary, scope: 'full' }, { kind: 'session-stages', projectId: 'fixture' }, runs])
+    await socket.frame()
+    assert.deepEqual([summaries, stages, io], [2, 1, 1])
+    f.publisher.invalidateActivity('web:one')
+    await setImmediate()
+    assert.deepEqual([summaries, stages, io], [2, 1, 1])
+    for (const hints of [['history'], ['work'], ['follow-up'], ['history', 'work', 'follow-up']] as const) {
+      f.publisher.invalidateSessions('web:one', undefined, hints)
+      await setImmediate()
+    }
+    assert.deepEqual([summaries, stages, io], [2, 5, 5])
+    for (const hints of [['metadata'], ['history', 'activity'], ['background-tasks'], ['scheduled-tasks'],
+      ['history', 'future' as RealtimeSessionChange], [], undefined] as const) {
+      const before = summaries
+      f.publisher.invalidateSessions('web:one', undefined, hints)
+      await setImmediate()
+      assert.equal(summaries, before + 2)
+    }
+    f.publisher.invalidateIntegrations!()
+    await setImmediate()
+    assert.deepEqual([summaries, stages, io], [18, 12, 12])
+    assert.equal(socket.frames.length, 0)
+  } finally { f.hub.close() }
+})
+
+test('mutable reader is serialized once per read and cannot mutate previous delta baselines', async () => {
+  let reads = 0, serialized = 0
+  const row = { sessionId: 'web:one', title: '' }
+  const data = { get sessions() { serialized++; return [row] } }
+  const f = fixture(() => { reads++; return data })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const initial = (await socket.frame()).projections[0].snapshot
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['history', 'activity'])
+    await setImmediate()
+    assert.equal(socket.frames.length, 0)
+    row.title = 'First user message'
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['history', 'metadata'])
+    const delta = (await socket.frame()).payload
+    assert.deepEqual(delta, { event: 'delta', base: initial.revision,
+      revision: projectionRevision({ sessions: [row] }), upsert: [row], removed: [] })
+    row.title = 'Renamed'
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['metadata'])
+    const renamed = (await socket.frame()).payload
+    assert.equal(renamed.base, delta.revision)
+    assert.deepEqual(renamed.upsert, [row])
+    assert.deepEqual([reads, serialized], [4, 4])
+  } finally { f.hub.close() }
+})
+
+test('inventory revalidates nested inputs and shares exact row bytes across projection baselines and deltas', async () => {
+  const states = Array.from({ length: 1600 }, (_, i) => ({
+    sessionId: `web:${i}`, segmentIndex: 0, topic: `Title ${i} 🐝`, workingContext: 'not a DTO field',
+    finalReplyTimes: ['2026-01-01'], touchedFolderIds: ['one'],
+  }))
+  const reader = createSessionInventoryReader({
+    listSummaryStates: async () => states, inputs: new Map(), getSessionInferenceDefaults: () => ({ model: 'fixture' }),
+    historySessionSummary: () => { throw Error('unnecessary history DTO') },
+  } as unknown as SessionManager)
+  const first = await reader()
+  const before = projectionBaseline(first)
+  assert.equal(before.revision, projectionRevision(first))
+  assert.equal('workingContext' in first.sessions[0], false)
+  assert.equal(projectionBaseline(await reader(), before), before)
+  states[2].finalReplyTimes.push('2026-01-02')
+  states[3].touchedFolderIds.length = 0
+  states.pop()
+  const changed = await reader()
+  assert.deepEqual(first.sessions[2].finalReplyTimes, ['2026-01-01'])
+  assert.equal(changed.sessions[1], first.sessions[1])
+  const stringify = JSON.stringify
+  let next, delta
+  try {
+    JSON.stringify = (() => { throw Error('already serialized in the inventory cache') }) as typeof JSON.stringify
+    next = projectionBaseline(changed, before)
+    delta = projectionPayload(summary, next.data, before, next.revision)
+  } finally { JSON.stringify = stringify }
+  assert.equal(next.revision, projectionRevision(changed))
+  assert.equal(delta.event, 'delta')
+  assert.deepEqual(delta.removed, ['web:1599'])
+  assert.deepEqual(delta.upsert, [changed.sessions[2], changed.sessions[3]])
+  const applied = new Map(first.sessions.map(row => [row.sessionId, row]))
+  for (const id of delta.removed) applied.delete(id)
+  for (const row of delta.upsert as typeof first.sessions) applied.set(row.sessionId, row)
+  assert.equal(JSON.stringify([...applied.values()]), JSON.stringify(changed.sessions))
+})
+
+test('only concurrent authorized refreshes share a project/scope read; subscriptions pull again', async () => {
+  let reads = 0, authorized = true
+  const f = fixture(topic => {
+    reads++
+    if (topic.kind !== 'session-summary') throw Error('unexpected topic')
+    return { sessions: [{ sessionId: topic.scope, reads }] }
+  })
+  try {
+    const a = f.open(), b = f.open(), revoked = f.open(() => authorized)
+    for (const socket of [a, b, revoked]) {
+      socket.subscribe(1, [summary, { ...summary, scope: 'full' }])
+      await socket.frame()
+    }
+    assert.equal(reads, 6)
+    f.publisher.invalidateSessions()
+    authorized = false
+    for (const socket of [a, b]) {
+      const updates = [await socket.frame(), await socket.frame()]
+      assert.deepEqual(updates.map(frame => frame.payload.upsert[0].sessionId).sort(), ['full', 'navigation'])
+    }
+    assert.equal(reads, 8)
+    assert.ok(!revoked.frames.some(frame => frame.payload?.upsert))
+    a.subscribe(2, [summary], true)
+    assert.equal((await a.frame()).projections[0].snapshot.data.sessions[0].reads, 9)
+  } finally { f.hub.close() }
+})
+
+test('summary snapshot and delta each pull once despite unrelated churn and journal eviction', async () => {
+  let reads = 0
+  const f = fixture(() => {
+    reads++
+    f.publisher.chat('session', { event: 'conversation_summary' })
+    other.invalidateActivity('session')
+    f.publisher.invalidateSessions('session', undefined, ['history', 'work', 'follow-up'])
+    f.publisher.invalidateIo!('unrelated')
+    other.invalidateSessions()
+    return { sessions: [{ sessionId: 'session', reads }] }
+  }, { journalCount: 1 })
+  const other = f.hub.registerProject('other')
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const ack = await socket.frame()
+    assert.equal(reads, 1)
+    assert.equal(ack.cursor, f.hub.cursor)
+    f.publisher.invalidateSessions('session', undefined, ['metadata'])
+    const update = await socket.frame()
+    assert.equal(reads, 2)
+    assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+    assert.deepEqual(update.payload.upsert, [{ sessionId: 'session', reads: 2 }])
+    assert.equal(f.hub.stats.journalCount, 1)
+  } finally { f.hub.close() }
+})
+
+test('batch retries only changed projections and rechecks carried results at the final cut', async () => {
+  let summaries = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') return { sessions: [{ sessionId: 'one', version: ++summaries }] }
+    if (++io <= 2) f.publisher.invalidateIo!('run')
+    return { runs: [{ id: 'run', version: io }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, runs])
+    const ack = await socket.frame()
+    assert.deepEqual([summaries, io], [1, 3])
+    assert.equal(ack.projections[1].snapshot.data.runs[0].version, 3)
+    io = 0
+    const revoked = f.open(topic => topic.kind !== 'session-summary' || io < 2)
+    revoked.subscribe(1, [summary, runs])
+    const next = await revoked.frame()
+    assert.deepEqual(next.rejected, [summary])
+    assert.deepEqual(next.projections.map((entry: { topic: ProjectionTopic }) => entry.topic), [runs])
+  } finally { f.hub.close() }
+})
+
+test('a carried summary is discarded if its dependency changes while a sibling retries', async () => {
+  let summaries = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') return { sessions: [{ sessionId: 'one', version: ++summaries }] }
+    if (++io === 1) f.publisher.invalidateIo!('run')
+    else f.publisher.invalidateIntegrations!()
+    return { runs: [{ id: 'run', version: io }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, runs])
+    const ack = await socket.frame()
+    assert.deepEqual([summaries, io], [2, 2])
+    assert.equal(ack.projections[0].snapshot.data.sessions[0].version, 2)
+    assert.equal(ack.projections[1].snapshot.data.runs[0].version, 2)
+  } finally { f.hub.close() }
+})
+
+test('implicit dependencies fence opening snapshots even without subscribers or retained events', async () => {
+  for (const resource of ['config', 'automations', 'interactions', 'channels', 'folders', 'nodes'] as const) {
+    let reads = 0
+    const crossProject = resource === 'folders' || resource === 'nodes'
+    const f = fixture(() => {
+      const version = ++reads
+      if (version === 1) {
+        publisher.invalidateResource!(resource)
+        publisher.chat('session', 'evict')
+      }
+      return { version }
+    }, { journalCount: 1 })
+    const publisher = crossProject ? f.hub.registerProject('other') : f.publisher
+    try {
+      const socket = f.open()
+      socket.subscribe(1, [crossProject ? nodes : summary])
+      assert.equal((await socket.frame()).projections[0].snapshot.data.version, 2, resource)
+      assert.equal(reads, 2)
+    } finally { f.hub.close() }
+  }
+})
+
+test('a refresh that races a relevant invalidation retries once without losing the delta base', async () => {
+  let reads = 0
+  const f = fixture(() => {
+    const version = ++reads
+    if (version === 2) f.publisher.invalidateIntegrations!()
+    return { sessions: [{ sessionId: 'session', version }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const ack = await socket.frame()
+    f.publisher.invalidateSessions()
+    const update = await socket.frame()
+    await setImmediate()
+    assert.equal(reads, 3)
+    assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+    assert.equal(update.payload.upsert[0].version, 3)
+    assert.deepEqual(socket.frames, [])
+  } finally { f.hub.close() }
+})
+
+test('activity fences waiting transitions during mixed snapshots and active summary refreshes', async () => {
+  for (const source of ['call', 'input']) {
+    let waiting = false, summaries = 0, io = 0
+    const row = () => ({ sessionId: 'one', waitingForCall: waiting && source === 'call', executionStatus: waiting ? 'waiting' : 'running' })
+    const gate = Promise.withResolvers<void>()
+    const f = fixture(async topic => {
+      if (topic.kind === 'io-runs') { io++; await gate.promise; return { runs: [] } }
+      summaries++
+      return { sessions: [row()] }
+    })
+    try {
+      const socket = f.open()
+      socket.subscribe(1, [summary, runs])
+      await setImmediate() // the original running summary has finished but IO is pending
+      waiting = true
+      f.publisher.invalidateActivity('one')
+      gate.resolve()
+      const ack = await socket.frame()
+      assert.deepEqual(ack.projections[0].snapshot.data.sessions, [row()])
+      assert.deepEqual([summaries, io], [2, 1])
+      f.publisher.invalidateIntegrations!() // capture the now stale waiting row
+      waiting = false
+      f.publisher.invalidateActivity('one')
+      const update = await socket.frame()
+      assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+      assert.deepEqual(update.payload.upsert, [row()])
+      assert.equal(summaries, 4)
+    } finally { f.hub.close() }
+  }
+})
+
+test('another Project becoming ready fences pending inventory and refreshes active inventory only', async () => {
+  let online = false, summaries = 0
+  const devices = { kind: 'folder-devices', projectId: 'fixture' } as const
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') { summaries++; return { sessions: [] } }
+    if (topic.kind === 'io-runs') return { runs: [{ id: 'run', online }] }
+    return { online }
+  })
+  f.hub.registerProject('other')
+  try {
+    const active = f.open(), opening = f.open()
+    const topics = [nodes, devices, runs, summary]
+    active.subscribe(1, topics)
+    const first = await active.frame()
+    assert.equal(first.projections[0].snapshot.data.online, false)
+    opening.subscribe(1, topics)
+    online = true
+    f.hub.projectReady('other')
+    const ack = await opening.frame()
+    assert.equal(ack.projections[0].snapshot.data.online, true)
+    assert.equal(ack.projections[1].snapshot.data.online, true)
+    assert.equal(ack.projections[2].snapshot.data.runs[0].online, true)
+    const changes = new Map<string, any>()
+    for (let i = 0; i < 3; i++) {
+      const frame = await active.frame()
+      changes.set(frame.topic.kind, frame.payload)
+    }
+    assert.equal(changes.get('nodes').data.online, true)
+    assert.equal(changes.get('folder-devices').data.online, true)
+    assert.deepEqual(changes.get('io-runs').upsert, [{ id: 'run', online: true }])
+    assert.equal(summaries, 2)
+    assert.deepEqual(active.frames, [])
   } finally { f.hub.close() }
 })

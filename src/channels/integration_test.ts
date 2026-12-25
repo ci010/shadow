@@ -38,7 +38,8 @@ import { SessionTools, Tools } from '../tools/registry.ts'
 import { MemoryDomains } from '../memory/domains.ts'
 import { BotInstanceStore } from './bot-store.ts'
 import { IntegrationError, IntegrationStore } from './integration-store.ts'
-import { DiscordIntegration } from './integration.ts'
+import { combineConversationPolicies, DiscordIntegration } from './integration.ts'
+import { botConversationPolicies } from './bot-policies.ts'
 import { DiscordLearning } from './integration-learning.ts'
 import { discordIntegrationPlugin, ownerChannelConfigurationTool } from './integration-routes.ts'
 import type { DiscordBinding, DiscordInspection, DiscordIntegrationTransport, IntegrationAgentInput, IntegrationChange } from './integration-contract.ts'
@@ -390,6 +391,45 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     assert(!JSON.stringify(f.requests).includes('SHARED_REVOKED_CANARY'))
   })
 }
+
+test('Discord defaults share one display snapshot per pull but execution always rechecks live assignments', async t => {
+  const f = await fixture(t)
+  await f.input('203') // Active thread inheriting 201.
+  const { BotDeployments } = await import('../bots/deployments.ts')
+  const { DirectoryBots, DirectoryBotService } = await import('../bots/runtime.ts')
+  const directory = new DirectoryBots(new BotDeployments({ directory: join(f.root, 'deployed'), projectId: f.projectId }))
+  t.after(() => directory.disposeSensitiveCache())
+  const service = new DirectoryBotService({ projectId: f.projectId, workspace: f.home, folders: {} as never }, directory)
+  const policies = botConversationPolicies(f.bots, combineConversationPolicies(f.integration, service), directory)
+  let scans = 0
+  const published = f.config.agent(f.profile.id)
+  const deployed = { ...published, id: randomUUID(), name: 'discord-packaged', markdown: published.markdown
+    .replace('discord-helper', 'discord-packaged').replace('model: fixture', 'model: packaged') }
+  const binding = { ...f.b, id: randomUUID(), agentId: deployed.id,
+    target: { kind: 'channel' as const, guildId: '100', channelId: '205' } }
+  f.config.setBotDeployments(() => { scans++; return { agents: [deployed], bindings: [binding] } })
+  const reader = policies.createInventoryInferenceReader!()
+  assert.equal(reader('web:ordinary'), undefined)
+  assert.equal(scans, 0)
+  for (const id of ['201', '202', '203']) assert.deepEqual(reader(f.id(id)), { model: 'fixture' })
+  assert.deepEqual(reader(f.id('205')), { model: 'packaged' })
+  for (let id = 300; id < 400; id++) assert.equal(reader(f.id(String(id))), null)
+  assert.equal(scans, 1)
+  binding.enabled = false
+  assert.throws(() => policies.resolve(f.id('205')), /not assigned/)
+  assert.equal(policies.createInventoryInferenceReader!()(f.id('205')), null)
+  f.config.setBotPublication(true)
+  const busy = policies.createInventoryInferenceReader!()
+  assert.throws(() => busy(f.id()), /publication is in progress/)
+  assert.equal(busy(f.id()), null)
+  f.config.setBotPublication(false)
+  assert.deepEqual(policies.createInventoryInferenceReader!()(f.id()), { model: 'fixture' })
+  scans = 0
+  f.config.restoreAgents()
+  assert.equal(scans, 1, 'startup restores standalone and packaged agents from one verified snapshot')
+  await writeFile(projectStoragePath(f.home, 'agents', f.profile.name, 'AGENT.md'), 'unexpected external edit')
+  assert.throws(() => policies.createInventoryInferenceReader!()(f.id()), /changed outside/)
+})
 
 test('default denial, verified inputs, role changes and isolated inherited threads', async t => {
   const f = await fixture(t)

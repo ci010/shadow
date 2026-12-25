@@ -75,6 +75,8 @@ interface InputEnvelope {
 }
 
 export interface SessionMessageInput extends InputEnvelope {
+  /** Host-only binding check at admission, never an authorization grant. */
+  automationReplyTo?: string
   copilotBackground?: InboundMessage['copilotBackground']
   kind: 'message'
   content: string

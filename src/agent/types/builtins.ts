@@ -11,14 +11,19 @@ const BUILTIN_AGENTS_DIR = join(
 
 export async function getBuiltinAgentTypes(): Promise<AgentTypeDefinition[]> {
   const types: AgentTypeDefinition[] = []
-  for (const entry of await readdir(BUILTIN_AGENTS_DIR, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-    const agentDir = join(BUILTIN_AGENTS_DIR, entry.name)
-    const filePath = join(agentDir, 'AGENT.md')
-    const content = await readFile(filePath, 'utf8')
-    const def = parseAgentFile(content, entry.name, agentDir)
-    def.source = 'builtin'
-    types.push(def)
+  const entries = (await readdir(BUILTIN_AGENTS_DIR, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+  // Only overlap bundled files. Keep validation and registration order stable.
+  for (let i = 0; i < entries.length; i += 8) {
+    const batch = entries.slice(i, i + 8)
+    const reads = await Promise.allSettled(batch.map(entry => readFile(join(BUILTIN_AGENTS_DIR, entry.name, 'AGENT.md'), 'utf8')))
+    for (const [index, read] of reads.entries()) {
+      if (read.status === 'rejected') throw read.reason
+      const name = batch[index]!.name
+      const def = parseAgentFile(read.value, name, join(BUILTIN_AGENTS_DIR, name))
+      def.source = 'builtin'
+      types.push(def)
+    }
   }
   return types
 }

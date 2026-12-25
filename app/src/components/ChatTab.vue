@@ -109,7 +109,7 @@
           <ChannelGroupContext v-if="/^(qq:|feishu:|bot:)/.test(activeSessionId) && !viewingPhysicalId" :key="activeSessionId" :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :group-key="activeSession?.channelAddress ? serviceGroupKey(activeSession.channelAddress) : undefined" :session-id="activeSessionId" :active="visible && chatRouteActive" />
           <ChannelInboxNotice v-if="activeSession?.channelSource" :source="activeSession.channelSource" />
           <div class="chat-message-list">
-          <AutomationDiscussionLink v-if="discussion && isDirectChat" :link="discussion" original @open="openDiscussion(discussion, true)" />
+          <AutomationDiscussionLink v-if="discussion && isDirectChat" :link="discussion" :delivery-unknown="replyState?.deliveryUnknown" original @open="openDiscussion(discussion, true)" />
           <div v-if="!viewingPhysicalId && (currentHistoryStart > 0 || oldestPhysicalId)" class="timeline-older">
             <button v-if="canLoadOlder || loadingHistory" type="button" :disabled="loadingHistory" @click="takeOverReading(); prependOlderSegment()">{{ loadingHistory ? t('Loading older messages…') : t('Load older messages') }}</button>
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
@@ -270,7 +270,7 @@
           </div>
           </template>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" v-reply-read="pendingFailure" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
-          <AutomationDiscussionLink v-if="discussion && publishedRun" :link="discussion" @open="openDiscussion(discussion)" />
+          <AutomationDiscussionLink v-if="discussion && publishedRun" :link="discussion" :delivery-unknown="replyState?.deliveryUnknown" :draft="replyState?.draft" @open="openDiscussion(discussion)" />
           <InlineAskRound v-for="round in askRounds.unlinked" :key="round.requestId" :round="round"
               :editable="canEditAskRound(round)" :drafts="inlineDraft?.answers ?? []" :target="inlineDraft?.focused ?? -1"
               :busy="submissionBusy || pastingFiles || pickingContext || imageEditsBusy.size > 0" :loading="yieldQuestion?.loading"
@@ -351,7 +351,12 @@
         </div>
 
         <!-- The result reply is a separate first-send path, never a write to the run. -->
-        <AutomationReply v-if="replies && publishedRun && !discussion" ref="replyEditor" :key="activeSessionId"
+        <div v-if="replyState?.lookup === 'failed'" class="composer-error" role="alert">
+          {{ t('Could not check the linked conversation.') }}
+          <button type="button" class="btn btn-sm" @click="checkDiscussion">{{ t('Retry') }}</button>
+        </div>
+        <AutomationReply v-if="replies && publishedRun && discussionRun && !discussion && (!replyState || replyState.lookup === 'ready' || !!replyState.draft)"
+          ref="replyEditor" :key="JSON.stringify([apiBase, discussionProject, activeSessionId])"
           :replies="replies" :project-id="discussionProject" :run-session-id="activeSessionId" :admitted="replySent" />
         <div v-else-if="(!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
           <div v-if="providerNotice" class="resume-bar provider-failure" :role="providerReadiness?.checking.value ? 'status' : 'alert'">
@@ -586,7 +591,7 @@ import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
-import { createCommitBottomScroll, firstSessionIndex } from '../chat-render-hotspots'
+import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from '../chat-render-hotspots'
 import { useRoute, useRouter } from 'vue-router'
 import { useProviderReadiness, providerReadinessMessage, providerBlocksSubmission } from '../provider-readiness.ts'
 import { providerFailureMessage, providerRetryGuidance } from '../provider-setup.ts'
@@ -1053,7 +1058,7 @@ const inlineDraft = ref<{
 }>()
 const previousPhysicalId = ref<string | null>(null)
 const viewingPhysicalId = ref<string | null>(null)
-const allSessions = ref<SidebarSession[]>([])
+const allSessions = shallowRef<SidebarSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
 const collapsedSessions = reactive(new Set<string>())
@@ -1091,15 +1096,19 @@ async function completeSlashCommand(text: string) {
 const mobileSidebarOpen = ref(false)
 
 // ── Shared session activity ────────────────────────────────────────────────
-const sessionStages = ref<Record<string, SessionStage>>({})
+const sessionStages = shallowRef<Record<string, SessionStage>>({})
 const activeRequestIds = ref<Record<string, string>>({})
 const sessionRecoveries = ref<Record<string, SessionRecovery>>({})
 const currentRecovery = computed(() => activeSessionId.value ? sessionRecoveries.value[activeSessionId.value] : undefined)
 const stageError = ref('')
-const displayedSessionStages = computed(() => executionStages(allSessions.value, resolveDisplayedStages(
+// Outside streaming, selection doesn't change the underlying stages. Keep the
+// directory-wide execution projections separate from the active owner lookup.
+const liveStages = computed(() => resolveDisplayedStages(
   sessionStages.value, activeSessionId.value, streaming.value, streamPhase.value,
-)))
-const activeSubagents = computed(() => activeSubagentsByOwner(allSessions.value, displayedSessionStages.value).get(activeSessionId.value) ?? [])
+))
+const displayedSessionStages = computed(() => executionStages(allSessions.value, liveStages.value))
+const subagentsByOwner = computed(() => activeSubagentsByOwner(allSessions.value, displayedSessionStages.value))
+const activeSubagents = computed(() => subagentsByOwner.value.get(activeSessionId.value) ?? [])
 const sessionStage = computed<SessionStage | null>(() =>
   activeSessionId.value ? (displayedSessionStages.value[activeSessionId.value] ?? null) : null,
 )
@@ -1177,6 +1186,18 @@ function handleYieldCancelled(sessionId: string): void {
 }
 const sessionsById = computed(() => firstSessionIndex(allSessions.value))
 const activeSession = computed(() => sessionsById.value.get(activeSessionId.value))
+const childrenByParent = computed(() => {
+  const children = new Map<string, SidebarSession[]>()
+  for (const session of allSessions.value) {
+    const parent = session.parentSessionId
+    if (parent == null) continue
+    const list = children.get(parent)
+    if (list) list.push(session)
+    else children.set(parent, [session])
+  }
+  return children
+})
+const activeChildren = computed(() => childrenByParent.value.get(activeSessionId.value) ?? [])
 const activeTouchedFolderIds = computed<string[]>(() => {
   const rootId = activeSessionId.value
   if (!rootId) return []
@@ -1189,17 +1210,10 @@ const activeTouchedFolderIds = computed<string[]>(() => {
     result.push(folderId)
   }
   for (const folderId of activeSession.value?.touchedFolderIds ?? []) add(folderId)
-  const childrenByParent = new Map<string, SidebarSession[]>()
-  for (const session of allSessions.value) {
-    if (!session.parentSessionId) continue
-    const list = childrenByParent.get(session.parentSessionId)
-    if (list) list.push(session)
-    else childrenByParent.set(session.parentSessionId, [session])
-  }
   const visited = new Set<string>([rootId])
   const queue = [rootId]
   for (let i = 0; i < queue.length; i++) {
-    for (const child of childrenByParent.get(queue[i]!) ?? []) {
+    for (const child of childrenByParent.value.get(queue[i]!) ?? []) {
       if (visited.has(child.sessionId)) continue
       visited.add(child.sessionId)
       queue.push(child.sessionId)
@@ -1310,10 +1324,8 @@ function applySessionActivity(
   const stage = activeId ? stages[activeId] : undefined
   const identity = activeId ? identities[activeId] : undefined
   const recovery = activeId ? recoveries[activeId] : undefined
-  sessionStages.value = { ...stages }
-  for (const session of allSessions.value) {
-    if (stages[session.sessionId]) session.waitingForCall = stages[session.sessionId] === 'waiting-for-call'
-  }
+  sessionStages.value = stages
+  allSessions.value = withCallActivity(allSessions.value, stages)
   activeRequestIds.value = { ...identities }
   sessionRecoveries.value = { ...recoveries }
   stageError.value = ''
@@ -1516,6 +1528,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketInputDelivery = data.inputDelivery
       socketHistoryFallback = false
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery, replacing }
+      snapshot.received()
       socketSnapshotRefresh.received()
       const started = startData(data, sessionId)
       if (started.details?.workdir) currentWorkdir.value = started.details.workdir
@@ -1527,6 +1540,9 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketInputDelivery = undefined
       firstSocketSnapshot = undefined
       socketHistoryFallback = true
+      // An authorized restore can fail to obtain a stable snapshot. Release
+      // the initial read to HTTP without waiting for the old readiness timer.
+      snapshot.received()
       socketSnapshotRefresh.failed()
       drainSocketHistory()
     },
@@ -1967,11 +1983,11 @@ const displayMessages = computed(() => messages.value.map(msg => ({
 })))
 
 const inlineExecutions = computed(() => inlineExecutionMessages(
-  displayMessages.value, allSessions.value, activeSessionId.value, sessionStages.value, streaming.value,
+  displayMessages.value, activeChildren.value, activeSessionId.value, sessionStages.value, streaming.value,
 ))
 const unlinkedExecutions = computed(() => {
   const linked = new Set([...inlineExecutions.value.entries.values()].map(execution => execution.sessionId))
-  return ownedExecutions(allSessions.value, activeSessionId.value).filter(execution => !linked.has(execution.sessionId))
+  return ownedExecutions(activeChildren.value, activeSessionId.value).filter(execution => !linked.has(execution.sessionId))
 })
 const messageActions = computed(() => inlineMessageActions(displayMessages.value, allSessions.value))
 
@@ -2133,7 +2149,12 @@ const pendingGroup = computed(() => {
   return last && toolActivity.value.get(last.idx)?.end === displayMessages.value.length && !ioAfter.value.has(last.idx) ? last.idx : -1
 })
 const presentationRows = computed(() => {
-  const rows = mountedHistoryRows.value
+  // Don't reveal raw handoff instructions/JSON while resolving the link or
+  // when it is unavailable. Preserve underlying indices for replay and paging.
+  const rows = isDirectChat.value
+    ? mountedHistoryRows.value.filter(({ msg }) => !(msg.role === 'user' && msg.isSystemEvent
+      && msg.eventMeta?.type === 'automation-result' && msg.eventMeta.source === 'automation'))
+    : mountedHistoryRows.value
   if (viewingPhysicalId.value) return rows
   const tail: typeof rows = []
   function append(liveView: ChatMsg['liveView'], timelineKey: string, text = '', paths: string[] = []) {
@@ -2181,43 +2202,95 @@ const automationConversation = useAutomationConversation(() => activeSessionId.v
 const hideRunFocus = computed(() => isDedicatedRun(activeSession.value)
   || !!automationConversation.value && (automationConversation.value.loading.value
     || automationConversation.value.run.value?.sessionId === activeSessionId.value))
+const discussionProject = computed(() => props.projectId || liveProjectId(props.apiBase))
+const replies = inject(AutomationRepliesKey, undefined)
+const discussionRun = computed(() => {
+  if (!replies || props.inspection || props.embedded || viewingPhysicalId.value) return
+  if (isDirectChat.value) return activeSession.value?.automationReplyTo
+  const id = activeSessionId.value
+  if (!/^cron:[\w.-]{1,128}$/.test(id)) return
+  const source = activeSession.value?.automation?.config?.source
+  if (source && source !== 'cron') return
+  if (activeSession.value?.automation?.attentionAt) return id
+  // Only probe the opened, non-live receipt. Older runs need not be in the
+  // bounded navigation summary. Never insert them into the sidebar inventory.
+  const selected = automationConversation.value?.run.value
+  if (!loadingHistory.value && !requestBusy.value && activeSession.value?.executionStatus !== 'running'
+    && !(selected?.sessionId === id && selected.status === 'running')) return id
+})
+const replyState = computed(() => discussionRun.value ? replies?.state?.(discussionProject.value, discussionRun.value) : undefined)
+const historicalPublication = computed(() => {
+  if (activeSession.value?.automation?.attentionAt || discussionRun.value !== activeSessionId.value) return
+  const publication = replyState.value?.publication
+  const job = activeSession.value?.automation?.jobId
+  if (publication && (!job || job === publication.jobId)) return publication
+})
 const runResult = computed(() => {
   const session = activeSession.value
   const ref = session?.automation
-  const timedOut = ref?.attentionFailure === 'timeout'
-  const status = timedOut ? 'failed' : session?.executionStatus
+  const historical = historicalPublication.value
+  const publishedAt = ref?.attentionAt ?? historical?.publishedAt
+  const timedOut = ref?.attentionFailure === 'timeout' || historical?.timedOut
+  const status = timedOut ? 'failed' : historical?.status ?? session?.executionStatus
   // Published runs can be opened before their page of history loads, or after
   // a one-shot job has disappeared. Use the settled run, not the newest job.
-  const run = session && ref?.attentionAt && (status === 'completed' || status === 'failed')
-    ? { id: ref.runId, sessionId: session.sessionId, startedAt: ref.startedAt, status }
+  const receipt = historical ?? ref
+  const run = publishedAt && receipt && (status === 'completed' || status === 'failed')
+    ? { id: receipt.runId, sessionId: activeSessionId.value, startedAt: receipt.startedAt, status }
     : automationConversation.value?.run.value
   // Never promote a pre-failure progress message to a final reply.
-  const failure = ref?.attentionAt && status === 'failed'
+  const failure = publishedAt && status === 'failed'
   const result = automationResult(run, activeSessionId.value, failure ? [] : displayMessages.value, !!viewingPhysicalId.value,
     loadingHistory.value || !!composerError.value, timelinePrefixLength.value)
-  if (result && failure) return { ...result, timestamp: ref.attentionAt, summary: timedOut ? t('Timed out') : result.summary }
+  if (result && failure) return { ...result, timestamp: publishedAt, summary: timedOut ? t('Timed out') : result.summary }
   return result
 })
-const discussionProject = computed(() => props.projectId || liveProjectId(props.apiBase))
-const replies = inject(AutomationRepliesKey, undefined)
 const replyEditor = ref<InstanceType<typeof AutomationReply>>()
-const openDiscussion = useDiscussionNavigation(() => canReplaceSidebarTab(true))
+const navigateDiscussion = useDiscussionNavigation(() => canReplaceSidebarTab(true))
 const publishedRun = computed(() => {
   const source = activeSession.value?.automation
-  return !!replies && !props.inspection && !props.embedded
-    && !!runResult.value && source?.contextMode === 'fresh' && source.config?.source === 'cron' && !!source.attentionAt
+  return !!discussionRun.value && !!runResult.value && (!!historicalPublication.value
+    || source?.contextMode === 'fresh' && source.config?.source === 'cron' && !!source.attentionAt)
 })
+function checkDiscussion() {
+  if (discussionRun.value) return replies?.load?.(discussionProject.value, discussionRun.value, activeSessionId.value)
+}
+watch([discussionRun, activeSessionId, discussionProject, paneActive, () => props.apiBase,
+  () => activeSession.value?.automation?.attentionAt], () => {
+  if (paneActive.value) void checkDiscussion()
+}, { immediate: true })
 const discussion = computed(() => {
   if (!replies || props.inspection || props.embedded || viewingPhysicalId.value || loadingHistory.value) return
-  const link = replies.find(discussionProject.value, activeSessionId.value)
+  if (replyState.value?.lookup === 'failed') return
+  const link = replyState.value?.link ?? replies.find?.(discussionProject.value, activeSessionId.value)
   if (link?.projectId !== discussionProject.value) return
   if (publishedRun.value && link.runSessionId === activeSessionId.value) return link
   if (isDirectChat.value && link.sessionId === activeSessionId.value) return link
 })
-function replySent(link: ResultDiscussion) {
-  if (!disposed && paneActive.value && conversationFocused.value && link.projectId === discussionProject.value
-    && link.runSessionId === activeSessionId.value) void openDiscussion(link)
+// A lookup or admission can finish after this pane has been reused or hidden.
+const discussionOwner = computed(() => ({ base: props.apiBase, id: activeSessionId.value,
+  visible: paneActive.value, focused: conversationFocused.value, physical: viewingPhysicalId.value }))
+async function openDiscussion(link: ResultDiscussion, original = false) {
+  const owner = discussionOwner.value
+  const current = replies?.load ? await checkDiscussion() : link
+  if (!current || current.sessionId !== link.sessionId || (original && current.sourceMissing)
+    || disposed || owner !== discussionOwner.value || !owner.visible) return
+  await navigateDiscussion(current, original)
 }
+const replySent = computed(() => {
+  const owner = discussionOwner.value
+  return async (link: ResultDiscussion) => {
+    if (disposed || owner !== discussionOwner.value || !owner.visible || !owner.focused
+      || link.projectId !== discussionProject.value || link.runSessionId !== owner.id) return
+    // Admission can precede the summary invalidation. Navigate immediately,
+    // then refresh through a lease that survives replacement of the run tab.
+    const lease = projectLiveState.acquireProject(owner.base, link.projectId)
+    try {
+      await navigateDiscussion(link)
+      await lease.refresh()
+    } finally { lease.release() }
+  }
+})
 const conversationTitle = computed(() => dedicatedRunTitle(activeSession.value) || activeSessionName.value)
 watch(() => [props.automationRun, props.visible] as const, ([run, visible]) => {
   if (run && visible) {
@@ -2456,14 +2529,14 @@ watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base,
     if (!sessions) return
     if (!props.managed) homeCache.setSessions(base, sessions)
     const selected = sessions.find(session => session.sessionId === activeSessionId.value)
-    if (activeSession.value && !selected) composerError.value = t('This conversation or execution is no longer available. Close it and refresh the conversation list.')
+    // A published run can simply age out of the bounded navigation summary.
+    if (activeSession.value && !selected && !(discussionRun.value && activeSession.value.automation?.attentionAt)) {
+      composerError.value = t('This conversation or execution is no longer available. Close it and refresh the conversation list.')
+    }
     if (selected) selectedMode.value = selected.mode
     const discoveredDraft = selected && unpersistedDrafts.value.has(selected.sessionId)
-    for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
-    allSessions.value = sessions.map(session => ({
-      ...session,
-      ...(sessionStages.value[session.sessionId] ? { waitingForCall: sessionStages.value[session.sessionId] === 'waiting-for-call' } : {}),
-    }))
+    if (unpersistedDrafts.value.size) for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
+    allSessions.value = withCallActivity(sessions, sessionStages.value)
     if (discoveredDraft) resumeHistory()
   }, { immediate: true, flush: 'sync' })
   const stopActivity = watch(() => lease.activity.state.revision, () => {
@@ -2992,8 +3065,9 @@ function canReplaceSidebarTab(forDiscussion = false): boolean {
   const activity = projectLease?.activity.state
   const activityKnown = !!activity?.value && !activity.loading && !activity.error
   // A published one-shot never becomes an idle chat after settlement.
-  const settledRun = forDiscussion && publishedRun.value && (sessionStage.value === 'completed' || sessionStage.value === 'failed')
-  return canReplaceIdleConversation(settledRun ? 'inactive' : sessionStage.value, !activityKnown || !activeSession.value
+  const settledRun = forDiscussion && publishedRun.value && (!!historicalPublication.value
+    || sessionStage.value === 'completed' || sessionStage.value === 'failed')
+  return canReplaceIdleConversation(settledRun ? 'inactive' : sessionStage.value, !activityKnown || (!activeSession.value && !settledRun)
     || loadingHistory.value || sessionsLoading.value || !!sessionsError.value || !!composerError.value
     || requestBusy.value
     || submissionBusy.value || !!activeAsk.value || activeSubagents.value.length > 0
@@ -3355,7 +3429,7 @@ function searchVisibilityChanged(value: boolean) {
 }
 function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
   const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant') }))
-  const executions = inlineExecutionMessages(displayed, allSessions.value, activeSessionId.value, sessionStages.value, false)
+  const executions = inlineExecutionMessages(displayed, activeChildren.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
     if (msg.event === 'tool_call' || msg.event === 'tool_result') return []

@@ -13,9 +13,15 @@ const BUILTIN_SKILLS_DIR = join(
   './builtin',
 )
 
-/** Load all skills bundled with the application. */
-export function getBuiltinSkills(): Promise<Map<string, Skill>> {
-  return scanSkillsDirectory(BUILTIN_SKILLS_DIR)
+let pendingScan: Promise<Map<string, Skill>> | undefined
+
+/** Share only overlapping reads, never a settled (possibly partial) scan. */
+export async function getBuiltinSkills(): Promise<Map<string, Skill>> {
+  pendingScan ??= scanSkillsDirectory(BUILTIN_SKILLS_DIR, 'builtin').finally(() => {
+    pendingScan = undefined
+  })
+  // Managers expose mutable Skill objects, including nested tool declarations.
+  return structuredClone(await pendingScan)
 }
 
 export { BUILTIN_SKILLS_DIR }

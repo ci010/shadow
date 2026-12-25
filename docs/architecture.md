@@ -130,7 +130,52 @@ the `createProjectRuntime` composition factory:
    frontend fallback. Start catalogued projects with at most three concurrent
    starts, independently tracking their ready/failed state rather than
    selecting one global runtime. Reserve persisted remote-workdir ownership
-   before starting any Project.
+   before starting any Project. Startup-only channel migrations stay serial.
+   Up to three independent Projects scan session ownership concurrently; remote
+   reservations commit in catalog order even if an earlier Project fails.
+   JSONL pointer reads validate each file as it arrives, but results and errors
+   still follow directory order. Logs and state formats do not change.
+   The Project validates the transferred startup snapshot in place, checks
+   archive references live and still gives other callers isolated copies.
+
+Each Project's realtime readers and publishers become available when that
+Project is ready, without waiting for slower siblings. Main queues historical
+statistics enumeration/backfill and the first due knowledge scan until all
+initial Project starts settle. These tasks were already asynchronous; deferral
+keeps them from competing with startup. At most two backfills and one initial
+knowledge check run concurrently across Projects, including later starts and
+retries. Live statistics writes are not deferred. Shutdown drops queued work
+and the owning services drain running work before storage closes.
+
+Project skill catalogs read at most 16 entries per batch; bundled skill and
+Agent catalogs use batches of eight. Each batch drains before publishing its
+results in directory order, including duplicate-name precedence. Mutable Agent
+files still load after skills and just before watcher registration. A Project
+cannot accept Agent input until its catalogs and session recovery are ready.
+
+Interrupted-turn recovery skips settled sessions without recovery metadata.
+For other durable sessions it reads backward (at most 1 MiB or 1,024 records;
+JSONL starts at 16 KiB). A final assistant answer settles the turn; otherwise
+recovery needs a boundary resetting the pending tool batch and establishing the
+necessary audience, or the complete log. Empty or missing logs need no second
+lookup. Startup prefetches at most four bounded tails at a time. Inconclusive
+and archived sources use the regular reader; full reads, mutations and writes
+remain ordered. Before applying a tail the manager rechecks session availability
+and the recovery inputs. A recovery phase lasting at least 200 ms logs one
+`[session-recovery]` aggregate with tail, fallback, write and event-loop counters.
+Loop timing includes concurrent work; it is not disk latency. Recovery still runs
+before readiness and never automatically resumes an interrupted turn.
+
+The `channels` startup timing includes `channels-init`, `bot-discovery` and
+`bot-wakes` so transport setup, BOT entry discovery and wake reconciliation
+can be distinguished from session recovery. These are nested timings, not
+additional phases to sum with the parent. Entry warmup shares a limit of three
+concurrent inspections across all Projects in the process. Each inspection still
+revalidates the deployment and uses its own restricted subprocess; discovery
+results remain Project-local. The channel startup phase awaits all inspections.
+
+Cron startup compares each job with a detached copy of its Workflow definition.
+It does not clone unrelated run history or probe all source statuses for each job.
 
 Main's local readiness still waits for the initial Project starts to settle;
 it does not declare incomplete Project services ready. Invalid or unreadable
@@ -742,6 +787,16 @@ visible even before a metadata update. Unchanged rows avoid log reads and enrich
 immutable transport rows reuse serialized JSON, and unchanged ordered identities
 reuse the body and ETag before returning 304.
 
+For QQ, Feishu and WeChat inboxes the inventory lazily indexes current BOT
+assignments once per pull. It reads service inference settings or the personal
+role name, not prompts or executable tools. Disabled or missing assignments
+produce `inferenceDefaults: null`; this index never authorizes a turn. Discord
+uses a separate lazy snapshot of verified bindings and caches only inference
+settings per Agent for that pull. Exact channels, inherited threads, DMs and
+observations use the same location selection as execution. No execution policy,
+permission or tool set is issued from the display snapshot. The next pull and
+actual execution independently recheck live configuration.
+
 The shared frontend reader ignores history-only and Work-only invalidations for
 summary, while metadata, activity-invalidation, schedules and background-owner
 hints still refresh it. Unknown/legacy hints remain conservative. Direct activity
@@ -854,7 +909,12 @@ page and concurrent appends. Full-history search and physical navigation remain
 on-demand paths. Conversation projections omit `provider_state`; persistence and
 legacy history responses are unchanged. The Prompt and Tools views in Diagnosis
 fetch the live context separately; opening the conversation does not build or
-transport it. Windowing limits the initial HTTP payload, not storage/log scans.
+transport it. Windowing limits the initial HTTP payload, not the length of a
+storage scan. A display read collects command receipts while parsing the selected
+physical log. A combined realtime snapshot also reuses that scan for context and
+usage, never inheriting fork-parent receipts or usage. Active model buffers still
+need a durable receipt/usage read. Totals can require older segments and delegates;
+the read model never caches transcripts across requests.
 Direct-chat history and logical-summary responses negotiate gzip
 through Hono's route-scoped compression middleware. Compressed responses vary on
 `Accept-Encoding` and use weak HTTP ETags; snapshot revisions continue to hash
@@ -2548,7 +2608,10 @@ Three internal mechanisms must not be conflated:
 1. **Bus:** in-memory typed notifications with immediate subscribers and bounded
    polling buffers/aggregators. A work queue exists only after `declareQueue`;
    composition explicitly declares `message.outbound` before publishing, preserving
-   FIFO messages sent before the channel consumer starts. Ordinary notification
+   FIFO messages sent before the channel consumer starts. The dispatcher drains
+   unaddressed `cron` events for fresh runs without attempting BOT delivery:
+   observers see them, but the run ID is not a recipient. Automation result
+   notifications follow their own routing. Ordinary notification
    topics never accumulate hidden consume buffers. Async/sync observer failures
    reach the error reporter; notification emission is not an input-acceptance API.
    Shutdown stops session producers, then drains the outbound dispatcher before
@@ -3501,14 +3564,15 @@ The launch credential remains in Electron
 main; request authorization is attached only to the current renderer's requests
 to the expected literal-loopback backend origin.
 
-`taskbar-activity.ts` observes the existing authenticated project catalog and
-session-stage endpoints in Electron main, independently of renderer visibility
-or the selected Project. Active `llm`, `tool`, or `waiting` stages drive native
-indeterminate taskbar progress; no remaining active turns clears it. Snapshot
-cycles are nonoverlapping, scheduled 1.5 seconds apart, bounded to four concurrent
-Project reads and a five-second cycle timeout. Unstarted/failed Project runtimes
-are not initialized or retried by observation. Failed/malformed reads are logged,
-without suppressing known activity in another Project. Revoked authorization,
+`taskbar-activity.ts` polls `GET /api/taskbar-activity` in Electron main,
+independently of renderer visibility or the selected Project. Main requires
+loopback and the owner launch credential and returns only `{working:boolean}`.
+It checks live sessions, calls and published input waits in ready Projects
+without enumerating history or starting unavailable runtimes. Active
+`llm`, `tool`, `waiting` or `rate-limit` stages drive native indeterminate
+progress. Each nonoverlapping cycle makes one request, with a five-second
+timeout and a 1.5-second gap before the next cycle. Failed/malformed reads
+clear stale progress and repeated diagnostics are deduplicated. Revoked authorization,
 window closure, or a lost Main connection clears stale activity and cancels
 pending observation. Child hosts are not polled for Main session state.
 

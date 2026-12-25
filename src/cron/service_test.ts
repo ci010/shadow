@@ -23,6 +23,24 @@ async function writeStore(workspace: string, content: string): Promise<string> {
   return path
 }
 
+test('schedule startup reads detached definitions without inspecting unrelated Workflow sources', async () => {
+  await withTempWorkspace(async workspace => {
+    await writeStore(workspace, JSON.stringify({ version: 1, ownershipVersion: 2, jobs: [mondayJob] }))
+    const cron = new CronService(workspace)
+    try {
+      cron.workflow.bindSourceStatus(() => assert.fail('unrelated provider probe'))
+      await cron.start()
+      const definition = cron.workflow.inspectDefinition('schedule:monday')!
+      assert.equal(definition.nodes.length, 1)
+      definition.nodes.pop()
+      assert.equal(cron.workflow.inspectDefinition('schedule:monday')?.nodes.length, 1)
+      assert.throws(() => cron.addJob(mondayJob, 'monday'), /Duplicate/)
+      const id = cron.addJob(mondayJob, 'next')
+      assert.equal(cron.workflow.hasWorkflowIdentity(`schedule:${id}`), true)
+    } finally { await cron.stop() }
+  })
+})
+
 test('legacy cron jobs are rejected without scheduling or rewriting them', async (t) => {
   await withTempWorkspace(async (workspace) => {
     const raw = JSON.stringify([mondayJob])

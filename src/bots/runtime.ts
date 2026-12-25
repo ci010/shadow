@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { assertPrivateFileBoundary } from '../utils/private-document.ts'
 import { BotDeployments, type BotDeployment } from './deployments.ts'
-import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
+import { bindingSubscribed, subscribedBindings, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import { executeBotTool, inspectBotEntry, type DiscoveredBotEntry } from './tool-runtime.ts'
 import { BotSensitiveCache } from './sensitive.ts'
@@ -26,6 +26,31 @@ const agentName = (id:string) => `bot_${id.slice(0,40)}_${digest(id).slice(0,16)
 /** The deterministic published Service Agent identity; inspecting it grants no policy. */
 export { agentName as publishedBotAgentName }
 export const publishedBotIntegrationId = (id: string) => { const h = digest(['bot', id]); return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}` }
+
+// Project startup can overlap. Share only warmup permits, never entries or VM state.
+const warmupLimit = 3
+let availableWarmups = warmupLimit
+const warmupWaiters = new Set<(granted: boolean) => void>()
+
+async function acquireWarmup(signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
+  if (availableWarmups > 0) {
+    availableWarmups--
+    return true
+  }
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const cancel = () => { if (warmupWaiters.delete(resolve)) resolve(false) }
+  warmupWaiters.add(resolve)
+  signal?.addEventListener('abort', cancel, { once: true })
+  try { return await promise } finally { signal?.removeEventListener('abort', cancel) }
+}
+
+function releaseWarmup(): void {
+  const next = warmupWaiters.values().next().value
+  if (!next) { availableWarmups++; return }
+  warmupWaiters.delete(next)
+  next(true)
+}
 
 /** Directory-backed BOT policy adapter. No source or release snapshots are persisted in policy JSON. */
 export class DirectoryBots {
@@ -64,12 +89,24 @@ export class DirectoryBots {
   }
   /** Warm entry discovery cache for all currently deployed BOTs with an entry module (e.g. on startup). */
   async discoverAllEntries(signal?: AbortSignal): Promise<void> {
-    for (const { bot } of this.definitions()) {
-      if (!bot.entry) continue
-      try { await this.discoverEntry(bot.id, signal) } catch (error) {
-        console.warn(`[bot:${bot.id}] Entry discovery failed during warmup:`, error instanceof Error ? error.message : String(error))
+    const ids = this.definitions().filter(({ bot }) => bot.entry).map(({ bot }) => bot.id)
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++]!
+        if (!await acquireWarmup(signal)) return
+        try {
+          if (signal?.aborted) return
+          await this.discoverEntry(id, signal)
+        } catch (error) {
+          if (signal?.aborted) return
+          console.warn(`[bot:${id}] Entry discovery failed during warmup:`, error instanceof Error ? error.message : String(error))
+        } finally {
+          releaseWarmup()
+        }
       }
     }
+    await Promise.all(Array.from({ length: Math.min(ids.length, warmupLimit) }, worker))
   }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }
@@ -150,6 +187,24 @@ export class DirectoryBots {
   }
   inputListeners() { return this.definitions().filter(({bot}) => this.execution(bot.id).enabled).flatMap(({bot}) => botInputListeners(bot)) }
   definition(id: string) { return this.definitions().find(({bot}) => bot.id === id)?.bot }
+  /** One read-only inventory, not an execution policy. Index even disabled
+   * assignments so competing owners can never produce a usable default. */
+  inventoryInference() {
+    const defaults = new Map<string, ReturnType<typeof botInferenceSettings> | string | null>()
+    for (const { bot } of this.definitions()) {
+      const subscribed = new Set(subscribedBindings(bot))
+      const enabled = this.execution(bot.id).enabled
+      const settings = bot.mode === 'personal' ? bot.agent : botInferenceSettings(bot)
+      for (const binding of bot.bindings) {
+        if (binding.platform === 'discord') continue
+        const key = conversationBindingKey(binding)
+        const available = enabled && binding.enabled && !defaults.has(key) && subscribed.has(binding)
+          && (binding.platform !== 'wechat' || bot.mode === 'personal')
+        defaults.set(key, available ? settings ?? null : null)
+      }
+    }
+    return defaults
+  }
   /** Personal and Service share exact address ownership. */
   personalInbox(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>) {
     const matches = this.definitions().flatMap(({ bot, deployment }) => bot.mode === 'personal' ? bot.bindings

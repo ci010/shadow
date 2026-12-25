@@ -39,6 +39,16 @@ watermark only for accepted and available topics in the acknowledged set; do
 not use it for rejected or inactive topics. Runtime changes send scoped
 `{type:"topic-reset", cursor, topics, reason, unavailable}` messages without
 resetting other Projects. If the Project is deleted, its topics are removed.
+
+During Main startup, a catalog Project is known but unavailable until its own
+runtime is ready. Main advertises conversation and projection support even
+before the first runtime is ready, but does not read or publish pending Project
+data. After authorization is checked again, `project-restored` prompts fresh
+reads. If readiness races a new subscription, the unavailable membership ACK
+precedes the restoration notice. A validated chat snapshot releases the initial
+history wait even if initial readiness was rejected. An authorized failed
+reopen can fall back to HTTP; an unavailable topic alone cannot authorize it.
+
 Commands are limited to 128 distinct topics, 32 KiB of topic JSON, and 64 KiB
 per frame. Invalid commands close the socket; clients can reconnect with
 per-topic cursors or recover through snapshots.
@@ -49,7 +59,10 @@ The renderer-safe contract is [`projection-wire.ts`](../src/realtime/projection-
 These explicit Project-qualified topics are available on the existing socket:
 
 - `{kind:'session-summary', projectId, scope:'navigation'|'full'}` uses the same
-  bounded DTO builder and navigation pruning as `/api/sessions/summary`.
+  Project-local row cache, bounded DTO builder and navigation pruning as
+  `/api/sessions/summary`. History-, Work- or follow-up-only invalidations
+  do not recompute this directory. A persisted title-eligible user message also
+  invalidates metadata; missing or unknown change hints remain broad.
 - `{kind:'session-stages', projectId}` initially supplies the sparse
   `/api/sessions/stages` DTO. Continue consuming the existing `sessions` topic's
   validated `activity` replacements; activity ticks do not reread the full map.
@@ -91,8 +104,18 @@ baselines are never put into the shared replay journal or another socket's
 cache. Lease replacement, replay gaps and reconnects use fresh snapshots rather
 than attempting to replay private inventory data.
 
-Reads retry across concurrent published mutations and recheck runtime identity
-and topic authorization before delivery. If a subscription batch cannot obtain
+Reads recheck runtime identity and topic authorization before delivery. While a
+subscription batch is opening, only projections whose dependencies changed need
+to be reread. Detached results may be reused within that command as long as the
+Project lease and their dependency watermarks remain current at the final check.
+Unrelated chat and telemetry events do not invalidate a summary. Resource events
+keep conservative Project-local fences; inventory also depends on other Projects'
+folder and node availability. Slow (2 s) and unstable subscription
+projection diagnostics report per-kind maxima for dispatch delay, synchronous
+call time, total read time (including the call and await), and baseline work,
+plus counts of reads, pending reads and batch retries. Timings can overlap;
+they are not additive. Diagnostics omit IDs and payloads and are limited to one
+per reason per 30 seconds per hub. If a subscription batch cannot obtain
 a stable watermark after three attempts, its ACK marks the affected projections
 unavailable rather than disconnecting the shared chat/resource stream. The next
 successful projection update can supply a fresh baseline. Transient churn in
@@ -148,6 +171,16 @@ notification topic and one shared HTTP catalog owner. Child workspace health
 probes acquire that same owner instead of issuing a second `/api/projects` GET;
 probe waiting is bounded to 10 seconds without cancelling another consumer's
 shared request. This is intentionally not an API-over-WS directory tunnel.
+
+Conversation snapshots and `conversation_summary` updates can supply a heading
+with `usageDeferred:true`, `usage:null` and no subagent totals. This is not a
+zero or an unreported bill: the heading is usable immediately. Only opening
+the details popover requests complete `/api/sessions/:key/details` totals. A
+closed popover on the HTTP fallback requests `?view=heading`; omitting that
+parameter preserves full details. A complete pushed snapshot still needs no
+follow-up request. Background refreshes for an identical Project, directory
+scope and mutation may share an in-flight read, never another viewer's
+subscription state, authorization decision or delta baseline.
 
 Explicit older-history paging and expanded history-window revalidation still
 use HTTP. Their independent input-delivery data can reuse the current healthy

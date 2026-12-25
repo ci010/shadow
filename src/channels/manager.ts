@@ -1157,6 +1157,9 @@ export class ChannelManager {
           this.running ? { signal } : undefined,
         )
         waiting = false
+        // Fresh automation runs publish progress and replies for bus observers.
+        // Their chatId is a run ID, not a recipient; result notifications are separate.
+        if (msg.channel === 'cron' && !msg.channelAddress) continue
         if (this.options && msg.channel !== 'virtual') {
           try {
             await this.deliver(msg)

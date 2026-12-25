@@ -11,22 +11,9 @@ import { SqliteSessionStore } from '../sessions/session-store-sqlite.ts'
 import type { ProjectCatalog } from './catalog.ts'
 import type { WorkdirRefV2 } from '../sessions/locality.ts'
 import { isManagedWorkdir } from '../execution/managed-workdir.ts'
+import { assertStatesOwnership } from '../sessions/startup-state-snapshot.ts'
 
-/** Loading a Project never adopts an unowned or foreign session. */
-export async function assertSessionProjectOwnership(store: SessionStore, projectId: string): Promise<void> {
-  assertStatesOwnership(await store.listAllStates(), projectId)
-  for (const ref of await store.listArchiveReferences?.() ?? []) {
-    if (ref.projectId !== projectId) throw new Error('Archived session does not belong to project ' + projectId)
-  }
-}
-
-function assertStatesOwnership(states: Record<string, SessionState>, projectId: string): void {
-  for (const state of Object.values(states)) {
-    if (state.projectId !== projectId) {
-      throw new Error(`Session ${state.sessionId} does not belong to project ${projectId}`)
-    }
-  }
-}
+export { assertSessionProjectOwnership } from '../sessions/startup-state-snapshot.ts'
 
 export interface StartupOwnershipStates {
   jsonl?: Record<string, SessionState>
@@ -45,12 +32,17 @@ function ownershipErrorClass(error: unknown): string {
 }
 
 /** Reserve current-format workdirs from both stores before admitting new remote folders. */
-export async function reserveRemoteSessionWorkdirs(home: string, catalog: ProjectCatalog, projectId: string, snapshot?: StartupOwnershipStates): Promise<void> {
+export async function reserveRemoteSessionWorkdirs(
+  home: string, catalog: ProjectCatalog, projectId: string, snapshot?: StartupOwnershipStates,
+  reserveAfter?: Promise<void>,
+): Promise<void> {
   const directory = projectStoragePath(home, '.sessions')
   const detail = { projectOrdinal: startupProjectOrdinal(projectId) }
   let stage: 'cron' | 'sessions' | 'jsonl' | 'sqlite' | 'ownership' | 'reserve' = 'cron'
   let source: 'cron' | 'sessions' | 'jsonl' | 'sqlite' | 'catalog' = 'cron'
-  const reserve = () => {
+  const reserve = async () => {
+    // Wait only after closing both stores. The first claimant in catalog order wins.
+    if (reserveAfter) await reserveAfter
     stage = 'reserve'
     source = 'catalog'
     return measureStartupProfile('ownership-reserve', () => catalog.reserveRemoteWorkdirs(projectId, refs), detail)
@@ -85,7 +77,9 @@ export async function reserveRemoteSessionWorkdirs(home: string, catalog: Projec
           stage = 'ownership'
           assertStatesOwnership(states, projectId)
           stage = source
-          if (snapshot) snapshot[phase === 'ownership-jsonl' ? 'jsonl' : 'sqlite'] = structuredClone(states)
+          // Both stores return newly decoded, caller-owned records. Hand them
+          // to the host snapshot directly; this scan never mutates them.
+          if (snapshot) snapshot[phase === 'ownership-jsonl' ? 'jsonl' : 'sqlite'] = states
           for (const state of Object.values(states)) {
             count++
             if (state.workdir && state.workdir.nodeId !== 'local' && !isManagedWorkdir(state.workdir.workdirId)) refs.push(state.workdir)

@@ -125,6 +125,7 @@ test('WeChat QR plus exact Personal direct assignment routes fresh verified arri
     assert.equal(received[0]?.isGroup, false)
     assert.equal(channelSessionId(received[0]!.channelAddress!), id)
     assert.equal(policies.personal?.(id)?.agent, 'general')
+    assert.equal(policies.createInventoryInferenceReader!()(id), 'general')
     await assert.rejects(inputs.receive({ ...received[0]!, isGroup: true }), /verified direct arrival/)
     await assert.rejects(inputs.receive({ ...received[0]!, senderId: 'different' }), /verified direct arrival/)
     await assert.rejects(inputs.receive({ ...received[0]!, channelInputGuard: undefined }), /verified direct arrival/)
@@ -142,6 +143,7 @@ test('WeChat QR plus exact Personal direct assignment routes fresh verified arri
     const leased = stampPersonalOutput(reply, guard)
     await manager.deliver(leased)
     execution = { enabled: false, generation: '1' }
+    assert.equal(policies.createInventoryInferenceReader!()(id), null)
     await assert.rejects(manager.deliver(leased), /no longer active/)
     execution = { enabled: true, generation: '2' }
     await assert.rejects(manager.deliver(leased), /execution changed/)

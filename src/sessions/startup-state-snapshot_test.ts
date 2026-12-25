@@ -6,7 +6,7 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import type { SessionStore } from './session-store.ts'
 import { startupStateSnapshot } from './startup-state-snapshot.ts'
-import { assertSessionProjectOwnership, reserveRemoteSessionWorkdirs, type StartupOwnershipStates } from '../projects/session-ownership.ts'
+import { reserveRemoteSessionWorkdirs, type StartupOwnershipStates } from '../projects/session-ownership.ts'
 import { ProjectCatalog } from '../projects/catalog.ts'
 import { projectStoragePath } from '../utils/data-paths.ts'
 
@@ -21,7 +21,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const startup = startupStateSnapshot(disk)
       assert.equal(typeof startup.store.close, typeof disk.close, 'optional lifecycle methods stay optional')
       try {
-        await assertSessionProjectOwnership(startup.store, 'default')
+        await startup.assertOwnership('default')
         const loaded = await startup.store.listAllStates()
         loaded[state.sessionId]!.segmentIndex = 99
         assert.equal((await startup.store.listAllStates())[state.sessionId]!.segmentIndex, 0)
@@ -73,15 +73,42 @@ test('host reservation -> project ownership -> session load reads each format on
     for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const disk: SessionStore = new Store(directory)
       await disk.init()
-      const startup = startupStateSnapshot(disk, initial[Store === JsonlSessionStore ? 'jsonl' : 'sqlite'])
+      const startup = startupStateSnapshot(disk, initial[Store === JsonlSessionStore ? 'jsonl' : 'sqlite'], 'transfer')
       try {
-        await assertSessionProjectOwnership(startup.store, 'default')
+        await startup.assertOwnership('default')
         assert.ok((await startup.store.listAllStates())['web:test'])
-        await assert.rejects(assertSessionProjectOwnership(startup.store, 'foreign'), /does not belong/)
+        await assert.rejects(startup.assertOwnership('foreign'), /does not belong/)
       } finally { startup.close(); disk.close?.() }
     }
     assert.equal(jsonReads.mock.callCount(), 1)
     assert.equal(sqlReads.mock.callCount(), 1)
+  })
+})
+
+test('transferred ownership checks avoid clones but still validate current archives and live states after close', async t => {
+  await withTempWorkspace(async root => {
+    const disk: SessionStore = new JsonlSessionStore(join(root, 'sessions'))
+    await disk.init()
+    const state = { sessionId: 'owned', segmentIndex: 0, projectId: 'default' }
+    await disk.saveState(state.sessionId, { ...state, projectId: 'foreign' })
+    let archiveProject = 'default'
+    disk.listArchiveReferences = async () => [{ projectId: archiveProject }]
+    const clones = t.mock.method(globalThis, 'structuredClone')
+    const startup = startupStateSnapshot(disk, { owned: state }, 'transfer')
+    await startup.assertOwnership('default')
+    archiveProject = 'foreign'
+    await assert.rejects(startup.assertOwnership('default'), /Archived session does not belong to project default/)
+    await assert.rejects(startup.assertOwnership('other'), /Session owned does not belong to project other/)
+    assert.equal(clones.mock.callCount(), 0)
+    const first = await startup.store.listAllStates()
+    first.owned!.projectId = 'foreign'
+    assert.equal((await startup.store.listAllStates()).owned!.projectId, 'default')
+    assert.equal(clones.mock.callCount(), 2)
+    clones.mock.restore()
+    archiveProject = 'default'
+    await startup.assertOwnership('default')
+    startup.close()
+    await assert.rejects(startup.assertOwnership('default'), /Session owned does not belong to project default/)
   })
 })
 

@@ -24,18 +24,25 @@ export function createInitialLiveSnapshot(options: { refresh: () => void; recove
     else refreshAfterGap()
   }
   return {
-    /** Resolve at initial ready or bounded fallback; consumers still apply their GET result. */
+    /** A validated snapshot or explicit authorized fallback can satisfy the
+     * initial gate even if ready() rejected. Suppress a duplicate late catchup. */
+    received() {
+      readyPending = false
+      start()
+    },
     getPromise: () => promise,
     attach(subscription: Pick<LiveSubscription, 'ready'>) {
       if (attached || disposed) return
       attached = true
       timer = setTimeout(start, options.fallbackMs ?? 750)
       void subscription.ready(controller.signal).then(() => {
+        if (!readyPending) return
         readyPending = false
         if (disposed) return
         if (started) refreshAfterGap() // fallback snapshot predates subscription readiness
         else start()
       }, () => {
+        if (!readyPending) return
         readyPending = false
         if (!disposed && started && recoveryPending) refreshAfterGap()
       })

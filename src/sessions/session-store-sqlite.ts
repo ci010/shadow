@@ -22,7 +22,7 @@ import type {
 } from './session-store.ts'
 import { parseWorkdirRef } from './locality.ts'
 import { isExecutionMode } from './execution-mode.ts'
-import { parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
+import { RECOVERY_TAIL_BYTES, RECOVERY_TAIL_ROWS, validateAutomationReply, parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, ContextResetMetadataError, parseDecisionOwner, DecisionOwnerMetadataError } from './session-store.ts'
 import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId, InitiativeMetadataError } from './initiative-metadata.ts'
 import { validateOwnership, OwnershipValidationError } from '../projects/ownership.ts'
@@ -72,6 +72,7 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'decisionOwnerSessionId',
   'ownershipVersion',
   'automation',
+  'automationReplyTo',
   'automationVersion',
   'projectId',
   'config',
@@ -148,6 +149,10 @@ function parseMetadata(value: unknown): SessionMetadata | null {
   if (value.decisionOwnerSessionId !== undefined) metadata.decisionOwnerSessionId = parseDecisionOwner(value.decisionOwnerSessionId)
   if (value.physicalIdVersion !== undefined) metadata.physicalIdVersion = parsePhysicalIdVersion(value.physicalIdVersion)
   if (value.automation !== undefined) metadata.automation = parseAutomationSessionRef(value.automation)
+  if (value.automationReplyTo !== undefined) {
+    if (typeof value.automationReplyTo !== 'string') throw new TypeError('Invalid automation reply origin')
+    metadata.automationReplyTo = value.automationReplyTo
+  }
   if (value.automationVersion === 1) metadata.automationVersion = 1
   if (value.recovery !== undefined) metadata.recovery = parseSessionRecovery(value.recovery)
   if (value.contextResetAt !== undefined) metadata.contextResetAt = parseContextResetAt(value.contextResetAt)
@@ -263,6 +268,7 @@ export class SqliteSessionStore implements SessionStore {
   private prototypeMetadataExtras = new Map<string, Record<string, unknown>>()
   private stmtGetState: ReturnType<Database['prepare']>
   private stmtGetAllStates: ReturnType<Database['prepare']>
+  private stmtRecoveryTail: ReturnType<Database['prepare']>
   private stmtUpsertState: ReturnType<Database['prepare']>
   private stmtListSessions: ReturnType<Database['prepare']>
   private stmtDeleteState: ReturnType<Database['prepare']>
@@ -297,6 +303,7 @@ export class SqliteSessionStore implements SessionStore {
     this.stmtGetState = this.db.prepare(
       'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states WHERE key = ?',
     )
+    this.stmtRecoveryTail = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq DESC')
     this.stmtGetAllStates = this.db.prepare(
       'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
     )
@@ -409,13 +416,15 @@ export class SqliteSessionStore implements SessionStore {
       }
     }
     parseChannelSource(metadata.channelSource, row.key, metadata.projectId, metadata.channelIdentityMigration)
-    return normalizeWorkExecutorMetadata({
+    const state = normalizeWorkExecutorMetadata({
       sessionId: row.key,
       segmentIndex: row.segment_count ?? 0,
       lastActivityAt: row.last_activity_at ?? undefined,
       lastKnownTokens: row.last_known_tokens ?? undefined,
       ...metadata,
     })
+    validateAutomationReply(state)
+    return state
   }
 
   async getState(sessionKey: string): Promise<SessionState | null> {
@@ -436,6 +445,7 @@ export class SqliteSessionStore implements SessionStore {
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
     state = { ...state, ...parseStoredSessionFollowUp(state) }
+    validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')
       if (this.stmtGetState.get(sessionKey)) throw new Error('Existing legacy state cannot opt into fresh automation persistence')
@@ -480,6 +490,7 @@ export class SqliteSessionStore implements SessionStore {
         ...(state.touchedFolderIds?.length ? { touchedFolderIds: [...new Set(state.touchedFolderIds)] } : {}),
         workingContext: state.workingContext,
         automation: parseAutomationSessionRef(state.automation),
+        automationReplyTo: state.automationReplyTo,
         automationVersion: state.automationVersion,
         reportTo: state.reportTo,
         originUser: state.originUser,
@@ -572,6 +583,20 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   // ── Session log operations ──────────────────────────────────────────────
+
+  async readRecoveryTail(id: string, boundary: (row: Record<string, unknown>) => boolean) {
+    const rows: Record<string, unknown>[] = []
+    let bytes = 0
+    for (const { data } of this.stmtRecoveryTail.iterate(id) as Iterable<{ data: string }>) {
+      bytes += Buffer.byteLength(data)
+      if (bytes > RECOVERY_TAIL_BYTES || rows.length >= RECOVERY_TAIL_ROWS) return undefined
+      let row: Record<string, unknown>
+      try { row = JSON.parse(data) } catch { return undefined }
+      rows.push(row)
+      if (boundary(row)) break
+    }
+    return { rows: rows.reverse() }
+  }
 
   async *readSessionLog(
     sessionId: string,

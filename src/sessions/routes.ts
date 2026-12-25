@@ -8,8 +8,10 @@ import { isPresentationTopic } from './presentation-evidence.ts'
 import { conditionalSessionJson } from './conditional-json.ts'
 import { compress } from 'hono/compress'
 import { navigationSummary } from './summary-navigation.ts'
+import { readStatePool } from './state-read-pool.ts'
+import { ConversationLogRead } from './conversation-log.ts'
 import { createSummaryResponder } from './summary-delta.ts'
-import { SummaryRowCache } from './summary-read-model.ts'
+import { summaryInventory, SummaryRowCache } from './summary-read-model.ts'
 import type { SessionReadThrough } from './read-through.ts'
 import { readonlyHistorySnapshot } from './history-snapshot.ts'
 import { readLogicalConversationHistory } from './conversation-history.ts'
@@ -215,11 +217,10 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     }
     const states = summary ? (await sessions.listSummaryStates()).filter(state => includeSidebarSession(state.sessionId) && !state.retirement && state.agentType !== 'work-observer'
       && (!selected || selected.has(state.sessionId))) : []
-    const list = summary ? states.map(state => sessions.historySessionSummary(state))
-      : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
     const readProgress = options.readProgress?.snapshot()
-    const statesById = new Map(states.map(state => [state.sessionId, state]))
-    if (summary && !selected) summaryRows.retain(new Set(statesById.keys()))
+    const statesById = new Map<string, (typeof states)[number]>()
+    for (const state of states) statesById.set(state.sessionId, state)
+    if (summary && !selected) summaryRows.retain(statesById)
 
     const nodes: Array<{
       projectId?: string
@@ -245,22 +246,47 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     const backgroundOwners = new Set(options.backgroundTasks?.listTasks()
       .filter(task => task.status === 'running' || task.status === 'cancelling')
       .map(task => task.sessionId))
-    const enrichedSessions = []
+    const enrichedSessions: Array<{ sessionId: string; [key: string]: unknown }> = []
+    const pendingTitles: Array<() => Promise<void>> = []
     // Resolve only the logical context parent. Never enumerate physical segments
     // for navigation: a session may have arbitrarily many historical segments.
     const physicalOwners = new Map<string, { id: string; last: number }>()
-    const contextParents = new Map<string, string>()
-    if (summary) for (const state of states) {
+    // Most inventories have no forks; avoid deriving every physical ID then.
+    if (states.some(state => state.parent?.physicalId)) for (const state of states) {
       const prefix = physicalSessionId(state, 0).slice(0, -1)
       physicalOwners.set(prefix, { id: state.sessionId, last: state.segmentIndex })
-      if (state.parent?.physicalId) contextParents.set(state.sessionId, state.parent.physicalId)
     }
-    for (const session of list) {
-      const state = summary ? statesById.get(session.sessionId)! : await sessions.readSessionState(session.sessionId)
-      const physical = contextParents.get(session.sessionId)
-      const match = physical?.match(/^(.*-)(\d+)$/)
+    const topology = (state: import('./session-store.ts').SessionState | null, sessionId: string) => {
+      const match = summary ? state?.parent?.physicalId?.match(/^(.*-)(\d+)$/) : undefined
       const owner = match ? physicalOwners.get(match[1]) : undefined
-      const contextParentSessionId = owner && Number(match![2]) <= owner.last && owner.id !== session.sessionId ? owner.id : undefined
+      const waitingForCall = !!sessions.isWaitingForCall?.(sessionId)
+      const automation = state ? resolveAutomationSession(state) : undefined
+      return {
+        sessionId, mode: state?.mode ?? 'session', parentSessionId: delegationOwner(state) ?? null,
+        contextParentSessionId: owner && Number(match![2]) <= owner.last && owner.id !== sessionId ? owner.id : undefined,
+        waitingForCall, hasBackgroundTasks: backgroundOwners.has(sessionId),
+        executionStatus: waitingForCall || sessions.inputs.get(sessionId)
+          ? 'waiting' : state?.executionStatus ?? (state?.lastActivityAt ? 'completed' : 'pending'),
+        // Do not publish terminal attention before the caller consumes the receipt.
+        automation: graphAutomation(automation, !state?.statePersistence || !!state.automationCallerSettled),
+        systemTitle: automation?.config?.source === 'system' ? automation.name : undefined,
+      }
+    }
+    // Prune old fresh runs before title I/O, inference settings or cloning.
+    // navigationSummary also masks expired attention on kept ancestors.
+    const candidates = states.map(state => topology(state, state.sessionId))
+    const visible = sidebar && candidates.some(row => row.automation?.contextMode === 'fresh')
+      ? navigationSummary(candidates) : candidates
+    // Summary already has the state and an explicit allowlist below. Don't build
+    // a second history DTO (including a reply array copy) before validation.
+    const list = summary ? visible.map(row => statesById.get(row.sessionId)!)
+      : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
+    // Never retain assignment snapshots across pulls, even if no event fired.
+    const inventoryInference = sessions.createInventoryInferenceReader?.()
+    for (const [index, session] of list.entries()) {
+      const state = summary ? statesById.get(session.sessionId)! : await sessions.readSessionState(session.sessionId)
+      const edge = summary ? visible[index]! : topology(state, session.sessionId)
+      const { contextParentSessionId, automation: navigationAutomation } = edge
       const execution = {
         mode: state?.mode ?? 'session',
         agentType: state?.agentType ?? 'general',
@@ -270,28 +296,26 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         description: state?.mode === 'task' || state?.mode === 'call' ? state.description : undefined,
         createdBySessionId: state?.createdBySessionId,
         initiativeId: state?.initiativeId,
-        parentSessionId: delegationOwner(state) ?? null,
-        waitingForCall: !!sessions.isWaitingForCall?.(session.sessionId),
+        parentSessionId: edge.parentSessionId,
+        waitingForCall: edge.waitingForCall,
         executionId: state?.executionId,
         parentToolCallId: state?.parentToolCallId,
-        executionStatus: sessions.isWaitingForCall?.(session.sessionId) || sessions.inputs.get(session.sessionId)
-          ? 'waiting' : state?.executionStatus ?? (state?.lastActivityAt ? 'completed' : 'pending'),
+        executionStatus: edge.executionStatus,
       }
-      const automation = state ? resolveAutomationSession(state) : undefined
-      const namedTitle = automation?.config?.source === 'system' ? automation.name
-        : state?.topic ?? state?.name ?? state?.generatedTitle ?? state?.chatName
+      const namedTitle = edge.systemTitle ?? state?.topic ?? state?.name ?? state?.generatedTitle ?? state?.chatName
           ?? (execution.mode !== 'session' ? state?.description : undefined)
       // Message history can be expensive; only unnamed rows need that fallback.
       let inferenceDefaults: ReturnType<SessionManager['getSessionInferenceDefaults']> | null
       if (state && execution.mode === 'session') {
         try {
-          inferenceDefaults = sessions.getSessionInferenceDefaults(session.sessionId)
+          inferenceDefaults = sessions.getSessionInferenceDefaults(session.sessionId, inventoryInference)
         } catch (error) {
           console.error(`[sessions] Cannot resolve inference defaults for ${session.sessionId}:`, error)
           inferenceDefaults = null
         }
       }
-      if (summary && state && !stateIdentities.has(state)) stateIdentities.set(state, ++nextStateIdentity)
+      const fallback = summary && namedTitle === undefined
+      if (fallback && state && !stateIdentities.has(state)) stateIdentities.set(state, ++nextStateIdentity)
       // Pull-validated dirty row: only navigation inputs, not task records,
       // prompt captures, working context, children or other execution payloads.
       // Resolve external defaults/waiters on every read so mutable dependencies
@@ -301,8 +325,6 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         reasoningEffort: state.config.reasoningEffort, contextWindow: state.config.contextWindow,
       } : undefined
       const discordChannel = state && sessions.projectId ? discordChannelNavigation(state, sessions.projectId) : undefined
-      // A live task may expose its terminal status before the caller has consumed the receipt.
-      const navigationAutomation = graphAutomation(automation, !state?.statePersistence || !!state.automationCallerSettled)
       const executionInference = execution.mode === 'session' ? undefined : state?.executionInference
       const touchedFolderIds = state?.touchedFolderIds?.length ? state.touchedFolderIds : undefined
       const readThrough = readProgress?.get(session.sessionId)
@@ -311,12 +333,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       const attentionEligible = summary && state && (state.createdBySessionId !== undefined
         || state.channelBoundary || state.serviceGeneration || state.automaticWork)
         ? isPresentationTopic(state, sessions.projectId) : undefined
-      const fingerprint = summary ? [state && stateIdentities.get(state), readThrough, { ...session, automation: navigationAutomation }, execution, namedTitle,
-        discordChannel, inferenceOverrides, inferenceDefaults, executionInference, touchedFolderIds, state?.lastUserMessageAt, attentionEligible,
-        cronTargets.has(session.sessionId), backgroundOwners.has(session.sessionId), contextParentSessionId] : undefined
-      const cached = summary ? summaryRows.get(session.sessionId, fingerprint) : undefined
-      if (cached) { enrichedSessions.push(cached); continue }
-      const title = graphTitle(namedTitle ?? await sessions.getFirstUserMessage(session.sessionId, state ?? undefined) ?? undefined)
+      const title = graphTitle(namedTitle ?? (summary ? undefined : await sessions.getFirstUserMessage(session.sessionId, state ?? undefined) ?? undefined))
+      const topic = summary && state ? sessionTopic(state) : undefined
       const row = summary ? {
         // Explicit navigation DTO: never spread persisted/history metadata.
         sessionId: session.sessionId,
@@ -334,14 +352,15 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         executionStatus: execution.executionStatus,
         waitingForCall: execution.waitingForCall,
         automation: navigationAutomation,
+        ...(session.automationReplyTo ? { automationReplyTo: session.automationReplyTo } : {}),
         discordChannel,
         completed: state?.completed ?? false,
         hasCron: cronTargets.has(session.sessionId),
         hasBackgroundTasks: backgroundOwners.has(session.sessionId),
         // Topic is semantic metadata, not a title alias. Preserve it exactly;
         // send a display fallback only when the topic is empty.
-        topic: state ? sessionTopic(state) : undefined,
-        title: (state && sessionTopic(state).trim()) ? undefined : graphTitle(session.name)?.trim() ? graphTitle(session.name) : title,
+        topic,
+        title: topic?.trim() ? undefined : title,
         focus: state?.focus,
         description: execution.description,
         inferenceOverrides, inferenceDefaults, executionInference,
@@ -374,12 +393,25 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         ...(touchedFolderIds ? { touchedFolderIds } : {}),
         ...(contextParentSessionId ? { contextParentSessionId } : {}),
       }
-      // Detach nested focus/automation/defaults from mutable runtime metadata.
-      const snapshot = summary ? structuredClone(row) : row
-      enrichedSessions.push(snapshot)
-      // An empty log can receive its first user record without a metadata change.
-      if (summary && (namedTitle !== undefined || title !== undefined)) summaryRows.set(session.sessionId, fingerprint, snapshot)
-      if (!summary) for (let i = 0; i <= session.segmentIndex; i++) {
+      if (summary) {
+        const identity = fallback && state ? stateIdentities.get(state) : undefined
+        const cached = summaryRows.get(session.sessionId, fallback ? [identity, session.segmentIndex, row] : row)
+        if (cached) { enrichedSessions.push(cached); continue }
+        const snapshot = structuredClone(row)
+        enrichedSessions.push(snapshot)
+        if (!fallback) summaryRows.set(session.sessionId, snapshot, snapshot)
+        else pendingTitles.push(async () => {
+          const first = graphTitle(await sessions.getFirstUserMessage(session.sessionId, state ?? undefined) ?? undefined)
+          // Empty logs may acquire their first message without a metadata change.
+          if (first === undefined) return
+          const titled = { ...snapshot, title: first }
+          enrichedSessions[index] = titled
+          summaryRows.set(session.sessionId, [identity, session.segmentIndex, snapshot], titled)
+        })
+        continue
+      }
+      enrichedSessions.push(row)
+      for (let i = 0; i <= session.segmentIndex; i++) {
         const physicalId = physicalSessionId(state ?? session, i)
         const parentPhysicalId = state?.parent?.physicalId ??
           null
@@ -398,7 +430,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     }
 
     if (summary) {
-      return { sessions: scope === 'navigation' && !selected ? navigationSummary(enrichedSessions) : enrichedSessions }
+      if (pendingTitles.length) await readStatePool(pendingTitles, read => read())
+      return summaryInventory(enrichedSessions)
     }
     return { sessions: enrichedSessions, nodes,
       ...(requestedIds ? { partial: true, sessionIds: requestedIds } : {}),
@@ -427,6 +460,7 @@ export function sessionsApiPlugin(
   options: {
     cron?: Pick<CronService, 'listJobs'> & Partial<Pick<CronService, 'nextJobRun'>>
     backgroundTasks?: Pick<BackgroundTaskManager, 'listTasks'>
+    inventory?: ReturnType<typeof createSessionInventoryReader>
     /** Current configuration only; never inferred from persisted conversations. */
     sidebarConnections?: () => ReadonlyArray<{ id: string; platform: string }>
     recall?: () => NonNullable<ProjectUsage['recall']>
@@ -437,7 +471,7 @@ export function sessionsApiPlugin(
   } = {},
 ): GatewayPlugin {
   const summaryResponse = createSummaryResponder(undefined, undefined, true)
-  const readInventory = sessions ? createSessionInventoryReader(sessions, options) : undefined
+  const readInventory = sessions ? options.inventory ?? createSessionInventoryReader(sessions, options) : undefined
   return (app: Hono) => {
     app.use('/api/sessions/:key/*', async (c, next) => {
       if (c.req.path.endsWith('/context')) {
@@ -616,7 +650,8 @@ export function sessionsApiPlugin(
     app.get('/api/sessions/:key/details', async (c) => {
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')
-      const details = await sessions.getSessionDetails(key, c.req.query('physicalId'))
+      const details = await sessions.getSessionDetails(key, c.req.query('physicalId'), undefined,
+        c.req.query('view') === 'heading' ? 'heading' : 'full')
       return details
         ? c.json(details)
         : c.json({ error: 'session_not_found', key }, 404)
@@ -1148,7 +1183,7 @@ export function sessionsApiPlugin(
       if (!sessions) {
         return c.json({ error: 'sessions_unavailable' }, 501)
       }
-      const list = await sessions.listSessions()
+      const list = await sessions.listSessions({ activityCandidates: true })
       const snapshot = sessionActivitySnapshot(list.map(s =>
         [s.sessionId, sessionActivityReadModel(sessions, s.sessionId)] as const))
       return conditionalSessionJson(c, sessions.projectId, snapshot)
@@ -1211,10 +1246,8 @@ export function sessionsApiPlugin(
       const shallow = url.searchParams.get('shallow') === 'true'
 
       // Try as logical key first
-      const chain = await sessions.listHistorySessions()
-      const isLogicalKey = chain.some((s) => s.sessionId === key)
-
-      if (isLogicalKey) {
+      const logical = await sessions.readSessionState(key)
+      if (logical?.sessionId === key && !logical.retirement) {
         const result = await readLogicalConversationHistory(sessions, key, url.searchParams, { offset, pageSize, shallow })
         if (!result.data) return c.json({ error: result.error, message: 'Session segment changed during history read. Retry.' }, 409)
         const { data } = result
@@ -1227,8 +1260,9 @@ export function sessionsApiPlugin(
 
       // Fall back to physical session ID
       try {
+        const log = new ConversationLogRead(key)
         const { messages, total } = await sessions
-          .getHistory(key, { physicalId: key, offset, pageSize })
+          .getHistory(key, { physicalId: key, offset, pageSize }, log)
         // Read start event to find the previous physical session in the chain
         let previousPhysicalId: string | null = null
         try {
@@ -1237,16 +1271,13 @@ export function sessionsApiPlugin(
             previousPhysicalId = String(firstRecord.previous_physical_id)
           }
         } catch { /* ignore */ }
-        const owner = (await sessions.listHistoryStates()).find(state => {
-          return state && Array.from({ length: state.segmentIndex + 1 }, (_, index) => physicalSessionId(state, index)).includes(key)
-        })
         return c.json({
           key,
           total,
           offset,
           pageSize,
           messages: projectHistoryMessages(messages, url.searchParams.get('display') === 'true'),
-          commandResults: await sessions.getCommandResults(key, key),
+          commandResults: await sessions.getCommandResults(key, key, log),
           decisionRecords: [],
           previousPhysicalId,
         })

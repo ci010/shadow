@@ -13,6 +13,21 @@ const peer: SidebarSession = {
   sessionId: 'web:peer', label: 'Reviewer', isDirectChat: true, isCurrent: false, parentSessionId: null, depth: 0,
 }
 
+test('message projection skips unrelated directory titles and keeps the last matching recipient', () => {
+  let ids = 0, labels = 0
+  const sessions = Array.from({ length: 1517 }, (_, i) => ({
+    ...peer,
+    get sessionId() { ids++; return i === 0 || i === 1516 ? peer.sessionId : `web:${i}` },
+    get label() { labels++; return `Row ${i}` },
+  }))
+  inlineMessageActions([{ content: 'No message tools' }], sessions)
+  assert.equal(ids, 0)
+  assert.equal(labels, 0)
+  const actions = inlineMessageActions([call('send')], sessions)
+  assert.equal(actions.entries.get(0)?.recipient, 'Row 1516')
+  assert.equal(labels, 1)
+})
+
 test('message actions resolve recipient names and distinguish queue admission from silent recording', () => {
   const entries = inlineMessageActions([
     call('queue'), result('queue', 'Message sent to web:peer. Queued for a response after any active turn.'),

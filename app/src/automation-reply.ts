@@ -15,13 +15,36 @@ export interface ResultDiscussion {
   excerpt: string
   sessionId: string
   title: string
+  sourceMissing?: true
 }
 
-/** Opt in only when a result-reply adapter is supplied. No fallback to sending
- * a chat message to a one-shot worker. The rendered fixture owns its data. */
+export interface ResultPublication {
+  runId: string
+  jobId: string
+  startedAt: string
+  publishedAt: string
+  status: 'completed' | 'failed'
+  timedOut: boolean
+}
+
+export interface ReplyState {
+  publication?: ResultPublication
+  deliveryUnknown?: boolean
+  lookup: 'initial' | 'loading' | 'ready' | 'failed'
+  link?: ResultDiscussion
+  closed?: 'deleted' | 'archived'
+  draft: string
+  sending: boolean
+  failure?: 'send' | 'unknown' | 'workspace'
+}
+
+/** Never fall back to sending a chat message to a one-shot worker. Hosts
+ * with synchronous lookups can supply find instead of state/load. */
 export interface AutomationReplies {
-  find(projectId: string, sessionId: string): ResultDiscussion | undefined
-  send(projectId: string, runSessionId: string, message: string): Promise<ResultDiscussion>
+  find?(projectId: string, sessionId: string): ResultDiscussion | undefined
+  send(projectId: string, runSessionId: string, message: string, recreate?: boolean): Promise<ResultDiscussion>
+  state?(projectId: string, runSessionId: string): ReplyState
+  load?(projectId: string, runSessionId: string, sessionId: string): Promise<ResultDiscussion | undefined>
 }
 export const AutomationRepliesKey: InjectionKey<AutomationReplies> = Symbol('AutomationReplies')
 

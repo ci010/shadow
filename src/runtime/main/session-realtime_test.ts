@@ -34,3 +34,18 @@ test('handoff always invalidates full topology even when the source row is uncha
   assert.deepEqual(calls, [[undefined, undefined, undefined]], 'neither endpoint may be hidden by a scoped source-only probe')
   stop(); bus.stopAll()
 })
+
+test('post-append fallback titles invalidate navigation, tool and runtime messages do not', () => {
+  const bus = new Bus()
+  const hints: unknown[] = []
+  const stop = observeSessionInvalidations(bus, { invalidateSessions: (_id, _turn, changes) => { hints.push(changes) } })
+  const location = { sessionId: 'web:one', physicalSessionId: 'web_one-0' }
+  bus.emit('session.message.appended', { ...location, message: { role: 'user', content: 'Question' } })
+  bus.emit('session.message.appended', { ...location, message: { role: 'user', name: '__compaction_summary__', content: 'Summary' } })
+  bus.emit('session.message.appended', { ...location, message: { role: 'user', name: 'runtime-context', content: [
+    { type: 'text', text: '<event type="runtime-context-work" source="runtime-context" event-id="12345678-1234-4123-8123-123456789abc" />' },
+  ] } })
+  bus.emit('session.message.appended', { ...location, message: { role: 'tool', content: 'Result' } })
+  assert.deepEqual(hints, [['history', 'metadata'], ['history'], ['history'], ['history']])
+  stop(); bus.stopAll()
+})

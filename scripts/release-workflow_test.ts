@@ -87,7 +87,18 @@ test('daily builds reuse native release gates and skip only previously successfu
   assert.match(daily.jobs.changes.if, /github.event.repository.default_branch/)
   assert.equal(daily.jobs.desktop.uses, './.github/workflows/release-check.yml')
   assert.equal(daily.jobs.desktop.if, "needs.changes.outputs.build == 'true'")
-  assert.deepEqual(daily.jobs.desktop.with, { target: 'desktop', skip_linux: true })
+  assert.deepEqual(daily.jobs.desktop.with, { target: 'desktop', skip_linux: true, skip_tests: true })
+  assert.equal(release.on.workflow_call.inputs.skip_tests.default, false)
+  assert.equal(release.on.workflow_dispatch.inputs.skip_tests, undefined)
+  for (const id of ['windows-release', 'portable-release']) {
+    for (const step of release.jobs[id].steps) {
+      if (/pnpm test:|--test\b/.test(step.run ?? '')) {
+        assert.match(step.if, /!inputs\.skip_tests/, step.name)
+      } else {
+        assert.doesNotMatch(step.if ?? '', /skip_tests/, step.name)
+      }
+    }
+  }
   assert.equal(release.on.workflow_call.inputs.skip_linux.default, false)
   const matrix = release.jobs['portable-release'].strategy.matrix.include
   const lists = [...matrix.matchAll(/'(\[.*?\])'/g)].map(match => JSON.parse(match[1]))

@@ -109,6 +109,7 @@ import { memoryProvider } from '../../agent/context/memory-provider.ts'
 import { KnowledgeService } from '../../knowledge/service.ts'
 import { TopicService } from '../../sessions/topics.ts'
 import { topicsPlugin } from '../../sessions/topic-routes.ts'
+import { automationRepliesPlugin } from '../../sessions/automation-replies.ts'
 import { UseProjectTool } from '../../tools/use-project.ts'
 import { ContextHandoffTool } from '../../tools/context-handoff.ts'
 import { SessionCreateTool } from '../../tools/session.ts'
@@ -287,7 +288,6 @@ import { StartupTimings } from '../startup-timings.ts'
 import { cleanupTempFiles, workspacePath } from '../../utils/paths.ts'
 import { isCronEventPayload } from '../../cron/events.ts'
 import type { ProjectRuntime, ProjectRuntimeDependencies } from '../../projects/runtime.ts'
-import { assertSessionProjectOwnership } from '../../projects/session-ownership.ts'
 import { startupStateSnapshot } from '../../sessions/startup-state-snapshot.ts'
 import { EvalBridgeRuntime } from '../../script-runtime/bridge.ts'
 import { getProjectScope } from '../../projects/scope.ts'
@@ -829,7 +829,7 @@ export async function createProjectRuntime(
 
   await startup.measure('sessions', () => persistentSessionStore.init())
   const startupStates = startupStateSnapshot(persistentSessionStore,
-    dependencies.startupSessionStates?.[config.agent.sessionStorage === 'sqlite' ? 'sqlite' : 'jsonl'])
+    dependencies.startupSessionStates?.[config.agent.sessionStorage === 'sqlite' ? 'sqlite' : 'jsonl'], 'transfer')
   // Do not retain the host's snapshot through the runtime dependency closure.
   delete dependencies.startupSessionStates
   const sessionIdentityAliases = await readChannelSessionAliases(sessionsDir, project.id)
@@ -840,7 +840,7 @@ export async function createProjectRuntime(
   cleanup.push(() => stats.close())
   cleanup.push(startupStates.close)
   cleanup.push(() => sessionStore.close?.())
-  await startup.measure('ownership', () => assertSessionProjectOwnership(sessionStore, project.id))
+  await startup.measure('ownership', () => startupStates.assertOwnership(project.id))
   // HTTP remains read-only/disabled for apply. The owner-only dynamic document
   // entry below is separate; constructors never classify, prepare or recover.
   // Epoch/history activation remains unsupported.
@@ -2262,7 +2262,7 @@ export async function createProjectRuntime(
           try {
             await sessions.assertHistoricalFolderAccess(id)
             if (!sessions.getSessionState(id)) continue
-            const detail = details ? await sessions.getSessionDetails(id) : undefined
+            const detail = details ? await sessions.getSessionDetails(id, undefined, undefined, 'heading') : undefined
             if (dirtyConversationSummaries.has(id)) {
               if (details) dirtyConversationSummaries.set(id, true)
               continue
@@ -2450,9 +2450,9 @@ export async function createProjectRuntime(
   importTool.registerBuiltin(channelConfigurationTool.name, channelConfigurationTool)
   cleanup.push(() => channels.stopAll())
   await startup.measure('channels', async () => {
-    await channels.init()
-    await directoryBots.discoverAllEntries()
-    await syncDeclaredBotWakes()
+    await startup.measure('channels-init', () => channels.init())
+    await startup.measure('bot-discovery', () => directoryBots.discoverAllEntries())
+    await startup.measure('bot-wakes', syncDeclaredBotWakes)
   })
   for (const tool of channelTools(channels)) {
     importTool.registerBuiltin(tool.name, tool)
@@ -2461,12 +2461,23 @@ export async function createProjectRuntime(
   const readProgress = new SessionReadThrough(projectStoragePath(workspace, 'state', 'session-read-through.sqlite'),
     sessionId => realtime.invalidateSessions(sessionId, undefined, ['metadata']))
   cleanup.push(() => readProgress.close())
+  const automationReplies = automationRepliesPlugin({
+    projectId: project.id, sessions, databasePath: projectStoragePath(workspace, 'state', 'automation-replies.sqlite'),
+    authorize: async request => {
+      const allowed = activeConfig.channels.web?.allowFrom
+      return (!allowed?.length || allowed.includes('web-user')) && await dependencies.authorize(request)
+    },
+    requireWorkspace: (folderId, signal) => folderRegistry.requireSelectionAvailable(folderId, signal),
+    clientDeviceName: dependencies.webClientDeviceName,
+    changed: id => realtime.invalidateSessions(id),
+  })
+  cleanup.push(() => automationReplies.close())
   const readSessionInventory = createSessionInventoryReader(sessions, { readProgress, backgroundTasks, cron: cronService,
     sidebarConnections: () => botStore.list() })
   projectionReader = topic => {
     switch (topic.kind) {
       case 'session-summary': return readSessionInventory(true, topic.scope)
-      case 'session-stages': return sessionActivitySnapshot(sessions.listSessions().map(row =>
+      case 'session-stages': return sessionActivitySnapshot(sessions.listSessions({ activityCandidates: true }).map(row =>
         [row.sessionId, sessionActivityReadModel(sessions, row.sessionId)] as const))
       case 'channels': return { channels: channels.botStatuses().map(({ id, projectId, platform, displayName, configured, state }) =>
         ({ id, projectId, platform, displayName, configured, state })) }
@@ -2569,8 +2580,8 @@ export async function createProjectRuntime(
       assertAccess: id => sessions.assertFolderAccess(id),
     }),
     topicsPlugin(topics, dependencies.authorize),
-    sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService,
-      sidebarConnections: () => botStore.list(),
+    automationReplies,
+    sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService, inventory: readSessionInventory,
       recall: () => stats.recall.usageSummary(stats.complete),
       authorizeContext: dependencies.authorize, authorizeRename: dependencies.authorize, authorizeOwnerDecision: dependencies.authorize }),
     projectWorkPlugin(sessions, dependencies.authorize, () => github.references(), () => organizationController.status(), (signal,mode) => organizationController.organize(signal,mode)),
@@ -2712,8 +2723,6 @@ export async function createProjectRuntime(
     organizationController.start()
   })
   await ready
-  void sessions.listHistoryStates().then(states => stats.backfill(aliasStore, states, project.id))
-    .catch(error => console.error('[stats] Historical backfill failed', error))
   await cronService.ensureDefaultJob(REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_AUTOMATION)
   await cronService.ensureDefaultJob(SESSION_CLEANUP_DEFAULT_KEY, SESSION_CLEANUP_AUTOMATION)
   await cronService.ensureDefaultJob(WORK_DISPATCH_DEFAULT_KEY, WORK_DISPATCH_AUTOMATION)
@@ -2733,13 +2742,34 @@ export async function createProjectRuntime(
   events.registerManagedSource({ source: 'github', kind: 'custom', description: 'Explicit Project GitHub resource subscriptions' })
   github.start()
   a2a.validate()
-  void knowledgeSchedule.start().catch(error => console.error('[knowledge] Scheduled scan failed', error))
   // Local readiness must not wait for external platform authentication or networking.
   // Admission starts only after the session runtime can receive channel messages.
   await channels.startAll(app, { waitForConnections: false })
   sessions.startSessionFollowUps(id => cronService.hasSessionJob(id))
+  // Live stats writes and the maintenance timer are already wired. Only the
+  // historical walk and the initial due-date check compete with sibling boot.
+  const maintenance = {
+    stats: () => stats.backfill(aliasStore, () => sessions.listHistoryStates(), project.id),
+    knowledge: async () => {
+      try { await knowledgeSchedule.start() }
+      catch (error) {
+        if (!shutdownPromise || !(error instanceof Error && error.name === 'AbortError')) throw error
+      }
+    },
+  }
+  if (dependencies.deferStartupMaintenance) dependencies.deferStartupMaintenance(maintenance)
+  else {
+    void maintenance.stats().catch(error => console.error('[stats] Historical backfill failed', error))
+    void maintenance.knowledge().catch(error => console.error('[knowledge] Scheduled scan failed', error))
+  }
   startup.ready()
   console.info('[main] All services started')
-  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead, exposureSource }
+  const taskbarWorking = () => {
+    // Match /sessions/stages, including BOT and automation turns. This is
+    // native owner observation, not Web channel message admission.
+    const release = folderRegistry.acquireAccess()
+    try { return sessions.hasWorkingSessions() } finally { release() }
+  }
+  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead, exposureSource, taskbarWorking }
   }
 }

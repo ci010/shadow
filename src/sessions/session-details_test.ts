@@ -1,3 +1,5 @@
+import { BotDeployments } from '../bots/deployments.ts'
+import { DirectoryBots, DirectoryBotService } from '../bots/runtime.ts'
 import { botConversationPolicies } from '../channels/bot-policies.ts'
 import { BotInstanceStore } from '../channels/bot-store.ts'
 import { channelSessionId } from '../bus/events.ts'
@@ -16,6 +18,7 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import type { SessionStore } from './session-store.ts'
 import { sessionsApiPlugin } from './routes.ts'
+import { readConversationSnapshot } from './conversation-snapshot.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { TopicService } from './topics.ts'
 import { SessionTool } from '../tools/session.ts'
@@ -50,6 +53,155 @@ const invalidConfigs = [
 ]
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: recent snapshots share a single segment scan; logical history never lists the Project`, async t => {
+    await withTempWorkspace(async workspace => {
+      const store: SessionStore = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store)
+      const sessionId = 'web:chat-recent', id = newPhysicalSessionId(sessionId, 0, 2)
+      const receipt = { id: 'a', command: '/help', output: 'old', timestamp: new Date().toISOString(), failed: false }
+      try {
+        await store.saveState(sessionId, { sessionId, segmentIndex: 0, physicalIdVersion: 2, mode: 'session', topic: 'Recent', executionStatus: 'completed' })
+        await store.createSessionLog(id, [
+          { event: 'command_result', receipt },
+          { type: 'model_usage', sessionId, id: 'tracked', usage: earlier },
+          ...Array.from({ length: 150 }, (_, i) => ({ role: 'user', content: String(i) })),
+          { role: 'assistant', content: 'Current', usage, provider_state: 'private' },
+          { type: 'model_usage', sessionId, id: 'tracked', usage },
+          { event: 'command_result', receipt: { ...receipt, output: 'new' } },
+        ])
+        await sessions.start()
+        const reads = t.mock.method(store, 'readSessionLog')
+        const result = await readConversationSnapshot(sessions, sessionId)
+        assert.ok(result.data && 'chat' in result.data)
+        equal(reads.mock.callCount(), 1)
+        equal(result.data.chat.historyStart, 31)
+        equal(result.data.chat.history.length, 120)
+        deepEqual(result.data.chat.commandResults, [{ ...receipt, output: 'new' }])
+        deepEqual(result.data.details.usage, earlier)
+        equal(result.data.details.context.usedTokens, usage.promptTokens)
+        assert.ok(!JSON.stringify(result.data).includes('private'))
+        await store.appendRawEvents(id, [{ event: 'command_result', receipt: { ...receipt, id: 'b' } }])
+        t.mock.method(sessions, 'listHistoryStates', async () => assert.fail('single history listed all sessions'))
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const response = await app.request(`/api/sessions/${sessionId}?shallow=true&historyWindow=recent&historyFrom=5&historyPhysicalId=${id}`)
+        equal(response.status, 200)
+        const data = await response.json()
+        equal(data.historyStart, 5)
+        equal(data.commandResults.length, 2)
+        equal(reads.mock.callCount(), 2, 'new request reads its own fresh data exactly once')
+        await store.appendRawEvents(id, [{ event: 'command_result', receipt: null }])
+        await assert.rejects(readConversationSnapshot(sessions, sessionId), /Invalid persisted command receipt/)
+        equal((await sessions.getHistory(sessionId)).total, 151, 'model history ignores display-only receipts')
+      } finally { await sessions.stop(); store.close?.() }
+    })
+  })
+
+  test(`${Store.name}: opening a conversation never scans prior segments or delegates for totals`, async t => {
+    await withTempWorkspace(async workspace => {
+      const store: SessionStore = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store)
+      const id = 'web:chat-owner'
+      const child = 'child'
+      const current = newPhysicalSessionId(id, 1, 2)
+      const childLog = newPhysicalSessionId(child, 0, 2)
+      const billed = (sessionId: string, key: string) => ({ type: 'model_usage', sessionId, id: key, usage })
+      try {
+        await store.saveState(id, { sessionId: id, segmentIndex: 1, physicalIdVersion: 2, mode: 'session', topic: 'Owner', executionStatus: 'completed' })
+        await store.saveState(child, { sessionId: child, segmentIndex: 0, physicalIdVersion: 2, mode: 'task', parentSessionId: id, executionStatus: 'completed' })
+        await store.createSessionLog(newPhysicalSessionId(id, 0, 2), [billed(id, 'previous')])
+        await store.createSessionLog(current, [billed(id, 'current'), { role: 'assistant', content: 'Answer', usage: earlier }])
+        await store.createSessionLog(childLog, [billed(child, 'nested')])
+        await sessions.start()
+        const reads = t.mock.method(store, 'readSessionLog')
+        const snap = await readConversationSnapshot(sessions, id)
+        assert.ok(snap.data && 'chat' in snap.data)
+        equal(snap.data.details.usageDeferred, true)
+        equal(snap.data.details.usage, null)
+        equal(snap.data.details.context.usedTokens, earlier.promptTokens)
+        deepEqual(reads.mock.calls.map(c => c.arguments[0]), [current])
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const push = await (await app.request(`/api/sessions/${id}/details?view=heading`)).json()
+        equal(push.usageDeferred, true)
+        equal(push.usage, null)
+        equal(reads.mock.callCount(), 1)
+        const full = await sessions.getSessionDetails(id)
+        equal(full?.usage?.totalTokens, 3 * usage.totalTokens)
+        deepEqual(full?.subagentUsage, usage)
+        equal(reads.mock.callCount(), 4)
+        deepEqual(await sessions.getSessionDetails(id), full)
+        equal(reads.mock.callCount(), 4, 'stable segments are reused')
+        await store.appendRawEvents(childLog, [billed(child, 'more')])
+        equal((await sessions.getSessionDetails(id))?.usage?.totalTokens, 4 * usage.totalTokens)
+        deepEqual(reads.mock.calls.slice(4).map(c => c.arguments[0]), [childLog])
+      } finally { await sessions.stop(); store.close?.() }
+    })
+  })
+
+  test(`${Store.name}: summary reads one fresh BOT index without building execution policies`, async t => {
+    await withTempWorkspace(async workspace => {
+      const projectId = 'p'
+      const bots = new BotInstanceStore({ projectId, path: join(workspace, 'connections.json') })
+      const bot = bots.create('qq', 'Fixture', { appId: 'fixture', secret: 'fixture', enabled: true })
+      const address = { projectId, botInstanceId: bot.id, platform: 'qq', conversationId: 'group:one' }
+      const id = channelSessionId(address), unbound = channelSessionId({ ...address, conversationId: 'group:two' })
+      const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
+      const directory = new DirectoryBots(deployments)
+      const frozen = deployments.freeze({
+        'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: chosen\nreasoningEffort: high\n---\nService prompt',
+        'bot.json': JSON.stringify({ tools: [], bindings: [{ platform: 'qq', botInstanceId: bot.id, conversationId: address.conversationId, tools: [] }] }),
+      })
+      await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen })
+      const service = new DirectoryBotService({ projectId, workspace, folders: {} as never }, directory)
+      const policies = botConversationPolicies(bots, service, directory)
+      const store = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store, { projectId, conversationPolicies: policies })
+      try {
+        for (const sessionId of [id, unbound]) await store.saveState(sessionId, {
+          sessionId, topic: 'Inbox', projectId, mode: 'session', segmentIndex: 0, channelIdentityMigration: 1,
+        })
+        await sessions.start()
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const scans = t.mock.method(directory, 'definitions')
+        const resolve = t.mock.method(directory, 'resolve')
+        const errors = t.mock.method(console, 'error')
+        const read = async () => {
+          const response = await app.request('/api/sessions/summary?scope=navigation')
+          equal(response.status, 200)
+          const { sessions: rows } = await response.json()
+          equal(rows.length, 2)
+          equal(rows.find((r: { sessionId: string }) => r.sessionId === unbound).inferenceDefaults, null)
+          return rows.find((r: { sessionId: string }) => r.sessionId === id).inferenceDefaults
+        }
+        const expected = { model: 'chosen', contextWindow: 999, reasoningEffort: 'high' }
+        deepEqual(await read(), expected)
+        equal(scans.mock.callCount(), 1)
+        bots.update(bot.id, { config: { enabled: false } })
+        equal(await read(), null)
+        equal(scans.mock.callCount(), 1, 'disabled connection never reads deployments')
+        assert.throws(() => policies.authorize(id, {} as never), /Connection is disabled/)
+        bots.update(bot.id, { config: { enabled: true } })
+        directory.setExecutionPolicy(() => ({ enabled: false, generation: 'paused' }))
+        equal(await read(), null)
+        directory.setExecutionPolicy(() => ({ enabled: true, generation: 'resumed' }))
+        deepEqual(await read(), expected)
+        equal(scans.mock.callCount(), 3)
+        equal(resolve.mock.callCount(), 0)
+        equal(errors.mock.callCount(), 0)
+        scans.mock.mockImplementationOnce(() => { throw new Error('Synthetic deployment read failure') })
+        errors.mock.mockImplementationOnce(() => {})
+        equal(await read(), null)
+        equal(scans.mock.callCount(), 4, 'a failed scan is not repeated for each row')
+        equal(errors.mock.callCount(), 1, 'unexpected store failures remain observable')
+        deepEqual(await read(), expected)
+        assert.throws(() => policies.resolve(unbound))
+        equal(policies.resolve(id)?.agent.model, expected.model)
+      } finally { await sessions.stop(); store.close(); directory.disposeSensitiveCache() }
+    })
+  })
+
   test(`${Store.name}: legacy QQ inbox details are readable without an execution assignment`, async () => {
     await withTempWorkspace(async workspace => {
       const projectId = 'p'

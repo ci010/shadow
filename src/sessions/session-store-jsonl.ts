@@ -11,7 +11,9 @@ import { retirementReceiptSchema } from './retirement-contract.ts'
 import { join } from 'node:path'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { readStatePool } from './state-read-pool.ts'
-import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile as readFileCallback } from 'node:fs'
+import { promisify } from 'node:util'
 import { parseSessionName } from './session-name.ts'
 import type {
   SessionState,
@@ -26,8 +28,12 @@ import { normalizeInitiativeMetadata } from './initiative-metadata.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields } from './topic-contract.ts'
 import { parsePhysicalIdVersion, SessionIdentityError } from './session-identity.ts'
 import { parseWorkPolicy } from './work-policy.ts'
-import { parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
+import { RECOVERY_TAIL_BYTES, RECOVERY_TAIL_ROWS, validateAutomationReply, parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
+
+// Keep the asynchronous chunked reader, without creating a FileHandle and
+// a chain of promises per pointer file during large directory scans.
+const readFile = promisify(readFileCallback)
 
 async function readStateFile(path: string): Promise<string | undefined> {
   try { return await readFile(path, 'utf8') }
@@ -69,6 +75,7 @@ function parseStoredState(raw: string): SessionState {
   parseDecisionOwner(state.decisionOwnerSessionId)
   if (state.workPolicy !== undefined) state.workPolicy = parseWorkPolicy(state.workPolicy)
   if (state.automation !== undefined) state.automation = parseAutomationSessionRef(state.automation)
+  validateAutomationReply(state)
   Object.assign(state, parseTopicSessionFields(state))
   return normalizeWorkExecutorMetadata({ ...state, ...parseStoredSessionFollowUp(state) })
 }
@@ -117,6 +124,7 @@ export class JsonlSessionStore implements SessionStore {
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
     state = { ...state, ...parseStoredSessionFollowUp(state) }
+    validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')
       if (await readStateFile(this.statePath(sessionKey)) !== undefined) throw new Error('Existing legacy state cannot opt into fresh automation persistence')
@@ -219,18 +227,13 @@ export class JsonlSessionStore implements SessionStore {
     try {
       const entries = (await readdir(this.sessionsDir, { withFileTypes: true }))
         .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
-      const reads = await readStatePool(entries, async entry => {
-        try { return { raw: await readStateFile(join(this.sessionsDir, entry.name)) } }
-        catch (error) { return { error } }
+      // Parse as reads complete to interleave validation with I/O. The pool
+      // orders both types of failure and returns states in directory order.
+      const states = await readStatePool(entries, async entry => {
+        const raw = await readStateFile(join(this.sessionsDir, entry.name))
+        return raw === undefined ? undefined : parseStoredState(raw)
       })
-      for (const read of reads) {
-        // Apply I/O and validation errors in directory order, as in the serial reader.
-        if ('error' in read) throw read.error
-        const raw = read.raw
-        if (raw === undefined) continue
-        const state = parseStoredState(raw)
-        result[state.sessionId] = state
-      }
+      for (const state of states) if (state) result[state.sessionId] = state
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
     Object.assign(result, await this.fresh.listActive())
     return result
@@ -244,6 +247,48 @@ export class JsonlSessionStore implements SessionStore {
   }
 
   // ── Session log operations ──────────────────────────────────────────────
+
+  async readRecoveryTail(id: string, boundary: (row: Record<string, unknown>) => boolean) {
+    await using file = await open(this.logPath(id), 'r').catch(error => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!file) return { rows: [] }
+    const stat = await file.stat()
+    if (!stat.isFile()) return undefined
+    const rows: Record<string, unknown>[] = []
+    let offset = stat.size
+    let carry: Buffer | undefined
+    // Grow backwards on one descriptor. Keep a split record as bytes until
+    // its leading newline (or BOF) is found, even across UTF-8 boundaries.
+    scan: while (offset > 0) {
+      const consumed = stat.size - offset
+      const length = Math.min(offset, consumed ? consumed * 3 : 16 * 1024, RECOVERY_TAIL_BYTES - consumed)
+      if (!length) return undefined
+      offset -= length
+      const chunk = Buffer.allocUnsafe(length)
+      if ((await file.read(chunk, 0, length, offset)).bytesRead !== length) return undefined
+      const buffer = carry ? Buffer.concat([chunk, carry]) : chunk
+      let end = buffer.length - 1
+      if (buffer[end] !== 10) return undefined
+      while (end >= 0) {
+        const previous = end ? buffer.lastIndexOf(10, end - 1) : -1
+        if (previous < 0 && offset) {
+          carry = buffer.subarray(0, end + 1)
+          break
+        }
+        const line = buffer.toString('utf8', previous + 1, end)
+        end = previous
+        if (!line.trim()) continue
+        if (rows.length >= RECOVERY_TAIL_ROWS) return undefined
+        let row: Record<string, unknown>
+        try { row = JSON.parse(line) } catch { return undefined }
+        rows.push(row)
+        if (boundary(row)) break scan
+      }
+    }
+    return (await file.stat()).size === stat.size ? { rows: rows.reverse() } : undefined
+  }
 
   async *readSessionLog(
     sessionId: string,

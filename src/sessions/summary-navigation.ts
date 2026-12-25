@@ -7,12 +7,13 @@ export function navigationSummary<T extends {
   sessionId: string; mode?: unknown; parentSessionId?: unknown; contextParentSessionId?: unknown
   automation?: unknown; executionStatus?: unknown; waitingForCall?: unknown; hasBackgroundTasks?: unknown
 }>(rows: T[]): T[] {
-  const byId = new Map(rows.map(row => [row.sessionId, row]))
-  const owners = new Map<string, { jobId: string; startedAt: string }>()
+  const byId = new Map<string, T>()
+  const fresh = new Set<string>()
   const children = new Map<string, string[]>()
-  const roots = new Set<string>()
+  const latest = new Map<string, { sessionId: string; startedAt: string }>()
   const results = new Map<string, { id: string; at: number }[]>()
   for (const row of rows) {
+    byId.set(row.sessionId, row)
     const automation = row.automation
     // Existing-context automations are ordinary conversations. Missing/legacy
     // classification is not permission to hide a row or its descendants.
@@ -20,8 +21,12 @@ export function navigationSummary<T extends {
       && automation.contextMode === 'fresh' && 'jobId' in automation && typeof automation.jobId === 'string'
       && automation.jobId.trim() && 'startedAt' in automation && typeof automation.startedAt === 'string'
       && Number.isFinite(Date.parse(automation.startedAt))) {
-      owners.set(row.sessionId, { jobId: automation.jobId, startedAt: automation.startedAt })
-      roots.add(row.sessionId)
+      fresh.add(row.sessionId)
+      const { jobId, startedAt } = automation
+      const previous = latest.get(jobId)
+      if (!previous || startedAt > previous.startedAt || startedAt === previous.startedAt && row.sessionId < previous.sessionId) {
+        latest.set(jobId, { sessionId: row.sessionId, startedAt })
+      }
       if ('attentionAt' in automation && typeof automation.attentionAt === 'string'
         && (row.executionStatus === 'completed' || row.executionStatus === 'failed'
           || row.executionStatus === 'cancelled' && 'attentionFailure' in automation && automation.attentionFailure === 'timeout')) {
@@ -38,25 +43,15 @@ export function navigationSummary<T extends {
       list.push(row.sessionId); children.set(row.parentSessionId, list)
     }
   }
-  const queue = [...owners.keys()]
-  for (let i = 0; i < queue.length; i++) for (const child of children.get(queue[i]!) ?? []) {
-    if (!owners.has(child) && byId.get(child)?.automation === undefined) {
-      owners.set(child, owners.get(queue[i]!)!); queue.push(child)
-    }
-  }
-  const latest = new Map<string, T>()
-  for (const row of rows) if (roots.has(row.sessionId)) {
-    const owner = owners.get(row.sessionId)!
-    const previous = latest.get(owner.jobId)
-    const previousOwner = previous && owners.get(previous.sessionId)!
-    if (!previous || owner.startedAt > previousOwner!.startedAt
-      || owner.startedAt === previousOwner!.startedAt && row.sessionId < previous.sessionId) latest.set(owner.jobId, row)
+  // Set iteration visits newly added descendants once, including on cyclic input.
+  if (children.size) for (const parent of fresh) for (const child of children.get(parent) ?? []) {
+    if (byId.get(child)?.automation === undefined) fresh.add(child)
   }
   const keep = new Set<string>()
   const pending: string[] = []
   const add = (id: string) => { if (!keep.has(id) && byId.has(id)) { keep.add(id); pending.push(id) } }
   for (const row of rows) {
-    if (!owners.has(row.sessionId) || row.waitingForCall || row.hasBackgroundTasks
+    if (!fresh.has(row.sessionId) || row.waitingForCall || row.hasBackgroundTasks
       || !['completed', 'failed', 'cancelled'].includes(String(row.executionStatus))) add(row.sessionId)
   }
   for (const row of latest.values()) add(row.sessionId)

@@ -195,10 +195,14 @@ export class StatsIndex {
     indexes.set(proxy, this)
     return proxy
   }
-  backfill(store: SessionStore, states: SessionState[], projectId: string) {
-    return this.filling ??= this.fill(store, states, projectId)
+  backfill(store: SessionStore, source: SessionState[] | (() => Promise<SessionState[]>), projectId: string) {
+    return this.filling ??= this.fill(store, source, projectId)
   }
-  private async fill(store: SessionStore, states: SessionState[], projectId: string) {
+  private async fill(store: SessionStore, source: SessionState[] | (() => Promise<SessionState[]>), projectId: string) {
+    if (this.stopped) return
+    // Include enumeration in the promise drained by close(), before the
+    // underlying session store can be closed or its Project deleted.
+    const states = typeof source === 'function' ? await source() : source
     if (this.stopped) return
     await this.recall.replay(() => this.stopped)
     if (store.queryConversationArchives && store.readArchivedState) for (let cursor: string | undefined; ; ) {
