@@ -18,7 +18,7 @@ export function diagnosticFetch(request: typeof fetch): typeof fetch {
 }
 
 /** Development metadata only: no headers, query, bodies or arbitrary paths.
- * Chromium's native error codes are not exposed by fetch/EventSource. */
+ * Chromium's native error codes are not exposed by fetch. */
 export function installFrontendNetworkLog(
   target: Window & typeof globalThis,
   base: string,
@@ -57,24 +57,8 @@ export function installFrontendNetworkLog(
   }
   instrumentedFetch.set(wrappedFetch, originalFetch)
   target.fetch = wrappedFetch
-  const OriginalSource = target.EventSource
-  const controller = new AbortController()
-  const WrappedSource = OriginalSource && new Proxy(OriginalSource, {
-    construct(ctor, args, newTarget) {
-      const source = Reflect.construct(ctor, args, newTarget) as EventSource
-      const endpoint = label(args[0])
-      if (endpoint) {
-        const listener = () => report(`${endpoint}: EventSource error (connection interrupted or rejected; HTTP status/browser code unavailable)`)
-        source.addEventListener('error', listener, { signal: controller.signal })
-      }
-      return source
-    },
-  })
-  if (WrappedSource) target.EventSource = WrappedSource
   return () => {
     active = false
     if (target.fetch === wrappedFetch) target.fetch = originalFetch
-    if (target.EventSource === WrappedSource) target.EventSource = OriginalSource
-    controller.abort()
   }
 }

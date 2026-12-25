@@ -40,6 +40,10 @@ const automationSessions = Array.from({ length: 35 }, (_, index) => ({
     startedAt: new Date(Date.UTC(2026, 8, 16, 0, 0, index)).toISOString(), contextMode: 'fresh' },
 }))
 const live = new LiveFixture()
+function hasOnlyChats(ids: string[]) {
+  return live.activeTopics.filter(topic => topic.kind === 'chat').length === ids.length &&
+    ids.every(id => live.hasChat(`web:${id}`))
+}
 const activeRequests = new Map<string, string>()
 const histories = new Map(chats.map(chatId => [chatId, [{ role: 'assistant', content: `History for ${chatId}` }]]))
 histories.get(chats[1])!.push(
@@ -116,7 +120,7 @@ const server = createServer(async (request, response) => {
       for await (const chunk of request) body += chunk
       const input = JSON.parse(body) as { chatId: string; content: string; stream?: boolean }
       if (input.stream === true) return json({ error: 'stream_removed' }, 410)
-      assert.ok(live.hub.stats.clients > 0, 'subscribe before admitting a command')
+      assert.ok(live.hasChat(`web:${input.chatId}`), 'Chat topic acknowledged before admission')
       sends++
       if (rejectNext) { rejectNext = false; return json({ error: 'Synthetic rejection' }, 503) }
       const requestId = `request-${sends}`
@@ -201,7 +205,7 @@ const server = createServer(async (request, response) => {
     const resource = await ui.request(url.toString())
     const contentType = resource.headers.get('Content-Type') || 'application/octet-stream'
     response.writeHead(resource.status, { 'Content-Type': contentType,
-      'Content-Security-Policy': "default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; font-src 'self' data:" })
+      'Content-Security-Policy': `default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${live.socketUrl} blob:; font-src 'self' data:` })
     const body = Buffer.from(await resource.arrayBuffer())
     response.end(contentType.includes('text/html') ? body.toString().replace(/<link\b[^>]*href=["']https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, '') : body)
   } catch (error) {
@@ -246,12 +250,13 @@ function finish(chatId: string, content: string) {
 }
 async function main(): Promise<void> {
   await app.whenReady()
+  live.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}`
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(origin + '/') || /^(data:|blob:|devtools:)/.test(details.url)
+    const allowed = live.allowsRequest(details.url, origin) || /^(data:|blob:|devtools:)/.test(details.url)
     if (!allowed) errors.push(`External request blocked: ${details.url}`)
     callback({ cancel: !allowed })
   })
@@ -267,7 +272,7 @@ async function main(): Promise<void> {
     phase = `visiting chat ${index}`
     await navigate('chat', `web:${chatId}`)
     await waitFor(() => hasMessage(`History for ${chatId}`), 'chat history ready')
-    await waitFor(() => live.hub.stats.clients === 1, 'one shared connection')
+    await waitFor(() => live.hub.stats.clients === 1 && hasOnlyChats([chatId]), 'one shared socket, only the visible chat subscribed')
     assert.equal(await evaluate<boolean>(`!!document.querySelector(${JSON.stringify(`${pane} .resend-btn`)})`), index === 2,
       'Resend is available only for a trailing human message, never completed replies followed by I/O or exec events')
     if (index === 0) await evaluate(`(() => {
@@ -280,16 +285,17 @@ async function main(): Promise<void> {
   await navigate('nodes')
   await waitFor(() => nodeRequests > 0, 'Nodes API must not queue behind inactive chat streams')
   await waitFor(() => evaluate<boolean>("document.querySelector('.node-admin-list')?.textContent.includes('Fixture Main') === true"), 'Nodes content rendered')
-  await waitFor(() => live.hub.stats.clients === 0, 'deactivated idle workspace closes subscriptions')
+  await waitFor(() => live.hub.stats.clients === 1 && hasOnlyChats([]), 'idle workspace releases chat topics without dropping the shared socket')
 
   phase = 'Settings after eight cached chats'
   await navigate('settings')
   await waitFor(() => providerRequests > 0, 'provider inventory responds')
   await waitFor(() => evaluate<boolean>("!!document.querySelector('.provider-card')"), 'provider settings rendered')
+  assert.ok(hasOnlyChats([]), 'Settings must not resubscribe cached idle chats')
   histories.get(chats[0])!.push({ role: 'assistant', content: 'Reply received while hidden' })
   phase = 'cached chat resumes'
   await navigate('chat', `web:${chats[0]}`)
-  await waitFor(() => live.hub.stats.clients === 1, 'visible chat uses one shared connection')
+  await waitFor(() => live.hub.stats.clients === 1 && hasOnlyChats([chats[0]]), 'visible chat uses one shared connection')
   await waitFor(() => evaluate<boolean>("window.firstChatInput.closest('.project-conversation').textContent.includes('Reply received while hidden')"), 'missed history is refreshed')
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)}) === window.firstChatInput && window.firstChatInput.value === 'Keep my unsent draft'`), true, 'cached composer and draft survive navigation')
   assert.equal(sends, 0, 'navigation does not submit messages')
@@ -493,16 +499,18 @@ async function main(): Promise<void> {
   }
   assert.equal(activeRequests.size, 8)
   const sendsBeforeReconnect = sends
-  await waitFor(() => live.hub.stats.clients === 1, 'eight running requests share one stream')
+  await waitFor(() => live.hub.stats.clients === 1 && hasOnlyChats(chats), 'eight running requests share one socket')
   await navigate('nodes')
   await waitFor(() => nodeRequests > 1, 'Nodes responds while all requests run')
   assert.equal(activeRequests.size, 8, 'leaving chat never stops submitted work')
-  await waitFor(() => live.hub.stats.clients === 1, 'hidden requests keep one completion feed')
+  await waitFor(() => live.hub.stats.clients === 1 && hasOnlyChats(chats), 'hidden requests keep one completion feed')
 
   phase = 'replay after disconnection'
+  assert.equal(live.connections.length, 1, 'cached navigation and admission must not churn sockets')
   live.disconnect()
   finish(chats[0], 'Recovered completion')
-  await waitFor(() => live.hub.stats.clients === 1, 'shared feed reconnects')
+  await waitFor(() => live.connections.length === 2 && live.hub.stats.clients === 1 &&
+    chats.slice(1).every(id => live.hasChat(`web:${id}`)), 'shared feed reconnects and restores active subscriptions')
   await navigate('chat', `web:${chats[0]}`)
   await waitFor(() => hasMessage('Recovered completion'), 'replayed completion reconciles without duplicates')
   await waitFor(() => evaluate<boolean>(`!document.querySelector(${JSON.stringify(input)}).disabled`), 'completed request no longer busy')
@@ -523,6 +531,7 @@ async function main(): Promise<void> {
   live.restart()
   await waitFor(() => live.resets.includes('epoch'), 'new Main generation resets old cursor')
   await waitFor(() => hasMessage('Saved across restart'), 'restart reconciles history')
+  assert.equal(live.connections.length, 4, 'one reconnect per forced disconnect or restart')
   assert.equal(sends, sendsBeforeReconnect, 'replay, expiry and restart never resubmit commands')
 
   phase = 'generic fresh automation navigation'
@@ -577,14 +586,16 @@ async function main(): Promise<void> {
   live.rows.logs.push({ id: 1, time: Date.now(), body: 'Shared live log', severity_number: 9, attributes: '[]', resource: '{}', scope: '{}' })
   await waitFor(() => evaluate<boolean>("document.body.textContent.includes('Shared live log')"), 'log arrives through shared feed')
   live.disconnect()
-  await waitFor(() => live.hub.stats.clients === 0, 'last log tail stops')
+  await waitFor(() => live.hub.stats.clients === 0 && live.activeTopics.length === 0, 'forced disconnect stops the last log tail')
   live.rows.logs.push({ id: 2, time: Date.now(), body: 'Log saved while disconnected', severity_number: 9, attributes: '[]', resource: '{}', scope: '{}' })
   await waitFor(() => evaluate<boolean>("document.body.textContent.includes('Log saved while disconnected')"), 'unobserved telemetry is recovered from its snapshot')
   await navigate('spans')
   await waitFor(() => evaluate<boolean>("document.querySelector('.tag.active')?.textContent === 'Live'"), 'span subscription ready')
   live.rows.spans.push({ id: 1, trace_id: 'fixture-trace', span_id: 'fixture-span', name: 'Shared live span', start_time: Date.now(), end_time: Date.now() + 1, attributes: '[]', events: '[]', resource: '{}', scope: '{}' })
   await waitFor(() => evaluate<boolean>("document.body.textContent.includes('Shared live span')"), 'span arrives through shared feed')
-  await waitFor(() => live.hub.stats.clients === 1, 'telemetry shares the application connection')
+  await waitFor(() => live.hub.stats.clients === 1 && live.activeTopics.some(topic => topic.kind === 'spans') &&
+    !live.activeTopics.some(topic => topic.kind === 'logs'), 'telemetry switches topics on the application socket')
+  assert.equal(live.connections.length, 5, 'only the forced telemetry disconnect opens another socket')
   phase = 'DOM conversation deletion'
   await navigate('chat', `web:${chats[7]}`)
   const deleteTrigger = '[aria-label="Delete conversation Connection chat 7"]'

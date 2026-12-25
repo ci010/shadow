@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { subscribeLive } from '../../testing/live-socket.ts'
 import { test } from 'node:test'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
@@ -189,7 +190,7 @@ test('real Main concurrently isolates Project folders, Home prompts, defaults, b
       const registeredMain = await json<{ folder: FolderRecord }>(picker + '/select', 'POST', { nodeId: 'fixture-main', path: pathA })
       assert.notEqual(registeredMain.folder.kind, 'remote')
       assert.equal((await fetch(base + '/api/projects')).status, 401)
-      assert.equal((await fetch(base + '/api/live?topics=[]')).status, 401)
+      assert.equal((await fetch(base + '/api/live/ws', { method: 'POST' })).status, 401)
       assert.equal((await fetch(base + '/nodes/v1/network')).status, 401)
       const deviceNetwork = await json<{ enabled: boolean; state: string; endpoint: string | null }>('/nodes/v1/network')
       assert.equal(deviceNetwork.enabled, false)
@@ -409,40 +410,24 @@ test('real Main concurrently isolates Project folders, Home prompts, defaults, b
         assert.equal((await response.json()).error, 'invalid_model')
       }
       assert.equal((await request(b + '/api/sessions/web%3Ainvalid-model/details')).status, 404)
-      const liveTopics = [
+      const live = await subscribeLive(base, await request('/api/live/ws', 'POST'), [
         { kind: 'chat', projectId: created.project.id, sessionId: 'web:model-and-identity' },
         { kind: 'sessions', projectId: created.project.id },
-      ]
-      const live = await request(`/api/live?topics=${encodeURIComponent(JSON.stringify(liveTopics))}`)
-      assert.equal(live.status, 200)
-      const liveReader = live.body!.getReader()
+      ])
       try {
         const admission = await json<{ requestId: string }>(b + '/api/chat/send', 'POST', {
           chatId: 'model-and-identity', content: '/help', config: { model: 'selected@openai' }, stream: false,
         })
-        let pending = ''
-        let delivered = false
-        const decoder = new TextDecoder()
-        while (!delivered) {
-          const chunk = await liveReader.read()
-          assert.equal(chunk.done, false, 'Shared feed must deliver admission-only command output')
-          pending += decoder.decode(chunk.value, { stream: true })
-          let boundary: number
-          while ((boundary = pending.indexOf('\n\n')) !== -1) {
-            const frame = pending.slice(0, boundary)
-            pending = pending.slice(boundary + 2)
-            const data = frame.match(/^data: (.+)$/m)
-            if (!data) continue
-            const envelope = JSON.parse(data[1])
-            if (envelope.type !== 'event') continue
-            assert.equal(envelope.topic.projectId, created.project.id)
-            if (envelope.topic.kind === 'chat' && envelope.payload.done) {
-              assert.equal(envelope.requestId, admission.requestId)
-              delivered = true
-            }
+        for (;;) {
+          const envelope = await live.next()
+          if (envelope.type !== 'event') continue
+          assert.equal(envelope.topic.projectId, created.project.id)
+          if (envelope.topic.kind === 'chat' && envelope.payload.done) {
+            assert.equal(envelope.requestId, admission.requestId)
+            break
           }
         }
-      } finally { await liveReader.cancel() }
+      } finally { live.socket.close() }
       const selected = await json<{ sessions: Array<{ sessionId: string; config?: { model?: string } }> }>(b + '/api/sessions/graph')
       assert.equal(selected.sessions.find(session => session.sessionId === 'web:model-and-identity')?.config?.model, 'selected@openai')
       assert.deepEqual(await json(b + '/api/config/model-defaults'), before)

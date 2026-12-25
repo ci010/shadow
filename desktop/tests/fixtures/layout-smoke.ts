@@ -205,7 +205,7 @@ const server = createServer(async (request, response) => {
       response.writeHead(200, {
         'Content-Type': contentTypes[extname(file)] ?? 'application/octet-stream',
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': "default-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:",
+        'Content-Security-Policy': `default-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${live.socketUrl}; font-src 'self' data:`,
       })
       response.end(await readFile(file))
     }
@@ -634,7 +634,7 @@ async function runViewport(origin: string, width: number, height: number, deskto
   providerReady = true
   const isolated = session.fromPartition(`layout-${width}-${height}-${desktop}`, { cache: false })
   isolated.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(`${origin}/`)
+    const allowed = live.allowsRequest(details.url, origin)
     if (!allowed) blockedRequests.push(new URL(details.url).origin)
     callback({ cancel: !allowed })
   })
@@ -919,6 +919,7 @@ async function main(): Promise<void> {
   }, 115_000)
 
   try {
+    live.attach(server)
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
     const address = server.address()
     assert.ok(address && typeof address !== 'string')
@@ -934,6 +935,7 @@ async function main(): Promise<void> {
   } finally {
     clearTimeout(deadline)
     for (const window of ownedWindows) window.destroy()
+    live.close()
     server.closeAllConnections()
     await new Promise<void>((done) => server.close(() => done()))
   }

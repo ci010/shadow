@@ -9,6 +9,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { Hono } from 'hono'
+import { REALTIME_SOCKET_PATH, RealtimeHub, registerRealtimeRoute } from '../../src/realtime/hub.ts'
 import { registerGatewayRoutes, serveGateway } from '../../src/gateway/server.ts'
 import { DirectDeviceUi, DIRECT_DEVICE_UI_ROUTES, DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE, directDeviceUiPath } from '../../src/cluster/direct-device-ui.ts'
 import { DeviceChallengeAuthority, devicePublicKeyFingerprint, encodeBase64Url } from '../../src/cluster/device-challenge.ts'
@@ -63,11 +64,10 @@ test('production-built Electron Child renderer sends logs directly to the authen
   const addresses = new GatewayClientAddressRegistry()
   const bridge = new DirectDeviceUi({ registry, authority, observeInventory: () => () => {} } as unknown as MainCluster, () => true)
   t.after(() => bridge.close())
+  const hub = new RealtimeHub()
+  t.after(() => hub.close())
   registerGatewayRoutes(gateway, [bridge.plugin(), app => {
-    app.get('/api/live', () => new Response(new ReadableStream({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(': connected\n\n'))
-      setTimeout(() => controller.error(new Error('synthetic interrupted stream')), 40)
-    } }), { headers: { 'Content-Type': 'text/event-stream' } }))
+    registerRealtimeRoute(app, hub, { authorize: bridge.authorize, authorizeTopic: () => true, ownerSignal: bridge.ownerSignal })
     app.get('/api/projects', c => c.json({ error: 'synthetic' }, 503))
     const project = new Hono()
     registerFrontendLogRoutes(project, log, request => bridge.authorize(request))
@@ -76,7 +76,9 @@ test('production-built Electron Child renderer sends logs directly to the authen
     registerFrontendLogRoutes(other, otherLog, request => bridge.authorize(request))
     app.route('/projects/other', other)
   }], { launchCredential: 'main-only', clientAddresses: addresses, authorizeClient: bridge.authorize,
-    launchCredentialExemptions: DIRECT_DEVICE_UI_ROUTES, delegatedViewer: { authorize: bridge.authorize,
+    localLiveSocketPath: REALTIME_SOCKET_PATH,
+    launchCredentialExemptions: [...DIRECT_DEVICE_UI_ROUTES, { method: 'GET', path: REALTIME_SOCKET_PATH }],
+    delegatedViewer: { authorize: bridge.authorize,
       ownerSignal: bridge.ownerSignal, hasCredential: request => bridge.hasCredential(request), allowsCrossOrigin: directDeviceUiPath } })
   const server = serveGateway(gateway, { host: '127.0.0.1', port: 0 })
   await server.ready
@@ -96,6 +98,7 @@ test('production-built Electron Child renderer sends logs directly to the authen
   assert.equal(forbidden.headers.get('Access-Control-Allow-Origin'), null)
   const bundle = await build({ stdin: {
     contents: `import { startFrontendLog } from './app/src/frontend-log.ts';
+      import { createLiveClient } from './app/src/live-client.ts';
       window.runCollector = async () => {
         // This is the original failing mode: a real browser must reject a 200
         // response without Allow-Credentials when credentials is include.
@@ -108,8 +111,18 @@ test('production-built Electron Child renderer sends logs directly to the authen
         console.error('Failed to load agent types', new Error('HTTP 503'));
         window.dispatchEvent(new ErrorEvent('error', {error: new Error('synthetic window error')}));
         await fetch(${JSON.stringify(`${apiBase}/api/projects`)});
-        const live = new EventSource(${JSON.stringify(`${apiBase}/api/live`)});
-        await new Promise(resolve => setTimeout(resolve, 2200)); live.close(); stop();
+        let socket;
+        const live = createLiveClient(${JSON.stringify(apiBase)}, {
+          socket: (url, protocols) => socket = new WebSocket(url, protocols),
+        });
+        const subscription = live.subscribe({kind:'projects'}, {event() {}, reset() {}});
+        await subscription.ready();
+        await new Promise(resolve => {
+          socket.addEventListener('close', resolve, {once:true});
+          socket.close(4001, 'private-close-reason');
+        });
+        subscription.close(); live.dispose();
+        await new Promise(resolve => setTimeout(resolve, 2200)); stop();
       };`, resolveDir: root, loader: 'ts',
   }, bundle: true, write: false, platform: 'browser', format: 'iife', define: { 'import.meta.env.DEV': 'false' }, logLevel: 'silent' })
   const source = resolve(directory, 'main.ts')
@@ -152,7 +165,11 @@ test('production-built Electron Child renderer sends logs directly to the authen
   assert.match(otherLog.read(), /No retained frontend events/)
   assert.match(log.read(), /HTTP 503/)
   assert.match(log.read(), /API projects: HTTP 503/)
-  assert.match(log.read(), /API live: EventSource error/)
+  const interruptions = log.read().split('\n').filter(line => line.includes('Live transport'))
+  assert.equal(interruptions.length, 1)
+  assert.match(interruptions[0]!, /transport.*ws.*stage.*stream.*code.*closed.*closeCode.*4001/)
+  assert.doesNotMatch(log.read(), /private-close-reason|ticket\.|\/api\/live\/ws|ShadowDevice/)
+  assert.ok(!log.read().includes(token))
   const cors = responses.filter(response => response.origin === rendererOrigin)
   assert.ok(cors.some(response => response.method === 'OPTIONS' && response.status === 204), 'Real JSON POST preflight')
   assert.ok(cors.some(response => response.method === 'GET' && response.status === 200))

@@ -22,7 +22,7 @@ function intParam(
  *
  *   POST /v1/traces  /v1/logs  /v1/metrics      — OTLP/HTTP JSON ingest
  *   GET  /v1/query/{spans,session-spans,logs,metrics,stats} — paged queries
- * Realtime tails use project topics on /api/live.
+ * Realtime tails use project topics on /api/live/ws.
  */
 export function otelPlugin(store: OtelStore): GatewayPlugin {
   return (app: Hono) => {
@@ -174,7 +174,7 @@ export function otelPlugin(store: OtelStore): GatewayPlugin {
 
     for (const kind of ['spans', 'logs']) {
       app.get(`/v1/stream/${kind}`, (c) => c.json({
-        error: 'stream_retired', message: `Subscribe to ${kind} topics through /api/live.`,
+        error: 'stream_retired', message: `Subscribe to ${kind} topics through /api/live/ws.`,
       }, 410))
     }
   }

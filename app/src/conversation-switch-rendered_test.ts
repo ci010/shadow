@@ -4,16 +4,14 @@ import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 import { createServer } from 'vite'
-import { WebSocketServer } from 'ws'
 import { pdfViewerAssets } from '../pdf-viewer-assets.ts'
 import { RealtimeHub } from '../../src/realtime/hub.ts'
-import { parseRealtimeTopics } from '../../src/realtime/protocol.ts'
+import { attachRenderedLive } from './rendered-live-fixture.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
@@ -28,8 +26,6 @@ const details = (id: string) => ({ sessionId: id, name: id, workdir: { kind: 'lo
 const chat = (transport: string, id: string) => ({ chatId: id.replace(/^web:/, ''), currentPhysicalId: 'physical-fixture', previousPhysicalId: null,
   segmentIndex: 0, history: history(transport, id), tools: [], commandResults: [], decisionRecords: [], systemPrompt: '' })
 const renderer = `import 'uno.css'; import '/src/styles.css';
-  import {createLiveClientPool, liveTransportKey} from '/src/stores/live.ts';
-  import {createLiveClient} from '/src/live-client.ts';
   import {createResourceApp} from '/src/stores/app.ts';
   import {createRouter,createMemoryHistory} from 'vue-router';
   import App from '/src/App.vue'; import ProjectsWorkspace from '/src/components/ProjectsWorkspace.vue';
@@ -42,13 +38,6 @@ const renderer = `import 'uno.css'; import '/src/styles.css';
   ]});
   await router.push('/projects/work/chat'); window.__fixtureRouter=router;
   const app = createResourceApp(App).use(router);
-  if (new URLSearchParams(location.search).has('socket')) {
-    // Cold handshake authentication is covered by the real Child/Main test.
-    // Supply fixture credentials so this renderer test isolates warm switching.
-    app.provide(liveTransportKey, createLiveClientPool((base, options) => createLiveClient(base, {
-      ...options, ticket: async () => ['shadow.live.v1', 'ticket.00000000-0000-0000-0000-000000000000'],
-    })));
-  }
   app.mount('#app');`
 
 for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm conversation switch request counts (${transport})`, {
@@ -57,24 +46,33 @@ for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm convers
 }, async t => {
   const directory = await mkdtemp(resolve(root, '.conversation-switch-'))
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
+  let upgrades = 0
   const onSocket = transport === 'Socket'
   const requests: string[] = []
   const sent: Array<{ type: string; conversations?: Array<{ sessionId: string }> }> = []
   const marks: Array<{ http: number; ws: number }> = []
   const hub = new RealtimeHub()
-  const publisher = hub.registerProject('work', undefined, async id => ({ data: {
+  // Both modes subscribe over WS. Only the second hub offers conversation snapshots.
+  const publisher = hub.registerProject('work', undefined, onSocket ? async id => ({ data: {
     chat: chat('Socket', id), details: details(id), inputDelivery: [], work: { records: [], effects: [] }, botSetup: { pending: false },
     backgroundTasks: { sessionId: id, total: 0, tasks: [] }, scheduledTasks: [], followUp: followUp(id),
-  } }), () => {})
-  t.after(() => hub.close())
+  } }) : undefined, () => {})
   const server = await createServer({
-    configFile: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
+    configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
     optimizeDeps: { include: ['vue', 'vue-router', 'vue-i18n'], entries: [], noDiscovery: true },
     plugins: [pdfViewerAssets(), vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
       name: 'conversation-switch-renderer',
       resolveId: id => id === '/conversation-switch-fixture.ts' ? '\0conversation-switch-fixture' : undefined,
       load: id => id === '\0conversation-switch-fixture' ? renderer : undefined,
       configureServer(server) {
+        server.middlewares.use('/api/live/ws', (request, _response, next) => {
+          requests.push(`${request.method} /api/live/ws`)
+          next()
+        })
+        attachRenderedLive(t, server, hub, client => {
+          upgrades++
+          client.on('message', raw => sent.push(JSON.parse(raw.toString())))
+        })
         server.middlewares.use((request, response, next) => {
           const url = new URL(request.url!, 'http://fixture')
           const path = url.pathname.replace(/^\/projects\/[^/]+(?=\/api\/)/, '')
@@ -93,15 +91,6 @@ for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm convers
             const body = JSON.stringify(data)
             response.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) })
             response.end(body)
-          }
-          if (path === '/api/live/ws') return onSocket ? json({ protocol: 'shadow.live.v1', proof: 'ticket.00000000-0000-0000-0000-000000000000' }) : json({})
-          if (path === '/api/live') {
-            const abort = new AbortController()
-            response.once('close', () => abort.abort())
-            const stream = hub.connect(parseRealtimeTopics(url.searchParams.get('topics') ?? undefined), abort.signal, url.searchParams.get('cursor') ?? undefined)
-            response.writeHead(stream.status, Object.fromEntries(stream.headers))
-            Readable.fromWeb(stream.body!).on('error', () => response.destroy()).pipe(response)
-            return
           }
           if (path === '/api/projects/work/status') return json({ state: 'ready' })
           if (path === '/api/credential-requests') return json({ request: null })
@@ -140,24 +129,11 @@ for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm convers
       },
     }], server: { host: '127.0.0.1', port: 0 },
   })
-  let upgrades = 0
-  if (onSocket) {
-    const sockets = new WebSocketServer({ noServer: true, handleProtocols: () => 'shadow.live.v1' })
-    server.httpServer!.on('upgrade', (request, socket, head) => {
-      if (request.url !== '/api/live/ws') return
-      sockets.handleUpgrade(request, socket, head, client => {
-        upgrades++
-        client.on('message', raw => sent.push(JSON.parse(raw.toString())))
-        hub.connectSocket(client, () => true)
-      })
-    })
-    t.after(() => { for (const client of sockets.clients) client.terminate(); sockets.close() })
-  }
   await server.listen()
   t.after(() => server.close())
   await build({ entryPoints: [resolve(root, 'desktop/tests/fixtures/conversation-switch-smoke.ts')], outfile: resolve(directory, 'main.cjs'),
     bundle: true, platform: 'node', format: 'cjs', target: 'node24', external: ['electron'], logLevel: 'silent' })
-  const env: NodeJS.ProcessEnv = { CONVERSATION_SMOKE_TRANSPORT: transport, CONVERSATION_SMOKE_URL: new URL(onSocket ? '/__switch?socket' : '/__switch', server.resolvedUrls!.local[0]!).href }
+  const env: NodeJS.ProcessEnv = { CONVERSATION_SMOKE_TRANSPORT: transport, CONVERSATION_SMOKE_URL: new URL('/__switch', server.resolvedUrls!.local[0]!).href }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }
@@ -171,7 +147,7 @@ for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm convers
   const [code] = await once(child, 'close')
   assert.equal(code, 0, `${output}\nAPI requests: ${JSON.stringify(requests)}\nWS: ${JSON.stringify(sent)}`)
   assert.equal(marks.length, 3)
-  const hot = /(?:\/api\/(?:live(?:\/ws)?|chat\/(?:session|presence)|models|bot-chat-setup\/request)$|\/api\/sessions\/[^/]+(?:\/(?:details|input-delivery|work|follow-up|background-tasks|scheduled-tasks))?$)/
+  const hot = /(?:\/api\/(?:live\/ws|chat\/(?:session|presence)|models|bot-chat-setup\/request)$|\/api\/sessions\/[^/]+(?:\/(?:details|input-delivery|work|follow-up|background-tasks|scheduled-tasks))?$)/
   for (const [index, id] of ids.slice(1).entries()) {
     const traffic = requests.slice(marks[index]!.http, marks[index + 1]!.http).filter(request => hot.test(request) && !/\/api\/sessions\/(summary|stages)$/.test(request))
     const commands = sent.slice(marks[index]!.ws, marks[index + 1]!.ws).filter(frame => frame.type !== 'presence')
@@ -181,5 +157,5 @@ for (const transport of ['HTTP', 'Socket']) test(`real Electron App warm convers
       assert.deepEqual(commands.map(frame => [frame.type, frame.conversations?.map(topic => topic.sessionId)]), [['openConversation', [id]]])
     } else assert.ok(traffic.some(path => path === 'GET /api/chat/session' || path.endsWith(encodeURIComponent(id))))
   }
-  assert.equal(upgrades, onSocket ? 1 : 0)
+  assert.equal(upgrades, 1)
 })

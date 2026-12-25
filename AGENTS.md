@@ -16,7 +16,7 @@ workspace's `agents/<type>/`.
 
 Shadow is a personal, local-first LLM agent. One Node backend owns sessions,
 providers, tools, memory, channels, events, and persistence. Vue communicates with
-that backend through HTTP/SSE. Electron hosts the same backend in a child process;
+that backend through HTTP and WebSocket. Electron hosts the same backend in a child process;
 it must not become a second implementation of agent business logic.
 
 Multi-device code exists under `src/cluster`, `src/execution`, and `src/runtime`,

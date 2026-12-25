@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { mobileSocketFixture } from './mobile-ws-fixture.ts'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
@@ -36,7 +37,16 @@ test('rendered ChatTab file input survives native picker background, submits con
         if (id === '/mobile-fixture.ts') return '\0mobile-fixture'
       },
       load(id) {
-        if (id === '\0picker-chat') return `import {defineComponent,h,onErrorCaptured,provide,ref} from 'vue'; import {ioBridgeKey,createIoBridge} from '/src/io/bridge.ts'; import ChatTab from '/src/components/ChatTab.vue'; export default defineComponent({setup:()=>{provide(ioBridgeKey,createIoBridge());onErrorCaptured(error=>{console.error(error.stack);return false});const key=ref(0);window.__mobile.resetChat=()=>key.value++;return ()=>h(ChatTab,{key:key.value,apiBase:location.origin,projectId:'default',inspection:true,managed:true})}});`
+        if (id === '\0picker-chat') return `import {defineComponent,h,onErrorCaptured,provide,ref} from 'vue'; import {ioBridgeKey,createIoBridge} from '/src/io/bridge.ts'; import ChatTab from '/src/components/ChatTab.vue';
+          import {useLiveTransportStore} from '/src/stores/live.ts';
+          import {useLiveClientPool} from '/src/composables/useLiveClient.ts';
+          export default defineComponent({setup:()=>{
+            const pool=useLiveClientPool();
+            if(useLiveTransportStore().pool!==pool) throw new Error('Expected a single mobile live pool');
+            let denied=false;
+            try { pool.client('https://external.example') } catch { denied=true }
+            if(!denied) throw new Error('Expected rejection of foreign live host');
+            provide(ioBridgeKey,createIoBridge());onErrorCaptured(error=>{console.error(error.stack);return false});const key=ref(0);window.__mobile.resetChat=()=>key.value++;return ()=>h(ChatTab,{key:key.value,apiBase:'https://main.example',projectId:'default',inspection:true,managed:true})}});`
         if (id === '\0capacitor-core-fixture') return `
           export const Capacitor = {isNativePlatform: () => window.__mobile.native};
           export const registerPlugin = () => ({
@@ -55,15 +65,14 @@ test('rendered ChatTab file input survives native picker background, submits con
           import {startMobileClient} from '/src/mobile-bootstrap.ts';
           import {browserIoCapabilities} from '/src/io/adapters.ts';
           const fixture=window.__mobile={native:new URL(location.href).searchParams.has('native'), stored:null, calls:[], revoked:false, submits:[], uploads:[], deferResume:false};
+          ${mobileSocketFixture}
           window.fetch=async (input, init) => {
             const request = new Request(input,init);
             fixture.calls.push({url:request.url, method:request.method, authorization:request.headers.get('authorization'), signal:request.signal});
             const path = new URL(request.url).pathname;
             if(path==='/mobile/v1/pair') return Response.json({version:2,accessToken:'synthetic-native-access-token',expiresAt:null});
             if(path==='/mobile/v1/session') { if(fixture.deferResume) await new Promise(resolve=>fixture.resume=resolve); return fixture.revoked ? new Response(null,{status:401}) : Response.json({version:2,authenticated:true,expiresAt:null}); }
-            if(path==='/api/live') return new Response(new ReadableStream({start(controller){
-              controller.enqueue(new TextEncoder().encode('event: realtime\\ndata: '+JSON.stringify({type:'ready',cursor:'00000000-0000-4000-8000-000000000000:0'})+'\\n\\n'));
-            }}),{headers:{'content-type':'text/event-stream'}});
+            if(path==='/api/live/ws') return fixture.ticket(request);
             if(path==='/api/chat/upload') {const data=await request.formData(); const file=data.get('file'); fixture.uploads.push({name:file.name,body:await file.text()}); return Response.json({path:'uploads/'+file.name});}
             if(path==='/api/chat/send') {const body=await request.json(); fixture.submits.push(body); return Response.json({chatId:body.chatId,requestId:'synthetic-request'});}
             if(path.endsWith('/sessions')) return Response.json([]);
@@ -110,6 +119,7 @@ test('rendered ChatTab file input survives native picker background, submits con
         assert.equal(sizes.overflow,false); assert(sizes.inputs.every(h=>h>=48)); assert(sizes.button>=48);
         await win.webContents.executeJavaScript('document.querySelector("#phone-pairing").value="https://main.example abcdef-abcdef-abcdef-abcdef";document.querySelector("#phone-pairing").dispatchEvent(new Event("input"));document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));');
         await wait(win,'!!document.querySelector(".chat-workspace")');
+        await wait(win,'window.__mobile.sockets[0]?.subscribed');
         assert(await win.webContents.executeJavaScript('window.__mobile.stored.includes("synthetic-native-access-token")'));
         assert.equal(await win.webContents.executeJavaScript('Object.values(localStorage).some(value=>value.includes("synthetic-native-access-token"))'),false);
         await wait(win,'!!document.querySelector(".composer-file-input")');
@@ -125,6 +135,7 @@ test('rendered ChatTab file input survives native picker background, submits con
         await wait(win,'document.body.innerText.includes("Connection paused")');
         assert(await win.webContents.executeJavaScript('document.querySelector(".composer-file-input")===window.__originalInput'));
         assert(await win.webContents.executeJavaScript('document.querySelector(".chat-workspace").parentElement.hidden && document.querySelector(".chat-workspace").parentElement.inert'));
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
         assert(await win.webContents.executeJavaScript('window.__mobile.calls.filter(c=>c.authorization).every(c=>c.signal.aborted)'));
         await win.webContents.executeJavaScript(\`(()=>{
           const data=new DataTransfer();data.items.add(new File(['synthetic context payload'],'picker-context.txt',{type:'text/plain'}));data.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0))],'picker-preview.png',{type:'image/png'}));
@@ -133,9 +144,12 @@ test('rendered ChatTab file input survives native picker background, submits con
           window.__mobile.deferResume=true;window.__mobile.state({isActive:true});window.__mobile.state({isActive:true});
         })()\`);
         await wait(win,'!!window.__mobile.resume');
+        assert.equal(await win.webContents.executeJavaScript('window.__mobile.tickets.length'),1);
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.submits.length'),0);
         assert(await win.webContents.executeJavaScript('document.querySelector(".chat-workspace").parentElement.hidden'));
         await win.webContents.executeJavaScript('window.__mobile.deferResume=false;window.__mobile.resume()');
+        await wait(win,'window.__mobile.sockets[1]?.subscribed');
+        assert.equal(await win.webContents.executeJavaScript('window.__mobile.tickets.length'),2);
         await wait(win,'!document.querySelector(".chat-workspace").parentElement.hidden');
         assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll(".attachment-chip").length'),2);
         assert(await win.webContents.executeJavaScript('document===window.__doc && document.querySelector(".composer-file-input")===window.__originalInput'));
@@ -171,6 +185,7 @@ test('rendered ChatTab file input survives native picker background, submits con
         })()\`);
         await wait(win,'document.body.innerText.includes("Connect to Main")');
         assert.equal(await win.webContents.executeJavaScript('!!document.querySelector(".chat-workspace")'),false);
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.stored'),null);
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.submits.length'),1);
         console.log('MOBILE_CLIENT_SMOKE_OK');

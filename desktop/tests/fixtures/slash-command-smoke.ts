@@ -228,7 +228,7 @@ async function inspect(window: BrowserWindow, selector: string, label: string, w
 
 async function runViewport(origin: string, width: number, height: number) {
   const isolated = session.fromPartition(`slash-${width}`, { cache: false })
-  isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith(`${origin}/`) }))
+  isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !live.allowsRequest(details.url, origin) }))
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   const window = new BrowserWindow({
     show: false, frame: false, width, height, useContentSize: true,
@@ -385,6 +385,7 @@ async function runViewport(origin: string, width: number, height: number) {
 async function main() {
   try {
     await app.whenReady()
+    live.attach(server)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
     assert.ok(address && typeof address !== 'string')

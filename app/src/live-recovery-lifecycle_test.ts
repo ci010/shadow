@@ -1,3 +1,4 @@
+import { socketFixture } from './live-socket-test-helper.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -154,37 +155,28 @@ test('cross-Project recovery is paced per Main; a pushed snapshot or revoke canc
   assert.equal(owners[5].state.value, undefined)
 })
 
-test('real SSE removal clears only the deleted Project and healthy topics reconnect', { timeout: 5000 }, async () => {
-  const { RealtimeHub } = await import('../../src/realtime/hub.ts')
+test('real WebSocket removal clears only the deleted Project and healthy topics reconnect', { timeout: 5000 }, async () => {
+  const { Hono } = await import('hono')
+  const { default: WebSocket } = await import('ws')
+  const { serveGateway } = await import('../../src/gateway/server.ts')
+  const { normalizeGatewayUpgradeRequest } = await import('../../src/gateway/websocket.ts')
+  const { RealtimeHub, registerRealtimeRoute } = await import('../../src/realtime/hub.ts')
   const { createLiveClient } = await import('./live-client.ts')
   const { createLiveClientPool } = await import('./stores/live.ts')
   const hub = new RealtimeHub()
   const a = hub.registerProject('a'), b = hub.registerProject('b')
-  const connectStatuses: number[] = []
-  const pool = createLiveClientPool((base, options) => createLiveClient(base, { ...options, diagnostic: () => {}, source(url) {
-    const source = new EventTarget()
-    const controller = new AbortController()
-    const query = new URL(url).searchParams
-    const response = hub.connect(JSON.parse(query.get('topics')!), controller.signal, query.get('cursor') ?? undefined)
-    connectStatuses.push(response.status)
-    if (response.ok) {
-      const reader = response.body!.getReader(), decoder = new TextDecoder()
-      void (async () => {
-        try {
-          while (!controller.signal.aborted) {
-            const { value, done } = await reader.read()
-            if (done) break
-            const json = decoder.decode(value).split('\ndata: ')[1]?.trim()
-            if (json) source.dispatchEvent(new MessageEvent('realtime', { data: json }))
-          }
-        } finally {
-          if (!controller.signal.aborted) source.dispatchEvent(new Event('error'))
-        }
-      })()
-    } else queueMicrotask(() => source.dispatchEvent(new Event('error')))
-    return Object.assign(source, { close() { controller.abort() } })
+  const app = new Hono()
+  app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
+  const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
+  await server.ready
+  const host = `http://127.0.0.1:${server.addr.port}`
+  const sockets: InstanceType<typeof WebSocket>[] = []
+  const pool = createLiveClientPool((base, options) => createLiveClient(base, { ...options, diagnostic() {}, socket(url, protocols) {
+    const socket = new WebSocket(url, protocols)
+    sockets.push(socket)
+    return socket as unknown as globalThis.WebSocket
   } }))
-  const host = 'http://sse-removal.test'
   let currentB = 'b', readsA = 0
   const request: typeof fetch = async input => {
     const id = new URL(String(input)).pathname.split('/')[2]
@@ -199,7 +191,7 @@ test('real SSE removal clears only the deleted Project and healthy topics reconn
   second.subscribe(value => { publishedB.push(value?.agent.model) })
   async function until(check: () => boolean) {
     for (let i = 0; i < 250; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)) }
-    assert.fail('Timed out waiting for multiplexed SSE')
+    assert.fail('Timed out waiting for multiplexed WebSocket')
   }
   try {
     await Promise.all([first.load(), second.load()])
@@ -208,8 +200,9 @@ test('real SSE removal clears only the deleted Project and healthy topics reconn
     await until(() => publishedA === undefined)
     assert.equal(publishedB.at(-1), 'b')
     await assert.rejects(first.load(), /unavailable/)
-    await until(() => connectStatuses.length === 2 && pool.client(host).isLive())
-    assert.deepEqual(connectStatuses, [200, 200], 'missing Project does not make healthy topic reconnect return 404')
+    sockets[0].terminate()
+    await until(() => sockets.length === 2 && pool.client(host).isLive())
+    assert.equal(sockets.length, 2, 'missing Project does not make healthy topic reconnect return 404')
     currentB = 'b updated'; b.invalidateResource!('config')
     await until(() => publishedB.at(-1) === 'b updated')
     assert.ok(publishedB.slice(1).every(Boolean), 'healthy Project never loses its cached state')
@@ -226,9 +219,9 @@ test('real SSE removal clears only the deleted Project and healthy topics reconn
       await Promise.all([assert.rejects(lateConfig.load(), /unavailable/), assert.rejects(lateAudio.read(), /unavailable/), lateProjection.read()])
       assert.equal(lateProjection.state.status, 'forbidden')
       assert.equal(lateReads, 0, 'late config, audio and bootstrap projection owners inherit known denial')
-      assert.deepEqual(connectStatuses, [200, 200], 'attaching known topics does not replace the connection')
+      assert.equal(sockets.length, 2, 'attaching known topics does not replace the connection')
     } finally { lateConfig.release(); lateAudio.release(); lateProjection.dispose() }
-  } finally { first.release(); second.release(); pool.dispose(); hub.close() }
+  } finally { first.release(); second.release(); pool.dispose(); hub.close(); await server.shutdown(); await server.finished }
 })
 
 test('settings events and recovery fold into a GET that has not dispatched yet', async t => {
@@ -255,35 +248,28 @@ test('settings events and recovery fold into a GET that has not dispatched yet',
   assert.equal(reads, 1, 'a read starting after the changes needs no redundant tail')
 })
 
-test('late owners inherit known denial throughout an SSE reconnect before new ready', async t => {
+test('late owners inherit known denial throughout a WS reconnect before acknowledgement', async t => {
   const { createLiveClient } = await import('./live-client.ts')
   const { createLiveClientPool } = await import('./stores/live.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  class Source extends EventTarget {
-    close() {}
-    send(data: object) { this.dispatchEvent(new MessageEvent('realtime', { data: JSON.stringify({ cursor: 'fixture:1', ...data }) })) }
-  }
-  const sources: Source[] = []
-  const pool = createLiveClientPool((base, options) => createLiveClient(base, { ...options, source() {
-    const source = new Source(); sources.push(source); return source
-  }, diagnostic: () => {} }))
+  const wire = socketFixture()
+  const pool = createLiveClientPool((base, options) => createLiveClient(base, { ...options, ...wire.options }))
   t.after(() => pool.dispose())
-  const base = 'https://sticky-sse.test/projects/a'
+  const base = 'https://sticky-ws.test/projects/a'
   const initial = createProjectSettingsClient(base, async () => Response.json(config('original')), pool)
   const attempt = initial.load()
   t.mock.timers.tick(0)
-  const old = sources[0]
-  old.send({ type: 'ready' })
+  const old = await wire.open()
+  old.ack()
   async function time(ms: number, slices = 1) {
     for (let i = 0; i < slices; i++) { await setImmediate(); t.mock.timers.tick(ms / slices) }
     await setImmediate()
   }
   await time(150, 6); await attempt
-  old.send({ type: 'reset', reason: 'project-removed' })
-  old.send({ type: 'unavailable', topics: [{ kind: 'resources', projectId: 'a' }] })
-  old.dispatchEvent(new Event('error'))
+  old.receive({ type: 'topic-reset', cursor: 'fixture:1', reason: 'project-removed', topics: old.topics, unavailable: old.topics })
+  old.disconnect()
   await time(500)
-  assert.equal(sources.length, 2, 'new wire connection does not have a ready frame or current unavailability yet')
+  assert.equal(wire.sockets.length, 2, 'new wire connection does not have a ready frame or current unavailability yet')
   let lateReads = 0
   const transport: typeof fetch = async input => { lateReads++; return Response.json(String(input).endsWith('/status') ? audio(true) : config('restored')) }
   const lateConfig = createProjectSettingsClient(base, transport, pool)
@@ -297,7 +283,8 @@ test('late owners inherit known denial throughout an SSE reconnect before new re
   await time(1500, 15); await denied
   assert.equal(lateProjection.state.status, 'forbidden')
   assert.equal(lateReads, 0, 'old denial prevents fallback during the new readiness gap')
-  sources[1].send({ type: 'ready' }) // same mapped resources scope is now confirmed available
+  const next = await wire.open()
+  next.ack({ cursor: 'fixture:1' }) // same mapped resources scope is now confirmed available
   await time(350, 14)
   assert.equal((await lateConfig.load()).agent.model, 'restored')
   assert.equal((await lateAudio.read()).asr.ready, true)

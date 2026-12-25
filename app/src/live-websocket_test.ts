@@ -6,7 +6,7 @@ import WebSocket from 'ws'
 import { serveGateway } from '../../src/gateway/server.ts'
 import { normalizeGatewayUpgradeRequest } from '../../src/gateway/websocket.ts'
 import { RealtimeHub, registerRealtimeRoute } from '../../src/realtime/hub.ts'
-import { createLiveClient, installMobileLiveSource } from './live-client.ts'
+import { createLiveClient } from './live-client.ts'
 
 const chat = (sessionId: string) => ({ kind: 'chat', projectId: 'default', sessionId } as const)
 const observe = () => {
@@ -23,7 +23,7 @@ test('client uses one real socket for rapid chat switches, then replays before l
   app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
   const hub = new RealtimeHub({ journalCount: 4 })
   const publisher = hub.registerProject('default')
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: (_, topic) => topic.kind !== 'chat' || topic.sessionId !== 'denied' })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: (_, topic) => topic.kind !== 'chat' || topic.sessionId !== 'denied' })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
   await server.ready
   const sockets: WebSocket[] = []
@@ -99,51 +99,6 @@ test('client uses one real socket for rapid chat switches, then replays before l
   }
 })
 
-test('mobile uses its delegated SSE source without probing for a WebSocket', async () => {
-  let seen = ''
-  const restore = installMobileLiveSource(url => {
-    seen = url
-    return { close() {}, addEventListener(type, receive) {
-      if (type === 'realtime') queueMicrotask(() => receive(new MessageEvent('realtime', { data: '{"type":"ready","cursor":"fixture:0"}' })))
-    } }
-  })
-  const client = createLiveClient('https://mobile.example', {
-    socket() { throw new Error('must not open a socket') }, ticket() { throw new Error('must not request a ticket') },
-  })
-  try {
-    await client.subscribe(chat('a'), observe().observer).ready()
-    assert.equal(new URL(seen).pathname, '/api/live')
-  } finally { client.dispose(); restore() }
-})
-
-test('a delegated host that does not issue tickets stays on SSE', async () => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
-  const urls: string[] = []
-  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: class {
-    constructor(url: string) { urls.push(url) }
-    close() {}
-    addEventListener(type: string, receive: EventListener) {
-      if (type === 'realtime') queueMicrotask(() => receive(new MessageEvent('realtime', { data: '{"type":"ready","cursor":"fixture:0"}' })))
-    }
-  } })
-  let requests = 0
-  const client = createLiveClient('https://delegated.example', {
-    socket() { throw new Error('must not open a socket') }, async ticket() { requests++; return undefined },
-  })
-  try {
-    const first = client.subscribe(chat('a'), observe().observer)
-    await first.ready()
-    const second = client.subscribe(chat('b'), observe().observer)
-    await second.ready()
-    assert.equal(requests, 1)
-    assert.deepEqual(urls.map(url => new URL(url).pathname), ['/api/live', '/api/live'])
-  } finally {
-    client.dispose()
-    if (descriptor) Object.defineProperty(globalThis, 'EventSource', descriptor)
-    else Reflect.deleteProperty(globalThis, 'EventSource')
-  }
-})
-
 test('established socket opens a conversation in one command and fences a racing append', { timeout: 5000 }, async () => {
   const app = new Hono()
   const hub = new RealtimeHub()
@@ -157,7 +112,7 @@ test('established socket opens a conversation in one command and fences a racing
     if (++reads === 1) { entered.resolve(); await release.promise }
     return { data }
   }, report => presence.resolve(report.clientId))
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { allowDirect: true, authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
   await server.ready
   const commands: string[] = []
@@ -219,7 +174,7 @@ test('openConversation keeps parallel panes isolated and reopens after journal e
     if (id === 'web:slow') { slowEntered.resolve(); await slowRelease.promise }
     return { data: id }
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { allowDirect: true, authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
   await server.ready
   const sockets: WebSocket[] = []
@@ -278,7 +233,7 @@ test('active conversation keeps append and completion while a refresh snapshot i
     if (reads === 5) return { error: 'conversation_unavailable' }
     return { data }
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { allowDirect: true, authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
   await server.ready
   let wire!: WebSocket
@@ -345,7 +300,7 @@ test('an authorized conversation restore clears revocation on both snapshot and 
   app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
   const hub = new RealtimeHub({ projectExists: id => id === 'default' })
   let publisher = hub.registerProject('default', undefined, async () => ({ data: 'initial' }))
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   let opened = 0
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}`, { socket(url, protocols) {
@@ -397,7 +352,7 @@ test('an old in-flight open ACK cannot release a replacement conversation topolo
     enteredOld.resolve(); await finishOld.promise
     return { data: 'stale old runtime' }
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const commands: string[] = []
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}`, { socket(url, protocols) {
@@ -452,7 +407,7 @@ test('refreshConversation can reopen a draft chat after initial openConversation
     if (!persisted) return { error: 'conversation_unavailable' }
     return { data: { sessionId, backgroundTasks: { sessionId, total: 1, tasks: [] } } }
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}`, { socket(url, protocols) {
     const socket = new WebSocket(url, protocols)

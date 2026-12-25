@@ -2,16 +2,25 @@
 
 ## Dynamic Main WebSocket
 
-The Web and Electron clients share one socket per Main host. They first request
-an upgrade ticket via authenticated `POST /api/live/ws`, then offer the returned
-`protocol` and `proof` as WebSocket subprotocols on `GET /api/live/ws`. The
-server selects only `shadow.live.v1`. The ticket is single-use, expires after
-15 seconds, and is bound to the gateway audience and request origin. Do not put
-it in URLs or logs. This lets Electron prove authorization through its existing
-trusted main-frame HTTP credential path rather than trusting an unverified
-WebSocket frame. A revoked browser session closes the socket. Delegated mobile
-clients use SSE directly; Child/device and older hosts that cannot issue a ticket
-use the existing SSE endpoint. Neither transport starts a Project by subscribing.
+Web, Electron (Main and Child) and mobile renderers each share one live socket
+per Main host. **Upgrade Main and clients together.** The old SSE client is not
+supported. A failed ticket request, upgrade or subscription does not switch
+transports. HTTP snapshot recovery is separate from live delivery.
+
+1. Use authenticated `POST /api/live/ws` at the host root, without a Project
+   prefix. Web uses Main gateway authorization; Electron uses its trusted HTTP
+   credential path, including the approved Child's scoped grant. Mobile uses
+   authenticated fetch with the paired bearer on the separate phone listener.
+2. Offer the returned `protocol` and `proof` as WebSocket subprotocols on
+   `GET /api/live/ws` at the same listener and Host. The server selects only
+   `shadow.live.v1`. The proof is single-use, expires after 15 seconds and is
+   bound to the gateway audience and request Origin. Mobile must retain its
+   native Origin (`https://localhost` or `capacitor://localhost`); the phone
+   listener does not authorize direct upgrades. Never put long-lived credentials
+   in subprotocols or expose proofs in URLs or logs.
+3. Subscribe after upgrade. Subscribing does not start a Project. Device grant
+   revocation or phone logout/revocation closes the affected socket.
+   Reconnecting requires a fresh ticket.
 
 Send a JSON text command with a strictly increasing safe integer `id` per
 connection and the full desired set, for example:
@@ -25,14 +34,14 @@ reauthorizes every requested topic, but retains approved unchanged topics
 without reset or replay. It sends replay `event` frames for additions first,
 then `{type:"subscribed", id, cursor, added, removed, rejected}`. `added`
 contains `{topic, reason?, unavailable?}`; `removed` and `rejected` contain
-topics. A reset reason requires an authoritative HTTP snapshot; `unavailable`
-means the topic is not ready. An absent cursor gives `initial`. Even with
+topics. A reset reason requires an authoritative snapshot; `unavailable`
+means the topic is not ready. An absent replay cursor gives `initial`. Even with
 successful replay, a newly observed subscription needs an authoritative
 baseline if the client has none. Removed topics stop receiving events at the
 update boundary; rejected topics never receive replay. An empty set unsubscribes
 without closing the connection.
 
-Live events and heartbeats reuse the SSE JSON envelopes (without SSE framing).
+Live events and heartbeats are JSON text frames.
 Keep resume state per topic: an added topic can replay events older than events
 already received for unchanged topics. The acknowledgement cursor is a
 watermark only for accepted and available topics in the acknowledged set; do
@@ -82,9 +91,7 @@ These explicit Project-qualified topics are available on the existing socket:
   qualification is a subscription/cache boundary, not a narrowed inventory claim.
 
 Hosts with a registered projection reader advertise `projectionSnapshots:true`
-in subscription acknowledgements. Mixed-version clients should negotiate this
-using legacy topics first, before sending these new topic kinds to an older
-host that cannot parse them.
+in subscription acknowledgements. Clients check this flag before requesting projection topics.
 
 An accepted newly added projection is always resnapshotted, even when its cursor
 could replay ordinary events. The subscribe acknowledgement adds
@@ -130,13 +137,9 @@ peers signal HTTP fallback; stalled transport has a 10-second recovery deadline.
 HTTP snapshots for projections and audio/config/model catalog share a renderer
 budget per Main across Projects: at most four concurrent requests, started at
 least 40 ms apart, with a 12-second transport deadline from dispatch. A pushed
-snapshot, revoked access, or disposal cancels queued/obsolete reads. SSE keeps
-legacy invalidation topics and HTTP baselines; it does not carry these projection
-snapshots. Explicit Project removal or a denied read clears protected values;
-restoration requires authorized data. SSE availability frames scope a removal to
-its Project, and a mixed subscription can reconnect without the removed Project
-blocking healthy topics. If an older server closes after a removal marker without
-its scope, the renderer hides possibly revoked data until availability is known.
+snapshot, revoked access, or disposal cancels queued/obsolete reads. Explicit
+Project removal or a denied read clears protected values; restoration requires
+authorized data. A scoped `topic-reset` leaves unrelated Projects active.
 
 Audio status remains HTTP because external executable/model files have no
 authoritative change feed. Visible consumers share audio/config/model owners
@@ -193,48 +196,21 @@ optional system events, ChatTab loads one preceding physical segment over
 HTTP and follows the latest messages. Unread positioning takes precedence;
 further history remains available through normal paging.
 
-## SSE endpoint
+## Topics and event envelopes
 
-`GET /api/live?topics=<JSON array>&cursor=<optional epoch:sequence>` is a
-host-origin endpoint, not a project-prefixed endpoint. It uses the existing
-Main authorization: launch bearer credential or a valid local browser session
-when configured; otherwise verified loopback client address and hostname. Ordinary gateway origin and launch
-credential checks also apply. Opening the endpoint does not start projects.
+[`src/realtime/protocol.ts`](../src/realtime/protocol.ts) is shared by backend
+and renderer. Alongside host-wide `projects` and the projections above, clients
+can subscribe to Project-qualified `chat` (with logical `sessionId`, such as
+`web:chat-123`), `sessions`, `logs`, `spans`, `io`, `integrations` and
+`resources`. No wildcards are allowed. Topics travel in WebSocket commands,
+not request URLs. The Node gateway's separate 128 KiB HTTP parser budget
+(`GATEWAY_MAX_HEADER_BYTES`) applies to handshake requests, not subscriptions.
 
-[`src/realtime/protocol.ts`](../src/realtime/protocol.ts) is importable by backend
-and renderer without Node or Vue imports.
-Topics are explicit project-scoped `chat` (with logical `sessionId`, such as
-`web:chat-123`), `sessions`, `logs`, `spans`, `io`, or `integrations`. Unknown projects and topic
-kinds are rejected. A catalog Project whose runtime failed to start is known but
-unavailable, not an unknown Project: it does not reject the other subscriptions
-sharing the connection. At most 128 topics and 32 KiB of UTF-8 subscription JSON are
-accepted. There is no wildcard subscription.
-
-The Node gateway explicitly bounds the combined HTTP request-target/header
-budget at **128 KiB** (`GATEWAY_MAX_HEADER_BYTES`). This accommodates the worst
-case of three percent-encoded ASCII characters per UTF-8 JSON byte: 32 KiB of
-topics becomes at most 96 KiB on the wire, leaving approximately 32 KiB for the
-route, cursor, and ordinary headers. Node's default 16 KiB limit is insufficient.
-Oversized JSON or topic counts return HTTP 400; requests exceeding the total
-gateway parser budget receive HTTP 431 before route handling. Callers must
-surface those failures, not silently truncate subscriptions.
-
-All frames use SSE `event: realtime` and JSON `RealtimeEnvelope` data:
-
-- `event`: topic, cursor, payload, and optional requestId. Chat payloads retain
-  their existing event/content fields; requestId is outbound `replyTo`, not inferred from
-  the most recent HTTP command. SSE `id` equals the envelope cursor.
-- `reset`: cursor and an explicit reason (`initial`, `expired`, `epoch`,
-  `invalid`, `project-removed`, or `project-restored`).
-- `unavailable`: cursor and the requested topics whose catalog Project currently
-  has no runtime. These topics are not ready; their readiness promises reject
-  explicitly instead of allowing message submission. Other topics remain live.
-- `ready`: current cursor, always after replay or reset. Control frames
-  deliberately have no SSE id; clients must process their explicit cursor.
-  This marks the connection and available topics ready, not unavailable Projects.
-- `heartbeat`: observable control frame every 15 seconds for EventSource
-  watchdogs, with current cursor but no SSE id. This is not a persisted data
-  event and does not advance the journal sequence.
+- `event`: topic, cursor, payload and optional `requestId`. Chat payloads retain
+  their event/content fields; `requestId` is outbound `replyTo`, not inferred
+  from the most recent HTTP command.
+- `heartbeat`: current cursor every 15 seconds for the client watchdog. This
+  is not a persisted event and does not advance the journal sequence.
 
 Persisted injected system-event messages retain the chat payload
 `{event:'session_message',physicalSessionId,message}`. Terminal session facts
@@ -371,25 +347,24 @@ response disclosure.
 
 ## Reconnection and snapshots
 
-The cursor query overrides `Last-Event-ID`. Replay sends matching events strictly
-after the cursor, in global publication order. The journal defaults to 2,048
-frames and 4 MiB of encoded frames. Restarted, missing, invalid, or evicted
-cursors explicitly reset; they never silently claim successful replay.
+Batch subscription changes on the existing socket. After a disconnect send the
+full desired set with each topic's last processed `epoch:sequence` cursor.
+Replay sends matching events strictly after each cursor, in global publication
+order. The journal defaults to 2,048 frames and 4 MiB of encoded frames.
+Restarted, missing, invalid or evicted replay cursors explicitly reset (`epoch`,
+`initial`, `invalid` or `expired`); they never silently claim successful replay.
 
-Batch subscription changes and reconnect the **single** physical connection
-with the last processed cursor. Every new topic needs its authoritative HTTP
-snapshot, even after successful replay. Attach listeners before opening the
-connection, buffer transient events while snapshots load, and reconcile
-persisted chat history on completion/reset. Token deltas are not restart-durable.
+Establish a fresh baseline for each new topic through its acknowledgement
+snapshot or an authoritative HTTP read. Attach listeners before subscribing,
+buffer transient events while snapshots load, and reconcile persisted chat
+history on completion/reset. Token deltas are not restart-durable.
 Telemetry is tailed only while requested. Reconnecting to a stopped log/span
 tail explicitly resets with `expired`, even if the cursor is otherwise valid:
 a journal cannot reconstruct writes made during an unsubscribed interval.
 Consumers refetch telemetry snapshots after that reset. Runtime loss/restoration
-for a catalog Project emits a reset, the current unavailable-topic list when
-nonempty, and readiness on the existing connection. Reset clears the prior
-unavailable set. Restored Projects resume publishing and telemetry polling without
-opening a second connection; their HTTP APIs still independently enforce runtime
-readiness and return explicit unavailable errors while startup is failing.
+uses `topic-reset` with the affected topics and their unavailable subset.
+Restored Projects resume publishing and telemetry polling without opening a
+second connection; HTTP APIs independently enforce runtime readiness.
 
 ## I/O control and media separation
 
@@ -409,7 +384,7 @@ acknowledges receipt; their JSON bodies are capped at 2 MiB.
 preview, status and artifact updates. These can arrive after the input request
 was acknowledged. An expired update cursor requires a fresh run snapshot and
 an explicit indication that transient previews were missed; media bytes are
-never inserted into the shared SSE journal.
+never inserted into the shared replay journal.
 
 The local backend uses the small `shadow.io.v1` WebSocket protocol: `open/ready`,
 `event/ack`, then independent `ui`, `preview`, `status`, `artifact`, `done` and
@@ -420,7 +395,7 @@ The trusted client stops sources at the approved capture duration and drains
 encoder output within a finite grace period. Finishing input sends `end` and
 enters a processing state until the backend reports `done`; it does not kill
 the arbitrary-language process. Cancel, lease loss and application shutdown
-release the capture connection. A reconnected SSE feed cannot resume recording.
+release the capture connection. A reconnected live socket cannot resume recording.
 
 See [Programmable I/O](io.md) for permissions, generated applications and
 current implementation limits.
@@ -432,7 +407,7 @@ Discord proposals, approvals, cancellations, domain changes and learning
 progress invalidate the owner configuration view. The renderer refetches the
 authenticated `GET /projects/<id>/api/integrations/discord` snapshot, including
 after reset/reconnect. No Agent Markdown, memory body, source metadata,
-credential or approval hash is copied into this shared SSE payload.
+credential or approval hash is copied into this shared live payload.
 
 An invalidation is not an authorization grant or proof that a draft was
 applied. HTTP reviews still bind the exact Project, revision and hash. The
@@ -444,11 +419,10 @@ Project/Bot switch; a newer snapshot does not silently rebase an unsaved form.
 Each connection has an 8 MiB byte-counted stream queue. A slow client is
 disconnected with a `slow-client-disconnected` diagnostic instead of growing
 memory indefinitely. The next connection replays or resets normally. Heartbeats
-run every 15 seconds. Abort, stream cancellation and host shutdown release
+run every 15 seconds. Socket closure and host shutdown release
 connections and timers. Runtime removal releases its telemetry tails; a Project
 still in the host catalog becomes explicitly unavailable without disconnecting
-healthy Projects. Unknown/removed catalog Projects still invalidate the affected
-connection. Removed-runtime publisher leases become
+healthy Projects. Catalog removal drops only the affected topics. Removed-runtime publisher leases become
 inert, including callbacks queued before removal; replay data from that runtime
 is removed and cursors invalidated conservatively.
 
@@ -475,7 +449,8 @@ session, applying configuration, or submitting input. The old per-request stream
 and `X-Shadow-Request-Id` response header no longer exist.
 
 External clients must migrate: establish the relevant project-qualified
-`/api/live` subscriptions and wait for `ready` before sending; read the JSON
+`/api/live/ws` subscriptions and wait for `subscribed` confirming an available
+chat topic before sending. Read the JSON
 admission response and correlate output using envelope request IDs. Events can
 arrive before the HTTP acknowledgement, so buffer them rather than dropping
 fast replies. Reconnect using cursors and snapshots, never by resending input.
@@ -485,7 +460,7 @@ stream implementation remains.
 
 `startMainRuntime` uses the project host. Direct
 `createProjectRuntime` embedding without a shared hub installs its own
-authorized `/api/live`; host-owned runtimes share one hub and never install
+authorized `/api/live/ws`; host-owned runtimes share one hub and never install
 per-project live endpoints.
 
 ## Session invalidation sources

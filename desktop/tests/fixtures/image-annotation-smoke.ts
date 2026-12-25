@@ -138,7 +138,7 @@ const server = createServer(async (request, response) => {
       const input = JSON.parse(body)
       if (input.stream === true) return json({ error: 'stream_removed' }, 410)
       assert.equal(input.chatId, chatId)
-      assert.ok(live.hub.stats.clients > 0, 'Subscribe before admission')
+      assert.ok(live.hasChat(`web:${input.chatId}`), 'Chat topic acknowledged before admission')
       sends.push(input)
       const acknowledgement = live.admit(input.chatId)
       live.history(sessionId).push({ role: 'user', content: input.content, timestamp: new Date().toISOString() })
@@ -161,7 +161,7 @@ const server = createServer(async (request, response) => {
     const contentType = resource.headers.get('Content-Type') || 'application/octet-stream'
     response.writeHead(resource.status, {
       'Content-Type': contentType,
-      'Content-Security-Policy': "default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; font-src 'self' data:",
+      'Content-Security-Policy': `default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${live.socketUrl} blob:; font-src 'self' data:`,
     })
     const body = Buffer.from(await resource.arrayBuffer())
     // Keep production assets and handlers, without contacting the optional font CDN.
@@ -672,12 +672,13 @@ async function main(): Promise<void> {
     ...Array.from({ length: 70 }, (_, index) => writeFile(join(sourceDirectory, 'overflow', `item-${String(index).padStart(2, '0')}.txt`), `Synthetic entry ${index}\n`)),
   ])
   sourcePath = await realpath(join(sourceDirectory, fileName))
+  live.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}`
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(origin + '/') || details.url.startsWith(`blob:${origin}/`) || details.url.startsWith('data:') || details.url.startsWith('devtools:')
+    const allowed = live.allowsRequest(details.url, origin) || details.url.startsWith(`blob:${origin}/`) || details.url.startsWith('data:') || details.url.startsWith('devtools:')
     if (!allowed) errors.push(`External request blocked: ${details.url}`)
     callback({ cancel: !allowed })
   })

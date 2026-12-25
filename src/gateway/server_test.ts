@@ -179,7 +179,7 @@ test('gateway handles allowed preflight without wildcard', async () => {
   )
   assertEquals(
     response.headers.get('Access-Control-Allow-Headers'),
-    'Content-Type, Authorization, If-None-Match, Range, Last-Event-ID, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route',
+    'Content-Type, Authorization, If-None-Match, Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
   )
 })
 
@@ -200,7 +200,7 @@ test('gateway preflight permits the credential header without validating it', as
   assertEquals(response.status, 204)
   assertEquals(
     response.headers.get('Access-Control-Allow-Headers'),
-    'Content-Type, Authorization, If-None-Match, Range, Last-Event-ID, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route',
+    'Content-Type, Authorization, If-None-Match, Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
   )
 })
 

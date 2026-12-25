@@ -376,7 +376,7 @@ const server = createServer(async (request, response) => {
       for await (const chunk of request) body += chunk
       const input = JSON.parse(body) as typeof sentMessages[number]
       if ('stream' in input && input.stream === true) return json({ error: 'stream_removed' }, 410)
-      assert.ok(realtime.hub.stats.clients > 0, 'Subscribe before admission')
+      assert.ok(realtime.hasChat(`web:${input.chatId}`), 'Chat topic acknowledged before admission')
       sentMessages.push(input)
       if (input.content === 'Failed timestamp') return json({ error: 'Synthetic send failure' }, 503)
       if (input.config) settings.set(`web:${input.chatId}`, input.config)
@@ -519,7 +519,7 @@ const server = createServer(async (request, response) => {
     const resource = await ui.request(url.toString())
     response.writeHead(resource.status, {
       'Content-Type': resource.headers.get('Content-Type') || 'application/octet-stream',
-      'Content-Security-Policy': "default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:",
+      'Content-Security-Policy': `default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${realtime.socketUrl}; font-src 'self' data:`,
     })
     response.end(Buffer.from(await resource.arrayBuffer()))
   } catch (error) {
@@ -804,6 +804,7 @@ async function closeDetails(): Promise<void> {
 async function main(): Promise<void> {
   if (timelineMode) messagesA.push(...Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Synthetic timeline reply ${i}: a quiet reading surface with preserved context.`, timestamp: timestamp(3000 + i) })))
   await app.whenReady()
+  realtime.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
@@ -821,7 +822,7 @@ async function main(): Promise<void> {
       } }],
       server: { host: '127.0.0.1', port: 0, strictPort: false, proxy: {
         '^/projects/[^/]+/(?:api|debug|nodes|v1)(?:/|$)': { target: origin },
-        '/api': { target: origin }, '/debug': { target: origin }, '/nodes/v1': { target: origin }, '/v1': { target: origin },
+        '/api': { target: origin, ws: true }, '/debug': { target: origin }, '/nodes/v1': { target: origin }, '/v1': { target: origin },
       } },
     })
     devServer = vite
@@ -829,7 +830,7 @@ async function main(): Promise<void> {
     rendererOrigin = vite.resolvedUrls.local[0].replace(/\/$/, '')
   }
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(origin + '/') || details.url.startsWith(rendererOrigin + '/') || details.url.startsWith(rendererOrigin.replace('http:', 'ws:') + '/') || details.url.startsWith(`blob:${origin}/`) || details.url.startsWith('devtools:') || details.url.startsWith('data:')
+    const allowed = realtime.allowsRequest(details.url, origin) || details.url.startsWith(rendererOrigin + '/') || details.url.startsWith(rendererOrigin.replace('http:', 'ws:') + '/') || details.url.startsWith(`blob:${origin}/`) || details.url.startsWith('devtools:') || details.url.startsWith('data:')
     if (!allowed) unexpected.push(`External request: ${details.url}`)
     callback({ cancel: !allowed })
   })
@@ -1971,7 +1972,7 @@ async function main(): Promise<void> {
   await waitFor(`Array.from(document.querySelectorAll('.chat-assistant')).filter(bubble => bubble.textContent.includes('A streamed response')).length === 2 && !document.querySelector('.composer-input .reference-composer').disabled`)
   await send('Failed timestamp')
   await waitFor(`document.querySelector('.chat-messages').textContent.includes('Error:') && !document.querySelector('.composer-input .reference-composer').disabled`)
-  assert.ok(realtime.hub.stats.clients > 0)
+  assert.ok(realtime.hasChat(idB))
   realtime.chat(idB, { event: 'response', content: 'Background timestamped reply.', done: true })
   realtime.finish(idB)
   await waitFor(`document.querySelector('.chat-messages').textContent.includes('Background timestamped reply')`)
@@ -2103,6 +2104,7 @@ async function main(): Promise<void> {
   await click('.child-conversation .document-tablist [role="tab"]:first-child')
   await showSessionView(false, '.child-conversation')
   assert.equal(realtime.hub.stats.clients, 1, 'Main and child share one realtime transport')
+  assert.ok(realtime.hasChat(idA) && realtime.hasChat(idChild))
   realtime.chat(idA, { content: 'Parent live response', done: false })
   realtime.chat(idChild, { content: 'Child live response', done: false })
   await waitFor(`document.querySelector('.primary-conversation .chat-working') && document.querySelector('.child-conversation .chat-working')`)

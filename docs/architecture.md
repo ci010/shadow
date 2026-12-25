@@ -58,7 +58,7 @@ clean machine or that every historical acceptance criterion has been met.
 
 ```text
 Browser / Electron renderer              External messaging platforms
-          | HTTP + SSE                              |
+          | HTTP + WebSocket                        |
           v                                         v
                  One Node backend (Main host)
   Shared gateway / project catalog / provider credentials / devices
@@ -407,8 +407,9 @@ ownership; unsupported formats fail rather than reinterpret old IDs.
 
 The base is `/projects/<id>/`, **not** `/api/projects/<id>/api/`.
 Frontend content clients preserve the existing `api/...` and `v1/...` suffixes;
-HTTP/SSE/file URLs and conversation cache identity include the owning
-project. Legacy unscoped content routes dispatch to `default`, not to the
+Project-scoped HTTP and file URLs, live topics and conversation cache keys
+include the owning Project. The live socket URL itself is host-wide.
+Legacy unscoped content routes dispatch to `default`, not to the
 current UI selection. Old chat/agent/log routes similarly redirect to Default.
 Existing gateway authorization still applies; a route prefix is not a new
 multi-tenant login system.
@@ -589,7 +590,7 @@ flowchart LR
   Delivery -. "accepted fact" .-> Bus["Bus notifications"]
   Turn -. "turn finished fact" .-> Bus
   Turn --> Output["Outbound projection / explicit channel queue"]
-  Output --> UI["Channels / HTTP SSE"]
+  Output --> UI["Channels / HTTP + WebSocket"]
 ```
 
 External channel input is no longer republished through EventService. Old
@@ -631,35 +632,35 @@ fields on the existing model usage attempts, never as per-token records.
 
 The renderer uses an application-owned, per-Main connection pool
 (`app/src/live-client.ts`, `app/src/composables/useLiveClient.ts`). Its
-`GET /api/live` stream multiplexes project-qualified chat, session
-invalidations, logs and spans; cached Vue panes own subscriptions, not sockets.
-Backend publisher leases attribute events to their owning project, and
-the host and standalone Main integrate the same shared transport. Legacy
-per-chat, per-request, and standalone telemetry streams have been removed;
-retired streaming APIs return explicit HTTP 410 migration errors.
+[ticketed WebSocket](realtime-protocol.md) multiplexes project-qualified chat,
+session invalidations, logs and spans; cached Vue panes own subscriptions, not
+sockets. Backend publisher leases attribute events to their owning project.
+The host and standalone Main integrate the same shared transport. Retired
+per-chat, per-request and standalone telemetry APIs return HTTP 410.
 
-The wire contract is `src/realtime/protocol.ts`: named `realtime` SSE envelopes
-carry epoch/sequence cursors, ordered data, explicit reset/ready controls and
-observable heartbeats. A failed catalog Project is reported with an explicit
-`unavailable` topic list rather than rejecting the whole multiplexed connection.
-Only its readiness waits fail; healthy Projects keep receiving updates, and a
-successful retry resets/re-enables its topics on the existing connection.
-The server bounds its replay journal and client queues;
-slow consumers disconnect rather than growing an unbounded server queue.
-The renderer updates subscriptions on a single live WebSocket when available.
+The wire contract is `src/realtime/protocol.ts` and `src/realtime/subscription.ts`.
+Clients update the desired topic set in place. JSON frames carry epoch/sequence
+cursors, ordered events, subscription acknowledgements, scoped resets and
+heartbeats. A failed catalog Project's topics are marked unavailable; healthy
+Projects keep receiving updates. A successful retry resets the affected topics
+on the existing connection. Replay and client queues are bounded; slow consumers
+disconnect rather than growing an unbounded server queue.
+
+Web, Electron and mobile use authenticated `POST /api/live/ws` followed by a
+WebSocket upgrade on the same path. Upgrade clients and Main together; there is
+no SSE fallback. Mobile uses its paired bearer for the POST only, not as a
+WebSocket subprotocol. The dedicated phone listener requires a one-use ticket.
 The Main owner socket requires owner authentication; the approved desktop
-Child uses its own loopback ticket and a separate, device-proof-authenticated
-socket to Main. Main checks each topic and closes the device socket when its
-approval ends. Older Main versions and mobile delegation retain SSE; on SSE,
-the renderer closes the old stream before replacing its subscription set.
-Both transports deduplicate replayed cursors, reconnect with bounded backoff,
-and detect half-open connections with a heartbeat watchdog. On a negotiated
-WebSocket, switching a current logical conversation uses one `openConversation`
+Child obtains its ticket via the scoped workspace grant. Main checks each
+topic and closes the device socket when approval ends. Clients deduplicate
+replayed cursors per topic, reconnect with bounded backoff and detect half-open
+connections with a heartbeat watchdog. When `conversationOpen` is advertised,
+switching a current logical conversation uses one `openConversation`
 update on the shared socket. Its acknowledgement couples the recent display
 history and scoped resource summaries to a journal cursor before incremental
 chat events. Parallel panes keep independent subscriptions. Expired cursors
-request a fresh snapshot; older hosts and delegated mobile retain HTTP history
-and SSE recovery. Physical segment paging, Diagnosis, media, full task panels
+require fresh snapshots. HTTP remains available for authorized recovery reads.
+Physical segment paging, Diagnosis, media, full task panels
 and mutations retain HTTP. Provider model catalogs are Project resources, not
 conversation snapshots. Presence uses the same negotiated socket where
 available; disconnected reports are not replayed and the existing freshness
@@ -704,8 +705,8 @@ receive missing-entry defaults, regardless of which initial HTTP read finishes
 first. Summary insertion/deletion updates that projection without requiring an
 activity-body change. Missing entries in a successful activity replacement clear
 old busy/request/recovery state; failed reads retain errors and prior state.
-Per-read SSE overlays win over in-flight HTTP responses, including 304 cache
-reuse. The HTTP cache remains the server representation, not the SSE overlay.
+Per-read live overlays win over in-flight HTTP responses, including 304 cache
+reuse. The HTTP cache remains the server representation, not the live overlay.
 Frontend and backend deploy together; there is no old four-map wire fallback.
 Summary revalidation optionally negotiates row deltas with
 `Accept: application/vnd.shadow.session-summary-delta+json` and an exact
@@ -887,7 +888,7 @@ discovery latency, without relaxing capture leases or active execution heartbeat
 The Child workspace gate performs its initial authenticated Project probe before
 mounting the application, then reuses host live health to stop automatic probes
 while connected. Disconnection uses a 30-second fallback whose deadline is not
-postponed by repeated SSE reconnect attempts; explicit retry remains available.
+postponed by repeated WebSocket reconnect attempts; explicit retry remains available.
 
 The direct-chat snapshot (`GET /api/chat/session`) includes segment navigation
 metadata (`segmentIndex`, `currentPhysicalId`, `previousPhysicalId`) alongside
@@ -983,7 +984,7 @@ and returns to Send when the request finishes. Enter can still send guidance
 during active work. The renderer waits for its shared chat
 subscription, then submits `/api/chat/send` with `stream:false` and reads the
 short JSON `{requestId,chatId}` acknowledgement. It does not keep a per-request
-SSE response open or automatically retry an uncertain admission. Omitting
+stream open or automatically retry an uncertain admission. Omitting
 `stream` also returns the admission JSON; `stream:true` fails before submission.
 Restored activity gets the same identity from
 `/api/sessions/stages`'s `activity[sessionId].activeRequestId`. The UI always captures and submits
@@ -2116,7 +2117,7 @@ technical details. They do not enforce semantic agreement or gate execution.
 The bounded inference index reports its active/shown/omitted counts and directs
 agents to discover other assignments rather than silently hiding their existence.
 
-`ProjectContextCanvas.vue` reuses Project SSE invalidations and coalesced HTTP
+`ProjectContextCanvas.vue` reuses Project live invalidations and coalesced HTTP
 refreshes, keeping expansion and native answer drafts stable across note updates.
 The mounted overview retains its last snapshot while hidden, without keeping its
 live subscription. Visibility changes preserve same-question drafts; reopening
@@ -2805,7 +2806,7 @@ not approve. Ordinary administrator Web sessions discover this opt-in tool
 through `project-administration` and the dynamic catalog; manager chat retains a same-Bot ceiling. Agent file recovery preserves
 later manual edits. Vue's **Discord access** manages Agents, assignments,
 knowledge publication, learning status and reviews; Project-scoped
-`integrations` SSE carries invalidation only, never private content. Main blocks
+The `integrations` topic carries invalidation only, never private content. Main blocks
 mutable Agent/binding publication when directory mode is installed. QQ, Feishu
 and Discord BOT lifecycle/configuration now use `bot_package` and immutable
 registered-source deployments; generic resource authoring is not a BOT fallback. See [Messaging channels](channels.md) for operation and the

@@ -296,16 +296,16 @@ reads do not render HTML or execute browser JavaScript. Diagnostic requests are
 silent and excluded from network capture, including their retries.
 
 This is **not a complete or verbatim DevTools Console mirror**. While scoped,
-fetch failures/HTTP errors and EventSource errors are also captured as fixed
+fetch failures/HTTP errors are also captured as fixed
 endpoint metadata for `live`, `projects`, `service-groups`, `agent-types`,
 `work/history`, and `background-tasks`. Only the API origin and either the visible
 Project prefix or host endpoints qualify; another Project's requests are excluded.
 No query, arbitrary path segments, headers or request/response bodies are collected.
 Fetch returns the original response and rejection; intentional aborts are quiet.
-The `/api/live` EventSource error covers stream interruptions after connection,
-including the failure category behind `ERR_INCOMPLETE_CHUNKED_ENCODING`, but the
-web API exposes neither that Chromium code nor the HTTP status. A fetch body
-read failing after headers is **not** intercepted; a subsequent application
+For live interruptions check the `Live transport` diagnostic stage (ticket,
+open, subscribe or stream). A successful ticket POST does not establish that
+the WebSocket upgraded or that Main acknowledged the subscription.
+A fetch body read failing after headers is **not** intercepted; a subsequent application
 console/error/rejection is captured normally. Resource errors have no native
 status. XHR, pre-hook requests, other origins and non-allowlisted endpoints are
 not network-instrumented.
@@ -482,15 +482,13 @@ I/O discovery retains Main's bounded Project inventory and filters by the visibl
 session, instead of re-fetching that inventory on every session change. Capture
 consent, lease heartbeats, failure handling and disconnected polling are unchanged.
 
-The fixed-topic SSE protocol still reconnects for new chat topics. To avoid
-reconnects when returning to recently visited chats, the client retains at most
-four previously connected chat topics in a single non-extending, at-most-30-second
-cleanup window; active topics take priority over these warm topics in the protocol
-budget. The window expires all idle topics together, avoiding staggered expiry
-reconnections. Real disconnect/retry discards warm topics before reconnecting. Closed observers receive no
-messages, and returning observers still take an authoritative snapshot. Project
-exit, disposal and failures clean up warm topics. This is bounded subscription
-reuse, not Project-wide chat-body broadcasting or a dynamic subscription protocol.
+Chat topics change on the shared [live WebSocket](realtime-protocol.md) without
+reconnecting. A new observer still needs an authoritative baseline. Upgrade Main,
+Web, Electron and mobile together: old SSE clients are unsupported and there is
+no automatic transport fallback. Development proxies must forward authenticated
+`POST /api/live/ws` and long-lived WebSocket upgrades on that same path (WSS
+for HTTPS), preserving Host, Origin, Sec-WebSocket-Protocol and Upgrade/Connection
+semantics. Do not log the ticket proof.
 
 Session invalidations can carry optional `changes` hints. Ordinary history
 persistence does not invalidate Work, background-task or scheduled-task views;

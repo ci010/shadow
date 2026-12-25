@@ -120,7 +120,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api/chat/send') {
       const input = await body()
       if (input.stream === true) return json({ error: 'stream_removed' }, 410)
-      assert.ok(live.hub.stats.clients > 0, 'Subscribe before admission')
+      assert.ok(live.hasChat(`web:${input.chatId}`), 'Chat topic acknowledged before admission')
       sends.push(input)
       sessionConfigs.set(`web:${input.chatId}`, Object.fromEntries(Object.entries(input.config ?? {}).filter(([, value]) => value !== null)))
       const acknowledgement = live.admit(input.chatId)
@@ -137,7 +137,7 @@ const server = createServer(async (request, response) => {
     const resource = await ui.request(url.toString())
     const type = resource.headers.get('Content-Type') || 'application/octet-stream'
     response.writeHead(resource.status, { 'Content-Type': type,
-      'Content-Security-Policy': "default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; font-src 'self' data:" })
+      'Content-Security-Policy': `default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${live.socketUrl} blob:; font-src 'self' data:` })
     const bytes = Buffer.from(await resource.arrayBuffer())
     response.end(type.includes('text/html') ? bytes.toString().replace(/<link\b[^>]*href=["']https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, '') : bytes)
   } catch (error) {
@@ -202,12 +202,13 @@ async function screenshot(name: string, mobile = false): Promise<void> {
 }
 async function main(): Promise<void> {
   await app.whenReady()
+  live.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}`
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(origin + '/') || /^(data:|blob:|devtools:)/.test(details.url)
+    const allowed = live.allowsRequest(details.url, origin) || /^(data:|blob:|devtools:)/.test(details.url)
     if (!allowed) errors.push(`External request blocked: ${details.url}`)
     callback({ cancel: !allowed })
   })

@@ -3,66 +3,31 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Hono } from 'hono'
 import { RealtimeHub, registerRealtimeRoute } from './hub.ts'
-import { isRealtimeEnvelope, parseRealtimeTopics, type RealtimeEnvelope, type RealtimeTopic } from './protocol.ts'
+import { isRealtimeTopic, type RealtimeTopic } from './protocol.ts'
+import { subscribe } from './test-socket.ts'
 import { authorizeMainNodeInventory } from '../runtime/node-inventory.ts'
 import { GatewayClientAddressRegistry } from '../gateway/server.ts'
 import { Bus } from '../bus/bus.ts'
 import { WebChannel } from '../channels/web.ts'
 
 const chat = (projectId = 'one'): RealtimeTopic => ({ kind: 'chat', projectId, sessionId: 'web:chat' })
-function read(response: Response) {
-  const reader = response.body!.getReader()
-  return {
-    async next(): Promise<RealtimeEnvelope> {
-      const result = await reader.read()
-      assert.equal(result.done, false)
-      const text = new TextDecoder().decode(result.value)
-      const value: unknown = JSON.parse(text.match(/^data: (.+)$/m)![1])
-      assert.ok(isRealtimeEnvelope(value), text)
-      if (value.type === 'event') assert.ok(text.startsWith(`id: ${value.cursor}\n`))
-      else assert.ok(!text.startsWith('id:'))
-      return value
-    },
-    cancel: () => reader.cancel(),
-    reader,
-  }
-}
 
-test('topics and envelopes enforce bounded runtime wire validation', () => {
-  assert.deepEqual(parseRealtimeTopics(JSON.stringify([chat(), chat()])), [chat()])
-  for (const value of [
-    undefined, '{}', 'null', 'bad', JSON.stringify([{ ...chat(), forged: true }]),
-    JSON.stringify([{ ...chat(), sessionId: '' }]), JSON.stringify([{ kind: 'nodes', projectId: 'one', forged: true }]),
-    JSON.stringify(Array.from({ length: 129 }, () => chat())),
-    JSON.stringify([{ ...chat(), sessionId: 'a'.repeat(513) }]), ' '.repeat(32769),
-    JSON.stringify([{ ...chat(), projectId: 'bad\nid' }]),
-  ]) assert.throws(() => parseRealtimeTopics(value))
-  assert.equal(isRealtimeEnvelope({ type: 'ready', cursor: 'bad' }), false)
-  assert.equal(isRealtimeEnvelope({ type: 'event', cursor: 'epoch:1', topic: chat(), payload: {}, requestId: 5 }), false)
-})
-
-test('shared route authorizes before revealing projects and rejects unknown/duplicate queries', async () => {
+test('ticket admission requires authentication; the retired route and direct upgrades are unavailable', async () => {
   const hub = new RealtimeHub()
-  hub.registerProject('one')
   const app = new Hono()
   const addresses = new GatewayClientAddressRegistry()
-  registerRealtimeRoute(app, hub, request => authorizeMainNodeInventory(request, 'fixture-token', addresses))
-  const url = `/api/live?topics=${encodeURIComponent(JSON.stringify([chat()]))}`
+  registerRealtimeRoute(app, hub, {
+    authorize: request => authorizeMainNodeInventory(request, 'fixture-token', addresses),
+    authorizeTopic: () => true,
+  })
+  const url = '/api/live/ws'
+  const headers = { Authorization: 'Bearer fixture-token' }
   try {
-    assert.equal((await app.request(url)).status, 401)
-    assert.equal((await app.request(url, { headers: { Authorization: 'Bearer wrong' } })).status, 401)
-    const headers = { Authorization: 'Bearer fixture-token' }
-    for (const suffix of ['&topics=[]', '&cursor=a&cursor=b']) {
-      assert.equal((await app.request(url + suffix, { headers })).status, 400)
-    }
-    assert.equal((await app.request('/api/live?topics=bad', { headers })).status, 400)
-    assert.equal((await app.request(`/api/live?topics=${encodeURIComponent(JSON.stringify([chat('unknown')]))}`, { headers })).status, 404)
-    const response = await app.request(url, { headers })
-    assert.equal(response.status, 200)
-    const stream = read(response)
-    assert.equal((await stream.next()).type, 'reset')
-    assert.equal((await stream.next()).type, 'ready')
-    await stream.cancel()
+    assert.equal((await app.request('/api/live?topics=[]', { headers })).status, 404)
+    assert.equal((await app.request(url, { headers: { ...headers, Upgrade: 'websocket' } })).status, 401)
+    assert.equal((await app.request(url, { method: 'POST' })).status, 401)
+    assert.equal((await app.request(url, { method: 'POST', headers: { Authorization: 'Bearer wrong' } })).status, 401)
+    assert.equal((await app.request(url, { method: 'POST', headers })).status, 200)
     assert.equal(hub.stats.clients, 0)
   } finally { hub.close() }
 })
@@ -70,10 +35,9 @@ test('shared route authorizes before revealing projects and rejects unknown/dupl
 test('session invalidations optionally carry a completed turn identity without changing ordinary refresh events', async () => {
   const hub = new RealtimeHub()
   const publisher = hub.registerProject('one')
-  const stream = read(hub.connect([{ kind: 'sessions', projectId: 'one' }], new AbortController().signal))
+  const stream = subscribe(hub, [{ kind: 'sessions', projectId: 'one' }])
   try {
-    await stream.next()
-    await stream.next()
+    await stream.ack()
     publisher.invalidateSessions('web:chat', 'completed-turn')
     const finished = await stream.next()
     assert.equal(finished.type, 'event')
@@ -105,57 +69,55 @@ test('session invalidations optionally carry a completed turn identity without c
     const invalid = await stream.next()
     assert(invalid.type === 'event')
     assert.deepEqual(invalid.payload, { event: 'activity', sessionId: 'web:chat' }, 'malformed internal data retains HTTP fallback')
-  } finally { await stream.cancel(); hub.close() }
+  } finally { stream.close(); hub.close() }
 })
 
 test('integration invalidations reuse the authenticated Project feed and reveal no configuration bodies', async () => {
   const hub = new RealtimeHub()
   const publisher = hub.registerProject('one')
   const topic: RealtimeTopic = { kind: 'integrations', projectId: 'one' }
-  const stream = read(hub.connect([topic], new AbortController().signal))
+  const stream = subscribe(hub, [topic])
   try {
-    await stream.next(); await stream.next()
+    await stream.ack()
     publisher.invalidateIntegrations!()
     const event = await stream.next()
     assert(event.type === 'event')
     assert.deepEqual(event.topic, topic)
     assert.deepEqual(event.payload, { event: 'invalidate' })
-    assert.deepEqual(parseRealtimeTopics(JSON.stringify([topic])), [topic])
-  } finally { await stream.cancel(); hub.close() }
+    assert(isRealtimeTopic(topic))
+  } finally { stream.close(); hub.close() }
 })
 
 test('host catalog topic is available without a project runtime and replays changes', async () => {
   const hub = new RealtimeHub()
   const topic: RealtimeTopic = { kind: 'projects' }
-  const stream = read(hub.connect([topic], new AbortController().signal))
+  const stream = subscribe(hub, [topic])
   try {
-    assert.equal((await stream.next()).type, 'reset')
-    assert.equal((await stream.next()).type, 'ready')
+    assert.equal((await stream.next()).type, 'subscribed')
     const cursor = hub.cursor
     hub.invalidateProjects()
     const event = await stream.next()
     assert(event.type === 'event')
     assert.deepEqual(event.topic, topic)
     assert.deepEqual(event.payload, { event: 'invalidate' })
-    const replay = read(hub.connect([topic], new AbortController().signal, cursor))
+    const replay = subscribe(hub, [topic], cursor)
     assert.deepEqual(await replay.next(), event)
-    assert.equal((await replay.next()).type, 'ready')
-    await replay.cancel()
-    assert.throws(() => parseRealtimeTopics(JSON.stringify([{ kind: 'projects', projectId: 'one' }])))
-  } finally { await stream.cancel(); hub.close() }
+    assert.equal((await replay.next()).type, 'subscribed')
+    replay.close()
+    assert(!isRealtimeTopic({ kind: 'projects', projectId: 'one' }))
+  } finally { stream.close(); hub.close() }
 })
 
 test('published runtime readiness refreshes snapshots after the HTTP gateway becomes available', async () => {
   const hub = new RealtimeHub()
   hub.registerProject('one')
-  const stream = read(hub.connect([{ kind: 'sessions', projectId: 'one' }, { kind: 'projects' }], new AbortController().signal))
+  const stream = subscribe(hub, [{ kind: 'sessions', projectId: 'one' }, { kind: 'projects' }])
   try {
-    await stream.next()
-    await stream.next()
+    await stream.ack()
     hub.projectReady('one')
-    assert.deepEqual(await stream.next(), { type: 'reset', reason: 'project-restored', cursor: hub.cursor })
-    assert.equal((await stream.next()).type, 'ready')
-  } finally { await stream.cancel(); hub.close() }
+    assert.deepEqual(await stream.next(), { type: 'topic-reset', reason: 'project-restored', cursor: hub.cursor,
+      topics: [{ kind: 'sessions', projectId: 'one' }], unavailable: [] })
+  } finally { stream.close(); hub.close() }
 })
 
 test('ordered replay excludes already consumed cursor and isolates projects', async () => {
@@ -168,7 +130,7 @@ test('ordered replay excludes already consumed cursor and isolates projects', as
   two.chat('web:chat', { content: 'foreign' })
   one.chat('web:chat', { content: 'b' }, 'request-b')
   try {
-    const replay = read(hub.connect([chat()], new AbortController().signal, cursor))
+    const replay = subscribe(hub, [chat()], cursor)
     const a = await replay.next()
     const b = await replay.next()
     assert.equal(a.type, 'event')
@@ -177,12 +139,12 @@ test('ordered replay excludes already consumed cursor and isolates projects', as
     assert.equal(a.requestId, 'request-a')
     assert.equal(b.requestId, 'request-b')
     assert.deepEqual(b.payload, { content: 'b' })
-    assert.equal((await replay.next()).type, 'ready')
-    await replay.cancel()
-    const duplicate = read(hub.connect([chat()], new AbortController().signal, first))
+    assert.equal((await replay.next()).type, 'subscribed')
+    replay.close()
+    const duplicate = subscribe(hub, [chat()], first)
     assert.deepEqual(await duplicate.next(), b)
-    assert.equal((await duplicate.next()).type, 'ready')
-    await duplicate.cancel()
+    assert.equal((await duplicate.next()).type, 'subscribed')
+    duplicate.close()
   } finally { hub.close() }
 })
 
@@ -190,13 +152,9 @@ test('unavailable catalog projects do not break healthy topics and recover on th
   const hub = new RealtimeHub({ projectExists: id => ['one', 'two'].includes(id), telemetryMs: 5 })
   const one = hub.registerProject('one')
   const selected: RealtimeTopic[] = [chat('one'), chat('two'), { kind: 'logs', projectId: 'two' }]
-  const response = hub.connect(selected, new AbortController().signal)
-  assert.equal(response.status, 200)
-  const stream = read(response)
+  const stream = subscribe(hub, selected)
   try {
-    assert.equal((await stream.next()).type, 'reset')
-    assert.deepEqual(await stream.next(), { type: 'unavailable', cursor: hub.cursor, topics: selected.slice(1) })
-    assert.equal((await stream.next()).type, 'ready')
+    assert.deepEqual((await stream.ack()).added.filter(entry => entry.unavailable).map(entry => entry.topic), selected.slice(1))
     one.chat('web:chat', { content: 'healthy' })
     const healthy = await stream.next()
     assert.equal(healthy.type, 'event')
@@ -206,8 +164,7 @@ test('unavailable catalog projects do not break healthy topics and recover on th
       latest: () => latest,
       query: (_kind, after) => latest > after ? [{ id: latest }] : [],
     })
-    assert.deepEqual(await stream.next(), { type: 'reset', cursor: hub.cursor, reason: 'project-restored' })
-    assert.equal((await stream.next()).type, 'ready')
+    assert.deepEqual(await stream.next(), { type: 'topic-reset', cursor: hub.cursor, reason: 'project-restored', topics: selected.slice(1), unavailable: [] })
     two.chat('web:chat', { content: 'recovered' })
     const recovered = await stream.next()
     assert(recovered.type === 'event' && recovered.topic.projectId === 'two')
@@ -215,14 +172,13 @@ test('unavailable catalog projects do not break healthy topics and recover on th
     const log = await Promise.race([stream.next(), delay(1000).then(() => { throw new Error('Restored telemetry did not start') })])
     assert(log.type === 'event' && log.topic.kind === 'logs')
     two.close()
-    assert.deepEqual(await stream.next(), { type: 'reset', cursor: hub.cursor, reason: 'project-removed' })
-    assert.deepEqual(await stream.next(), { type: 'unavailable', cursor: hub.cursor, topics: selected.slice(1) })
-    assert.equal((await stream.next()).type, 'ready')
+    assert.deepEqual(await stream.next(), { type: 'topic-reset', cursor: hub.cursor, reason: 'project-removed', topics: selected.slice(1), unavailable: selected.slice(1) })
     one.chat('web:chat', { content: 'still healthy' })
     assert.equal((await stream.next()).type, 'event')
     assert.equal(hub.stats.clients, 1)
-    assert.equal(hub.connect([chat('unknown')], new AbortController().signal).status, 404)
-  } finally { await stream.cancel(); hub.close() }
+    stream.subscribe([...selected, chat('unknown')])
+    assert.deepEqual((await stream.ack()).rejected, [chat('unknown')])
+  } finally { stream.close(); hub.close() }
 })
 
 test('I/O uses a project-scoped invalidation topic without media or chat delivery', async () => {
@@ -232,21 +188,21 @@ test('I/O uses a project-scoped invalidation topic without media or chat deliver
   const cursor = hub.cursor
   one.invalidateIo?.('run-one')
   two.invalidateIo?.('run-two')
-  const stream = read(hub.connect([{ kind: 'io', projectId: 'one' }], new AbortController().signal, cursor))
+  const stream = subscribe(hub, [{ kind: 'io', projectId: 'one' }], cursor)
   try {
     const event = await stream.next()
     assert.equal(event.type, 'event')
     if (event.type !== 'event') throw new Error('Expected I/O event')
     assert.deepEqual(event.topic, { kind: 'io', projectId: 'one' })
     assert.deepEqual(event.payload, { event: 'invalidate', runId: 'run-one' })
-    assert.equal((await stream.next()).type, 'ready')
-    const chatStream = read(hub.connect([chat('one')], new AbortController().signal, cursor))
-    assert.equal((await chatStream.next()).type, 'ready')
-    await chatStream.cancel()
-  } finally { await stream.cancel(); hub.close() }
+    assert.equal((await stream.next()).type, 'subscribed')
+    const chatStream = subscribe(hub, [chat('one')], cursor)
+    assert.equal((await chatStream.next()).type, 'subscribed')
+    chatStream.close()
+  } finally { stream.close(); hub.close() }
 })
 
-test('expired, restarted, absent and invalid cursors explicitly reset before ready', async () => {
+test('expired, restarted, absent and invalid cursors give explicit ACK reset reasons', async () => {
   const hub = new RealtimeHub({ journalCount: 2 })
   const publisher = hub.registerProject('one')
   const old = hub.cursor
@@ -254,10 +210,11 @@ test('expired, restarted, absent and invalid cursors explicitly reset before rea
   try {
     assert.equal(hub.stats.journalCount, 2)
     for (const [cursor, reason] of [[old, 'expired'], ['restart:0', 'epoch'], [undefined, 'initial'], ['bad', 'invalid'], [hub.cursor.replace(/:\d+$/, ':999'), 'invalid']] as const) {
-      const stream = read(hub.connect([chat()], new AbortController().signal, cursor))
-      assert.deepEqual(await stream.next(), { type: 'reset', cursor: hub.cursor, reason })
-      assert.deepEqual(await stream.next(), { type: 'ready', cursor: hub.cursor })
-      await stream.cancel()
+      const stream = subscribe(hub, [chat()], cursor)
+      const ack = await stream.ack()
+      assert.equal(ack.cursor, hub.cursor)
+      assert.deepEqual(ack.added, [{ topic: chat(), reason }])
+      stream.close()
     }
   } finally { hub.close() }
 })
@@ -274,30 +231,29 @@ test('journal bounds both count and encoded bytes, including oversized individua
   hub.close()
 })
 
-test('abort, cancellation, shutdown and slow consumers release connections', async () => {
+test('cancellation, shutdown and slow consumers release connections at the UTF-8 queue boundary', async () => {
   const diagnostics: string[] = []
   const hub = new RealtimeHub({ clientBytes: 1024, diagnostic: value => diagnostics.push(value) })
   const publisher = hub.registerProject('one')
-  const abort = new AbortController()
-  const response = hub.connect([chat()], abort.signal)
-  assert.equal(hub.stats.clients, 1)
-  abort.abort()
-  assert.equal(hub.stats.clients, 0)
-  await response.body!.cancel()
-  const slow = hub.connect([chat()], new AbortController().signal)
-  for (let i = 0; i < 20; i++) publisher.chat('web:chat', { text: 'x'.repeat(200) })
+  const slow = subscribe(hub, [chat()])
+  await slow.ack()
+  const payload = { text: '界'.repeat(120) }
+  publisher.chat('web:chat', payload)
+  const event = await slow.next()
+  const size = Buffer.byteLength(JSON.stringify(event))
+  assert.equal(hub.stats.journalBytes, size)
+  slow.bufferedAmount = 1024 - size
+  publisher.chat('web:chat', payload)
+  assert.equal((await slow.next()).type, 'event')
+  slow.bufferedAmount++
+  publisher.chat('web:chat', payload)
+  assert.equal(slow.closeCode, 1006)
   assert.equal(hub.stats.clients, 0)
   assert.deepEqual(diagnostics, ['slow-client-disconnected'])
-  await assert.rejects(slow.body!.getReader().read(), /bounded queue/)
-  const already = new AbortController()
-  already.abort()
-  await hub.connect([chat()], already.signal).body!.cancel()
-  assert.equal(hub.stats.clients, 0)
-  const stream = read(hub.connect([chat()], new AbortController().signal))
-  await stream.next()
-  await stream.next()
+  const stream = subscribe(hub, [chat()])
+  await stream.ack()
   hub.close()
-  assert.equal((await stream.reader.read()).done, true)
+  assert.equal(stream.closeCode, 1012)
   assert.equal(hub.stats.clients, 0)
 })
 
@@ -305,15 +261,13 @@ test('removed project leases cannot publish late events or contaminate replaceme
   const hub = new RealtimeHub()
   const old = hub.registerProject('one')
   const two = hub.registerProject('two')
-  const removed = read(hub.connect([chat()], new AbortController().signal))
-  await removed.next()
-  await removed.next()
+  const removed = subscribe(hub, [chat()])
+  await removed.ack()
   old.chat('web:chat', { content: 'before' })
   await removed.next()
   old.close()
-  assert.deepEqual(await removed.next(), { type: 'reset', cursor: hub.cursor, reason: 'project-removed' })
-  assert.deepEqual(await removed.next(), { type: 'unavailable', cursor: hub.cursor, topics: [chat()] })
-  assert.equal((await removed.reader.read()).done, true)
+  assert.deepEqual(await removed.next(), { type: 'topic-reset', cursor: hub.cursor, reason: 'project-removed', topics: [chat()], unavailable: [chat()] })
+  assert.equal(removed.closeCode, undefined)
   const replacement = hub.registerProject('one')
   const cursor = hub.cursor
   old.chat('web:chat', { content: 'late' })
@@ -321,12 +275,12 @@ test('removed project leases cannot publish late events or contaminate replaceme
   assert.equal(hub.cursor, cursor)
   replacement.chat('web:chat', { content: 'new' })
   two.chat('web:chat', { content: 'two' })
-  const stream = read(hub.connect([chat()], new AbortController().signal, cursor))
+  const stream = subscribe(hub, [chat()], cursor)
   const event = await stream.next()
   assert.equal(event.type, 'event')
   if (event.type === 'event') assert.deepEqual(event.payload, { content: 'new' })
-  assert.equal((await stream.next()).type, 'ready')
-  await stream.cancel()
+  assert.equal((await stream.next()).type, 'subscribed')
+  stream.close()
   hub.close()
 })
 
@@ -345,15 +299,15 @@ test('telemetry tails only requested kinds, share polling, and stop after final 
   await delay(20)
   assert.equal(queries, 0)
   const topic: RealtimeTopic = { kind: 'logs', projectId: 'one' }
-  const a = read(hub.connect([topic], new AbortController().signal))
-  const b = read(hub.connect([topic], new AbortController().signal))
-  await a.next(); await a.next(); await b.next(); await b.next()
+  const a = subscribe(hub, [topic])
+  const b = subscribe(hub, [topic])
+  await a.ack(); await b.ack()
   latest = 2
   const [eventA, eventB] = await Promise.all([a.next(), b.next(), delay(20)])
   assert.deepEqual(eventA, eventB)
   assert.equal(hub.stats.journalCount, 1)
-  await a.cancel()
-  await b.cancel()
+  a.close()
+  b.close()
   const stoppedAt = queries
   await delay(20)
   assert.equal(queries, stoppedAt)
@@ -373,33 +327,30 @@ test('telemetry query failures disconnect affected subscribers and recover with 
     },
   })
   const logs: RealtimeTopic = { kind: 'logs', projectId: 'one' }
-  const a = read(hub.connect([logs], new AbortController().signal))
-  const b = read(hub.connect([logs], new AbortController().signal))
-  const unaffected = read(hub.connect([chat()], new AbortController().signal))
+  const a = subscribe(hub, [logs])
+  const b = subscribe(hub, [logs])
+  const unaffected = subscribe(hub, [chat()])
   try {
-    for (const stream of [a, b, unaffected]) { await stream.next(); await stream.next() }
+    for (const stream of [a, b, unaffected]) { await stream.ack() }
     const cursor = hub.cursor
     fail = true
-    await Promise.all([
-      assert.rejects(a.reader.read(), /telemetry query failed/),
-      assert.rejects(b.reader.read(), /telemetry query failed/),
-      delay(20),
-    ])
+    await delay(20)
+    assert.equal(a.closeCode, 1006)
+    assert.equal(b.closeCode, 1006)
     assert.equal(hub.stats.clients, 1, 'Unrelated chat-only connection remains open')
     assert.deepEqual(diagnostics, ['telemetry-query-failed'], 'Failed tail stops instead of logging forever')
     fail = false
     latest = 1
-    const recovered = read(hub.connect([logs], new AbortController().signal, cursor))
+    const recovered = subscribe(hub, [logs], cursor)
     try {
       assert.notEqual(hub.cursor, cursor, 'restarted telemetry tails establish a fresh replay boundary')
-      assert.deepEqual(await recovered.next(), { type: 'reset', reason: 'expired', cursor: hub.cursor })
-      assert.equal((await recovered.next()).type, 'ready')
+      assert.deepEqual((await recovered.ack()).added, [{ topic: logs, reason: 'expired' }])
       latest = 2
       const [event] = await Promise.all([recovered.next(), delay(20)])
       assert.equal(event.type, 'event')
       if (event.type === 'event') assert.deepEqual(event.payload, { id: 2 })
-    } finally { await recovered.cancel() }
-  } finally { await unaffected.cancel(); hub.close() }
+    } finally { recovered.close() }
+  } finally { unaffected.close(); hub.close() }
 })
 
 test('invalid internal publication topics throw rather than silently losing events', () => {
@@ -428,10 +379,9 @@ test('admission-only send delivers chat output once with no legacy connection an
   })
 
   await channel.start(app)
-  const stream = read(hub.connect([chat()], new AbortController().signal))
+  const stream = subscribe(hub, [chat()])
   try {
-    await stream.next()
-    await stream.next()
+    await stream.ack()
     const response = await app.request('/api/chat/send', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chatId: 'chat', content: 'fixture', stream: false }),
@@ -452,7 +402,7 @@ test('admission-only send delivers chat output once with no legacy connection an
     assert.equal(background.type, 'event')
     if (background.type === 'event') assert.equal((background.payload as { event: string }).event, 'session_message')
   } finally {
-    await stream.cancel()
+    stream.close()
     await channel.stop()
     hub.close()
     bus.stopAll()
@@ -462,28 +412,26 @@ test('admission-only send delivers chat output once with no legacy connection an
 test('observable heartbeat follows readiness without advancing replay sequence', async () => {
   const hub = new RealtimeHub({ heartbeatMs: 5 })
   hub.registerProject('one')
-  const abort = new AbortController()
-  const stream = read(hub.connect([chat()], abort.signal))
+  const stream = subscribe(hub, [chat()])
   try {
-    await stream.next()
-    assert.equal((await stream.next()).type, 'ready')
+    await stream.ack()
     const cursor = hub.cursor
     const [heartbeat] = await Promise.all([stream.next(), delay(10)])
     assert.deepEqual(heartbeat, { type: 'heartbeat', cursor })
     assert.equal(hub.cursor, cursor)
     assert.equal(hub.stats.journalCount, 0)
-    abort.abort()
+    stream.close()
     assert.equal(hub.stats.clients, 0)
-  } finally { await stream.cancel(); hub.close() }
+  } finally { stream.close(); hub.close() }
 })
 
 test('explicit completed, failed and cancelled terminal facts retain input correlation and stop on channel cleanup', async () => {
   const hub = new RealtimeHub()
   const bus = new Bus()
   const channel = new WebChannel(bus, { authorize: () => true, realtime: hub.registerProject('one') })
-  const stream = read(hub.connect([chat()], new AbortController().signal))
+  const stream = subscribe(hub, [chat()])
   try {
-    await stream.next(); await stream.next()
+    await stream.ack()
     for (const status of ['completed', 'failed', 'cancelled'] as const) {
       const fact = {
         sessionId: 'web:chat', turnId: `turn-${status}`, inputId: `request-${status}`,
@@ -506,25 +454,22 @@ test('explicit completed, failed and cancelled terminal facts retain input corre
       status: 'completed', content: '',
     })
     assert.equal(hub.cursor, cursor)
-  } finally { await channel.stop(); await stream.cancel(); hub.close(); bus.stopAll() }
+  } finally { await channel.stop(); stream.close(); hub.close(); bus.stopAll() }
 })
 
-test('HTTP cursor overrides Last-Event-ID and valid header reconnect starts after consumed events', async () => {
+test('per-topic resume cursors replay only unconsumed events on the same socket', async () => {
   const hub = new RealtimeHub()
   const publisher = hub.registerProject('one')
-  const app = new Hono()
-  registerRealtimeRoute(app, hub, () => true)
   const before = hub.cursor
   publisher.chat('web:chat', { content: 'once' })
-  const url = `/api/live?topics=${encodeURIComponent(JSON.stringify([chat()]))}`
+  const socket = subscribe(hub, [chat()], hub.cursor)
   try {
-    const header = read(await app.request(url, { headers: { 'Last-Event-ID': hub.cursor } }))
-    assert.equal((await header.next()).type, 'ready')
-    await header.cancel()
-    const query = read(await app.request(`${url}&cursor=${encodeURIComponent(before)}`, { headers: { 'Last-Event-ID': hub.cursor } }))
-    assert.equal((await query.next()).type, 'event')
-    assert.equal((await query.next()).type, 'ready')
-    await query.cancel()
+    assert.deepEqual((await socket.ack()).added, [{ topic: chat() }])
+    socket.subscribe([])
+    assert.deepEqual((await socket.ack()).removed, [chat()])
+    socket.subscribe([chat()], before)
+    assert.equal((await socket.next()).type, 'event')
+    assert.deepEqual((await socket.ack()).added, [{ topic: chat() }])
   } finally { hub.close() }
 })
 
@@ -538,9 +483,9 @@ test('retired chat streams return an explicit error and background output only u
   assert.equal(legacy.status, 410)
   assert.equal((await legacy.json()).error, 'stream_retired')
   assert.equal(hub.stats.clients, 0)
-  const stream = read(hub.connect([chat()], new AbortController().signal))
+  const stream = subscribe(hub, [chat()])
   try {
-    await stream.next(); await stream.next()
+    await stream.ack()
     bus.emit('message.outbound', { channel: 'web', chatId: 'other', event: 'response', content: 'not subscribed', done: true })
     bus.emit('message.outbound', { channel: 'web', chatId: 'chat', event: 'response', content: 'shared', done: true })
     const event = await stream.next()
@@ -548,7 +493,7 @@ test('retired chat streams return an explicit error and background output only u
     if (event.type === 'event') assert.equal((event.payload as { content: string }).content, 'shared')
     assert.equal(hub.stats.journalCount, 2)
   } finally {
-    await stream.cancel()
+    stream.close()
     await channel.stop()
     hub.close()
   }
@@ -558,12 +503,12 @@ test('resource invalidations are minimal, project isolated, replayable and lease
   const hub = new RealtimeHub()
   const one = hub.registerProject('one'), two = hub.registerProject('two')
   const topic: RealtimeTopic = { kind: 'resources', projectId: 'one' }
-  assert.deepEqual(parseRealtimeTopics(JSON.stringify([topic, topic])), [topic])
+  assert(isRealtimeTopic(topic))
   const cursor = hub.cursor
   two.invalidateResource!('interactions')
   one.invalidateResource!('interactions')
   one.invalidateResource!('service-groups')
-  const stream = read(hub.connect([topic], new AbortController().signal, cursor))
+  const stream = subscribe(hub, [topic], cursor)
   try {
     for (const resource of ['interactions', 'service-groups']) {
       const event = await stream.next()
@@ -572,21 +517,21 @@ test('resource invalidations are minimal, project isolated, replayable and lease
       assert.deepEqual(event.topic, topic)
       assert.deepEqual(event.payload, { event: 'invalidate', resource })
     }
-    assert.equal((await stream.next()).type, 'ready')
+    assert.equal((await stream.next()).type, 'subscribed')
     one.close()
     const closedCursor = hub.cursor
     one.invalidateResource!('interactions')
     assert.equal(hub.cursor, closedCursor)
-  } finally { await stream.cancel(); hub.close() }
+  } finally { stream.close(); hub.close() }
 })
 
 test('automation resource notifications are project scoped and closed publisher leases cannot publish', async () => {
   const hub = new RealtimeHub()
   const one = hub.registerProject('one')
   const two = hub.registerProject('two')
-  const stream = read(hub.connect([{ kind: 'resources', projectId: 'one' }], new AbortController().signal))
+  const stream = subscribe(hub, [{ kind: 'resources', projectId: 'one' }])
   try {
-    await stream.next(); await stream.next()
+    await stream.ack()
     two.invalidateResource?.('automations')
     one.invalidateResource?.('automations')
     const event = await stream.next()
@@ -599,30 +544,31 @@ test('automation resource notifications are project scoped and closed publisher 
     const cursor = hub.cursor
     two.invalidateResource?.('automations')
     assert.equal(hub.cursor, cursor)
-  } finally { await stream.cancel(); hub.close() }
+  } finally { stream.close(); hub.close() }
 })
 
-test('deferred SSE does not read pending leases and shutdown discards unpromoted leases', async () => {
+test('deferred socket does not read pending leases and shutdown discards unpromoted leases', async () => {
   const hub = new RealtimeHub({ deferProjectReady: true })
   let reads = 0
   const register = (id: string) => hub.registerProject(id, undefined, undefined, undefined, undefined, () => { reads++; return undefined })
   register('one')
   const pending = register('two')
-  const stream = read(hub.connect([chat()], new AbortController().signal))
+  const stream = subscribe(hub, [chat()])
   try {
-    assert.equal((await stream.next()).type, 'reset')
-    assert.deepEqual(await stream.next(), { type: 'unavailable', cursor: hub.cursor, topics: [chat()] })
-    assert.equal((await stream.next()).type, 'ready')
+    assert.deepEqual((await stream.ack()).added, [{ topic: chat(), reason: 'initial', unavailable: true }])
     assert.equal(reads, 0)
     const cursor = hub.cursor
     hub.projectReady('one')
-    assert.deepEqual(await stream.next(), { type: 'reset', cursor, reason: 'project-restored' })
-    assert.equal((await stream.next()).type, 'ready')
+    assert.deepEqual(await stream.next(), { type: 'topic-reset', cursor, reason: 'project-restored', topics: [chat()], unavailable: [] })
+    stream.subscribe([])
+    await stream.ack()
+    stream.subscribe([chat()])
+    await stream.ack()
     assert.equal((await stream.next()).type, 'event')
     assert.equal(reads, 1)
   } finally { hub.close() }
   hub.projectReady('two')
   pending.invalidateSessions()
-  assert.equal((await stream.reader.read()).done, true)
+  assert.equal(stream.closeCode, 1012)
   assert.deepEqual(hub.stats, { clients: 0, projects: 0, journalCount: 0, journalBytes: 0 })
 })

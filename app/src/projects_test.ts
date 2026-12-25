@@ -29,7 +29,7 @@ test('central API resolution scopes snapshots and files to projects but shared l
     assert.throws(() => apiUrl(baseA, bad))
   }
   assert.equal(hostBase(baseA), 'http://fixture')
-  assert.equal(apiUrl(hostBase(baseA), '/api/live').pathname, '/api/live')
+  assert.equal(apiUrl(hostBase(baseA), '/api/live/ws').pathname, '/api/live/ws')
   const files = useSessionFiles(baseA)
   assert.equal(new URL(files.rawUrl('web:chat-same', 'a #.pdf')).pathname, '/projects/a/api/sessions/web%3Achat-same/raw')
   const html = files.staticUrl('web:chat-same', 'docs/index.html')

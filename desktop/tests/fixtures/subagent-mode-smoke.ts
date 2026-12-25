@@ -204,7 +204,7 @@ async function runViewport(origin: string, width: number, height: number) {
   sessions.find(item => item.sessionId === nested)!.executionStatus = 'pending'
   sessions.find(item => item.sessionId === reusableCall)!.executionStatus = 'pending'
   const isolated = session.fromPartition(`subagent-mode-${width}`, { cache: false })
-  isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith(`${origin}/`) }))
+  isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !live.allowsRequest(details.url, origin) }))
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   const window = new BrowserWindow({ width, height, show: false, frame: false, useContentSize: true,
     webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } })
@@ -447,6 +447,7 @@ async function runViewport(origin: string, width: number, height: number) {
 async function main() {
   try {
     await app.whenReady()
+    live.attach(server)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
     assert.ok(address && typeof address !== 'string')

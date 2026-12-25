@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { subscribeHub } from '../../testing/live-socket.ts'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Hono } from 'hono'
@@ -359,18 +360,14 @@ test('a failed Project remains explicitly unavailable without taking the shared 
     try {
       assert(hub)
       const unavailable = { kind: 'sessions' as const, projectId: failed.id }
-      const response = hub.connect([{ kind: 'sessions', projectId: 'default' }, unavailable], new AbortController().signal)
-      assert.equal(response.status, 200)
-      const reader = response.body!.getReader()
-      const next = async () => {
-        const result = await reader.read()
-        assert(!result.done)
-        return JSON.parse(new TextDecoder().decode(result.value).match(/^data: (.+)$/m)![1])
-      }
-      assert.equal((await next()).type, 'reset')
-      assert.deepEqual(await next(), { type: 'unavailable', cursor: hub.cursor, topics: [unavailable] })
-      assert.equal((await next()).type, 'ready')
-      await reader.cancel()
+      const available = { kind: 'sessions' as const, projectId: 'default' }
+      const live = subscribeHub(hub, [available, unavailable])
+      assert.equal(live.ack.cursor, hub.cursor)
+      assert.deepEqual(live.ack.added, [
+        { topic: available, reason: 'initial' },
+        { topic: unavailable, reason: 'initial', unavailable: true },
+      ])
+      live.close()
     } finally { await runtime.shutdown() }
   })
 })

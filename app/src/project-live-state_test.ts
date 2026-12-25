@@ -1,3 +1,4 @@
+import { socketFixture } from './live-socket-test-helper.ts'
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createProjectLiveState, createSnapshot } from './project-live-state.ts'
@@ -393,18 +394,10 @@ test('metadata-only invalidations update the graph without rereading activity or
 
 test('real live topic changes reuse project snapshots; transport recovery still refreshes them', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  class Source extends EventTarget {
-    close() {}
-    ready() {
-      this.dispatchEvent(new MessageEvent('realtime', { data: JSON.stringify({
-        type: 'ready', cursor: '00000000-0000-4000-8000-000000000000:0',
-      }) }))
-    }
-  }
-  const sources: Source[] = []
+  const wire = socketFixture()
   const requests: string[] = []
   const client = createLiveClient('http://fixture', {
-    source: () => { const source = new Source(); sources.push(source); return source },
+    ...wire.options,
     heartbeatTimeoutMs: 60_000,
   })
   const store = createProjectLiveState({ client: () => client }, {
@@ -418,7 +411,8 @@ test('real live topic changes reuse project snapshots; transport recovery still 
   const lease = store.acquireProject('http://fixture', 'a')
   async function ready() {
     t.mock.timers.tick(0)
-    sources.at(-1)!.ready()
+    const socket = await wire.open()
+    socket.ack()
     await flush()
     t.mock.timers.tick(50)
     await flush()
@@ -431,13 +425,13 @@ test('real live topic changes reuse project snapshots; transport recovery still 
     event() {}, reset() {},
   })
   await ready()
-  assert.equal(sources.length, 2)
+  assert.equal(wire.sockets.length, 1)
   assert.equal(requests.length, 2, 'adding a chat topic does not reset existing project snapshots')
   chat.close()
-  t.mock.timers.tick(35_000)
+  t.mock.timers.tick(0)
   await ready()
-  assert.equal(requests.length, 2, 'warm topic cleanup does not refresh project snapshots')
-  sources.at(-1)!.dispatchEvent(new Event('error'))
+  assert.equal(requests.length, 2, 'topic removal does not refresh project snapshots')
+  wire.sockets[0].disconnect()
   t.mock.timers.tick(500)
   await ready()
   assert.equal(requests.length, 4, 'actual transport recovery repairs snapshots even without replay events')
@@ -601,7 +595,7 @@ test('shared recovery inventory remains single-owner when chat readiness reads a
 })
 
 
-test('304 activity revalidation preserves newer in-flight SSE overlays and clears old request IDs', async t => {
+test('304 activity revalidation preserves newer in-flight live overlays and clears old request IDs', async t => {
   const f = fixture(t)
   const lease = f.store.acquireProject('http://fixture', 'a')
   await f.tick()

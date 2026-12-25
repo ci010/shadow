@@ -1,7 +1,11 @@
 import { Hono } from 'hono'
 import { getRequestListener } from '@hono/node-server'
-import type { IncomingMessage, ServerResponse } from 'node:http'
-import { RealtimeHub, registerRealtimeRoute, type RealtimePublisher } from '../../../src/realtime/hub.ts'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import type { WebSocket } from 'ws'
+import { gatewayWebSockets, normalizeGatewayUpgradeRequest } from '../../../src/gateway/websocket.ts'
+import { realtimeTopicKey, type RealtimeTopic } from '../../../src/realtime/protocol.ts'
+import type { RealtimeSubscriptionAck } from '../../../src/realtime/subscription.ts'
+import { RealtimeHub, registerRealtimeRoute, REALTIME_SOCKET_PATH, type RealtimePublisher } from '../../../src/realtime/hub.ts'
 
 type Row = { id: number } & Record<string, unknown>
 type ChatPayload = {
@@ -17,11 +21,11 @@ type ChatPayload = {
 /** Real transport and replay journal with disposable, in-memory telemetry. */
 export class LiveFixture {
   readonly rows: Record<'logs' | 'spans', Row[]> = { logs: [], spans: [] }
-  readonly responses = new Set<ServerResponse>()
+  readonly sockets = new Set<WebSocket>()
   readonly resets: string[] = []
   readonly errors: string[] = []
   readonly diagnostics: string[] = []
-  readonly connections: Array<{ topics: string; closed: boolean }> = []
+  readonly connections: Array<{ topics: RealtimeTopic[]; closed: boolean }> = []
   readonly histories = new Map<string, Record<string, unknown>[]>()
   readonly activeRequests = new Map<string, string>()
   private readonly pending = new Map<string, { content: string; timestamp: string }>()
@@ -31,21 +35,70 @@ export class LiveFixture {
   hub!: RealtimeHub
   publisher!: RealtimePublisher
   other!: RealtimePublisher
-  private api!: Hono
-  private readonly listener = getRequestListener(async request => {
-    const result = await this.api.fetch(request)
-    if (!result.body) return result
-    const body = result.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform: (value, controller) => {
-        const reset = new TextDecoder().decode(value).match(/"type":"reset".*"reason":"([^"]+)"/)
-        if (reset) this.resets.push(reset[1])
-        controller.enqueue(value)
-      },
-    }))
-    return new Response(body, { status: result.status, headers: result.headers })
-  })
+  private readonly api = new Hono()
+  private readonly listener = getRequestListener(this.api.fetch)
 
-  constructor() { this.restart() }
+  constructor() {
+    this.restart()
+    this.api.use('*', async (context, next) => {
+      normalizeGatewayUpgradeRequest(context)
+      await next()
+    })
+    // Keep the server and upgrade adapter stable across synthetic Main restarts.
+    registerRealtimeRoute(this.api, {
+      connectSocket: (socket, authorize, owner) => {
+        this.observe(socket)
+        this.hub.connectSocket(socket, authorize, owner)
+      },
+    }, { authorize: () => true, authorizeTopic: () => true })
+  }
+
+  socketUrl = ''
+
+  attach(server: Server) {
+    gatewayWebSockets(this.api).injectWebSocket(server)
+    server.once('listening', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string' || address.address !== '127.0.0.1') throw new Error('Expected loopback fixture')
+      this.socketUrl = `ws://127.0.0.1:${address.port}${REALTIME_SOCKET_PATH}`
+    })
+  }
+
+  allowsRequest(url: string, origin: string) {
+    return url.startsWith(origin + '/') || url === this.socketUrl
+  }
+
+  get activeTopics() {
+    return this.connections.flatMap(connection => connection.closed ? [] : connection.topics)
+  }
+
+  hasChat(sessionId: string) {
+    return this.activeTopics.some(topic => topic.kind === 'chat' && topic.projectId === 'default' && topic.sessionId === sessionId)
+  }
+
+  private observe(socket: WebSocket) {
+    const connection = { topics: [] as RealtimeTopic[], closed: false }
+    this.connections.push(connection)
+    this.sockets.add(socket)
+    socket.once('close', () => { connection.closed = true; this.sockets.delete(socket) })
+    // Inspect real ACKs for reconnect assertions without changing frames or send options.
+    socket.send = new Proxy(socket.send, {
+      apply: (send, target, args) => {
+        const frame = JSON.parse(String(args[0]))
+        if (frame.type === 'subscribed') {
+          // Membership changes only on ACK, not when a client requests a topic.
+          const ack = frame as RealtimeSubscriptionAck
+          const removed = new Set(ack.removed.map(realtimeTopicKey))
+          connection.topics = connection.topics.filter(topic => !removed.has(realtimeTopicKey(topic)))
+          for (const { topic, reason } of ack.added) {
+            connection.topics.push(topic)
+            if (reason) this.resets.push(reason)
+          }
+        } else if (frame.type === 'topic-reset') this.resets.push(frame.reason)
+        return Reflect.apply(send, target, args)
+      },
+    })
+  }
 
   restart() {
     this.hub?.close()
@@ -55,11 +108,9 @@ export class LiveFixture {
       query: (kind, afterId, limit) => this.rows[kind].filter(row => row.id > afterId).slice(0, limit),
     })
     this.other = this.hub.registerProject('other')
-    this.api = new Hono()
-    registerRealtimeRoute(this.api, this.hub, () => true)
   }
 
-  disconnect() { for (const response of this.responses) response.destroy() }
+  disconnect() { for (const socket of this.sockets) socket.terminate() }
 
   close() {
     this.hub.close()
@@ -133,11 +184,7 @@ export class LiveFixture {
       response.end(JSON.stringify(idleIo))
       return true
     }
-    if (url.pathname !== '/api/live') return false
-    const connection = { topics: url.searchParams.get('topics') ?? '', closed: false }
-    this.connections.push(connection)
-    this.responses.add(response)
-    response.once('close', () => { connection.closed = true; this.responses.delete(response) })
+    if (url.pathname !== REALTIME_SOCKET_PATH) return false
     void Promise.resolve(this.listener(request, response)).catch(error => {
       this.errors.push(String(error))
       response.destroy()

@@ -134,12 +134,13 @@ async function click(selector: string): Promise<void> {
 }
 async function main(): Promise<void> {
   await app.whenReady()
+  live.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}`
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => callback({
-    cancel: !details.url.startsWith(origin + '/') && !/^(data:|blob:|devtools:)/.test(details.url),
+    cancel: !live.allowsRequest(details.url, origin) && !/^(data:|blob:|devtools:)/.test(details.url),
   }))
   window = new BrowserWindow({ width: 1440, height: 1000, show: false, webPreferences: {
     offscreen: true, backgroundThrottling: false, preload: join(directory, 'layout-preload.cjs'), additionalArguments: [`--layout-api-base=${origin}`],

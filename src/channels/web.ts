@@ -459,7 +459,7 @@ export class WebChannel extends AbstractChannel {
       }
     })
 
-    // ── POST /api/chat/send — admit a message; output uses /api/live ──
+    // ── POST /api/chat/send — admit a message; output uses /api/live/ws ──
     app.post('/api/chat/send', async (c) => {
       let rawBody: unknown
       try {
@@ -508,7 +508,7 @@ export class WebChannel extends AbstractChannel {
       if (stream === true) {
         return c.json({
           error: 'stream_retired',
-          message: 'Subscribe to /api/live and send without stream:true. No message was submitted.',
+          message: 'Subscribe to /api/live/ws and send without stream:true. No message was submitted.',
         }, 410)
       }
 
@@ -580,7 +580,7 @@ export class WebChannel extends AbstractChannel {
     })
 
     app.get('/api/chat/events', (c) => c.json({
-      error: 'stream_retired', message: 'Subscribe to chat topics through /api/live.',
+      error: 'stream_retired', message: 'Subscribe to chat topics through /api/live/ws.',
     }, 410))
 
     // ── GET /api/chat/session?chatId=<id> — retrieve session context + history ──
@@ -822,7 +822,7 @@ export class WebChannel extends AbstractChannel {
     })
 
     console.info(
-      '[web] Web channel started — POST /api/chat/send, GET /api/chat/session, GET /api/media; realtime via /api/live',
+      '[web] Web channel started — POST /api/chat/send, GET /api/chat/session, GET /api/media; realtime via /api/live/ws',
     )
   }
 

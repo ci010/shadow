@@ -1355,7 +1355,7 @@ function applySessionActivity(
     && (!latestCurrent || latestCurrent.state.phase === 'finished'
       || latestCurrent.state.phase === 'active' && latestCurrent.state.requestId !== identity)) {
     // A different active input confirms the old one ended, even if its
-    // terminal SSE was missed. Never forward its pending Stop to this input.
+    // terminal event was missed. Never forward its pending Stop to this input.
     const error = latestCurrent?.state.error
     latestCurrent?.finish()
     const restored = createChatRequestControl(props.apiBase, () => {}, fetch, activeId, identity)
@@ -3765,7 +3765,7 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
 /** Transient output; persisted history is authoritative after resets and completion. */
 interface StreamState { accumulated: string; timestamp?: string; responseContext?: ResponseContext; media?: string[] }
 
-/** A decoded SSE payload emitted by the web channel. */
+/** A decoded chat event emitted by the web channel. */
 interface StreamPayload {
   event?: 'response' | 'tool_call' | 'tool_result' | 'session_message' | 'turn_finished' | 'command_result'
   receipt?: CommandReceipt

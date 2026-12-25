@@ -211,8 +211,6 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
     if (live && poll) clearTimer()
     if (!live && initialized && !revoked && timer === undefined) timer = setTimeout(fallback, options.fallbackMs ?? 10_000)
   })
-  // SSE and old servers never receive fixed projection topics. They retain the
-  // legacy notification subscription at the domain owner, with HTTP recovery.
   return {
     state: shallowReadonly(state),
     async read() { await first; await resource.read() },

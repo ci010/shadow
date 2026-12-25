@@ -26,12 +26,12 @@ test('first-party roots install per-app stores and shared resource consumers use
   assert.doesNotMatch(source('./components/FoldersSidebar.vue'), /client\.value\.list\(/)
 })
 
-test('EventSource is owned by shared transport, never by a module or component', () => {
+test('WebSocket is owned by shared transport, never by a module or component', () => {
   const scan = (directory: URL) => {
     for (const item of readdirSync(directory, { withFileTypes: true })) {
       if (item.isDirectory()) { if (!['node_modules', '.test-artifacts'].includes(item.name)) scan(new URL(item.name + '/', directory)); continue }
       if (!/\.(?:ts|vue)$/.test(item.name) || /_test\.ts$/.test(item.name) || item.name === 'live-client.ts') continue
-      assert.doesNotMatch(readFileSync(new URL(item.name, directory), 'utf8'), /new EventSource\(/, item.name)
+      assert.doesNotMatch(readFileSync(new URL(item.name, directory), 'utf8'), /new WebSocket\(/, item.name)
     }
   }
   scan(new URL('./stores/', import.meta.url)); scan(new URL('./components/', import.meta.url))

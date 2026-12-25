@@ -22,7 +22,8 @@ async function fixture(t: TestContext) {
   const { root } = await folderFixture(t)
   const main = new Hono(), clientAddresses = new GatewayClientAddressRegistry()
   let addresses = ['127.0.0.1']
-  const options = { configPath: join(root, 'mobile.json'), launchCredential: credential, clientAddresses, main, addresses: () => addresses }
+  const options = { configPath: join(root, 'mobile.json'), launchCredential: credential, clientAddresses, main, addresses: () => addresses,
+    live: { hub: { connectSocket() { assert.fail('Unexpected live connection') } }, authorizeTopic: () => false } }
   const network = new MainMobileNetwork(options)
   t.after(() => network.shutdown())
   registerGatewayRoutes(main, [network.plugin(), app => {

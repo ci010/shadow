@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
-import type { ServerResponse } from 'node:http'
+import { RealtimeHub } from '../../src/realtime/hub.ts'
+import { attachRenderedLive } from './rendered-live-fixture.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
@@ -22,28 +23,22 @@ test('native group navigation and resource events render received-only text with
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const revision = 'fixture'
-  let executableMutations = 0, groupReads = 0, sequence = 0, updated = false
-  const live = new Set<ServerResponse>()
-  t.after(() => { for (const response of live) response.end() })
-  const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'cache'), optimizeDeps: { entries: [], noDiscovery: true }, plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
+  let executableMutations = 0, groupReads = 0, updated = false
+  const hub = new RealtimeHub()
+  const publisher = hub.registerProject('fixture')
+  const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'cache'), optimizeDeps: { include: ['vue', 'vue-router', 'vue-i18n'], entries: [], noDiscovery: true }, plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
     name: 'service-groups-fixture', resolveId: id => id === '/group-fixture.ts' ? '\0group-fixture' : undefined,
-    load(id) { if (id === '\0group-fixture') return `import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h,computed} from 'vue'; import {useLiveTransportStore} from '/src/stores/live.ts'; import {createRouter,createMemoryHistory,useRoute} from 'vue-router'; import Sidebar from '/src/components/FoldersSidebar.vue'; import Chat from '/src/components/ChatWorkspace.vue'; import {useServiceGroups,projectGroupConversations} from '/src/service-groups.ts'; import {setLocalePreference} from '/src/i18n.ts'; window.fixtureLocale=setLocalePreference; import '/src/styles.css'; import 'virtual:uno.css'; const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:sessionId?',name:'chat',component:{render:()=>null}},{path:'/agents',name:'agents',component:{render:()=>null}}]}); const app=createApp({setup(){const route=useRoute();const {groups}=useServiceGroups(()=>({apiBase:location.origin,projectId:'fixture',active:true}));const existing={sessionId:'bot:fixture:bot:qq:group%3Aexisting',projectId:'fixture',channelAddress:{projectId:'fixture',botInstanceId:'bot',platform:'qq',conversationId:'group:existing'},label:'Existing QQ history',title:'Existing QQ history',isDirectChat:false,isCurrent:false,parentSessionId:null,depth:0};return ()=>h('main',{style:'display:flex;height:100vh;overflow:hidden'},[h('aside',{style:'width:270px;flex-shrink:0;border-right:1px solid var(--c-border)'},h(Sidebar,{apiBase:location.origin,projectId:'fixture',projectName:'Fixture Project',grouped:true,sessionsLoading:false,sessionsError:'',bots:[{id:'bot',projectId:'fixture',platform:'qq',displayName:'QQ Service Bot'}],sessions:projectGroupConversations([existing],groups.value,'fixture'),activeSessionId:String(route.params.sessionId||''),collapsed:new Set(),stages:{},onSelect:id=>router.push({name:'chat',params:{sessionId:id}})})),route.params.sessionId?h(Chat,{key:route.params.sessionId,apiBase:location.origin,projectId:'fixture',sessionId:String(route.params.sessionId),visible:true}):h('p','Select a conversation')])}});useLiveTransportStore(app.config.globalProperties.$pinia).pool.observe(statuses=>window.fixtureLiveStatuses=statuses);app.use(router);router.isReady().then(()=>app.mount('#app'));` },
-    configureServer(server) { server.middlewares.use((req, res, next) => {
+    load(id) { if (id === '\0group-fixture') return `import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h,computed} from 'vue'; import {useLiveTransportStore} from '/src/stores/live.ts'; import {createRouter,createMemoryHistory,useRoute} from 'vue-router'; import Sidebar from '/src/components/FoldersSidebar.vue'; import Chat from '/src/components/ChatWorkspace.vue'; import {useServiceGroups,projectGroupConversations} from '/src/service-groups.ts'; import {setLocalePreference} from '/src/i18n.ts'; window.fixtureLocale=setLocalePreference; import '/src/styles.css'; import 'virtual:uno.css'; const router=createRouter({history:createMemoryHistory(),routes:[...['workflows','board','dashboard'].map(page=>({path:'/projects/:projectId/'+page,name:'project-'+page,component:{render:()=>null}})),{path:'/:sessionId?',name:'chat',component:{render:()=>null}},{path:'/agents',name:'agents',component:{render:()=>null}}]}); const app=createApp({setup(){const route=useRoute();const {groups}=useServiceGroups(()=>({apiBase:location.origin,projectId:'fixture',active:true}));const existing={sessionId:'bot:fixture:bot:qq:group%3Aexisting',projectId:'fixture',channelAddress:{projectId:'fixture',botInstanceId:'bot',platform:'qq',conversationId:'group:existing'},label:'Existing QQ history',title:'Existing QQ history',isDirectChat:false,isCurrent:false,parentSessionId:null,depth:0};return ()=>h('main',{style:'display:flex;height:100vh;overflow:hidden'},[h('aside',{style:'width:270px;flex-shrink:0;border-right:1px solid var(--c-border)'},h(Sidebar,{apiBase:location.origin,projectId:'fixture',projectName:'Fixture Project',grouped:true,sessionsLoading:false,sessionsError:'',bots:[{id:'bot',projectId:'fixture',platform:'qq',displayName:'QQ Service Bot'}],sessions:projectGroupConversations([existing],groups.value,'fixture'),activeSessionId:String(route.params.sessionId||''),collapsed:new Set(),stages:{},onSelect:id=>router.push({name:'chat',params:{sessionId:id}})})),route.params.sessionId?h(Chat,{key:route.params.sessionId,apiBase:location.origin,projectId:'fixture',sessionId:String(route.params.sessionId),visible:true}):h('p','Select a conversation')])}});useLiveTransportStore(app.config.globalProperties.$pinia).pool.observe(statuses=>window.fixtureLiveStatuses=statuses);app.use(router);router.isReady().then(()=>app.mount('#app'));` },
+    configureServer(server) {
+      attachRenderedLive(t, server, hub)
+      server.middlewares.use((req, res, next) => {
       const url = new URL(req.url!, 'http://127.0.0.1')
       const json = (body: unknown, status = 200) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
       if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/group-fixture.ts"></script></body></html>'); return }
-      if (url.pathname === '/api/live') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
-        live.add(res); req.on('close', () => live.delete(res))
-        res.write(`event: realtime\ndata: ${JSON.stringify({ type: 'reset', cursor: `fixture:${sequence}`, reason: 'initial' })}\n\n`)
-        res.write(`event: realtime\ndata: ${JSON.stringify({ type: 'ready', cursor: `fixture:${sequence}` })}\n\n`)
-        return
-      }
-      if (url.pathname === '/fixture/stats') { json({ groupReads, live: live.size }); return }
+      if (url.pathname === '/fixture/stats') { json({ groupReads, live: hub.stats.clients }); return }
       if (url.pathname === '/fixture/invalidate') {
         updated = true
-        const frame = { type: 'event', cursor: `fixture:${++sequence}`, topic: { kind: 'resources', projectId: 'fixture' }, payload: { event: 'invalidate', resource: 'service-groups' } }
-        for (const response of live) response.write(`event: realtime\ndata: ${JSON.stringify(frame)}\n\n`)
+        publisher.invalidateResource!('service-groups')
         json({ ok: true }); return
       }
       if (url.pathname === '/api/service-groups') {
@@ -66,6 +61,7 @@ test('native group navigation and resource events render received-only text with
 const assert=require('node:assert/strict');const {app,BrowserWindow}=require('electron');const {setTimeout:delay}=require('node:timers/promises');
 app.setPath('userData',require('node:path').join(process.cwd(),'profile'));app.on('window-all-closed',()=>{});
 (async()=>{await app.whenReady();const win=new BrowserWindow({show:false,width:1120,height:760,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+win.webContents.on('console-message',d=>{if(d.level==='error')console.error(d.message)});
 const run=s=>win.webContents.executeJavaScript(s);const wait=async s=>{for(let i=0;i<240;i++){if(await run('Boolean('+s+')'))return;await delay(50)}throw new Error('Timeout '+s+' '+await run('document.body.innerText'))};
 await win.loadURL(${JSON.stringify(url)});
 await wait('document.querySelectorAll(".session-select").length===2');

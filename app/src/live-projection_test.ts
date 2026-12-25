@@ -52,7 +52,7 @@ test('one real socket negotiates before fixed topics, initial/delta/refresh need
   const hub = new RealtimeHub()
   let runs = [{ id: 'a' }]
   const publisher = hub.registerProject('fixture', undefined, undefined, undefined, () => ({ runs }))
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const sent: any[] = []; let sockets = 0, reads = 0
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}/projects/fixture`, {
@@ -83,7 +83,7 @@ test('an older server is never sent unknown fixed topics and uses bounded HTTP f
   const app = new Hono()
   app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
   const hub = new RealtimeHub({ projectExists: () => true }); const publisher = hub.registerProject('fixture')
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const sent: any[] = []; let reads = 0
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}/projects/fixture`, {
@@ -124,7 +124,7 @@ test('scoped summary/stages and shared explorer/picker catalogs consume authoriz
     if (projection.kind === 'folder-devices') return { devices }
     throw new Error('Unsupported fixture projection')
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const base = `http://127.0.0.1:${server.addr.port}`
   let sockets = 0, requests = 0
@@ -233,7 +233,7 @@ test('shared sidebar catalogs use one authorized socket for initial and changed 
     if (topic.kind === 'service-groups') return { revision: name, agents: [], groups: [] }
     throw new Error('Unsupported')
   })
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: (_request, topic) => topic.projectId === 'fixture' })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: (_request, topic) => topic.projectId === 'fixture' })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   let sockets = 0, reads = 0
   const client = createLiveClient(`http://127.0.0.1:${server.addr.port}/projects/fixture`, { socket(url, protocols) {
@@ -287,7 +287,7 @@ test('an accepted restore with a failed WS projection falls back once; denied re
   const hub = new RealtimeHub({ projectExists: () => true })
   let publisher = hub.registerProject('fixture', undefined, undefined, undefined, () => ({ runs: ['initial'] }))
   let allowed = true, sockets = 0, reads = 0
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: (_request, topic) => topic.kind !== 'io-runs' || allowed })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: (_request, topic) => topic.kind !== 'io-runs' || allowed })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
   const base = `http://127.0.0.1:${server.addr.port}`
   const client = createLiveClient(base, { socket(url, protocols) {

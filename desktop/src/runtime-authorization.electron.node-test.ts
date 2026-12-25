@@ -66,7 +66,7 @@ test('real Electron uses Main HTTP/WS directly and preserves sandboxed previews 
         launchCredentialExemptions:[{method:'GET',path:REALTIME_SOCKET_PATH}],authorizeClient:authorize,
         delegatedViewer:{authorize,hasCredential:r=>r.headers.get('authorization')?.startsWith('ShadowDevice '),
           ownerSignal:r=>authorize(r)?lease.signal:undefined,allowsCrossOrigin:directDeviceUiPath}});
-      registerRealtimeRoute(api,hub,authorize,{authorize,ownerSignal:()=>lease.signal,authorizeTopic:()=>true});
+      registerRealtimeRoute(api,hub,{authorize,ownerSignal:()=>lease.signal,authorizeTopic:()=>true});
       api.get('/api/projects',c=>c.json({projects:[{id:'direct'}]}));
       api.get('/nodes/v1/network',c=>c.json({authorized:authorize(c.req.raw)}));
       api.post('/pair/v1/offers',c=>c.json({authorized:authorize(c.req.raw)}));
