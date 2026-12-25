@@ -3,11 +3,10 @@ import { test } from 'node:test'
 import { installFrontendNetworkLog } from './frontend-network-log.ts'
 
 function fixture(fetcher: typeof fetch) {
-  class Source extends EventTarget { static CONNECTING = 0; constructor(readonly url: string) { super() } close() {} }
-  const target = { location: { href: 'http://fixture.test/' }, fetch: fetcher, EventSource: Source } as unknown as Window & typeof globalThis
+  const target = { location: { href: 'http://fixture.test/' }, fetch: fetcher } as unknown as Window & typeof globalThis
   const messages: string[] = []
   const stop = installFrontendNetworkLog(target, 'http://fixture.test/projects/a/', message => messages.push(message))
-  return { target, messages, stop, Source }
+  return { target, messages, stop }
 }
 
 test('HTTP/network metadata preserve responses and exceptions, omit private data and collector traffic', async () => {
@@ -26,17 +25,20 @@ test('HTTP/network metadata preserve responses and exceptions, omit private data
   stop(); assert.equal(target.fetch, original)
 })
 
-test('EventSource errors cover live stream interruption after connection; native code remains unavailable', () => {
-  const { target, messages, stop, Source } = fixture(async () => new Response())
-  const source = new target.EventSource('/api/live?topics=private')
-  assert.ok(source instanceof Source)
-  source.dispatchEvent(new Event('error'))
-  assert.match(messages[0]!, /API live: EventSource error.*interrupted/)
-  assert.doesNotMatch(messages[0]!, /topics|private/)
+test('live ticket errors retain only HTTP metadata and stop with the logger', async () => {
+  const response = new Response('private ticket', { status: 403 })
+  const original = async () => response
+  const { target, messages, stop } = fixture(original)
+  const wrapped = target.fetch
+  const request = new Request('http://fixture.test/api/live/ws?topics=private', {
+    method: 'POST', headers: { Authorization: 'Bearer private' },
+  })
+  assert.equal(await wrapped(request), response)
+  assert.deepEqual(messages, ['API live: HTTP 403'])
   stop()
-  source.dispatchEvent(new Event('error'))
+  assert.equal(target.fetch, original)
+  await wrapped(request)
   assert.equal(messages.length, 1)
-  assert.equal(target.EventSource, Source)
 })
 
 test('body failure after successful fetch is not intercepted and intentional abort is quiet', async () => {

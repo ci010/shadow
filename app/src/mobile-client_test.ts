@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { createMobileFetch, createMobileSession, isMobileBusinessPath, mobileBootTarget, parseMobileCredentials, validateMainOrigin, type CredentialStore, type MobileCredentials } from './mobile-client.ts'
-import { createFetchEventSource, createSseParser } from './mobile-sse.ts'
 import { mobileResourcePath, validateResourceTicket, vMobileMedia } from './mobile-resources.ts'
 import { createMobileClientContext } from './installation-context.ts'
 import { navigationFor } from './navigation-policy.ts'
@@ -79,7 +78,7 @@ test('fetch adapter preserves Request/init bodies headers and signals; redirects
   assert.equal(calls[0].redirect, 'error')
   caller.abort()
   assert.equal(calls[0].signal.aborted, true)
-  await request('/api/live')
+  await request('/api/live/ws', { method: 'POST' })
   lifetime.abort()
   assert.equal(calls[1].signal.aborted, true)
 })
@@ -229,58 +228,155 @@ test('renewed media tickets preserve playback position and clean metadata listen
   assert.equal(listener, undefined)
 })
 
-test('SSE parser supports split CRLF, multiline frames, comments, and event names', () => {
-  const frames: Array<[string, string]> = []
-  const parse = createSseParser((type, data) => frames.push([type, data]))
-  for (const part of [': heartbeat\r', '\nevent: realtime\r\ndata: one\r', '\ndata: two\r', '\n\r', '\ndata: three\n\n']) parse(part)
-  assert.deepEqual(frames, [['realtime', 'one\ntwo'], ['message', 'three']])
-})
-
-test('fetch SSE closes streaming reader and reports EOF for existing live reconnect logic', async () => {
-  let cancelled = false
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new TextEncoder().encode('event: realtime\ndata: ok\n\n')) },
-    cancel() { cancelled = true },
+test('only bodyless Main host ticket POSTs are authorized; late 401 cannot revoke a resumed lifetime', async () => {
+  let calls = 0
+  const pending = Promise.withResolvers<Response>()
+  let lifetime = new AbortController()
+  const request = createMobileFetch({
+    fetch: async () => { calls++; return pending.promise },
+    credentials: credential, webviewOrigin: 'capacitor://localhost', signal: () => lifetime.signal,
+    unauthorized() { assert.fail('stale auth loss') },
   })
-  const source = createFetchEventSource('https://main.example/api/live', async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }))
-  const data: string[] = []
-  source.addEventListener('realtime', event => data.push((event as MessageEvent).data))
-  await flush()
-  assert.deepEqual(data, ['ok'])
-  source.close()
-  await flush()
-  assert.equal(cancelled, true)
-  const ended = createFetchEventSource('https://main.example/api/live', async () => new Response('', { headers: { 'content-type': 'text/event-stream' } }))
-  let errors = 0
-  ended.addEventListener('error', () => errors++)
-  await flush()
-  assert.equal(errors, 1)
-  ended.close()
+  const url = 'https://main.example/api/live/ws'
+  await assert.rejects(request(url))
+  await assert.rejects(request(url, { method: 'POST', body: '{}' }))
+  for (const path of ['/api/live', '/projects/default/api/live/ws', '/api/live/ws?scope=all',
+    'https://main.example:8443/api/live/ws', 'https://external.example/api/live/ws']) {
+    await assert.rejects(request(path, { method: 'POST' }))
+  }
+  assert.equal(calls, 0)
+  const old = request(url, { method: 'POST' })
+  assert.equal(calls, 1)
+  lifetime.abort()
+  lifetime = new AbortController()
+  pending.resolve(new Response(null, { status: 401 }))
+  await assert.rejects(old, { name: 'AbortError' })
 })
 
-test('live retry clears cursor and reconstructs subscriber history; disposal stops reconnects', async t => {
-  const sources: EventTarget[] = []
-  const urls: string[] = []
-  let closed = 0
+for (const outcome of ['legacy', 'revoked', 'offline', 'late', 404, 405] as const) {
+  test(`live ticket rejection preserves pairing unless GET session confirms revocation: ${outcome}`, async t => {
+    const grant = { ...credential(), version: 2, expiresAt: null }
+    const saved = storage(JSON.stringify(grant))
+    const checks: Request[] = []
+    const pending = Promise.withResolvers<Response>()
+    const session = createMobileSession(saved.store, async (url, init) => {
+      checks.push(new Request(url, init))
+      if (checks.length === 2) {
+        if (outcome === 'revoked') return new Response(null, { status: 401 })
+        if (outcome === 'offline') throw new TypeError('verification offline')
+        if (outcome === 'late') return pending.promise
+      }
+      return Response.json({ version: 2, authenticated: true, expiresAt: null })
+    })
+    t.after(() => session.dispose())
+    await session.load()
+    const request = createMobileFetch({
+      fetch: async () => new Response(null, { status: typeof outcome === 'number' ? outcome : 401 }),
+      credentials: session.credentials, webviewOrigin: 'https://localhost', signal: session.signal,
+      unauthorized: session.unauthorized,
+    })
+    const result = request('/api/live/ws', { method: 'POST' })
+    if (outcome === 'late') {
+      await flush()
+      assert.equal(session.view.value, 'loading')
+      session.setActive(false)
+      assert.equal(checks[1].signal.aborted, true)
+      session.setActive(true)
+      await flush()
+      pending.resolve(new Response(null, { status: 401 }))
+    }
+    await result
+    assert.equal(checks.length, typeof outcome === 'number' ? 1 : outcome === 'late' ? 3 : 2)
+    for (const check of checks) {
+      assert.equal(check.url, grant.origin + '/mobile/v1/session')
+      assert.equal(check.method, 'GET')
+      assert.equal(check.headers.get('authorization'), `Bearer ${grant.accessToken}`)
+    }
+    if (outcome === 'revoked') {
+      assert.equal(session.view.value, 'pairing')
+      assert.equal(saved.get(), null)
+      return
+    }
+    assert.deepEqual(JSON.parse(saved.get()!), grant)
+    assert.equal(saved.writes.includes(null), false)
+    if (outcome === 'late') {
+      assert.equal(session.view.value, 'connected')
+      assert.equal(session.signal().aborted, false)
+    } else {
+      assert.equal(session.view.value, 'error')
+      assert.equal(session.signal().aborted, true)
+      assert.match(session.error.value, outcome === 'offline' ? /Could not verify/ : /Check that Main supports/)
+    }
+  })
+}
+
+test('live retry reauthorizes, clears cursor and reconstructs subscriber history; disposal stops reconnects', async t => {
+  const calls: Request[] = []
+  const sockets: Socket[] = []
   const resets: string[] = []
-  const client = createLiveClient('https://main.example', {
-    source(url) { urls.push(url); const source = new EventTarget(); sources.push(source); return { addEventListener: source.addEventListener.bind(source), close() { closed++ } } },
+  const protocol = 'shadow.live.v1'
+  const proofs: string[] = []
+  const lifetime = new AbortController()
+  const original = globalThis.fetch
+  globalThis.fetch = createMobileFetch({
+    fetch: async input => {
+      calls.push(input as Request)
+      const proof = `ticket.${crypto.randomUUID()}`
+      proofs.push(proof)
+      return Response.json({ protocol, proof })
+    },
+    credentials: credential, webviewOrigin: 'https://localhost', signal: () => lifetime.signal,
+    unauthorized() { assert.fail('unexpected auth loss') },
+  })
+  t.after(() => { globalThis.fetch = original })
+  class Socket extends EventTarget {
+    closed = false
+    sent: string[] = []
+    send(text: string) { this.sent.push(text) }
+    close() { this.closed = true }
+    acknowledge() {
+      this.dispatchEvent(new Event('open'))
+      const { id, subscriptions } = JSON.parse(this.sent[0])
+      assert.equal('cursor' in subscriptions[0], false)
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'subscribed', id,
+        cursor: '00000000-0000-4000-8000-000000000000:1', added: subscriptions, removed: [], rejected: [] }) }))
+    }
+  }
+  const handshakes: Array<[string, string[]]> = []
+  const client = createLiveClient('https://main.example/projects/default/', {
+    socket(url, protocols) {
+      handshakes.push([url, protocols])
+      const socket = new Socket()
+      sockets.push(socket)
+      return socket
+    },
   })
   t.after(() => client.dispose())
   const subscription = client.subscribe({ kind: 'chat', projectId: 'default', sessionId: 'web:chat' }, { event() {}, reset: reason => resets.push(reason) })
   await new Promise(resolve => setTimeout(resolve, 10))
-  sources[0].dispatchEvent(new MessageEvent('realtime', { data: JSON.stringify({ type: 'ready', cursor: '00000000-0000-4000-8000-000000000000:1' }) }))
+  sockets[0].acknowledge()
   assert.deepEqual(resets, ['subscription'])
   client.retry()
+  assert.equal(sockets[0].closed, true)
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(new URL(urls[1]).searchParams.has('cursor'), false)
-  sources[1].dispatchEvent(new MessageEvent('realtime', { data: JSON.stringify({ type: 'ready', cursor: '00000000-0000-4000-8000-000000000000:2' }) }))
+  sockets[1].acknowledge()
   assert.deepEqual(resets, ['subscription', 'subscription'])
-  assert.equal(sources.length, 2)
-  assert.equal(closed, 1)
+  assert.equal(calls.length, 2)
+  for (const request of calls) {
+    assert.equal(request.url, 'https://main.example/api/live/ws')
+    assert.equal(request.method, 'POST')
+    assert.equal(request.body, null)
+    assert.equal(request.headers.get('authorization'), `Bearer ${credential().accessToken}`)
+    assert.equal(request.cache, 'no-store')
+  }
+  assert.deepEqual(handshakes, proofs.map(proof => ['wss://main.example/api/live/ws', [protocol, proof]]))
   subscription.close()
   client.dispose()
-  assert.equal(closed, 2)
+  assert.equal(sockets[1].closed, true)
+  sockets[1].dispatchEvent(new Event('close'))
+  client.retry()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(sockets.length, 2)
 })
 
 test('LAN HTTP requires explicit per-origin opt-in and a numeric private host', async () => {

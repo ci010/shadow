@@ -2,7 +2,11 @@ import type { MobileAuthorizationStore } from './mobile-authorization-store.ts'
 import { validateMobileAuthorizations } from './mobile-authorization-store.ts'
 import { isLanHttpHost } from '../shared/lan-http.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { IncomingMessage } from 'node:http'
 import { Hono } from 'hono'
+import { normalizeGatewayUpgradeRequest } from './websocket.ts'
+import { REALTIME_SOCKET_PATH, registerRealtimeRoute, type RealtimeHub } from '../realtime/hub.ts'
+import type { RealtimeTopic } from '../realtime/protocol.ts'
 import { bodyLimit } from 'hono/body-limit'
 import type { GatewayPlugin } from './types.ts'
 import { GatewayClientAddressRegistry, isLoopbackGatewayRequest, validateLaunchCredential } from './server.ts'
@@ -27,6 +31,11 @@ interface ResourceTicket {
   session: MobileSession
   path: string
   expiresAt: number
+}
+
+export interface MobileRealtime {
+  hub: Pick<RealtimeHub, 'connectSocket'>
+  authorizeTopic(topic: RealtimeTopic): boolean
 }
 
 export interface MobileGatewayConfig {
@@ -57,7 +66,8 @@ export function mobileGatewayConfig(environment: NodeJS.ProcessEnv): MobileGatew
 
 function businessPath(path: string, method: string): boolean {
   const unscoped = path.replace(/^\/projects\/[^/]+(?=\/)/, '')
-  if (/^\/api\/(?:web-auth|mobile|agent-types)(?:\/|$)/.test(unscoped)) return false
+  // Live tickets and upgrades terminate on this listener, never the HTTP bridge.
+  if (/^\/api\/(?:web-auth|mobile|agent-types|live)(?:\/|$)/.test(unscoped)) return false
   if (/^\/api(?:\/|$)/.test(unscoped)) return true
   if (method !== 'GET' && method !== 'HEAD') return false
   return /^\/(?:host\/)?v1\/query(?:\/|$)/.test(unscoped)
@@ -188,12 +198,25 @@ export class MobileAccess {
     }
   }
 
-  createGateway(main: Hono): Hono {
+  createGateway(main: Hono, live?: MobileRealtime): Hono {
     const app = new Hono()
     app.use('*', async (c, next) => {
       c.header('Cache-Control', 'no-store')
       c.header('Referrer-Policy', 'no-referrer')
       c.header('X-Content-Type-Options', 'nosniff')
+      // The node-ws adapter dispatches directly to Hono, outside serveGateway's
+      // HTTP address capture. Bind the audience and peer to the actual socket.
+      const upgrade = c.req.header('Upgrade')
+      if (upgrade) {
+        const incoming: unknown = typeof c.env === 'object' && c.env !== null && 'incoming' in c.env ? c.env.incoming : undefined
+        if (!live || upgrade.toLowerCase() !== 'websocket' || c.req.method !== 'GET'
+          || c.req.path !== REALTIME_SOCKET_PATH || !(incoming instanceof IncomingMessage)
+          || !incoming.socket.remoteAddress || c.req.header('Authorization') || c.req.header('Cookie')) {
+          return c.json({ error: 'mobile_upgrade_not_allowed' }, 400)
+        }
+        normalizeGatewayUpgradeRequest(c)
+        this.options.clientAddresses.capture(c.req.raw, { transport: 'tcp', hostname: incoming.socket.remoteAddress })
+      }
       // HTTPS uses a loopback TLS proxy; explicit LAN HTTP also accepts private numeric TCP peers.
       const peer = this.options.clientAddresses.resolve(c.req.raw)
       const host = peer.slice(4).replace(/^::ffff:/, '')
@@ -201,9 +224,11 @@ export class MobileAccess {
       if (!lanPeer && !['tcp:127.0.0.1', 'tcp:::1', 'tcp:::ffff:127.0.0.1'].includes(peer)) {
         return c.json({ error: 'loopback_proxy_required' }, 403)
       }
-      if (c.req.header('Upgrade')) return c.json({ error: 'mobile_websocket_not_supported' }, 400)
       const origin = c.req.header('Origin')
       if (origin && !NATIVE_ORIGINS.has(origin)) return c.json({ error: 'origin_not_allowed' }, 403)
+      if (c.req.path === REALTIME_SOCKET_PATH && (!origin || new URL(c.req.url).search)) {
+        return c.json({ error: 'invalid_mobile_live_request' }, 403)
+      }
       if (origin) {
         c.header('Access-Control-Allow-Origin', origin)
         c.header('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, ETag')
@@ -232,6 +257,26 @@ export class MobileAccess {
         c.header('Vary', 'Origin')
       }
     })
+    if (live) {
+      // Separate ticket store per phone listener. Only the authenticated POST
+      // sees the bearer; the hub gets a credential-free, revocable principal.
+      const owners = new WeakMap<Request, AbortSignal>()
+      app.post(REALTIME_SOCKET_PATH, async (c, next) => {
+        const session = this.sessions.get(digest(bearer(c.req.raw)))
+        // Existing short-lived grants must first renew via /mobile/v1/session.
+        if (!session || session.expiresAt !== null) return c.json({ error: 'unauthorized' }, 401)
+        const owner = new Request(c.req.url, { method: 'POST', headers: { Origin: c.req.header('Origin')! } })
+        owners.set(owner, session.controller.signal)
+        c.req.raw = owner
+        await next()
+      })
+      registerRealtimeRoute(app, live.hub, {
+        allowDirect: false,
+        authorize: request => owners.get(request)?.aborted === false,
+        ownerSignal: request => owners.get(request),
+        authorizeTopic: (request, topic) => owners.get(request)?.aborted === false && live.authorizeTopic(topic),
+      })
+    }
     app.use('/mobile/v1/*', bodyLimit({ maxSize: 8192, onError: c => c.json({ error: 'body_too_large' }, 413) }))
     app.post('/mobile/v1/pair', async c => {
       if (this.now() - this.attemptWindow >= 60_000) { this.attemptWindow = this.now(); this.attempts = 0 }

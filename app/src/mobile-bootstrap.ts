@@ -8,8 +8,8 @@ import router from './router.ts'
 import { createInstallationContextProvider } from './composables/useInstallationContext.ts'
 import { createMobileClientContext } from './installation-context.ts'
 import { createMobileSession, createMobileFetch, mobileBootTarget, mobileSessionKey, type CredentialStore } from './mobile-client.ts'
-import { installMobileLiveSource } from './live-client.ts'
-import { createFetchEventSource } from './mobile-sse.ts'
+import { createLiveClient } from './live-client.ts'
+import { createLiveClientPool, liveTransportKey } from './stores/live.ts'
 import { installMobileCaptureRestriction } from './io/mobile-policy.ts'
 import { t, i18n, type MessageKey } from './i18n.ts'
 import LanguageSelector from './components/LanguageSelector.vue'
@@ -37,14 +37,35 @@ export async function startMobileClient() {
     webviewOrigin: `${location.protocol}//${location.host}`, signal: session.signal, unauthorized: session.unauthorized,
   })
   globalThis.fetch = adapter
-  const restoreLive = installMobileLiveSource(url => createFetchEventSource(url, adapter))
   const removeGuard = router.beforeEach(to => to.name === 'nodes' ? { name: 'chat', params: { projectId: 'default' } } : true)
   const root = document.querySelector('#app')!
   const chatRoot = document.createElement('div')
   const connectionRoot = document.createElement('div')
   chatRoot.style.height = '100%'
   root.replaceChildren(chatRoot, connectionRoot)
-  let chat: VueApp | undefined
+  // A mobile root has exactly one authorized host. The shared client still
+  // owns tickets, retries and subscriptions; the root owns its lifetime.
+  const mountChat = () => {
+    const { origin, accessToken } = session.credentials()!
+    let client: ReturnType<typeof createLiveClient> | undefined
+    const pool = createLiveClientPool((host, options) => {
+      if (host !== origin) throw new Error(t('This operation is not available to the mobile client.'))
+      client = createLiveClient(host, options)
+      if (session.signal().aborted) client.suspend()
+      return client
+    })
+    const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(origin)))
+    app.provide(liveTransportKey, pool)
+    app.onUnmount(() => pool.dispose())
+    app.use(i18n).provide(mobileSessionKey, session).mount(chatRoot)
+    return {
+      matches: () => session.credentials()?.origin === origin && session.credentials()?.accessToken === accessToken,
+      suspend: () => client?.suspend(),
+      resume: () => client?.resume(),
+      unmount: () => app.unmount(),
+    }
+  }
+  let chat: ReturnType<typeof mountChat> | undefined
   let connection: VueApp | undefined
   // Vue teleports (popovers/previews) live outside chatRoot. Hide those too
   // during retained suspension so they cannot expose or operate the old chat.
@@ -65,13 +86,13 @@ export async function startMobileClient() {
     chatRoot.inert = !connected
     if (!connected && session.preserveChat.value) document.body.dataset.mobileChatSuspended = ''
     else delete document.body.dataset.mobileChatSuspended
-    if (!connected && !session.preserveChat.value) { chat?.unmount(); chat = undefined }
+    if (chat && (!chat.matches() || (!connected && !session.preserveChat.value))) {
+      chat.unmount(); chat = undefined
+    } else if (!connected) chat?.suspend()
     if (connected) {
       connection?.unmount(); connection = undefined
-      if (!chat) {
-        chat = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(session.origin.value)))
-        chat.use(i18n).provide(mobileSessionKey, session).mount(chatRoot)
-      }
+      if (chat) chat.resume()
+      else chat = mountChat()
     } else if (!connection) {
       connection = createApp(MobileConnection, { session })
       connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
@@ -92,7 +113,6 @@ export async function startMobileClient() {
     removeListener = undefined
     removeGuard()
     if (globalThis.fetch === adapter) globalThis.fetch = originalFetch
-    restoreLive()
     restoreCapture()
     unavailable('Native app lifecycle support is unavailable. Reinstall the native client; no browser fallback was enabled.')
   }
@@ -101,7 +121,6 @@ export async function startMobileClient() {
     mounted?.unmount()
     session.dispose()
     void removeListener?.().catch(() => {})
-    restoreLive()
     restoreCapture()
     removeGuard()
     if (globalThis.fetch === adapter) globalThis.fetch = originalFetch

@@ -1,5 +1,5 @@
 import type { ProjectionTopic, ProjectionSnapshot } from './projection-wire.ts'
-import { isRealtimeTopic, realtimeTopicKey, REALTIME_MAX_TOPICS, REALTIME_MAX_TOPICS_BYTES, type RealtimeEnvelope, type RealtimeTopic } from './protocol.ts'
+import { isRealtimeTopic, realtimeTopicKey, REALTIME_MAX_TOPICS, REALTIME_MAX_TOPICS_BYTES, type RealtimeResetReason, type RealtimeTopic } from './protocol.ts'
 
 export const REALTIME_SUBSCRIBE_BYTES = REALTIME_MAX_TOPICS_BYTES * 2
 export type RealtimeSubscription = { topic: RealtimeTopic; cursor?: string; conversation?: true; snapshot?: true }
@@ -7,8 +7,11 @@ export type RealtimeSubscriptionCommand = { type: 'subscribe'; id: number; subsc
 export function parseRealtimeSocketCommand(text: string) {
   if (Buffer.byteLength(text) > REALTIME_SUBSCRIBE_BYTES) throw new TypeError('Subscription frame too large')
   const value: unknown = JSON.parse(text)
-  if (!record(value) || value.type !== 'openConversation') return parseRealtimeSubscription(text)
-  const command = parseRealtimeSubscription(JSON.stringify({ ...value, type: 'subscribe' }))
+  if (!record(value)) throw new TypeError('Invalid command')
+  if (value.type === 'presence') return { report: value.report, projectId: value.projectId }
+  if (value.type !== 'subscribe' && value.type !== 'openConversation') throw new TypeError('Invalid command')
+  const command = parseRealtimeSubscription(value)
+  if (value.type === 'subscribe') return command
   const selected = new Set(command.subscriptions.map(entry => realtimeTopicKey(entry.topic)))
   if (!Array.isArray(value.conversations) || !value.conversations.length || value.conversations.length > selected.size ||
     !value.conversations.every(topic => isRealtimeTopic(topic) && topic.kind === 'chat' && selected.has(realtimeTopicKey(topic)))) {
@@ -27,7 +30,7 @@ export type RealtimeSubscriptionAck = {
   type: 'subscribed'; id: number; cursor: string
   added: Array<{
     topic: RealtimeTopic
-    reason?: Extract<RealtimeEnvelope, { type: 'reset' }>['reason']
+    reason?: RealtimeResetReason
     unavailable?: true
   }>
   projectionSnapshots?: true
@@ -42,10 +45,8 @@ export type RealtimeSubscriptionAck = {
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-export function parseRealtimeSubscription(text: string): { id: number; subscriptions: RealtimeSubscription[] } {
-  if (Buffer.byteLength(text) > REALTIME_SUBSCRIBE_BYTES) throw new TypeError('Subscription frame too large')
-  const value: unknown = JSON.parse(text)
-  if (!record(value) || value.type !== 'subscribe' || typeof value.id !== 'number' ||
+function parseRealtimeSubscription(value: Record<string, unknown>): { id: number; subscriptions: RealtimeSubscription[] } {
+  if (typeof value.id !== 'number' ||
     !Number.isSafeInteger(value.id) || value.id < 0 || !Array.isArray(value.subscriptions) ||
     value.subscriptions.length > REALTIME_MAX_TOPICS) throw new TypeError('Invalid subscription frame')
   const subscriptions: RealtimeSubscription[] = []

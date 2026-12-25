@@ -104,7 +104,7 @@ test('failed close preserves truthful retry state but destroys private drafts; D
   assert.doesNotMatch(view.text(), /Private Bot connection/)
 })
 
-test('expiry unmounts private form without waiting for an SSE event or sending a save', async t => {
+test('expiry unmounts private form without waiting for a live event or sending a save', async t => {
   const { view, calls } = harness(t, invitation({ expiresAt: Date.now() + 1000 }))
   await settleBotUi(); await view.select(0, 'qq'); await view.select(1, 'connection:qq-bot'); view.input('secret', 'synthetic-secret')
   await new Promise(resolve => setTimeout(resolve, 1100)); await settleBotUi()

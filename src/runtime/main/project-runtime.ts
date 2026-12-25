@@ -486,7 +486,10 @@ export async function createProjectRuntime(
   const app = new Hono()
   app.use('*', (_c, next) => scope.run(next))
   app.use('*', requestDiagnostic())
-  if (!dependencies.realtimeHub) registerRealtimeRoute(app, realtimeHub, dependencies.authorize)
+  if (!dependencies.realtimeHub) registerRealtimeRoute(app, realtimeHub, {
+    authorize: dependencies.authorize,
+    authorizeTopic: (_request, topic) => topic.kind === 'projects' || topic.projectId === project.id,
+  })
   const evalBridge = new EvalBridgeRuntime({ projectId: project.id, scope })
   cleanup.push(() => evalBridge.shutdown())
   const folderRegistry = new FolderRegistry(resolve(workspace), { projectId: project.id, catalog: dependencies.catalog })

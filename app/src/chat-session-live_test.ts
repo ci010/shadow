@@ -472,7 +472,7 @@ test('sessions invalidation refreshes mounted chat graph and metadata-only call 
   assert.ok(f.subscriptions.every(subscription => subscription.closed))
 })
 
-test('admin uses the ordinary writable chat and SSE-discovered topics navigate independently', async t => {
+test('admin uses the ordinary writable chat and live-discovered topics navigate independently', async t => {
   const f = fixture(t)
   const a = f.mount('a', 'web:chat-admin')
   const b = f.mount('b', 'web:chat-admin')

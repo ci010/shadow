@@ -9,7 +9,7 @@ import { createSessionInventoryReader } from '../sessions/routes.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { projectionBaseline } from './projections.ts'
 import { isRealtimeTopic, realtimeTopicKey, type RealtimeSessionChange } from './protocol.ts'
-import { parseRealtimeSubscription } from './subscription.ts'
+import { parseRealtimeSocketCommand } from './subscription.ts'
 import { projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 
 class Socket extends EventEmitter {
@@ -52,7 +52,8 @@ test('fixed scoped projection topics validate, isolate keys and reject arbitrary
   for (const topic of [{ ...summary, scope: 'other' }, { ...nodes, path: '/api/config' }, { kind: 'get', projectId: 'fixture' }]) {
     assert.equal(isRealtimeTopic(topic), false)
   }
-  assert.equal(parseRealtimeSubscription(JSON.stringify({ type: 'subscribe', id: 1, subscriptions: [{ topic: summary, snapshot: true }] })).subscriptions[0].snapshot, true)
+  const command = parseRealtimeSocketCommand(JSON.stringify({ type: 'subscribe', id: 1, subscriptions: [{ topic: summary, snapshot: true }] }))
+  assert('subscriptions' in command && command.subscriptions[0].snapshot)
 })
 
 test('summary and io produce revisioned keyed upsert/remove; unchanged rows are omitted', () => {

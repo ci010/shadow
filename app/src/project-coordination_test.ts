@@ -31,7 +31,7 @@ test('ordinary Web sessions are listed with durable conversations and generated 
   assert.ok(isDirectConversation('web:chat-admin'))
   assert.equal(isDirectConversation('web:chat-admin', 'task'), false)
   assert.equal(isDirectConversation('task'), false)
-  assert.deepEqual(parseSessionGraph(structuredClone(graph)), sessions, 'SSE list refresh preserves metadata and navigation')
+  assert.deepEqual(parseSessionGraph(structuredClone(graph)), sessions, 'live list refresh preserves metadata and navigation')
 })
 
 test('topic details validate wire metadata and retain unknown historical fields as absent', () => {

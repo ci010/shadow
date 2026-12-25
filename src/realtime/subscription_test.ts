@@ -7,7 +7,7 @@ import { serveGateway } from '../gateway/server.ts'
 import { normalizeGatewayUpgradeRequest } from '../gateway/websocket.ts'
 import { RealtimeHub, registerRealtimeRoute } from './hub.ts'
 import type { RealtimeTopic } from './protocol.ts'
-import { parseRealtimeSubscription, REALTIME_SUBSCRIBE_BYTES } from './subscription.ts'
+import { parseRealtimeSocketCommand, REALTIME_SUBSCRIBE_BYTES } from './subscription.ts'
 
 test('real live socket switches chat independently, authorizes each topic and resumes or requests a snapshot', { timeout: 5000 }, async () => {
   const hub = new RealtimeHub({ journalCount: 3, heartbeatMs: 60_000 })
@@ -20,7 +20,8 @@ test('real live socket switches chat independently, authorizes each topic and re
   const next = { ...first, sessionId: 'next' }
   const denied = { ...first, projectId: 'other' }
   const checks: RealtimeTopic[] = []
-  registerRealtimeRoute(app, hub, authorize, {
+  registerRealtimeRoute(app, hub, {
+    allowDirect: true,
     authorize,
     authorizeTopic: (request, topic) => { checks.push(topic); return authorize(request) && topic.projectId !== 'other' },
   })
@@ -79,10 +80,10 @@ test('real live socket switches chat independently, authorizes each topic and re
 
 test('subscription commands reject malformed input, duplicates and oversized frames', () => {
   const topic = { kind: 'projects' }
-  assert.throws(() => parseRealtimeSubscription('x'.repeat(REALTIME_SUBSCRIBE_BYTES + 1)), /too large/)
-  assert.throws(() => parseRealtimeSubscription(JSON.stringify({ type: 'subscribe', id: -1, subscriptions: [] })))
-  assert.throws(() => parseRealtimeSubscription(JSON.stringify({ type: 'subscribe', id: 0, subscriptions: [{ topic }, { topic }] })), /Duplicate/)
-  assert.throws(() => parseRealtimeSubscription(JSON.stringify({ type: 'subscribe', id: 0, subscriptions: [{ topic, cursor: 12 }] })))
+  assert.throws(() => parseRealtimeSocketCommand('x'.repeat(REALTIME_SUBSCRIBE_BYTES + 1)), /too large/)
+  assert.throws(() => parseRealtimeSocketCommand(JSON.stringify({ type: 'subscribe', id: -1, subscriptions: [] })))
+  assert.throws(() => parseRealtimeSocketCommand(JSON.stringify({ type: 'subscribe', id: 0, subscriptions: [{ topic }, { topic }] })), /Duplicate/)
+  assert.throws(() => parseRealtimeSocketCommand(JSON.stringify({ type: 'subscribe', id: 0, subscriptions: [{ topic, cursor: 12 }] })))
 })
 
 test('upgrade tickets are single-use, origin-bound and revoked with their browser session', { timeout: 5000 }, async () => {
@@ -94,7 +95,7 @@ test('upgrade tickets are single-use, origin-bound and revoked with their browse
   hub.registerProject('main', undefined, undefined, (report, request) => received.resolve({ report, request }))
   hub.registerProject('other', undefined, undefined, () => received.reject(new Error('denied topic')))
   app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
-  registerRealtimeRoute(app, hub, () => false, {
+  registerRealtimeRoute(app, hub, {
     authorize: request => request.headers.get('authorization') === 'Bearer fixture',
     ownerSignal: request => { ticketRequest = request; return owner.signal }, authorizeTopic: (_, topic) => topic.projectId === 'main',
   })
@@ -162,7 +163,7 @@ test('dirty projection churn degrades an active topic without dropping chat, the
     return { runs: [{ id }] }
   })
   const app = new Hono()
-  registerRealtimeRoute(app, hub, () => true, { authorize: () => true, authorizeTopic: () => true })
+  registerRealtimeRoute(app, hub, { allowDirect: true, authorize: () => true, authorizeTopic: () => true })
   const server = serveGateway(app, { host: '127.0.0.1', port: 0 })
   let socket: WebSocket | undefined
   try {

@@ -4,7 +4,7 @@ import { apiUrl } from './api-url.ts'
 
 export type ChatRequestPhase = 'preparing' | 'submitting' | 'active' | 'finished'
 
-/** Keep cancellation independent of the selected conversation and its SSE reader. */
+/** Keep cancellation independent of the selected conversation and its live subscription. */
 export function createChatRequestControl(
   apiBase: string,
   abortPreparation: () => void,

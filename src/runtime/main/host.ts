@@ -143,7 +143,11 @@ export async function startProjectHost(
   cleanup.push(closeTelemetry)
   const clientAddresses = new GatewayClientAddressRegistry()
   const launchCredential = resolveLaunchCredential(options.gateway?.launchCredential, process.env.GATEWAY_LAUNCH_CREDENTIAL, process.env.WINDOWS_USE_LAUNCH_TOKEN)
+  const deletions = new Set<string>()
+  const authorizeLiveTopic = (topic: RealtimeTopic) => topic.kind === 'projects' ||
+    (!!catalog.get(topic.projectId) && !deletions.has(topic.projectId) && !catalog.isDeleting(topic.projectId))
   const mobileAccess = new MainMobileNetwork({
+    live: { hub: realtimeHub, authorizeTopic: authorizeLiveTopic },
     configPath: resolve(appPaths.devices, 'mobile-network.v1.json'),
     launchCredential: launchCredential ?? '', clientAddresses, main: app,
     environment: mobileGatewayConfig(process.env),
@@ -191,7 +195,6 @@ export async function startProjectHost(
   }
   const stores = new Map<string, ProjectConfigStore>()
   const starts = new Map<string, Promise<void>>()
-  const deletions = new Set<string>()
   let stopping = false
   const maintenance = new StartupMaintenanceQueue(scope => !stopping && scopes.get(scope.projectId) === scope
     && runtimes.has(scope.projectId) && !catalog.isDeleting(scope.projectId))
@@ -225,8 +228,6 @@ export async function startProjectHost(
     clientKey: request => clientAddresses.resolve(request),
   }))
   cleanup.push(() => mainCluster.closeNodeConnections())
-  const authorizeLiveTopic = (topic: RealtimeTopic) => topic.kind === 'projects' ||
-    (!!catalog.get(topic.projectId) && !deletions.has(topic.projectId) && !catalog.isDeleting(topic.projectId))
   const network = deviceNetwork = new MainDeviceNetwork({
     sharedGateway: app,
     sharedPort: options.gateway?.port ?? Number(process.env.GATEWAY_PORT ?? process.env.REST_API_PORT ?? 3124),
@@ -386,11 +387,12 @@ export async function startProjectHost(
     return () => {}
   })
   cleanup.push(stopInbox)
-  registerRealtimeRoute(app, realtimeHub, authorize, {
+  registerRealtimeRoute(app, realtimeHub, {
+    allowDirect: true,
     authorize: request => !!directUi?.authorize(request) || authorizeOwner(request),
     ownerSignal: request => directUi?.ownerSignal(request),
     authorizeTopic: (request, topic) => authorizeLiveTopic(topic) &&
-      (!!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
+      (!!directUi?.authorize(request) || liveOwners.has(request)),
   })
   app.get('/api/taskbar-activity', async c => {
     c.header('Cache-Control', 'no-store')

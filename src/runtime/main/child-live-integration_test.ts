@@ -130,7 +130,11 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
         // Persist two sessions without calling the fixture's unused model, and
         // wait on the same socket for each command to finish before opening it.
         live.send(JSON.stringify({ type: 'subscribe', id: 0, subscriptions: [firstChat, nextChat].map(topic => ({ topic })) }))
-        assert.equal((await receive()).id, 0)
+        const subscribed = await receive()
+        assert.equal(subscribed.type, 'subscribed')
+        assert.equal(subscribed.id, 0)
+        assert.deepEqual(subscribed.added.map((entry: { topic: object }) => entry.topic), [firstChat, nextChat])
+        assert.deepEqual(subscribed.rejected, [])
         for (const id of [chatId, nextChatId]) {
           const seed = await childRequest('/projects/default/api/chat/send', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: id, content: '/help', stream: false }),
@@ -194,6 +198,9 @@ test('Child opens the shared Main live WebSocket directly; disable/re-enable and
         const secondSocket = new WebSocket(wsUrl, [secondTicket.protocol, secondTicket.proof], { origin: viteOrigin, handshakeTimeout: 5000 })
         try {
           await once(secondSocket, 'open')
+          const ack = once(secondSocket, 'message', { signal: AbortSignal.timeout(4000) })
+          secondSocket.send(JSON.stringify({ type: 'subscribe', id: 1, subscriptions: [{ topic: projectsTopic }] }))
+          assert.deepEqual(JSON.parse(String((await ack)[0])).added, [{ topic: projectsTopic, reason: 'initial' }])
           const revoked = once(secondSocket, 'close', { signal: AbortSignal.timeout(4000) })
           assert.equal((await fetch(mainBase + revokePath, { method: 'POST', headers: ownerHeaders })).status, 200)
           await revoked

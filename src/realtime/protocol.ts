@@ -24,9 +24,9 @@ export type RealtimeTopic =
 
 export type RealtimeEnvelope =
   | { type: 'event'; cursor: string; topic: RealtimeTopic; payload: unknown; requestId?: string }
-  | { type: 'ready' | 'heartbeat'; cursor: string }
-  | { type: 'unavailable'; cursor: string; topics: RealtimeTopic[] }
-  | { type: 'reset'; cursor: string; reason: 'initial' | 'expired' | 'epoch' | 'invalid' | 'project-removed' | 'project-restored' }
+  | { type: 'heartbeat'; cursor: string }
+
+export type RealtimeResetReason = 'initial' | 'expired' | 'epoch' | 'invalid' | 'project-removed' | 'project-restored'
 
 export const REALTIME_MAX_TOPICS = 128
 export const REALTIME_MAX_TOPICS_BYTES = 32 * 1024
@@ -65,17 +65,6 @@ export function realtimeTopicKey(topic: RealtimeTopic): string {
   return JSON.stringify([topic.projectId, topic.kind, topic.kind === 'chat' ? topic.sessionId : topic.kind === 'session-summary' ? topic.scope : ''])
 }
 
-export function parseRealtimeTopics(input: string | undefined): RealtimeTopic[] {
-  if (input === undefined || new TextEncoder().encode(input).byteLength > REALTIME_MAX_TOPICS_BYTES) {
-    throw new TypeError('topics must be a JSON array of at most 32 KiB')
-  }
-  const value: unknown = JSON.parse(input)
-  if (!Array.isArray(value) || value.length > REALTIME_MAX_TOPICS || !value.every(isRealtimeTopic)) {
-    throw new TypeError('Invalid realtime topics (maximum 128)')
-  }
-  return [...new Map(value.map(topic => [realtimeTopicKey(topic), topic])).values()]
-}
-
 export function isRealtimeCursor(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 128) return false
   const match = /^([A-Za-z0-9-]{1,64}):(0|[1-9]\d*)$/.exec(value)
@@ -84,10 +73,7 @@ export function isRealtimeCursor(value: unknown): value is string {
 
 export function isRealtimeEnvelope(value: unknown): value is RealtimeEnvelope {
   if (!record(value) || !isRealtimeCursor(value.cursor)) return false
-  if (value.type === 'ready' || value.type === 'heartbeat') return true
-  if (value.type === 'unavailable') return Array.isArray(value.topics) && value.topics.length <= REALTIME_MAX_TOPICS
-    && value.topics.every(isRealtimeTopic) && new TextEncoder().encode(JSON.stringify(value.topics)).byteLength <= REALTIME_MAX_TOPICS_BYTES
-  if (value.type === 'reset') return ['initial', 'expired', 'epoch', 'invalid', 'project-removed', 'project-restored'].includes(value.reason as string)
+  if (value.type === 'heartbeat') return true
   return value.type === 'event' && isRealtimeTopic(value.topic) && 'payload' in value &&
     (value.requestId === undefined || identifier(value.requestId, 512))
 }

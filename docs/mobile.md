@@ -66,9 +66,7 @@ private VPN with HTTPS for personal deployments. A minimal Caddy site is:
 
 ```caddyfile
 shadow.example.com {
-    reverse_proxy 127.0.0.1:3125 {
-        flush_interval -1
-    }
+    reverse_proxy 127.0.0.1:3125
 }
 ```
 
@@ -80,7 +78,12 @@ the mobile endpoint. Do not set the upstream listener to a public interface.
 Do not enable request-body, authorization-header, or query-string logging on
 the proxy: resource URLs contain short-lived read tickets.
 
-Proxy buffering/timeouts must permit SSE. Use trusted TLS end to end between
+Forward both authenticated `POST /api/live/ws` and long-lived WSS upgrades on
+that path to the same phone listener. Preserve the public `Host`, native
+`Origin`, `Sec-WebSocket-Protocol` offers and selection, and WebSocket
+`Upgrade`/`Connection` semantics. Allow CORS preflight and keep connections
+open across idle periods. Do not log the subprotocol header: it carries a
+one-use proof. Use trusted TLS end to end between
 the phone and the reverse proxy; the unencrypted hop is loopback on Main.
 The backend does not trust forwarded headers to determine a caller's address.
 The configured origin is an operator assertion about this HTTPS deployment,
@@ -150,11 +153,20 @@ replace a real Android/iOS status-bar, keyboard and pairing check.
 ## Transport and mobile lifecycle
 
 The bundled app connects to a validated HTTPS Main origin, or an explicitly
-acknowledged private numeric LAN HTTP origin. Authenticated
-fetch carries a bearer header, including streaming live events. Native origins
+acknowledged private numeric LAN HTTP origin. Native origins
 `capacitor://localhost` (iOS) and `https://localhost` (Android) have an explicit
 CORS policy; CORS alone never grants access. Redirects from proxied application
 APIs are rejected rather than forwarding credentials to another origin.
+
+Upgrade Main and the phone app together. The [shared live protocol](realtime-protocol.md)
+has no SSE fallback. Authenticated fetch sends the existing paired bearer on
+`POST /api/live/ws`. The app offers the returned protocol and one-use proof,
+not the bearer, as WebSocket subprotocols on the same path (WSS for HTTPS,
+WS for opted-in LAN HTTP). The ticket expires after 15 seconds and is bound to
+the native Origin, listener and Host. The phone listener does not accept direct
+upgrades without a ticket. Logout or revocation closes the live socket.
+Reconnecting requires a fresh ticket; history paging and recovery reads still
+use authenticated HTTP.
 
 Media elements and downloads cannot attach bearer headers. The authenticated
 client requests a sixty-second ticket for an exact approved resource URL.

@@ -77,7 +77,7 @@ test('stream rejection identity, invalid ID, bodyless, failure and instance rate
   const failed = f.create('/api/sessions/summary')!
   failed.fail(signal); failed.fail(signal)
   assert.equal(f.rows().at(-1).completion, 'error')
-  assert.equal(f.create('/api/live'), undefined)
+  assert.equal(f.create('/api/live/ws'), undefined)
   for (let i = 3; i < 60; i++) assert.ok(f.create('/api/sessions/summary'))
   assert.equal(f.create('/api/sessions/summary'), undefined)
   f.advance(60_000); assert.ok(f.create('/api/sessions/summary'))

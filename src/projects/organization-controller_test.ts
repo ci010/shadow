@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { subscribeHub } from '../testing/live-socket.ts'
 import test from 'node:test'
 import { OrganizationController } from './organization-controller.ts'
 import { createProjectScope } from './scope.ts'
@@ -164,19 +165,8 @@ test('empty automatic checks publish organization status only, never sessions', 
   const hub = new RealtimeHub()
   const publisher = hub.registerProject('fixture')
   const scope = createProjectScope('fixture')
-  const abort = new AbortController()
-  const reader = hub.connect([{ kind: 'sessions', projectId: 'fixture' }, { kind: 'resources', projectId: 'fixture' }], abort.signal).body!.getReader()
-  const events: { topic: { kind: string }; payload: unknown }[] = []
-  const reading = (async () => {
-    while (true) {
-      const chunk = await reader.read()
-      if (chunk.done) return
-      for (const match of new TextDecoder().decode(chunk.value).matchAll(/^data: (.+)$/gm)) {
-        const envelope = JSON.parse(match[1])
-        if (envelope.type === 'event') events.push(envelope)
-      }
-    }
-  })()
+  const live = subscribeHub(hub, [{ kind: 'sessions', projectId: 'fixture' }, { kind: 'resources', projectId: 'fixture' }])
+  const events = live.frames
   let checks = 0, executions = 0
   const controller = new OrganizationController({ scope, debounceMs: 1, retryMs: 5,
     hasDelta: async () => { checks++; return false },
@@ -195,7 +185,7 @@ test('empty automatic checks publish organization status only, never sessions', 
       assert.deepEqual(event.payload, { event: 'invalidate', resource: 'organization' })
     }
   } finally {
-    await controller.stop(); await reader.cancel(); await reading
+    await controller.stop(); live.close()
     publisher.close(); hub.close(); scope.close()
   }
 })

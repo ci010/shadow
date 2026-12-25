@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AtomicMobileAuthorizationStore } from '../../gateway/mobile-authorization-store.ts'
-import { MobileAccess, type MobileGatewayConfig } from '../../gateway/mobile-access.ts'
+import { MobileAccess, type MobileGatewayConfig, type MobileRealtime } from '../../gateway/mobile-access.ts'
 import { privateLanAddresses } from '../../gateway/private-lan.ts'
 import { serveGateway, isLoopbackGatewayRequest, validateLaunchCredential, type GatewayClientAddressRegistry, type GatewayServer } from '../../gateway/server.ts'
 import type { GatewayPlugin } from '../../gateway/types.ts'
@@ -31,6 +31,7 @@ export class MainMobileNetwork {
   constructor(private readonly options: {
     configPath: string; launchCredential: string; clientAddresses: GatewayClientAddressRegistry
     main: Hono; environment?: MobileGatewayConfig; addresses?: () => string[]
+    live: MobileRealtime
     authorizeDeviceAdmin?: (request: Request) => boolean
   }) {}
   authorizeMain(request: Request) { return this.access?.authorizeMain(request) ?? false }
@@ -60,7 +61,7 @@ export class MainMobileNetwork {
     const access = new MobileAccess({ ...config, launchCredential: this.options.launchCredential, clientAddresses: this.options.clientAddresses,
       store: new AtomicMobileAuthorizationStore(join(dirname(this.options.configPath), 'mobile-authorizations.v1.json')),
     })
-    const server = serveGateway(access.createGateway(this.options.main), {
+    const server = serveGateway(access.createGateway(this.options.main, this.options.live), {
       host: config.publicOrigin.startsWith('http:') ? new URL(config.publicOrigin).hostname.replace(/^\[|\]$/g, '') : '127.0.0.1',
       port: config.port, clientAddresses: this.options.clientAddresses,
     })

@@ -116,7 +116,7 @@ const server = createServer(async (request, response) => {
     const resource = await ui.request(url.toString())
     const contentType = resource.headers.get('Content-Type') || 'application/octet-stream'
     response.writeHead(resource.status, { 'Content-Type': contentType,
-      'Content-Security-Policy': "default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; font-src 'self' data:" })
+      'Content-Security-Policy': `default-src 'self' data:; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${live.socketUrl} blob:; font-src 'self' data:` })
     const body = Buffer.from(await resource.arrayBuffer())
     response.end(contentType.includes('text/html') ? body.toString().replace(/<link\b[^>]*href=["']https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, '') : body)
   } catch (error) {
@@ -185,12 +185,13 @@ async function pointerClick(selector: string): Promise<void> {
 }
 async function main(): Promise<void> {
   await app.whenReady()
+  live.attach(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}`
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith(origin + '/') || /^(data:|blob:|devtools:)/.test(details.url)
+    const allowed = live.allowsRequest(details.url, origin) || /^(data:|blob:|devtools:)/.test(details.url)
     if (!allowed) errors.push(`External request blocked: ${details.url}`)
     callback({ cancel: !allowed })
   })

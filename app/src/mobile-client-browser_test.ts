@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { mobileSocketFixture } from './mobile-ws-fixture.ts'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
@@ -55,6 +56,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
           import MobileAdministration from '/src/components/MobileAdministration.vue';
           import {browserIoCapabilities} from '/src/io/adapters.ts';
           const fixture=window.__mobile={native:new URL(location.href).searchParams.has('native'), stored:null, calls:[], revoked:false};
+          ${mobileSocketFixture}
           window.fetch=async (input, init) => {
             const request = new Request(input,init);
             fixture.calls.push({url:request.url, method:request.method, authorization:request.headers.get('authorization'), signal:request.signal});
@@ -63,9 +65,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             if(path==='/nodes/v1/mobile/pairing') return Response.json({url:'http://192.168.1.10:3125',code:'abcd-abcd-abcd-abcd-abcd-abcd',expiresAt:new Date(Date.now()+300000).toISOString()});
             if(path==='/mobile/v1/pair') return Response.json({version:2,accessToken:'synthetic-native-access-token',expiresAt:null});
             if(path==='/mobile/v1/session') return fixture.revoked ? new Response(null,{status:401}) : Response.json({version:2,authenticated:true,expiresAt:null});
-            if(path==='/api/live') return new Response(new ReadableStream({start(controller){
-              controller.enqueue(new TextEncoder().encode('event: realtime\\ndata: '+JSON.stringify({type:'ready',cursor:'00000000-0000-4000-8000-000000000000:0'})+'\\n\\n'));
-            }}),{headers:{'content-type':'text/event-stream'}});
+            if(path==='/api/live/ws') return fixture.revoked || fixture.legacy ? new Response(null,{status:401}) : fixture.ticket(request);
             if(path==='/api/projects') return Response.json({version:1,projects:[]});
             return Response.json({});
           };
@@ -107,17 +107,34 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         assert(await win.webContents.executeJavaScript('window.__mobile.capabilities.filter(c=>["file","form"].includes(c.id)).every(c=>c.available)'));
         const sizes=await win.webContents.executeJavaScript('({overflow:document.documentElement.scrollWidth>innerWidth,inputs:[...document.querySelectorAll("input,textarea")].map(n=>n.getBoundingClientRect().height),button:document.querySelector("form button").getBoundingClientRect().height})');
         assert.equal(sizes.overflow,false); assert(sizes.inputs.every(h=>h>=48)); assert(sizes.button>=48);
-        await win.webContents.executeJavaScript('document.querySelector("#phone-pairing").value=["Shadow-Phone/1","https://main.example","abcdef-abcdef-abcdef-abcdef"].join(String.fromCharCode(10));document.querySelector("#phone-pairing").dispatchEvent(new Event("input"));document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));');
+        const pair=()=>win.webContents.executeJavaScript('document.querySelector("#phone-pairing").value=["Shadow-Phone/1","https://main.example","abcdef-abcdef-abcdef-abcdef"].join(String.fromCharCode(10));document.querySelector("#phone-pairing").dispatchEvent(new Event("input"));document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));');
+        await pair();
         await wait(win,'!!document.querySelector(".app-shell")');
+        await wait(win,'window.__mobile.sockets[0]?.subscribed');
         assert(await win.webContents.executeJavaScript('window.__mobile.stored.includes("synthetic-native-access-token")'));
         assert.equal(await win.webContents.executeJavaScript('Object.values(localStorage).some(value=>value.includes("synthetic-native-access-token"))'),false);
         await win.webContents.executeJavaScript('window.__mobile.state({isActive:false})');
         await wait(win,'document.body.innerText.includes("Connection paused")');
         assert.equal(await win.webContents.executeJavaScript('!!document.querySelector(".app-shell")'),false);
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
         assert(await win.webContents.executeJavaScript('window.__mobile.calls.filter(c=>c.authorization).every(c=>c.signal.aborted)'));
         await win.webContents.executeJavaScript('window.__mobile.revoked=true;window.__mobile.state({isActive:true})');
         await wait(win,'document.body.innerText.includes("Connect to Main")');
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.stored'),null);
+        // Legacy Main denies only the ticket. Keep the grant for retry after upgrade.
+        await win.webContents.executeJavaScript('window.__mobile.revoked=false;window.__mobile.legacy=true');
+        await pair();
+        await wait(win,'document.body.innerText.includes("Check that Main supports this mobile client")');
+        assert(await win.webContents.executeJavaScript('window.__mobile.stored.includes("synthetic-native-access-token")'));
+        assert.equal(await win.webContents.executeJavaScript('window.__mobile.sockets.length'),1);
+        await win.webContents.executeJavaScript('window.__mobile.legacy=false;document.querySelector(".connection-actions button.primary").click()');
+        // A foreground revocation closes the socket; both ticket and session are denied.
+        await wait(win,'window.__mobile.sockets[1]?.subscribed');
+        await win.webContents.executeJavaScript('window.__mobile.revoked=true;window.__mobile.sockets[1].dispatchEvent(new Event("close"))');
+        await wait(win,'window.__mobile.stored===null && !!document.querySelector("#phone-pairing")');
+        assert.equal(await win.webContents.executeJavaScript('window.__mobile.sockets.length'),2);
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?admin=1');
         await wait(win,'document.body.innerText.includes("Phone listener is on")');
         await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Create phone pairing code")).click()');

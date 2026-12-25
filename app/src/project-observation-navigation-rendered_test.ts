@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
+import { RealtimeHub } from '../../src/realtime/hub.ts'
+import { attachRenderedLive } from './rendered-live-fixture.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
@@ -23,6 +25,8 @@ test('project settings and Knowledge click through history and observed groups w
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const projects = ['a', 'b'].map(id => ({ id, name: `Project ${id.toUpperCase()}`, createdAt: '2026-01-01' }))
+  const hub = new RealtimeHub()
+  for (const project of projects) hub.registerProject(project.id)
   const requests: { path: string; method: string }[] = []
   const server = await createServer({ configFile: false, envDir: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'cache'), optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-router', '@vue-flow/core'] }, plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app/unocss.config.ts') }), {
     name: 'observation-navigation-fixture',
@@ -34,14 +38,14 @@ test('project settings and Knowledge click through history and observed groups w
         window.fixture={router,observedId:observedGroupId({botInstanceId:'bot',conversationId:'group:received'})};
         const app=createApp({render:()=>h(Workspace,{apiBase:location.origin,visible:true})});app.use(router);router.push({name:'chat',params:{projectId:'a',sessionId:'bot:history'}});router.isReady().then(()=>app.mount('#app'));`
     },
-    configureServer(server) { server.middlewares.use((req, res, next) => {
+    configureServer(server) {
+      attachRenderedLive(t, server, hub)
+      server.middlewares.use((req, res, next) => {
       const url = new URL(req.url!, 'http://127.0.0.1')
       const path = url.pathname
       const json = (body: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
       if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/fixture.ts"></script></body></html>'); return }
       if (!/^\/(?:projects\/[^/]+\/)?(?:api|debug)\//.test(path)) { next(); return }
-      // The live client requests a transport ticket independently of navigation.
-      if (path === '/api/live/ws' && req.method === 'POST') { json({}); return }
       requests.push({ path, method: req.method! })
       if (path === '/api/projects') { json({ projects }); return }
       if (/\/status$/.test(path)) { json({ state: 'ready' }); return }
@@ -104,6 +108,7 @@ test('project settings and Knowledge click through history and observed groups w
     assert.equal((await route()).params.projectId,'b');
     await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"}})');
     await wait(visible('.work-filters'));
+    await wait(visible('.workbench-empty button'));
     win.setSize(390,844);await delay(200);
     await wait(visible('.work-filters'));
     assert.equal(await run('document.documentElement.scrollWidth <= window.innerWidth'),true);

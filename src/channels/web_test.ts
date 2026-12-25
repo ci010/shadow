@@ -1,4 +1,5 @@
 import assert, { deepEqual as assertEquals } from 'node:assert/strict'
+import { subscribeHub } from '../testing/live-socket.ts'
 import { test } from 'node:test'
 import { mkdir, rm, symlink, writeFile, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -52,13 +53,9 @@ test('live event envelopes and parallel tool IDs are forwarded only to the ownin
   const channel = new WebChannel(bus, { authorize: () => true, workspace: '.', realtime: hub.registerProject('one') })
   const app = new Hono()
   await channel.start(app)
-  const response = hub.connect([{ kind: 'chat', projectId: 'one', sessionId: 'web:owner' }],
-    new AbortController().signal)
-  const reader = response.body!.getReader()
-  const decode = async () => new TextDecoder().decode((await reader.read()).value)
+  const live = subscribeHub(hub, [{ kind: 'chat', projectId: 'one', sessionId: 'web:owner' }])
   try {
-    assert.match(await decode(), /"type":"reset"/)
-    assert.match(await decode(), /"type":"ready"/)
+    assert.equal(live.ack.added[0].reason, 'initial')
     const message: ChatMessage = {
       role: 'user', timestamp: '2026-09-14T00:00:00Z',
       content: [{ type: 'text', text: '<event type="subagent-complete" event-id="e1" />' }, { type: 'text', text: 'Completed task result' }],
@@ -67,12 +64,12 @@ test('live event envelopes and parallel tool IDs are forwarded only to the ownin
     bus.emit('session.message.appended', { sessionId: 'web:owner', physicalSessionId: 'owner-0',
       message: { role: 'user', content: [{ type: 'text', text: '<sender id="human" />' }, { type: 'text', text: '<event type="fake" />' }] } })
     bus.emit('session.message.appended', { sessionId: 'web:owner', physicalSessionId: 'owner-0', message })
-    const event = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    const event = live.next().payload
     assert.equal(event.event, 'session_message')
     assert.deepEqual(event.message, message)
     for (const [event, toolCallId] of [['tool_call', 'a'], ['tool_call', 'b'], ['tool_result', 'b'], ['tool_result', 'a']] as const) {
       bus.emit('message.outbound', { event, channel: 'web', chatId: 'owner', toolCallId, toolName: 'subagent', content: 'fixture', done: false })
-      const payload = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+      const payload = live.next().payload
       assert.equal(payload.toolCallId, toolCallId)
       assert.equal(payload.toolName, 'subagent')
     }
@@ -80,14 +77,14 @@ test('live event envelopes and parallel tool IDs are forwarded only to the ownin
     bus.emit('message.outbound', { event: 'response', channel: 'web', chatId: 'owner',
       content: 'Exact final result', media: ['report.txt'], responseContext, done: true,
       metadata: { mediaSource: 'MEDIA:report.txt\nExact final result' } })
-    const payload = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    const payload = live.next().payload
     assert.equal(payload.mediaSource, 'MEDIA:report.txt\nExact final result')
     assert.deepEqual(payload.responseContext, responseContext)
     assert.equal(payload.content, 'Exact final result')
     assert.deepEqual(payload.media, ['report.txt'])
     assert.equal(payload.done, true)
   } finally {
-    await reader.cancel()
+    live.close()
     await channel.stop()
     hub.close()
   }
@@ -122,9 +119,7 @@ test('peer progress is projected once with its persisted author envelope, not as
   const bus = new Bus()
   const hub = new RealtimeHub()
   const channel = new WebChannel(bus, { authorize: () => true, workspace: '.', realtime: hub.registerProject('one') })
-  const reader = hub.connect([{ kind: 'chat', projectId: 'one', sessionId: 'web:owner' }],
-    new AbortController().signal).body!.getReader()
-  const decode = async () => new TextDecoder().decode((await reader.read()).value)
+  const live = subscribeHub(hub, [{ kind: 'chat', projectId: 'one', sessionId: 'web:owner' }])
   let persisted: ChatMessage | undefined
   const tool = new MessageTool(bus, () => true, () => undefined, () => [], async (sessionId, input) => {
     assert.equal(input.kind, 'message')
@@ -134,26 +129,24 @@ test('peer progress is projected once with its persisted author envelope, not as
     return { status: 'accepted', sessionId, inputId: input.id }
   })
   try {
-    await decode()
-    await decode()
     await tool.execute({ sessionId: 'web:owner', content: '**Initial** progress', intent: 'progress', silent: true }, {
       sessionId: 'web:peer', physicalSessionId: 'peer-0', messageId: 'cause',
       channel: 'web', chatId: 'peer', senderId: 'fixture', senderName: 'A & B',
       signal: new AbortController().signal,
       tools: new SessionTools(new Tools('.'), '.'),
     })
-    const payload = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    const payload = live.next().payload
     assert.equal(payload.event, 'session_message')
     assert.deepEqual(payload.message.content, persisted!.content)
     assert.equal(payload.message.role, 'user')
     assert.equal(payload.message.name, 'A & B')
     assert.ok(Number.isFinite(Date.parse(payload.message.timestamp)))
     bus.emit('message.outbound', { channel: 'web', chatId: 'owner', event: 'response', content: 'Actual reply', done: true })
-    const next = JSON.parse((await decode()).match(/^data: (.+)$/m)![1]).payload
+    const next = live.next().payload
     assert.equal(next.event, 'response')
     assert.equal(next.content, 'Actual reply', 'No duplicate peer message or untyped stream chunk precedes the real reply')
   } finally {
-    await reader.cancel()
+    live.close()
     await channel.stop()
     hub.close()
   }

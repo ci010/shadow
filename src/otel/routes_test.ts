@@ -57,7 +57,7 @@ test('retired telemetry streams return finite errors without starting store poll
     const response = await app.request(`/v1/stream/${kind}`)
     assert.equal(response.status, 410)
     assert.deepEqual(await response.json(), {
-      error: 'stream_retired', message: `Subscribe to ${kind} topics through /api/live.`,
+      error: 'stream_retired', message: `Subscribe to ${kind} topics through /api/live/ws.`,
     })
   }
 })

@@ -21,7 +21,7 @@ function fixture(store?: MobileAuthorizationStore) {
   registerGatewayRoutes(main, [access.managementPlugin(), app => {
     app.get('/api/private', c => c.json({ authorized: access.authorizeMain(c.req.raw), cookie: c.req.header('Cookie') ?? null }))
     app.post('/projects/default/api/private', async c => c.json({ body: await c.req.json(), authorized: access.authorizeMain(c.req.raw) }))
-    app.get('/api/live', c => { liveSignal = c.req.raw.signal; return c.text('event: ready\ndata: {}\n\n') })
+    app.get('/api/long-read', c => { liveSignal = c.req.raw.signal; return c.text('reading') })
     app.get('/projects/default/api/media', c => c.text(c.req.query('path') ?? '', 200, { 'Set-Cookie': 'must-not-leak=x' }))
     app.get('/projects/default/api/sessions/:id/raw', c => c.html('<script>untrusted()</script>'))
     app.get('/projects/default/api/folders/:id/raw', c => c.body(new Uint8Array([1, 2, 3]), 200, { 'Content-Type': 'application/octet-stream' }))
@@ -144,7 +144,7 @@ test('resource tickets authorize only exact reads, expire and revoke with the pa
   f.advance(60_001)
   assert.equal((await f.client(path)).status, 401)
   const renewed = new URL((await (await mint('/projects/default/api/media?path=other.png')).json()).url)
-  await f.client('/api/live', token)
+  await f.client('/api/long-read', token)
   assert.equal(f.liveSignal()?.aborted, false)
   assert.equal((await f.client('/mobile/v1/session', token, { method: 'DELETE' })).status, 204)
   assert.equal(f.liveSignal()?.aborted, true)

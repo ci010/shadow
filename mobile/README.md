@@ -12,6 +12,11 @@ a store release**, then update the Capacitor config, Android namespace/applicati
 ID and Java package, Xcode bundle ID, signing profile, and workflow profile check
 together. An already published app cannot freely change identity.
 
+Upgrade the bundled app and Main together. Live updates require authenticated
+`POST /api/live/ws` with the paired bearer followed by a WebSocket upgrade on
+the same path using a one-use proof, never the bearer. Older SSE clients are
+unsupported. See [phone listener and WSS proxy requirements](../docs/mobile.md).
+
 ## Connect on a trusted LAN
 
 No environment variables are needed on Main: open **Nodes → Phone access** in

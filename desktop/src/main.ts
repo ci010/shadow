@@ -393,7 +393,7 @@ async function start(): Promise<void> {
           activate()
           replaced = true
         }))
-        // Re-bootstrap the existing window with the new authorization and SSE connection.
+        // Re-bootstrap the existing window with the new authorization and live socket.
         // On startup failure, bootstrap instead displays the normal recovery screen.
         if (replaced) mainWindow?.webContents.reload()
         if (!result.ok) throw new Error(`Development backend restart failed: ${result.code}`)

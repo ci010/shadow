@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { subscribeHub } from '../testing/live-socket.ts'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { Hono } from 'hono'
@@ -188,13 +189,12 @@ test('send waits for admission and fast replies remain replayable on shared real
   const response = await request
   assert.match(response.headers.get('Content-Type')!, /application\/json/)
   assert.deepEqual(await response.json(), { requestId: message.messageId, chatId: 'chat' })
-  const reader = hub.connect([{ kind: 'chat', projectId: 'one', sessionId: 'web:chat' }],
-    new AbortController().signal, cursor).body!.getReader()
-  const replay = new TextDecoder().decode((await reader.read()).value)
-  const event = JSON.parse(replay.match(/^data: (.+)$/m)![1])
+  const live = subscribeHub(hub, [{ kind: 'chat', projectId: 'one', sessionId: 'web:chat' }], cursor)
+  assert.equal(live.ack.added[0].reason, undefined)
+  const event = live.next()
   assert.equal(event.requestId, message.messageId)
   assert.deepEqual(event.payload, { event: 'response', content: 'fast response', done: true })
-  await reader.cancel()
+  live.close()
 })
 
 test('retired per-send streaming fails before session creation, configuration or admission', async (t) => {
@@ -212,7 +212,14 @@ test('retired per-send streaming fails before session creation, configuration or
     chatId: 'chat', content: 'hello', stream: true, parentChatId: 'parent',
   })
   assert.equal(response.status, 410)
-  assert.equal((await response.json()).error, 'stream_retired')
+  assert.deepEqual(await response.json(), {
+    error: 'stream_retired', message: 'Subscribe to /api/live/ws and send without stream:true. No message was submitted.',
+  })
+  const events = await app.request('/api/chat/events')
+  assert.equal(events.status, 410)
+  assert.deepEqual(await events.json(), {
+    error: 'stream_retired', message: 'Subscribe to chat topics through /api/live/ws.',
+  })
   assert.equal(webInternals(channel).syncPending.size, 0)
 })
 
