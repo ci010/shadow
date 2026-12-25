@@ -92,6 +92,7 @@ import { addTokenUsage, parseTokenUsage, readTokenUsage } from './usage.ts'
 import { ConversationLogRead } from './conversation-log.ts'
 import { CallTools } from './call-tools.ts'
 import { prepareSessionRecovery, SessionResumeError } from './recovery.ts'
+import { recoverStartupSessions } from './startup-recovery.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { WorkAlignment } from './work-alignment.ts'
 import { isWorkNoteNotification, workNotificationContent } from '../initiatives/work-notifications.ts'
@@ -2124,12 +2125,9 @@ export class SessionManager {
 
   /** Mark interrupted histories for explicit continuation; startup never resumes them. */
   async recoverIncompleteSessions(): Promise<void> {
-    for (const state of Object.values(this.sessionStates)) {
-      if (state.mode !== 'session' || state.executionStatus === 'completed' && state.recovery === undefined) continue
-      if (this.sessions[state.sessionId] || this.preparations.has(state.sessionId)) continue
-      if (this.historyConflict(state.sessionId)) continue
-      await prepareSessionRecovery(this.store, state)
-    }
+    await recoverStartupSessions(this.store, Object.values(this.sessionStates), state =>
+      this.sessionStates[state.sessionId] === state && !this.sessions[state.sessionId]
+      && !this.preparations.has(state.sessionId) && !this.historyConflict(state.sessionId))
   }
 
   isWaitingForExternalExecution(sessionId: string): boolean {

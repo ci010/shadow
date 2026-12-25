@@ -50,6 +50,7 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
   }
   return {
     createInventoryInferenceReader() {
+      const readIntegration = existing.createInventoryInferenceReader?.()
       const connections = new Map<string, { platform: string; enabled: boolean }>()
       let assignments: ReturnType<DirectoryBots['inventoryInference']> | undefined
       return id => {
@@ -57,7 +58,7 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
         try {
           const address = channelAddressFromSessionId(id)
           // Discord observations and delegated contexts can have no inbox address.
-          if (!address) return existing.resolve(id)?.agent
+          if (!address) return readIntegration ? readIntegration(id) : existing.resolve(id)?.agent
           if (address.projectId !== store.projectId || id !== channelSessionId(address)) return null
           const key = address.botInstanceId
           store.assertAccess(key)
@@ -77,6 +78,7 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
             return assignments.get(conversationBindingKey(address)) ?? null
           }
           if (address.platform === 'wechat') return null
+          if (address.platform === 'discord' && readIntegration) return readIntegration(id) ?? null
           const service = existing.resolve(id)
           return service?.binding.enabled ? service.agent : null
         } catch (error) {

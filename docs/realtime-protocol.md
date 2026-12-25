@@ -94,9 +94,13 @@ baselines are never put into the shared replay journal or another socket's
 cache. Lease replacement, replay gaps and reconnects use fresh snapshots rather
 than attempting to replay private inventory data.
 
-Reads retry across concurrent published mutations and recheck runtime identity
-and topic authorization before delivery. Subscription retries apply to the whole
-batch, not each reader inside the batch. Slow (2 s) and unstable subscription
+Reads recheck runtime identity and topic authorization before delivery. While a
+subscription batch is opening, only projections whose dependencies changed need
+to be reread. Detached results may be reused within that command as long as the
+Project lease and their dependency watermarks remain current at the final check.
+Unrelated chat and telemetry events do not invalidate a summary. Resource events
+keep conservative Project-local fences; inventory also depends on other Projects'
+folder and node availability. Slow (2 s) and unstable subscription
 projection diagnostics report per-kind maxima for dispatch delay, synchronous
 call time, total read time (including the call and await), and baseline work,
 plus counts of reads, pending reads and batch retries. Timings can overlap;

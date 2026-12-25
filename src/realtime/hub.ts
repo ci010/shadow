@@ -36,6 +36,7 @@ interface Project {
   generation?: (sessionId: string) => GenerationPreview | null | undefined
   presence?: (report: PresenceReport, ownerRequest: Request | undefined) => void
   projection?: ProjectionReader
+  watermarks: Map<ProjectionTopic['kind'], number>
   summaryRefreshes?: Map<string, { mutation: number; read: Promise<unknown> }>
   conversation?: (sessionId: string) => Promise<{ data?: unknown; error?: string }>
   telemetry?: RealtimeTelemetry
@@ -49,11 +50,14 @@ interface Client {
   send(frame: Uint8Array): boolean
   close(error?: Error): void
   refresh(reason: ResetReason, projectId: string): void
-  projectionsChanged?(topic: RealtimeTopic, payload: unknown): void
+  projectionsChanged?(projectId: string, kinds: readonly ProjectionTopic['kind'][]): void
+  inventoryChangedOutside?(projectId: string): void
   removeProject?(projectId: string): void
 }
+type ProjectionRead = { mutation: number; value: ReturnType<typeof projectionBaseline> }
 interface JournalEntry { sequence: number; projectId?: string; key: string; frame: Uint8Array; conversationOnly: boolean }
 
+const inventoryKinds: readonly ProjectionTopic['kind'][] = ['nodes', 'folder-devices', 'io-runs']
 const slowSubscriptionMs = 2000
 
 // No topic keys or samples of reader output. Queue = delay from Promise.all
@@ -120,7 +124,18 @@ class ProjectionTiming {
 export class RealtimeHub {
   private readonly epoch = randomUUID()
   private sequence = 0
+  // One clock for conversation gaps and projection stamps. Only fixed kinds
+  // on live leases are retained, never session IDs, event keys or tombstones.
   private mutation = 0
+  private catalogMutation = 0
+  private inventoryMutation = 0
+
+  private projectionMutation(topic: ProjectionTopic): number {
+    const inventory = inventoryKinds.includes(topic.kind)
+    return Math.max(this.catalogMutation, inventory ? this.inventoryMutation : 0,
+      this.projects.get(topic.projectId)?.watermarks.get(topic.kind) ?? 0)
+  }
+
   private replayFloor = 0
   private journal: JournalEntry[] = []
   private journalBytes = 0
@@ -167,8 +182,14 @@ export class RealtimeHub {
   }
 
   projectReady(projectId: string): void {
+    const project = this.projects.get(projectId)
+    // Main's workdir online flags change when a runtime becomes available,
+    // not when its publisher lease is registered. Other Projects get no reset.
+    this.inventoryMutation = ++this.mutation
+    if (project) for (const kind of projectionKinds) project.watermarks.set(kind, this.inventoryMutation)
     for (const client of this.clients) {
       if (client.topics.some(topic => topic.projectId === projectId)) client.refresh('project-restored', projectId)
+      client.inventoryChangedOutside?.(projectId)
     }
   }
 
@@ -176,8 +197,8 @@ export class RealtimeHub {
     if (this.closed || !isRealtimeTopic({ kind: 'sessions', projectId }) || this.projects.has(projectId)) {
       throw new TypeError('Invalid or duplicate realtime project')
     }
-    const project: Project = { telemetry, conversation, presence, projection, generation, tails: new Map() }
-    this.mutation++
+    const project: Project = { telemetry, conversation, presence, projection, generation, tails: new Map(), watermarks: new Map() }
+    this.catalogMutation = ++this.mutation
     this.projects.set(projectId, project)
     for (const client of this.clients) {
       if (client.topics.some(topic => topic.projectId === projectId)) client.refresh('project-restored', projectId)
@@ -231,7 +252,7 @@ export class RealtimeHub {
       },
       close: () => {
         if (!active()) return
-        this.mutation++
+        this.catalogMutation = ++this.mutation
         this.projects.delete(projectId)
         for (const tail of project.tails.values()) clearInterval(tail.timer)
         project.tails.clear()
@@ -274,9 +295,53 @@ export class RealtimeHub {
       : { event: 'generation', kind: 'reset' }))
   }
 
+  // Stamp before fan-out, including when a subscription is still opening and
+  // has no active topics. Fence implicit inputs too, without turning them into
+  // extra live pushes (activity, for instance, has a separate live overlay).
+  private markProjections(topic: RealtimeTopic, payload: unknown): readonly ProjectionTopic['kind'][] {
+    const stamp = ++this.mutation
+    if (topic.kind === 'projects') { this.catalogMutation = stamp; return [] }
+    const project = this.projects.get(topic.projectId)
+    if (!project) return []
+    const pushes: ProjectionTopic['kind'][] = []
+    switch (topic.kind) {
+      case 'logs': case 'spans': case 'chat': return []
+      case 'sessions':
+        if ((payload as { event: string }).event === 'activity') {
+          // Waiting on calls or inputs also enters summary executionStatus.
+          project.watermarks.set('session-summary', stamp)
+          project.watermarks.set('session-stages', stamp)
+          return []
+        }
+        pushes.push('session-stages', 'io-runs')
+        if (affectsSessionSummary(payload)) pushes.push('session-summary')
+        break
+      case 'io': pushes.push('io-runs'); break
+      case 'integrations': pushes.push('channels', 'service-groups', 'session-summary'); break
+      case 'resources': {
+        // Config/defaults, automation schedules, pending inputs and bot
+        // catalogs can enter a pull indirectly. Keep resource fences broad.
+        for (const kind of projectionKinds) project.watermarks.set(kind, stamp)
+        const { resource } = payload as { resource: RealtimeResource }
+        // Main's inventory spans Projects, even before the per-lease fan-out.
+        if (resource === 'folders' || resource === 'nodes') this.inventoryMutation = stamp
+        if (resource === 'folders') pushes.push('folders', 'io-runs')
+        if (resource === 'nodes') pushes.push(...inventoryKinds)
+        if (resource === 'channels') pushes.push('channels', 'service-groups')
+        if (resource === 'service-groups') pushes.push('service-groups')
+        return pushes
+      }
+      default:
+        for (const kind of projectionKinds) project.watermarks.set(kind, stamp)
+        return []
+    }
+    for (const kind of pushes) project.watermarks.set(kind, stamp)
+    return pushes
+  }
+
   private publish(topic: RealtimeTopic, payload: unknown, requestId?: string): void {
     if (!isRealtimeTopic(topic)) throw new TypeError('Invalid realtime publication topic')
-    this.mutation++
+    const pushes = this.markProjections(topic, payload)
     const event: EventEnvelope = { type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload, ...(requestId ? { requestId } : {}) }
     const frame = this.frame(event)
     const key = realtimeTopicKey(topic)
@@ -290,7 +355,7 @@ export class RealtimeHub {
     }
     for (const client of this.clients) {
       if (client.keys.has(key) && (!conversationOnly || client.conversationTopics?.has(key))) client.send(frame)
-      client.projectionsChanged?.(topic, payload)
+      if (pushes.length && topic.projectId) client.projectionsChanged?.(topic.projectId, pushes)
     }
   }
 
@@ -399,45 +464,39 @@ export class RealtimeHub {
       retry.timer.unref?.()
     }
     class ProjectionChanged extends Error {}
-    const readProjection = async (topic: ProjectionTopic, batch?: { mutation: number; timing: ProjectionTiming }) => {
-      // Subscription retries belong to the batch. Once its watermark moves,
-      // even a successful inner retry would be thrown away by the caller.
-      for (let attempt = 0; attempt < (batch ? 1 : 3); attempt++) {
-        const project = this.projects.get(topic.projectId)
-        if (!project?.projection || !authorizeTopic(topic)) throw new Error('projection_unavailable')
-        const before = this.mutation
-        if (batch && before !== batch.mutation) break
-        const sample = batch?.timing.beginRead(topic.kind)
-        // Fan out one project-level pull per scope and mutation. Never reuse a
-        // settled read or a subscription snapshot; authorization, baseline and
-        // delivery remain per socket, including after the asynchronous read.
-        let data: unknown
-        if (!batch && topic.kind === 'session-summary') {
-          const pending = project.summaryRefreshes ??= new Map()
-          const current = pending.get(topic.scope)
-          if (current?.mutation === before) data = await current.read
-          else {
-            const read = Promise.resolve(project.projection(topic))
-            pending.set(topic.scope, { mutation: before, read })
-            try { data = await read }
-            finally { if (pending.get(topic.scope)?.read === read) pending.delete(topic.scope) }
-          }
-        } else if (sample) {
-          try {
-            let result: unknown
-            try { result = project.projection(topic) }
-            finally { sample.finishCall() }
-            data = await result
-          } finally { sample.finishRead() }
-        } else data = await project.projection(topic)
-        if (ended || project !== this.projects.get(topic.projectId) || !authorizeTopic(topic)) throw new Error('projection_unavailable')
-        // Retry any overlapping mutation. A snapshot is never stamped after a
-        // mutation whose data it may not contain, including journal eviction.
-        if (before !== this.mutation) continue
-        const previous = projected.get(realtimeTopicKey(topic))
-        return sample ? sample.baseline(data, previous) : projectionBaseline(data, previous)
-      }
-      throw new ProjectionChanged('projection_changed')
+    const readProjection = async (topic: ProjectionTopic, batch?: { mutation: number; timing: ProjectionTiming }): Promise<ProjectionRead | undefined> => {
+      const project = this.projects.get(topic.projectId)
+      if (!project?.projection || !authorizeTopic(topic)) throw new Error('projection_unavailable')
+      const before = this.projectionMutation(topic)
+      if (batch && before > batch.mutation) return
+      const sample = batch?.timing.beginRead(topic.kind)
+      // Fan out one project-level pull per scope and mutation. Never reuse a
+      // settled read or a subscription snapshot; authorization, baseline and
+      // delivery remain per socket, including after the asynchronous read.
+      let data: unknown
+      if (!batch && topic.kind === 'session-summary') {
+        const pending = project.summaryRefreshes ??= new Map()
+        const current = pending.get(topic.scope)
+        if (current?.mutation === before) data = await current.read
+        else {
+          const read = Promise.resolve(project.projection(topic))
+          pending.set(topic.scope, { mutation: before, read })
+          try { data = await read }
+          finally { if (pending.get(topic.scope)?.read === read) pending.delete(topic.scope) }
+        }
+      } else if (sample) {
+        try {
+          let result: unknown
+          try { result = project.projection(topic) }
+          finally { sample.finishCall() }
+          data = await result
+        } finally { sample.finishRead() }
+      } else data = await project.projection(topic)
+      if (ended || project !== this.projects.get(topic.projectId) || !authorizeTopic(topic)) throw new Error('projection_unavailable')
+      if (before !== this.projectionMutation(topic)) return
+      const previous = projected.get(realtimeTopicKey(topic))
+      const value = sample ? sample.baseline(data, previous) : projectionBaseline(data, previous)
+      return { mutation: before, value }
     }
     const refreshProjection = async (topic: ProjectionTopic) => {
       const key = realtimeTopicKey(topic)
@@ -445,10 +504,20 @@ export class RealtimeHub {
       if (refreshing.has(key) || updating || projectionRetries.get(key)?.timer !== undefined) return
       refreshing.add(key)
       try {
+        let conflicts = 0
         while (!ended && dirty.delete(key) && active.has(key)) {
-          const next = await readProjection(topic)
+          const result = await readProjection(topic)
           if (ended || !active.has(key) || !authorizeTopic(topic)) return
           if (updating) { dirty.add(key); return }
+          // An event can land between readProjection resolving and this await.
+          if (!result || result.mutation !== this.projectionMutation(topic)) {
+            if (++conflicts === 3) throw new ProjectionChanged('projection_changed')
+            dirty.add(key)
+            continue
+          }
+          conflicts = 0
+          const next = result.value
+          dirty.delete(key) // a successful retry already covered earlier invalidations
           clearProjectionRetry(key)
           const previous = projected.get(key)
           if (previous?.revision === next.revision) continue
@@ -540,24 +609,18 @@ export class RealtimeHub {
         try { availability(projectId, reason, false) }
         catch { client.close(new Error('Realtime project refresh failed')) }
       },
-      projectionsChanged: (changed, payload) => {
-        for (const { topic } of active.values()) {
-          if (!isProjection(topic) || topic.projectId !== changed.projectId) continue
-          const event = payload as { event?: string; resource?: string }
-          const sessionsChanged = changed.kind === 'sessions' && event.event !== 'activity'
-          const foldersChanged = changed.kind === 'resources' && event.resource === 'folders'
-          const nodesChanged = changed.kind === 'resources' && event.resource === 'nodes'
-          if (changed.kind === 'resources' && event.resource === 'channels' && topic.kind === 'channels' ||
-            changed.kind === 'resources' && (event.resource === 'service-groups' || event.resource === 'channels') && topic.kind === 'service-groups' ||
-            changed.kind === 'integrations' && (topic.kind === 'channels' || topic.kind === 'service-groups') ||
-            sessionsChanged && topic.kind === 'session-summary' && affectsSessionSummary(payload) ||
-            sessionsChanged && (topic.kind === 'session-stages' || topic.kind === 'io-runs') ||
-            changed.kind === 'integrations' && topic.kind === 'session-summary' ||
-            changed.kind === 'io' && topic.kind === 'io-runs' ||
-            foldersChanged && (topic.kind === 'folders' || topic.kind === 'io-runs') ||
-            nodesChanged && (topic.kind === 'nodes' || topic.kind === 'folder-devices' || topic.kind === 'io-runs')) {
+      inventoryChangedOutside: projectId => {
+        // No baseline during a reset or unavailable lease: leave recovery to
+        // the explicit snapshot command or the already scheduled retry.
+        for (const [key, { topic }] of active) {
+          if (topic.projectId !== projectId && projected.has(key) && isProjection(topic) && inventoryKinds.includes(topic.kind)) {
             void refreshProjection(topic)
           }
+        }
+      },
+      projectionsChanged: (projectId, kinds) => {
+        for (const { topic } of active.values()) {
+          if (topic.projectId === projectId && isProjection(topic) && kinds.includes(topic.kind)) void refreshProjection(topic)
         }
       },
       removeProject: projectId => availability(projectId, 'project-removed', true),
@@ -645,18 +708,26 @@ export class RealtimeHub {
         updating = true
         const timing = projectionTopics.length ? new ProjectionTiming() : undefined
         if (timing) watchSubscription('projection', timing)
-        // Read a batch once in the common case. A single watermark covers all
-        // results, so an earlier topic cannot become stale while a later awaits.
+        // Validate the entire batch at one cut. Carry detached results only
+        // within this command and only while their dependencies stay unchanged.
+        const stable = new Map<ProjectionTopic, ProjectionRead>()
         for (let attempt = 0; timing && attempt < 3; attempt++) {
           const before = this.mutation
           timing.beginBatch()
           const batch = { mutation: before, timing }
           const reads = await Promise.all(projectionTopics.map(async topic => {
-            try { return { topic, value: await readProjection(topic, batch) } }
-            catch { return { topic, error: 'projection_unavailable' } }
+            try {
+              let result = stable.get(topic)
+              if (result?.mutation !== this.projectionMutation(topic)) {
+                result = await readProjection(topic, batch)
+                if (!result) return { topic, error: 'projection_unavailable' }
+                stable.set(topic, result)
+              }
+              return { topic, value: result.value }
+            } catch { return { topic, error: 'projection_unavailable' } }
           }))
           if (ended) return
-          if (before !== this.mutation) {
+          if (projectionTopics.some(topic => this.projectionMutation(topic) > before)) {
             if (attempt === 2) {
               // Do not tear down the same host's chat/resource streams when a
               // busy projection batch cannot get a common stable watermark.
@@ -722,7 +793,8 @@ export class RealtimeHub {
           const key = realtimeTopicKey(topic)
           if (!desired.has(key)) continue
           clearProjectionRetry(key)
-          projected.set(realtimeTopicKey(topic), value)
+          if (stable.get(topic)?.mutation === this.projectionMutation(topic)) dirty.delete(key)
+          projected.set(key, value)
           ack.projections ??= []
           ack.projections.push({ topic, snapshot: { event: 'snapshot', ...value } })
         }

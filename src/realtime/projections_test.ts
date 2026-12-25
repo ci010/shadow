@@ -322,3 +322,179 @@ test('only concurrent authorized refreshes share a project/scope read; subscript
     assert.equal((await a.frame()).projections[0].snapshot.data.sessions[0].reads, 9)
   } finally { f.hub.close() }
 })
+
+test('summary snapshot and delta each pull once despite unrelated churn and journal eviction', async () => {
+  let reads = 0
+  const f = fixture(() => {
+    reads++
+    f.publisher.chat('session', { event: 'conversation_summary' })
+    other.invalidateActivity('session')
+    f.publisher.invalidateSessions('session', undefined, ['history', 'work', 'follow-up'])
+    f.publisher.invalidateIo!('unrelated')
+    other.invalidateSessions()
+    return { sessions: [{ sessionId: 'session', reads }] }
+  }, { journalCount: 1 })
+  const other = f.hub.registerProject('other')
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const ack = await socket.frame()
+    assert.equal(reads, 1)
+    assert.equal(ack.cursor, f.hub.cursor)
+    f.publisher.invalidateSessions('session', undefined, ['metadata'])
+    const update = await socket.frame()
+    assert.equal(reads, 2)
+    assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+    assert.deepEqual(update.payload.upsert, [{ sessionId: 'session', reads: 2 }])
+    assert.equal(f.hub.stats.journalCount, 1)
+  } finally { f.hub.close() }
+})
+
+test('batch retries only changed projections and rechecks carried results at the final cut', async () => {
+  let summaries = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') return { sessions: [{ sessionId: 'one', version: ++summaries }] }
+    if (++io <= 2) f.publisher.invalidateIo!('run')
+    return { runs: [{ id: 'run', version: io }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, runs])
+    const ack = await socket.frame()
+    assert.deepEqual([summaries, io], [1, 3])
+    assert.equal(ack.projections[1].snapshot.data.runs[0].version, 3)
+    io = 0
+    const revoked = f.open(topic => topic.kind !== 'session-summary' || io < 2)
+    revoked.subscribe(1, [summary, runs])
+    const next = await revoked.frame()
+    assert.deepEqual(next.rejected, [summary])
+    assert.deepEqual(next.projections.map((entry: { topic: ProjectionTopic }) => entry.topic), [runs])
+  } finally { f.hub.close() }
+})
+
+test('a carried summary is discarded if its dependency changes while a sibling retries', async () => {
+  let summaries = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') return { sessions: [{ sessionId: 'one', version: ++summaries }] }
+    if (++io === 1) f.publisher.invalidateIo!('run')
+    else f.publisher.invalidateIntegrations!()
+    return { runs: [{ id: 'run', version: io }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, runs])
+    const ack = await socket.frame()
+    assert.deepEqual([summaries, io], [2, 2])
+    assert.equal(ack.projections[0].snapshot.data.sessions[0].version, 2)
+    assert.equal(ack.projections[1].snapshot.data.runs[0].version, 2)
+  } finally { f.hub.close() }
+})
+
+test('implicit dependencies fence opening snapshots even without subscribers or retained events', async () => {
+  for (const resource of ['config', 'automations', 'interactions', 'channels', 'folders', 'nodes'] as const) {
+    let reads = 0
+    const crossProject = resource === 'folders' || resource === 'nodes'
+    const f = fixture(() => {
+      const version = ++reads
+      if (version === 1) {
+        publisher.invalidateResource!(resource)
+        publisher.chat('session', 'evict')
+      }
+      return { version }
+    }, { journalCount: 1 })
+    const publisher = crossProject ? f.hub.registerProject('other') : f.publisher
+    try {
+      const socket = f.open()
+      socket.subscribe(1, [crossProject ? nodes : summary])
+      assert.equal((await socket.frame()).projections[0].snapshot.data.version, 2, resource)
+      assert.equal(reads, 2)
+    } finally { f.hub.close() }
+  }
+})
+
+test('a refresh that races a relevant invalidation retries once without losing the delta base', async () => {
+  let reads = 0
+  const f = fixture(() => {
+    const version = ++reads
+    if (version === 2) f.publisher.invalidateIntegrations!()
+    return { sessions: [{ sessionId: 'session', version }] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const ack = await socket.frame()
+    f.publisher.invalidateSessions()
+    const update = await socket.frame()
+    await setImmediate()
+    assert.equal(reads, 3)
+    assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+    assert.equal(update.payload.upsert[0].version, 3)
+    assert.deepEqual(socket.frames, [])
+  } finally { f.hub.close() }
+})
+
+test('activity fences waiting transitions during mixed snapshots and active summary refreshes', async () => {
+  for (const source of ['call', 'input']) {
+    let waiting = false, summaries = 0, io = 0
+    const row = () => ({ sessionId: 'one', waitingForCall: waiting && source === 'call', executionStatus: waiting ? 'waiting' : 'running' })
+    const gate = Promise.withResolvers<void>()
+    const f = fixture(async topic => {
+      if (topic.kind === 'io-runs') { io++; await gate.promise; return { runs: [] } }
+      summaries++
+      return { sessions: [row()] }
+    })
+    try {
+      const socket = f.open()
+      socket.subscribe(1, [summary, runs])
+      await setImmediate() // the original running summary has finished but IO is pending
+      waiting = true
+      f.publisher.invalidateActivity('one')
+      gate.resolve()
+      const ack = await socket.frame()
+      assert.deepEqual(ack.projections[0].snapshot.data.sessions, [row()])
+      assert.deepEqual([summaries, io], [2, 1])
+      f.publisher.invalidateIntegrations!() // capture the now stale waiting row
+      waiting = false
+      f.publisher.invalidateActivity('one')
+      const update = await socket.frame()
+      assert.equal(update.payload.base, ack.projections[0].snapshot.revision)
+      assert.deepEqual(update.payload.upsert, [row()])
+      assert.equal(summaries, 4)
+    } finally { f.hub.close() }
+  }
+})
+
+test('another Project becoming ready fences pending inventory and refreshes active inventory only', async () => {
+  let online = false, summaries = 0
+  const devices = { kind: 'folder-devices', projectId: 'fixture' } as const
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') { summaries++; return { sessions: [] } }
+    if (topic.kind === 'io-runs') return { runs: [{ id: 'run', online }] }
+    return { online }
+  })
+  f.hub.registerProject('other')
+  try {
+    const active = f.open(), opening = f.open()
+    const topics = [nodes, devices, runs, summary]
+    active.subscribe(1, topics)
+    const first = await active.frame()
+    assert.equal(first.projections[0].snapshot.data.online, false)
+    opening.subscribe(1, topics)
+    online = true
+    f.hub.projectReady('other')
+    const ack = await opening.frame()
+    assert.equal(ack.projections[0].snapshot.data.online, true)
+    assert.equal(ack.projections[1].snapshot.data.online, true)
+    assert.equal(ack.projections[2].snapshot.data.runs[0].online, true)
+    const changes = new Map<string, any>()
+    for (let i = 0; i < 3; i++) {
+      const frame = await active.frame()
+      changes.set(frame.topic.kind, frame.payload)
+    }
+    assert.equal(changes.get('nodes').data.online, true)
+    assert.equal(changes.get('folder-devices').data.online, true)
+    assert.deepEqual(changes.get('io-runs').upsert, [{ id: 'run', online: true }])
+    assert.equal(summaries, 2)
+    assert.deepEqual(active.frames, [])
+  } finally { f.hub.close() }
+})

@@ -456,7 +456,7 @@ export class CronService {
     // A stable installation identity also deduplicates a restart between the job and marker writes.
     const id = `default:${key}`
     if (!this.jobs.has(id)) {
-      const flow = this.workflows.inspect().definitions.find(d => d.id === `schedule:${id}`)
+      const flow = this.workflows.inspectDefinition(`schedule:${id}`)
       const node = flow?.nodes[0]
       if (flow && flow.enabled && flow.source.kind === 'schedule' && flow.source.id === id && node?.kind === 'schedule-action'
         && isCronJob(node.job) && !this.workflows.hasAdmitted(flow.id)
@@ -521,7 +521,7 @@ export class CronService {
 
   addJob(def: CronJobDef, id = globalThis.crypto.randomUUID().slice(0, 8)): string {
     if (this.stopped) throw new Error('CronService is stopped')
-    if (this.workflows.inspect().definitions.some(d => d.id === `schedule:${id}`) || Object.hasOwn(this.workflows.inspect().dedupe, `schedule:${id}`) || this.workflows.hasAdmitted(`schedule:${id}`) || this.jobs.has(id) || this.managed.has(id) || this.maintenance.has(id)) throw new TypeError('Duplicate cron job ID')
+    if (this.workflows.hasWorkflowIdentity(`schedule:${id}`) || this.jobs.has(id) || this.managed.has(id) || this.maintenance.has(id)) throw new TypeError('Duplicate cron job ID')
     const job: CronJob = {
       ...structuredClone(def),
       id,
@@ -604,7 +604,7 @@ export class CronService {
   private syncWorkflow(job: CronJob): void {
     if (this.stopped || !this.workflows.available) return
     const id = `schedule:${job.id}`
-    const old = this.workflows.inspect().definitions.find(d => d.id === id)
+    const old = this.workflows.inspectDefinition(id)
     const replay = (job.program || job.source === 'learning' || this.managed.has(job.id) || job.id.startsWith('default:')) ? 'safe' as const : undefined
     const node = { kind: 'schedule-action' as const, action: job.program || job.source === 'learning' ? 'program' as const : scheduleDelivery(job)?.kind === 'automation' ? 'agent' as const : 'session' as const, job: JSON.parse(JSON.stringify(job)), delivery: scheduleDelivery(job)!, ...(replay ? { replay } : {}) }
     // Do not rewrite equivalent legacy definitions on startup. Saved run snapshots remain untouched.

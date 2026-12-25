@@ -60,6 +60,14 @@ export class WorkflowRuntime {
   get available(): boolean { return !this.stopped }
   private now() { return this.host.now?.() ?? Date.now() }
   enabled(id: string): boolean | undefined { return this.state.definitions.find(d => d.id === id)?.enabled }
+  /** Host adapters comparing a single definition need neither run history nor source status probes. */
+  inspectDefinition(id: string): Definition | undefined {
+    const definition = this.state.definitions.find(d => d.id === id)
+    return definition && structuredClone(definition)
+  }
+  hasWorkflowIdentity(id: string): boolean {
+    return this.state.definitions.some(d => d.id === id) || Object.hasOwn(this.state.dedupe, id) || this.hasAdmitted(id)
+  }
   assertCapacity(): void {
     if (this.state.runs.filter(r => !terminal(r)).length > 1500) throw new Error('Workflow backlog full')
   }

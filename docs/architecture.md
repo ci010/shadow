@@ -139,8 +139,21 @@ For other durable sessions it reads backward (at most 1 MiB or 1,024 records;
 JSONL starts at 16 KiB). A final assistant answer settles the turn; otherwise
 recovery needs a boundary resetting the pending tool batch and establishing the
 necessary audience, or the complete log. Empty or missing logs need no second
-lookup. Inconclusive tails and archived sources use the regular reader. Recovery
-still runs before readiness and never automatically resumes an interrupted turn.
+lookup. Startup prefetches at most four bounded tails at a time. Inconclusive
+and archived sources use the regular reader; full reads, mutations and writes
+remain ordered. Before applying a tail the manager rechecks session availability
+and the recovery inputs. A recovery phase lasting at least 200 ms logs one
+`[session-recovery]` aggregate with tail, fallback, write and event-loop counters.
+Loop timing includes concurrent work; it is not disk latency. Recovery still runs
+before readiness and never automatically resumes an interrupted turn.
+
+The `channels` startup timing includes `channels-init`, `bot-discovery` and
+`bot-wakes` so transport setup, BOT entry discovery and wake reconciliation
+can be distinguished from session recovery. These are nested timings, not
+additional phases to sum with the parent.
+
+Cron startup compares each job with a detached copy of its Workflow definition.
+It does not clone unrelated run history or probe all source statuses for each job.
 
 Main's local readiness still waits for the initial Project starts to settle;
 it does not declare incomplete Project services ready. Invalid or unreadable
@@ -756,8 +769,11 @@ For QQ, Feishu and WeChat inboxes the inventory lazily indexes current BOT
 assignments once per pull. It reads service inference settings or the personal
 role name, not prompts or executable tools. Disabled or missing assignments
 produce `inferenceDefaults: null`; this index never authorizes a turn. Discord
-still resolves its location-specific policy. Execution always checks the live
-connection, assignment and permissions independently.
+uses a separate lazy snapshot of verified bindings and caches only inference
+settings per Agent for that pull. Exact channels, inherited threads, DMs and
+observations use the same location selection as execution. No execution policy,
+permission or tool set is issued from the display snapshot. The next pull and
+actual execution independently recheck live configuration.
 
 The shared frontend reader ignores history-only and Work-only invalidations for
 summary, while metadata, activity-invalidation, schedules and background-owner

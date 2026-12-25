@@ -49,9 +49,9 @@ export class DiscordIntegration implements ConversationPolicies {
   private readonly children = new Map<string, { owner: string; senderId: string; access: MemoryAccess; revision: string }>()
   private readonly observationAdmissions = new Map<string,{sessionId:string;revision:string;hash:string;at:number;connectionId:string;connectionRevision:number}>()
   private serviceId(binding:DiscordBinding) { return `discord-observation:${this.options.projectId}:${binding.id}` }
-  private serviceBinding(sessionId:string) {
+  private serviceBinding(sessionId: string, candidates?: DiscordBinding[]) {
     if (!sessionId.startsWith('discord-observation:')) return undefined
-    return this.options.store.bindings().find(binding => this.serviceId(binding) === sessionId && binding.observation)
+    return (candidates ?? this.options.store.bindings()).find(binding => this.serviceId(binding) === sessionId && binding.observation)
   }
   private async inspectObservation(binding:DiscordBinding,signal:AbortSignal) {
     const scope = binding.observation
@@ -187,7 +187,11 @@ export class DiscordIntegration implements ConversationPolicies {
   }
 
   address(sessionId: string): ChannelAddress | undefined {
-    const service = this.serviceBinding(sessionId)
+    return this.resolveAddress(sessionId)
+  }
+
+  private resolveAddress(sessionId: string, candidates?: DiscordBinding[]): ChannelAddress | undefined {
+    const service = this.serviceBinding(sessionId, candidates)
     if (service?.target.kind === 'channel') return {projectId:this.options.projectId,platform:'discord',botInstanceId:service.botInstanceId,conversationId:service.target.channelId}
     const state = this.sessions?.getSessionState(sessionId)
     if (state?.channelBoundary?.ownerSessionId) {
@@ -196,7 +200,7 @@ export class DiscordIntegration implements ConversationPolicies {
         state.channelBoundary.epoch !== owner.channelBoundary.epoch) {
         throw new IntegrationError('delegation_expired', 'The delegated channel context has expired.', 403)
       }
-      return this.address(owner.sessionId)
+      return this.resolveAddress(owner.sessionId, candidates)
     }
     const address = channelAddressFromSessionId(sessionId)
     return address?.projectId === this.options.projectId && address.platform === 'discord' ? address : undefined
@@ -257,6 +261,43 @@ export class DiscordIntegration implements ConversationPolicies {
     return bindings.some(b=>b.enabled && !b.observation && b.target.kind==='channel' && !!parent && b.target.channelId===parent && b.inheritThreads)
   }
 
+  private selectLocation(sessionId: string, address: ChannelAddress, candidates?: DiscordBinding[]) {
+    let location = this.locations.get(sessionId) ?? this.sessions?.getSessionState(sessionId)?.channelBoundary?.location
+    if (!location) {
+      const binding = (candidates ?? this.options.store.bindings()).find(binding => binding.botInstanceId === address.botInstanceId &&
+        binding.target.kind === 'channel' && binding.target.channelId === address.conversationId)
+      if (binding?.target.kind === 'channel') location = {
+        id: address.conversationId, name: null, type: 0, guildId: binding.target.guildId,
+        guildName: null, parentId: null, parentName: null, recipientId: null,
+      }
+    }
+    const service = this.serviceBinding(sessionId, candidates)
+    const binding = service ?? (location && this.binding(address.botInstanceId, location, candidates))
+    return { service, binding, location }
+  }
+
+  /** Never issue a policy, memory lease or tool set from an inventory snapshot. */
+  createInventoryInferenceReader() {
+    let inventory: ReturnType<IntegrationStore['inferenceInventory']> | null | undefined
+    return (sessionId: string) => {
+      if (!this.managed(sessionId)) return undefined
+      if (inventory === null || this.closed) return null
+      if (!inventory) {
+        // Surface a broken deployment once. A fresh pull always retries it.
+        try { inventory = this.options.store.inferenceInventory() }
+        catch (error) { inventory = null; throw error }
+      }
+      const address = this.resolveAddress(sessionId, inventory.bindings)
+      if (!address) return null
+      const bot = this.options.bots.get(address.botInstanceId)
+      if (!bot.enabled || bot.platform !== 'discord') return null
+      const { service, binding, location } = this.selectLocation(sessionId, address, inventory.bindings)
+      if (!location || !binding?.enabled || (service && !service.observation?.enabled)) return null
+      for (const id of binding.readDomains) this.options.memory.domain(id)
+      return inventory.defaults(binding.agentId)
+    }
+  }
+
   resolve(sessionId: string): ResolvedConversationPolicy | undefined {
     const address = this.address(sessionId)
     if (!address) {
@@ -265,17 +306,7 @@ export class DiscordIntegration implements ConversationPolicies {
     }
     const bot = this.options.bots.get(address.botInstanceId)
     if (!bot.enabled || bot.platform !== 'discord' || this.closed) throw new IntegrationError('bot_disabled', 'The Discord connection is disabled.', 403)
-    let location = this.locations.get(sessionId) ?? this.sessions?.getSessionState(sessionId)?.channelBoundary?.location
-    if (!location) {
-      const binding = this.options.store.bindings().find(binding => binding.botInstanceId === bot.id &&
-        binding.target.kind === 'channel' && binding.target.channelId === address.conversationId)
-      if (binding?.target.kind === 'channel') location = {
-        id: address.conversationId, name: null, type: 0, guildId: binding.target.guildId,
-        guildName: null, parentId: null, parentName: null, recipientId: null,
-      }
-    }
-    const service = this.serviceBinding(sessionId)
-    const binding = service ?? (location && this.binding(bot.id, location))
+    const { service, binding, location } = this.selectLocation(sessionId, address)
     if (service && !service.observation?.enabled) throw new IntegrationError('observation_disabled','Observation scope is disabled.',403)
     if (!binding?.enabled || !location) throw new IntegrationError('binding_required', 'This location is disabled or not assigned. Configure it in Shadow.', 403)
     const profile = this.options.store.agent(binding.agentId)
@@ -989,6 +1020,15 @@ export class DiscordIntegration implements ConversationPolicies {
 export function combineConversationPolicies(discord: DiscordIntegration, existing: ConversationPolicies): ConversationPolicies {
   const forSession = (id: string): ConversationPolicies => discord.managed(id) ? discord : existing
   return {
+    createInventoryInferenceReader() {
+      const readDiscord = discord.createInventoryInferenceReader()
+      const readOther = existing.createInventoryInferenceReader?.()
+      return id => {
+        const settings = readDiscord(id)
+        if (settings !== undefined) return settings
+        return readOther ? readOther(id) : existing.resolve(id)?.agent
+      }
+    },
     managed: id => forSession(id).managed(id),
     resolve: id => forSession(id).resolve(id),
     authorize: (id, input) => forSession(id).authorize(id, input),

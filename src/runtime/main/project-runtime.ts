@@ -2451,9 +2451,9 @@ export async function createProjectRuntime(
   importTool.registerBuiltin(channelConfigurationTool.name, channelConfigurationTool)
   cleanup.push(() => channels.stopAll())
   await startup.measure('channels', async () => {
-    await channels.init()
-    await directoryBots.discoverAllEntries()
-    await syncDeclaredBotWakes()
+    await startup.measure('channels-init', () => channels.init())
+    await startup.measure('bot-discovery', () => directoryBots.discoverAllEntries())
+    await startup.measure('bot-wakes', syncDeclaredBotWakes)
   })
   for (const tool of channelTools(channels)) {
     importTool.registerBuiltin(tool.name, tool)
