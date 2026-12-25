@@ -27,6 +27,31 @@ const agentName = (id:string) => `bot_${id.slice(0,40)}_${digest(id).slice(0,16)
 export { agentName as publishedBotAgentName }
 export const publishedBotIntegrationId = (id: string) => { const h = digest(['bot', id]); return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}` }
 
+// Project startup can overlap. Share only warmup permits, never entries or VM state.
+const warmupLimit = 3
+let availableWarmups = warmupLimit
+const warmupWaiters = new Set<(granted: boolean) => void>()
+
+async function acquireWarmup(signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
+  if (availableWarmups > 0) {
+    availableWarmups--
+    return true
+  }
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const cancel = () => { if (warmupWaiters.delete(resolve)) resolve(false) }
+  warmupWaiters.add(resolve)
+  signal?.addEventListener('abort', cancel, { once: true })
+  try { return await promise } finally { signal?.removeEventListener('abort', cancel) }
+}
+
+function releaseWarmup(): void {
+  const next = warmupWaiters.values().next().value
+  if (!next) { availableWarmups++; return }
+  warmupWaiters.delete(next)
+  next(true)
+}
+
 /** Directory-backed BOT policy adapter. No source or release snapshots are persisted in policy JSON. */
 export class DirectoryBots {
   constructor(readonly deployments: BotDeployments, private readonly fetchTransport: BotFetchTransport = botFetch) {}
@@ -64,12 +89,24 @@ export class DirectoryBots {
   }
   /** Warm entry discovery cache for all currently deployed BOTs with an entry module (e.g. on startup). */
   async discoverAllEntries(signal?: AbortSignal): Promise<void> {
-    for (const { bot } of this.definitions()) {
-      if (!bot.entry) continue
-      try { await this.discoverEntry(bot.id, signal) } catch (error) {
-        console.warn(`[bot:${bot.id}] Entry discovery failed during warmup:`, error instanceof Error ? error.message : String(error))
+    const ids = this.definitions().filter(({ bot }) => bot.entry).map(({ bot }) => bot.id)
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++]!
+        if (!await acquireWarmup(signal)) return
+        try {
+          if (signal?.aborted) return
+          await this.discoverEntry(id, signal)
+        } catch (error) {
+          if (signal?.aborted) return
+          console.warn(`[bot:${id}] Entry discovery failed during warmup:`, error instanceof Error ? error.message : String(error))
+        } finally {
+          releaseWarmup()
+        }
       }
     }
+    await Promise.all(Array.from({ length: Math.min(ids.length, warmupLimit) }, worker))
   }
   private execution = (_id: string) => ({ enabled: true, generation: '' })
   setExecutionPolicy(policy: (id: string) => { enabled: boolean; generation: string }): void { this.execution = policy }

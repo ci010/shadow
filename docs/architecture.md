@@ -133,6 +133,14 @@ the `createProjectRuntime` composition factory:
    before starting any Project. Startup-only channel migrations stay serial.
    Up to three independent Projects scan session ownership concurrently; remote
    reservations commit in catalog order even if an earlier Project fails.
+   JSONL pointer reads validate each file as it arrives, but results and errors
+   still follow directory order. Logs and state formats do not change.
+
+Project skill catalogs read at most 16 entries per batch; bundled skill and
+Agent catalogs use batches of eight. Each batch drains before publishing its
+results in directory order, including duplicate-name precedence. Mutable Agent
+files still load after skills and just before watcher registration. A Project
+cannot accept Agent input until its catalogs and session recovery are ready.
 
 Interrupted-turn recovery skips settled sessions without recovery metadata.
 For other durable sessions it reads backward (at most 1 MiB or 1,024 records;
@@ -150,7 +158,10 @@ before readiness and never automatically resumes an interrupted turn.
 The `channels` startup timing includes `channels-init`, `bot-discovery` and
 `bot-wakes` so transport setup, BOT entry discovery and wake reconciliation
 can be distinguished from session recovery. These are nested timings, not
-additional phases to sum with the parent.
+additional phases to sum with the parent. Entry warmup shares a limit of three
+concurrent inspections across all Projects in the process. Each inspection still
+revalidates the deployment and uses its own restricted subprocess; discovery
+results remain Project-local. The channel startup phase awaits all inspections.
 
 Cron startup compares each job with a detached copy of its Workflow definition.
 It does not clone unrelated run history or probe all source statuses for each job.

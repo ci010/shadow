@@ -81,7 +81,7 @@ export function startStartupProfile(directory: string): void {
   let count = 0
   const emit = (phase: string, status: Status, detail: Detail = {}) => {
     // Fixed labels only; never persist arbitrary caller strings or payloads.
-    if (!/^(?:bootstrap|capture|cpu-chunk|ownership-(?:project|jsonl|sqlite|reserve)|(?:host|project)-(?:catalog|ownership|cluster|gateway|projects|config|events|folders|sessions|io|channels|agent|cron|recovery|ready|agent-(?:mcp|skills|types|watchers|sessions)|session-(?:load|migrate|lineage|task-history|reports|recovery)))$/.test(phase) || count++ >= 4096) return
+    if (!/^(?:bootstrap|capture|cpu-chunk|ownership-(?:project|jsonl|sqlite|reserve)|(?:host|project)-(?:catalog|ownership|cluster|gateway|projects|config|events|folders|sessions|io|channels|channels-init|bot-discovery|bot-wakes|agent|cron|recovery|ready|agent-(?:mcp|skills|types|watchers|sessions)|session-(?:load|migrate|lineage|task-history|reports|recovery)))$/.test(phase) || count++ >= 4096) return
     const usage = process.resourceUsage()
     const usedCpu = process.cpuUsage(cpu)
     const memory = process.memoryUsage()

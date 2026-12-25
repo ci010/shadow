@@ -26,15 +26,19 @@ export async function scanSkillsDirectory(
     return skills
   }
 
-  // Only the shared builtin scan fans out: workspace scans already run in
-  // parallel across projects. loadSingleSkill checks the directory itself.
-  const batchSize = mode === 'builtin' ? 8 : 1
+  // Limit open files and outstanding reads even during multi-Project boot.
+  // Serial per-skill stat/read chains otherwise pay a scheduling delay at
+  // every await when other Projects are doing synchronous startup work.
+  const batchSize = mode === 'builtin' ? 8 : 16
   const visible = entries.filter(entry => !entry.startsWith('.'))
   for (let i = 0; i < visible.length; i += batchSize) {
     const batch = visible.slice(i, i + batchSize)
-    const loaded = await Promise.all(batch.map(entry => loadSingleSkill(join(dir, entry), entry)))
-    // Keep readdir order (including last-wins duplicate names), not I/O order.
-    for (const skill of loaded) {
+    const loaded = await Promise.allSettled(batch.map(entry => loadSingleSkill(join(dir, entry), entry)))
+    // Drain outstanding reads, then apply errors and last-wins names in
+    // directory order, not in the order that the filesystem replied.
+    for (const result of loaded) {
+      if (result.status === 'rejected') throw result.reason
+      const skill = result.value
       if (skill) skills.set(skill.meta.name, skill)
     }
   }

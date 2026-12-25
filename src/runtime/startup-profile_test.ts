@@ -49,6 +49,7 @@ test('preload records before entry, saves CPU before forced kill, bounds retenti
       '--input-type=module', '--eval', `
         const { profileStartupPhase, startupProjectOrdinal } = await import(${JSON.stringify(moduleUrl)});
         profileStartupPhase('host-catalog', 'started');
+        profileStartupPhase('project-bot-discovery', 'completed');
         profileStartupPhase('secret payload', 'started');
         profileStartupPhase('ownership-jsonl', 'completed', { projectOrdinal: startupProjectOrdinal('private-project-id'), count: 3 });
         setTimeout(() => console.log('checkpoint'), 2400);
@@ -70,6 +71,7 @@ test('preload records before entry, saves CPU before forced kill, bounds retenti
     const entries = phases.trim().split('\n').map(line => JSON.parse(line))
     assert.equal(entries[0].phase, 'bootstrap')
     assert.ok(entries.find(entry => entry.phase === 'host-catalog'))
+    assert.ok(entries.find(entry => entry.phase === 'project-bot-discovery'))
     assert.ok(entries.find(entry => entry.phase === 'ownership-jsonl' && entry.projectOrdinal === 1 && entry.count === 3))
     assert.doesNotMatch(phases, /private-project-id|secret payload/)
     assert.equal(typeof entries[0].cpuUserUs, 'number')
