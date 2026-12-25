@@ -25,12 +25,21 @@ const nodeId = 'iroh-acceptance-child', workdirId = 'acceptance-only'
 const [mode, address, timeout] = process.argv.slice(2)
 const host = mode === 'local' ? loopback : address
 const seconds = Number((mode === 'local' ? address : timeout) ?? 240)
-const longIdle = mode === 'local' && process.argv.includes('--long-idle')
+const longIdle = mode !== 'child' && process.argv.includes('--long-idle')
+const reconnect = mode !== 'child' && process.argv.includes('--reconnect')
+const dpapi = process.argv.includes('--dpapi')
 const target = process.env.IROH_ACCEPT_MAIN
 const log = console.log.bind(console)
 const idPattern = /^[a-f0-9]{64}$/
 const shutdowns = new Set<() => Promise<void>>()
-function store(): ProtectedDeviceKeyStore {
+async function store(directory: string): Promise<ProtectedDeviceKeyStore> {
+  if (dpapi) {
+    assert.equal(process.platform, 'win32', 'DPAPI requires Windows')
+    assert.match(process.cwd(), /shadow-iroh-acceptance-[a-z0-9]{6}$/i)
+    assert(directory.startsWith(join(process.cwd(), '/')))
+    const { WindowsDpapiDeviceKeyStore } = await import('../src/cluster/protected-device-key-stores.ts')
+    return new WindowsDpapiDeviceKeyStore(join(directory, 'credentials', 'protected'))
+  }
   const values = new Map<string, Uint8Array>()
   return { providerId: 'acceptance-memory', load: async key => values.get(key)?.slice() ?? null,
     save: async (key, value) => { values.set(key, value.slice()) } }
@@ -70,7 +79,8 @@ async function exerciseUpgrade(root: string, json: ReturnType<typeof api>, mainI
   const { deriveRuntimePaths } = await import('../src/runtime/runtime-cli.ts')
   const legacy = { version: 1, enabled: true, host: loopback, port: await freePort(), allowInsecureLocalTransport: true }
   await json('/nodes/v1/network', 'PUT', legacy)
-  const keyStore = store(), localNodeId = 'legacy-child', dataDir = join(root, 'legacy-home')
+  const localNodeId = 'legacy-child', dataDir = join(root, 'legacy-home')
+  const keyStore = await store(dataDir)
   const bootstrap = join(root, 'legacy.json')
   const initial = JSON.stringify({ version: 1, mode: 'child', localNodeId, dataDir,
     mainEndpoint: `http://${loopback}:${legacy.port}`, allowInsecureLocalTransport: true, workdirs: [] })
@@ -134,7 +144,7 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
   const json = api(`http://${loopback}:${port}`, `Bearer ${launchCredential}`)
   const runtime = await startMainRuntime(ConfigSchema.parse(raw), { configPath, localNodeId: 'acceptance-main',
     clusterSnapshotPath: join(root, 'devices', 'registry.v1.json'), gateway: { host: loopback, port, launchCredential },
-    iroh: { keyStore: store(), host } })
+    iroh: { keyStore: await store(join(root, 'devices')), host } })
   const stop = () => runtime.shutdown()
   shutdowns.add(stop)
   try {
@@ -193,8 +203,36 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
       assert.equal(again.content, preview.content)
     }
     const barrier = await conn.openBi()
-    await send(barrier, 'read-verified')
+    await send(barrier, reconnect ? 'reconnect' : 'read-verified')
     assert.equal(await receive(barrier, 16), 'still-online')
+    if (reconnect) {
+      type State = { endpointId: string; addresses: string[] }
+      const initial = await json<State>('/nodes/v1/iroh')
+      await json('/nodes/v1/iroh', 'PUT', { enabled: false })
+      const offline = await conn.acceptBi()
+      assert.equal(await receive(offline, 16), 'offline')
+      assert.notEqual((await node())?.connection, 'connected')
+      // Leave Main down through the first LAN lookup. The separate fixture
+      // channel supplies neither the new UDP port nor a replacement invitation.
+      await delay(2000)
+      const start = performance.now()
+      const resumed = await json<State>('/nodes/v1/iroh', 'PUT', { enabled: true })
+      assert.equal(resumed.endpointId, initial.endpointId)
+      const alive = setInterval(() => {
+        try { conn.sendDatagram(Buffer.from([0])) } catch { clearInterval(alive) }
+      }, 5000)
+      try {
+        await send(offline, 'enabled')
+        const online = await conn.acceptBi()
+        assert.equal(await receive(online, 16), 'rejoined')
+        await until(async () => (await node())?.workdirs.find(w => w.online && w.workdirId === workdirId))
+        const again = await json<{ content: string }>(`${project}/sessions/${encodeURIComponent(created.sessionId)}/preview?path=ready.txt`)
+        assert.equal(again.content, preview.content)
+        assert.equal((await transportState()).peers[nodeId]?.path, 'direct')
+        log('[main] original session read after reconnect', { changedPort: resumed.addresses[0] !== initial.addresses[0], ms: Math.round(performance.now() - start) })
+        await send(online, 'verified')
+      } finally { clearInterval(alive) }
+    }
     log('[main] Child read verified; revoking')
     const revoked = await json<{ state: string }>(`/nodes/v1/${nodeId}/revoke`, 'POST')
     assert.equal(revoked.state, 'revoked')
@@ -237,7 +275,7 @@ async function child(root: string, ep: Endpoint, destination: string) {
   const { runChildPairingCli } = await import('../src/runtime/child-pairing-cli.ts')
   const { startProductionChildRuntime } = await import('../src/runtime/production-child.ts')
   const { ProcessManager } = await import('../src/execution/processes/manager.ts')
-  const keyStore = store()
+  const keyStore = await store(join(root, 'child-data'))
   const keyId = 'device-key-' + createHash('sha256').update(`${nodeId}:desktop-pair:0`).digest('hex')
   const identity = await new ProtectedEd25519DeviceCredentialProvider(keyStore).loadOrCreateKey(keyId, AbortSignal.timeout(5000))
   const conn = await ep.connect(new EndpointAddr(EndpointId.fromString(id), undefined, [addr]), SHADOW_ALPN)
@@ -326,14 +364,34 @@ async function child(root: string, ep: Endpoint, destination: string) {
       await writeFile(join(rootPath, 'ready.tmp'), `subscribed:${identity.deviceIdentityFingerprint}`)
       await rename(join(rootPath, 'ready.tmp'), join(rootPath, 'ready.txt'))
       const barrier = await conn.acceptBi()
-      assert.equal(await receive(barrier, 16), 'read-verified')
+      const instruction = await receive(barrier, 16)
+      assert(instruction === 'read-verified' || instruction === 'reconnect')
       await json('/api/projects')
       assert.equal((await status()).connection, 'connected')
       assert.equal(live.readyState, WebSocket.OPEN)
       await send(barrier, 'still-online')
       await closed
       await until(async () => (await status()).connection !== 'connected' ? true : undefined)
-      const response = await fetch(base + '/api/projects', { headers: { Authorization }, signal: AbortSignal.timeout(8000), redirect: 'error' })
+      let lastGrant = Authorization
+      if (instruction === 'reconnect') {
+        const offline = await conn.openBi()
+        await send(offline, 'offline')
+        assert.equal(await receive(offline, 16), 'enabled')
+        await until(async () => (await status()).connection === 'connected' ? true : undefined)
+        assert.equal((await status()).mainEndpoint, base)
+        const next = await desktopChannel.request<string>('grant')
+        assert(next && next !== grant)
+        lastGrant = `ShadowDevice ${next}`
+        await api(base, lastGrant)('/api/projects')
+        // Check old authorization against a live, reconnected gateway, not a timeout.
+        await json('/api/projects', 'GET', undefined, 401)
+        const online = await conn.openBi()
+        await send(online, 'rejoined')
+        assert.equal(await receive(online, 16), 'verified')
+        log('[child] reconnected; renewed grant works and old grant was refused')
+        await until(async () => (await status()).connection !== 'connected' ? true : undefined)
+      }
+      const response = await fetch(base + '/api/projects', { headers: { Authorization: lastGrant }, signal: AbortSignal.timeout(8000), redirect: 'error' })
         .catch(error => { if (error instanceof TypeError && error.message === 'fetch failed') return null; throw error })
       assert(response === null || response.status === 401 || response.status === 403)
       log('[child] socket closed, node disconnected, stale grant unavailable')
@@ -426,8 +484,9 @@ async function cli() {
     clearTimeout(timer)
     if (shutdowns.size) await Promise.race([Promise.allSettled([...shutdowns].map(stop => stop())), delay(5000)])
     process.chdir(cwd)
-    try { await rm(root, { recursive: true, force: true, maxRetries: 4 }) }
-    catch { log('Cleanup required:', root); ok = false }
+    // On Windows, helper processes can briefly retain handles on the synthetic home.
+    try { await rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 }) }
+    catch (error) { log('Cleanup required:', root, (error as NodeJS.ErrnoException).code); ok = false }
   }
   log(mode, ok ? 'PASS' : 'FAIL')
   process.exit(ok ? 0 : 1)

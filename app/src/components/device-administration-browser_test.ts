@@ -120,6 +120,9 @@ test('device administration browser verifies desktop/mobile layout, native conse
         const {setTimeout:delay} = require('node:timers/promises');
         const {app,BrowserWindow} = require('electron');
         app.setPath('userData',join(process.cwd(),'profile'));
+        // Windows rounds a requested 390 DIP window to 392 CSS pixels at 125%.
+        // Fix only the test renderer scale so both exact-width assertions run.
+        if (process.platform === 'win32') app.commandLine.appendSwitch('force-device-scale-factor','1');
         app.on('window-all-closed',()=>{});
         async function main() {
           await app.whenReady();

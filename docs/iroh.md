@@ -66,7 +66,9 @@ Run from the worktree root after installing the pinned toolchain:
 ```sh
 node --import tsx scripts/iroh-check.ts --local
 node --import tsx scripts/iroh-acceptance.ts local 45
-node --import tsx scripts/iroh-acceptance.ts local 255 --long-idle
+node --import tsx scripts/iroh-acceptance.ts local 300 --long-idle --reconnect
+# Windows only, real DPAPI with disposable identities:
+node --import tsx scripts/iroh-acceptance.ts local 120 --dpapi --reconnect
 node --import tsx --test src/network/iroh/*_test.ts src/network/relay-auth/*_test.ts src/cluster/iroh-pairing_test.ts src/runtime/main/iroh-network_test.ts scripts/iroh-upgrade_test.ts
 SHADOW_ELECTRON_LAB=integrated node --import tsx --test desktop/src/runtime-authorization.electron.node-test.ts
 ```
@@ -74,6 +76,8 @@ SHADOW_ELECTRON_LAB=integrated node --import tsx --test desktop/src/runtime-auth
 The acceptance script uses isolated synthetic homes and in-memory key stores, the Main runtime, Child CLI, production connector and test desktop IPC. It verifies approval, route recovery, a Child-issued invitation without administrative access, subscription, an actual remote session and Child file read, coexistence with HTTP and revocation. Local mode also upgrades an approved legacy Child and checks that rollback requires a reachable, authorizing legacy listener. The long run repeats the read after 195 seconds. `integrated` runs sandboxed Electron against the real device path, validates iframe isolation and a 4 MiB media range, disconnects, reconnects and revokes; it is a test renderer, not a complete Vue wizard walkthrough. `direct` and `bridge` are controls with a legacy pairing.
 
 For two trusted computers, run `node --import tsx scripts/iroh-acceptance.ts main <Main-private-IPv4> 240` on Main. Set `IROH_ACCEPT_MAIN` on Child to the printed `id@ip:port` and run `node --import tsx scripts/iroh-acceptance.ts child <Child-private-IPv4> 240`. Verify both disposable public IDs out-of-band, then write the displayed Child ID to the temporary file named by Main. No real invitation or credentials are needed. Require **both** processes to pass.
+
+Append `--reconnect` to the Main or local command to turn the test listener off for two seconds and back on. Child must rediscover the same Main, retain its local origin, obtain a fresh grant, reject the old grant on the live route, and serve a read from the original session before revocation. An unanswered LAN lookup can retry twice within the original direct dial deadline. `--long-idle` also works on Main; allow at least 360 seconds on **both** machines for startup, ID verification and the 195-second idle test. On Windows, appending `--dpapi` to that machine's command replaces the memory store with CurrentUser DPAPI for synthetic keys in the isolated test directory only. It does not use the installed Shadow identity.
 
 ### Reproducible performance lab
 

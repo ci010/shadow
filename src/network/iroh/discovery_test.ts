@@ -56,6 +56,24 @@ test('known endpoint discovery recovers a stale port and negotiates data ALPN', 
   await assert.rejects(dial, { name: 'AbortError' })
 })
 
+test('a direct dial can rediscover Main after the first unanswered query without waiting for the dial timeout', { timeout: 9000 }, async t => {
+  const main = await openDeviceEndpoint(options(true))
+  t.after(() => main.close())
+  const child = await openDeviceEndpoint(options(false))
+  t.after(() => child.close())
+  const stale = { ...target, endpointId: main.id().toString(), addresses: [host + ':1'] }
+  // Only begin listening after the first 750 ms + 500 ms lookup has expired.
+  const timer = setTimeout(() => { t.after(startDiscovery(main)) }, 1700)
+  t.after(() => clearTimeout(timer))
+  const [client, server] = await Promise.all([dialDevice(child, stale, DATA_ALPN, t.signal), (async () => {
+    const next = await main.acceptNext()
+    assert(next)
+    return (await next.accept()).connect()
+  })()])
+  assert.ok(client.remoteId().equals(main.id()) && server.remoteId().equals(child.id()))
+  client.close(0n, Buffer.alloc(0))
+})
+
 for (const offlineRelay of [false, true]) {
   test(`issue LAN invitation without a working relay (configured=${offlineRelay})`, async t => {
     const admin = relayAdmin('https://relay.test', 'a'.repeat(32), async () => { throw new Error('offline') })

@@ -139,8 +139,8 @@ export async function dialDevice(ep: Endpoint, target: IrohTarget, alpn: Uint8Ar
   // Native connect cannot be cancelled. Keep the first attempt alive while
   // refreshing stale hints, and dispose of every connection arriving too late.
   return new Promise<Connection>((resolve, reject) => {
-    let pending = 0, refreshed = false
-    const timer = setTimeout(refresh, addresses.length ? 750 : 0)
+    let pending = 0, refreshed = false, lookups = 0
+    let timer = setTimeout(refresh, addresses.length ? 750 : 0)
     function finish(error: unknown, conn?: Connection) {
       clearTimeout(timer)
       deadline.removeEventListener('abort', aborted)
@@ -163,11 +163,16 @@ export async function dialDevice(ep: Endpoint, target: IrohTarget, alpn: Uint8Ar
     }
     async function refresh() {
       try {
+        lookups++
         const found = await lookup(ep, endpointId, deadline)
         if (deadline.aborted) return
         refreshed = true
         if (relay || (found && !addresses.includes(found))) void attempt(found ? [found] : [], relay)
         else if (!pending) finish(new Error('No reachable LAN device'))
+        // Main may still be restarting when the first discovery packet arrives.
+        // Retry only while the stale direct dial is outstanding. Never start a
+        // duplicate relay dial or keep probing after a successful connection.
+        else if (!found && lookups < 3) timer = setTimeout(refresh, 2100)
       } catch (error) { if (!deadline.aborted && !pending) finish(error) }
     }
     if (addresses.length) void attempt(addresses)
