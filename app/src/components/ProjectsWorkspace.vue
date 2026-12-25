@@ -127,6 +127,7 @@
       <ComposeFirst v-if="document.id === composeId" :ref="setComposeView" :active="composeActive"
         v-model="composeText" v-model:files="composeFiles" v-model:target="composeTarget" v-model:settings="composeSettings"
         :api-base="apiBase" :projects="projects"
+        :current-project-id="selectedProjectId" @imported="refreshImports" @open-chat="selectSession"
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
       <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
@@ -1040,6 +1041,11 @@ function navigate(projectId: string, sessionId: string, child?: string) {
   publish(resource)
   if (child && child !== sessionId) openInspection(projectId, child)
   void router.push({ ...projectChatLocation({ projectId, sessionId }), query: child ? { child } : {} })
+}
+function refreshImports(projectId: string) {
+  folderRevision.value++
+  const lease = liveState.acquireProject(props.apiBase, projectId)
+  void lease.sessions.refresh().finally(lease.release)
 }
 function selectSession(projectId: string, sessionId: string) {
   if (appTab.value) return navigate(projectId, sessionId)

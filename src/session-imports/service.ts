@@ -5,6 +5,9 @@ import { projectDataPaths } from '../utils/data-paths.ts'
 import { buildTimeline, initTimeline } from './timeline.ts'
 import { initSource, stageSource } from './source.ts'
 import type { ImportDeviceSource } from './devices.ts'
+import type { SessionManager } from '../sessions/session-manager.ts'
+import { copilotHandoff } from './chat.ts'
+import { resolveImportWorkspace } from './workspace.ts'
 
 export async function transaction<T>(db: DatabaseSync, write: () => T | Promise<T>) {
   db.exec('BEGIN IMMEDIATE')
@@ -48,7 +51,12 @@ export interface ImportOptions {
   hasFolder?: (id: string) => boolean
   devices?: () => ImportDevice[]
   source?: ImportDeviceSource
+  chat?: {
+    sessions: Pick<SessionManager, 'getSessionState' | 'buildSession' | 'bindInitialHandoffWorkspace'>
+    workspace: Parameters<typeof resolveImportWorkspace>[0]
+  }
 }
+interface ChatLink { sessionId?: string; pendingSessionId?: string; workspaceWarning?: boolean }
 type Header = { partial?: boolean; sourceKey: string; workspaceYaml?: string; metadataWarning?: boolean }
 type Commit = { previewId: string; folderId?: string }
 type Authorized = () => boolean | Promise<boolean>
@@ -102,7 +110,7 @@ export class SessionImportService {
   hasFolder(id: string) { return !!this.options.hasFolder?.(id) }
   // Agents get references only; even the archive title may contain user text.
   references(offset: number, limit: number) {
-    return this.store().prepare(`SELECT id, json_extract(meta,'$.sourceKey') AS sourceKey,
+    return this.store().prepare(`SELECT id, json_extract(meta,'$.sourceKey') AS sourceKey, json_extract(meta,'$.sessionId') AS sessionId,
       json_extract(meta,'$.partial') AS partial, json_extract(meta,'$.folderId') AS folderId, json_extract(meta,'$.sourceLines') AS lines,
       json_extract(meta,'$.importedAt') AS importedAt FROM copilot_v1 WHERE project=? ORDER BY rowid DESC LIMIT ? OFFSET ?`)
       .all(this.projectId, limit, offset)
@@ -120,10 +128,13 @@ export class SessionImportService {
   scan(nodeId: string, path: string, signal: AbortSignal) {
     return this.source(nodeId).scan(nodeId, path, signal)
   }
-  async fromDevice(nodeId: string, path: string, key: string, signal: AbortSignal, commit: Commit | undefined, authorize: Authorized, partial = false) {
+  async fromDevice(nodeId: string, path: string, key: string, signal: AbortSignal, commit: Commit | undefined, authorize: Authorized,
+    { partial = false, workspace = false }: { partial?: boolean; workspace?: boolean } = {}) {
     signal.throwIfAborted()
     if (!await authorize()) throw new ImportFailure('unauthorized', 401)
-    const hint = partial ? {} : await metadata(await this.source(nodeId).read(nodeId, path, key, 'workspace.yaml', signal))
+    // Index-only sessions need not have a directory at all. If the scan did
+    // find YAML, verify it together with the reconstructed turns.
+    const hint = partial && !workspace ? {} : await metadata(await this.source(nodeId).read(nodeId, path, key, 'workspace.yaml', signal))
     if (!await authorize()) throw new ImportFailure('unauthorized', 401)
     const stream = await this.source(nodeId).read(nodeId, path, key, partial ? 'index.turns' : 'events.jsonl', signal)
     return this.ingest(stream, { sourceKey: key, partial, ...hint }, signal, commit, () => {
@@ -133,10 +144,10 @@ export class SessionImportService {
   }
   // Yield between chunks without exposing uncommitted data to another request.
   // Only this Project's archive connection is reserved, not the Main event loop.
-  private async write<T>(write: (database: DatabaseSync) => Promise<T>) {
+  private async exclusive<T>(write: (database: DatabaseSync) => Promise<T>) {
     const db = this.store()
     this.writing = true
-    try { return await transaction(db, () => write(db)) }
+    try { return await write(db) }
     finally {
       this.writing = false
       if (this.closed) db.close()
@@ -153,12 +164,12 @@ export class SessionImportService {
     const meta = JSON.parse(String(row.meta))
     // Upgrade old full-source archives lazily; never rewrite a projection-only v1 archive.
     if (meta.paged === undefined && meta.rawHash && (meta.rawOnly || meta.count > 20)) {
-      return this.write(async database => {
+      return this.exclusive(database => transaction(database, async () => {
         const upgraded = await this.index(database, meta, AbortSignal.any([signal, this.lifetime.signal]))
         this.check()
         database.prepare("UPDATE copilot_v1 SET meta=?, events='[]' WHERE project=? AND id=?").run(JSON.stringify(upgraded), this.projectId, id)
         return { ...upgraded, events: [] }
-      })
+      }))
     }
     return { ...meta, events: JSON.parse(String(row.events)) }
   }
@@ -189,20 +200,72 @@ export class SessionImportService {
       if (!commit) return { ...meta, duplicate: false }
       if (commit.previewId !== id) throw new ImportFailure('preview_changed', 409)
       if (folderId !== undefined && (!folderId || !this.options.hasFolder?.(folderId))) throw new ImportFailure('workspace_unavailable', 409)
-      return await this.write(async database => {
-        const row = database.prepare('SELECT meta FROM copilot_v1 WHERE project=? AND id=?').get(projectId, id)
-        const prior = row && JSON.parse(String(row.meta)) as typeof meta | undefined
-        if (prior?.rawHash) return { ...prior, duplicate: true }
-        const base = prior ? { ...meta, importedAt: prior.importedAt, folderId: prior.folderId ?? folderId } : meta
-        await staged.persist(database)
-        const entry = info.rawOnly || events.length > 20 || projection.truncated ? await this.index(database, base, signal) : base
+      const assertCurrent = async () => {
         if (!await authorize()) throw new ImportFailure('unauthorized', 401)
         signal.throwIfAborted()
         this.check()
         if (folderId && !this.hasFolder(folderId)) throw new ImportFailure('workspace_unavailable', 409)
-        database.prepare('INSERT INTO copilot_v1 VALUES (?, ?, ?, ?) ON CONFLICT(project,id) DO UPDATE SET meta=excluded.meta, events=excluded.events')
-          .run(projectId, id, JSON.stringify(entry), entry.paged ? '[]' : JSON.stringify(events))
-        return { ...entry, duplicate: !!prior }
+      }
+      return await this.exclusive(async database => {
+        const row = database.prepare('SELECT meta FROM copilot_v1 WHERE project=? AND id=?').get(projectId, id)
+        const prior = row && JSON.parse(String(row.meta)) as (typeof meta & ChatLink) | undefined
+        const entry: typeof meta & ChatLink = prior?.rawHash ? prior : await transaction(database, async () => {
+          const base = prior ? { ...meta, importedAt: prior.importedAt, folderId: prior.folderId ?? folderId } : meta
+          await staged.persist(database)
+          const entry = info.rawOnly || events.length > 20 || projection.truncated ? await this.index(database, base, signal) : base
+          await assertCurrent()
+          database.prepare('INSERT INTO copilot_v1 VALUES (?, ?, ?, ?) ON CONFLICT(project,id) DO UPDATE SET meta=excluded.meta, events=excluded.events')
+            .run(projectId, id, JSON.stringify(entry), entry.paged ? '[]' : JSON.stringify(events))
+          return entry
+        })
+        const target = this.options.chat
+        if (!target) return { ...entry, duplicate: !!prior }
+
+        // Serialize publication with the archive writer, but never hold a SQL
+        // transaction across device RPCs or the separate native session store.
+        const update = database.prepare('UPDATE copilot_v1 SET meta=? WHERE project=? AND id=?')
+        const link = (sessionId: string, folderId: string | undefined, duplicate: boolean) => {
+          const linked = { ...entry, pendingSessionId: undefined, sessionId, folderId, workspaceWarning: !folderId || undefined }
+          update.run(JSON.stringify(linked), projectId, id)
+          return { ...linked, duplicate }
+        }
+        // Use only the current verified device read for registration. In
+        // particular, a client upload must not inherit an old device identity.
+        const selectWorkspace = async () => {
+          await assertCurrent()
+          const workspace = await resolveImportWorkspace(target.workspace, meta, signal).catch(() => {
+            signal.throwIfAborted()
+            throw new ImportFailure('workspace_unavailable', 409)
+          })
+          await assertCurrent()
+          return workspace
+        }
+        const existing = entry.pendingSessionId ?? entry.sessionId
+        if (existing) {
+          const state = target.sessions.getSessionState(existing)
+          if (state && !state.retirement) {
+            if (!state.folderId && sourceNodeId && (!entry.sourceNodeId || entry.sourceNodeId === sourceNodeId)) {
+              await target.sessions.bindInitialHandoffWorkspace(existing, selectWorkspace)
+            }
+            return link(existing, state.folderId, true)
+          }
+        }
+        const handoff = await copilotHandoff(database, projectId, { ...meta, title: entry.title }, signal, assertCurrent)
+        if (!handoff) throw new ImportFailure('unsupported_format', 422)
+        try {
+          const workspace = await selectWorkspace()
+          // Reserve before publishing. A restart between the two stores can
+          // recover the chat by ID, without replacing any continued history.
+          const sessionId = `web:chat-${crypto.randomUUID()}`
+          entry.workspaceWarning = workspace.workspaceWarning
+          entry.sourceNodeId = sourceNodeId
+          update.run(JSON.stringify({ ...entry, pendingSessionId: sessionId }), projectId, id)
+          await target.sessions.buildSession(sessionId, undefined, {
+            mode: 'session', topic: handoff.topic, folderId: workspace.folderId, workdir: workspace.workdir,
+            initialHandoff: handoff.seed,
+          })
+          return link(sessionId, workspace.folderId, false)
+        } finally { await handoff.dispose() }
       })
     } finally { staged.dispose() }
   }

@@ -5,7 +5,6 @@ import type { FolderRecord } from '../folders-client.ts'
 import type { ConversationSettings } from '../session-settings.ts'
 import ComposeProjects from './ComposeProjects.vue'
 import SessionImports from './SessionImports.vue'
-import type { ImportSelection } from '../compose-first.ts'
 import ComposeWorkspaces from './ComposeWorkspaces.vue'
 import ComposeModelSelector from './ComposeModelSelector.vue'
 import ComposerEffort from './ComposerEffort.vue'
@@ -26,9 +25,10 @@ import ImageViewer from './ImageViewer.vue'
 
 const mobile = useMobileChrome()
 const props = defineProps<{
-  active: boolean; apiBase: string; projects: ProjectRecord[]; busy: boolean; error: string; modelValue: string; files: File[]
+  active: boolean; apiBase: string; currentProjectId: string; projects: ProjectRecord[]; busy: boolean; error: string; modelValue: string; files: File[]
 }>()
 const emit = defineEmits<{
+  imported: [projectId: string]; openChat: [projectId: string, sessionId: string]
   'update:modelValue': [value: string]; 'update:files': [value: File[]]; submit: [target: ComposeTarget]
 }>()
 const surface = ref<HTMLElement>()
@@ -52,13 +52,10 @@ const ready = computed(() => props.active && !props.busy && !importing.value && 
   ? !!resolved.value && !!props.modelValue.trim() && !props.modelValue.trimStart().startsWith('/')
   : !!props.modelValue.trim() || props.files.length > 0))
 watch([() => project.value?.id, () => props.active, () => props.apiBase], () => { importing.value = false })
-function continueImport({ folder, ...selection }: ImportSelection & { folder?: FolderRecord }) {
-  const destination = resolved.value
-  if (!importing.value || !destination || !props.active || props.busy) return
-  if (folder?.projectId && folder.projectId !== destination.projectId) return
-  target.value = { projectId: destination.projectId, folder, background: { ...selection, projectId: destination.projectId } }
+const importProject = computed(() => project.value ?? props.projects.find(item => item.id === props.currentProjectId))
+function openImportedChat(projectId: string, sessionId: string) {
   importing.value = false
-  edit()
+  emit('openChat', projectId, sessionId)
 }
 function removeImport() {
   if (target.value) target.value = { ...target.value, background: undefined }
@@ -294,9 +291,9 @@ function editorKeydown(event: KeyboardEvent) {
                 <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
               </button>
             </HoverInfo>
-            <HoverInfo v-if="!target?.background" :text="project ? t('Import sessions') : t('Choose a project')" v-slot="{ triggerProps }">
+            <HoverInfo v-if="!target?.background" :text="projects.length ? t('Import sessions') : t('Choose a project')" v-slot="{ triggerProps }">
               <button v-bind="triggerProps" class="composer-control" :aria-label="t('Import sessions')" aria-haspopup="dialog"
-                :aria-disabled="!project || busy" @click="project && !busy && (importing = true)">
+                :aria-disabled="!projects.length || busy" @click="projects.length && !busy && (importing = true)">
                 <span class="i-lucide-file-input w-5 h-5" aria-hidden="true" />
                 <span class="import-label">{{ t('Import sessions') }}</span>
               </button>
@@ -336,8 +333,8 @@ function editorKeydown(event: KeyboardEvent) {
     </div>
     <ImageViewer v-if="preview" :image="preview" @close="preview = undefined" />
   </section>
-  <SessionImports v-if="importing && active && project && base" :key="base" :api-base="base" :project-id="project.id"
-    :project-name="project.name" @close="importing = false; edit()" @continue="continueImport" />
+  <SessionImports v-if="importing && active && projects.length" :api-base="apiBase" :projects="projects"
+    :project-id="importProject?.id" @close="importing = false; edit()" @imported="emit('imported', $event)" @open-chat="openImportedChat" />
 </template>
 
 <style scoped src="./chat-composer.css"></style>
