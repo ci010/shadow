@@ -26,7 +26,7 @@ import { normalizeInitiativeMetadata } from './initiative-metadata.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields } from './topic-contract.ts'
 import { parsePhysicalIdVersion, SessionIdentityError } from './session-identity.ts'
 import { parseWorkPolicy } from './work-policy.ts'
-import { validateAutomationReply, parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
+import { RECOVERY_TAIL_BYTES, RECOVERY_TAIL_ROWS, validateAutomationReply, parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
 
 async function readStateFile(path: string): Promise<string | undefined> {
@@ -247,28 +247,46 @@ export class JsonlSessionStore implements SessionStore {
 
   // ── Session log operations ──────────────────────────────────────────────
 
-  async readRecoveryTail(id: string) {
-    const limit = 128 * 1024
+  async readRecoveryTail(id: string, boundary: (row: Record<string, unknown>) => boolean) {
     await using file = await open(this.logPath(id), 'r').catch(error => {
       if (error.code === 'ENOENT') return undefined
       throw error
     })
-    if (!file) return undefined
+    if (!file) return { rows: [] }
     const stat = await file.stat()
-    if (!stat.isFile() || !stat.size) return undefined
-    const buffer = Buffer.allocUnsafe(Math.min(limit, stat.size))
-    const offset = stat.size - buffer.length
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
-    if (bytesRead !== buffer.length || buffer[bytesRead - 1] !== 10 || (await file.stat()).size !== stat.size) return undefined
-    // Drop a potentially partial UTF-8 record before decoding. Do not infer a
-    // boundary across a torn/malformed line; the regular reader owns fallback.
-    const start = offset ? buffer.indexOf(10) + 1 : 0
+    if (!stat.isFile()) return undefined
     const rows: Record<string, unknown>[] = []
-    for (const line of buffer.toString('utf8', start).split('\n')) {
-      if (!line.trim()) continue
-      try { rows.push(JSON.parse(line)) } catch { return undefined }
+    let offset = stat.size
+    let carry: Buffer | undefined
+    // Grow backwards on one descriptor. Keep a split record as bytes until
+    // its leading newline (or BOF) is found, even across UTF-8 boundaries.
+    scan: while (offset > 0) {
+      const consumed = stat.size - offset
+      const length = Math.min(offset, consumed ? consumed * 3 : 16 * 1024, RECOVERY_TAIL_BYTES - consumed)
+      if (!length) return undefined
+      offset -= length
+      const chunk = Buffer.allocUnsafe(length)
+      if ((await file.read(chunk, 0, length, offset)).bytesRead !== length) return undefined
+      const buffer = carry ? Buffer.concat([chunk, carry]) : chunk
+      let end = buffer.length - 1
+      if (buffer[end] !== 10) return undefined
+      while (end >= 0) {
+        const previous = end ? buffer.lastIndexOf(10, end - 1) : -1
+        if (previous < 0 && offset) {
+          carry = buffer.subarray(0, end + 1)
+          break
+        }
+        const line = buffer.toString('utf8', previous + 1, end)
+        end = previous
+        if (!line.trim()) continue
+        if (rows.length >= RECOVERY_TAIL_ROWS) return undefined
+        let row: Record<string, unknown>
+        try { row = JSON.parse(line) } catch { return undefined }
+        rows.push(row)
+        if (boundary(row)) break scan
+      }
     }
-    return rows
+    return (await file.stat()).size === stat.size ? { rows: rows.reverse() } : undefined
   }
 
   async *readSessionLog(

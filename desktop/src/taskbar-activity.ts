@@ -1,6 +1,5 @@
 import { normalizeLoopbackOrigin, type RuntimeAuthorization } from './runtime-authorization.js'
 import type { LocalControlFetch } from './sidecar/local-control-client.js'
-import { projectIds } from './project-catalog.js'
 
 interface TaskbarWindow {
   isDestroyed(): boolean
@@ -18,20 +17,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isWorking(value: unknown): boolean {
-  if (!record(value) || !record(value.activity)) throw new Error('Invalid session activity snapshot')
-  let working = false
-  for (const entry of Object.values(value.activity)) {
-    if (!record(entry)) throw new Error('Invalid session activity entry')
-    if (!Object.hasOwn(entry, 'stage')) continue // The snapshot omits inactive stages.
-    const stage = entry.stage
-    if (stage === 'llm' || stage === 'tool' || stage === 'waiting' || stage === 'rate-limit') working = true
-    else if (stage !== 'idle' && stage !== 'inactive') throw new Error('Invalid session activity stage')
-  }
-  return working
-}
-
-/** Native-only observation of Main's existing project/session snapshots. */
+/** Poll Main's aggregate without copying project catalogs or session details into Electron. */
 export class TaskbarActivity {
   private authorization: RuntimeAuthorization | null = null
   private request: AbortController | undefined
@@ -65,52 +51,32 @@ export class TaskbarActivity {
     const controller = new AbortController()
     this.request = controller
     const timeout = setTimeout(() => controller.abort(new Error('Taskbar activity request timed out')), 5000)
-    const current = () => !this.disposed && this.request === controller
-    const errors: string[] = []
     let working = false
-    const read = async (path: string, project = false): Promise<{ available: false } | { available: true; value: unknown }> => {
-      const response = await (this.options.fetch ?? globalThis.fetch)(new URL(path, authorization.apiBase), {
+    let error = ''
+    try {
+      const url = new URL('/api/taskbar-activity', authorization.apiBase)
+      const response = await (this.options.fetch ?? globalThis.fetch)(url, {
         method: 'GET', cache: 'no-store', redirect: 'error',
         headers: { Accept: 'application/json', Authorization: `Bearer ${authorization.launchToken}` },
         signal: controller.signal,
       })
-      if (response.headers.get('content-type')?.split(';', 1)[0]?.trim() !== 'application/json') {
-        throw new Error('Taskbar activity response is not JSON')
+      if (!response.ok) {
+        error = `Taskbar activity request failed (HTTP ${response.status})`
+      } else if (response.headers.get('content-type')?.split(';', 1)[0]?.trim() !== 'application/json') {
+        error = 'Taskbar activity response is not JSON'
+      } else {
+        const body: unknown = await response.json()
+        if (record(body) && typeof body.working === 'boolean') working = body.working
+        else error = 'Invalid taskbar activity snapshot'
       }
-      const body: unknown = await response.json()
-      if (project && response.status === 503 && record(body) && body.error === 'project_unavailable'
-        && (body.state === 'starting' || body.state === 'failed')) return { available: false }
-      if (!response.ok) throw new Error(`Taskbar activity request failed (HTTP ${response.status})`)
-      return { available: true, value: body }
-    }
-    try {
-      const catalog = await read('/api/projects')
-      if (!catalog.available) throw new Error('Project activity catalog is unavailable')
-      const ids = projectIds(catalog.value)
-      let index = 0
-      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
-        while (current() && !controller.signal.aborted) {
-          const id = ids[index++]
-          if (id === undefined) break
-          try {
-            const snapshot = await read(`/projects/${encodeURIComponent(id)}/api/sessions/stages`, true)
-            if (!snapshot.available) continue
-            const active = isWorking(snapshot.value)
-            working ||= active
-            if (active && current()) this.display(true)
-          } catch (error) {
-            errors.push(error instanceof Error ? error.message : 'Could not read project activity')
-          }
-        }
-      }))
-      if (controller.signal.aborted) errors.push('Taskbar activity request timed out')
-    } catch (error) {
-      errors.push(error instanceof Error ? error.message : 'Could not read Main activity')
+      if (!response.bodyUsed) await response.body?.cancel()
+    } catch {
+      error = 'Could not read Main activity'
     } finally {
       clearTimeout(timeout)
-      if (current()) {
-        this.display(working)
-        const error = [...new Set(errors)].sort().join('; ')
+      if (!this.disposed && this.request === controller) {
+        if (controller.signal.aborted) error = 'Taskbar activity request timed out'
+        this.display(!error && working)
         if (error && error !== this.lastError) {
           (this.options.onError ?? (message => console.error('[desktop] Agent activity unavailable:', message)))(error)
         }

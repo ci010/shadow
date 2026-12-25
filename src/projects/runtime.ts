@@ -40,6 +40,8 @@ export interface ProjectRuntime {
   /** Host-only reader; never mounted as a general target VFS. */
   debugRead?: import('../vfs/virtual-fs.ts').VirtualFsHandler
   authorizeA2a?(request: Request): boolean
+  /** Local owner indicator, scoped to this ready runtime. */
+  taskbarWorking?(): boolean
   readonly app: Hono
   readonly folders: FolderRegistry
   readonly ready: Promise<void>

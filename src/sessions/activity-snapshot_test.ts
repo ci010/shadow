@@ -60,3 +60,27 @@ test('request-only entries survive even with default stage, and pure defaults ar
     ['inactive', defaults], ['request', { ...defaults, activeRequestId: 'turn' }],
   ]))), { activity: { request: { activeRequestId: 'turn' } } })
 })
+
+
+test('taskbar checks live activity, not the historical catalog or recovery flags', () => {
+  const active = { phase: 'idle', rateLimitWait: false }
+  const frame = { callerId: 'a', deferred: { waiting: false } }
+  let published = false
+  const state = { recovery: {}, retirement: false }
+  const manager = {
+    sessions: { a: active, deleted: { phase: 'llm' } }, calls: new Map([['call', frame]]),
+    sessionStates: new Proxy({ a: state }, { ownKeys: () => assert.fail('catalog scan') }),
+    inputs: { hasPublishedFor: (include: (id: string) => boolean) => published && include('a') },
+  } as unknown as SessionManager
+  const working = () => SessionManager.prototype.hasWorkingSessions.call(manager)
+  assert.equal(working(), false)
+  for (const phase of ['llm', 'tool']) { active.phase = phase; assert.equal(working(), true) }
+  active.phase = 'idle'; active.rateLimitWait = true
+  assert.equal(working(), true)
+  active.rateLimitWait = false; frame.deferred.waiting = true
+  assert.equal(working(), true)
+  frame.deferred.waiting = false; published = true
+  assert.equal(working(), true)
+  state.retirement = true; frame.deferred.waiting = true; active.phase = 'llm'
+  assert.equal(working(), false)
+})

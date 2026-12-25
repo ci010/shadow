@@ -21,7 +21,7 @@ import { projectPaths } from '../../projects/contracts.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
 import { safeSessionId } from '../../utils/paths.ts'
 
-test('authenticated Main owner tickets authorize Project live subscriptions', async () => {
+test('authenticated Main owner reads aggregate activity and subscribes to Project live topics', async () => {
   await withTempWorkspace(async root => {
     const reservation = createServer().listen(0, '127.0.0.1')
     await once(reservation, 'listening')
@@ -30,6 +30,7 @@ test('authenticated Main owner tickets authorize Project live subscriptions', as
     await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()))
     const base = `http://127.0.0.1:${address.port}`
     const credential = 'synthetic-live-owner-credential'
+    let busy = false, unavailable = false, checks = 0
     const config = ConfigSchema.parse({ agent: { workspace: join(root, 'home') }, channels: {}, mcp: {} })
     const runtime = await startProjectHost(config, {
       localExecutor: false, gateway: { host: '127.0.0.1', port: address.port, launchCredential: credential },
@@ -37,6 +38,11 @@ test('authenticated Main owner tickets authorize Project live subscriptions', as
       const publisher = dependencies.realtimeHub!.registerProject(dependencies.project.id, undefined, undefined, undefined,
         topic => topic.kind === 'folders' ? { folders: [] } : { sessions: [] })
       return {
+        taskbarWorking() {
+          checks++
+          if (dependencies.project.id === 'default' && unavailable) throw new Error('Synthetic unavailable activity')
+          return busy
+        },
         app: new Hono(), folders: new FolderRegistry(dependencies.home), ready: Promise.resolve(),
         async shutdown() { publisher.close() }, updateConfig() {},
       }
@@ -47,6 +53,27 @@ test('authenticated Main owner tickets authorize Project live subscriptions', as
       const ticket = (token: string) => fetch(`${base}/api/live/ws`, {
         method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
       })
+      const activity = (token: string) => fetch(`${base}/api/taskbar-activity`, {
+        headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
+      })
+      assert.equal((await activity('invalid-credential')).status, 401)
+      assert.equal(checks, 0)
+      const idle = await activity(credential)
+      assert.equal(idle.headers.get('cache-control'), 'no-store')
+      assert.deepEqual(await idle.json(), { working: false })
+      busy = true
+      assert.deepEqual(await (await activity(credential)).json(), { working: true })
+      assert.equal(checks, 2)
+      unavailable = true
+      assert.equal((await activity(credential)).status, 503)
+      const created = await fetch(`${base}/api/projects`, {
+        method: 'POST', headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Another Project' }),
+      })
+      assert.equal(created.status, 201)
+      assert.deepEqual(await (await activity(credential)).json(), { working: true }, 'second Project is busy despite the first failure')
+      unavailable = busy = false
+      assert.deepEqual(await (await activity(credential)).json(), { working: false })
       assert.equal((await ticket('invalid-credential')).status, 401)
       const response = await ticket(credential)
       assert.equal(response.status, 200)

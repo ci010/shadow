@@ -53,6 +53,9 @@ export function parseFinalReplyTimes(value: unknown): string[] | undefined {
     && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at)
 }
 
+export const RECOVERY_TAIL_BYTES = 1024 * 1024
+export const RECOVERY_TAIL_ROWS = 1024
+
 export interface SessionRecovery {
   id: string
   reason: 'stopped' | 'interrupted' | 'failed'
@@ -381,9 +384,10 @@ export interface SessionStore {
 
   /** Read all raw records from a physical session log, in order. */
   readSessionLog(sessionId: string, options?: { strict?: boolean }): AsyncIterable<Record<string, unknown>>
-  /** Optional ordered suffix for interrupted-turn detection only. The caller
-   * must prove the suffix contains the necessary boundary or scan normally. */
-  readRecoveryTail?(physicalId: string): Promise<Record<string, unknown>[] | undefined>
+  /** Visit whole records newest-first until the caller proves a recovery boundary.
+   * Return that suffix in chronological order, or the entire log (including
+   * [] for absent/empty logs). Undefined requires the ordinary full reader. */
+  readRecoveryTail?(physicalId: string, boundary: (row: Record<string, unknown>) => boolean): Promise<{ rows: Record<string, unknown>[] } | undefined>
   /** Append messages to a physical session log. */
   appendMessages(sessionId: string, messages: StoredMessage[]): Promise<void>
   /** Write the initial records for a new physical session (start + optional init). */

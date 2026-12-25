@@ -16,6 +16,7 @@ import { SkillToolDeclarationsSchema } from './tool-declarations.ts'
  */
 export async function scanSkillsDirectory(
   dir: string,
+  mode: 'workspace' | 'builtin' = 'workspace',
 ): Promise<Map<string, Skill>> {
   const skills = new Map<string, Skill>()
   let entries: string[]
@@ -25,16 +26,16 @@ export async function scanSkillsDirectory(
     return skills
   }
 
-  for (const entry of entries) {
-    if (entry.startsWith('.')) continue
-
-    const skillDir = join(dir, entry)
-    const info = await stat(skillDir).catch(() => null)
-    if (!info?.isDirectory()) continue
-
-    const skill = await loadSingleSkill(skillDir, entry)
-    if (skill) {
-      skills.set(skill.meta.name, skill)
+  // Only the shared builtin scan fans out: workspace scans already run in
+  // parallel across projects. loadSingleSkill checks the directory itself.
+  const batchSize = mode === 'builtin' ? 8 : 1
+  const visible = entries.filter(entry => !entry.startsWith('.'))
+  for (let i = 0; i < visible.length; i += batchSize) {
+    const batch = visible.slice(i, i + batchSize)
+    const loaded = await Promise.all(batch.map(entry => loadSingleSkill(join(dir, entry), entry)))
+    // Keep readdir order (including last-wins duplicate names), not I/O order.
+    for (const skill of loaded) {
+      if (skill) skills.set(skill.meta.name, skill)
     }
   }
   return skills

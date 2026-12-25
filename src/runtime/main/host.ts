@@ -25,7 +25,7 @@ import { createAggregatedProvider } from '../../providers/factory.ts'
 import { providerPlugin } from '../../providers/routes.ts'
 import { createMainCluster, MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS } from '../../cluster/main-cluster.ts'
 import { AtomicFileRegistrySnapshotAdapter } from '../../cluster/persistence.ts'
-import { GatewayClientAddressRegistry, registerGatewayRoutes, resolveLaunchCredential, serveGateway } from '../../gateway/server.ts'
+import { GatewayClientAddressRegistry, isLoopbackGatewayRequest, registerGatewayRoutes, resolveLaunchCredential, serveGateway } from '../../gateway/server.ts'
 import { authorizeMainNodeInventory, mainLocalNodeInventory } from '../node-inventory.ts'
 import { LocalRuntimeControl } from '../local-control.ts'
 import { createProjectScope } from '../../projects/scope.ts'
@@ -382,6 +382,22 @@ export async function startProjectHost(
     ownerSignal: request => directUi?.ownerSignal(request),
     authorizeTopic: (request, topic) => authorizeLiveTopic(topic) &&
       (!!directUi?.authorize(request) || !!mobileAccess?.authorizeMain(request) || liveOwners.has(request)),
+  })
+  app.get('/api/taskbar-activity', async c => {
+    c.header('Cache-Control', 'no-store')
+    if (!isLoopbackGatewayRequest(c.req.raw, clientAddresses) || !await authorizeOwner(c.req.raw)) {
+      return c.json({ error: 'unauthorized' }, 401)
+    }
+    // Only ready Projects enter runtimes. No catalog, session IDs or stage data leave Main.
+    let failed = false
+    for (const { id } of catalog.list()) {
+      const runtime = runtimes.get(id), scope = scopes.get(id)
+      if (stopping || !runtime || !scope || scope.closed || deletions.has(id) || catalog.isDeleting(id)) continue
+      try {
+        if (scope.run(() => runtime.taskbarWorking?.())) return c.json({ working: true })
+      } catch { failed = true } // Another Project can still establish positive activity.
+    }
+    return failed ? c.json({ error: 'activity_unavailable' }, 503) : c.json({ working: false })
   })
   const hostDiagnostics = new Hono()
   otelPlugin(hostOtelStore)(hostDiagnostics)

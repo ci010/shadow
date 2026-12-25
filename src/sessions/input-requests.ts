@@ -51,6 +51,12 @@ export class InputRequests {
     return pending && (includePreparing || pending.published) ? structuredClone(pending.request) : null
   }
   has(requestId: string): boolean { return this.pending.has(requestId) }
+  hasPublishedFor(include: (sessionId: string) => boolean): boolean {
+    for (const { published, request } of this.pending.values()) {
+      if (published && include(request.sessionId)) return true
+    }
+    return false
+  }
 
   bindCaller(sessionId: string, ask: (question: string, signal: AbortSignal) => Promise<string>): () => void {
     if (this.callers.has(sessionId)) throw new YieldError('conflict', 'An input caller is already bound.')

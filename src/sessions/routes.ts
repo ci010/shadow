@@ -281,6 +281,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     // a second history DTO (including a reply array copy) before validation.
     const list = summary ? visible.map(row => statesById.get(row.sessionId)!)
       : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
+    // Never retain assignment snapshots across pulls, even if no event fired.
+    const inventoryInference = sessions.createInventoryInferenceReader?.()
     for (const [index, session] of list.entries()) {
       const state = summary ? statesById.get(session.sessionId)! : await sessions.readSessionState(session.sessionId)
       const edge = summary ? visible[index]! : topology(state, session.sessionId)
@@ -306,7 +308,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       let inferenceDefaults: ReturnType<SessionManager['getSessionInferenceDefaults']> | null
       if (state && execution.mode === 'session') {
         try {
-          inferenceDefaults = sessions.getSessionInferenceDefaults(session.sessionId)
+          inferenceDefaults = sessions.getSessionInferenceDefaults(session.sessionId, inventoryInference)
         } catch (error) {
           console.error(`[sessions] Cannot resolve inference defaults for ${session.sessionId}:`, error)
           inferenceDefaults = null

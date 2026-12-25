@@ -220,6 +220,83 @@ class DiagnosticSocket extends EventEmitter {
 }
 const flushDiagnostics = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
 
+test('subscription churn retries only at the batch watermark, with bounded kind diagnostics', async () => {
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  let pulls = 0
+  hub.registerProject('private-project', undefined, undefined, undefined, () => {
+    pulls++
+    hub.invalidateProjects()
+    return { secret: 'private-content' }
+  })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const socket = new DiagnosticSocket()
+      hub.connectSocket(socket as unknown as WebSocket, () => true)
+      socket.subscribe()
+      await flushDiagnostics()
+      assert.equal(JSON.parse(socket.frames[0]).projections[0].error, 'projection_unavailable')
+      socket.close()
+    }
+    assert.equal(pulls, 6)
+    assert.equal(diagnostics.length, 1)
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private-/)
+    assert.partialDeepStrictEqual(diagnostics[0], ['projection-batch-unstable', {
+      retries: 2, kinds: [{ kind: 'folders', reads: 3 }],
+    }])
+  } finally { hub.close() }
+})
+
+test('blocked projection phase reports dispatch delay, reader and baseline even before timers run', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  hub.registerProject('private-project', undefined, undefined, undefined, topic => {
+    if (topic.kind === 'folders') now += 1300
+    return { toJSON() { now += 400; return 'private-content' } }
+  })
+  const socket = new DiagnosticSocket()
+  hub.connectSocket(socket as unknown as WebSocket, () => true)
+  try {
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', id: 1,
+      subscriptions: ['folders', 'nodes'].map(kind => ({ topic: { kind, projectId: 'private-project' } })),
+    })), false)
+    await flushDiagnostics()
+    assert.equal(JSON.parse(socket.frames[0]).projections.length, 2)
+    assert.deepEqual(diagnostics, [['subscription-slow-projection', {
+      elapsedMs: 2100, retries: 0,
+      kinds: [
+        { kind: 'folders', reads: 1, pending: 0, maxQueueMs: 0, maxCallMs: 1300, maxReadMs: 1300, maxBaselineMs: 400 },
+        { kind: 'nodes', reads: 1, pending: 0, maxQueueMs: 1300, maxCallMs: 0, maxReadMs: 400, maxBaselineMs: 400 },
+      ],
+    }]])
+  } finally { hub.close() }
+})
+
+test('timer includes pending reads and does not duplicate the completion warning', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 })
+  t.mock.method(performance, 'now', () => Date.now())
+  const diagnostics: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+  const pending = Promise.withResolvers<unknown>()
+  hub.registerProject('private-project', undefined, undefined, undefined, () => pending.promise)
+  const socket = new DiagnosticSocket()
+  hub.connectSocket(socket as unknown as WebSocket, () => true)
+  try {
+    socket.subscribe()
+    t.mock.timers.tick(2000)
+    assert.partialDeepStrictEqual(diagnostics, [['subscription-slow-projection', {
+      elapsedMs: 2000, retries: 0, kinds: [{ kind: 'folders', pending: 1, maxReadMs: 2000 }],
+    }]])
+    t.mock.timers.tick(31_000)
+    pending.resolve([])
+    await flushDiagnostics()
+    assert.equal(diagnostics.length, 1)
+    assert.equal(JSON.parse(socket.frames.at(-1)!).type, 'subscribed')
+  } finally { hub.close() }
+})
+
 test('socket diagnostics classify failures without leaking errors and throttle across reconnects', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 0 })
   const diagnostics: string[] = []

@@ -2752,6 +2752,12 @@ export async function createProjectRuntime(
   sessions.startSessionFollowUps(id => cronService.hasSessionJob(id))
   startup.ready()
   console.info('[main] All services started')
-  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead, exposureSource }
+  const taskbarWorking = () => {
+    // Match /sessions/stages, including BOT and automation turns. This is
+    // native owner observation, not Web channel message admission.
+    const release = folderRegistry.acquireAccess()
+    try { return sessions.hasWorkingSessions() } finally { release() }
+  }
+  return { app, folders: folderRegistry, ready, shutdown, updateConfig, authorizeA2a: a2a.authorize, debugRead, exposureSource, taskbarWorking }
   }
 }

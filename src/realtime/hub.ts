@@ -54,6 +54,67 @@ interface Client {
 }
 interface JournalEntry { sequence: number; projectId?: string; key: string; frame: Uint8Array; conversationOnly: boolean }
 
+const slowSubscriptionMs = 2000
+
+// No topic keys or samples of reader output. Queue = delay from Promise.all
+// batch launch to reader dispatch (including earlier synchronous readers).
+class ProjectionTiming {
+  readonly start = performance.now()
+  private launch = this.start
+  private attempts = 0
+  private readonly kinds = new Map<ProjectionTopic['kind'], {
+    reads: number; queueMs: number; callMs: number; readMs: number; baselineMs: number; pending: Set<{ start: number }>
+  }>()
+
+  beginBatch() {
+    this.launch = performance.now()
+    this.attempts++
+  }
+
+  beginRead(kind: ProjectionTopic['kind']) {
+    let row = this.kinds.get(kind)
+    if (!row) {
+      row = { reads: 0, queueMs: 0, callMs: 0, readMs: 0, baselineMs: 0, pending: new Set() }
+      this.kinds.set(kind, row)
+    }
+    const start = performance.now()
+    row.reads++
+    row.queueMs = Math.max(row.queueMs, start - this.launch)
+    const sample = { start }
+    row.pending.add(sample)
+    return {
+      finishCall() {
+        row.callMs = Math.max(row.callMs, performance.now() - start)
+      },
+      finishRead() {
+        row.pending.delete(sample)
+        row.readMs = Math.max(row.readMs, performance.now() - start)
+      },
+      baseline(data: unknown, previous?: Parameters<typeof projectionBaseline>[1]) {
+        const before = performance.now()
+        try { return projectionBaseline(data, previous) }
+        finally { row.baselineMs = Math.max(row.baselineMs, performance.now() - before) }
+      },
+    }
+  }
+
+  snapshot() {
+    const now = performance.now()
+    return {
+      elapsedMs: Math.round(now - this.start), retries: Math.max(0, this.attempts - 1),
+      kinds: Array.from(this.kinds, ([kind, row]) => ({
+        kind, reads: row.reads, pending: row.pending.size,
+        maxQueueMs: Math.round(row.queueMs),
+        // Read includes the synchronous call AND await scheduling (which
+        // can overlap other topics); call isolates reader-side blocking.
+        maxCallMs: Math.round(row.callMs),
+        maxReadMs: Math.round(Math.max(row.readMs, ...Array.from(row.pending, sample => now - sample.start))),
+        maxBaselineMs: Math.round(row.baselineMs),
+      })),
+    }
+  }
+}
+
 /** One host-owned feed. Publishers are leased to trusted runtime instances;
  * closing a lease invalidates even callbacks already queued by that runtime. */
 export class RealtimeHub {
@@ -69,13 +130,14 @@ export class RealtimeHub {
   private readonly encoder = new TextEncoder()
   // Fixed reason vocabulary only; never retain peer-controlled identifiers/errors.
   private readonly socketDiagnostics = new Map<string, number>()
-  private diagnoseSocket(reason: 'projection-update-failed' | 'subscription-failed' | 'socket-error' | 'subscription-conversation-failed' | 'subscription-projection-failed' | 'subscription-slow-conversation' | 'subscription-slow-projection'): void {
+  private diagnoseSocket(reason: 'projection-update-failed' | 'subscription-failed' | 'socket-error' | 'subscription-conversation-failed' | 'subscription-projection-failed' | 'subscription-slow-conversation' | 'subscription-slow-projection' | 'projection-batch-unstable', timing?: ProjectionTiming): void {
     const now = Date.now()
     const previous = this.socketDiagnostics.get(reason)
     // Hub-wide suppression also bounds logging across a reconnect storm.
     if (previous !== undefined && now - previous < 30_000) return
     this.socketDiagnostics.set(reason, now)
-    this.options.diagnostic(reason)
+    if (timing) this.options.diagnostic(reason, timing.snapshot())
+    else this.options.diagnostic(reason)
   }
   private readonly options: Required<RealtimeHubOptions>
 
@@ -83,7 +145,7 @@ export class RealtimeHub {
     this.options = {
       journalCount: 2048, journalBytes: 4 * 1024 * 1024,
       clientBytes: 8 * 1024 * 1024, heartbeatMs: 15_000, telemetryMs: 1000,
-      diagnostic: (reason) => console.warn(`[realtime] ${reason}`), ...options,
+      diagnostic: (reason, timing) => console.warn(`[realtime] ${reason}${timing ? ` ${JSON.stringify(timing)}` : ''}`), ...options,
       projectExists: options.projectExists ?? (id => this.projects.has(id)),
     }
     for (const key of ['journalCount', 'journalBytes', 'clientBytes', 'heartbeatMs', 'telemetryMs'] as const) {
@@ -303,13 +365,13 @@ export class RealtimeHub {
       clearTimeout(subscriptionTimer)
       subscriptionTimer = undefined
     }
-    const watchSubscription = (phase: 'conversation' | 'projection') => {
+    const watchSubscription = (phase: 'conversation' | 'projection', timing?: ProjectionTiming) => {
       clearSubscriptionTimer()
       // Diagnostic only: do not alter ACK semantics or disconnect slow readers.
       subscriptionTimer = setTimeout(() => {
         subscriptionTimer = undefined
-        if (!ended) this.diagnoseSocket(`subscription-slow-${phase}`)
-      }, 2000)
+        if (!ended) this.diagnoseSocket(`subscription-slow-${phase}`, timing)
+      }, slowSubscriptionMs)
       subscriptionTimer.unref?.()
     }
     const active = new Map<string, { topic: RealtimeTopic; release(): void }>()
@@ -337,16 +399,20 @@ export class RealtimeHub {
       retry.timer.unref?.()
     }
     class ProjectionChanged extends Error {}
-    const readProjection = async (topic: ProjectionTopic, refresh = false) => {
-      for (let attempt = 0; attempt < 3; attempt++) {
+    const readProjection = async (topic: ProjectionTopic, batch?: { mutation: number; timing: ProjectionTiming }) => {
+      // Subscription retries belong to the batch. Once its watermark moves,
+      // even a successful inner retry would be thrown away by the caller.
+      for (let attempt = 0; attempt < (batch ? 1 : 3); attempt++) {
         const project = this.projects.get(topic.projectId)
         if (!project?.projection || !authorizeTopic(topic)) throw new Error('projection_unavailable')
         const before = this.mutation
+        if (batch && before !== batch.mutation) break
+        const sample = batch?.timing.beginRead(topic.kind)
         // Fan out one project-level pull per scope and mutation. Never reuse a
         // settled read or a subscription snapshot; authorization, baseline and
         // delivery remain per socket, including after the asynchronous read.
         let data: unknown
-        if (refresh && topic.kind === 'session-summary') {
+        if (!batch && topic.kind === 'session-summary') {
           const pending = project.summaryRefreshes ??= new Map()
           const current = pending.get(topic.scope)
           if (current?.mutation === before) data = await current.read
@@ -356,12 +422,20 @@ export class RealtimeHub {
             try { data = await read }
             finally { if (pending.get(topic.scope)?.read === read) pending.delete(topic.scope) }
           }
+        } else if (sample) {
+          try {
+            let result: unknown
+            try { result = project.projection(topic) }
+            finally { sample.finishCall() }
+            data = await result
+          } finally { sample.finishRead() }
         } else data = await project.projection(topic)
         if (ended || project !== this.projects.get(topic.projectId) || !authorizeTopic(topic)) throw new Error('projection_unavailable')
         // Retry any overlapping mutation. A snapshot is never stamped after a
         // mutation whose data it may not contain, including journal eviction.
         if (before !== this.mutation) continue
-        return projectionBaseline(data, projected.get(realtimeTopicKey(topic)))
+        const previous = projected.get(realtimeTopicKey(topic))
+        return sample ? sample.baseline(data, previous) : projectionBaseline(data, previous)
       }
       throw new ProjectionChanged('projection_changed')
     }
@@ -372,7 +446,7 @@ export class RealtimeHub {
       refreshing.add(key)
       try {
         while (!ended && dirty.delete(key) && active.has(key)) {
-          const next = await readProjection(topic, true)
+          const next = await readProjection(topic)
           if (ended || !active.has(key) || !authorizeTopic(topic)) return
           if (updating) { dirty.add(key); return }
           clearProjectionRetry(key)
@@ -569,22 +643,26 @@ export class RealtimeHub {
         const projectionTopics = [...desired].flatMap(([key, { topic, snapshot }]) =>
           isProjection(topic) && (!active.has(key) || snapshot) ? [topic] : [])
         updating = true
-        if (projectionTopics.length) watchSubscription('projection')
+        const timing = projectionTopics.length ? new ProjectionTiming() : undefined
+        if (timing) watchSubscription('projection', timing)
         // Read a batch once in the common case. A single watermark covers all
         // results, so an earlier topic cannot become stale while a later awaits.
-        for (let attempt = 0; projectionTopics.length && attempt < 3; attempt++) {
+        for (let attempt = 0; timing && attempt < 3; attempt++) {
           const before = this.mutation
+          timing.beginBatch()
+          const batch = { mutation: before, timing }
           const reads = await Promise.all(projectionTopics.map(async topic => {
-            try { return { topic, value: await readProjection(topic) } }
+            try { return { topic, value: await readProjection(topic, batch) } }
             catch { return { topic, error: 'projection_unavailable' } }
           }))
+          if (ended) return
           if (before !== this.mutation) {
             if (attempt === 2) {
               // Do not tear down the same host's chat/resource streams when a
               // busy projection batch cannot get a common stable watermark.
               // The client uses bounded HTTP until the next authoritative push.
               unstableBatch = true
-              this.options.diagnostic('projection-batch-unstable')
+              this.diagnoseSocket('projection-batch-unstable', timing)
               ack.projections = projectionTopics.map(topic => ({ topic, error: 'projection_unavailable' }))
               for (const topic of projectionTopics) {
                 const key = realtimeTopicKey(topic)
@@ -599,6 +677,11 @@ export class RealtimeHub {
             else { ack.projections ??= []; ack.projections.push({ topic: entry.topic, error: entry.error }) }
           }
           break
+        }
+        // Synchronous readers and baseline serialization can block the event
+        // loop through the deadline; the ACK microtask would cancel the timer.
+        if (timing && subscriptionTimer !== undefined && performance.now() - timing.start >= slowSubscriptionMs) {
+          this.diagnoseSocket('subscription-slow-projection', timing)
         }
         clearSubscriptionTimer()
         if (ended) return
@@ -793,7 +876,7 @@ export interface RealtimeHubOptions {
   clientBytes?: number
   heartbeatMs?: number
   telemetryMs?: number
-  diagnostic?: (reason: string) => void
+  diagnostic?: (reason: string, timing?: ReturnType<ProjectionTiming['snapshot']>) => void
 }
 
 export { REALTIME_SOCKET_PATH } from './socket-ticket.ts'

@@ -21,9 +21,12 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       try {
         for (const [key, tail, expectedReads] of [
           ['bounded', [{ role: 'tool', content: huge }, user, calls, result], 0],
-          ['prior-audience', [user, { role: 'tool', content: huge }, { role: 'user', name: '__work_realignment__' }, calls, result], 1],
-          ['large-result', [user, calls, { ...result, content: huge }], 1],
-          ['missing-boundary', [user, calls, result, ...Array.from({ length: 100 }, () => ({ metadata: huge.slice(0, 1500) }))], 1],
+          ['prior-audience', [user, { role: 'tool', content: huge }, { role: 'user', name: '__work_realignment__' }, calls, result], 0],
+          ['large-result', [user, calls, { ...result, content: huge }], 0],
+          ['legacy-final-before-batch', [user, { role: 'assistant', content: huge }, calls, result], 0],
+          ['long-suffix', [user, calls, result, ...Array.from({ length: 100 }, () => ({ metadata: huge.slice(0, 1500) }))], 0],
+          ['byte-limit', [user, { role: 'tool', content: huge.repeat(6) }, calls, result], 1],
+          ['row-limit', [user, calls, ...Array.from({ length: 1024 }, () => ({ metadata: true })), result], 1],
         ] as const) {
           const state: SessionState = { sessionId: `web:${key}`, segmentIndex: 0, mode: 'session', executionStatus: 'running' }
           await store.createSessionLog(physicalSessionId(state), [...tail])
@@ -37,6 +40,17 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           await prepareSessionRecovery(store, state)
           assert.equal(state.recovery, undefined)
           assert.equal(state.executionStatus, 'completed')
+          assert.equal(reads.mock.callCount(), expectedReads, key)
+        }
+        for (const key of ['missing', 'empty', 'metadata']) {
+          const state: SessionState = { sessionId: `web:${key}`, segmentIndex: 0, mode: 'session', executionStatus: 'running',
+            recovery: { id: 'old', reason: 'interrupted', pendingToolCalls: 2 } }
+          if (key !== 'missing') await store.createSessionLog(physicalSessionId(state), key === 'empty' ? [] : [{ type: 'start' }])
+          reads.mock.resetCalls()
+          await prepareSessionRecovery(store, state)
+          assert.equal(reads.mock.callCount(), 0, key)
+          assert.equal(state.recovery, undefined, key)
+          assert.equal(state.executionStatus, 'running', key)
         }
       } finally { store.close?.() }
     })

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { assertPrivateFileBoundary } from '../utils/private-document.ts'
 import { BotDeployments, type BotDeployment } from './deployments.ts'
-import { bindingSubscribed, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
+import { bindingSubscribed, subscribedBindings, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import { executeBotTool, inspectBotEntry, type DiscoveredBotEntry } from './tool-runtime.ts'
 import { BotSensitiveCache } from './sensitive.ts'
@@ -150,6 +150,24 @@ export class DirectoryBots {
   }
   inputListeners() { return this.definitions().filter(({bot}) => this.execution(bot.id).enabled).flatMap(({bot}) => botInputListeners(bot)) }
   definition(id: string) { return this.definitions().find(({bot}) => bot.id === id)?.bot }
+  /** One read-only inventory, not an execution policy. Index even disabled
+   * assignments so competing owners can never produce a usable default. */
+  inventoryInference() {
+    const defaults = new Map<string, ReturnType<typeof botInferenceSettings> | string | null>()
+    for (const { bot } of this.definitions()) {
+      const subscribed = new Set(subscribedBindings(bot))
+      const enabled = this.execution(bot.id).enabled
+      const settings = bot.mode === 'personal' ? bot.agent : botInferenceSettings(bot)
+      for (const binding of bot.bindings) {
+        if (binding.platform === 'discord') continue
+        const key = conversationBindingKey(binding)
+        const available = enabled && binding.enabled && !defaults.has(key) && subscribed.has(binding)
+          && (binding.platform !== 'wechat' || bot.mode === 'personal')
+        defaults.set(key, available ? settings ?? null : null)
+      }
+    }
+    return defaults
+  }
   /** Personal and Service share exact address ownership. */
   personalInbox(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>) {
     const matches = this.definitions().flatMap(({ bot, deployment }) => bot.mode === 'personal' ? bot.bindings

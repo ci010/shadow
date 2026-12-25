@@ -1,3 +1,5 @@
+import { BotDeployments } from '../bots/deployments.ts'
+import { DirectoryBots, DirectoryBotService } from '../bots/runtime.ts'
 import { botConversationPolicies } from '../channels/bot-policies.ts'
 import { BotInstanceStore } from '../channels/bot-store.ts'
 import { channelSessionId } from '../bus/events.ts'
@@ -134,6 +136,69 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         equal((await sessions.getSessionDetails(id))?.usage?.totalTokens, 4 * usage.totalTokens)
         deepEqual(reads.mock.calls.slice(4).map(c => c.arguments[0]), [childLog])
       } finally { await sessions.stop(); store.close?.() }
+    })
+  })
+
+  test(`${Store.name}: summary reads one fresh BOT index without building execution policies`, async t => {
+    await withTempWorkspace(async workspace => {
+      const projectId = 'p'
+      const bots = new BotInstanceStore({ projectId, path: join(workspace, 'connections.json') })
+      const bot = bots.create('qq', 'Fixture', { appId: 'fixture', secret: 'fixture', enabled: true })
+      const address = { projectId, botInstanceId: bot.id, platform: 'qq', conversationId: 'group:one' }
+      const id = channelSessionId(address), unbound = channelSessionId({ ...address, conversationId: 'group:two' })
+      const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
+      const directory = new DirectoryBots(deployments)
+      const frozen = deployments.freeze({
+        'BOT.md': '---\nid: support\nconfig: bot.json\nmode: service\nmodel: chosen\nreasoningEffort: high\n---\nService prompt',
+        'bot.json': JSON.stringify({ tools: [], bindings: [{ platform: 'qq', botInstanceId: bot.id, conversationId: address.conversationId, tools: [] }] }),
+      })
+      await deployments.deploy({ id: 'support', source: { folderId: 'fixture', directory: '' }, ...frozen })
+      const service = new DirectoryBotService({ projectId, workspace, folders: {} as never }, directory)
+      const policies = botConversationPolicies(bots, service, directory)
+      const store = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store, { projectId, conversationPolicies: policies })
+      try {
+        for (const sessionId of [id, unbound]) await store.saveState(sessionId, {
+          sessionId, topic: 'Inbox', projectId, mode: 'session', segmentIndex: 0, channelIdentityMigration: 1,
+        })
+        await sessions.start()
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const scans = t.mock.method(directory, 'definitions')
+        const resolve = t.mock.method(directory, 'resolve')
+        const errors = t.mock.method(console, 'error')
+        const read = async () => {
+          const response = await app.request('/api/sessions/summary?scope=navigation')
+          equal(response.status, 200)
+          const { sessions: rows } = await response.json()
+          equal(rows.length, 2)
+          equal(rows.find((r: { sessionId: string }) => r.sessionId === unbound).inferenceDefaults, null)
+          return rows.find((r: { sessionId: string }) => r.sessionId === id).inferenceDefaults
+        }
+        const expected = { model: 'chosen', contextWindow: 999, reasoningEffort: 'high' }
+        deepEqual(await read(), expected)
+        equal(scans.mock.callCount(), 1)
+        bots.update(bot.id, { config: { enabled: false } })
+        equal(await read(), null)
+        equal(scans.mock.callCount(), 1, 'disabled connection never reads deployments')
+        assert.throws(() => policies.authorize(id, {} as never), /Connection is disabled/)
+        bots.update(bot.id, { config: { enabled: true } })
+        directory.setExecutionPolicy(() => ({ enabled: false, generation: 'paused' }))
+        equal(await read(), null)
+        directory.setExecutionPolicy(() => ({ enabled: true, generation: 'resumed' }))
+        deepEqual(await read(), expected)
+        equal(scans.mock.callCount(), 3)
+        equal(resolve.mock.callCount(), 0)
+        equal(errors.mock.callCount(), 0)
+        scans.mock.mockImplementationOnce(() => { throw new Error('Synthetic deployment read failure') })
+        errors.mock.mockImplementationOnce(() => {})
+        equal(await read(), null)
+        equal(scans.mock.callCount(), 4, 'a failed scan is not repeated for each row')
+        equal(errors.mock.callCount(), 1, 'unexpected store failures remain observable')
+        deepEqual(await read(), expected)
+        assert.throws(() => policies.resolve(unbound))
+        equal(policies.resolve(id)?.agent.model, expected.model)
+      } finally { await sessions.stop(); store.close(); directory.disposeSensitiveCache() }
     })
   })
 

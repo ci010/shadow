@@ -361,6 +361,19 @@ export class SessionManager {
     return [...affected]
   }
 
+  /** Same busy stages as the sparse activity snapshot, without scanning history. */
+  hasWorkingSessions(): boolean {
+    const visible = (id: string) => !!this.sessionStates[id] && !this.sessionStates[id].retirement
+    for (const id in this.sessions) {
+      const active = this.sessions[id]
+      if (visible(id) && (active.rateLimitWait || active.phase !== 'idle')) return true
+    }
+    for (const frame of this.calls.values()) {
+      if ((!frame.deferred || frame.deferred.waiting) && visible(frame.callerId)) return true
+    }
+    return this.inputs.hasPublishedFor(visible)
+  }
+
   isWaitingForCall(sessionId: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
     for (const frame of this.calls.values()) {
@@ -2764,13 +2777,26 @@ export class SessionManager {
     validateInferenceCapabilities(settings, defaults, models)
   }
 
-  getSessionInferenceDefaults(sessionId: string) {
+  createInventoryInferenceReader() {
+    return this.deps.conversationPolicies?.createInventoryInferenceReader?.()
+  }
+
+  getSessionInferenceDefaults(sessionId: string, read = this.createInventoryInferenceReader()) {
     sessionId = this.resolveSessionIdentity(sessionId)
-    if (!this.sessionStates[sessionId]) throw new Error('session_not_found')
+    if (!this.sessionStates[sessionId]) return null // Archived rows have no live settings.
     const defaults = this.deps.getLlmRuntimeConfig?.()
     if (!defaults) return undefined
-    const personal = this.deps.conversationPolicies?.personal?.(sessionId)
-    const resolved = resolveInferenceSettings(defaults, this.deps.conversationPolicies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined))
+    let agent: InferenceSettings | undefined
+    if (read) {
+      const settings = read(sessionId)
+      if (settings === null) return null
+      agent = typeof settings === 'string' ? this.deps.agentTypes.resolve(settings) : settings
+    } else {
+      const policies = this.deps.conversationPolicies
+      const personal = policies?.personal?.(sessionId)
+      agent = policies?.resolve(sessionId)?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined)
+    }
+    const resolved = resolveInferenceSettings(defaults, agent)
     return { contextWindow: defaults.contextWindow, model: resolved.model, thinking: resolved.thinking, reasoningEffort: resolved.reasoningEffort }
   }
 

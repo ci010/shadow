@@ -95,7 +95,13 @@ cache. Lease replacement, replay gaps and reconnects use fresh snapshots rather
 than attempting to replay private inventory data.
 
 Reads retry across concurrent published mutations and recheck runtime identity
-and topic authorization before delivery. If a subscription batch cannot obtain
+and topic authorization before delivery. Subscription retries apply to the whole
+batch, not each reader inside the batch. Slow (2 s) and unstable subscription
+projection diagnostics report per-kind maxima for dispatch delay, synchronous
+call time, total read time (including the call and await), and baseline work,
+plus counts of reads, pending reads and batch retries. Timings can overlap;
+they are not additive. Diagnostics omit IDs and payloads and are limited to one
+per reason per 30 seconds per hub. If a subscription batch cannot obtain
 a stable watermark after three attempts, its ACK marks the affected projections
 unavailable rather than disconnecting the shared chat/resource stream. The next
 successful projection update can supply a fresh baseline. Transient churn in

@@ -135,10 +135,11 @@ the `createProjectRuntime` composition factory:
    reservations commit in catalog order even if an earlier Project fails.
 
 Interrupted-turn recovery skips settled sessions without recovery metadata.
-For other durable sessions it can inspect a recent suffix (128 KiB on JSONL;
-up to 64 rows within that budget on SQLite). Only a boundary resetting the
-pending tool batch and establishing the necessary audience can replace a full
-scan. Inconclusive tails and archived sources use the regular reader. Recovery
+For other durable sessions it reads backward (at most 1 MiB or 1,024 records;
+JSONL starts at 16 KiB). A final assistant answer settles the turn; otherwise
+recovery needs a boundary resetting the pending tool batch and establishing the
+necessary audience, or the complete log. Empty or missing logs need no second
+lookup. Inconclusive tails and archived sources use the regular reader. Recovery
 still runs before readiness and never automatically resumes an interrupted turn.
 
 Main's local readiness still waits for the initial Project starts to settle;
@@ -750,6 +751,13 @@ full reads. Empty unnamed logs are not cached, so a first user message remains
 visible even before a metadata update. Unchanged rows avoid log reads and enrichment;
 immutable transport rows reuse serialized JSON, and unchanged ordered identities
 reuse the body and ETag before returning 304.
+
+For QQ, Feishu and WeChat inboxes the inventory lazily indexes current BOT
+assignments once per pull. It reads service inference settings or the personal
+role name, not prompts or executable tools. Disabled or missing assignments
+produce `inferenceDefaults: null`; this index never authorizes a turn. Discord
+still resolves its location-specific policy. Execution always checks the live
+connection, assignment and permissions independently.
 
 The shared frontend reader ignores history-only and Work-only invalidations for
 summary, while metadata, activity-invalidation, schedules and background-owner
@@ -3515,14 +3523,15 @@ The launch credential remains in Electron
 main; request authorization is attached only to the current renderer's requests
 to the expected literal-loopback backend origin.
 
-`taskbar-activity.ts` observes the existing authenticated project catalog and
-session-stage endpoints in Electron main, independently of renderer visibility
-or the selected Project. Active `llm`, `tool`, or `waiting` stages drive native
-indeterminate taskbar progress; no remaining active turns clears it. Snapshot
-cycles are nonoverlapping, scheduled 1.5 seconds apart, bounded to four concurrent
-Project reads and a five-second cycle timeout. Unstarted/failed Project runtimes
-are not initialized or retried by observation. Failed/malformed reads are logged,
-without suppressing known activity in another Project. Revoked authorization,
+`taskbar-activity.ts` polls `GET /api/taskbar-activity` in Electron main,
+independently of renderer visibility or the selected Project. Main requires
+loopback and the owner launch credential and returns only `{working:boolean}`.
+It checks live sessions, calls and published input waits in ready Projects
+without enumerating history or starting unavailable runtimes. Active
+`llm`, `tool`, `waiting` or `rate-limit` stages drive native indeterminate
+progress. Each nonoverlapping cycle makes one request, with a five-second
+timeout and a 1.5-second gap before the next cycle. Failed/malformed reads
+clear stale progress and repeated diagnostics are deduplicated. Revoked authorization,
 window closure, or a lost Main connection clears stale activity and cancels
 pending observation. Child hosts are not polled for Main session state.
 
