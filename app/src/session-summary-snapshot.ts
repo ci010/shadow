@@ -5,19 +5,17 @@ import { createConditionalProjectJson } from './projects.ts'
  * physical segment nodes or the arbitrary persisted session configuration. */
 export function parseSessionSummary(value: unknown, projectId?: string) {
   if (!isRecord(value) || !Array.isArray(value.sessions)) throw new Error('Invalid session summary')
-  const rows: Array<Record<string, unknown>> = value.sessions.map(row => {
+  const ranked = value.sessions.map(row => {
     if (!isRecord(row) || (row.contextParentSessionId !== undefined
       && (typeof row.contextParentSessionId !== 'string' || !row.contextParentSessionId))) throw new Error('Invalid session summary')
-    return { ...row, projectId: row.projectId === undefined ? projectId : row.projectId, config: row.inferenceOverrides }
+    const time = typeof row.lastActivityAt === 'string' ? Date.parse(row.lastActivityAt) : NaN
+    const item: Record<string, unknown> = { ...row, projectId: row.projectId === undefined ? projectId : row.projectId, config: row.inferenceOverrides }
+    return { item, time: Number.isFinite(time) ? time : 0, id: String(row.sessionId) }
   })
   // Sort before tree projection: roots, siblings and malformed-cycle fallback
   // all have the same client-owned ordering, independent of full/delta wire order.
-  const activity = (row: Record<string, unknown>) => {
-    const time = typeof row.lastActivityAt === 'string' ? Date.parse(row.lastActivityAt) : NaN
-    return Number.isFinite(time) ? time : 0
-  }
-  rows.sort((a, b) => activity(b) - activity(a)
-    || (String(a.sessionId) < String(b.sessionId) ? -1 : String(a.sessionId) > String(b.sessionId) ? 1 : 0))
+  ranked.sort((a, b) => b.time - a.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const rows = ranked.map(entry => entry.item)
   const sessions = parseSessionGraph({ sessions: rows, nodes: [] }, projectId)
   const parents = new Map(rows.map(row => [row.sessionId, row.contextParentSessionId]))
   return sessions.map(session => ({ ...session,
@@ -27,8 +25,10 @@ export function parseSessionSummary(value: unknown, projectId?: string) {
 
 export function createSessionSummaryLoader(base: string, projectId: string, request: typeof fetch = fetch, scope: 'full' | 'navigation' = 'full') {
   const reader = createConditionalProjectJson(base, scope === 'navigation' ? '/api/sessions/summary?scope=navigation' : '/api/sessions/summary', value => {
-    parseSessionSummary(value, projectId)
-    return value as { sessions: Array<Record<string, unknown>> }
+    // Keep the raw baseline for delta merging and its validated projection
+    // together. A 200 used to parse, sort and flatten twice.
+    const parsed = parseSessionSummary(value, projectId)
+    return { sessions: (value as { sessions: Array<Record<string, unknown>> }).sessions, parsed }
   }, request, {
     headers: { 'Accept': 'application/vnd.shadow.session-summary-delta+json' },
     decode(value, previous, etag) {
@@ -53,11 +53,7 @@ export function createSessionSummaryLoader(base: string, projectId: string, requ
       return { sessions: [...rows.values()] }
     },
   })
-  const parsed = new WeakMap<object, ReturnType<typeof parseSessionSummary>>()
   return { clear: reader.clear, async load(signal: AbortSignal) {
-    const value = await reader.load(signal)
-    let result = parsed.get(value)
-    if (!result) { result = parseSessionSummary(value, projectId); parsed.set(value, result) }
-    return result
+    return (await reader.load(signal)).parsed
   } }
 }

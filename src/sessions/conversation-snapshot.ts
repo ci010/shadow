@@ -26,7 +26,7 @@ export async function readConversationSnapshot(sessions: SessionManager, session
     const { messages: history, commandResults, decisionRecords, segmentIndex, currentPhysicalId, previousPhysicalId, historyStart } = result.data
     chat = { chatId, history, commandResults, decisionRecords, segmentIndex, currentPhysicalId, previousPhysicalId, historyStart }
   }
-  const details = await sessions.getSessionDetails(sessionId, undefined, log)
+  const details = await sessions.getSessionDetails(sessionId, undefined, log, 'heading')
   const state = await sessions.readSessionState(sessionId)
   if (!details || !state) return { error: 'session_not_found', status: 404 } as const
   if (physicalSessionId(initial) !== chat.currentPhysicalId || physicalSessionId(state) !== chat.currentPhysicalId) {

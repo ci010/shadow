@@ -591,7 +591,7 @@ import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { captureHistoryScroll, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
-import { createCommitBottomScroll, firstSessionIndex } from '../chat-render-hotspots'
+import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from '../chat-render-hotspots'
 import { useRoute, useRouter } from 'vue-router'
 import { useProviderReadiness, providerReadinessMessage, providerBlocksSubmission } from '../provider-readiness.ts'
 import { providerFailureMessage, providerRetryGuidance } from '../provider-setup.ts'
@@ -1058,7 +1058,7 @@ const inlineDraft = ref<{
 }>()
 const previousPhysicalId = ref<string | null>(null)
 const viewingPhysicalId = ref<string | null>(null)
-const allSessions = ref<SidebarSession[]>([])
+const allSessions = shallowRef<SidebarSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
 const collapsedSessions = reactive(new Set<string>())
@@ -1096,15 +1096,19 @@ async function completeSlashCommand(text: string) {
 const mobileSidebarOpen = ref(false)
 
 // ── Shared session activity ────────────────────────────────────────────────
-const sessionStages = ref<Record<string, SessionStage>>({})
+const sessionStages = shallowRef<Record<string, SessionStage>>({})
 const activeRequestIds = ref<Record<string, string>>({})
 const sessionRecoveries = ref<Record<string, SessionRecovery>>({})
 const currentRecovery = computed(() => activeSessionId.value ? sessionRecoveries.value[activeSessionId.value] : undefined)
 const stageError = ref('')
-const displayedSessionStages = computed(() => executionStages(allSessions.value, resolveDisplayedStages(
+// Outside streaming, selection doesn't change the underlying stages. Keep the
+// directory-wide execution projections separate from the active owner lookup.
+const liveStages = computed(() => resolveDisplayedStages(
   sessionStages.value, activeSessionId.value, streaming.value, streamPhase.value,
-)))
-const activeSubagents = computed(() => activeSubagentsByOwner(allSessions.value, displayedSessionStages.value).get(activeSessionId.value) ?? [])
+))
+const displayedSessionStages = computed(() => executionStages(allSessions.value, liveStages.value))
+const subagentsByOwner = computed(() => activeSubagentsByOwner(allSessions.value, displayedSessionStages.value))
+const activeSubagents = computed(() => subagentsByOwner.value.get(activeSessionId.value) ?? [])
 const sessionStage = computed<SessionStage | null>(() =>
   activeSessionId.value ? (displayedSessionStages.value[activeSessionId.value] ?? null) : null,
 )
@@ -1182,6 +1186,18 @@ function handleYieldCancelled(sessionId: string): void {
 }
 const sessionsById = computed(() => firstSessionIndex(allSessions.value))
 const activeSession = computed(() => sessionsById.value.get(activeSessionId.value))
+const childrenByParent = computed(() => {
+  const children = new Map<string, SidebarSession[]>()
+  for (const session of allSessions.value) {
+    const parent = session.parentSessionId
+    if (parent == null) continue
+    const list = children.get(parent)
+    if (list) list.push(session)
+    else children.set(parent, [session])
+  }
+  return children
+})
+const activeChildren = computed(() => childrenByParent.value.get(activeSessionId.value) ?? [])
 const activeTouchedFolderIds = computed<string[]>(() => {
   const rootId = activeSessionId.value
   if (!rootId) return []
@@ -1194,17 +1210,10 @@ const activeTouchedFolderIds = computed<string[]>(() => {
     result.push(folderId)
   }
   for (const folderId of activeSession.value?.touchedFolderIds ?? []) add(folderId)
-  const childrenByParent = new Map<string, SidebarSession[]>()
-  for (const session of allSessions.value) {
-    if (!session.parentSessionId) continue
-    const list = childrenByParent.get(session.parentSessionId)
-    if (list) list.push(session)
-    else childrenByParent.set(session.parentSessionId, [session])
-  }
   const visited = new Set<string>([rootId])
   const queue = [rootId]
   for (let i = 0; i < queue.length; i++) {
-    for (const child of childrenByParent.get(queue[i]!) ?? []) {
+    for (const child of childrenByParent.value.get(queue[i]!) ?? []) {
       if (visited.has(child.sessionId)) continue
       visited.add(child.sessionId)
       queue.push(child.sessionId)
@@ -1315,10 +1324,8 @@ function applySessionActivity(
   const stage = activeId ? stages[activeId] : undefined
   const identity = activeId ? identities[activeId] : undefined
   const recovery = activeId ? recoveries[activeId] : undefined
-  sessionStages.value = { ...stages }
-  for (const session of allSessions.value) {
-    if (stages[session.sessionId]) session.waitingForCall = stages[session.sessionId] === 'waiting-for-call'
-  }
+  sessionStages.value = stages
+  allSessions.value = withCallActivity(allSessions.value, stages)
   activeRequestIds.value = { ...identities }
   sessionRecoveries.value = { ...recoveries }
   stageError.value = ''
@@ -1972,11 +1979,11 @@ const displayMessages = computed(() => messages.value.map(msg => ({
 })))
 
 const inlineExecutions = computed(() => inlineExecutionMessages(
-  displayMessages.value, allSessions.value, activeSessionId.value, sessionStages.value, streaming.value,
+  displayMessages.value, activeChildren.value, activeSessionId.value, sessionStages.value, streaming.value,
 ))
 const unlinkedExecutions = computed(() => {
   const linked = new Set([...inlineExecutions.value.entries.values()].map(execution => execution.sessionId))
-  return ownedExecutions(allSessions.value, activeSessionId.value).filter(execution => !linked.has(execution.sessionId))
+  return ownedExecutions(activeChildren.value, activeSessionId.value).filter(execution => !linked.has(execution.sessionId))
 })
 const messageActions = computed(() => inlineMessageActions(displayMessages.value, allSessions.value))
 
@@ -2524,11 +2531,8 @@ watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base,
     }
     if (selected) selectedMode.value = selected.mode
     const discoveredDraft = selected && unpersistedDrafts.value.has(selected.sessionId)
-    for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
-    allSessions.value = sessions.map(session => ({
-      ...session,
-      ...(sessionStages.value[session.sessionId] ? { waitingForCall: sessionStages.value[session.sessionId] === 'waiting-for-call' } : {}),
-    }))
+    if (unpersistedDrafts.value.size) for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
+    allSessions.value = withCallActivity(sessions, sessionStages.value)
     if (discoveredDraft) resumeHistory()
   }, { immediate: true, flush: 'sync' })
   const stopActivity = watch(() => lease.activity.state.revision, () => {
@@ -3421,7 +3425,7 @@ function searchVisibilityChanged(value: boolean) {
 }
 function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
   const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant') }))
-  const executions = inlineExecutionMessages(displayed, allSessions.value, activeSessionId.value, sessionStages.value, false)
+  const executions = inlineExecutionMessages(displayed, activeChildren.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
     if (msg.event === 'tool_call' || msg.event === 'tool_result') return []

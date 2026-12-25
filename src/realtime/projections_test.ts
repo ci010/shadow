@@ -5,6 +5,9 @@ import { test } from 'node:test'
 import type { WebSocket } from 'ws'
 import { RealtimeHub } from './hub.ts'
 import { SessionReadThrough } from '../sessions/read-through.ts'
+import { createSessionInventoryReader } from '../sessions/routes.ts'
+import type { SessionManager } from '../sessions/session-manager.ts'
+import { projectionBaseline } from './projections.ts'
 import { isRealtimeTopic, realtimeTopicKey, type RealtimeSessionChange } from './protocol.ts'
 import { parseRealtimeSubscription } from './subscription.ts'
 import { projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
@@ -253,5 +256,69 @@ test('mutable reader is serialized once per read and cannot mutate previous delt
     assert.equal(renamed.base, delta.revision)
     assert.deepEqual(renamed.upsert, [row])
     assert.deepEqual([reads, serialized], [4, 4])
+  } finally { f.hub.close() }
+})
+
+test('inventory revalidates nested inputs and shares exact row bytes across projection baselines and deltas', async () => {
+  const states = Array.from({ length: 1600 }, (_, i) => ({
+    sessionId: `web:${i}`, segmentIndex: 0, topic: `Title ${i} 🐝`, workingContext: 'not a DTO field',
+    finalReplyTimes: ['2026-01-01'], touchedFolderIds: ['one'],
+  }))
+  const reader = createSessionInventoryReader({
+    listSummaryStates: async () => states, inputs: new Map(), getSessionInferenceDefaults: () => ({ model: 'fixture' }),
+    historySessionSummary: () => { throw Error('unnecessary history DTO') },
+  } as unknown as SessionManager)
+  const first = await reader()
+  const before = projectionBaseline(first)
+  assert.equal(before.revision, projectionRevision(first))
+  assert.equal('workingContext' in first.sessions[0], false)
+  assert.equal(projectionBaseline(await reader(), before), before)
+  states[2].finalReplyTimes.push('2026-01-02')
+  states[3].touchedFolderIds.length = 0
+  states.pop()
+  const changed = await reader()
+  assert.deepEqual(first.sessions[2].finalReplyTimes, ['2026-01-01'])
+  assert.equal(changed.sessions[1], first.sessions[1])
+  const stringify = JSON.stringify
+  let next, delta
+  try {
+    JSON.stringify = (() => { throw Error('already serialized in the inventory cache') }) as typeof JSON.stringify
+    next = projectionBaseline(changed, before)
+    delta = projectionPayload(summary, next.data, before, next.revision)
+  } finally { JSON.stringify = stringify }
+  assert.equal(next.revision, projectionRevision(changed))
+  assert.equal(delta.event, 'delta')
+  assert.deepEqual(delta.removed, ['web:1599'])
+  assert.deepEqual(delta.upsert, [changed.sessions[2], changed.sessions[3]])
+  const applied = new Map(first.sessions.map(row => [row.sessionId, row]))
+  for (const id of delta.removed) applied.delete(id)
+  for (const row of delta.upsert as typeof first.sessions) applied.set(row.sessionId, row)
+  assert.equal(JSON.stringify([...applied.values()]), JSON.stringify(changed.sessions))
+})
+
+test('only concurrent authorized refreshes share a project/scope read; subscriptions pull again', async () => {
+  let reads = 0, authorized = true
+  const f = fixture(topic => {
+    reads++
+    if (topic.kind !== 'session-summary') throw Error('unexpected topic')
+    return { sessions: [{ sessionId: topic.scope, reads }] }
+  })
+  try {
+    const a = f.open(), b = f.open(), revoked = f.open(() => authorized)
+    for (const socket of [a, b, revoked]) {
+      socket.subscribe(1, [summary, { ...summary, scope: 'full' }])
+      await socket.frame()
+    }
+    assert.equal(reads, 6)
+    f.publisher.invalidateSessions()
+    authorized = false
+    for (const socket of [a, b]) {
+      const updates = [await socket.frame(), await socket.frame()]
+      assert.deepEqual(updates.map(frame => frame.payload.upsert[0].sessionId).sort(), ['full', 'navigation'])
+    }
+    assert.equal(reads, 8)
+    assert.ok(!revoked.frames.some(frame => frame.payload?.upsert))
+    a.subscribe(2, [summary], true)
+    assert.equal((await a.frame()).projections[0].snapshot.data.sessions[0].reads, 9)
   } finally { f.hub.close() }
 })

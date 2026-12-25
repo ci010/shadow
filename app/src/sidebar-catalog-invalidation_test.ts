@@ -30,7 +30,7 @@ async function component(name: string, fixture: any, t: any) {
     'i18n.ts': `export const t = x => x; export const i18n = {global:{locale:{value:'en'}}}; export const formatDateTime = x => x`,
     'useProjectLiveState.ts': `export const useProjectLiveState = () => f.live`,
     'useLiveClient.ts': `export const useLiveClientPool = () => f.pool; export const liveProjectId = base => new URL(base).pathname.split('/').filter(Boolean).at(-1) || 'default'`,
-    'service-groups.ts': `export const useServiceGroups = () => ({groups:{value:[]}}); export const projectGroupConversations = x => x; export const observedGroupId = () => ''`,
+    'service-groups.ts': `export const useServiceGroups = () => ({groups:{value:[]}}); export const projectGroupConversations = x => x; export const observedGroupId = () => ''; export const observedGroupKey = () => undefined`,
     'bot-settings.ts': `export const parseBotCatalog = value => value.channels; export const createBotSettingsClient = () => ({catalog:async () => {f.channels++; if(f.failCatalog) throw Error('unavailable'); return f.bots || []}})`,
     'folders-client.ts': `export const parseFolder = value => value; export const createFoldersClient = base => ({list:async signal => {f.folders++; return f.records || []}})`,
     'node-inventory.ts': `export const parseNodeInventory = value => value; export const fetchNodeInventory = async () => {f.nodes++;return {nodes:[]}}`,

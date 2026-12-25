@@ -247,6 +247,30 @@ export class JsonlSessionStore implements SessionStore {
 
   // ── Session log operations ──────────────────────────────────────────────
 
+  async readRecoveryTail(id: string) {
+    const limit = 128 * 1024
+    await using file = await open(this.logPath(id), 'r').catch(error => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!file) return undefined
+    const stat = await file.stat()
+    if (!stat.isFile() || !stat.size) return undefined
+    const buffer = Buffer.allocUnsafe(Math.min(limit, stat.size))
+    const offset = stat.size - buffer.length
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+    if (bytesRead !== buffer.length || buffer[bytesRead - 1] !== 10 || (await file.stat()).size !== stat.size) return undefined
+    // Drop a potentially partial UTF-8 record before decoding. Do not infer a
+    // boundary across a torn/malformed line; the regular reader owns fallback.
+    const start = offset ? buffer.indexOf(10) + 1 : 0
+    const rows: Record<string, unknown>[] = []
+    for (const line of buffer.toString('utf8', start).split('\n')) {
+      if (!line.trim()) continue
+      try { rows.push(JSON.parse(line)) } catch { return undefined }
+    }
+    return rows
+  }
+
   async *readSessionLog(
     sessionId: string,
     options?: { strict?: boolean },

@@ -282,6 +282,8 @@ export class ConversationArchive {
       }
     }
     const hasArchive = (id: string) => this.has(id)
+    const tail = store.readRecoveryTail?.bind(store)
+    if (tail) store.readRecoveryTail = async id => await hasArchive(id) ? undefined : tail(id)
     store.readSessionLog = async function* (id, options) {
       if (!await hasArchive(id)) { yield* read(id, options); return }
       let offset = 0

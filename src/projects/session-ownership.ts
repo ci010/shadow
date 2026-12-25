@@ -45,12 +45,17 @@ function ownershipErrorClass(error: unknown): string {
 }
 
 /** Reserve current-format workdirs from both stores before admitting new remote folders. */
-export async function reserveRemoteSessionWorkdirs(home: string, catalog: ProjectCatalog, projectId: string, snapshot?: StartupOwnershipStates): Promise<void> {
+export async function reserveRemoteSessionWorkdirs(
+  home: string, catalog: ProjectCatalog, projectId: string, snapshot?: StartupOwnershipStates,
+  reserveAfter?: Promise<void>,
+): Promise<void> {
   const directory = projectStoragePath(home, '.sessions')
   const detail = { projectOrdinal: startupProjectOrdinal(projectId) }
   let stage: 'cron' | 'sessions' | 'jsonl' | 'sqlite' | 'ownership' | 'reserve' = 'cron'
   let source: 'cron' | 'sessions' | 'jsonl' | 'sqlite' | 'catalog' = 'cron'
-  const reserve = () => {
+  const reserve = async () => {
+    // Wait only after closing both stores. The first claimant in catalog order wins.
+    if (reserveAfter) await reserveAfter
     stage = 'reserve'
     source = 'catalog'
     return measureStartupProfile('ownership-reserve', () => catalog.reserveRemoteWorkdirs(projectId, refs), detail)

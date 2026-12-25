@@ -1,4 +1,5 @@
 import { projectStoragePath } from '../../utils/data-paths.ts'
+import { readStatePool } from '../../sessions/state-read-pool.ts'
 import { installChannelSessionsAtStartup } from '../../sessions/channel-session-startup.ts'
 import { UserPresence } from '../../sessions/presence.ts'
 import type { NodeInventoryResponse } from '../../cluster/node-inventory.ts'
@@ -70,20 +71,15 @@ export async function startProjectHost(
     }
   }
   const channelMigrationFailures = new Set<string>()
-  let initialOwnershipScan = true
   const startupSessionStates = new Map<string, StartupOwnershipStates>()
   const failures = new Map<string, string>()
-  const inspectSessionOwnership = async (id: string): Promise<StartupOwnershipStates | undefined> => {
+  const inspectSessionOwnership = async (id: string, reserveAfter?: Promise<void>): Promise<StartupOwnershipStates | undefined> => {
     const snapshot: StartupOwnershipStates = {}
     catalog.setSessionOwnershipAvailable(id, false)
     try {
       if (channelMigrationFailures.has(id)) throw new Error('Channel migration requires host restart after repair')
-      if (initialOwnershipScan) {
-        try { await installChannelSessionsAtStartup(projectStoragePath(projectPaths(hostHome, id).home, '.sessions'), id) }
-        catch (error) { channelMigrationFailures.add(id); throw error }
-      }
       await measureStartupProfile('ownership-project', () =>
-        reserveRemoteSessionWorkdirs(projectPaths(hostHome, id).home, catalog, id, snapshot),
+        reserveRemoteSessionWorkdirs(projectPaths(hostHome, id).home, catalog, id, snapshot, reserveAfter),
       { projectOrdinal: startupProjectOrdinal(id) })
       catalog.setSessionOwnershipAvailable(id, true)
       return snapshot
@@ -96,14 +92,29 @@ export async function startProjectHost(
     }
   }
   await startup.measure('ownership', async () => {
-    for (const project of catalog.list()) {
-      if (catalog.isDeleting(project.id)) continue
-      const snapshot = await inspectSessionOwnership(project.id)
-      if (snapshot) startupSessionStates.set(project.id, snapshot)
+    const projects = catalog.list().filter(project => !catalog.isDeleting(project.id))
+    // Exclusive boot-only swaps stay serial and finish before any store opens.
+    for (const { id } of projects) {
+      catalog.setSessionOwnershipAvailable(id, false)
+      try { await installChannelSessionsAtStartup(projectStoragePath(projectPaths(hostHome, id).home, '.sessions'), id) }
+      catch { channelMigrationFailures.add(id) }
     }
+    // Overlap independent disk reads, not catalog writes. Even a failed scan
+    // must wait for its predecessor before releasing the next reservation.
+    let tail = Promise.resolve()
+    await readStatePool(projects, async ({ id }) => {
+      const previous = tail
+      const done = Promise.withResolvers<void>()
+      tail = done.promise
+      try {
+        const snapshot = await inspectSessionOwnership(id, previous)
+        if (snapshot) startupSessionStates.set(id, snapshot)
+      } finally {
+        await previous
+        done.resolve()
+      }
+    }, 3)
   })
-
-  initialOwnershipScan = false
 
   const cleanup: Array<() => unknown> = []
   try {

@@ -152,6 +152,16 @@ probes acquire that same owner instead of issuing a second `/api/projects` GET;
 probe waiting is bounded to 10 seconds without cancelling another consumer's
 shared request. This is intentionally not an API-over-WS directory tunnel.
 
+Conversation snapshots and `conversation_summary` updates can supply a heading
+with `usageDeferred:true`, `usage:null` and no subagent totals. This is not a
+zero or an unreported bill: the heading is usable immediately. Only opening
+the details popover requests complete `/api/sessions/:key/details` totals. A
+closed popover on the HTTP fallback requests `?view=heading`; omitting that
+parameter preserves full details. A complete pushed snapshot still needs no
+follow-up request. Background refreshes for an identical Project, directory
+scope and mutation may share an in-flight read, never another viewer's
+subscription state, authorization decision or delta baseline.
+
 Explicit older-history paging and expanded history-window revalidation still
 use HTTP. Their independent input-delivery data can reuse the current healthy
 conversation WS snapshot after its recent history tail has been consumed.

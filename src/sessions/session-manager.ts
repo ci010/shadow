@@ -2112,6 +2112,7 @@ export class SessionManager {
   /** Mark interrupted histories for explicit continuation; startup never resumes them. */
   async recoverIncompleteSessions(): Promise<void> {
     for (const state of Object.values(this.sessionStates)) {
+      if (state.mode !== 'session' || state.executionStatus === 'completed' && state.recovery === undefined) continue
       if (this.sessions[state.sessionId] || this.preparations.has(state.sessionId)) continue
       if (this.historyConflict(state.sessionId)) continue
       await prepareSessionRecovery(this.store, state)
@@ -3276,17 +3277,8 @@ export class SessionManager {
     }
   }
 
-  async getSessionDetails(sessionId: string, physicalId?: string, log?: ConversationLogRead) {
-    if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = await this.readSessionState(sessionId)
-    if (!state) return null
-    const segments = Array.from({ length: state.segmentIndex + 1 }, (_, index) =>
-      physicalSessionId(state, index))
-    if (physicalId !== undefined && !segments.includes(physicalId)) return null
-    const selected = physicalId ?? segments[segments.length - 1]!
-    // Read the latest context usage in the same pass as the session total.
-    const context = { physicalId: selected, usedTokens: null, records: log?.usageFor(selected) }
+  private async detailDelegates(state: SessionState) {
+    const { sessionId } = state
     // Build one request-local adjacency index instead of scanning the entire
     // Project once per delegate. Archive children still use indexed lookups.
     const children = new Map<string, SessionState[]>()
@@ -3305,8 +3297,34 @@ export class SessionManager {
         if (child.projectId === state.projectId && !included.has(child.sessionId)) { included.add(child.sessionId); queue.push(child) }
       }
     }
-    const own = await readTokenUsage(this.store, state, context)
-    const hasDelegates = queue.length > 1
+    return queue.slice(1)
+  }
+
+  /** A heading can reuse a single segment already read for the snapshot. It
+   * never follows delegates or reads old segments for token totals. */
+  async getSessionDetails(sessionId: string, physicalId?: string, log?: ConversationLogRead, view: 'full' | 'heading' = 'full') {
+    if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
+    sessionId = this.resolveSessionIdentity(sessionId)
+    const state = await this.readSessionState(sessionId)
+    if (!state) return null
+    if (physicalId !== undefined && !Array.from({ length: state.segmentIndex + 1 }, (_, index) =>
+      physicalSessionId(state, index)).includes(physicalId)) return null
+    const selected = physicalId ?? physicalSessionId(state)
+    const context = { physicalId: selected, usedTokens: null as number | null, records: log?.usageFor(selected) }
+    const deferred = view === 'heading' && (!context.records || state.segmentIndex > 0
+      || Object.values(this.sessionStates).some(child => delegationOwner(child) === sessionId)
+      || !!(await this.store.queryArchivedStates?.({ projectId: this.deps.projectId, parentId: sessionId, limit: 1 }))?.length)
+    if (deferred && context.records) {
+      for (let i = context.records.length - 1; i >= 0; i--) {
+        const row = context.records[i]!
+        if (row.role !== 'assistant') continue
+        const usage = parseTokenUsage(row.usage)
+        if (usage) { context.usedTokens = usage.promptTokens; break }
+      }
+    }
+    const delegates = view === 'full' ? await this.detailDelegates(state) : []
+    const hasDelegates = delegates.length > 0
+    const own = deferred ? { usage: null, incomplete: true } : await readTokenUsage(this.store, state, context)
     const role = this.resolveAgentTypeTools(state.agentType)
     const policies = this.deps.conversationPolicies
     const managed = this.isManagedConversation(sessionId)
@@ -3318,7 +3336,7 @@ export class SessionManager {
       : this.getAllowedSubagentModes(sessionId).some(mode => isDelegationToolAllowed(role, mode === 'call' ? 'call' : 'subagent')))
     let subagentUsage: LLMResponseUsage | null = hasDelegates ? null : { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
     let usageIncomplete = own.incomplete
-    for (const child of queue.slice(1)) {
+    for (const child of delegates) {
       const result = await readTokenUsage(this.store, child)
       subagentUsage = addTokenUsage(subagentUsage, result.usage)
       usageIncomplete ||= result.incomplete
@@ -3363,7 +3381,8 @@ export class SessionManager {
       },
       // Do not fold a display-only empty delegate placeholder into session usage.
       usage: hasDelegates ? addTokenUsage(own.usage, subagentUsage) : own.usage,
-      ...(hasDelegates || canDelegate ? { subagentUsage } : {}),
+      ...(deferred ? { usageDeferred: true as const } : {}),
+      ...(!deferred && (hasDelegates || canDelegate) ? { subagentUsage } : {}),
       usageIncomplete,
       usageScope: 'session' as const,
       context: {

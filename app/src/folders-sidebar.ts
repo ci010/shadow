@@ -278,17 +278,9 @@ export function recentSidebarSessions(sessions: SidebarSession[], activeSessionI
   return visible
 }
 
-export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSession[], navigation?: {
-  activeSessionId: string; draftActivity?: ReadonlyMap<string, number>; orderActivity?: ReadonlyMap<string, number>
-}) {
+export function sidebarInventory(sessions: SidebarSession[]) {
   const owners = automationSessionOwners(sessions)
-  const allRegular = persistentConversations(sessions).filter(session => !owners.has(session.sessionId))
-  // Bot conversations have their own disclosure trees, outside the ordinary
-  // chat quota. Keep their source order and apply active-row pinning only to chats.
-  const recentChats = navigation ? new Set(recentSidebarSessions(allRegular.filter(session => !session.channelAddress),
-    navigation.activeSessionId, PROJECT_SESSION_LIMIT, navigation.draftActivity, navigation.orderActivity).map(session => session.sessionId)) : undefined
-  const regular = recentChats ? allRegular.filter(session => session.channelAddress || recentChats.has(session.sessionId)) : allRegular
-  const folderIds = new Set(folders.map(folder => folder.id))
+  const regular = persistentConversations(sessions).filter(session => !owners.has(session.sessionId))
   const automations = new Map<string, { id: string; name: string; sessions: SidebarSession[] }>()
   for (const session of sessions) {
     const owner = owners.get(session.sessionId)
@@ -298,13 +290,52 @@ export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSe
     automations.set(owner.jobId, group)
   }
   return {
+    regular, owners,
+    automations: [...automations.values()].map(group => ({ ...group, sessions: flattenSessions(group.sessions) })),
+  }
+}
+
+interface SidebarRanking {
+  draftActivity?: ReadonlyMap<string, number>; orderActivity?: ReadonlyMap<string, number>
+}
+
+// Rank once per inventory/order change. Active pinning must preserve source order
+// (including bot rows), and moving inside the top ten changes no row identities.
+export function sidebarSelection(regular: SidebarSession[], ranking?: SidebarRanking) {
+  if (!ranking) return (_active: string) => regular
+  const ranked = sortSidebarChats(regular.filter(row => !row.channelAddress), new Map(), 'time', ranking.draftActivity, ranking.orderActivity)
+  const top = ranked.slice(0, PROJECT_SESSION_LIMIT).map(row => row.sessionId)
+  const positions = new Map<string, number[]>()
+  const bots: number[] = []
+  regular.forEach((row, index) => {
+    if (row.channelAddress) return bots.push(index)
+    const matches = positions.get(row.sessionId)
+    if (matches) matches.push(index)
+    else positions.set(row.sessionId, [index])
+  })
+  const select = (ids: string[]) => [...bots, ...[...new Set(ids)].flatMap(id => positions.get(id) ?? [])]
+    .sort((a, b) => a - b).map(index => regular[index]!)
+  const initial = select(top)
+  return (active: string) => !positions.has(active) || top.includes(active)
+    ? initial : select([...top.slice(0, -1), active])
+}
+
+export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSession[], navigation?: SidebarRanking & { activeSessionId: string }) {
+  const inventory = sidebarInventory(sessions)
+  const regular = sidebarSelection(inventory.regular, navigation)(navigation?.activeSessionId ?? '')
+  return groupVisibleSessions(folders, regular, inventory.automations)
+}
+
+export function groupVisibleSessions(folders: FolderRecord[], regular: SidebarSession[], automations: ReturnType<typeof sidebarInventory>['automations']) {
+  const folderIds = new Set(folders.map(folder => folder.id))
+  return {
     unified: flattenSessions(regular),
     folders: folders.map(folder => ({
       folder,
       sessions: flattenSessions(regular.filter(session => session.folderId === folder.id)),
     })),
     chats: flattenSessions(regular.filter(session => !session.folderId || !folderIds.has(session.folderId))),
-    automations: [...automations.values()].map(group => ({ ...group, sessions: flattenSessions(group.sessions) })),
+    automations,
   }
 }
 

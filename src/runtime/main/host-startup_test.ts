@@ -168,7 +168,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const diagnosticText = JSON.stringify(messages)
         for (const privateValue of [home, state.sessionId, healthy.id]) assert.ok(!diagnosticText.includes(privateValue))
         const source = Store === JsonlSessionStore ? 'jsonl' : 'sqlite'
-        assert.ok(messages.some(args => args[0] === `[projects] session_storage_validation_failed stage=${source} source=${source} error=OwnershipValidationError`))
+        const validation = `[projects] session_storage_validation_failed stage=${source} source=${source} error=OwnershipValidationError`
+        // JSONL parse errors can include sanitized source positions.
+        assert.ok(messages.some(([line]) => line === validation || (typeof line === 'string' && line.startsWith(validation)
+          && /^ frames=src\/sessions\/session-store-jsonl\.ts:\d+:\d+(,src\/sessions\/session-store-jsonl\.ts:\d+:\d+){0,3}$/.test(line.slice(validation.length)))))
         assert.ok(messages.some(args => args[0] === `[projects] session_storage_validation_failed stage=ownership source=${source} error=Error`))
         assert.ok(messages.some(args => typeof args[0] === 'string' && args[0].startsWith('[projects] session_storage_unavailable:')))
         await put(encode(state))
@@ -335,5 +338,61 @@ test('explicit app data root overrides workspace and owns canonical host and Pro
       await assert.rejects(stat(`${oldWorkspace}.projects`), { code: 'ENOENT' })
     } finally { await runtime.shutdown() }
     assert.equal((await stat(join(dataDir, 'devices', 'registry.v1.json'))).isFile(), true)
+  })
+})
+
+test('ownership overlaps reads but a failed migration cannot let a later claimant overtake the first', { timeout: 15_000 }, async t => {
+  await withTempWorkspace(async home => {
+    const catalog = new ProjectCatalog(home)
+    await catalog.init()
+    for (let i = 0; i < 4; i++) await catalog.create(`Project ${i}`)
+    const ids = catalog.list().map(project => project.id)
+    const workdir = { version: 2 as const, nodeId: 'child', workdirId: 'contested' }
+    for (const [index, id] of ids.entries()) {
+      const directory = projectStoragePath(projectPaths(home, id).home, '.sessions')
+      const store = new JsonlSessionStore(directory)
+      await store.init()
+      try {
+        await store.saveState('web:test', { sessionId: 'web:test', segmentIndex: 0, projectId: id,
+          ...(index < 3 ? { workdir } : {}) })
+      } finally { store.close() }
+      if (index === 1) await writeFile(`${directory}.channel-migration-plan.json`, '{}')
+    }
+    const release = Promise.withResolvers<void>()
+    const reads: string[] = []
+    const list = JsonlSessionStore.prototype.listAllStates
+    t.mock.method(JsonlSessionStore.prototype, 'listAllStates', async function (this: JsonlSessionStore) {
+      const states = await list.call(this)
+      const id = states['web:test']!.projectId!
+      reads.push(id)
+      if (id === ids[0]) await release.promise
+      return states
+    })
+    const claims = t.mock.method(ProjectCatalog.prototype, 'reserveRemoteWorkdirs')
+    const config = ConfigSchema.parse({ agent: { workspace: home }, channels: {}, mcp: {} })
+    const started: string[] = []
+    let live: ProjectCatalog | undefined
+    const starting = startProjectHost(config, { localExecutor: false, gateway: { host: '127.0.0.1', port: 0 } }, async (_, deps) => {
+      started.push(deps.project.id)
+      live = deps.catalog
+      return { app: new Hono(), folders: new FolderRegistry(deps.home), ready: Promise.resolve(), async shutdown() {}, updateConfig() {} }
+    })
+    try {
+      const deadline = Date.now() + 5000
+      while (reads.length < 2 && Date.now() < deadline) await delay(5)
+      assert.deepEqual(new Set(reads), new Set([ids[0], ids[2]]))
+      assert.equal(claims.mock.callCount(), 0)
+      assert.deepEqual(started, [])
+    } finally {
+      release.resolve()
+      const runtime = await starting
+      await runtime.shutdown()
+    }
+    assert.deepEqual(claims.mock.calls.map(call => call.arguments[0]), ids.filter((_, i) => i !== 1))
+    assert.deepEqual(new Set(started), new Set([ids[0], ids[3], ids[4]]))
+    assert(live)
+    assert.equal(live.remoteClaims().find(claim => claim.workdir.workdirId === 'contested')?.projectId, ids[0])
+    await assert.rejects(live.registerRemoteFolder(ids[0]!, { ...workdir, workdirId: 'new' },
+      { version: 1, rootId: 'a'.repeat(64), ancestorIds: [] }), { code: 'session_ownership_unavailable' })
   })
 })

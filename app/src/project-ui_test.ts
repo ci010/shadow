@@ -333,6 +333,61 @@ test('bot sidebar names stay Project-scoped and late catalogs cannot replace ano
   assert.equal(state().sessions[0].channelAddress.projectId, 'b')
 })
 
+test('the reference menu watcher skips the directory without a token but still searches for bare @', async t => {
+  let titles = 0
+  const props = reactive({
+    sessions: Array.from({ length: 1517 }, (_, i) => ({ sessionId: `web:${i}`, get title() { titles++; return `Title ${i}` } })),
+    projectId: 'a', sessionId: 'web:0', text: '', active: false, focused: false, selectionStart: 0, selectionEnd: 0,
+  })
+  const state = mountScript(t, 'SessionReferenceMenu.vue', props)
+  props.sessionId = 'web:1'
+  await nextTick()
+  assert.equal(titles, 0)
+  Object.assign(props, { text: '@', selectionStart: 1, selectionEnd: 1 })
+  await nextTick()
+  assert.equal(state().matches.length, 20)
+  assert.ok(titles > 0)
+  assert.ok(!state().matches.some((row: { sessionId: string }) => row.sessionId === 'web:1'))
+})
+
+test('switching a 1517-row sidebar reuses the ranked inventory, but updates pinned and edited rows', async t => {
+  let rankingReads = 0, idReads = 0
+  const sessions = Array.from({ length: 1517 }, (_, index) => ({
+    get sessionId() { idReads++; return `web:${index}` },
+    label: `Chat ${index}`, parentSessionId: null, depth: 0, mode: 'session',
+    get lastActivityAt() { rankingReads++; return new Date(1700000000000 - index * 1000).toISOString() },
+  }))
+  const props = reactive({
+    apiBase: 'http://fixture/projects/a/', grouped: true, projectId: 'a', projectName: 'A', sessions,
+    activeSessionId: 'web:0', collapsed: new Set<string>(), stages: {}, sessionsLoading: false, sessionsError: '',
+  })
+  const state = mountScript(t, 'FoldersSidebar.vue', props, undefined, { vue: { ...Vue, onMounted: () => {} },
+    '../composables/useLiveClient.ts': { useLiveClientPool: () => ({}) },
+  })
+  const initial = state().recentChats
+  const automations = state().groups.automations
+  assert.equal(initial.length, 10)
+  assert.ok(rankingReads >= sessions.length)
+  rankingReads = idReads = 0
+  props.activeSessionId = 'web:9'
+  await nextTick()
+  assert.equal(state().recentChats, initial)
+  assert.equal(rankingReads, 0)
+  props.activeSessionId = 'web:1516'
+  await nextTick()
+  assert.equal(state().recentChats.at(-1).sessionId, 'web:1516')
+  assert.equal(state().groups.automations, automations)
+  // The ten rows are flattened twice: unified navigation and the scratch list.
+  assert.ok(rankingReads <= 20)
+  assert.ok(idReads < 200, `Unexpected directory scan: ${idReads} session ID reads`)
+  props.sessions[1516]!.label = 'Edited'
+  await nextTick()
+  assert.equal(state().recentChats.at(-1).label, 'Edited')
+  props.sessions.pop()
+  await nextTick()
+  assert.equal(state().recentChats.at(-1).sessionId, 'web:9')
+})
+
 test('folder catalog revision serializes stale lists and moves an agent-created topic into its new folder', async t => {
   const requests: Array<{ signal?: AbortSignal | null; finish: (value: unknown) => void }> = []
   t.mock.method(globalThis, 'fetch', (url: URL, init?: RequestInit) => new Promise<Response>(resolve => {

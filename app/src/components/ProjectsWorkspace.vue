@@ -50,9 +50,10 @@
         <div class="project-list">
           <ProjectGroup v-for="project in projects" :key="project.id" :api-base="apiBase" :project="project"
             :data-project-id="project.id" :folder-revision="folderRevision"
-            :navigation-key="`${route.fullPath}:${visible}`"
-            :selected-project-id="appTab ? '' : selectedProjectId" :selected-session-id="selected?.sessionId ?? ''" :selected-automation-id="automation?.id"
-            :draft-folder-id="selected?.folder?.id" :remote-folders="(installation.mode === 'main' || installation.mainWorkspace === true)"
+            :selected-project-id="!appTab && selectedProjectId === project.id ? project.id : ''"
+            :selected-session-id="!appTab && selectedProjectId === project.id ? selected?.sessionId ?? '' : ''"
+            :selected-automation-id="!appTab && selectedProjectId === project.id ? automation?.id : undefined"
+            :draft-folder-id="!appTab && selectedProjectId === project.id ? selected?.folder?.id : undefined" :remote-folders="(installation.mode === 'main' || installation.mainWorkspace === true)"
             @select="selectSession(project.id, $event)" @draft="(folder, remote) => startDraft(project.id, folder, remote)"
             @project-document="openProjectDocument(project.id, $event)" @knowledge="openKnowledge(project.id)"
             @deleted="deleted(project.id, $event)" @manage="(folder, action) => manageFolder(project, folder, action)"

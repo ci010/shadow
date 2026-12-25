@@ -2263,7 +2263,7 @@ export async function createProjectRuntime(
           try {
             await sessions.assertHistoricalFolderAccess(id)
             if (!sessions.getSessionState(id)) continue
-            const detail = details ? await sessions.getSessionDetails(id) : undefined
+            const detail = details ? await sessions.getSessionDetails(id, undefined, undefined, 'heading') : undefined
             if (dirtyConversationSummaries.has(id)) {
               if (details) dirtyConversationSummaries.set(id, true)
               continue

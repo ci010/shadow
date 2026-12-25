@@ -109,6 +109,62 @@ export function usageProvider(
   }
 }
 
+/** The global StatsIndex covers modern billed calls, not the legacy response
+ * IDs, mixed epochs or last context snapshots needed by the details popover.
+ * Reuse only usage evidence from unchanged physical logs. Keep it scoped to
+ * this store, non-durable, byte bounded, and detached from response objects.
+ * Deduplication still runs in segment order across the entire logical session. */
+const segmentCaches = new WeakMap<SessionStore, Map<string, { stamp: string; json: string; bytes: number }>>()
+const segmentBytes = new WeakMap<SessionStore, number>()
+const MAX_USAGE_CACHE_BYTES = 8 * 1024 * 1024
+
+async function usageStamp(store: SessionStore, id: string) {
+  try { return await store.liveLogStamp?.(id) } catch { return undefined }
+}
+
+async function* usageRecords(store: SessionStore, id: string): AsyncGenerator<Record<string, unknown>> {
+  const before = await usageStamp(store, id)
+  if (before === undefined) { yield* store.readSessionLog(id); return }
+  let cache = segmentCaches.get(store)
+  if (!cache) { cache = new Map(); segmentCaches.set(store, cache) }
+  const cached = cache.get(id)
+  if (cached?.stamp === before) {
+    cache.delete(id); cache.set(id, cached)
+    yield* JSON.parse(cached.json)
+    return
+  }
+  // Keep only identifiers and validated token/cost fields. A large segment
+  // can still be streamed without building an unbounded cache candidate.
+  const parts: string[] = []
+  let bytes = Buffer.byteLength(id) + Buffer.byteLength(before) + 2
+  const limit = 512 * 1024
+  for await (const row of store.readSessionLog(id)) {
+    if (row.type !== 'model_usage' && row.role !== 'assistant') continue
+    if (bytes <= limit) {
+      const context = row.responseContext
+      const responseId = context && typeof context === 'object' && 'responseId' in context && typeof context.responseId === 'string'
+        ? context.responseId : undefined
+      const text = JSON.stringify({ type: row.type === 'model_usage' ? row.type : undefined,
+        role: row.role === 'assistant' ? row.role : undefined, id: typeof row.id === 'string' ? row.id : undefined,
+        sessionId: typeof row.sessionId === 'string' ? row.sessionId : undefined,
+        usage: parseTokenUsage(row.usage), responseContext: responseId ? { responseId } : undefined })
+      bytes += Buffer.byteLength(text) + 1
+      if (bytes <= limit) parts.push(text)
+    }
+    yield row
+  }
+  if (bytes > limit || before !== await usageStamp(store, id)) return
+  let total = (segmentBytes.get(store) ?? 0) - (cache.get(id)?.bytes ?? 0) + bytes
+  cache.delete(id)
+  cache.set(id, { stamp: before, json: `[${parts.join(',')}]`, bytes })
+  while (cache.size > 2048 || total > MAX_USAGE_CACHE_BYTES) {
+    const oldest = cache.keys().next().value!
+    total -= cache.get(oldest)!.bytes
+    cache.delete(oldest)
+  }
+  segmentBytes.set(store, total)
+}
+
 export async function readTokenUsage(store: SessionStore, state: SessionState, context?: {
   physicalId: string
   records?: Record<string, unknown>[]
@@ -122,7 +178,7 @@ export async function readTokenUsage(store: SessionStore, state: SessionState, c
   for (let index = 0; index <= state.segmentIndex; index++) {
     const id = physicalSessionId(state, index)
     const selected = context?.physicalId === id ? context : undefined
-    for await (const record of selected?.records ?? store.readSessionLog(id)) {
+    for await (const record of selected?.records ?? usageRecords(store, id)) {
       if (selected && record.role === 'assistant') {
         const value = parseTokenUsage(record.usage)
         if (value) selected.usedTokens = value.promptTokens

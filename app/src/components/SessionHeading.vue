@@ -74,7 +74,7 @@
                 <span class="sr-only">{{ loading ? t('Loading session details...') : '' }}</span>
               </span>
             </div>
-            <dl class="token-columns">
+            <dl v-if="!details?.usageDeferred" class="token-columns">
               <div v-for="column in tokenColumns" :key="column.label" class="token-column">
                 <dt>{{ column.label }}</dt>
                 <dd v-if="column.usage" class="token-counts">
@@ -151,7 +151,13 @@ const pushedDetails = computed(() => {
 const fetchedDetails = ref<SessionDetails | null>(null)
 const renamedName = ref<string>()
 const details = computed(() => {
-  const result = pushedDetails.value ?? fetchedDetails.value
+  const pushed = pushedDetails.value, fetched = fetchedDetails.value
+  // The socket owns identity and location. A delayed totals response must
+  // never roll those back or replace a newer, complete push.
+  const result = pushed?.usageDeferred && fetched
+    ? { ...pushed, context: fetched.context, usage: fetched.usage, subagentUsage: fetched.subagentUsage,
+        usageIncomplete: fetched.usageIncomplete, usageDeferred: undefined }
+    : pushed ?? fetched
   return result && renamedName.value !== undefined ? { ...result, name: renamedName.value } : result
 })
 const expanded = ref(false)
@@ -239,37 +245,58 @@ const tokenColumns = computed(() => [
     ? [{ label: t('Subagents'), usage: details.value.subagentUsage }] : []),
 ])
 let request: AbortController | undefined
+let refreshQueued = false
 
 async function loadDetails() {
   if (!props.active || !props.sessionId || request || phase.value === 'pending'
-    || (phase.value === 'socket' && (!expanded.value || pushedDetails.value))) return
+    || (phase.value === 'socket' && (!expanded.value || (pushedDetails.value && !pushedDetails.value.usageDeferred)))) return
+  const headingOnly = !expanded.value
   const controller = new AbortController()
   request = controller
   loading.value = true
   error.value = ''
   try {
-    const query = props.physicalId ? `?${new URLSearchParams({ physicalId: props.physicalId })}` : ''
+    const params = new URLSearchParams()
+    if (props.physicalId) params.set('physicalId', props.physicalId)
+    if (headingOnly) params.set('view', 'heading')
+    const query = params.size ? '?' + params : ''
     const response = await fetch(apiUrl(props.apiBase, `/api/sessions/${encodeURIComponent(props.sessionId)}/details${query}`), {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
     })
     if (!response.ok) throw new Error(t('Session details are unavailable ({status}). Reopen the menu to retry.', { status: response.status }))
     const result = parseSessionDetails(await response.json(), props.sessionId)
+    if (!headingOnly && result.usageDeferred) throw new Error(t('Could not read session details. Reopen the menu to retry.'))
     if (!controller.signal.aborted) { fetchedDetails.value = result; renamedName.value = undefined }
   } catch (cause) {
     if (!controller.signal.aborted) {
       error.value = cause instanceof Error ? cause.message : t('Session details are unavailable. Reopen the menu to retry.')
     }
   } finally {
-    if (request === controller) { request = undefined; loading.value = false }
+    if (request === controller) {
+      request = undefined
+      loading.value = false
+      if (refreshQueued) {
+        refreshQueued = false
+        if (expanded.value) void loadDetails()
+      }
+    }
   }
 }
-function openDetails() { expanded.value = true; void loadDetails(); void refreshExposure() }
+function openDetails() {
+  // Upgrade an in-flight HTTP heading read rather than leaving the popover
+  // without totals if the user opens it before the first response arrives.
+  if (!expanded.value && phase.value === 'http') cancel()
+  expanded.value = true
+  void loadDetails()
+  void refreshExposure()
+}
 function closeDetails() {
   expanded.value = false
   if (phase.value !== 'http') cancel()
   stopRename()
 }
 function cancel() {
+  refreshQueued = false
   request?.abort()
   request = undefined
   loading.value = false
@@ -292,10 +319,18 @@ watch(pushedDetails, (value, previous) => {
     if (expanded.value && phase.value === 'socket') void loadDetails()
     return
   }
+  if (!previous || value.name !== previous.name) renamedName.value = undefined
+  // Coalesce bursts of metadata pushes for the same open popover. Allow a
+  // slow aggregate to finish; scope changes and revocations still cancel it.
+  if (request && expanded.value && value.usageDeferred && previous?.usageDeferred
+    && value.sessionId === previous.sessionId && value.workdir.available !== false) {
+    refreshQueued = true
+    return
+  }
   cancel()
   fetchedDetails.value = null
-  if (!previous || value.name !== previous.name) renamedName.value = undefined
   error.value = ''
+  if (expanded.value && value.usageDeferred) void loadDetails()
 })
 watch(() => props.active ? details.value?.workdir : undefined, workdir => {
   if (workdir) emit('workdir', workdir)

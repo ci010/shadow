@@ -582,6 +582,18 @@ export class SqliteSessionStore implements SessionStore {
 
   // ── Session log operations ──────────────────────────────────────────────
 
+  async readRecoveryTail(id: string) {
+    const rows: Record<string, unknown>[] = []
+    let bytes = 0
+    for (const { data } of this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq DESC LIMIT 64')
+      .iterate(id) as Iterable<{ data: string }>) {
+      bytes += Buffer.byteLength(data)
+      if (bytes > 128 * 1024) break
+      try { rows.push(JSON.parse(data)) } catch { return undefined }
+    }
+    return rows.reverse()
+  }
+
   async *readSessionLog(
     sessionId: string,
     options?: { strict?: boolean },

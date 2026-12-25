@@ -36,6 +36,7 @@ interface Project {
   generation?: (sessionId: string) => GenerationPreview | null | undefined
   presence?: (report: PresenceReport, ownerRequest: Request | undefined) => void
   projection?: ProjectionReader
+  summaryRefreshes?: Map<string, { mutation: number; read: Promise<unknown> }>
   conversation?: (sessionId: string) => Promise<{ data?: unknown; error?: string }>
   telemetry?: RealtimeTelemetry
   tails: Map<TelemetryKind, { startedAt: number; count: number; timer: ReturnType<typeof setInterval> }>
@@ -336,12 +337,26 @@ export class RealtimeHub {
       retry.timer.unref?.()
     }
     class ProjectionChanged extends Error {}
-    const readProjection = async (topic: ProjectionTopic) => {
+    const readProjection = async (topic: ProjectionTopic, refresh = false) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const project = this.projects.get(topic.projectId)
         if (!project?.projection || !authorizeTopic(topic)) throw new Error('projection_unavailable')
         const before = this.mutation
-        const data = await project.projection(topic)
+        // Fan out one project-level pull per scope and mutation. Never reuse a
+        // settled read or a subscription snapshot; authorization, baseline and
+        // delivery remain per socket, including after the asynchronous read.
+        let data: unknown
+        if (refresh && topic.kind === 'session-summary') {
+          const pending = project.summaryRefreshes ??= new Map()
+          const current = pending.get(topic.scope)
+          if (current?.mutation === before) data = await current.read
+          else {
+            const read = Promise.resolve(project.projection(topic))
+            pending.set(topic.scope, { mutation: before, read })
+            try { data = await read }
+            finally { if (pending.get(topic.scope)?.read === read) pending.delete(topic.scope) }
+          }
+        } else data = await project.projection(topic)
         if (ended || project !== this.projects.get(topic.projectId) || !authorizeTopic(topic)) throw new Error('projection_unavailable')
         // Retry any overlapping mutation. A snapshot is never stamped after a
         // mutation whose data it may not contain, including journal eviction.
@@ -357,7 +372,7 @@ export class RealtimeHub {
       refreshing.add(key)
       try {
         while (!ended && dirty.delete(key) && active.has(key)) {
-          const next = await readProjection(topic)
+          const next = await readProjection(topic, true)
           if (ended || !active.has(key) || !authorizeTopic(topic)) return
           if (updating) { dirty.add(key); return }
           clearProjectionRetry(key)

@@ -34,7 +34,16 @@ export async function prepareSessionRecovery(store: SessionStore, state: Session
   let finalResponse = false
   let userInvolved = false
   const pending = new Set<string>()
-  for await (const record of store.readSessionLog(physicalId)) {
+  // A user/assistant resets the pending batch. For a new recovery we also
+  // need an audience reset, not just tools or a legacy assistant without
+  // responseContext. A persisted recovery retains its original audience.
+  const tail = await store.readRecoveryTail?.(physicalId)
+  const sufficient = tail?.some(row => {
+    if (!row || (state.automationReplyTo && row.automation_reference === state.automationReplyTo)) return false
+    return row.role === 'user' && (prior || row.name !== '__work_realignment__')
+      || row.role === 'assistant' && (prior || row.responseContext !== undefined)
+  })
+  for await (const record of sufficient ? tail! : store.readSessionLog(physicalId)) {
     if (!['user', 'assistant', 'tool'].includes(String(record.role))) continue
     // A source-only chat has no human request to resume or execute.
     if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue

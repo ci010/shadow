@@ -130,7 +130,16 @@ the `createProjectRuntime` composition factory:
    frontend fallback. Start catalogued projects with at most three concurrent
    starts, independently tracking their ready/failed state rather than
    selecting one global runtime. Reserve persisted remote-workdir ownership
-   before starting any Project.
+   before starting any Project. Startup-only channel migrations stay serial.
+   Up to three independent Projects scan session ownership concurrently; remote
+   reservations commit in catalog order even if an earlier Project fails.
+
+Interrupted-turn recovery skips settled sessions without recovery metadata.
+For other durable sessions it can inspect a recent suffix (128 KiB on JSONL;
+up to 64 rows within that budget on SQLite). Only a boundary resetting the
+pending tool batch and establishing the necessary audience can replace a full
+scan. Inconclusive tails and archived sources use the regular reader. Recovery
+still runs before readiness and never automatically resumes an interrupted turn.
 
 Main's local readiness still waits for the initial Project starts to settle;
 it does not declare incomplete Project services ready. Invalid or unreadable

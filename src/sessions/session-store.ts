@@ -381,6 +381,9 @@ export interface SessionStore {
 
   /** Read all raw records from a physical session log, in order. */
   readSessionLog(sessionId: string, options?: { strict?: boolean }): AsyncIterable<Record<string, unknown>>
+  /** Optional ordered suffix for interrupted-turn detection only. The caller
+   * must prove the suffix contains the necessary boundary or scan normally. */
+  readRecoveryTail?(physicalId: string): Promise<Record<string, unknown>[] | undefined>
   /** Append messages to a physical session log. */
   appendMessages(sessionId: string, messages: StoredMessage[]): Promise<void>
   /** Write the initial records for a new physical session (start + optional init). */
@@ -396,7 +399,7 @@ export interface SessionStore {
   /** Delete a physical session log. */
   deleteSessionLog(sessionId: string): Promise<void>
 
-  /** Cheap live physical log hint for negative scans. Not an authorization,
+  /** Cheap live physical log hint for negative scans and transient usage reuse. Not an authorization,
    * message count, archival identity or durable watermark. */
   liveLogStamp?(physicalId: string): Promise<string | undefined>
 

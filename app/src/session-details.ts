@@ -15,6 +15,8 @@ export interface SessionDetails {
   usage: CostUsage & { cachedTokens?: number; cacheReportedPromptTokens?: number; promptTokens: number; completionTokens: number; totalTokens: number } | null
   subagentUsage?: SessionDetails['usage']
   usageIncomplete?: boolean
+  /** Heading is ready, but totals require an explicit details read. */
+  usageDeferred?: true
   usageScope: 'session' | 'segment' | 'latest-call'
   context: { usedTokens: number | null; windowTokens: number | null; handoff?: { enabled: boolean; low: number; high: number; windowTokens: number } }
 }
@@ -67,6 +69,8 @@ export function parseSessionDetails(value: unknown, sessionId: string): SessionD
   if (value.focus !== undefined && typeof value.focus !== 'string') throw invalid()
   if (value.description !== undefined && typeof value.description !== 'string') throw invalid()
   if (value.usageIncomplete !== undefined && typeof value.usageIncomplete !== 'boolean') throw invalid()
+  if (value.usageDeferred !== undefined && (value.usageDeferred !== true || value.usage !== null
+    || value.subagentUsage !== undefined || value.usageScope !== 'session')) throw invalid()
   return {
     sessionId,
     ...(value.sessionKind !== undefined ? { sessionKind: value.sessionKind as SessionDetails['sessionKind'] } : {}),
@@ -81,6 +85,7 @@ export function parseSessionDetails(value: unknown, sessionId: string): SessionD
       ...(typeof value.workdir.displayName === 'string' ? { displayName: value.workdir.displayName } : {}),
       ...(typeof value.workdir.available === 'boolean' ? { available: value.workdir.available } : {}) },
     usage: parseUsage(value.usage),
+    ...(value.usageDeferred === true ? { usageDeferred: true } : {}),
     ...(value.subagentUsage !== undefined ? { subagentUsage: parseUsage(value.subagentUsage) } : {}),
     ...(value.usageIncomplete !== undefined ? { usageIncomplete: value.usageIncomplete } : {}),
     usageScope: value.usageScope === 'session' ? 'session' : value.usageScope === 'segment' ? 'segment' : 'latest-call',

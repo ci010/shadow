@@ -95,6 +95,48 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 
+  test(`${Store.name}: opening a conversation never scans prior segments or delegates for totals`, async t => {
+    await withTempWorkspace(async workspace => {
+      const store: SessionStore = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store)
+      const id = 'web:chat-owner'
+      const child = 'child'
+      const current = newPhysicalSessionId(id, 1, 2)
+      const childLog = newPhysicalSessionId(child, 0, 2)
+      const billed = (sessionId: string, key: string) => ({ type: 'model_usage', sessionId, id: key, usage })
+      try {
+        await store.saveState(id, { sessionId: id, segmentIndex: 1, physicalIdVersion: 2, mode: 'session', topic: 'Owner', executionStatus: 'completed' })
+        await store.saveState(child, { sessionId: child, segmentIndex: 0, physicalIdVersion: 2, mode: 'task', parentSessionId: id, executionStatus: 'completed' })
+        await store.createSessionLog(newPhysicalSessionId(id, 0, 2), [billed(id, 'previous')])
+        await store.createSessionLog(current, [billed(id, 'current'), { role: 'assistant', content: 'Answer', usage: earlier }])
+        await store.createSessionLog(childLog, [billed(child, 'nested')])
+        await sessions.start()
+        const reads = t.mock.method(store, 'readSessionLog')
+        const snap = await readConversationSnapshot(sessions, id)
+        assert.ok(snap.data && 'chat' in snap.data)
+        equal(snap.data.details.usageDeferred, true)
+        equal(snap.data.details.usage, null)
+        equal(snap.data.details.context.usedTokens, earlier.promptTokens)
+        deepEqual(reads.mock.calls.map(c => c.arguments[0]), [current])
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const push = await (await app.request(`/api/sessions/${id}/details?view=heading`)).json()
+        equal(push.usageDeferred, true)
+        equal(push.usage, null)
+        equal(reads.mock.callCount(), 1)
+        const full = await sessions.getSessionDetails(id)
+        equal(full?.usage?.totalTokens, 3 * usage.totalTokens)
+        deepEqual(full?.subagentUsage, usage)
+        equal(reads.mock.callCount(), 4)
+        deepEqual(await sessions.getSessionDetails(id), full)
+        equal(reads.mock.callCount(), 4, 'stable segments are reused')
+        await store.appendRawEvents(childLog, [billed(child, 'more')])
+        equal((await sessions.getSessionDetails(id))?.usage?.totalTokens, 4 * usage.totalTokens)
+        deepEqual(reads.mock.calls.slice(4).map(c => c.arguments[0]), [childLog])
+      } finally { await sessions.stop(); store.close?.() }
+    })
+  })
+
   test(`${Store.name}: legacy QQ inbox details are readable without an execution assignment`, async () => {
     await withTempWorkspace(async workspace => {
       const projectId = 'p'

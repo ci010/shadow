@@ -165,3 +165,27 @@ test('cache totals retain partial reports, their covered inputs and explicit zer
   }
   assert.equal(parseTokenUsage({ ...usage, cacheReportedPromptTokens: 100 }), null)
 })
+
+test('usage segment cache discards concurrent writes, stamp errors and caller mutations', async () => {
+  const state = { sessionId: 'web:metrics', segmentIndex: 0 }
+  let version = 'a', reads = 0
+  const store = {
+    liveLogStamp: async () => { if (!version) throw Error('unavailable'); return version },
+    async *readSessionLog() {
+      reads++
+      yield { type: 'model_usage', sessionId: state.sessionId, id: 'call', usage: {
+        promptTokens: reads, completionTokens: 1, totalTokens: reads + 1, costs: [{ amount: 5, currency: 'USD' }],
+      } }
+      if (reads === 1) version = 'b'
+    },
+  } as unknown as SessionStore
+  assert.equal((await readTokenUsage(store, state)).usage?.promptTokens, 1)
+  const second = await readTokenUsage(store, state)
+  assert.equal(second.usage?.promptTokens, 2)
+  second.usage!.costs![0]!.amount = 42
+  assert.equal((await readTokenUsage(store, state)).usage?.costs?.[0]?.amount, 5)
+  assert.equal(reads, 2)
+  version = ''
+  assert.equal((await readTokenUsage(store, state)).usage?.promptTokens, 3)
+  assert.equal((await readTokenUsage(store, state)).usage?.promptTokens, 4)
+})

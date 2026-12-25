@@ -2,7 +2,7 @@ import { createResourceStores } from './stores/app.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, createRenderer, defineComponent, h, nextTick, onUpdated, ref } from 'vue'
-import { createCommitBottomScroll, firstSessionIndex } from './chat-render-hotspots.ts'
+import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from './chat-render-hotspots.ts'
 
 test('session index preserves first duplicate and tracks replacement, mutation and ID changes', () => {
   const sessions = ref([{ sessionId: 'a', label: 'first' }, { sessionId: 'a', label: 'second' }])
@@ -89,4 +89,21 @@ test('Vue component commit stamp coalesces bottom/progressive callbacks without 
       assert.deepEqual(f.counts(), { reads: expected, writes: expected, topReads: expected })
     }
   } finally { app.unmount() }
+})
+
+test('activity changes copy only changed waiting flags, without modifying the shared inventory', () => {
+  const input = Array.from({ length: 1500 }, (_, i) => Object.freeze({
+    sessionId: `s${i}`, label: 'Example', parentSessionId: null, depth: 0, isCurrent: true,
+    isDirectChat: true, waitingForCall: false,
+  }))
+  const stages = Object.fromEntries(input.map(row => [row.sessionId, 'inactive']))
+  assert.equal(withCallActivity(input, stages), input)
+  stages.s100 = 'waiting-for-call'
+  const waiting = withCallActivity(input, stages)
+  assert.notEqual(waiting, input)
+  assert.equal(waiting.filter((row, i) => row !== input[i]).length, 1)
+  assert.equal(waiting[100]!.waitingForCall, true)
+  assert.equal(withCallActivity(waiting, {}), waiting)
+  assert.equal(withCallActivity(waiting, { s100: 'waiting' })[100]!.waitingForCall, false)
+  assert.equal(input[100]!.waitingForCall, false)
 })

@@ -11,7 +11,7 @@ import { navigationSummary } from './summary-navigation.ts'
 import { readStatePool } from './state-read-pool.ts'
 import { ConversationLogRead } from './conversation-log.ts'
 import { createSummaryResponder } from './summary-delta.ts'
-import { SummaryRowCache } from './summary-read-model.ts'
+import { summaryInventory, SummaryRowCache } from './summary-read-model.ts'
 import type { SessionReadThrough } from './read-through.ts'
 import { readonlyHistorySnapshot } from './history-snapshot.ts'
 import { readLogicalConversationHistory } from './conversation-history.ts'
@@ -218,8 +218,9 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     const states = summary ? (await sessions.listSummaryStates()).filter(state => includeSidebarSession(state.sessionId) && !state.retirement && state.agentType !== 'work-observer'
       && (!selected || selected.has(state.sessionId))) : []
     const readProgress = options.readProgress?.snapshot()
-    const statesById = new Map(states.map(state => [state.sessionId, state]))
-    if (summary && !selected) summaryRows.retain(new Set(statesById.keys()))
+    const statesById = new Map<string, (typeof states)[number]>()
+    for (const state of states) statesById.set(state.sessionId, state)
+    if (summary && !selected) summaryRows.retain(statesById)
 
     const nodes: Array<{
       projectId?: string
@@ -276,7 +277,9 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     const candidates = states.map(state => topology(state, state.sessionId))
     const visible = sidebar && candidates.some(row => row.automation?.contextMode === 'fresh')
       ? navigationSummary(candidates) : candidates
-    const list = summary ? visible.map(row => sessions.historySessionSummary(statesById.get(row.sessionId)!))
+    // Summary already has the state and an explicit allowlist below. Don't build
+    // a second history DTO (including a reply array copy) before validation.
+    const list = summary ? visible.map(row => statesById.get(row.sessionId)!)
       : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
     for (const [index, session] of list.entries()) {
       const state = summary ? statesById.get(session.sessionId)! : await sessions.readSessionState(session.sessionId)
@@ -329,6 +332,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         || state.channelBoundary || state.serviceGeneration || state.automaticWork)
         ? isPresentationTopic(state, sessions.projectId) : undefined
       const title = graphTitle(namedTitle ?? (summary ? undefined : await sessions.getFirstUserMessage(session.sessionId, state ?? undefined) ?? undefined))
+      const topic = summary && state ? sessionTopic(state) : undefined
       const row = summary ? {
         // Explicit navigation DTO: never spread persisted/history metadata.
         sessionId: session.sessionId,
@@ -353,8 +357,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
         hasBackgroundTasks: backgroundOwners.has(session.sessionId),
         // Topic is semantic metadata, not a title alias. Preserve it exactly;
         // send a display fallback only when the topic is empty.
-        topic: state ? sessionTopic(state) : undefined,
-        title: (state && sessionTopic(state).trim()) ? undefined : graphTitle(session.name)?.trim() ? graphTitle(session.name) : title,
+        topic,
+        title: topic?.trim() ? undefined : title,
         focus: state?.focus,
         description: execution.description,
         inferenceOverrides, inferenceDefaults, executionInference,
@@ -425,7 +429,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
 
     if (summary) {
       if (pendingTitles.length) await readStatePool(pendingTitles, read => read())
-      return { sessions: enrichedSessions }
+      return summaryInventory(enrichedSessions)
     }
     return { sessions: enrichedSessions, nodes,
       ...(requestedIds ? { partial: true, sessionIds: requestedIds } : {}),
@@ -644,7 +648,8 @@ export function sessionsApiPlugin(
     app.get('/api/sessions/:key/details', async (c) => {
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')
-      const details = await sessions.getSessionDetails(key, c.req.query('physicalId'))
+      const details = await sessions.getSessionDetails(key, c.req.query('physicalId'), undefined,
+        c.req.query('view') === 'heading' ? 'heading' : 'full')
       return details
         ? c.json(details)
         : c.json({ error: 'session_not_found', key }, 404)
