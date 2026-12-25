@@ -13,9 +13,12 @@ export class SummaryRowCache<T> {
   }
   set(id: string, fingerprint: unknown, value: T): void {
     this.delete(id)
-    const bytes = Buffer.byteLength(JSON.stringify(fingerprint)) + Buffer.byteLength(JSON.stringify(value))
+    // Named summaries are already detached. The DTO itself is the complete
+    // navigation fingerprint: retain and account for just one immutable copy.
+    const shared = fingerprint === value
+    const bytes = (shared ? 0 : Buffer.byteLength(JSON.stringify(fingerprint))) + Buffer.byteLength(JSON.stringify(value))
     if (bytes > this.maxBytes) return
-    this.rows.set(id, { fingerprint: structuredClone(fingerprint), value, bytes })
+    this.rows.set(id, { fingerprint: shared ? value : structuredClone(fingerprint), value, bytes })
     this.bytes += bytes
     while (this.bytes > this.maxBytes) this.delete(this.rows.keys().next().value!)
   }

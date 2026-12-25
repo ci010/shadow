@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import type { WebSocket } from 'ws'
 import { RealtimeHub } from './hub.ts'
 import { SessionReadThrough } from '../sessions/read-through.ts'
-import { isRealtimeTopic, realtimeTopicKey } from './protocol.ts'
+import { isRealtimeTopic, realtimeTopicKey, type RealtimeSessionChange } from './protocol.ts'
 import { parseRealtimeSubscription } from './subscription.ts'
 import { projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 
@@ -193,5 +193,65 @@ test('projection snapshots use the existing bounded slow-client disconnect polic
     for (let count = 0; count < 100 && socket.readyState === 1; count++) await setImmediate()
     assert.equal(socket.readyState, 3)
     assert.equal(socket.frames.length, 0)
+  } finally { f.hub.close() }
+})
+
+test('summary reads only for directory dependencies; other projection triggers remain independent', async () => {
+  let summaries = 0, stages = 0, io = 0
+  const f = fixture(topic => {
+    if (topic.kind === 'session-summary') { summaries++; return { sessions: [] } }
+    if (topic.kind === 'session-stages') { stages++; return {} }
+    io++; return { runs: [] }
+  })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary, { ...summary, scope: 'full' }, { kind: 'session-stages', projectId: 'fixture' }, runs])
+    await socket.frame()
+    assert.deepEqual([summaries, stages, io], [2, 1, 1])
+    f.publisher.invalidateActivity('web:one')
+    await setImmediate()
+    assert.deepEqual([summaries, stages, io], [2, 1, 1])
+    for (const hints of [['history'], ['work'], ['follow-up'], ['history', 'work', 'follow-up']] as const) {
+      f.publisher.invalidateSessions('web:one', undefined, hints)
+      await setImmediate()
+    }
+    assert.deepEqual([summaries, stages, io], [2, 5, 5])
+    for (const hints of [['metadata'], ['history', 'activity'], ['background-tasks'], ['scheduled-tasks'],
+      ['history', 'future' as RealtimeSessionChange], [], undefined] as const) {
+      const before = summaries
+      f.publisher.invalidateSessions('web:one', undefined, hints)
+      await setImmediate()
+      assert.equal(summaries, before + 2)
+    }
+    f.publisher.invalidateIntegrations!()
+    await setImmediate()
+    assert.deepEqual([summaries, stages, io], [18, 12, 12])
+    assert.equal(socket.frames.length, 0)
+  } finally { f.hub.close() }
+})
+
+test('mutable reader is serialized once per read and cannot mutate previous delta baselines', async () => {
+  let reads = 0, serialized = 0
+  const row = { sessionId: 'web:one', title: '' }
+  const data = { get sessions() { serialized++; return [row] } }
+  const f = fixture(() => { reads++; return data })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [summary])
+    const initial = (await socket.frame()).projections[0].snapshot
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['history', 'activity'])
+    await setImmediate()
+    assert.equal(socket.frames.length, 0)
+    row.title = 'First user message'
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['history', 'metadata'])
+    const delta = (await socket.frame()).payload
+    assert.deepEqual(delta, { event: 'delta', base: initial.revision,
+      revision: projectionRevision({ sessions: [row] }), upsert: [row], removed: [] })
+    row.title = 'Renamed'
+    f.publisher.invalidateSessions(row.sessionId, undefined, ['metadata'])
+    const renamed = (await socket.frame()).payload
+    assert.equal(renamed.base, delta.revision)
+    assert.deepEqual(renamed.upsert, [row])
+    assert.deepEqual([reads, serialized], [4, 4])
   } finally { f.hub.close() }
 })

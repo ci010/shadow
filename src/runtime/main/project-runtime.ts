@@ -830,7 +830,7 @@ export async function createProjectRuntime(
 
   await startup.measure('sessions', () => persistentSessionStore.init())
   const startupStates = startupStateSnapshot(persistentSessionStore,
-    dependencies.startupSessionStates?.[config.agent.sessionStorage === 'sqlite' ? 'sqlite' : 'jsonl'])
+    dependencies.startupSessionStates?.[config.agent.sessionStorage === 'sqlite' ? 'sqlite' : 'jsonl'], 'transfer')
   // Do not retain the host's snapshot through the runtime dependency closure.
   delete dependencies.startupSessionStates
   const sessionIdentityAliases = await readChannelSessionAliases(sessionsDir, project.id)
@@ -2478,7 +2478,7 @@ export async function createProjectRuntime(
   projectionReader = topic => {
     switch (topic.kind) {
       case 'session-summary': return readSessionInventory(true, topic.scope)
-      case 'session-stages': return sessionActivitySnapshot(sessions.listSessions().map(row =>
+      case 'session-stages': return sessionActivitySnapshot(sessions.listSessions({ activityCandidates: true }).map(row =>
         [row.sessionId, sessionActivityReadModel(sessions, row.sessionId)] as const))
       case 'channels': return { channels: channels.botStatuses().map(({ id, projectId, platform, displayName, configured, state }) =>
         ({ id, projectId, platform, displayName, configured, state })) }
@@ -2582,8 +2582,7 @@ export async function createProjectRuntime(
     }),
     topicsPlugin(topics, dependencies.authorize),
     automationReplies,
-    sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService,
-      sidebarConnections: () => botStore.list(),
+    sessionsApiPlugin(sessions, { readProgress, backgroundTasks, cron: cronService, inventory: readSessionInventory,
       recall: () => stats.recall.usageSummary(stats.complete),
       authorizeContext: dependencies.authorize, authorizeRename: dependencies.authorize, authorizeOwnerDecision: dependencies.authorize }),
     projectWorkPlugin(sessions, dependencies.authorize, () => github.references(), () => organizationController.status(), (signal,mode) => organizationController.organize(signal,mode)),

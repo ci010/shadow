@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Hono } from 'hono'
 import { sessionsApiPlugin } from './routes.ts'
-import type { SessionManager } from './session-manager.ts'
+import { SessionManager } from './session-manager.ts'
 import { sessionActivityReadModel } from './activity-invalidation.ts'
 import { parseSessionActivity } from '../../app/src/session-activity.ts'
 import { sessionActivitySnapshot } from './activity-snapshot.ts'
@@ -10,13 +10,17 @@ import { sessionActivitySnapshot } from './activity-snapshot.ts'
 test('real stages responder and consumer omit defaults and preserve active/idle/request/recovery/waits', async t => {
   const ids = Array.from({ length: 10_000 }, (_, i) => `web:synthetic-session-${String(i).padStart(5, '0')}`)
   const manager = {
-    projectId: 'synthetic', listSessions: async () => ids.map(sessionId => ({ sessionId })),
+    projectId: 'synthetic', listSessions: SessionManager.prototype.listSessions,
+    sessionStates: Object.fromEntries(ids.map(sessionId => [sessionId, { sessionId, segmentIndex: 0,
+      recovery: sessionId === ids[3] ? { id: 'recovery-3', reason: 'failed' } : undefined }])),
     getActiveSession: (id: string) => id === ids[0] ? { phase: 'idle' }
       : id === ids[1] ? { phase: 'tool', activeRequestId: 'request-1' } : undefined,
     isWaitingForCall: (id: string) => id === ids[2],
     getSessionRecovery: (id: string) => id === ids[3] ? { id: 'recovery-3', reason: 'failed' } : undefined,
-    yields: { get: (id: string) => id === ids[4] ? {} : undefined },
+    inputs: { get: (id: string) => id === ids[4] ? {} : undefined },
   } as unknown as SessionManager
+  assert.equal(manager.listSessions().length, 10_000)
+  assert.equal(manager.listSessions({ activityCandidates: true }).length, 5)
   const app = new Hono()
   sessionsApiPlugin(manager)(app)
   const response = await app.request('/api/sessions/stages')

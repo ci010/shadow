@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, appendFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import { physicalSessionId } from './session-identity.ts'
@@ -105,6 +106,68 @@ for (const backend of ['jsonl', 'sqlite'] as const) {
     } finally { store.close(); await rm(dir, { recursive: true, force: true }) }
   })
 }
+
+test('cold listings batch membership, share cached misses and protect committed logical and physical IDs', async t => {
+  const dir = await mkdtemp(join(process.cwd(), '.archive-test-'))
+  let store = new JsonlSessionStore(dir)
+  try {
+    await store.init()
+    const owner = state('owner'), physical = physicalSessionId(owner)
+    await store.saveState(owner.sessionId, owner)
+    await store.archiveConversation((await store.getState(owner.sessionId))!)
+    store.close()
+    // Stale active rows overlap a committed transfer and an unfinished transfer.
+    const db = new DatabaseSync(join(dir, '.conversation-archive-v1', 'archive.db'))
+    try {
+      db.exec("INSERT INTO archives(id) VALUES ('unfinished'); INSERT INTO segments(id,owner) VALUES ('partial','unfinished')")
+    } finally { db.close() }
+    const active = ['unfinished', 'partial', ...Array.from({ length: 510 }, (_, i) => `active-${i}`)]
+    for (const id of [...active, owner.sessionId, physical]) await writeFile(join(dir, `${id}.json`), JSON.stringify(state(id)))
+    store = new JsonlSessionStore(dir)
+    await store.init()
+    const post = t.mock.method(Worker.prototype, 'postMessage')
+    const batches = () => post.mock.calls.map(call => call.arguments[0]).filter(m => m.op === 'hasMany').map(m => m.args.ids.length)
+    assert.deepEqual(Object.keys(await store.listAllStates()).sort(), active.toSorted())
+    assert.deepEqual(batches(), [256, 256, 2])
+    assert.deepEqual((await store.listSessions()).map(row => row.sessionId).sort(), active.toSorted())
+    assert.deepEqual(batches(), [256, 256, 2])
+    await assert.rejects(store.deleteSessionLog(physical), /immutable/)
+    const next = (await store.getState('active-0'))!
+    await store.archiveConversation(next)
+    await assert.rejects(store.saveState(next.sessionId, next), /immutable/)
+    await writeFile(join(dir, 'active-0.json'), JSON.stringify(next))
+    store.close(); store = new JsonlSessionStore(dir); await store.init()
+    assert.deepEqual((await store.listSessions()).map(row => row.sessionId).sort(), active.filter(id => id !== next.sessionId).sort())
+    assert.deepEqual(batches(), [256, 256, 2, 256, 256, 2])
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('absent archive: failed batches retry, queue pressure rejects and close cancels outstanding listings', async t => {
+  const dir = await mkdtemp(join(process.cwd(), '.archive-test-'))
+  const store = new SqliteSessionStore(dir)
+  try {
+    await store.init()
+    const seed = (id: string) => {
+      const db = new DatabaseSync(join(dir, 'sessions.db'))
+      try {
+        db.prepare('INSERT INTO session_states(key,segment_count,prototype) VALUES (?,0,?)').run(id,
+          JSON.stringify({ version: 1, metadata: { ownershipVersion: 2, projectId: 'default' } }))
+      } finally { db.close() }
+    }
+    seed('active')
+    const post = t.mock.method(Worker.prototype, 'postMessage')
+    post.mock.mockImplementationOnce(() => { throw new Error('batch send failed') })
+    await assert.rejects(store.listAllStates(), /batch send failed/)
+    const results = await Promise.allSettled(Array.from({ length: 33 }, () => store.listAllStates()))
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 32)
+    const rejected = results.find(r => r.status === 'rejected')
+    assert.match(rejected?.reason.message, /Archive operation queue full/)
+    assert.deepEqual(Object.keys(await store.listAllStates()), ['active'])
+    seed('next')
+    post.mock.mockImplementationOnce(() => { queueMicrotask(() => store.close()) })
+    await assert.rejects(store.listAllStates(), /Archive closed/)
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }) }
+})
 
 test('sqlite read-only archive access and absent archive never creates files', async () => {
   const dir = await mkdtemp(join(process.cwd(), '.archive-test-'))

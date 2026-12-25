@@ -89,6 +89,7 @@ import { isNativeCallInvocation, allowedSubagentModes, isExecutionMode, type Exe
 import { delegationOwner } from './execution-scope.ts'
 import { statsIndex } from './stats-index.ts'
 import { addTokenUsage, parseTokenUsage, readTokenUsage } from './usage.ts'
+import { ConversationLogRead } from './conversation-log.ts'
 import { CallTools } from './call-tools.ts'
 import { prepareSessionRecovery, SessionResumeError } from './recovery.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -362,7 +363,10 @@ export class SessionManager {
 
   isWaitingForCall(sessionId: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
-    return [...this.calls.values()].some(frame => frame.callerId === sessionId && (!frame.deferred || frame.deferred.waiting))
+    for (const frame of this.calls.values()) {
+      if (frame.callerId === sessionId && (!frame.deferred || frame.deferred.waiting)) return true
+    }
+    return false
   }
 
   private hasActiveCall(sessionId: string): boolean {
@@ -874,8 +878,12 @@ export class SessionManager {
       }
     }
     await startup.measure('session-migrate', async () => {
+      // Migration replaces these fields, never mutates nested values. Do not
+      // serialize unrelated prompt drafts, working context or task payloads.
+      const migrationFields = (s: SessionState) => [s.automaticWork, s.automation, s.automationVersion,
+        s.projectId, s.mode, s.workdir, s.createdBySessionId, s.parentSessionId, s.reportTo, s.executionStatus, s.executionId]
       for (const state of Object.values(this.sessionStates)) {
-        const persisted = JSON.stringify(state)
+        const persisted = migrationFields(state)
         if (state.automaticWork) {
           state.automaticWork = automaticWorkSessionSchema.parse(state.automaticWork)
           if (state.mode !== 'session') throw new Error('Automatic Work executor must be durable')
@@ -912,7 +920,7 @@ export class SessionManager {
           state.executionStatus = 'cancelled'
         }
         if (state.mode !== 'session') state.executionId ??= state.sessionId
-        if (JSON.stringify(state) !== persisted) await this.store.saveState(state.sessionId, state)
+        if (!isDeepStrictEqual(migrationFields(state), persisted)) await this.store.saveState(state.sessionId, state)
       }
     })
     await startup.measure('session-lineage', async () => {
@@ -3126,8 +3134,9 @@ export class SessionManager {
     }
   }
 
-  private async historyChildren(parentId: string): Promise<SessionState[]> {
-    const states = new Map(Object.values(this.sessionStates).filter(state => delegationOwner(state) === parentId).map(state => [state.sessionId, state]))
+  private async historyChildren(parentId: string, liveChildren?: SessionState[]): Promise<SessionState[]> {
+    const live = liveChildren ?? Object.values(this.sessionStates).filter(state => delegationOwner(state) === parentId)
+    const states = new Map(live.map(state => [state.sessionId, state]))
     if (this.store.queryArchivedStates) for (let offset = 0; ; offset += 1000) {
       const page = await this.store.queryArchivedStates({ projectId: this.deps.projectId, parentId, offset, limit: 1000 })
       for (const state of page) if (!states.has(state.sessionId)) states.set(state.sessionId, state)
@@ -3267,7 +3276,7 @@ export class SessionManager {
     }
   }
 
-  async getSessionDetails(sessionId: string, physicalId?: string) {
+  async getSessionDetails(sessionId: string, physicalId?: string, log?: ConversationLogRead) {
     if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
     sessionId = this.resolveSessionIdentity(sessionId)
     const state = await this.readSessionState(sessionId)
@@ -3276,21 +3285,27 @@ export class SessionManager {
       physicalSessionId(state, index))
     if (physicalId !== undefined && !segments.includes(physicalId)) return null
     const selected = physicalId ?? segments[segments.length - 1]!
-    let usedTokens: number | null = null
-    // Context describes only the selected conversation segment, not delegates.
-    for await (const record of this.store.readSessionLog(selected)) {
-      if (record.role !== 'assistant') continue
-      const value = parseTokenUsage(record.usage)
-      if (value) usedTokens = value.promptTokens
+    // Read the latest context usage in the same pass as the session total.
+    const context = { physicalId: selected, usedTokens: null, records: log?.usageFor(selected) }
+    // Build one request-local adjacency index instead of scanning the entire
+    // Project once per delegate. Archive children still use indexed lookups.
+    const children = new Map<string, SessionState[]>()
+    for (const item of Object.values(this.sessionStates)) {
+      const parent = delegationOwner(item)
+      if (!parent) continue
+      const siblings = children.get(parent)
+      if (siblings) siblings.push(item)
+      else children.set(parent, [item])
     }
     const included = new Set([sessionId])
     const queue = [state]
     for (let index = 0; index < queue.length; index++) {
-      for (const child of await this.historyChildren(queue[index]!.sessionId)) {
+      const parent = queue[index]!.sessionId
+      for (const child of await this.historyChildren(parent, children.get(parent) ?? [])) {
         if (child.projectId === state.projectId && !included.has(child.sessionId)) { included.add(child.sessionId); queue.push(child) }
       }
     }
-    const own = await readTokenUsage(this.store, state)
+    const own = await readTokenUsage(this.store, state, context)
     const hasDelegates = queue.length > 1
     const role = this.resolveAgentTypeTools(state.agentType)
     const policies = this.deps.conversationPolicies
@@ -3352,7 +3367,7 @@ export class SessionManager {
       usageIncomplete,
       usageScope: 'session' as const,
       context: {
-        usedTokens,
+        usedTokens: context.usedTokens,
         ...(handoff ? { handoff } : {}),
         windowTokens: typeof window === 'number' && Number.isSafeInteger(window) && window > 0 ? window : null,
       },
@@ -3827,11 +3842,14 @@ export class SessionManager {
     return this.store.readFirstRecord(physicalId)
   }
 
-  listSessions(): Array<
+  listSessions(options?: { activityCandidates?: boolean }): Array<
     Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId'
       | 'initiativeId' | 'automation' | 'automationReplyTo' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
   > {
-    return Object.values(this.sessionStates).filter(s => !s.retirement).map((s) => ({
+    // All other sessions produce the omitted, inactive default in a sparse
+    // stages snapshot. Do not project their metadata or copy reply arrays.
+    return Object.values(this.sessionStates).filter(s => !s.retirement && (!options?.activityCandidates
+      || s.recovery || this.getActiveSession(s.sessionId) || this.isWaitingForCall(s.sessionId) || this.inputs.get(s.sessionId))).map((s) => ({
       ...(s.projectId ? { projectId: s.projectId } : {}),
       sessionId: s.sessionId,
       channelSource: s.channelSource,
@@ -4010,6 +4028,7 @@ export class SessionManager {
   async getHistory(
     sessionId: string,
     query?: HistoryQuery,
+    log?: ConversationLogRead,
   ): Promise<HistoryResult> {
     sessionId = this.resolveSessionIdentity(sessionId)
     trace.getActiveSpan()?.setAttributes({ sessionId })
@@ -4031,14 +4050,14 @@ export class SessionManager {
     }
     if (physicalId) {
       // Physical segment — parse that single segment, no chain traversal
-      const raw = await this.parseSessionLog(physicalId, undefined, undefined, executionOnly)
+      const raw = await this.parseSessionLog(physicalId, undefined, undefined, executionOnly, log)
       messages = sanitizeToolPairs(raw)
     } else if (shallow) {
       // Shallow — current physical segment only (no parent/fork chain)
       const state = await this.readSessionState(sessionId)
       if (!state) return { messages: [], total: 0 }
       const raw = await this.parseSessionLog(
-        SessionManager.currentPhysicalId(state), undefined, undefined, executionOnly,
+        SessionManager.currentPhysicalId(state), undefined, undefined, executionOnly, log,
       )
       messages = sanitizeToolPairs(raw)
     } else if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)) {
@@ -4048,7 +4067,7 @@ export class SessionManager {
       if (!state) return {messages: [], total: 0}
       messages = []
       for (let segment = 0; segment <= state.segmentIndex; segment++) {
-        messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly)))
+        messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly, log)))
       }
     } else {
       // Full logical chain (with active session fast path)
@@ -4067,7 +4086,7 @@ export class SessionManager {
         const raw = await this.parseSessionLog(
           SessionManager.currentPhysicalId(state),
           undefined,
-          forkInfo,
+          forkInfo, false, log,
         )
         messages = sanitizeToolPairs(raw)
       }
@@ -4420,19 +4439,18 @@ export class SessionManager {
   }
 
   /** Receipts belong to this segment, not inherited/forked model history. */
-  async getCommandResults(sessionId: string, physicalId?: string): Promise<CommandReceipt[]> {
+  async getCommandResults(sessionId: string, physicalId?: string, log?: ConversationLogRead): Promise<CommandReceipt[]> {
     sessionId = this.resolveSessionIdentity(sessionId)
     const state = await this.readSessionState(sessionId)
     const id = physicalId ?? (state ? SessionManager.currentPhysicalId(state) : undefined)
     if (!id) return []
-    const receipts = new Map<string, CommandReceipt>()
-    for await (const record of this.store.readSessionLog(id)) {
-      if (record.event !== 'command_result') continue
-      if (!isCommandReceipt(record.receipt)) throw new TypeError('Invalid persisted command receipt')
-      receipts.set(record.receipt.id, record.receipt)
-      if (receipts.size > MAX_HISTORY) receipts.delete(receipts.keys().next().value!)
+    // Active chats use in-memory history, so they still need one durable scan.
+    if (log?.physicalId !== id) log = new ConversationLogRead(id)
+    if (!log.complete) {
+      for await (const record of this.store.readSessionLog(id)) log.observe(record, MAX_HISTORY)
+      log.complete = true
     }
-    return [...receipts.values()]
+    return log.results()
   }
 
   private async ensureSessionDataDirectory(state: SessionState): Promise<void> {
@@ -4666,12 +4684,15 @@ export class SessionManager {
     maxRecords?: number,
     forkInfo?: { parentPhysicalId: string; forkAt: number },
     executionOnly = false,
+    log?: ConversationLogRead,
   ): Promise<ChatMessage[]> {
     physicalSessionId = this.resolveSessionIdentity(physicalSessionId)
     const messages: ChatMessage[] = []
     let recordIndex = 0
+    if (maxRecords !== undefined || log?.physicalId !== physicalSessionId) log = undefined
 
     for await (const parsed of this.store.readSessionLog(physicalSessionId)) {
+      log?.observe(parsed, MAX_HISTORY)
       // Display-only receipts must not shift existing model-history fork offsets.
       if (parsed.event === 'command_result' || Object.hasOwn(parsed, 'input_request') || Object.hasOwn(parsed, 'yield_decision') || Object.hasOwn(parsed, 'yield_review')
         || Object.hasOwn(parsed, 'yield_invalidation') || Object.hasOwn(parsed, 'decision_input')) continue
@@ -4729,6 +4750,8 @@ export class SessionManager {
         }
       } catch { /* skip malformed */ }
     }
+
+    if (log) log.complete = true
 
     // Fork: recursively load ancestor context up to the fork point
     if (forkInfo) {

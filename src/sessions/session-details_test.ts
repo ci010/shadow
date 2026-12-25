@@ -16,6 +16,7 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import type { SessionStore } from './session-store.ts'
 import { sessionsApiPlugin } from './routes.ts'
+import { readConversationSnapshot } from './conversation-snapshot.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { TopicService } from './topics.ts'
 import { SessionTool } from '../tools/session.ts'
@@ -50,6 +51,50 @@ const invalidConfigs = [
 ]
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: recent snapshots share a single segment scan; logical history never lists the Project`, async t => {
+    await withTempWorkspace(async workspace => {
+      const store: SessionStore = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const sessions = makeManager(workspace, store)
+      const sessionId = 'web:chat-recent', id = newPhysicalSessionId(sessionId, 0, 2)
+      const receipt = { id: 'a', command: '/help', output: 'old', timestamp: new Date().toISOString(), failed: false }
+      try {
+        await store.saveState(sessionId, { sessionId, segmentIndex: 0, physicalIdVersion: 2, mode: 'session', topic: 'Recent', executionStatus: 'completed' })
+        await store.createSessionLog(id, [
+          { event: 'command_result', receipt },
+          { type: 'model_usage', sessionId, id: 'tracked', usage: earlier },
+          ...Array.from({ length: 150 }, (_, i) => ({ role: 'user', content: String(i) })),
+          { role: 'assistant', content: 'Current', usage, provider_state: 'private' },
+          { type: 'model_usage', sessionId, id: 'tracked', usage },
+          { event: 'command_result', receipt: { ...receipt, output: 'new' } },
+        ])
+        await sessions.start()
+        const reads = t.mock.method(store, 'readSessionLog')
+        const result = await readConversationSnapshot(sessions, sessionId)
+        assert.ok(result.data && 'chat' in result.data)
+        equal(reads.mock.callCount(), 1)
+        equal(result.data.chat.historyStart, 31)
+        equal(result.data.chat.history.length, 120)
+        deepEqual(result.data.chat.commandResults, [{ ...receipt, output: 'new' }])
+        deepEqual(result.data.details.usage, earlier)
+        equal(result.data.details.context.usedTokens, usage.promptTokens)
+        assert.ok(!JSON.stringify(result.data).includes('private'))
+        await store.appendRawEvents(id, [{ event: 'command_result', receipt: { ...receipt, id: 'b' } }])
+        t.mock.method(sessions, 'listHistoryStates', async () => assert.fail('single history listed all sessions'))
+        const app = new Hono(); sessionsApiPlugin(sessions)(app)
+        const response = await app.request(`/api/sessions/${sessionId}?shallow=true&historyWindow=recent&historyFrom=5&historyPhysicalId=${id}`)
+        equal(response.status, 200)
+        const data = await response.json()
+        equal(data.historyStart, 5)
+        equal(data.commandResults.length, 2)
+        equal(reads.mock.callCount(), 2, 'new request reads its own fresh data exactly once')
+        await store.appendRawEvents(id, [{ event: 'command_result', receipt: null }])
+        await assert.rejects(readConversationSnapshot(sessions, sessionId), /Invalid persisted command receipt/)
+        equal((await sessions.getHistory(sessionId)).total, 151, 'model history ignores display-only receipts')
+      } finally { await sessions.stop(); store.close?.() }
+    })
+  })
+
   test(`${Store.name}: legacy QQ inbox details are readable without an execution assignment`, async () => {
     await withTempWorkspace(async workspace => {
       const projectId = 'p'

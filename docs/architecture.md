@@ -854,7 +854,12 @@ page and concurrent appends. Full-history search and physical navigation remain
 on-demand paths. Conversation projections omit `provider_state`; persistence and
 legacy history responses are unchanged. The Prompt and Tools views in Diagnosis
 fetch the live context separately; opening the conversation does not build or
-transport it. Windowing limits the initial HTTP payload, not storage/log scans.
+transport it. Windowing limits the initial HTTP payload, not the length of a
+storage scan. A display read collects command receipts while parsing the selected
+physical log. A combined realtime snapshot also reuses that scan for context and
+usage, never inheriting fork-parent receipts or usage. Active model buffers still
+need a durable receipt/usage read. Totals can require older segments and delegates;
+the read model never caches transcripts across requests.
 Direct-chat history and logical-summary responses negotiate gzip
 through Hono's route-scoped compression middleware. Compressed responses vary on
 `Accept-Encoding` and use weak HTTP ETags; snapshot revisions continue to hash

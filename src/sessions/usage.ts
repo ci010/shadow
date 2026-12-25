@@ -109,14 +109,24 @@ export function usageProvider(
   }
 }
 
-export async function readTokenUsage(store: SessionStore, state: SessionState) {
+export async function readTokenUsage(store: SessionStore, state: SessionState, context?: {
+  physicalId: string
+  records?: Record<string, unknown>[]
+  usedTokens: number | null
+}) {
   let usage: LLMResponseUsage | null = null
   let legacy: LLMResponseUsage | null = null
   let incomplete = false
   let tracked = false
   const seen = new Set<string>()
   for (let index = 0; index <= state.segmentIndex; index++) {
-    for await (const record of store.readSessionLog(physicalSessionId(state, index))) {
+    const id = physicalSessionId(state, index)
+    const selected = context?.physicalId === id ? context : undefined
+    for await (const record of selected?.records ?? store.readSessionLog(id)) {
+      if (selected && record.role === 'assistant') {
+        const value = parseTokenUsage(record.usage)
+        if (value) selected.usedTokens = value.promptTokens
+      }
       if (record.type === 'model_usage' && record.sessionId === state.sessionId) {
         tracked = true
         if (typeof record.id !== 'string' || seen.has(record.id)) continue

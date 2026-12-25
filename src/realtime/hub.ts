@@ -1,5 +1,6 @@
 import type { GenerationEvent, GenerationPreview } from '../shared/generation-preview.ts'
-import { projectionKinds, projectionPayload, projectionRevision, type ProjectionReader, type ProjectionTopic } from './projections.ts'
+import { affectsSessionSummary } from '../shared/session-invalidation.ts'
+import { projectionBaseline, projectionKinds, projectionPayload, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 import { presenceReportSchema, type PresenceReport } from '../sessions/presence.ts'
 import { randomUUID } from 'node:crypto'
 import { parseSessionActivityReadModel, type SessionActivityReadModel } from '../sessions/activity-read-model.ts'
@@ -345,7 +346,7 @@ export class RealtimeHub {
         // Retry any overlapping mutation. A snapshot is never stamped after a
         // mutation whose data it may not contain, including journal eviction.
         if (before !== this.mutation) continue
-        return { data: structuredClone(data), revision: projectionRevision(data) }
+        return projectionBaseline(data, projected.get(realtimeTopicKey(topic)))
       }
       throw new ProjectionChanged('projection_changed')
     }
@@ -362,7 +363,7 @@ export class RealtimeHub {
           clearProjectionRetry(key)
           const previous = projected.get(key)
           if (previous?.revision === next.revision) continue
-          const payload = projectionPayload(topic, next.data, previous)
+          const payload = projectionPayload(topic, next.data, previous, next.revision)
           // Private viewer projection: never put inventory in the shared journal.
           send(JSON.stringify({ type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload }))
           projected.set(key, next)
@@ -460,7 +461,8 @@ export class RealtimeHub {
           if (changed.kind === 'resources' && event.resource === 'channels' && topic.kind === 'channels' ||
             changed.kind === 'resources' && (event.resource === 'service-groups' || event.resource === 'channels') && topic.kind === 'service-groups' ||
             changed.kind === 'integrations' && (topic.kind === 'channels' || topic.kind === 'service-groups') ||
-            sessionsChanged && (topic.kind === 'session-summary' || topic.kind === 'session-stages' || topic.kind === 'io-runs') ||
+            sessionsChanged && topic.kind === 'session-summary' && affectsSessionSummary(payload) ||
+            sessionsChanged && (topic.kind === 'session-stages' || topic.kind === 'io-runs') ||
             changed.kind === 'integrations' && topic.kind === 'session-summary' ||
             changed.kind === 'io' && topic.kind === 'io-runs' ||
             foldersChanged && (topic.kind === 'folders' || topic.kind === 'io-runs') ||

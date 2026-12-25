@@ -85,7 +85,9 @@ export async function reserveRemoteSessionWorkdirs(home: string, catalog: Projec
           stage = 'ownership'
           assertStatesOwnership(states, projectId)
           stage = source
-          if (snapshot) snapshot[phase === 'ownership-jsonl' ? 'jsonl' : 'sqlite'] = structuredClone(states)
+          // Both stores return newly decoded, caller-owned records. Hand them
+          // to the host snapshot directly; this scan never mutates them.
+          if (snapshot) snapshot[phase === 'ownership-jsonl' ? 'jsonl' : 'sqlite'] = states
           for (const state of Object.values(states)) {
             count++
             if (state.workdir && state.workdir.nodeId !== 'local' && !isManagedWorkdir(state.workdir.workdirId)) refs.push(state.workdir)

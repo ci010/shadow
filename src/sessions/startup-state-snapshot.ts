@@ -1,10 +1,12 @@
 import type { SessionState, SessionStore } from './session-store.ts'
 
 /** Explicit startup-only snapshot. Never a process-global or steady-state cache. */
-export function startupStateSnapshot(store: SessionStore, initial?: Record<string, SessionState>) {
+export function startupStateSnapshot(store: SessionStore, initial?: Record<string, SessionState>, ownership: 'copy' | 'transfer' = 'copy') {
   let enabled = true
   let generation = 0
-  let snapshot = initial === undefined ? undefined : structuredClone(initial)
+  // Only the host's single-use handoff transfers ownership. Public reads
+  // always receive isolated copies, including the first migration consumer.
+  let snapshot = ownership === 'transfer' || initial === undefined ? initial : structuredClone(initial)
   let loading: Promise<Record<string, SessionState>> | undefined
   const clear = () => { generation++; snapshot = undefined; loading = undefined }
   const close = () => { enabled = false; clear() }

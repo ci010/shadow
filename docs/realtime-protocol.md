@@ -49,7 +49,10 @@ The renderer-safe contract is [`projection-wire.ts`](../src/realtime/projection-
 These explicit Project-qualified topics are available on the existing socket:
 
 - `{kind:'session-summary', projectId, scope:'navigation'|'full'}` uses the same
-  bounded DTO builder and navigation pruning as `/api/sessions/summary`.
+  Project-local row cache, bounded DTO builder and navigation pruning as
+  `/api/sessions/summary`. History-, Work- or follow-up-only invalidations
+  do not recompute this directory. A persisted title-eligible user message also
+  invalidates metadata; missing or unknown change hints remain broad.
 - `{kind:'session-stages', projectId}` initially supplies the sparse
   `/api/sessions/stages` DTO. Continue consuming the existing `sessions` topic's
   validated `activity` replacements; activity ticks do not reread the full map.

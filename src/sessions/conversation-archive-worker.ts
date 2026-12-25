@@ -31,7 +31,12 @@ function verify(d,id,pending,committed){
  for(const s of d.prepare('SELECT id,total FROM segments WHERE owner=?').iterate(id)){segments++;let expected=0;const digest=createHash('sha256');const source=sources.get(s.id);if(!source)throw Error('Archive segment corruption');for(const b of d.prepare('SELECT * FROM blocks WHERE physical=? ORDER BY start').iterate(s.id)){if(b.start!==expected)throw Error('Archive block gap corruption');for(const r of decode(b))digest.update(canonical(r)+'\n');expected+=b.count;}if(expected!==s.total||expected!==source.count||digest.digest('hex')!==source.hash)throw Error('Archive source verification failed');}
  if(segments!==sources.size)throw Error('Archive missing segment corruption');
 }
-function run(op,a){const d=database(op==='begin');if(!d&&op==='verify')throw Error('Archive snapshot missing');if(!d)return ['pending','references'].includes(op)?[]:op==='query'?{items:[]}:op==='has'?false:null;
+function run(op,a){const d=database(op==='begin');
+ if(!d){
+  if(op==='verify')throw Error('Archive snapshot missing');
+  if(op==='hasMany')return a.ids.map(()=>false);
+  return ['pending','references'].includes(op)?[]:op==='query'?{items:[]}:op==='has'?false:null;
+ }
  if(op==='begin'){d.prepare('INSERT INTO archives(id,project,at,state) VALUES(?,?,?,?)').run(a.state.sessionId,a.state.projectId||null,a.at,JSON.stringify({version:1,state:a.state,checksum:hash(JSON.stringify(a.state))}));return;}
  if(op==='segment'){d.prepare('INSERT INTO segments(id,owner) VALUES(?,?)').run(a.physical,a.owner);return;}
  if(op==='block'){const b=Buffer.from(JSON.stringify(a.records));if(b.length>16777216)throw Error('Archive block exceeds limit');d.prepare('INSERT INTO blocks VALUES(?,?,?,?,?,?)').run(a.physical,a.start,a.records.length,b.length,hash(b),gzipSync(b));d.prepare('UPDATE segments SET total=total+? WHERE id=?').run(a.records.length,a.physical);return;}
@@ -41,7 +46,11 @@ function run(op,a){const d=database(op==='begin');if(!d&&op==='verify')throw Err
  if(op==='verify'){verify(d,a.id,a.pending,1);return;}
  if(op==='abort'){d.exec('BEGIN IMMEDIATE');try{if(!d.prepare('SELECT 1 FROM archives WHERE id=? AND committed=1').get(a.id)){d.prepare('DELETE FROM blocks WHERE physical IN(SELECT id FROM segments WHERE owner=?)').run(a.id);d.prepare('DELETE FROM segments WHERE owner=?').run(a.id);d.prepare('DELETE FROM archives WHERE id=?').run(a.id);}d.exec('COMMIT');}catch(e){d.exec('ROLLBACK');throw e;}return;}
  if(op==='references')return d.prepare('SELECT project,folder,workdir FROM resources').all().map(r=>({projectId:r.project,...(r.folder?{folderId:r.folder}:{}),...(r.workdir?{workdir:JSON.parse(r.workdir)}:{})}));
- if(op==='has')return !!d.prepare('SELECT 1 FROM archives WHERE id=? AND committed=1 UNION SELECT 1 FROM segments s JOIN archives a ON a.id=s.owner WHERE s.id=? AND a.committed=1').get(a.id,a.id);
+ if(op==='has'||op==='hasMany'){
+  const stmt=d.prepare('SELECT 1 FROM archives WHERE id=? AND committed=1 UNION SELECT 1 FROM segments s JOIN archives a ON a.id=s.owner WHERE s.id=? AND a.committed=1');
+  const has=id=>!!stmt.get(id,id);
+  return op==='has'?has(a.id):a.ids.map(has);
+ }
  if(op==='state'){const r=d.prepare('SELECT state FROM archives WHERE id=? AND committed=1').get(a.id);if(!r)return null;const v=JSON.parse(r.state);if(v.version!==1)throw Error('Unsupported archive state');if(v.checksum!==hash(JSON.stringify(v.state)))throw Error('Archive state checksum mismatch');return v.state;}
  if(op==='pending')return d.prepare('SELECT id,pending FROM archives WHERE committed=1 AND pending IS NOT NULL ORDER BY id LIMIT 16').all().map(r=>({id:r.id,...JSON.parse(r.pending)}));
  if(op==='done'){d.prepare('UPDATE archives SET pending=NULL WHERE id=?').run(a.id);return;}
