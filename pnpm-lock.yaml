@@ -115,6 +115,7 @@ overrides:
 
 patchedDependencies:
   '@open-file-viewer/core@0.1.48': 70ff5fed1745c0d74aecc4e5321d6c94e524bc025f6880de9560e6db685a4a5a
+  virtua@0.56.0: d81d21047b3bd0766a85632955432131690928100f33a31dabfd34833943c1e9
 
 importers:
 
@@ -273,7 +274,7 @@ importers:
         version: 4.4.3
       virtua:
         specifier: ^0.56.0
-        version: 0.56.0(vue@3.5.42(typescript@5.9.3))
+        version: 0.56.0(patch_hash=d81d21047b3bd0766a85632955432131690928100f33a31dabfd34833943c1e9)(vue@3.5.42(typescript@5.9.3))
       vue:
         specifier: ^3.5.42
         version: 3.5.42(typescript@5.9.3)
@@ -8505,7 +8506,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  virtua@0.56.0(vue@3.5.42(typescript@5.9.3)):
+  virtua@0.56.0(patch_hash=d81d21047b3bd0766a85632955432131690928100f33a31dabfd34833943c1e9)(vue@3.5.42(typescript@5.9.3)):
     optionalDependencies:
       vue: 3.5.42(typescript@5.9.3)
 

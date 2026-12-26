@@ -134,9 +134,10 @@
               </ul>
             </div>
           </details>
-          <template v-for="{ msg, idx, before } in presentationRows" :key="historyRowKey({ msg, idx })">
-          <div v-if="before" class="history-spacer" aria-hidden="true" :style="{ height: `${before}px` }" />
-          <div class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <Virtualizer v-if="allPresentationRows.length" ref="virtualizer" :key="historyContext" class="history-virtualizer"
+            :data="allPresentationRows" :scroll-ref="messagesContainer" :start-margin="startMargin" :shift="shift"
+            :item-size="104" :buffer-size="560" :keep-mounted="keepMounted" @resize="resizeHistory" v-slot="{ item: { msg, idx } }">
+          <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <div v-if="unreadBoundary && !viewingPhysicalId && isReplyAt(msg, unreadBoundary)" class="unread-divider" role="separator" :aria-label="t('Unread replies')">{{ t('Unread replies') }}</div>
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
@@ -270,8 +271,7 @@
             </template>
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
           </div>
-          </template>
-          <div v-if="historyAfter" class="history-spacer" aria-hidden="true" :style="{ height: `${historyAfter}px` }" />
+          </Virtualizer>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" v-reply-read="pendingFailure" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
           <AutomationDiscussionLink v-if="discussion && publishedRun" :link="discussion" :delivery-unknown="replyState?.deliveryUnknown" :draft="replyState?.draft" @open="openDiscussion(discussion)" />
           <InlineAskRound v-for="round in askRounds.unlinked" :key="round.requestId" :round="round"
@@ -592,6 +592,7 @@ import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
 import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
+import { Virtualizer } from 'virtua/vue'
 import { historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
 import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from '../chat-render-hotspots'
@@ -1959,6 +1960,8 @@ function returnToLatest(): void {
     if (latest) markReplyRead(latest[1], latest[0])
   }
   takeOverReading()
+  // Supersede any unreported scroll correction from the preceding prepend.
+  retainedHistoryScrollTop = messagesContainer.value?.scrollTop ?? 0
   historyScrollVersion++
   conversationSearch.value?.close()
   pruneFollowingTimeline()
@@ -2150,7 +2153,10 @@ const allPresentationRows = computed(() => {
   if (id && previewTools.value && pendingGroup.value < 0) append('preparing', liveKey(id, 'tools'))
   return tail.length ? [...rows, ...tail] : rows
 })
-const { mountedRows, after: historyAfter, reveal: revealHistoryRow, scroll: scrollWindow } = useProgressiveHistory({
+const {
+  virtualizer, context: historyContext, shift, startMargin, keepMounted, resize: resizeHistory,
+  reveal: revealHistoryRow, scroll: scrollWindow, navigating: navigatingHistory,
+} = useProgressiveHistory({
   rows: allPresentationRows,
   key: historyRowKey,
   context: () => `${props.apiBase}:${activeSessionId.value}:${viewingPhysicalId.value ?? ''}`,
@@ -2162,7 +2168,6 @@ const { mountedRows, after: historyAfter, reveal: revealHistoryRow, scroll: scro
   onSelection: () => { browseHistory(); historyLeftBottom = true },
   onPendingScroll: acceptPendingScroll,
 })
-const presentationRows = computed(() => mountedRows.value.map(({ row, before }) => ({ ...row, before })))
 function liveGroup(idx: number, msg: ChatMsg) {
   return msg.liveView === 'preparing' || idx === pendingGroup.value
 }
@@ -3463,8 +3468,11 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
   browseHistory()
   const segment = searchSegments.find(item => item.id === match.entry.segmentId)
   if (!segment) throw new Error(t('This search result is no longer available. Retry search.'))
+  // Returning from an archived segment loads a new projection of the same
+  // physical history. Its ephemeral timeline keys do not survive the reload.
+  const reloadCurrent = segment.id === null && (!!viewingPhysicalId.value || !currentTimelinePhysicalId)
   if (segment.id === null) {
-    if (viewingPhysicalId.value || !currentTimelinePhysicalId) await loadCurrentSession(signal)
+    if (reloadCurrent) await loadCurrentSession(signal)
     signal.throwIfAborted()
     if (currentHistoryStart.value > 0) {
       if (isDirectChat.value) await loadDirectChat(true, 0, signal)
@@ -3491,7 +3499,7 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
   let renderedIndex = match.entry.messageIndex + prefix
   const target = searchMessages.get(match.entry)
   if (target) {
-    const same = (message?: ChatMsg) => message && (target.timelineKey ? message.timelineKey === target.timelineKey
+    const same = (message?: ChatMsg) => message && (target.timelineKey && !reloadCurrent ? message.timelineKey === target.timelineKey
       : message.role === target.role && message.content === target.content && message.timestamp === target.timestamp
         && message.event === target.event && message.requestId === target.requestId && message.toolCallId === target.toolCallId
         && message.responseContext?.responseId === target.responseContext?.responseId)
@@ -4302,7 +4310,7 @@ function browseHistory(): void {
 }
 
 function trackHistoryScroll(): void {
-  if (!progressiveActive() || opening.value === 'seeking' || (loadingHistory.value && opening.value === 'loading')) return
+  if (!progressiveActive() || navigatingHistory() || opening.value === 'seeking' || (loadingHistory.value && opening.value === 'loading')) return
   const container = messagesContainer.value
   if (!container) return
   const movedUp = container.scrollTop + 1 < retainedHistoryScrollTop
@@ -4339,7 +4347,7 @@ function requestNearbyPage() {
   if (!pendingNearbyPage) void prependOlderSegment()
 }
 // An upward gesture may have exhausted the scroll range while a background
-// refresh owned the request slot. Recheck *after* the updated spacers settle.
+// refresh owned the request slot. Recheck *after* the updated rows settle.
 watch([loadingHistory, historySettled], async () => {
   if (!pendingNearbyPage || loadingHistory.value || historyRequest) return
   await nextTick()
@@ -4364,7 +4372,6 @@ function commitHistoryPosition(position: number | 'bottom') {
   const container = messagesContainer.value
   if (!container || disposed || !progressiveActive()) return
   if (position === 'bottom') {
-    acceptPendingScroll()
     if (historyBrowsing.value || searchOpen.value || readingSelection(container)) return
     progressiveScrollTop = followCommittedBottom(container, scrollCommit, historyScrollVersion, bottomScrollGeneration)
   } else {
@@ -4388,8 +4395,8 @@ watch([activeSessionId, viewingPhysicalId, () => route.fullPath, progressiveActi
 }, { flush: 'sync' })
 watch(progressiveActive, active => {
   if (!active) return
-  // Browser layout may reset the detached scrollport; the virtual window
-  // retains its own key-relative position and reapplies it on activation.
+  // Ignore offsets from the hidden scrollport. The history adapter restores
+  // the last active position after Vue reattaches the cached pane.
   retainedHistoryScrollTop = 0
   if (!historyBrowsing.value) scrollToBottom()
 }, { flush: 'sync' })
@@ -4402,6 +4409,7 @@ function scrollToBottom(): void {
     const { generation, version } = bottomScrollRequest
     if (disposed || generation !== bottomScrollGeneration || version !== historyScrollVersion
       || searchOpen.value || historyBrowsing.value || !progressiveActive()) return
+    acceptPendingScroll()
     commitHistoryPosition('bottom')
   })
 }
@@ -4692,8 +4700,9 @@ function resendLastMessage() {
 .chat-panel.is-draft { flex: 0 0 auto; }
 .draft-io { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 18px; }
 .chat-history { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
-.history-spacer { flex: none; pointer-events: none; }
+.history-virtualizer { margin-bottom: -0.5rem; }
 .chat-message-entry {
+  padding-bottom: 0.5rem;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -4709,7 +4718,7 @@ function resendLastMessage() {
 /* The timeline is a programmatic focus target, not a control. Keep the
    browser's default focus ring from framing the entire conversation canvas. */
 .chat-messages:focus { outline: none; }
-.chat-messages { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; padding-block: 12px calc(var(--composer-height, 0px) + 16px); scroll-padding-bottom: calc(var(--composer-height, 0px) + 16px); overflow-wrap: anywhere; overscroll-behavior: contain; }
+.chat-messages { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; scroll-padding-bottom: calc(var(--composer-height, 0px) + 16px); overflow-wrap: anywhere; overscroll-behavior: contain; }
 .session-status-row { --session-status-chip-height: 32px; display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 0 8px; width: calc(100% - 40px); max-width: var(--conversation-max-width); min-width: 0; margin: 0 auto; }
 .chat-working { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; max-width: min(240px, 100%); min-height: var(--session-status-chip-height, 32px); margin: 8px 0 0 auto; padding: 5px 10px; font-size: 12px; line-height: 20px; border: 1px solid var(--c-chat-border); border-radius: var(--radius-control); background: var(--c-chat-action-bg); color: var(--c-text-secondary); }
 /* Match the adjacent disclosure target, including narrow/coarse-pointer density. */
@@ -4989,6 +4998,11 @@ function resendLastMessage() {
 @media (pointer: coarse) { .timeline-latest { width: 44px; height: 44px; } .timeline-older button { min-height: 44px; } }
 /* The measured virtual window owns anchor correction, not browser heuristics. */
 .chat-messages { overflow-anchor: none; }
+/* Virtua measures the content box. Keep composer clearance in the flow so
+   even narrow panes expose the full scrollport to its range calculation. */
+.chat-messages::before, .chat-messages::after { content: ''; display: block; }
+.chat-messages::before { height: 12px; }
+.chat-messages::after { height: calc(var(--composer-height, 0px) + 16px); }
 .history-disclosure { width: 100%; margin: 0; }
 .history-disclosure > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px; box-sizing: border-box; list-style: none; font-size: 12px; line-height: 20px; font-weight: 500; }
 .history-disclosure > summary::-webkit-details-marker { display: none; }

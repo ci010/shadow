@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('conversation search and split panes survive cached heavy-history activation with offscreen rendering skipped', {
+test('conversation search and split panes survive cached heavy-history activation with offscreen rows recycled', {
   timeout: 150_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
@@ -64,6 +64,7 @@ test('conversation search and split panes survive cached heavy-history activatio
           import {createResourceApp as createApp} from '/src/stores/app.ts'; import {h, KeepAlive, reactive, ref} from 'vue';
           import {createRouter, createMemoryHistory} from 'vue-router';
           import ChatWorkspace from '/src/components/ChatWorkspace.vue';
+          import ChatTab from '/src/components/ChatTab.vue';
           const router = createRouter({history:createMemoryHistory(), routes:[
             {name:'chat',path:'/projects/:projectId/chat/:sessionId?',component:{}},
             {name:'settings',path:'/settings',component:{}}
@@ -78,14 +79,18 @@ test('conversation search and split panes survive cached heavy-history activatio
             await router.push(active ? '/settings' : '/projects/fixture/chat/' + state.sessionId);
             state.settings=active;
           }};
-          const app = createApp({render:() => h(KeepAlive, null, {default:() => state.settings
-            ? h('div', {id:'fixture-settings'}, 'Synthetic settings')
-            : h(ChatWorkspace, {
-              ref:workspace,
-              apiBase:location.origin + '/projects/fixture/', projectId:'fixture', managed:true,
-              sessionId:state.sessionId, childSessionId:state.childSessionId, visible:state.visible,
-              style:'height:100dvh',
-            })})});
+          // Split ownership moved out of ChatWorkspace. Mount two real panes
+          // and route the keyboard scope from the same pointer interaction.
+          const common = {apiBase:location.origin + '/projects/fixture/', projectId:'fixture', managed:true};
+          const childFocused = ref(false);
+          const app = createApp({render:() => h('div', {style:'display:flex;height:100dvh'}, [
+            h(KeepAlive, null, {default:() => state.settings
+              ? h('div', {id:'fixture-settings'}, 'Synthetic settings')
+              : h(ChatWorkspace, {...common, ref:workspace, sessionId:state.sessionId, visible:state.visible,
+                keyboardActive:!state.childSessionId || !childFocused.value,onPointerdown:()=>childFocused.value=false})}),
+            state.childSessionId && h(ChatTab, {...common, class:'child-conversation', sessionId:state.childSessionId,
+              visible:state.visible, keyboardActive:childFocused.value, onPointerdown:()=>childFocused.value=true}),
+          ])});
           app.provide(Symbol.for('shadow.live-client-pool'), {onDispose:() => () => {}, observeHost:(_base, callback) => { callback({phase:'live'}); return () => {}; },client:() => ({
             subscribe:() => ({close(){},ready:async()=>{}})
           })});
@@ -107,8 +112,13 @@ test('conversation search and split panes survive cached heavy-history activatio
           else if (path.endsWith('/api/sessions/summary')) json({ sessions: ['web:chat-one', 'web:child', 'web:chat-two', 'web:chat-heavy'].map(sessionId => ({ sessionId, mode: 'session' })), nodes: [] })
           else if (path.endsWith('/api/sessions/stages')) json({ activity: {} })
           else if (path.endsWith('/api/chat/session')) {
-            const data = { history: histories[`web:${url.searchParams.get('chatId')}`]?.messages ?? [], systemPrompt: '', tools: [] }
-            json(url.searchParams.has('snapshot') ? { revision: 'a'.repeat(64), data } : data)
+            const chatId = url.searchParams.get('chatId')
+            const history = histories[`web:${chatId}`]
+            const data = { chatId, segmentIndex: 0, currentPhysicalId: 'physical:current', previousPhysicalId: history?.previousPhysicalId,
+              historyStart: 0, history: history?.messages ?? [], systemPrompt: '', tools: [], commandResults: [], decisionRecords: [] }
+            const revision = 'a'.repeat(64)
+            json(url.searchParams.has('snapshot') ? { revision, historyRevision: revision,
+              metadataVersions: { systemPrompt: revision, tools: revision, commandResults: revision, decisionRecords: revision }, data } : data)
           }
           else if (/\/api\/sessions\/[^/]+$/.test(path)) {
             const key = decodeURIComponent(path.split('/').at(-1)!)

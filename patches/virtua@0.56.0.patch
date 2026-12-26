@@ -1,0 +1,30 @@
+diff --git a/lib/vue/index.js b/lib/vue/index.js
+--- a/lib/vue/index.js
++++ b/lib/vue/index.js
+@@ -396,7 +396,10 @@
+     return {
+         X(n) {
+             t || (o = n.ownerDocument.defaultView, t = new o.ResizeObserver(t => {
+-                r = t, e(t), r = null;
++                // Vue mounts new siblings in its queued post-flush, not during e().
++                // Keep the existing same-depth rAF guard active through that flush.
++                r = t;
++                try { e(t); } finally { queueMicrotask(() => { if (r === t) r = null; }); }
+             })), r && !r.some(e => e.target.contains(n)) ? o.requestAnimationFrame(() => {
+                 n.isConnected && t.observe(n);
+             }) : t.observe(n);
+diff --git a/lib/vue/index.cjs b/lib/vue/index.cjs
+--- a/lib/vue/index.cjs
++++ b/lib/vue/index.cjs
+@@ -400,7 +400,10 @@
+     return {
+         X(n) {
+             t || (o = n.ownerDocument.defaultView, t = new o.ResizeObserver(t => {
+-                r = t, e(t), r = null;
++                // Vue mounts new siblings in its queued post-flush, not during e().
++                // Keep the existing same-depth rAF guard active through that flush.
++                r = t;
++                try { e(t); } finally { queueMicrotask(() => { if (r === t) r = null; }); }
+             })), r && !r.some(e => e.target.contains(n)) ? o.requestAnimationFrame(() => {
+                 n.isConnected && t.observe(n);
+             }) : t.observe(n);

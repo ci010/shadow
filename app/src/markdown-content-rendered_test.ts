@@ -36,6 +36,7 @@ import MarkdownContent from '/src/components/MarkdownContent.vue';
 import MessageCopyActions from '/src/components/MessageCopyActions.vue';
 import {renderAnswerHtml} from '/src/answer-html.ts';
 import {computed} from 'vue';
+import {Virtualizer} from 'virtua/vue';
 import {historyRevealRow,useProgressiveHistory} from '/src/progressive-history.ts';
 import MessageHistoryRail from '/src/components/MessageHistoryRail.vue';
 const check=(ok,message)=>{if(!ok)throw Error(message)};
@@ -200,18 +201,18 @@ try {
       commit:top=>{container.value.scrollTop=top==='bottom'?container.value.scrollHeight:top;retained=container.value.scrollTop},onSelection:()=>{},onPendingScroll:onScroll});
     const reveal=async(index,signal)=>{following.value=false;return progressive.reveal(historyRevealRow(index,rows.value,new Map(),decisionAfter.value)?.key ?? '',signal)};
     const render=text=>{progressiveCalls++;return DOMPurify.sanitize(marked.parse(text))};
-    const spacer=height=>height?h('div',{style:{height:height+'px'}}):null;
     return ()=>h('main',[
       h('div',{ref:container,onScroll,style:'height:100px;overflow:auto;overflow-anchor:none'},[h('div',{class:'chat-message-list'},[
-        ...progressive.mountedRows.value.flatMap(({row,before})=>[spacer(before),
+        h(Virtualizer,{ref:progressive.virtualizer,data:rows.value,scrollRef:container.value,itemSize:40,bufferSize:120,shift:progressive.shift.value,
+          keepMounted:progressive.keepMounted.value,onResize:progressive.resize},({item:row})=>
           h('div',{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key},[
             h(MarkdownContent,{text:row.text,renderContent:render,style:'display:block;height:40px;overflow:hidden'}),
             ...(decisionAfter.value.has(row.idx)?[h('article',{class:'yield-decision','data-msg-idx':999},'External decision')]:[])
-          ])]),spacer(progressive.after.value)])]),
+          ]))])]),
       h(MessageHistoryRail,{entries:[{index:999,kind:'decision',label:'Decision',source:'User',preview:'External',timestamp:'2026-01-01T00:00:00Z'}],container:container.value,active:enabled.value,reveal})
     ])
   }});
-  progressiveApp.mount('#app');await new Promise(requestAnimationFrame);await nextTick();
+  progressiveApp.mount('#app');await waitFor(()=>mounted().includes(199),'tail not mounted');
   check(mounted().at(-1)===199 && progressiveCalls<20,'initial Markdown work is bounded');
   const initialCalls=progressiveCalls;
   rows.value[199].text='**live update**<img src="data:," onerror="window.unsafe=true">';await nextTick();await nextTick();
@@ -219,15 +220,32 @@ try {
   const nativeMatchMedia=window.matchMedia.bind(window);
   window.matchMedia=query=>{const result=nativeMatchMedia(query);if(query.includes('prefers-reduced-motion'))Object.defineProperty(result,'matches',{value:true});return result};
   document.querySelector('.history-marker').click();
-  await waitFor(()=>document.querySelector('.yield-decision') && container.value.scrollTop>0,'rail failed to navigate');
+  await waitFor(()=>document.querySelector('.yield-decision') && !mounted().includes(199) && container.value.scrollTop>0,'rail failed to navigate');
   await new Promise(requestAnimationFrame);await nextTick();
   const decisionNode=document.querySelector('.yield-decision[data-msg-idx="999"]');
   check(decisionNode && !mounted().includes(199) && progressiveCalls<40,'rail rendered intervening history or missed the decision');
   check(Math.abs(decisionNode.getBoundingClientRect().top-container.value.getBoundingClientRect().top)<1,'decision rail did not locate its card');
   const cancelled=progressive.reveal('stable-199');enabled.value=false;
   check(!await cancelled && !mounted().includes(199),'hidden pane completed a stale reveal');
-  enabled.value=true;following.value=true;await nextTick();
+  enabled.value=true;following.value=true;await waitFor(()=>mounted().includes(199),'missing tail on resume');
   check(!mounted().includes(0) && mounted().includes(199),'resumed tail retained old rows');
+  // Pin independent interaction islands across a real shift and distant scroll.
+  following.value=false;
+  const rowAt=i=>document.querySelector('[data-history-row-key="stable-'+i+'"]');
+  const focused=rowAt(197),playing=rowAt(198),selected=rowAt(199);
+  focused.tabIndex=0;focused.focus({preventScroll:true});
+  const audio=document.createElement('audio');playing.append(audio);
+  let paused=false;Object.defineProperty(audio,'paused',{get:()=>paused});audio.dispatchEvent(new Event('play'));
+  selection.selectAllChildren(selected.querySelector('strong'));
+  await waitFor(()=>progressive.keepMounted.value.length===3,'interaction rows not pinned');
+  rows.value.unshift({idx:-1,key:'older',text:'older'});
+  await nextTick();
+  check(rowAt(197)===focused && rowAt(198)===playing && rowAt(199)===selected,'prepend remounted pinned wrappers');
+  container.value.scrollTop=0;
+  await waitFor(()=>mounted().includes(-1),'no head after jump');
+  check(document.activeElement===focused && audio.isConnected && selection.toString()==='live update' && mounted().length<20,'lost interaction or retained intervening rows');
+  selection.removeAllRanges();focused.blur();paused=true;audio.dispatchEvent(new Event('pause'));
+  await waitFor(()=>!rowAt(197)&&!rowAt(198)&&!rowAt(199),'released islands still mounted');
   progressiveApp.unmount();await nextTick();
   window.result='MARKDOWN_CONTENT_OK';
 } catch(error) {window.result=error.stack || String(error)}

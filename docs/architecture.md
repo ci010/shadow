@@ -1292,11 +1292,13 @@ historical evidence rather than waking a new execution turn.
 
 ChatTab keeps the loaded data and the rendered window separate. Tool grouping,
 search and history markers use the complete loaded projection with original
-message indices. `progressive-history.ts` mounts the viewport and overscan in
-either direction; spacers represent unmounted rows. Selected, focused and
-playing rows can stay mounted separately. ResizeObserver measurements update
-the height estimates by timeline key. A reader's visible key and offset survive
-page prepends and remeasurement; scrolling during a request replaces the anchor.
+message indices. `virtua/vue`'s `Virtualizer` owns range selection, overscan,
+measurement and recycling in the existing chat scrollport. Each slot has one
+root keyed by timeline identity so prepends can move rather than recreate it.
+`progressive-history.ts` translates interaction keys (selection, focus, playback
+and navigation) to `keepMounted` indices, and requests `shift` only for reader
+prepends, not streaming appends. Virtua compensates for newly measured heights;
+the adapter accounts for controls above the list and cached pane activation.
 Only a following pane tracks the bottom. Search, unread and rail navigation
 mount their destination directly instead of rendering every intervening row.
 Use the conversation search rather than browser Find for offscreen messages.

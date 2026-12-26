@@ -1117,17 +1117,17 @@ for (const sessionId of [root, task]) test(`generation stays out of ${sessionId}
   assert.equal(state.streamContent, '')
   assert.equal(state.inputText, 'Keep this exact unsent draft')
   assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt'])
-  const key = state.presentationRows.at(-1).msg.timelineKey
+  const key = state.allPresentationRows.at(-1).msg.timelineKey
   event({ event: 'generation', kind: 'clear', sequence: 3, committed: true, attemptId: preview.attemptId, responseId: preview.responseId })
   await Vue.nextTick()
-  assert.equal(state.presentationRows.at(-1).msg.liveView, 'draft')
+  assert.equal(state.allPresentationRows.at(-1).msg.liveView, 'draft')
   event({ event: 'response', content: 'Authoritative', done: true })
   if (sessionId === task) {
     assert.equal(state.generationFeed.current.value.text, 'Partial draft')
     sub.observer.conversationSnapshot!({ ...snapshot, generation: null, chat: { ...snapshot.chat,
       history: [...snapshot.chat.history, { role: 'assistant', content: 'Authoritative' }] } })
     await settle()
-  } else assert.equal(state.presentationRows.at(-1).msg.timelineKey, key)
+  } else assert.equal(state.allPresentationRows.at(-1).msg.timelineKey, key)
   assert.equal(state.generationFeed.current.value, null)
   assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['Prompt', 'Authoritative'])
   state.disconnectEventStream()

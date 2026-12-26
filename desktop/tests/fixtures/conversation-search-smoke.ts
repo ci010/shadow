@@ -15,6 +15,7 @@ async function main() {
   const errors: string[] = []
   window.webContents.on('console-message', (_event, level, message) => { if (level >= 2) errors.push(message) })
   const execute = (code: string) => window.webContents.executeJavaScript(withComposerTestAdapter(code))
+    .catch(cause => { throw new Error('Renderer failed: ' + code, { cause }) })
   const wait = async (code: string, timeout = 12_000) => {
     const deadline = Date.now() + timeout
     while (Date.now() < deadline) { if (await execute(code)) return; await delay(50) }
@@ -90,12 +91,14 @@ async function main() {
     await key('Escape')
     await wait(`!document.querySelector('.conversation-search')`)
     assert.equal(await execute(`document.activeElement === document.querySelector('.reference-composer')`), true, 'Escape restores the composer even after historical navigation remounts it')
-    await execute(`document.querySelector('.diagnosis-tab [role="tab"]').click()`)
-    await wait(`document.querySelector('.diagnosis-tab [role="tab"]').getAttribute('aria-selected') === 'true'`)
+    window.setContentSize(1100, 800)
+    await wait(`document.querySelector('.conversation-diagnosis')?.getClientRects().length`)
+    await execute(`document.querySelector('.conversation-diagnosis').click()`)
+    await wait(`document.querySelector('.diagnosis-dialog')?.open`)
     assert.equal(await key('f', 'ctrlKey:true'), true, 'Diagnosis does not open conversation search')
     assert.equal(await execute(`!!document.querySelector('.conversation-search')`), false)
-    await execute(`document.querySelector('.conversation-tab [role="tab"]').click()`)
-    window.setContentSize(1100, 800)
+    await execute(`document.querySelector('.diagnosis-close').click()`)
+    await wait(`!document.querySelector('.diagnosis-dialog')`)
     await execute(`window.__searchFixture.state.childSessionId='web:child'`)
     await wait(`document.querySelector('.child-conversation .chat-content')?.textContent.includes('Child-only')`)
     await execute(`document.querySelector('.child-conversation .chat-messages').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`)
@@ -125,12 +128,12 @@ async function main() {
     await execute(`window.__searchFixture.select('web:chat-two')`)
     await wait(`!document.querySelector('.conversation-search') && document.querySelector('.chat-content')?.textContent.includes('Second conversation')`)
     assert.equal(await execute(`CSS.highlights.has('shadow-conversation-active')`), false)
-    // A cached, fully mounted math/table history must not lay out every subtree
+    // A cached math/table history must not mount every subtree
     // when returning from settings. This uses real ChatWorkspace/ChatTab rows.
     await execute(`window.__searchFixture.select('web:chat-heavy')`)
-    await wait(`document.querySelectorAll('[data-history-row-key]').length === 48`, 45_000)
+    await wait(`document.querySelector('[data-search-message-idx="47"]')?.textContent.includes('History row 47.')`, 45_000)
     await wait(`(() => {const e=document.querySelector('.chat-messages');return e.scrollHeight-e.scrollTop-e.clientHeight<32})()`)
-    const skipped = await execute(`Array.from(document.querySelectorAll('.chat-message-entry .chat-content')).filter(e => !e.checkVisibility({contentVisibilityAuto:true})).length`)
+    const skipped = await execute(`48 - document.querySelectorAll('[data-history-row-key]').length`)
     assert(skipped > 32, `Offscreen history should skip rendering, skipped only ${skipped}/48 rows`)
     const forcedReads = await execute(`(async () => {
       const original=Element.prototype.getBoundingClientRect; let reads=0;
@@ -148,14 +151,14 @@ async function main() {
     })()`)
     assert.equal(forcedReads, 0, 'Passive rail tracking must not force layout of skipped message descendants')
     await wait(`(() => {const e=document.querySelector('.chat-messages');return e.scrollHeight-e.scrollTop-e.clientHeight<32})()`)
-    await execute(`window.__retainedHistoryRow=document.querySelector('[data-history-row-key]'); const input=document.querySelector('.reference-composer'); input.value='Retained heavy-history draft'; input.dispatchEvent(new Event('input',{bubbles:true}));`)
+    await execute(`window.__retainedHistoryRow=document.querySelector('[data-search-message-idx="47"]'); const input=document.querySelector('.reference-composer'); input.value='Retained heavy-history draft'; input.dispatchEvent(new Event('input',{bubbles:true}));`)
     await execute(`window.__searchFixture.settings(true)`)
     await wait(`!!document.getElementById('fixture-settings') && !document.querySelector('.chat-messages')`)
     const restoredAt = Date.now()
     await execute(`window.__searchFixture.settings(false)`)
-    await wait(`document.querySelectorAll('[data-history-row-key]').length === 48`)
+    await wait(`document.querySelector('[data-search-message-idx="47"]')?.textContent.includes('History row 47.')`)
     await wait(`(() => {const e=document.querySelector('.chat-messages');return e.scrollHeight-e.scrollTop-e.clientHeight<32})()`)
-    assert.equal(await execute(`window.__retainedHistoryRow===document.querySelector('[data-history-row-key]')`), true, 'KeepAlive retains row/component state, rather than remounting all messages')
+    assert.equal(await execute(`window.__retainedHistoryRow===document.querySelector('[data-search-message-idx="47"]')`), true, 'KeepAlive retains row/component state, rather than remounting all messages')
     assert.equal(await execute(`document.querySelector('.reference-composer').value`), 'Retained heavy-history draft')
     console.log('HISTORY_RESTORE_MS', Date.now() - restoredAt, 'SKIPPED_ROWS', skipped)
     // Search must unlock an old skipped row and still highlight its real text.
@@ -173,7 +176,7 @@ async function main() {
     assert.equal(await execute(`document.querySelector('.chat-messages').scrollTop < 80`), true, 'Reactivation preserves intentional historical browsing')
     // Jump to a middle row that was skipped, not only the first/last rows.
     await execute(`document.querySelectorAll('.history-marker')[3].click()`)
-    await wait(`(() => {const e=document.querySelector('[data-msg-idx="24"]');const c=document.querySelector('.chat-messages');const top=e.getBoundingClientRect().top-c.getBoundingClientRect().top;return top>=-2 && top<80})()`)
+    await wait(`(() => {const e=document.querySelector('[data-msg-idx="24"]');const c=document.querySelector('.chat-messages');if(!e)return false;const top=e.getBoundingClientRect().top-c.getBoundingClientRect().top;return top>=-2 && top<80})()`)
     const browsingTop = await execute(`document.querySelector('.chat-messages').scrollTop`)
     await execute(`window.__searchFixture.settings(true)`)
     await wait(`!!document.getElementById('fixture-settings')`)

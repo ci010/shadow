@@ -286,7 +286,7 @@ async function main(){
  if (process.env.SCENARIO === 'handoff') {
    await wait("document.body.innerText.includes('Old one message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
    await wait("(()=>{const c=document.querySelector('.chat-messages');return c.scrollHeight>c.clientHeight && c.scrollHeight-c.scrollTop-c.clientHeight<2})()");
-   await wait("document.querySelector('.compaction-summary') && document.querySelector('.history-spacer')");
+   await wait("document.querySelector('.compaction-summary') && !document.body.textContent.includes('Old one message 0.')");
    await run("const handoff=document.querySelector('.chat-messages'); handoff.scrollTop=550")
    await wait("document.body.innerText.includes('Old one message 0.') && document.querySelector('.compaction-summary')");
    assert.equal(await run("document.body.textContent.includes('Old zero message')"),false);

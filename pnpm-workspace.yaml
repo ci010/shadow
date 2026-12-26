@@ -21,4 +21,5 @@ allowBuilds:
   vue-demi: false # Vue 3 is the package default; no compatibility switch script needed.
 
 patchedDependencies:
+  'virtua@0.56.0': patches/virtua@0.56.0.patch
   '@open-file-viewer/core@0.1.48': patches/@open-file-viewer__core@0.1.48.patch
