@@ -65,6 +65,34 @@ export const artifactReconciliations = z.array(z.object({
   outcome: z.enum(['retained', 'superseded']), reason: z.string().trim().min(1).max(1200),
 }).strict()).max(4)
 export type LearningArtifact = z.infer<typeof artifactSchema>
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const noteReason = z.string().trim().min(1).max(280)
+export const notUsedNotes = z.array(z.object({ noteId: digest, reason: noteReason }).strict()).max(8)
+const noteReview = z.object({ noteId: digest, status: z.enum(['unknown', 'cited', 'not_used']),
+  reason: noteReason.optional(), sessionId: text.optional() }).strict()
+const changeLimit = 64
+const dreamChange = z.object({
+  at: z.number().int().nonnegative(), sessionId: text, path: text, previousRevision: z.union([digest, z.literal('')]), revision: digest,
+  action: z.enum(['save', 'patch', 'save_wiki']), operation: z.enum(['created', 'updated', 'unchanged']),
+  evaluation: z.enum(['new', 'supported', 'corrected', 'retired']).optional(),
+  evidence: z.array(digest).min(1).max(16), diff: z.string().max(4096).optional(), bodyRevision: digest.optional(),
+}).strict()
+type DreamWrite = Pick<z.infer<typeof dreamChange>, 'sessionId' | 'previousRevision' | 'evidence' | 'action' | 'diff' | 'bodyRevision' | 'evaluation'>
+
+// Explicit non-use is a receipt claim; citations come only from read-back effects.
+// Neither consumption nor the presence of a historical artifact establishes either.
+function reviews(batch: LearningBatch, unused: z.infer<typeof notUsedNotes> = []): z.infer<typeof noteReview>[] {
+  const byId = new Map(batch.noteReviews?.map(review => [review.noteId, review]))
+  const seen = new Set<string>()
+  for (const { noteId, reason } of unused) {
+    if (seen.has(noteId) || !batch.inputEvents.some(log => log.id === noteId) || byId.get(noteId)?.status === 'cited') {
+      throw new Error('notUsed requires unique assigned Note IDs not cited in any saved effect.')
+    }
+    seen.add(noteId)
+    byId.set(noteId, { noteId, reason, status: 'not_used', sessionId: batch.attempts.at(-1) })
+  }
+  return batch.inputEvents.map(({ id }) => byId.get(id) ?? { noteId: id, status: 'unknown' })
+}
 // Compatibility boundary: events/inputEvents and outcome.events are persisted
 // journal/API keys for memory logs. Keep their spelling to preserve old retries,
 // consumption IDs and JSONL/SQLite-backed session receipts without migration.
@@ -72,6 +100,9 @@ const batchSchema = z.object({
   id: z.string().uuid(), createdAt: z.string().datetime(), pipeline: z.enum(pipelines), sources: z.array(sourceSchema),
   inputEvents: z.array(logSchema), events: z.array(logSchema), artifacts: z.array(artifactSchema),
   attempts: z.array(z.string()), state: z.enum(['pending', 'running', 'done']),
+  changes: z.array(dreamChange).max(changeLimit).optional(), changesDropped: z.number().int().nonnegative().optional(),
+  noteReviews: z.array(noteReview).optional(),
+  unconfirmedWrite: z.object({ code: z.literal('dream_unconfirmed_write'), sessionId: text, path: text }).strict().optional(),
   mediaReview: mediaReview.optional(),
   // Streaks can break on writes or interruption; the review obligation cannot.
   mediaReviewRequired: z.literal(true).optional(),
@@ -315,6 +346,15 @@ export class LearningLedger {
     return structuredClone(this.state.batches.find(batch => batch.attempts.at(-1) === sessionId && batch.state === 'running'))
   }
   unfinished(): LearningBatch[] { return structuredClone(this.state.batches.filter(batch => batch.state !== 'done' && !batch.excluded)) }
+  /** Detached history, not proof of current authorization, persistence or usefulness. */
+  auditDreams(lightweight = false, visible?: ReadonlySet<string>): LearningBatch[] {
+    return structuredClone(this.state.batches.filter(batch => batch.excluded === undefined && hasDreamNotes(batch)
+      && batch.inputEvents.every(log => (!visible || visible.has(log.id)) && dreamNote.safeParse(log).success))
+      .map(batch => ({ ...batch, noteReviews: reviews(batch), ...(lightweight ? {
+        inputEvents: batch.inputEvents.map(log => ({ ...log, what: '' })),
+        changes: batch.changes?.map(({ diff: _diff, ...rest }) => rest),
+      } : {}) })))
+  }
   /** Detached persisted receipts for the trusted maintenance adapter. Not a write or
    * client provenance API; consumers must independently verify current source bytes. */
   maintenanceArtifacts(): { batchId: string; artifact: LearningArtifact }[] {
@@ -395,9 +435,47 @@ export class LearningLedger {
   private required(id: string): LearningBatch {
     return this.core().required(id)
   }
-  artifact(id: string, artifact: LearningArtifact, evaluation?: string, operation?: MemoryWrite): void {
+  /** Pin the first missing receipt across interruptions. File history identifies
+   * a target, not an authorized revision or the Notes used by the old write. */
+  flagUnconfirmedWrite(id: string, sessionId: string, path: string): string {
     const batch = this.required(id)
-    batch.artifacts = [...batch.artifacts.filter(item => item.path !== artifact.path), artifactSchema.parse(artifact)]
+    if (!hasDreamNotes(batch) || !batch.attempts.includes(sessionId)) throw new Error('Unknown Dreaming attempt')
+    if (!batch.unconfirmedWrite) {
+      batch.unconfirmedWrite = { code: 'dream_unconfirmed_write', sessionId, path }
+      batch.error = `dream_unconfirmed_write: ${path} (${sessionId}); review /learn recover-status ${id} before retrying /learn dreaming. Do not overwrite or claim historical bytes.`
+      this.save()
+    }
+    return batch.error!
+  }
+  private recordDreamWrite(batch: LearningBatch, artifact: LearningArtifact, operation?: MemoryWrite, write?: DreamWrite): void {
+    if (!write || batch.state !== 'running' || batch.attempts.at(-1) !== write.sessionId || batch.proposal
+      || write.evidence.some(id => !batch.inputEvents.some(log => log.id === id))) {
+      throw new Error('Dreaming effects require assigned Note evidence in the active attempt.')
+    }
+    const evidence = [...new Set(write.evidence)]
+    const change = dreamChange.parse({ ...write, evidence, operation, at: Date.now(), path: artifact.path, revision: artifact.revision })
+    const history = batch.changes ??= []
+    if (batch.unconfirmedWrite?.path === change.path) {
+      delete batch.unconfirmedWrite
+      if (batch.error?.startsWith('dream_unconfirmed_write:')) delete batch.error
+    }
+    history.push(change)
+    if (history.length > changeLimit) {
+      history.shift()
+      batch.changesDropped = (batch.changesDropped ?? 0) + 1
+    }
+    if (history.length > 12) delete history[history.length - 13].diff
+    batch.noteReviews = reviews(batch).map(review => evidence.includes(review.noteId)
+      ? { noteId: review.noteId, status: 'cited', sessionId: change.sessionId } : review)
+  }
+  artifact(id: string, artifact: LearningArtifact, evaluation?: string, operation?: MemoryWrite, write?: DreamWrite): void {
+    const batch = this.required(id)
+    const parsed = artifactSchema.parse(artifact)
+    if (hasDreamNotes(batch)) {
+      if (operation === 'unchanged' || write?.previousRevision === parsed.revision) return
+      this.recordDreamWrite(batch, parsed, operation, write)
+    }
+    batch.artifacts = [...batch.artifacts.filter(item => item.path !== artifact.path), parsed]
     // Even a replacement at an existing path breaks a no-progress streak.
     delete batch.mediaReview
     if (evaluation && !batch.evaluated.includes(evaluation)) batch.evaluated.push(evaluation)
@@ -415,14 +493,17 @@ export class LearningLedger {
     this.save()
   }
   propose(id: string, status: LearningOutcome['status'], summary: string, candidates?: z.infer<typeof pendingCandidates>, resolutions?: z.infer<typeof candidateResolutions>, reconciliations?: z.infer<typeof artifactReconciliations>,
-    work?: { remaining?: z.infer<typeof remaining>; dispositions?: z.infer<typeof attestedDispositions>;
+    work?: { notUsed?: z.infer<typeof notUsedNotes>; remaining?: z.infer<typeof remaining>; dispositions?: z.infer<typeof attestedDispositions>;
       verifiedMedia?: z.infer<typeof mediaReview>['items']; mediaRechecked?: boolean; overviewReviewed?: boolean }): void {
     const batch = this.required(id)
     const success = status === 'applied' || status === 'no_change'
+    if (success && batch.unconfirmedWrite) throw new Error(batch.error ?? batch.unconfirmedWrite.code)
     if (success && batch.mediaReviewRequired && !work?.overviewReviewed) {
       throw new Error('Media recovery requires complete overview reads of all assigned physical ranges in this attempt. Otherwise report partial/blocked.')
     }
     const pending = prepareCheckpoint(batch, success, work?.remaining, work?.dispositions)
+    if (work?.notUsed && !hasDreamNotes(batch)) throw new Error('notUsed is only for Dreaming Notes.')
+    if (hasDreamNotes(batch)) batch.noteReviews = reviews(batch, notUsedNotes.optional().parse(work?.notUsed))
     // A proposed success can still fail audit or be interrupted. Retain its
     // pending items until verified completion, including across restart.
     if (!success && pending?.length) batch.encapsulationPending = pending
@@ -448,6 +529,7 @@ export class LearningLedger {
     const sessionId = batch.attempts.at(-1)
     if (!sessionId) throw new Error('Learning batch has no execution')
     const success = outcome.status === 'applied' || outcome.status === 'no_change'
+    if (success && batch.unconfirmedWrite) throw new Error(batch.error ?? batch.unconfirmedWrite.code)
     if (success) prepareCheckpoint(batch, true, undefined, batch.encapsulationDispositions)
     this.state.outcomes[sessionId] = outcome
     if (success) {
@@ -486,7 +568,9 @@ export class LearningLedger {
       status: batch.artifacts.length || batch.events.length ? 'partial' : 'blocked',
       summary: error, artifacts: batch.artifacts.length, events: batch.events.length, evaluated: batch.evaluated.length,
     }
-    this.core().recover(id); batch.error = error; delete batch.proposal; delete batch.mediaReview
+    this.core().recover(id)
+    if (!batch.unconfirmedWrite) batch.error = error
+    delete batch.proposal; delete batch.mediaReview
     this.save()
   }
 }

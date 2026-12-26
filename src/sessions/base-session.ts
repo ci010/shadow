@@ -138,7 +138,7 @@ export abstract class BaseSession {
   protected async projectModelHistory(
     signal: AbortSignal,
     legacyQQ: boolean,
-    transientResults?: ReadonlyMap<string, ContentPart[]>,
+    transientResults?: ReadonlyMap<ChatMessage, ContentPart[]>,
     source: readonly ChatMessage[] = this.messages,
     sessionId = this.id,
     nativeVideo = false,
@@ -178,7 +178,7 @@ export abstract class BaseSession {
       let item = message
       if (message.role === 'tool') {
         signal.throwIfAborted()
-        const transient = message.tool_call_id ? transientResults?.get(message.tool_call_id) : undefined
+        const transient = transientResults?.get(message)
         item = transient ? await this.toolOutput.project({ ...message, content: transient }, sessionId, true)
           : await this.toolOutput.project(message, sessionId)
       }
@@ -259,7 +259,7 @@ export abstract class BaseSession {
   protected onUserMessageWrite(_message: ChatMessage, _saved: boolean, _ownerInputId?: string): void {}
   protected onInferenceDispatched(
     _messages: ChatMessage[], _tools: ToolDefinition[], _options: Omit<LLMProviderOptions, 'signal'>,
-    _history: readonly ChatMessage[], _legacyQQ: boolean, _nativeMedia: boolean,
+    _history: readonly ChatMessage[], _legacyQQ: boolean, _nativeMedia: boolean, _foregroundOnly: boolean,
   ): void {}
 
   private readonly staleFollowUpNotices = new WeakMap<SessionMessageInput, SessionMessageInput>()
@@ -687,7 +687,7 @@ export abstract class BaseSession {
         ...(status !== undefined ? { status } : {}),
       } }])
     }
-    const transientResults = new Map<string, ContentPart[]>()
+    const transientResults = new Map<ChatMessage, ContentPart[]>()
     const acceptsMedia = this.acceptsMedia(model)
     const pendingReads = new Map<string, NativeMedia>()
     let videoRounds = 0
@@ -786,11 +786,17 @@ export abstract class BaseSession {
       ))
       // New sources have already been opened. Historical sources are reopened
       // only if the model requests another interval, never to replay old bytes.
-      for (const id of transientResults.keys()) {
-        const source = pendingReads.get(id)
-        if (!source) continue
-        if (canRead && !receiptOnly && this.messages.some(m => m.role === 'tool' && m.tool_call_id === id)) freshMedia.push(source)
-        transientResults.delete(id)
+      let foregroundOnly = false
+      for (const message of transientResults.keys()) {
+        const source = pendingReads.get(message.tool_call_id!)
+        if (!source) {
+          // Non-media transient reads (learning audits) belong to this dispatch
+          // only, never prompt capture, detached reflection or compact prefixes.
+          if (message.name === 'read') foregroundOnly = true
+          continue
+        }
+        if (canRead && !receiptOnly && this.messages.includes(message)) freshMedia.push(source)
+        transientResults.delete(message)
       }
       pendingReads.clear()
       for (const entry of this.pendingWebUploads.splice(0)) {
@@ -845,7 +851,7 @@ export abstract class BaseSession {
             this.bus.emit('session.changed', { sessionId: this.id, metadataOnly: true })
           }
           if (kickoff && i === 0) await kickoff.verifyBeforeInference(signal)
-          const captureId = this.promptCaptures?.capture({
+          const captureId = foregroundOnly ? undefined : this.promptCaptures?.capture({
             projectId: this.state.projectId,
             sessionId: this.id,
             physicalSessionId: this.physicalSessionId,
@@ -894,7 +900,7 @@ export abstract class BaseSession {
             const request = draft ? draft.observe(dispatch) : dispatch()
             // Main handed this exact context to the provider adapter. This is
             // dispatch, not acceptance by the upstream service.
-            this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ, nativeMedia.length > 0)
+            this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ, nativeMedia.length > 0, foregroundOnly)
             return request
           }).catch(error => {
             this.providerFailure = providerFailureKind(error)
@@ -1113,7 +1119,7 @@ export abstract class BaseSession {
     executionContext: ExecutionContext,
     llm: LlmRuntimeConfig,
     signal: AbortSignal,
-    transientResults: Map<string, ContentPart[]>,
+    transientResults: Map<ChatMessage, ContentPart[]>,
     selfCheck = false,
     native?: NativeOperation,
   ): Promise<{ terminal?: string; publication?: string; requestedHandoff?: { reason?: string } }> {
@@ -1145,7 +1151,7 @@ export abstract class BaseSession {
       if (this.trustedLearningTask && call.name === 'learning_result'
         && result === LEARNING_RECEIPT_RECORDED) terminal = result
       if (this.tools.progress && terminal === undefined) {
-        const output = toolResultText(result)
+        const output = transientToolSummary(result) ?? toolResultText(result)
         const failed = (typeof result !== 'string' && !!result.isError) || isToolUncertaintyResult(result)
           || /^(Error:|Error executing |Blocked:|Not executed:|Tool execution aborted:)/.test(output)
           || call.name === 'organization_finish' || call.name === 'learning_result'
@@ -1186,7 +1192,12 @@ export abstract class BaseSession {
         if (publishedCallbacks.has(call.id)) throw new Error('Cannot run deferred tool action after session message persistence failure')
         if (isToolUncertaintyResult(result)) throw new Error('Cannot continue after uncertain tool result persistence failure')
       }
-      if (transientContent) transientResults.set(call.id, transientContent)
+      if (transientContent) {
+        // Persistence stamps a copy. Bind to that exact message, not an ID
+        // that the provider may already have used in a previous turn.
+        const saved = this.messages.findLast(m => m.role === 'tool' && m.tool_call_id === call.id)
+        if (saved) transientResults.set(saved, transientContent)
+      }
       pendingResults.delete(call.id)
       await this.tools.boundary?.beforeOutput(signal)
       this.emitOutbound({

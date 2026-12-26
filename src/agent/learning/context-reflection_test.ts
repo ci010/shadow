@@ -110,7 +110,14 @@ test('disabled, foreign, stale and cancelled work never publishes, including an 
     await active.promise
   } finally { await r.stop() }
   const reopened = f.open()
-  try { assert.equal(all(reopened).pending, 1); assert.equal(all(reopened).cancelled, 1) } finally { await reopened.stop() }
+  try {
+    assert.equal(all(reopened).pending, 1); assert.equal(all(reopened).cancelled, 1)
+    const { markers, attempts } = reopened.audit(() => true)
+    const stale = attempts.find(a => a.outcome === 'stale')!
+    assert.equal(stale.reason, 'marker_replaced')
+    assert.equal(markers.find(m => m.id === stale.markerId)?.status, 'merged')
+    assert.equal(attempts.find(a => a.outcome === 'cancelled')?.reason, 'shutdown')
+  } finally { await reopened.stop() }
 }))
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
@@ -132,6 +139,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       r.mark(f.point(4))
       for (let n = 0; n < 4; n++) { f.tick(); await r.recover(signal) }
       assert.equal(all(r).parked, 1); assert.equal(all(r).failed, 3); assert.equal(f.calls(), 1)
+      const { markers, attempts } = r.audit(() => true)
+      assert.equal(markers.find(m => m.status === 'note')?.recovered, true)
+      const parked = markers.find(m => m.status === 'parked')!
+      assert.equal(parked.failures, 3)
+      assert.equal(attempts.filter(a => a.markerId === parked.id && a.reason === 'source_unavailable').length, 3)
+      r.mark({ ...f.point(5), model: 'other' })
+      assert.equal(r.audit(() => true).markers.find(m => m.id === parked.id)?.status, 'superseded')
     } finally { await r.stop(); store.close?.() }
   }))
 }

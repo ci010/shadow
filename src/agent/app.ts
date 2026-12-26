@@ -102,7 +102,13 @@ export class AgentApp {
     const llm = this.getLlmRuntimeConfig()
     let output: string | null = null
     let failed = false
-    if (input.kind === 'message' && input.policy === 'interactive'
+    // Queue normally treats slash text as a prompt. Never send an explicit rating to the model.
+    if (msg.channel === 'web' && input.kind === 'message' && input.policy === 'queue'
+      && /^\s*\/learn\s+feedback(?:\s|$)/i.test(input.content)) {
+      await this.sessions.prepareCommandSession(sessionId, msg)
+      output = 'Error: /learn feedback cannot be queued. Send it directly in a private owner Web chat.'
+      failed = true
+    } else if (input.kind === 'message' && input.policy === 'interactive'
       && !this.sessions.isManagedConversation(sessionId) && input.content.trimStart().startsWith('/')) {
       await this.sessions.prepareCommandSession(sessionId, msg)
       try {

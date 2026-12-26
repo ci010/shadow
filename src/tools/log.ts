@@ -1,3 +1,4 @@
+import { notifyActive, type ActiveHook } from '../agent/learning/active-audit.ts'
 import { validateLogSummary } from '../agent/log-summary.ts'
 import { join } from 'node:path'
 import { appendFile, mkdir } from 'node:fs/promises'
@@ -59,7 +60,7 @@ export class LogTool implements Tool {
   constructor(private workspace: string, private learningLog?: (
     entry: { who: string; what: string; summary?: string; why?: string; challenge?: string; refs?: string[]; origin?: string },
     key: unknown, context: ExecutionContext,
-  ) => string | undefined) {}
+  ) => string | undefined, private onChange?: ActiveHook) {}
 
   getChatTextDisplay(args: Record<string, unknown>): string {
     return `📋 ${String(args.who ?? '')} — ${String(args.what ?? '')}`
@@ -105,6 +106,9 @@ export class LogTool implements Tool {
 
     await mkdir(logsDir, { recursive: true })
     await appendFile(filePath, JSON.stringify(entry) + '\n')
+    if (context) notifyActive(this.onChange, context, () => ({
+      path: `memory/events/${dateStr}.jsonl`, revision: id, previousRevision: 'missing', eventId: id,
+    }))
 
     return `Recorded log: ${who} — ${what}` +
       (why ? ` (why: ${why})` : '') +

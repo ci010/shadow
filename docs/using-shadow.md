@@ -389,6 +389,8 @@ at two minutes idle or on sleep or compaction. No Note is a valid result.
 check). Its schedule is independent of the reflection switch. See
 [controls, recovery and statistics](context-reflection.md).
 
+For an [audit of a specific change](context-reflection.md#auditing-a-learning-result), ask Shadow in a private owner Web chat to trace a conversation or knowledge page through `v:learning`. Ask for the change ID. To give feedback, send `/learn feedback <changeId> helpful` directly (not queued). Other labels: `wrong`, `not_useful`, `applied`, `clear`. This is a single replaceable report, not an instruction to rewrite or undo the change. `v:stats/learning-value` keeps explicit feedback separate from later opens of the same text.
+
 Learning runs show **Applied**, **No change**, **Partial**, **Blocked**, or
 **Draft only** independently of their execution status. Opening a run shows the
 reason and recorded artifact/event/evaluation counts (artifacts are verified for

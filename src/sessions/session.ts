@@ -184,10 +184,16 @@ export class Session extends BaseSession {
 
   protected override onInferenceDispatched(
     messages: ChatMessage[], tools: ToolDefinition[], options: Omit<LLMProviderOptions, 'signal'>,
-    history: readonly ChatMessage[], legacyQQ: boolean, nativeMedia: boolean,
+    history: readonly ChatMessage[], legacyQQ: boolean, nativeMedia: boolean, foregroundOnly: boolean,
   ): void {
-    // The projected request includes transient tool content that cannot be rebuilt from the log.
-    this.lastInference = { physicalId: this.physicalSessionId, messages, tools, options, history, legacyQQ, nativeMedia }
+    // Compact must rebuild from durable summaries after an audit. Drop this
+    // reflection candidate even if more tools run before the turn completes.
+    if (foregroundOnly) {
+      this.lastInference = undefined
+      this.reflectionInput = undefined
+    } else {
+      this.lastInference = { physicalId: this.physicalSessionId, messages, tools, options, history, legacyQQ, nativeMedia }
+    }
     if (!this.webInputs.size) return
     let changed = false
     for (const message of messages) {

@@ -13,6 +13,10 @@ Coordinators and execution sessions both use it; workers should read it before
 starting a delegated knowledge task, even if the kickoff contains an old
 assumption about storage. It describes existing tools, not new capabilities.
 
+## Audit a learning claim
+
+In a direct private owner Web turn, start with `v:learning/overview` when present. Follow a source session or an artifact through Notes, Dreaming receipts, individual changes and explicit feedback. Audit reads are foreground-only; use returned links, not file labels. Prefer this read-only view over opening live Skills or Wiki pages just to count them. Never infer acceptance from writes or reads; report unknown, excluded, superseded or partial evidence. Only the human may submit `/learn feedback` labels. See `v:stats/learning-value` for separate usage evidence.
+
 ## Names and storage
 
 The built-in Project Wiki is the shared knowledge part of the Project memory

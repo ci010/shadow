@@ -100,3 +100,37 @@ test('only explicit admin Discord retry can reach the scoped callback, never the
   await assert.rejects(dispatcher.dispatch(raw, ctx), /Discord recovery denied/)
   assert.equal(retries, 3)
 })
+
+test('feedback is an exact interactive private Web owner command, not a learning trigger', async () => {
+  const { sessions, started, records } = fakeSessions('.', [{ sessionId: ctx.sessionId, segmentIndex: 0, total: 0 }])
+  Object.assign(sessions, { projectId: 'a' })
+  const id = 'd'.repeat(64)
+  const content = `/learn feedback ${id} helpful`
+  const msg = { ...ctx.msg, senderId: 'web-user', admin: true, platformMessageId: ctx.msg.messageId, content }
+  const dispatcher = new CommandDispatcher()
+  const calls: string[] = []
+  dispatcher.register(createLearnCommand(sessions, async () => assert.fail(), undefined, undefined, undefined,
+    (source, change, rating) => {
+      assert.equal(source.msg, msg)
+      assert.equal(change, id)
+      calls.push(rating)
+      return 'saved'
+    }))
+  assert.match((await dispatcher.dispatch('/learn help', ctx))!, /learn feedback/)
+  for (const patch of [{ isGroup: true }, { channel: 'discord' }, { senderId: 'bot' }, { admin: false },
+    { chatId: 'another' }, { retry: true }, { silent: true }, { delivery: 'queue' as const },
+    { eventMeta: {} }, { channelAdmissionId: 'external' }, { content: '/learn dreaming' }, { platformMessageId: undefined }]) {
+    assert.match((await dispatcher.dispatch(content, { ...ctx, msg: { ...msg, ...patch } }))!, /unavailable/)
+  }
+  for (const command of ['/learn feedback', `${content} private-comment`, content.replace(id, 'short'), content.replace('helpful', 'other')]) {
+    const output = await dispatcher.dispatch(command, { ...ctx, msg: { ...msg, content: command } })
+    assert.match(output!, /^Usage:/)
+    assert.doesNotMatch(output!, /private-comment/)
+  }
+  assert.match(await createLearnCommand(sessions).execute({ ...ctx, msg }, content.slice(7)), /unavailable/)
+  assert.equal(await dispatcher.dispatch(content, { ...ctx, msg }), 'saved')
+  records.get(ctx.sessionId)!.projectId = 'b'
+  assert.match((await dispatcher.dispatch(content, { ...ctx, msg }))!, /unavailable/)
+  assert.deepEqual(calls, ['helpful'])
+  assert.equal(started.length, 0)
+})

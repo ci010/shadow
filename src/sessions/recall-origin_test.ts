@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { recallOrigin } from './recall-origin.ts'
+import { recallOrigin, recallRoot } from './recall-origin.ts'
 import { RecallIndex } from './recall-index.ts'
 import type { SessionState } from './session-store.ts'
 
@@ -30,6 +30,9 @@ test('recall classification uses admitted turn provenance and structured ancestr
   for (const id of ['ordinary', 'schedule-looking-address', 'ordinary-child']) assert.equal(classify(id), 'conversation')
   for (const id of ['learning', 'automation', 'automatic-work', 'fresh', 'child', 'grandchild']) assert.equal(classify(id), 'excluded')
   for (const id of ['missing', 'orphan', 'cycle', 'legacy']) assert.equal(classify(id), 'unknown')
+  assert.equal(recallRoot('ordinary-child', id => states.get(id)), 'ordinary')
+  assert.equal(recallRoot('cycle', id => states.get(id)), undefined)
+  assert.equal(recallRoot('orphan', id => states.get(id)), undefined)
   assert.equal(classify('ordinary', 'event'), 'excluded')
   assert.equal(recallOrigin('ordinary', undefined, id => states.get(id)), 'unknown')
   assert.equal(classify('ordinary', 'session'), 'unknown')

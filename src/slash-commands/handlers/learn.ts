@@ -1,6 +1,7 @@
 import { correctionRequest, type CorrectionRequest } from '../../agent/learning/recovery.ts'
 import type { SessionManager } from '../../sessions/session-manager.ts'
-import type { SlashCommandHandler } from '../index.ts'
+import type { SlashCommandContext, SlashCommandHandler } from '../index.ts'
+import { canRate, feedbackUnavailable, feedbackUsage, parseFeedback, type FeedbackRating } from '../../agent/learning/audit-feedback.ts'
 import type { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
 
 export function createLearnCommand(
@@ -9,6 +10,7 @@ export function createLearnCommand(
   recover?: (request: CorrectionRequest) => void,
   recoveryStatus?: (batchId: string) => unknown,
   retryDiscordReflection?: () => Promise<unknown>,
+  feedback?: (ctx: SlashCommandContext, id: string, rating: FeedbackRating) => string,
 ): SlashCommandHandler {
   const names = ['dreaming', 'encapsulator', 'soul-reflector', 'discord-reflector']
   const usage = `Usage: /learn <${names.join('|')}>`
@@ -19,7 +21,15 @@ export function createLearnCommand(
     name: 'learn',
     description: `Trigger a learning pipeline. ${usage}; /learn recover for bounded correction queue help`,
     adminOnly: true,
-    async execute(_ctx, args): Promise<string> {
+    async execute(ctx, args): Promise<string> {
+      if (/^feedback(?:\s|$)/i.test(args.trim())) {
+        const action = parseFeedback(args)
+        if (!action) return `Usage: ${feedbackUsage}`
+        if (!feedback || !canRate(ctx, action.id, action.rating, sessions.getSessionState(ctx.sessionId), sessions.projectId)) {
+          return feedbackUnavailable
+        }
+        return feedback(ctx, action.id, action.rating)
+      }
       if (args.trim().startsWith('recover-status ')) {
         if (!recoveryStatus) throw new Error('Project correction recovery status is unavailable')
         return JSON.stringify(recoveryStatus(args.trim().slice(15)))
@@ -37,6 +47,7 @@ export function createLearnCommand(
       if (!name || name === 'help') {
         return `${usage}\n/learn dreaming (alias: encapsulator) or /learn soul-reflector.\n` +
           '/learn discord-reflector retries isolated Discord reflection only.\n' +
+          (feedback ? `${feedbackUsage} (private owner Web only; replaces or clears your rating, no comments).\n` : '') +
           'Use /learn recover for bounded correction queue help; /learn recover-status <batchId> for status.'
       }
       if (name === 'discord-reflector') {

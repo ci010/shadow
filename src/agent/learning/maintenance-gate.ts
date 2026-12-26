@@ -104,9 +104,11 @@ export class MaintenanceGate {
     }
   }
   isRetired(path: string): boolean { return this.status().retired.some(selected => this.matches(selected, path)) }
-  isHidden(path: string): boolean {
+  isHidden(path: string): boolean { return this.hiddenInView()(path) }
+  /** Only for synchronous multi-document projections guarded by visibilityRevision/assertView. */
+  hiddenInView() {
     const state = this.status()
-    return state.retired.some(selected => this.matches(selected, path)) || !!(state.operation && state.operation.phase !== 'committed' && state.operation.paths.some(selected => this.matches(selected, path)))
+    return (path: string) => state.retired.some(selected => this.matches(selected, path)) || !!(state.operation && state.operation.phase !== 'committed' && state.operation.paths.some(selected => this.matches(selected, path)))
   }
   assertReadable(path: string) {
     if (this.isHidden(path)) throw new Error('Retired document: use explicit maintenance snapshot history')
