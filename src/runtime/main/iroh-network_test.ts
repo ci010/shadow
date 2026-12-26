@@ -37,7 +37,9 @@ async function start(directory: string, keyStore: ReturnType<typeof store>) {
   const put = (body: unknown, authorization = 'Bearer synthetic') => app.request(route, { method: 'PUT',
     headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   const close = async () => { await network.shutdown(); await cluster.closeNodeConnections() }
-  return { network, put, app, close, invalidated: () => invalidated }
+  // Node runs t.after hooks in registration order. Dispose relay journals
+  // before folderFixture tries to unlink the SQLite files on Windows.
+  return { network, put, app, close, [Symbol.asyncDispose]: close, invalidated: () => invalidated }
 }
 
 test('Iroh is opt-in, rejects delegated writes and invalid origins, persists identity across disable and restart', async t => {
@@ -96,8 +98,7 @@ test('Iroh is opt-in, rejects delegated writes and invalid origins, persists ide
 test('first relay is staged on the live LAN listener and announced only after roster retry and native readiness', { timeout: 15_000 }, async t => {
   const { root } = await folderFixture(t)
   const keys = store()
-  const instance = await start(root, keys)
-  t.after(instance.close)
+  await using instance = await start(root, keys)
   const { network, put } = instance
   assert.equal((await put({ enabled: true })).status, 200)
   const active = network['runtime']!
@@ -193,8 +194,7 @@ test('first relay is staged on the live LAN listener and announced only after ro
 test('pending hot relay survives restart without publishing or advancing past a roster conflict', async t => {
   const { root } = await folderFixture(t)
   const keys = store()
-  const first = await start(root, keys)
-  t.after(first.close)
+  await using first = await start(root, keys)
   assert.equal((await first.put({ enabled: true })).status, 200)
   const { EndpointBuilder, RelayMode } = await import('@number0/iroh')
   const relayUrl = 'https://relay.invalid'
@@ -221,8 +221,7 @@ test('pending hot relay survives restart without publishing or advancing past a 
   t.mock.method(EndpointBuilder.prototype, 'relayMode', function (this: InstanceType<typeof EndpointBuilder>) {
     return mode.call(this, RelayMode.disabled())
   })
-  const restored = await start(root, keys)
-  t.after(restored.close)
+  await using restored = await start(root, keys)
   const listener = restored.network['runtime']!
   t.mock.method(listener.endpoint, 'homeRelayStatus', homeRelayStatus)
   await listener.checking
@@ -242,8 +241,7 @@ test('restored admin credential completes pending relay publication on the exist
   const settings = JSON.parse(await readFile(filename, 'utf8'))
   const relay = { url: 'https://relay.invalid', slot: `iroh-admin-${crypto.randomUUID()}`, pending: true }
   await writeFile(filename, JSON.stringify({ ...settings, relay }))
-  const live = await start(root, keys)
-  t.after(live.close)
+  await using live = await start(root, keys)
   const active = live.network['runtime']!
   assert.equal(live.network.state().relayState, 'error')
   assert.equal(live.network.target()?.relayUrl, undefined)
