@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { Connection, Endpoint } from '@number0/iroh'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 import { parseIrohInvitation, parseIrohTarget, redeemInvitation, type IrohTarget } from './admission.ts'
-import { DATA_ALPN, loadEndpointKey, openDeviceEndpoint, privateHost, SHADOW_ALPN } from './endpoint.ts'
+import { configuredRelay, DATA_ALPN, insertPrivateRelay, loadEndpointKey, openDeviceEndpoint, privateHost,
+  SHADOW_ALPN } from './endpoint.ts'
 import { submitPresentation } from './enrollment.ts'
 import { listenChild } from './transport.ts'
 import { dialDevice } from './discovery.ts'
@@ -123,6 +124,8 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
   let endpoint: Endpoint | undefined
   let connection: Connection | undefined
   let dialing: Promise<Connection> | undefined
+  let lanWatch: AbortController | undefined
+  let onTargetChange: (() => void) | undefined
   async function dial(target: IrohTarget) {
     const deadline = AbortSignal.any([stopped, AbortSignal.timeout(12_000)])
     await endpoint?.close()
@@ -137,7 +140,11 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
         const ep = endpoint
         // An authenticated refresh may have replaced stale port hints since
         // the first dial. This LAN-only check never adopts or writes a route.
-        void watchListener(conn, signal => dialDevice(ep, binding.target, DATA_ALPN, signal), stopped).catch(() => {})
+        lanWatch = new AbortController()
+        void watchListener(conn, signal => dialDevice(ep, binding.target, DATA_ALPN, signal),
+          AbortSignal.any([stopped, lanWatch.signal]), () => {
+            if (connection === conn) onTargetChange?.()
+          }).catch(() => { /* Connection closed, or an older Main. */ })
       }
       connection = conn
       return conn
@@ -188,17 +195,28 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
           const deadline = AbortSignal.any([epoch, AbortSignal.timeout(12_000)])
           const token = await grant(deadline)
           if (!token || deadline.aborted) return
-          await refreshTarget(token, deadline)
+          const active = endpoint
+          const target = await refreshTarget(token, deadline)
+          // Saving first keeps the route available on restart. If the native
+          // update fails, retry even when the next response is identical.
+          if (supervised && active && active === endpoint && !deadline.aborted && target.relayUrl && !configuredRelay(active)) {
+            await insertPrivateRelay(active, target.relayUrl)
+            if (active === endpoint) lanWatch?.abort()
+          }
         })().catch(() => {
           if (!epoch.aborted) console.warn('[child] Iroh address refresh failed; retaining last known Main target')
         }).finally(() => { refresh = undefined })
         return refresh
       }
+      // Don't lose the edge if a request sampled the old route just before
+      // Main published its relay. Only one notification is read per connection.
+      onTargetChange = () => { if (refresh) void refresh.then(poll); else void poll() }
       // A previous epoch's aborted fetch must settle before polling again.
       timer = setInterval(poll, 60_000).unref()
       return refresh ? refresh.then(poll) : poll()
     },
     offline() {
+      onTargetChange = undefined
       online?.abort()
       online = undefined
       clearInterval(timer)

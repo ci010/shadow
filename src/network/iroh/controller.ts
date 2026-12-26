@@ -6,7 +6,7 @@ import { encodeInvitation, hashTicket, RelayRevisionConflict, type relayAdmin } 
 interface DeviceOptions {
   mainId: string
   addresses: () => string[]
-  relay?: { admin: ReturnType<typeof relayAdmin>; dbPath: string }
+  relay?: { admin: ReturnType<typeof relayAdmin>; dbPath: string; advertised?: () => boolean }
 }
 
 export function createDeviceController(options: DeviceOptions) {
@@ -16,10 +16,11 @@ export function createDeviceController(options: DeviceOptions) {
 /** One writer per private relay. The durable Shadow registry is authoritative;
  * the small journal tracks monotonically numbered deliveries, not node approvals. */
 export class DeviceController {
-  private readonly db?: DatabaseSync
+  private db?: DatabaseSync
   private readonly mainId: string
   private readonly addresses?: () => string[]
-  private readonly admin?: ReturnType<typeof relayAdmin>
+  private admin?: ReturnType<typeof relayAdmin>
+  private advertised?: () => boolean
   private readonly requests = new WeakMap<Request, string>()
   private readonly connections = new Map<Connection, string>()
   private readonly abort = new AbortController()
@@ -41,17 +42,35 @@ export class DeviceController {
     if (!/^[a-f0-9]{64}$/.test(mainId)) throw new Error('Invalid Main endpoint ID')
     this.mainId = mainId
     this.addresses = addresses
-    if (!relay) return
-    this.admin = relay.admin
-    this.db = new DatabaseSync(relay.dbPath)
+    if (relay) this.prepareRelay(relay).commit()
+  }
+
+  /** Stage without scheduling deliveries: inventory changes must still revoke
+   * tracked connections, but cannot write the roster before settings commit. */
+  prepareRelay(relay: NonNullable<DeviceOptions['relay']>) {
+    if (this.db || this.abort.signal.aborted) throw new Error('Relay already configured or closed')
+    const db = new DatabaseSync(relay.dbPath)
     try {
-      this.db.exec(`CREATE TABLE IF NOT EXISTS relay_state (
+      db.exec(`CREATE TABLE IF NOT EXISTS relay_state (
         id INTEGER PRIMARY KEY CHECK (id=1), main TEXT NOT NULL, revision INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS issued (
           hash TEXT PRIMARY KEY, offer TEXT NOT NULL, discard_after INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0);`)
-      this.db.prepare('INSERT OR IGNORE INTO relay_state VALUES(1,?,0)').run(mainId)
-      if (this.db.prepare('SELECT main FROM relay_state').get()?.main !== mainId) throw new Error('Relay journal belongs to a different Main')
-    } catch (error) { this.db.close(); throw error }
+      db.prepare('INSERT OR IGNORE INTO relay_state VALUES(1,?,0)').run(this.mainId)
+      if (db.prepare('SELECT main FROM relay_state').get()?.main !== this.mainId) throw new Error('Relay journal belongs to a different Main')
+    } catch (error) { db.close(); throw error }
+    return {
+      commit: () => {
+        if (this.db || !db.isOpen || this.abort.signal.aborted) throw new Error('Invalid relay transaction')
+        this.db = db
+        this.admin = relay.admin
+        this.advertised = relay.advertised
+      },
+      discard: () => { if (this.db !== db && db.isOpen) db.close() },
+    }
+  }
+
+  get rosterReady() {
+    return !!this.synced && !this.failure && !this.conflict && !this.retirement && !this.abort.signal.aborted
   }
 
   readonly pairing: NonNullable<MainClusterOptions['irohPairing']> = {
@@ -62,7 +81,7 @@ export class DeviceController {
       if (!this.cluster || this.suspended) throw new Error('Device controller is not available')
       const addresses = this.addresses?.() ?? []
       const local = () => encodeInvitation(offer, { kind: 'iroh', endpointId: this.mainId, addresses })
-      if (!this.db || !this.admin || this.retirement || this.conflict || !this.synced || this.failure) {
+      if (!this.db || !this.admin || !this.rosterReady || this.advertised?.() === false) {
         if (!addresses.length) throw new Error('Relay is offline and no LAN address is available')
         return local()
       }

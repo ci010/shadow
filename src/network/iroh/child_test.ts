@@ -11,7 +11,8 @@ import { startProductionChildRuntime } from '../../runtime/production-child.ts'
 import { deriveRuntimePaths } from '../../runtime/runtime-cli.ts'
 import { withTempWorkspace } from '../../testing/workspace.ts'
 import { childLanHost, openChildBridge } from './child.ts'
-import { DATA_ALPN, localAddresses, openLoopbackEndpointForTest, SHADOW_ALPN } from './endpoint.ts'
+import { configuredRelay, DATA_ALPN, loadEndpointKey, localAddresses, openLoopbackEndpointForTest, SHADOW_ALPN } from './endpoint.ts'
+import { announceListener, listenerMarker, notifyTargetChange } from './restart.ts'
 import { serveApproved } from './transport.ts'
 
 test('LAN binding prefers the matching private subnet over an unrelated VPN', () => {
@@ -184,5 +185,69 @@ test('Iroh Child: stable identities across recovery, isolated origin, shared dat
     keys.clear()
     await assert.rejects(openChildBridge(child, t.signal), /Missing paired iroh endpoint key/)
     assert.equal(keys.size, 0)
+  })
+})
+
+// Real QUIC and authorized HTTP route refresh; no external TLS or relay traffic.
+test('a live Child learns the first private relay without redialing, even during an older target read', { timeout: 12_000 }, async t => {
+  const { Endpoint, SecretKey } = await import('@number0/iroh')
+  const main = await openLoopbackEndpointForTest({ secretKey: randomBytes(32), accept: true })
+  t.after(() => main.close())
+  const endpointId = main.id().toString()
+  const target = { kind: 'iroh', endpointId, addresses: localAddresses(main) }
+  const relayUrl = 'https://relay.invalid'
+  const keys = new Map<string, Uint8Array>()
+  const keyStore = { providerId: 'test', async load(k: string) { return keys.get(k) ?? null },
+    async save(k: string, v: Uint8Array) { keys.set(k, v) } }
+  const peerId = SecretKey.fromBytes(await loadEndpointKey(keyStore, 'child:child', true, t.signal)).public().toString()
+  const inserted = Promise.withResolvers<InstanceType<typeof Endpoint>>()
+  const insert = t.mock.method(Endpoint.prototype, 'insertRelay', async function (this: InstanceType<typeof Endpoint>) {
+    inserted.resolve(this)
+  })
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  let reads = 0
+  const backend = createServer(async (req, res) => {
+    if (req.url !== '/nodes/v1/iroh/target') { res.end('original workspace'); return }
+    assert.equal(req.headers.authorization, 'ShadowDevice synthetic')
+    const reply = ++reads === 1 ? target : { ...target, relayUrl }
+    if (reads === 1) { started.resolve(); await release.promise }
+    res.end(JSON.stringify(reply))
+  }).listen(0, '127.0.0.1')
+  t.after(() => { backend.closeAllConnections(); backend.close() })
+  await once(backend, 'listening')
+  const address = backend.address()
+  assert(address && typeof address === 'object')
+  await withTempWorkspace(async dataDir => {
+    const file = join(dataDir, 'iroh-target.v1.json')
+    const initial = { version: 1, nodeId: 'child', peerId, target }
+    await writeFile(file, JSON.stringify(initial))
+    const bridge = await openChildBridge({ dataDir, keyStore, localNodeId: 'child', mainEndpoint: `iroh://${endpointId}` },
+      t.signal, { supervised: true })
+    const serving = (async () => {
+      const incoming = await main.acceptNext()
+      assert(incoming)
+      const conn = await (await incoming.accept()).connect()
+      assert.equal(conn.remoteId().toString(), peerId)
+      await announceListener(conn, listenerMarker())
+      void started.promise.then(() => { notifyTargetChange(conn); release.resolve() })
+      await serveApproved(conn, async () => {
+        const socket = createConnection({ host: '127.0.0.1', port: address.port, allowHalfOpen: true })
+        await once(socket, 'connect')
+        return socket
+      })
+    })()
+    try {
+      await bridge.connect()
+      await bridge.online(async () => 'synthetic')
+      const endpoint = await inserted.promise
+      // The mock resolves inside insertRelay, before its caller commits the map.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.equal(configuredRelay(endpoint), relayUrl)
+      assert.deepEqual(insert.mock.calls[0].arguments, [{ url: relayUrl + '/', quicPort: 7842 }])
+      assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...initial, target: { ...target, relayUrl } })
+      assert.equal(await (await fetch(bridge.apiBase, { signal: t.signal })).text(), 'original workspace')
+      assert.equal(reads, 2)
+      assert.equal(insert.mock.callCount(), 1)
+    } finally { release.resolve(); await bridge.close(); await serving }
   })
 })

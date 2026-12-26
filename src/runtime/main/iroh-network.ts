@@ -15,9 +15,12 @@ import type { GatewayPlugin } from '../../gateway/types.ts'
 import { hashTicket, redeemRelayTicket, relayAdmin, relayOrigin, type IrohTarget } from '../../network/iroh/admission.ts'
 import { createDeviceController, type DeviceController } from '../../network/iroh/controller.ts'
 import { startDiscovery } from '../../network/iroh/discovery.ts'
-import { DATA_ALPN, lanHost, loadEndpointKey, localAddresses, openDeviceEndpoint, SHADOW_ALPN } from '../../network/iroh/endpoint.ts'
+import {
+  configuredRelay, DATA_ALPN, insertPrivateRelay, lanHost, loadEndpointKey, localAddresses,
+  openDeviceEndpoint, removePrivateRelay, SHADOW_ALPN,
+} from '../../network/iroh/endpoint.ts'
 import { receivePresentation } from '../../network/iroh/enrollment.ts'
-import { announceListener, listenerMarker } from '../../network/iroh/restart.ts'
+import { announceListener, listenerMarker, notifyTargetChange } from '../../network/iroh/restart.ts'
 import { serveApproved } from '../../network/iroh/transport.ts'
 import type { MainRuntimeOptions } from './contracts.ts'
 
@@ -27,7 +30,7 @@ interface Settings {
   slot: string
   id: string
   port: number
-  relay?: { url: string; slot: string }
+  relay?: { url: string; slot: string; pending?: true }
 }
 interface Options {
   app: Hono
@@ -47,7 +50,7 @@ interface Runtime {
   stopDiscovery: () => void
   host?: string
   relayBound: boolean
-  relayError: boolean
+  lanBound: boolean
   checking?: Promise<void>
   linkLost?: boolean
   changing?: boolean
@@ -75,7 +78,7 @@ function parseConfig(config: Settings) {
     !config.slot.startsWith('iroh-main-') || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 ||
     Object.keys(config).some(k => !['version','enabled','slot','id','port','relay'].includes(k))) throw new Error('Invalid private device settings')
   if (config.relay !== undefined && (!config.relay || !slotPattern.test(config.relay.slot) ||
-    !config.relay.slot.startsWith('iroh-admin-') || Object.keys(config.relay).length !== 2 ||
+    !config.relay.slot.startsWith('iroh-admin-') || Object.keys(config.relay).length !== (config.relay.pending === true ? 3 : 2) ||
     relayOrigin(config.relay.url) !== config.relay.url)) throw new Error('Invalid relay reference')
   return config
 }
@@ -180,7 +183,10 @@ export class MainIrohNetwork {
       try { await file.writeFile(JSON.stringify(settings)); await file.sync() } finally { await file.close() }
       await rename(tmp, this.file)
       this.settings = settings
-    } finally { await rm(tmp, { force: true }) }
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {})
+      throw error
+    }
   }
 
   /** Reserve the whole restore, including the initial file read, in the same
@@ -226,11 +232,20 @@ export class MainIrohNetwork {
     const recovery = this.recovery
     if (!active && (!recovery || Date.now() < recovery.due)) return
     const host = this.options.overrides?.host ?? lanHost()
-    if (!host && !active?.relayBound && !this.suspended) {
+    if (active && settings.relay?.pending && !active.checking) {
+      void this.serial(() => this.publishRelay(active)).catch(() => { /* Retry next refresh. */ })
+    } else if (active && !active.relayBound && configuredRelay(active.endpoint)) {
+      // A failed rollback must not leave an uncommitted relay attached.
+      void this.serial(async () => {
+        const url = configuredRelay(active.endpoint)
+        if (url && active === this.runtime && !active.relayBound) await removePrivateRelay(active.endpoint, url)
+      }).catch(() => { /* Retry next refresh. */ })
+    }
+    if (!host && (!active || active.lanBound) && !this.suspended) {
       if (active) active.linkLost = true
       return
     }
-    if (active && (active.relayBound || active.host === host)) {
+    if (active && (!active.lanBound || active.host === host)) {
       if (host !== active.host) {
         active.host = host
         active.linkLost = true
@@ -283,9 +298,60 @@ export class MainIrohNetwork {
 
   private sync(active: Runtime) {
     this.lastSync = Date.now()
-    active.checking = active.controller.reconcile().then(() => { active.relayError = false }, () => {
-      active.relayError = true
-    }).finally(() => { active.checking = undefined })
+    // Controller status also reflects its independent backoff/retry loop.
+    active.checking = active.controller.reconcile().catch(() => {}).finally(() => { active.checking = undefined })
+  }
+
+  private async loadRelay(relay: NonNullable<Settings['relay']>, signal: AbortSignal) {
+    const token = await this.store().load(relay.slot, signal)
+    if (!token) throw new Error('Relay credential unavailable')
+    const hash = createHash('sha256').update(relay.url).digest('hex')
+    return { dbPath: join(this.options.directory, `iroh-${hash}.sqlite`),
+      admin: relayAdmin(relay.url, Buffer.from(token).toString()), advertised: () => !this.settings?.relay?.pending }
+  }
+
+  // Persist the publication boundary. A restart during an ambiguous first sync
+  // must not advertise a route, nor should later outages erase a published one.
+  private async publishRelay(active: Runtime) {
+    const settings = this.settings
+    if (this.stopped || this.runtime !== active || !settings?.relay?.pending || !active.controller.rosterReady) return
+    const { url, slot } = settings.relay
+    const status = active.endpoint.homeRelayStatus().find(s => new URL(s.url).origin === url)
+    if (!status?.isConnected || !configuredRelay(active.endpoint)) {
+      // Native admission can race the first roster. Retry an explicit denial
+      // after sync; otherwise leave the SDK's normal reconnect loop alone.
+      if (status?.authDeniedReason != null) await removePrivateRelay(active.endpoint, url)
+      if (!configuredRelay(active.endpoint)) await insertPrivateRelay(active.endpoint, url)
+      return
+    }
+    await this.save({ ...settings, relay: { url, slot } })
+    if (!this.stopped) for (const conn of this.peers.keys()) notifyTargetChange(conn)
+  }
+
+  private async addRelay(active: Runtime, settings: Settings, relay: NonNullable<Settings['relay']>) {
+    const signal = this.activationSignal()
+    const staged = active.controller.prepareRelay(await this.loadRelay(relay, signal))
+    try {
+      signal.throwIfAborted()
+      await insertPrivateRelay(active.endpoint, relay.url)
+      signal.throwIfAborted()
+      // A route published before a temporary key-store failure stays published.
+      const alreadyPublished = settings.relay?.url === relay.url && !settings.relay.pending
+      if (settings.relay !== relay) {
+        await this.save({ ...settings, relay: alreadyPublished ? relay : { ...relay, pending: true } })
+      }
+    } catch (error) {
+      staged.discard()
+      await removePrivateRelay(active.endpoint, relay.url)
+      throw error
+    }
+    // Commit on the same controller before the very first roster delivery.
+    staged.commit()
+    active.relayBound = true
+    if (this.stopped) return
+    this.sync(active)
+    await active.checking
+    await this.publishRelay(active)
   }
 
   private async activate(settings: Settings, requireRelay = false) {
@@ -302,11 +368,7 @@ export class MainIrohNetwork {
     let relay: Relay
     if (settings.relay) {
       try {
-        const token = await store.load(settings.relay.slot, signal)
-        if (!token) throw new Error('Relay credential unavailable')
-        const hash = createHash('sha256').update(settings.relay.url).digest('hex')
-        relay = { dbPath: join(this.options.directory, `iroh-${hash}.sqlite`),
-          admin: relayAdmin(settings.relay.url, Buffer.from(token).toString()) }
+        relay = await this.loadRelay(settings.relay, signal)
       } catch {
         if (requireRelay) throw new Error('New relay credential unavailable')
       }
@@ -335,7 +397,8 @@ export class MainIrohNetwork {
     const lifetime = new AbortController()
     const host = this.options.overrides?.host
     const attemptedHost = host ?? lanHost()
-    const relayError = !!settings.relay && !relayBound
+    // A relay inserted later does not change the socket's fixed LAN bind.
+    const lanBound = !relayBound
     const addresses = () => this.runtime ? localAddresses(this.runtime.endpoint) : []
     const bind = (port: number) => openDeviceEndpoint({ secretKey, accept: true, host, port, relayUrl: relayBound ? settings.relay?.url : undefined, signal })
     // The N-API handle can retain its UDP port after close until the wrapper
@@ -377,7 +440,7 @@ export class MainIrohNetwork {
       // new controller, submit a roster or publish a listener after cancellation.
       this.lifetime.signal.throwIfAborted()
       this.recovering?.signal.throwIfAborted()
-      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: attemptedHost, relayBound, relayError }
+      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: attemptedHost, relayBound, lanBound }
       if (!existing) controller.attach(this.cluster!)
       this.suspended = undefined
       this.runtime = active
@@ -498,10 +561,29 @@ export class MainIrohNetwork {
   private async configure(input: unknown) {
     if (this.stopped || !this.cluster || this.invalid) throw new Error('Private device settings unavailable')
     const previous = this.settings
-    const { enabled, url, token } = update(input, previous)
+    const { enabled, url, token: supplied } = update(input, previous)
     if (!enabled && !previous) return
+    // A retry after a lost settings response is not credential rotation. Only
+    // consult the protected store for an explicit resubmission, not on ticks.
+    let token = supplied
+    if (enabled && previous?.enabled && previous.relay && previous.relay.url === url && this.runtime) {
+      if (token && this.runtime.relayBound) {
+        const saved = await this.store().load(previous.relay.slot, this.activationSignal())
+        if (!saved) throw new Error('Relay credential unavailable')
+        if (Buffer.from(saved).equals(Buffer.from(token))) token = undefined
+      }
+      if (!token && !this.runtime.relayBound) {
+        // The listener started as LAN-only while the relay key was unavailable.
+        return this.addRelay(this.runtime, previous, previous.relay)
+      }
+    }
     if (previous && !token && previous.enabled === enabled && previous.relay?.url === url && !this.failed &&
-        ((!enabled && !this.runtime) || (enabled && this.runtime && !this.runtime.relayError))) {
+        ((!enabled && !this.runtime) || (enabled && this.runtime && (!url || this.runtime.relayBound)))) {
+      if (enabled && this.runtime && url) {
+        if (this.runtime.controller.status === 'retrying' && !this.runtime.checking) this.sync(this.runtime)
+        await this.runtime.checking
+        await this.publishRelay(this.runtime)
+      }
       // Retry a failed withdrawal in place. Never reopen a conflicted journal
       // or reload credentials just because the owner repeats Disable.
       if (!enabled && this.suspended?.status === 'retrying') await this.suspended.reconcile().catch(() => {})
@@ -513,12 +595,16 @@ export class MainIrohNetwork {
       await this.probe(url, token)
       const secretSlot = id('admin')
       await this.store().save(secretSlot, Buffer.from(token), AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(12_000)]))
-      relay = { slot: secretSlot, url }
+      relay = { slot: secretSlot, url, ...(previous?.relay?.url === url && previous.relay.pending && { pending: true }) }
+      if (enabled && previous?.enabled && this.runtime && !this.runtime.relayBound &&
+        (!previous.relay || previous.relay.url === url)) {
+        return this.addRelay(this.runtime, previous, relay)
+      }
     } else if (!url) relay = undefined
     const next: Settings = { version: 1, enabled, slot, id: previous?.id ?? '', port: previous?.port ?? 0, ...(relay && { relay }) }
     if (previous?.relay && previous.relay.url !== url) {
       const controller = this.runtime?.controller ?? this.suspended
-      if (!controller || this.runtime?.relayError) throw new Error('Restore relay connectivity first')
+      if (!controller || (this.runtime && !this.runtime.relayBound)) throw new Error('Restore relay connectivity first')
       await controller.retireRelay()
     }
     try {
@@ -540,7 +626,7 @@ export class MainIrohNetwork {
   target(): IrohTarget | undefined {
     const active = this.runtime
     if (!active) return
-    const relayUrl = this.settings?.relay?.url
+    const relayUrl = this.settings?.relay?.pending ? undefined : this.settings?.relay?.url
     return { kind: 'iroh', endpointId: active.endpoint.id().toString(), addresses: localAddresses(active.endpoint),
       // An outage is not a configuration change: never erase an offline Child's only route back.
       ...(relayUrl && { relayUrl }) }
@@ -554,8 +640,8 @@ export class MainIrohNetwork {
       peers[nodeId] = { path: path?.isIp ? 'direct' : path?.isRelay ? 'relay' : 'connecting', rttMs: path?.rttMs }
     }
     const relay = this.settings?.relay
-    const online = active?.endpoint.homeRelayStatus().some(s => s.isConnected)
-    const failed = active?.relayError || ['conflict', 'retrying'].includes((active?.controller ?? this.suspended)?.status ?? '')
+    const online = !relay?.pending && active?.endpoint.homeRelayStatus().some(s => s.isConnected)
+    const failed = (relay && active && !active.relayBound) || ['conflict', 'retrying'].includes((active?.controller ?? this.suspended)?.status ?? '')
     const state = this.stopped ? 'disabled' : this.starting ? 'starting' : active ? 'listening'
       : this.invalid || this.failed ? 'error' : 'disabled'
     return { enabled: !!this.settings?.enabled, state,

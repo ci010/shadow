@@ -93,6 +93,172 @@ test('Iroh is opt-in, rejects delegated writes and invalid origins, persists ide
   await missing.close()
 })
 
+test('first relay is staged on the live LAN listener and announced only after roster retry and native readiness', { timeout: 15_000 }, async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const instance = await start(root, keys)
+  t.after(instance.close)
+  const { network, put } = instance
+  assert.equal((await put({ enabled: true })).status, 200)
+  const active = network['runtime']!
+  const { endpoint, gateway, controller } = active
+  const lan = network.target()!
+  const relayUrl = 'https://relay.invalid'
+  const request = { enabled: true, relayUrl, adminToken: 'synthetic'.repeat(5) }
+  const filename = join(root, 'iroh-network.v1.json')
+  const connected = [{ url: relayUrl + '/', isConnected: true }]
+  const { EndpointBuilder } = await import('@number0/iroh')
+  const closed = t.mock.fn(async () => {})
+  // Exercise check/reserve/redeem/cancel but never bind a real relay endpoint.
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => ({ online: async () => {}, homeRelayStatus: () => connected, close: closed }))
+  const insert = t.mock.method(endpoint, 'insertRelay', async () => {})
+  const remove = t.mock.method(endpoint, 'removeRelay', async () => true)
+  let online = false
+  const status = t.mock.method(endpoint, 'homeRelayStatus', () => online ? connected : [])
+  let probeFails = true
+  const revisions: number[] = []
+  const persisted: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (probeFails) throw new Error('Synthetic probe failure')
+    if (url.endsWith('/sync')) {
+      revisions.push(JSON.parse(String(init.body)).revision)
+      persisted.push(await readFile(filename, 'utf8'))
+      if (revisions.length === 1) throw new Error('lost sync response')
+    }
+    return Response.json({ ok: true })
+  })
+  const node = { nodeId: 'child', irohEndpointId: 'a'.repeat(64), state: 'approved' }
+  const nodes = t.mock.method(network['cluster']!.registry, 'listNodes', () => [node])
+  const close = t.mock.fn()
+  const openUni = t.mock.fn(async () => ({ writeAll: async () => {}, finish: async () => {} }))
+  const conn = { remoteId: () => node.irohEndpointId, closed: () => new Promise(() => {}), close, paths: () => [], openUni } as unknown as import('@number0/iroh').Connection
+  controller.trackApproved(conn, node.nodeId)
+  network['peers'].set(conn, node.nodeId)
+  assert.equal((await put(request)).status, 503)
+  assert.equal(insert.mock.callCount(), 0)
+  probeFails = false
+  t.mock.method(network, 'save' as never, async () => { throw new Error('disk full') }, { times: 1 })
+  assert.equal((await put(request)).status, 503)
+  assert.deepEqual(remove.mock.calls[0].arguments, [relayUrl + '/'])
+  assert.equal(revisions.length, 0)
+  assert.deepEqual(network.target(), lan)
+  assert.equal((await put(request)).status, 200)
+  assert.equal(closed.mock.callCount(), 2)
+  assert.equal(network.state().relayState, 'error')
+  assert.deepEqual(revisions, [1])
+  assert.equal(JSON.parse(persisted[0]).relay.pending, true)
+  assert(!persisted[0].includes(request.adminToken))
+  assert.deepEqual(network.target(), lan)
+  assert.equal(openUni.mock.callCount(), 0)
+  // The controller owns backoff. A successful autonomous retry must clear
+  // the error without another PUT, but not publish an unconnected route.
+  while (controller.status !== 'idle') await delay(10, undefined, { signal: t.signal })
+  assert.deepEqual(revisions, [1, 2])
+  assert.equal(network.state().relayState, 'connecting')
+  status.mock.mockImplementationOnce(() => [{ url: relayUrl, isConnected: false, authDeniedReason: 'not yet admitted' }])
+  network['refresh']()
+  await network['operation']
+  assert.equal(remove.mock.callCount(), 2)
+  assert.equal(insert.mock.callCount(), 3)
+  assert.deepEqual(network.target(), lan)
+  const offer = await instance.app.request('/pair/v2/offers', { method: 'POST', headers: { authorization: 'Bearer synthetic' } })
+  assert.deepEqual(parseIrohInvitation((await offer.json()).invitation).transport, lan)
+  online = true
+  network['refresh']()
+  await network['operation']
+  assert.equal(network.state().relayState, 'online')
+  assert.deepEqual(network.target(), { ...lan, relayUrl })
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).relay.pending, undefined)
+  // Retrying a successful PUT must not repeat the probe or rebuild the listener.
+  t.mock.method(keys, 'load', async () => null, { times: 1 })
+  assert.equal((await put(request)).status, 503)
+  assert.equal((await put(request)).status, 200)
+  assert.equal(closed.mock.callCount(), 2)
+  assert.equal(insert.mock.callCount(), 3)
+  online = false
+  network['refresh']()
+  await network['operation']
+  assert.equal(network.target()?.relayUrl, relayUrl)
+  assert.equal(openUni.mock.callCount(), 1)
+  assert.equal(network['runtime']!.endpoint, endpoint)
+  assert.equal(network['runtime']!.gateway, gateway)
+  assert.equal(network['runtime']!.controller, controller)
+  assert.equal(instance.invalidated(), 0)
+  assert.equal(close.mock.callCount(), 0)
+  nodes.mock.mockImplementation(() => [])
+  await controller.reconcile()
+  assert.equal(close.mock.callCount(), 1)
+})
+
+test('pending hot relay survives restart without publishing or advancing past a roster conflict', async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const first = await start(root, keys)
+  t.after(first.close)
+  assert.equal((await first.put({ enabled: true })).status, 200)
+  const { EndpointBuilder, RelayMode } = await import('@number0/iroh')
+  const relayUrl = 'https://relay.invalid'
+  const homeRelayStatus = () => [{ url: relayUrl, isConnected: true }]
+  const revisions: number[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (!url.endsWith('/sync')) return Response.json({ ok: true })
+    revisions.push(JSON.parse(String(init.body)).revision)
+    return Response.json({ ok: false }, { status: 409 })
+  })
+  const active = first.network['runtime']!
+  t.mock.method(active.endpoint, 'insertRelay', async () => {})
+  t.mock.method(active.endpoint, 'homeRelayStatus', homeRelayStatus)
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => ({ homeRelayStatus, online: async () => {}, close: async () => {} }), { times: 1 })
+  assert.equal((await first.put({ enabled: true, relayUrl, adminToken: 'synthetic'.repeat(5) })).status, 200)
+  assert.equal((await first.put({ enabled: true })).status, 200)
+  assert.equal(first.network.target()?.relayUrl, undefined)
+  assert.equal(active.controller.status, 'conflict')
+  assert.equal(first.invalidated(), 0)
+  assert.deepEqual(revisions, [1])
+  await first.close()
+  // Force the restored listener to stay loopback-only even with saved relay settings.
+  const mode = EndpointBuilder.prototype.relayMode
+  t.mock.method(EndpointBuilder.prototype, 'relayMode', function (this: InstanceType<typeof EndpointBuilder>) {
+    return mode.call(this, RelayMode.disabled())
+  })
+  const restored = await start(root, keys)
+  t.after(restored.close)
+  const listener = restored.network['runtime']!
+  t.mock.method(listener.endpoint, 'homeRelayStatus', homeRelayStatus)
+  await listener.checking
+  restored.network['refresh']()
+  await restored.network['operation']
+  assert.equal(listener.controller.status, 'conflict')
+  assert.equal(restored.network.target()!.relayUrl, undefined)
+  assert.deepEqual(revisions, [1, 1])
+})
+
+test('restored admin credential completes pending relay publication on the existing LAN endpoint', async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const first = await start(root, keys)
+  try { assert.equal((await first.put({ enabled: true })).status, 200) } finally { await first.close() }
+  const filename = join(root, 'iroh-network.v1.json')
+  const settings = JSON.parse(await readFile(filename, 'utf8'))
+  const relay = { url: 'https://relay.invalid', slot: `iroh-admin-${crypto.randomUUID()}`, pending: true }
+  await writeFile(filename, JSON.stringify({ ...settings, relay }))
+  const live = await start(root, keys)
+  t.after(live.close)
+  const active = live.network['runtime']!
+  assert.equal(live.network.state().relayState, 'error')
+  assert.equal(live.network.target()?.relayUrl, undefined)
+  assert.equal((await live.put({ enabled: true })).status, 503)
+  assert.equal(live.invalidated(), 0)
+  t.mock.method(active.endpoint, 'insertRelay', async () => {})
+  t.mock.method(active.endpoint, 'homeRelayStatus', () => [{ url: relay.url, isConnected: true }])
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  await keys.save(relay.slot, Buffer.from('synthetic'.repeat(5)))
+  assert.equal((await live.put({ enabled: true })).status, 200)
+  assert.equal(live.network.target()?.relayUrl, relay.url)
+  assert.equal(live.network['runtime'], active)
+  assert.equal(live.invalidated(), 0)
+})
+
 test('fixed-host transient bind and accept failures recover the original endpoint without rereading credentials', { timeout: 15_000 }, async t => {
   const { root } = await folderFixture(t)
   const keys = store()

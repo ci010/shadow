@@ -30,6 +30,27 @@ export function officialRelay(url: URL) {
 const configured = new WeakMap<Endpoint, { relay?: string; host?: string }>()
 export function configuredRelay(ep: Endpoint) { return configured.get(ep)?.relay }
 
+/** Mutate only the relay map. Endpoint identity, sockets and established
+ * direct connections stay in place. Callers serialize changes per endpoint. */
+export async function insertPrivateRelay(ep: Endpoint, origin: string) {
+  const state = configured.get(ep)
+  const url = URL.parse(origin)
+  if (!state || ep.isClosed() || !url || url.protocol !== 'https:' || url.origin !== origin || url.port || officialRelay(url)) {
+    throw new TypeError('Expected an open endpoint and a private HTTPS relay origin')
+  }
+  if (state.relay === origin) return
+  if (state.relay) throw new Error('Remove the previous relay before attaching a new one')
+  await ep.insertRelay({ url: url.href, quicPort: 7842 })
+  state.relay = origin
+}
+
+export async function removePrivateRelay(ep: Endpoint, origin: string) {
+  const state = configured.get(ep)
+  if (!state?.relay || state.relay !== origin) return
+  await ep.removeRelay(new URL(origin).href)
+  state.relay = undefined
+}
+
 export function localAddresses(ep: Endpoint): string[] {
   const host = configured.get(ep)?.host
   return ep.addr().directAddresses().filter(a => privateAddress(a) &&
