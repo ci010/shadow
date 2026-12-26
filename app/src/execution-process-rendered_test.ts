@@ -53,8 +53,14 @@ test('execution process renders ordered reasoning, preserves manual choices and 
             if(failed) next[2].content='Error: file missing';
             state.batch=groupToolActivity(next).get(0);
           };
+          window.__callbacks = () => {
+            state.batch=groupToolActivity(['completed','failed: check'].map((status,i)=>({
+              role:'user',isSystemEvent:true,content:'command output '+i,
+              eventMeta:{type:'background-task-complete',source:'background-task',attrs:{kind:'process',status,title:'LayerFS exec: '+i}}
+            }))).get(0);
+          };
           window.__empty = () => { state.batch={end:1,entries:[],files:0,incomplete:false,usages:[{index:0,usage:{promptTokens:5,completionTokens:1,totalTokens:6}}]} };
-          createApp({setup:()=>()=>h('div', [h(ReasoningItem,{class:'standalone-reasoning',text:'Reason before answer',renderContent:text=>renderAnswerHtml('<section class="answer-card">'+text+'</section>')}),h('article',{class:'answer-fixture'},'Final answer'),h(ToolActivityGroup,{batch:state.batch,running:state.running,defaultOpen:state.running,renderContent:text=>'<p>'+text+'</p>'})])}).use(i18n).mount('#app');`
+          createApp({setup:()=>()=>h('div', [h(ReasoningItem,{class:'standalone-reasoning',text:'Reason before answer',renderContent:text=>renderAnswerHtml('<section class="answer-card">'+text+'</section>')}),h('article',{class:'answer-fixture'},'Final answer'),h(ToolActivityGroup,{key:state.batch.entries[0]?.background?'callbacks':'tools',batch:state.batch,sourceForEvent:()=>({sessionId:'peer',mode:'session',label:'Peer'}),onInspect:id=>window.__source=id,running:state.running,defaultOpen:state.running,renderContent:text=>'<p>'+text+'</p>'})])}).use(i18n).mount('#app');`
       },
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
@@ -112,9 +118,10 @@ test('execution process renders ordered reasoning, preserves manual choices and 
           check(document.querySelector('.tool-arguments').textContent.includes('a.ts'),'arguments expandable');
           check(document.querySelector('.tool-result').textContent.includes('File contents'),'result expandable');
           group().querySelector('summary').click();await wait();
-          window.__update(false,true);await wait();check(group().open,'failure overrides manual close');
+          window.__update(false,true);await wait();check(!group().open,'ordinary tool failure respects manual close');
+          group().querySelector('summary').click();await wait();
           check(group().textContent.includes('Failed'),'failure visible');
-          check(entries()[1].open,'new failure opens its entry');
+          check(entries()[1].open,'failed entry retains manual open');
           entries()[1].querySelector('summary').click();await wait();check(!entries()[1].open,'failed entry can be collapsed');
           window.__update(false,true);await wait();check(!entries()[1].open,'updates retain failed entry collapse');
           group().querySelector('summary').click();await wait();check(!group().open,'failed group can be collapsed');
@@ -122,7 +129,17 @@ test('execution process renders ordered reasoning, preserves manual choices and 
           window.__update(false,true);await wait();check(!group().open,'completion retains failed group collapse');
           group().querySelector('summary').click();await wait();check(group().open,'failed group can be reopened');
           entries()[1].querySelector('summary').click();await wait();check(entries()[1].open,'failed entry can be reopened');
+          group().querySelector('summary').click();await wait();
           window.__empty();await wait();check(!document.querySelector('.tool-activity'),'pure usage has no visible group, even with direct batch prop');
+          window.__callbacks();await wait();
+          check(!group().open && entries().length===2,'consecutive standalone callbacks are one collapsed group');
+          check(group().querySelector('summary .activity-failed') && !group().querySelector('summary').textContent.includes('tool calls'),'failure visible without re-counting tools');
+          check(!group().querySelector('.background-output'),'output stays lazy');
+          group().querySelector('summary').click();await wait();
+          entries()[1].querySelector('summary').click();await wait();
+          check(entries()[1].querySelector('.background-output')?.textContent==='command output 1','output mounted on expansion');
+          entries()[1].querySelector('.background-source button').click();
+          check(window.__source==='peer','source inspection forwarded');
           return 'EXECUTION_PROCESS_RENDER_OK';
         })()\`);
         console.log(result);app.exit(0);

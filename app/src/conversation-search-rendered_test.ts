@@ -26,6 +26,10 @@ test('conversation search and split panes survive cached heavy-history activatio
   const current = [
     { role: 'user', content: '当前消息：中文搜索，特殊符号 .*[b]。', timestamp: '2026-10-01T01:00:00Z' },
     { role: 'assistant', content: 'Current **historical** match. [Open file](note.md)', timestamp: '2026-10-01T01:01:00Z' },
+    { role: 'assistant', tool_calls: [{ id: 'bg', type: 'function', function: { name: 'exec', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'bg', content: 'Started' },
+    { role: 'user', content: '<event type="background-task-complete" source="background-task" kind="process" title="exec: build" status="completed" event-id="done" />build OK' },
+    { role: 'user', timestamp: '2026-10-01T01:02:00Z', content: '<event type="background-task-complete" source="background-task" kind="process" title="remote exec: check" status="failed: 2" event-id="check" />literal **BackgroundNeedle**' },
   ]
   const histories: Record<string, { messages: unknown[]; previousPhysicalId: string | null }> = {
     'web:chat-one': { messages: current, previousPhysicalId: 'physical:middle' },
@@ -148,7 +152,22 @@ test('conversation search and split panes survive cached heavy-history activatio
   const smoke = originalSmoke.replace(geometryMarker, `    const beforeSearch = await execute("JSON.stringify([...document.querySelector('.chat-messages').getClientRects()].map(r=>[r.x,r.y,r.width,r.height]))")
     assert.equal(await key('f', 'ctrlKey:true'), false, 'Ctrl+F is handled, not passed to browser find')
     await wait("!!document.querySelector('.conversation-search')")
-    assert.equal(await execute("JSON.stringify([...document.querySelector('.chat-messages').getClientRects()].map(r=>[r.x,r.y,r.width,r.height]))"), beforeSearch, 'Real chat message geometry stays stable')`)
+    assert.equal(await execute("JSON.stringify([...document.querySelector('.chat-messages').getClientRects()].map(r=>[r.x,r.y,r.width,r.height]))"), beforeSearch, 'Real chat message geometry stays stable')
+    assert.equal(await execute("document.querySelectorAll('.tool-activity').length"), 1)
+    assert.equal(await execute("document.querySelectorAll('.tool-activity .tool-entry').length"), 3)
+    assert.equal(await execute("document.querySelectorAll('.system-event, .background-output, .tool-activity[open]').length"), 0)
+    assert.equal(await execute("!!document.querySelector('.tool-activity-summary .activity-failed')"), true)
+    assert.match(await execute("document.querySelector('.tool-activity-summary').textContent"), /1 tool calls.*Background commands: 2/)
+    await query('BackgroundNeedle')
+    await count('1 / 1')
+    assert.equal(await execute("document.querySelector('[data-event-id=check] .background-output').textContent"), 'literal **BackgroundNeedle**')
+    assert.equal(await execute("document.querySelector('[data-event-id=check] time').dateTime"), '2026-10-01T01:02:00.000Z')
+    assert.equal(await execute("document.querySelector('[data-event-id=check] dl').textContent.includes('failed: 2')"), true)
+    await query('remote exec: check')
+    await count('1 / 1')
+    assert.deepEqual(await highlighted(), ['remote exec: check'])
+    await query('')
+    await wait("!CSS.highlights.has('shadow-conversation-active')")`)
   await build({ stdin: { contents: smoke, loader: 'ts', resolveDir: resolve(root, 'desktop/tests/fixtures') },
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node24', external: ['electron'], logLevel: 'silent' })
   const env: NodeJS.ProcessEnv = { CONVERSATION_SEARCH_URL: url, CONVERSATION_SEARCH_SCREENSHOT_DIR: process.env.CONVERSATION_SEARCH_SCREENSHOT_DIR }

@@ -3289,6 +3289,11 @@ prioritize those waits over running work, without treating blocking calls as
 requests for a reply.
 Initial conversation-history loading uses a pulsing message skeleton, paused
 for inactive panes or hidden documents and static with reduced-motion preferences.
+Background `exec` completions (`background-task-complete` from `background-task`
+with `kind=process`) appear in timeline order in the adjacent **Execution process**
+disclosure, or in a compact group of their own. Failures remain visible while
+collapsed. Expand an entry for its recorded command title, output and event details.
+These are still session events, not additional tool calls or execution intervals.
 Outgoing `message` calls (including `invoke_tool` wrappers) render separately from
 generic tool groups with their content, a recipient-session navigation control,
 and paired receipt details. Queued, silently recorded, failed and unconfirmed

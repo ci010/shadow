@@ -1,3 +1,4 @@
+import type { ChatEventMeta } from './chat-events.ts'
 import { i18n, t } from './i18n.ts'
 import { videoDetails, videoReceipt, videoSummary, type VideoReceipt } from './tool-video.ts'
 import { isRecord } from './folders-sidebar.ts'
@@ -8,6 +9,8 @@ export interface ToolActivityMessage {
   reasoningText?: string
   isError?: boolean
   isSummary?: boolean
+  isSystemEvent?: boolean
+  eventMeta?: ChatEventMeta
   sessionSource?: unknown
   commandReceipt?: unknown
   event?: string
@@ -45,6 +48,7 @@ export interface ToolActivity {
   file?: string
   changes?: LineChanges
   reasoning?: string
+  background?: { meta: ChatEventMeta; timestamp?: string }
   failed: boolean
 }
 
@@ -201,19 +205,36 @@ export function isProcessMessage(message: ToolActivityMessage): boolean {
     && !!(message.reasoningContent || message.reasoningText || message.usage)
 }
 
-/** Prose, events, and inline executions separate tool groups without losing ID pairing. */
+export function backgroundProcess(message: ToolActivityMessage): ChatEventMeta | undefined {
+  const meta = message.eventMeta
+  if (message.role === 'user' && message.isSystemEvent && !message.event && !message.isSummary && !message.commandReceipt
+    && meta?.type === 'background-task-complete' && meta.source === 'background-task' && meta.attrs.kind === 'process') return meta
+}
+
+// Group callbacks for display only. They still interrupt legacy ID-less result pairing.
+function inActivity(message: ToolActivityMessage) {
+  return isProcessMessage(message) || !!backgroundProcess(message)
+}
+
+/** Prose, other events, and inline executions separate tool groups without losing ID pairing. */
 export function groupToolActivity(messages: readonly ToolActivityMessage[], excluded: ReadonlySet<number> = new Set(), breakAfter: ReadonlySet<number> = new Set()): Map<number, ToolActivityBatch> {
   const groups = new Map<number, ToolActivityBatch>()
   const pairs = pairToolResults(messages)
   const pairedResults = new Set(pairs.values())
   for (let index = 0; index < messages.length;) {
-    if (excluded.has(index) || !isProcessMessage(messages[index])) { index++; continue }
+    if (excluded.has(index) || !inActivity(messages[index])) { index++; continue }
     const start = index
     const entries: ToolActivity[] = []
     const usages: NonNullable<ToolActivityBatch['usages']> = []
-    while (index < messages.length && (index === start || !breakAfter.has(index - 1)) && !excluded.has(index) && isProcessMessage(messages[index])) {
+    while (index < messages.length && (index === start || !breakAfter.has(index - 1)) && !excluded.has(index) && inActivity(messages[index])) {
       const message = messages[index]
-      if (!message.event) {
+      const meta = backgroundProcess(message)
+      if (meta) {
+        entries.push({ index, name: 'exec', title: t('Background command'), summary: meta.attrs.title ?? '',
+          icon: 'exec', arguments: '', result: message.content, background: { meta, timestamp: message.timestamp },
+          failed: /^failed\b/i.test(meta.attrs.status ?? '') })
+        index++
+      } else if (!message.event) {
         const reasoning = message.reasoningContent || message.reasoningText
         if (reasoning?.trim()) entries.push({ index, name: '', title: t('Thinking'), summary: '', arguments: '',
           reasoning, usage: message.usage, icon: 'tool', failed: false })
@@ -235,7 +256,7 @@ export function groupToolActivity(messages: readonly ToolActivityMessage[], excl
       }
     }
     // Partial/orphaned intervals cannot establish the group's full wall time.
-    const intervals = entries.filter(entry => entry.reasoning === undefined).map(entry => {
+    const intervals = entries.filter(entry => entry.reasoning === undefined && !entry.background).map(entry => {
       const resultIndex = pairs.get(entry.index)
       const start = timestampMs(messages[entry.index].timestamp)
       const end = resultIndex === undefined ? undefined : timestampMs(messages[resultIndex].timestamp)

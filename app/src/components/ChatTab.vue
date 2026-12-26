@@ -140,7 +140,7 @@
           <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <div v-if="unreadBoundary && !viewingPhysicalId && isReplyAt(msg, unreadBoundary)" class="unread-divider" role="separator" :aria-label="t('Unread replies')">{{ t('Unread replies') }}</div>
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
-            <div v-else-if="automationConversation?.automation.value?.source === 'system' && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
+            <div v-else-if="automationConversation?.automation.value?.source === 'system' && !backgroundProcess(msg) && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
               class="chat-bubble automation-bubble" :class="msg.role === 'user' ? 'chat-user' : 'chat-assistant'" :data-msg-idx="idx"
               role="article" :aria-label="t(msg.role === 'user' ? 'User message' : 'Assistant message')">
               <AutomationPayload class="chat-content" :source="msg.content" :input="msg.role === 'user'" :automation-id="automationConversation?.automation.value?.id" />
@@ -174,10 +174,10 @@
               :anchor="idx" :disclosure="toolDisclosure(historyRowKey({ msg, idx }))"
               :generation-feed="liveGroup(idx, msg) ? generationFeed : undefined"
               :default-open="liveGroup(idx, msg) || latestActiveGroup(idx)"
-              :running="runningGroup(idx)"
+              :running="runningGroup(idx)" :source-for-event="sourceForEvent" @inspect="inspectExecution"
               @open="workbench?.openLinkedFile($event)"
               @interact="clearSelection" />
-            <template v-else-if="msg.event === 'tool_call' || msg.event === 'tool_result' || (!msg.liveView && msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !msg.isError && !msg.isSummary && !msg.sessionSource)" />
+            <template v-else-if="backgroundProcess(msg) || msg.event === 'tool_call' || msg.event === 'tool_result' || (!msg.liveView && msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length && !msg.isError && !msg.isSummary && !msg.sessionSource)" />
             <!-- System event (not a user message) -->
             <ConversationEvent v-else-if="msg.role === 'user' && msg.isSystemEvent && msg.eventMeta"
               :data-msg-idx="idx" :current-session-id="activeSessionId"
@@ -738,7 +738,7 @@ import { useConversationNavigation } from '../composables/useConversationNavigat
 import ToolActivityGroup, { type ToolDisclosure } from './ToolActivityGroup.vue'
 import ReasoningItem from './ReasoningItem.vue'
 import ConversationSummary from './ConversationSummary.vue'
-import { groupToolActivity } from '../tool-activity.ts'
+import { backgroundProcess, groupToolActivity } from '../tool-activity.ts'
 import { toolImages } from '../tool-images.ts'
 import { buildMediaUrl } from '../media-url.ts'
 import { createChatRequestControl, resumeChatRequest, type ChatRequestControl } from '../chat-request-control.ts'
@@ -2097,7 +2097,8 @@ const { after: ioAfter, earlier: ioEarlier, error: ioError } = useIoConversation
 // raw-message tail cut must still be present immediately when it is the latest row.
 // All projections/search/rail keep the complete displayMessages and original idx.
 const historyRows = computed(() => historyPresentationRows(displayMessages.value, {
-  entries: [toolActivity.value, inlineExecutions.value.entries, messageActions.value.entries,
+  groups: toolActivity.value,
+  entries: [inlineExecutions.value.entries, messageActions.value.entries,
     inputQuestions.value.entries, askRounds.value.entries],
   after: [ioAfter.value],
   boundaries: timelineBoundaries.value,
@@ -2174,15 +2175,22 @@ function liveGroup(idx: number, msg: ChatMsg) {
 // Keep the group open between consecutive calls, even while the next step is
 // thinking. Only advertise running while the host is actually executing a call.
 function latestActiveGroup(idx: number) {
+  const batch = toolActivity.value.get(idx)
   return !viewingPhysicalId.value && streaming.value && !streamContent.value && !previewText.value &&
-    toolActivity.value.get(idx)?.end === displayMessages.value.length
+    batch?.end === displayMessages.value.length && batch.entries.some(entry => !entry.background)
 }
 function runningGroup(idx: number) {
   return latestActiveGroup(idx) && sessionStage.value === 'tool'
 }
 async function revealHistoryIndex(index: number, signal?: AbortSignal): Promise<boolean> {
   const row = historyRevealRow(index, allPresentationRows.value, toolActivity.value, new Map())
-  if (row) return await revealHistoryRow(historyRowKey(row), signal)
+  if (row) {
+    if (!await revealHistoryRow(historyRowKey(row), signal)) return false
+    // A nested event needs a layout box before the history rail measures it.
+    const group = messagesContainer.value?.querySelector<HTMLDetailsElement>(`details.tool-activity:has(.tool-entry[data-msg-idx="${index}"])`)
+    if (group) group.open = true
+    return true
+  }
   // Unlinked cards live outside the window.
   return !signal?.aborted && progressiveActive() && !!messagesContainer.value?.querySelector(
     `[data-msg-idx="${index}"], [data-search-message-idx="${index}"]`,
@@ -3423,6 +3431,13 @@ function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
     if (msg.event === 'tool_call' || msg.event === 'tool_result') return []
+    const background = backgroundProcess(msg)
+    if (background) {
+      // ToolPayload displays literal process output, not rendered Markdown.
+      const entry = { segmentId: segment.id, messageIndex, blocks: [background.attrs.title, msg.content].filter(Boolean) }
+      searchMessages.set(entry, segment.messages[messageIndex]!)
+      return [entry]
+    }
     const content = executions.entries.has(messageIndex) ? executions.entries.get(messageIndex)!.output ?? ''
       : actions.entries.get(messageIndex)?.content ?? msg.attachmentBody.text
     const document = new DOMParser().parseFromString(renderMarkdown([msg.reasoningContent || msg.reasoningText, content].filter(Boolean).join('\n\n')), 'text/html')
@@ -3515,8 +3530,8 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
   }
   signal.throwIfAborted()
   const processNode = messagesContainer.value?.querySelector<HTMLElement>(`.tool-entry[data-msg-idx="${renderedIndex}"]`)
-  const wrapper = messagesContainer.value?.querySelector<HTMLElement>(`[data-search-message-idx="${renderedIndex}"]`)
-    ?? processNode?.closest<HTMLElement>('[data-search-message-idx]')
+  const wrapper = processNode?.closest<HTMLElement>('[data-search-message-idx]')
+    ?? messagesContainer.value?.querySelector<HTMLElement>(`[data-search-message-idx="${renderedIndex}"]`)
   if (processNode) {
     for (let parent: HTMLElement | null = processNode; parent && parent !== messagesContainer.value; parent = parent.parentElement) {
       if (parent instanceof HTMLDetailsElement) parent.open = true
@@ -3541,6 +3556,8 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
   paintSearchHighlights(query, range)
   searchTarget = { match, query, timelineKey: messages.value[renderedIndex]?.timelineKey }
   const container = messagesContainer.value!
+  const output = range.startContainer.parentElement?.closest<HTMLElement>('.background-output')
+  if (output) output.scrollTop += range.getBoundingClientRect().top - output.getBoundingClientRect().top - output.clientHeight / 2
   const rect = range.getBoundingClientRect()
   const bounds = container.getBoundingClientRect()
   const available = container.clientHeight - dockHeight.value
@@ -3550,7 +3567,7 @@ async function revealSearchMatch(match: ConversationSearchMatch, query: string, 
   if (scroller) scroller.scrollLeft += rect.left - scroller.getBoundingClientRect().left - 16
 }
 function visibleSearchBlocks(root: HTMLElement) {
-  return Array.from(root.querySelectorAll<HTMLElement>('.prose, .chat-content'))
+  return Array.from(root.querySelectorAll<HTMLElement>('.prose, .chat-content, .background-command, .background-output'))
     .filter(element => !element.parentElement?.closest('.prose, .chat-content'))
     .flatMap(searchTextBlocks)
 }

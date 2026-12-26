@@ -520,6 +520,27 @@ test('legacy host video events stay in raw history but not in chat snapshots or 
   assert.deepEqual(state.messages.map((message: { content: string }) => message.content), ['answer'])
 })
 
+test('live process completions deduplicate by event ID and project like restored history', t => {
+  const state = fixture(t).mount('a').state()
+  state.messages = []
+  const events = ['completed', 'failed: exit 1'].map((status, index) => ({
+    role: 'user', timestamp: '2026-09-20T00:00:00Z', content: [
+      { type: 'text', text: `<event type="background-task-complete" source="background-task" kind="process" title="exec: test" status="${status}" event-id="bg-${index}" />` },
+      { type: 'text', text: `output ${index}` },
+    ],
+  }))
+  const stream = { accumulated: '' }
+  for (const message of [...events, events[1]]) state.applyStreamPayload({ event: 'session_message', message }, stream)
+  assert.equal(state.messages.length, 2)
+  assert.equal(state.historyRows.length, 1)
+  const live = state.toolActivity.get(0)
+  assert.equal(live.entries[1].failed, true)
+  assert.equal(live.entries[0].result, 'output 0')
+  state.messages = state.collapseHistory(events)
+  assert.equal(state.historyRows.length, 1)
+  assert.deepEqual(state.toolActivity.get(0), live)
+})
+
 test('live peer messages render like persisted history without becoming human prompts or assistant output', async t => {
   const f = fixture(t)
   const view = f.mount('a')

@@ -114,7 +114,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
           import SegmentNavigation from '/src/components/SegmentNavigation.vue';
           import ConversationSummary from '/src/components/ConversationSummary.vue';
           import { inlineMessageActions } from '/src/message-actions.ts';
-          import { groupToolActivity } from '/src/tool-activity.ts';
+          import { backgroundProcess, groupToolActivity } from '/src/tool-activity.ts';
           import { messageAttachments } from '/src/message-attachments.ts';
           import { sessionMessageTitle, sessionMessageSourceLabel } from '/src/message-author.ts';
           import { useConversationNavigation } from '/src/composables/useConversationNavigation.ts';
@@ -296,7 +296,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
               const toolActivity = computed(() => groupToolActivity(state.messages, new Set([...messageActions.value.excluded,
                 ...inputQuestions.value.excluded, ...askRounds.value.excluded, ...Object.keys(state.executionFixtures).map(Number), 12])));
               const mountedHistoryRows = computed(() => historyPresentationRows(displayMessages.value, {
-                entries:[inlineExecutions.value.entries, toolActivity.value, messageActions.value.entries, inputQuestions.value.entries, askRounds.value.entries],
+                groups:toolActivity.value, entries:[inlineExecutions.value.entries, messageActions.value.entries, inputQuestions.value.entries, askRounds.value.entries],
                 after:[], boundaries:state.timelineBoundaries,
               }));
               const nav = useConversationNavigation({
@@ -306,7 +306,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
                 sessions:() => sessions, reset(){}, refresh(){}, mounted:() => true, newDraft(){},
               });
               return { ...toRefs(state), t, formatNumber, messageActions, inputQuestions, SessionMessageDisclosure,
-                displayMessages, presentationRows:mountedHistoryRows, toolDisclosure:()=>undefined, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
+                backgroundProcess, displayMessages, presentationRows:mountedHistoryRows, toolDisclosure:()=>undefined, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
                 liveGroup:()=>false, latestActiveGroup:()=>false, runningGroup:()=>false, followUpOptions:msg=>msg.options, chatRouteActive:true,
                 ioAfter:new Map(), expandedThinking:new Set(), setThinkingExpanded(){},
                 askRounds, canEditAskRound:round => round.status === 'waiting-user' && round.requestId === state.inlineAsk?.id,

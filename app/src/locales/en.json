@@ -4177,6 +4177,8 @@
   "The Project was not found. Reopen an existing Project and retry.": "The Project was not found. Reopen an existing Project and retry.",
   "The organization interface was not found. Check the request path, backend version, and proxy routing; this is not a model availability error.": "The organization interface was not found. Check the request path, backend version, and proxy routing; this is not a model availability error.",
   "The model reached its output length limit. Previous results were kept; check the organization output budget or observer model.": "The model reached its output length limit. Previous results were kept; check the organization output budget or observer model.",
+  "Background command": "Background command",
+  "Background commands: {count}": "Background commands: {count}",
   "Execution process · {count} tool calls": "Execution process · {count} tool calls",
   "Execution process": "Execution process",
   "Organization outcome": "Organization outcome",

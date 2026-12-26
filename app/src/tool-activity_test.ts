@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { groupToolActivity, parseLineChanges, toolPayloadPath, type ToolActivityMessage } from './tool-activity.ts'
+import { parseChatEvent, parseLiveSessionMessage } from './chat-events.ts'
+import { historyPresentationRows, historyRevealRow } from './progressive-history.ts'
 import { countLineChanges } from '../../src/tools/line-changes.ts'
 import { formatWriteResult } from '../../src/tools/write-result.ts'
 
@@ -177,4 +179,46 @@ test('duration formatting explicitly marks rough estimates', async () => {
   const { formatToolDuration } = await import('./tool-activity.ts')
   assert.deepEqual([0, 12.7, 999, 1000, 1234, 2400, 60000, 125400].map(formatToolDuration),
     ['≈ 0 ms', '≈ 13 ms', '≈ 999 ms', '≈ 1.0 s', '≈ 1.2 s', '≈ 2.4 s', '≈ 1m 0s', '≈ 2m 5s'])
+})
+
+const processEvent = (title: string, status = 'completed') => ({ role: 'user', timestamp: '2026-10-12T12:34:56Z',
+  content: `<event type="background-task-complete" source="background-task" kind="process" title="${title}" status="${status}" />Error: literal output` })
+
+test('live and persisted process callbacks share adjacent activity without extra calls, durations or virtual rows', () => {
+  const raw = processEvent('remote exec: test', 'failed: exit code 1')
+  const remote = { role: 'user', isSystemEvent: true, ...parseChatEvent(raw)! }
+  assert.deepEqual(parseLiveSessionMessage(raw), remote)
+  const messages = [parseLiveSessionMessage(processEvent('exec: first'))!,
+    { role: 'assistant', ...call('exec', {}), timestamp: '2026-10-12T12:34:51Z', toolCallId: 'test' },
+    { role: 'tool', ...result('started'), timestamp: '2026-10-12T12:34:52Z', toolCallId: 'test' },
+    remote, parseLiveSessionMessage(processEvent('LayerFS exec: last'))!,
+    { role: 'assistant', content: '', reasoningText: 'next' }, { role: 'user', content: 'stop' }, remote]
+  const groups = groupToolActivity(messages)
+  assert.deepEqual([...groups.keys()], [0, 7])
+  const batch = groups.get(0)!
+  assert.deepEqual(batch.entries.map(entry => entry.index), [0, 1, 3, 4, 5])
+  assert.deepEqual(batch.entries.map(entry => entry.failed), [false, false, true, false, false])
+  assert.equal(batch.durationMs, 1000)
+  assert.equal(batch.entries[2].summary, 'remote exec: test')
+  assert.equal(batch.entries[2].result, 'Error: literal output')
+  assert.equal(batch.entries[2].background?.timestamp, raw.timestamp)
+  assert.equal(groups.get(7)?.durationMs, undefined)
+  const rows = historyPresentationRows(messages, { groups, entries: [], after: [], boundaries: new Set() })
+  assert.deepEqual(rows.map(row => row.idx), [0, 6, 7])
+  assert.equal(historyRevealRow(4, rows, groups, new Map())?.idx, 0)
+  assert.deepEqual([...groupToolActivity(messages, new Set([1, 2]), new Set([3])).keys()], [0, 3, 4, 7])
+})
+
+test('matching text, other kinds, sources and event types remain boundaries; no new legacy pairing', () => {
+  const raw = processEvent('exec: command')
+  const callback = parseLiveSessionMessage(raw)!
+  for (const boundary of [raw, { ...callback, isSystemEvent: false }, ...[
+    raw.content.replace('kind="process"', 'kind="task"'), raw.content.replace('source="background-task"', 'source="other"'),
+    raw.content.replace('background-task-complete', 'subagent-complete'),
+  ].map(content => parseLiveSessionMessage({ ...raw, content })!)]) {
+    assert.deepEqual([...groupToolActivity([callback, boundary, callback]).keys()], [0, 2])
+  }
+  const batch = groupToolActivity([call('exec', {}), callback, result('unpaired')]).get(0)!
+  assert.equal(batch.entries[0].result, undefined)
+  assert.equal(batch.entries[2].result, 'unpaired')
 })

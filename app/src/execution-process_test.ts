@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { groupToolActivity, isProcessMessage, type ToolActivityMessage } from './tool-activity.ts'
+import { historyPresentationRows } from './progressive-history.ts'
+import { backgroundProcess, groupToolActivity, isProcessMessage, type ToolActivityMessage } from './tool-activity.ts'
 
 const thinking = (text: string): ToolActivityMessage => ({ role: 'assistant', content: '', reasoningText: text })
 const call: ToolActivityMessage = { role: 'assistant', event: 'tool_call', content: '', toolCallId: 'read-1', toolCall: { name: 'read', arguments: { path: 'a.ts' } } }
@@ -59,11 +60,11 @@ test('actual ChatTab message template emits no empty assistant article and keeps
   const ts = (await import('typescript')).default
   const source = await readFile(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
   const template = parse(source).descriptor.template!.content
-  const start = template.indexOf('<template v-for="(msg, idx) in displayMessages"')
-  const end = template.indexOf('</component>', start) + '</component>'.length
-  const rowTemplate = template.slice(start, end) + '</template>'
+  const start = template.indexOf('<div :key="historyRowKey({ msg, idx })"')
+  const end = template.indexOf('</Virtualizer>', start)
+  const rowTemplate = template.slice(start, end)
   assert.ok(start >= 0 && end > start)
-  const compiled = compileTemplate({ source: `<div>${rowTemplate}</div></template></div>`, filename: 'ChatProcessRows.vue', id: 'process', ssr: true, ssrCssVars: [] })
+  const compiled = compileTemplate({ source: `<div><template v-for="{ msg, idx } in rows">${rowTemplate}</template></div>`, filename: 'ChatProcessRows.vue', id: 'process', ssr: true, ssrCssVars: [] })
   assert.deepEqual(compiled.errors, [])
   const module = { exports: {} as { ssrRender?: unknown } }
   const code = ts.transpileModule(compiled.code, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
@@ -75,11 +76,19 @@ test('actual ChatTab message template emits no empty assistant article and keeps
     { role: 'user', content: 'Next user turn' },
     { role: 'assistant', content: '', usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } },
     { role: 'assistant', content: '', reasoningText: '  \n\t', usage: { promptTokens: 8, completionTokens: 1, totalTokens: 9 } },
-  ].map(message => ({ ...message, attachmentBody: { text: message.content, paths: [] } }))
+    ...[1, 2].map(id => ({ role: 'user', content: 'output', isSystemEvent: true, eventMeta: {
+      type: 'background-task-complete', source: 'background-task', attrs: { kind: 'process', 'event-id': String(id) },
+    } })),
+  ].map(message => ({ ...message, role: message.role ?? 'tool', attachmentBody: { text: message.content, paths: [] } }))
   const emptyEntries = { entries: new Map(), after: new Map() }
+  const toolActivity = groupToolActivity(displayMessages, new Set(), new Set([7]))
+  const rows = historyPresentationRows(displayMessages, { groups: toolActivity, entries: [], after: [], boundaries: new Set([8]) })
   const Root = defineComponent({
     setup: () => ({
-      displayMessages, messages: displayMessages, toolActivity: groupToolActivity(displayMessages),
+      rows, messages: displayMessages, toolActivity, backgroundProcess, sourceForEvent: () => undefined,
+      historyRowKey: ({ idx }: { idx: number }) => String(idx), toolDisclosure: () => undefined, replyReadTarget: () => undefined,
+      latestActiveGroup: () => false, runningGroup: () => false, liveGroup: () => false, followUpOptions: () => undefined,
+      unreadBoundary: null, runResult: null, sendNow: null, previewText: '',
       activeSessionId: 'owner', viewingPhysicalId: null, apiBase: '', activePanel: 'conversation',
       automationConversation: null, inlineExecutions: emptyEntries, messageActions: emptyEntries,
       ioAfter: new Map(), inputQuestions: emptyEntries, askRounds: emptyEntries, installation: { uiScopes: [] },
@@ -92,11 +101,15 @@ test('actual ChatTab message template emits no empty assistant article and keeps
   })
   const app = createSSRApp(Root)
   app.directive('answer-html', {})
+  app.directive('reply-read', {})
   const Stub = defineComponent({ render: () => null })
-  for (const name of ['AutomationPayload', 'CommandResult', 'ExecutionMessage', 'MessageAction', 'InputQuestion', 'InlineAskRound', 'ConversationEvent', 'ConversationSummary', 'SessionMessageDisclosure', 'MessageAttachments', 'MessageTimestamp']) app.component(name, Stub)
+  for (const name of ['MessageCopyActions', 'IoRequestCard', 'AutomationResultMessage', 'GenerationPreview', 'HoverInfo', 'AutomationPayload', 'CommandResult', 'ExecutionMessage', 'MessageAction', 'InputQuestion', 'InlineAskRound', 'ConversationEvent', 'ConversationSummary', 'SessionMessageDisclosure', 'MessageAttachments', 'MessageTimestamp']) app.component(name, Stub)
   app.component('ReasoningItem', defineComponent({ props: ['text', 'open'], setup: props => () => h('details', { class: 'reasoning-item', open: props.open }, [h('summary', 'Thinking'), props.open ? h('div', props.text) : null]) }))
   app.component('ToolActivityGroup', defineComponent({ props: ['batch'], setup: props => () => h('section', { class: 'process-fixture' }, props.batch.entries.map((entry: { index: number; reasoning?: string }) => h('span', { 'data-msg-idx': entry.index }, entry.reasoning ?? 'tool'))) }))
+  app.component('MarkdownContent', defineComponent({ props: ['text'], setup: props => () => h('p', props.text) }))
   const html = await renderToString(app)
+  assert.equal((html.match(/data-msg-idx="9"/g) ?? []).length, 1)
+  assert.doesNotMatch(html, /data-search-message-idx="9"/)
   assert.equal((html.match(/role="article"/g) ?? []).length, 2, 'Only actual assistant answer and user prose produce articles')
   assert.match(html, /思考中/)
   assert.match(html, /data-msg-idx="1"/)

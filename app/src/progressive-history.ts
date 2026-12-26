@@ -172,18 +172,22 @@ interface PresentationMessage {
  * empty. Projection data is always derived from the FULL message collection.
  */
 export function historyPresentationRows<T extends PresentationMessage>(messages: readonly T[], projections: {
+  groups?: ReadonlyMap<number, { end: number }>
   entries: readonly { has(index: number): boolean }[]
   after: readonly ReadonlyMap<number, readonly unknown[]>[]
   boundaries: { has(index: number): boolean }
 }): { msg: T; idx: number }[] {
+  let groupEnd = 0
   return messages.flatMap((msg, idx) => {
-    const projected = projections.entries.some(entries => entries.has(idx))
+    const group = projections.groups?.get(idx)
+    if (group) groupEnd = group.end
+    const projected = group || projections.entries.some(entries => entries.has(idx))
       || projections.after.some(after => !!after.get(idx)?.length)
     const emptyAssistant = msg.role === 'assistant' && !msg.event && !msg.content.trim() && !msg.media?.length
       && !(msg.reasoningContent || msg.reasoningText || '').trim() && !msg.isError
       && !msg.isSummary && !msg.sessionSource && !msg.commandReceipt
     const emptyTool = !msg.commandReceipt && (msg.event === 'tool_call' || msg.event === 'tool_result')
-    return (projected || !emptyAssistant && !emptyTool || projections.boundaries.has(idx)) ? [{ msg, idx }] : []
+    return (projected || idx >= groupEnd && !emptyAssistant && !emptyTool || projections.boundaries.has(idx)) ? [{ msg, idx }] : []
   })
 }
 
@@ -199,6 +203,6 @@ export function historyRevealRow<T extends { idx: number }>(index: number, rows:
   for (const [candidate, decisions] of after) {
     if (decisions.some(([decisionIndex]) => decisionIndex === index)) { anchor = candidate; break }
   }
-  return rows.find(row => row.idx === anchor)
-    ?? rows.find(row => row.idx <= anchor && (groups.get(row.idx)?.end ?? -1) > anchor)
+  // A trailing I/O card may also occupy the nested message's index.
+  return rows.find(row => row.idx === anchor || row.idx < anchor && (groups.get(row.idx)?.end ?? -1) > anchor)
 }

@@ -4,6 +4,7 @@
       <span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />
       <span v-if="batch.files" class="activity-icon i-lucide-file-diff" aria-hidden="true" />
       <span class="activity-title">{{ summaryTitle }}</span>
+      <span v-if="backgroundFailure" class="activity-failed">{{ t('Failed') }}</span>
       <span v-if="batch.durationMs !== undefined" class="tool-duration">{{ formatToolDuration(batch.durationMs) }}</span>
       <LineChangeCounts v-if="batch.changes" :changes="batch.changes" :partial="batch.incomplete" />
       <span v-else-if="batch.files" class="activity-status">{{ t('Line counts unavailable') }}</span>
@@ -16,7 +17,7 @@
         :text="entry.reasoning" :render-content="renderContent ?? (() => '')" :open="expanded.has(relative(entry.index))" :active="groupOpen"
         @update:open="$event ? expanded.add(relative(entry.index)) : expanded.delete(relative(entry.index))" @interact="chooseEntry">
       </ReasoningItem>
-      <details v-else v-disclosure-motion class="tool-entry" :data-msg-idx="entry.index" :open="expanded.has(relative(entry.index))" @toggle.self="setExpanded(entry.index, $event)">
+      <details v-else v-disclosure-motion class="tool-entry" :data-msg-idx="entry.index" :data-event-id="entry.background?.meta.attrs['event-id']" :open="expanded.has(relative(entry.index))" @toggle.self="setExpanded(entry.index, $event)">
         <summary class="tool-call-header" :title="entry.summary || entry.title" @click="chooseEntry">
           <span class="tool-disclosure-icon" aria-hidden="true">
             <span class="tool-icon activity-icon" :class="entry.reasoning !== undefined ? 'i-lucide-brain' : entry.path ? (matchedFileIcon(entry.path) ?? icons[entry.icon]) : icons[entry.icon]" />
@@ -25,13 +26,16 @@
           <span class="tool-name">{{ entry.title }}</span>
           <LineChangeCounts v-if="entry.changes" :changes="entry.changes" />
           <span v-else-if="entry.failed" class="activity-failed">{{ t('Failed') }}</span>
+          <span v-else-if="entry.background" class="activity-status">{{ entry.background.meta.attrs.status === 'completed' ? t('Completed') : t('Unknown') }}</span>
           <span v-else-if="entry.video?.aborted" class="activity-status">{{ t('Cancelled') }}</span>
           <span v-else-if="entry.file" class="activity-status">{{ t('Counts unavailable') }}</span>
           <span v-if="entry.durationMs !== undefined" class="tool-duration">{{ formatToolDuration(entry.durationMs) }}</span>
           <span v-if="entry.summary && !entry.file" class="tool-args-summary">{{ entry.summary }}</span>
         </summary>
         <div v-if="groupOpen && expanded.has(relative(entry.index))" class="tool-entry-content">
-          <ToolFileDiffPreview v-if="entry.file && entry.toolCallId && apiBase !== undefined && sessionId"
+          <BackgroundProcessDetails v-if="entry.background" :meta="entry.background.meta" :timestamp="entry.background.timestamp"
+            :session-id="sessionId" :source="sourceForEvent?.(entry.background.meta)" @inspect="emit('inspect', $event)" @interact="chooseEntry" />
+          <ToolFileDiffPreview v-else-if="entry.file && entry.toolCallId && apiBase !== undefined && sessionId"
             :api-base="apiBase" :session-id="sessionId" :tool-call-id="entry.toolCallId" :path="entry.path" :workdir="workdir"
             @open="emit('open', $event)" />
           <p v-else-if="entry.file" class="activity-status">{{ t('No historical file diff is available for this tool call.') }}</p>
@@ -39,7 +43,8 @@
             :path="entry.readPath" :source="entry.result" :images="entry.images" :line-numbers="entry.lineNumbers"
             :workdir="workdir" :preview-image="previewImage" @open="emit('open', $event)" />
           <ToolVideoPreview v-else-if="entry.video" :video="entry.video" :api-base="apiBase" :session-id="sessionId" :preview-image="previewImage" />
-          <component :is="hasPreview(entry) ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
+          <ToolPayload v-if="entry.background" boxed class="tool-result-content background-output" :source="entry.result || t('(Empty result)')" />
+          <component v-else :is="hasPreview(entry) ? 'details' : 'div'" v-disclosure-motion class="tool-entry-details">
             <summary v-if="hasPreview(entry)" class="tool-details-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Details') }}</summary>
             <div v-if="entry.arguments" class="tool-arguments">
               <span class="activity-detail-label">{{ t('Arguments') }}</span>
@@ -67,6 +72,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { formatToolDuration, type ToolActivity, type ToolActivityBatch } from '../tool-activity.ts'
 import { matchedFileIcon } from '../file-icons.ts'
 import { vDisclosureMotion } from '../disclosure-motion.ts'
+import type { ChatEventMeta } from '../chat-events.ts'
+import type { SidebarSession } from '../folders-sidebar.ts'
+import BackgroundProcessDetails from './BackgroundProcessDetails.vue'
 import LineChangeCounts from './LineChangeCounts.vue'
 import ReasoningItem from './ReasoningItem.vue'
 import ToolPayload from './ToolPayload.vue'
@@ -86,13 +94,18 @@ export interface ToolDisclosure {
   expanded: Set<number>
   closedResults: Set<number>
 }
-const props = defineProps<{ disclosure?: ToolDisclosure; anchor?: number; generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
-const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
+const props = defineProps<{ sourceForEvent?: (meta: ChatEventMeta) => SidebarSession | undefined; disclosure?: ToolDisclosure; anchor?: number; generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
+const emit = defineEmits<{ inspect: [id: string]; interact: []; open: [file: OpenFile] }>()
 const pending = computed(() => props.generationFeed?.current.value?.tools)
+const backgroundFailure = computed(() => props.batch.entries.some(entry => entry.background && entry.failed))
 const summaryTitle = computed(() => {
   if (!props.batch.entries.length) return t('Tool calls')
-  const count = props.batch.entries.filter(entry => entry.reasoning === undefined).length
-  return count ? t('Execution process · {count} tool calls', { count }) : t('Execution process')
+  const count = props.batch.entries.filter(entry => entry.reasoning === undefined && !entry.background).length
+  const background = props.batch.entries.filter(entry => entry.background).length
+  const title = count ? t('Execution process · {count} tool calls', { count }) : t('Execution process')
+  if (!background) return title
+  const label = t('Background commands: {count}', { count: background })
+  return background === props.batch.entries.length ? label : [title, label].join(' · ')
 })
 const groupOpen = ref(!!props.defaultOpen)
 // Persist only lightweight preferences, not tool payloads or DOM. A page

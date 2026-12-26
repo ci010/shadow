@@ -4177,6 +4177,8 @@
   "The Project was not found. Reopen an existing Project and retry.": "未找到 Project。请重新打开现有 Project 后重试。",
   "The organization interface was not found. Check the request path, backend version, and proxy routing; this is not a model availability error.": "未找到整理接口。请检查请求路径、后端版本和代理路由；这不是模型不可用错误。",
   "The model reached its output length limit. Previous results were kept; check the organization output budget or observer model.": "模型已达到输出长度上限。此前的结果已保留；请检查整理输出预算或观察模型。",
+  "Background command": "后台命令",
+  "Background commands: {count}": "{count} 条后台命令",
   "Execution process · {count} tool calls": "执行过程 · {count} 次工具调用",
   "Execution process": "执行过程",
   "Organization outcome": "整理结果",
