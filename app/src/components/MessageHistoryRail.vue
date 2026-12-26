@@ -122,6 +122,20 @@ function updateCurrent() {
     return
   }
   const top = container.getBoundingClientRect().top + 32
+  // A long assistant/tool stretch may contain no mounted marker at all.
+  // Use the source index of the viewport row, not the first mounted marker
+  // (which can be a pinned selection far above it).
+  const rows = container.querySelectorAll<HTMLElement>('[data-history-row-key][data-search-message-idx]')
+  if (rows.length) {
+    let index = Number(rows[0]!.dataset.searchMessageIdx)
+    for (const row of rows) {
+      if (row.getBoundingClientRect().top > top) break
+      index = Number(row.dataset.searchMessageIdx)
+    }
+    const group = props.entries.findLast(entry => entry.index <= index) ?? props.entries[0]!
+    currentIndex.value = group.members?.findLast(entry => entry.index <= index)?.index ?? group.index
+    return
+  }
   let current: number | undefined
   let firstVisible: number | undefined
   for (const entry of props.entries.flatMap(entry => entry.members ?? [entry])) {

@@ -75,14 +75,6 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false,
   }).outputText
   new Function('require', 'module', 'exports', 'window', 'document', code)((id: string) => {
     if (id === '../file-reference-drag.ts') return fileReferenceDrag
-    if (id === '../progressive-history') {
-      // Prepending recovered rows above the failed prompt schedules a frame.
-      // Node lacks requestAnimationFrame; use the same controlled test clock.
-      const history = require(id)
-      return { ...history, useProgressiveHistory: (options: object) => history.useProgressiveHistory({
-        ...options, scheduler: { request: setTimeout, cancel: clearTimeout },
-      }) }
-    }
     if (id === 'vue') return options.mountHooks ? Vue : { ...Vue, onMounted: () => {} }
     if (id.endsWith('.vue')) return { default: {} }
     if (id === 'vue-router') return { useRoute: () => ({ name: 'chat', query: {}, params: {} }), useRouter: () => ({ replace() {} }) }
@@ -589,6 +581,49 @@ test('history navigation cancels queued bottom jumps and resumes following only 
   state.scrollToBottom()
   await Vue.nextTick()
   assert.equal(container.scrollTop, 2000)
+})
+
+test('an upward gesture at the top during a refresh queues only one page and rechecks the current position', async t => {
+  const state = fixture(t).mount('a').state()
+  const container = { scrollTop: 900, scrollHeight: 2000, clientHeight: 500 }
+  state.messagesContainer = container
+  state.currentHistoryStart = 80
+  state.loadingHistory = true
+  state.takeOverReading()
+  state.trackHistoryScroll()
+  container.scrollTop = 0
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, true)
+  container.scrollTop = 900
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, false)
+  container.scrollTop = 0
+  state.trackHistoryScroll()
+  await Vue.nextTick()
+  state.loadingHistory = false
+  await Vue.nextTick()
+  await Vue.nextTick()
+  assert.equal(state.pendingNearbyPage, false)
+  assert.equal(state.loadingHistory, true, 'queued page starts without another scroll event')
+})
+
+test('while older history loads a pending downward scroll wins over refresh and bottom callbacks', async t => {
+  const state = fixture(t).mount('a').state()
+  state.loadingHistory = true
+  state.takeOverReading()
+  state.browseHistory()
+  const container = { scrollTop: 100, scrollHeight: 2000, clientHeight: 500 }
+  state.messagesContainer = container
+  state.trackHistoryScroll()
+  container.scrollTop = 700
+  state.acceptPendingScroll()
+  assert.equal(state.retainedHistoryScrollTop, 700)
+  state.scrollToBottom()
+  await Vue.nextTick()
+  assert.equal(container.scrollTop, 700)
+  container.scrollTop = 1500
+  state.trackHistoryScroll()
+  assert.equal(state.historyBrowsing, false)
 })
 
 test('composer file drops preserve drafts, deduplicate mixed batches and allow remote images but reject mixed and read-only attachments', async t => {

@@ -36,7 +36,7 @@ import MarkdownContent from '/src/components/MarkdownContent.vue';
 import MessageCopyActions from '/src/components/MessageCopyActions.vue';
 import {renderAnswerHtml} from '/src/answer-html.ts';
 import {computed} from 'vue';
-import {captureHistoryScroll,historyRevealRow,useProgressiveHistory} from '/src/progressive-history.ts';
+import {historyRevealRow,useProgressiveHistory} from '/src/progressive-history.ts';
 import MessageHistoryRail from '/src/components/MessageHistoryRail.vue';
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 try {
@@ -187,84 +187,54 @@ try {
   } finally {Worker.prototype.postMessage=originalPost}
   message.value=fence(57);await nextTick();const detached=pres()[0];fenceApp.unmount();
   await new Promise(r=>setTimeout(r,160));check(!detached.classList.contains('shiki'),'unmounted timer painted');
-  // Deterministic frames, real MarkdownContent and real history rail. Record
-  // actual sanitizer/render calls in each DOM commit, not a timing threshold.
-  const nativeMatchMedia=window.matchMedia.bind(window);
-  window.matchMedia=query=>{const result=nativeMatchMedia(query);if(query.includes('prefers-reduced-motion'))Object.defineProperty(result,'matches',{value:true});return result};
-  const queued=new Map();let frameId=0;let progressiveCalls=0;
-  const enabled=ref(true);const context=ref('a');const container=ref();
-  const rows=ref(Array.from({length:21},(_,idx)=>({idx,key:'stable-'+idx,text:'**message '+idx+'**'})));
-  let progressive;
-  const scheduler={request:callback=>{queued.set(++frameId,callback);return frameId},cancel:id=>queued.delete(id)};
-  const step=async()=>{check(queued.size===1,'multiple batches queued in one frame');const [id,callback]=queued.entries().next().value;queued.delete(id);callback();await nextTick();await nextTick()};
-  const showDecision=ref(false);
-  const decision={action:'ask',question:'External decision on old anchor',options:['Proceed','Wait'],defaultOption:'Wait',status:'unknown',sources:[]};
-  const decisionAfter=computed(()=>new Map([[rows.value.find(row=>row.key==='stable-0').idx,[[99,decision]]]]));
+  // Real MarkdownContent and rail: distant jumps mount only the destination.
+  let progressiveCalls=0, progressive, retained=0;
+  const onScroll=()=>{if(container.value.scrollTop!==retained){retained=container.value.scrollTop;progressive.scroll()}};
+  const enabled=ref(true), following=ref(true), context=ref('a'), container=ref();
+  const rows=ref(Array.from({length:200},(_,idx)=>({idx,key:'stable-'+idx,text:'**message '+idx+'**'})));
+  const decisionAfter=computed(()=>new Map([[0,[[999,{}]]]]));
   const mounted=()=>Array.from(document.querySelectorAll('[data-history-row-key]')).map(node=>Number(node.dataset.msgIdx));
   const progressiveApp=createApp({setup(){
-    progressive=useProgressiveHistory({rows:computed(()=>rows.value.map(row=>row)),key:row=>row.key,context:()=>context.value,active:()=>enabled.value,beforeBatch:()=>container.value ? captureHistoryScroll(container.value,false) : undefined,scheduler});
-    const reveal=async(index,signal)=>progressive.reveal(historyRevealRow(index,rows.value,new Map(),decisionAfter.value)?.key ?? '',signal);
+    progressive=useProgressiveHistory({rows:computed(()=>rows.value.map(row=>row)),key:row=>row.key,context:()=>context.value,
+      active:()=>enabled.value,following:()=>following.value,navigation:()=>'',container:()=>container.value,
+      commit:top=>{container.value.scrollTop=top==='bottom'?container.value.scrollHeight:top;retained=container.value.scrollTop},onSelection:()=>{},onPendingScroll:onScroll});
+    const reveal=async(index,signal)=>{following.value=false;return progressive.reveal(historyRevealRow(index,rows.value,new Map(),decisionAfter.value)?.key ?? '',signal)};
     const render=text=>{progressiveCalls++;return DOMPurify.sanitize(marked.parse(text))};
+    const spacer=height=>height?h('div',{style:{height:height+'px'}}):null;
     return ()=>h('main',[
-      h('div',{ref:container,style:'height:100px;overflow:auto'},progressive.mountedRows.value.flatMap(row=>[h(MarkdownContent,{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key,text:row.text,renderContent:render,style:'display:block;height:40px'}),...(showDecision.value && decisionAfter.value.has(row.idx) ? [h('article',{key:'external-decision',class:'yield-decision','data-msg-idx':99},decision.question)] : [])])),
-      h(MessageHistoryRail,{entries:[...rows.value.map(row=>({index:row.idx,kind:'user',label:'User',source:'User',preview:row.text,timestamp:'2026-01-01T00:00:00Z'})),...(showDecision.value ? [{index:99,kind:'decision',label:'Decision',source:'User',preview:decision.question,timestamp:'2026-01-01T00:00:00Z'}] : [])],container:container.value,active:enabled.value,reveal})
+      h('div',{ref:container,onScroll,style:'height:100px;overflow:auto;overflow-anchor:none'},[h('div',{class:'chat-message-list'},[
+        ...progressive.mountedRows.value.flatMap(({row,before})=>[spacer(before),
+          h('div',{key:row.key,'data-msg-idx':row.idx,'data-history-row-key':row.key},[
+            h(MarkdownContent,{text:row.text,renderContent:render,style:'display:block;height:40px;overflow:hidden'}),
+            ...(decisionAfter.value.has(row.idx)?[h('article',{class:'yield-decision','data-msg-idx':999},'External decision')]:[])
+          ])]),spacer(progressive.after.value)])]),
+      h(MessageHistoryRail,{entries:[{index:999,kind:'decision',label:'Decision',source:'User',preview:'External',timestamp:'2026-01-01T00:00:00Z'}],container:container.value,active:enabled.value,reveal})
     ])
   }});
-  progressiveApp.mount('#app');await nextTick();await nextTick();
-  const callBatches=[progressiveCalls];
-  check(JSON.stringify(mounted())==='[17,18,19,20]' && progressiveCalls===4,'initial mount did not bound actual Markdown renders');
-  document.querySelector('.history-marker').click();await nextTick();
-  check(!mounted().includes(0),'rail jump synchronously mounted all history');
-  while(queued.size){
-    const before=progressiveCalls;const anchor=document.querySelector('[data-history-row-key]');const top=anchor.getBoundingClientRect().top;
-    await step();callBatches.push(progressiveCalls-before);check(progressiveCalls-before<=4,'a single frame rendered more than its batch');
-    if(queued.size)check(Math.abs(anchor.getBoundingClientRect().top-top)<1,'prepend moved the retained browsing anchor');
-  }
-  await nextTick();
-  check(JSON.stringify(callBatches)==='[4,4,4,4,4,1]','unexpected actual render batches '+JSON.stringify(callBatches));
-  check(mounted().length===21 && mounted()[0]===0 && progressiveCalls===21,'history indices or render counts changed');
-  await new Promise(resolve=>setTimeout(resolve,0));await nextTick();
-  check(document.querySelector('.history-marker').getAttribute('aria-current')==='true','rail did not finish its asynchronous jump to old DOM');
-  check(container.value.scrollTop===0,'rail did not scroll to the revealed target');
-  rows.value[20].text='**live update**<img src="data:," onerror="window.unsafe=true">';await nextTick();await nextTick();
-  check(progressiveCalls===22 && !document.querySelector('[onerror]') && !window.unsafe,'streaming update rerendered neighbors or bypassed sanitizer');
-  container.value.scrollTop=80;
-  rows.value=[{key:'older',idx:0,text:'older segment'},...rows.value.map(row=>({...row,idx:row.idx+1}))];await nextTick();await nextTick();
-  check(!mounted().includes(0) && mounted()[0]===1,'older prepend renumbered or synchronously mounted the pending prefix');
-  container.value.scrollTop+=27; // deliberate browsing while older loading is pending
-  const retained=document.querySelector('[data-history-row-key="stable-0"]');const retainedTop=retained.getBoundingClientRect().top;
-  await step();
-  check(mounted()[0]===0 && Math.abs(retained.getBoundingClientRect().top-retainedTop)<1,'older loading overwrote the latest user viewport');
-  showDecision.value=true;context.value='b';await nextTick();await nextTick();
-  const railJumps=[];const nativeScrollTo=container.value.scrollTo.bind(container.value);
-  container.value.scrollTo=options=>{railJumps.push(options.top);nativeScrollTo(options)};
-  check(!document.querySelector('.yield-decision[data-msg-idx="99"]'),'external decision anchor was not initially deferred');
-  document.querySelector('.history-entry:last-child .history-marker').click();await nextTick();
-  check(!railJumps.length && !document.querySelector('.yield-decision'),'decision rail jump skipped progressive reveal');
-  while(queued.size)await step();await new Promise(resolve=>setTimeout(resolve,0));await nextTick();
-  const decisionNode=document.querySelector('.yield-decision[data-msg-idx="99"]');
-  check(decisionNode && decisionNode.textContent.includes(decision.question),'real external decision did not mount at its old anchor');
-  check(railJumps.length===1 && Math.abs(decisionNode.getBoundingClientRect().top-container.value.getBoundingClientRect().top)<1,'external decision rail marker did not locate the revealed card');
-  context.value='c';await nextTick();await nextTick();railJumps.length=0;
-  check(!document.querySelector('.yield-decision'),'second decision reveal was not deferred');
-  document.querySelector('.history-entry:last-child .history-marker').click();await nextTick();
-  context.value='d';await nextTick();while(queued.size)await step();
-  await new Promise(resolve=>setTimeout(resolve,0));await nextTick();
-  check(railJumps.length===0,'cancelled external decision navigation jumped in the replacement context');
-  context.value='e';await nextTick();await nextTick();
-  document.querySelector('.history-marker').click();enabled.value=false;await nextTick();await nextTick();
-  check(queued.size===0 && !mounted().includes(0),'hidden pane completed a stale rail reveal');
-  enabled.value=true;await nextTick();
-  check(queued.size===1,'keepalive resume did not schedule remaining history');
+  progressiveApp.mount('#app');await new Promise(requestAnimationFrame);await nextTick();
+  check(mounted().at(-1)===199 && progressiveCalls<20,'initial Markdown work is bounded');
+  const initialCalls=progressiveCalls;
+  rows.value[199].text='**live update**<img src="data:," onerror="window.unsafe=true">';await nextTick();await nextTick();
+  check(progressiveCalls===initialCalls+1 && !document.querySelector('[onerror]') && !window.unsafe,'streaming rerendered neighbors or bypassed sanitizer');
+  const nativeMatchMedia=window.matchMedia.bind(window);
+  window.matchMedia=query=>{const result=nativeMatchMedia(query);if(query.includes('prefers-reduced-motion'))Object.defineProperty(result,'matches',{value:true});return result};
+  document.querySelector('.history-marker').click();
+  await waitFor(()=>document.querySelector('.yield-decision') && container.value.scrollTop>0,'rail failed to navigate');
+  await new Promise(requestAnimationFrame);await nextTick();
+  const decisionNode=document.querySelector('.yield-decision[data-msg-idx="999"]');
+  check(decisionNode && !mounted().includes(199) && progressiveCalls<40,'rail rendered intervening history or missed the decision');
+  check(Math.abs(decisionNode.getBoundingClientRect().top-container.value.getBoundingClientRect().top)<1,'decision rail did not locate its card');
+  const cancelled=progressive.reveal('stable-199');enabled.value=false;
+  check(!await cancelled && !mounted().includes(199),'hidden pane completed a stale reveal');
+  enabled.value=true;following.value=true;await nextTick();
+  check(!mounted().includes(0) && mounted().includes(199),'resumed tail retained old rows');
   progressiveApp.unmount();await nextTick();
-  check(queued.size===0,'unmount left a progressive batch scheduled');
-  console.log('PROGRESSIVE_RENDER_BATCHES '+JSON.stringify(callBatches));
   window.result='MARKDOWN_CONTENT_OK';
 } catch(error) {window.result=error.stack || String(error)}
 `
   const server = await createServer({
     configFile: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
-    optimizeDeps: { noDiscovery: true, include: [] },
+    optimizeDeps: { noDiscovery: true, include: ['vue', 'marked', 'dompurify', 'katex', 'vue-i18n'] },
     plugins: [{
       name: 'markdown-content-fixture',
       resolveId: id => id === '/markdown-content-fixture.ts' ? '\0markdown-content-fixture' : id === '/streaming-markdown.js' ? '\0streaming-markdown' : undefined,
@@ -273,7 +243,7 @@ try {
         server.middlewares.use((request, response, next) => {
           if (request.url !== '/__markdown-content') return next()
           response.setHeader('Content-Type', 'text/html')
-          response.end('<!doctype html><html><body><div id="app"></div><script type="module" src="/markdown-content-fixture.ts"></script></body></html>')
+          response.end('<!doctype html><html><body><div id="app"></div><script>window.onerror=m=>window.result=String(m)</script><script type="module" src="/markdown-content-fixture.ts"></script></body></html>')
         })
       },
     }, vue()],

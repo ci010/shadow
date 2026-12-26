@@ -41,7 +41,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
   const { descriptor } = parse(readFileSync(resolve(root, 'app', 'src', 'components', 'ChatTab.vue'), 'utf8'))
   const template = descriptor.template!.content.replaceAll('\r\n', '\n')
-  const start = template.indexOf('<template v-for="{ msg, idx } in presentationRows"')
+  const start = template.indexOf('<template v-for="{ msg, idx, before } in presentationRows"')
   const end = template.indexOf('<IoRequestCard v-for="run in ioAfter.get(-1)"')
   assert(start >= 0 && end > start)
   const skeleton = template.match(/<ConversationSkeleton[\s\S]*?\/>/)?.[0]
@@ -302,7 +302,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
                 sessions:() => sessions, reset(){}, refresh(){}, mounted:() => true, newDraft(){},
               });
               return { ...toRefs(state), t, formatNumber, messageActions, inputQuestions, SessionMessageDisclosure,
-                displayMessages, presentationRows:mountedHistoryRows, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
+                displayMessages, presentationRows:mountedHistoryRows, historyAfter:0, toolDisclosure:()=>undefined, historyRowKey:({idx}) => String(idx), inlineExecutions, toolActivity,
                 liveGroup:()=>false, latestActiveGroup:()=>false, runningGroup:()=>false, followUpOptions:msg=>msg.options, chatRouteActive:true,
                 ioAfter:new Map(), expandedThinking:new Set(), setThinkingExpanded(){},
                 askRounds, canEditAskRound:round => round.status === 'waiting-user' && round.requestId === state.inlineAsk?.id,

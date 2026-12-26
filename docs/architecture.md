@@ -1290,6 +1290,17 @@ Runtime work-revision references also travel in the trusted envelope. Messages
 already obsolete at admission, or found obsolete when dequeued, are archived as
 historical evidence rather than waking a new execution turn.
 
+ChatTab keeps the loaded data and the rendered window separate. Tool grouping,
+search and history markers use the complete loaded projection with original
+message indices. `progressive-history.ts` mounts the viewport and overscan in
+either direction; spacers represent unmounted rows. Selected, focused and
+playing rows can stay mounted separately. ResizeObserver measurements update
+the height estimates by timeline key. A reader's visible key and offset survive
+page prepends and remeasurement; scrolling during a request replaces the anchor.
+Only a following pane tracks the bottom. Search, unread and rail navigation
+mount their destination directly instead of rendering every intervening row.
+Use the conversation search rather than browser Find for offscreen messages.
+
 The conversation's right-hand message history rail includes human turns, incoming
 session messages, and session-sourced events (including execution completions).
 Previews identify the sender and message type, retaining the source session ID

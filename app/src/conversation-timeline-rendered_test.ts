@@ -34,6 +34,7 @@ for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automatio
   let rejectSend = false
   let rollover = false
   let extraLive = false
+  let sleeping = false
   const replyRows = [2, 14, 24, 29]
   const finalReplyTimes = scenario === 'unread' ? replyRows.map((_, minute) => `2026-03-01T00:0${minute}:00.000Z`) : undefined
   const attentionAt = '2026-03-01T00:02:00.000Z'
@@ -113,12 +114,12 @@ for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automatio
           else if (path.endsWith('/api/sessions/summary')) json({ sessions: scenario === 'automation' ? runs : ['web:chat-one', 'web:chat-two'].map(sessionId => ({ sessionId, mode: 'session', finalReplyTimes })), nodes: [] })
           else if (path.endsWith('/api/sessions/stages')) json({ activity: {} })
           else if (path === '/fixture-append') { extraLive = true; json({ok:true}) }
-          else if (path === '/fixture-sleep') { extraLive = false; json({ok:true}) }
+          else if (path === '/fixture-sleep') { extraLive = false; sleeping = true; json({ok:true}) }
           else if (path === '/fixture-rollover') { rollover = true; json({ok:true}) }
           else if (path.endsWith('/input-delivery')) json([])
           else if (path.endsWith('/api/chat/session')) json({revision:(rollover?'b':'a').repeat(64), historyRevision:(rollover?'b':'a').repeat(64),
             metadataVersions:Object.fromEntries(['systemPrompt','tools','commandResults','decisionRecords'].map(field => [field,'c'.repeat(64)])),
-            data:{ chatId:'chat-one', segmentIndex:rollover?1:0, historyStart, commandResults:[], decisionRecords:[], history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, {role:'assistant',content:'New live answer'}, ...(extraLive ? old('Latest live') : [])] : initial.slice(historyStart), previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
+            data:{ chatId:'chat-one', segmentIndex:rollover?1:0, historyStart, commandResults:[], decisionRecords:[], history: rollover ? [{role:'user',name:'__compaction_summary__',content:'New actual compaction summary'}, ...(sleeping ? [] : [{role:'assistant',content:'New live answer'}]), ...(extraLive ? old('Latest live') : [])] : initial.slice(historyStart), previousPhysicalId:rollover?'closed-current':'old-one', currentPhysicalId:rollover?'live-new':'closed-current', systemPrompt:'Synthetic prompt', tools:[] }})
           else if (path.endsWith('/static/layout.html')) {
             response.setHeader('Content-Type', 'text/html')
             response.end(html)
@@ -144,7 +145,8 @@ for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automatio
             if (runs.some(run => run.sessionId === id)) return json({ currentPhysicalId: id + '-0', previousPhysicalId: null,
               messages: id === 'cron:completed' ? [{ role: 'assistant', timestamp: attentionAt, content: 'Published report' }]
                 : [{ role: 'user', content: 'Report' }] })
-            if (id === 'old-zero') await new Promise(resolve => setTimeout(resolve, 350))
+            if (id === 'web:chat-one') return json({ currentPhysicalId:'closed-current', previousPhysicalId:'old-one', messages:initial })
+            if (id === 'old-zero' || id === 'old-one') await new Promise(resolve => setTimeout(resolve, 350))
             json({currentPhysicalId:id,previousPhysicalId:id==='old-one'?'old-zero':null,messages:id==='closed-current'?initial:id==='old-one'?[{role:'user',name:'__compaction_summary__',content:'Older actual summary'},...old('Old one')]:old('Old zero')})
           }
           else if (path.endsWith('/api/slash-commands')) json({ commands: [] })
@@ -153,7 +155,7 @@ for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automatio
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
   })
   await server.listen()
   t.after(() => server.close())
@@ -284,20 +286,21 @@ async function main(){
  if (process.env.SCENARIO === 'handoff') {
    await wait("document.body.innerText.includes('Old one message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
    await wait("(()=>{const c=document.querySelector('.chat-messages');return c.scrollHeight>c.clientHeight && c.scrollHeight-c.scrollTop-c.clientHeight<2})()");
-   await wait("document.querySelectorAll('.compaction-summary').length===2");
+   await wait("document.querySelector('.compaction-summary') && document.querySelector('.history-spacer')");
+   await run("const handoff=document.querySelector('.chat-messages'); handoff.scrollTop=550")
+   await wait("document.body.innerText.includes('Old one message 0.') && document.querySelector('.compaction-summary')");
    assert.equal(await run("document.body.textContent.includes('Old zero message')"),false);
    console.log('TIMELINE_SMOKE_OK');
    return;
  }
- const bodyText = process.env.SCENARIO === 'unread' ? 'textContent' : 'innerText';
- await wait('document.body.' + bodyText + ".includes('Current message 29') && !document.querySelector('.chat-history').getAttribute('aria-busy').includes('true')");
+ if (process.env.SCENARIO !== 'unread') await wait("document.body.innerText.includes('Current message 29') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
  if (process.env.SCENARIO === 'unread') {
    const readTimes = 'JSON.parse(localStorage.getItem("shadow.reply-reads.v1:"+JSON.stringify(["a","web:chat-one"])) || "[]")';
    await wait(readTimes + '.length > 0');
    assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'], 'the visible suffix was not marked before paging')
-   await run("const c=document.querySelector('.chat-messages'); const divider=c.querySelector('.unread-divider'); const count=()=>document.querySelector('.timeline-latest.has-unread')?.textContent.trim();")
-   assert.equal(await run("divider.parentElement.textContent.includes('Current message 2.')"), true)
-   await wait("Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5 && count()?.startsWith('3')")
+   await run("const c=document.querySelector('.chat-messages'); const divider=()=>c.querySelector('.unread-divider'); const count=()=>document.querySelector('.timeline-latest.has-unread')?.textContent.trim();")
+   assert.equal(await run("divider().parentElement.textContent.includes('Current message 2.')"), true)
+   await wait("Math.abs(divider()?.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5 && count()?.startsWith('3')")
    // Keep DOM connected, like an inactive cached pane. A programmatic scroll
    // through later cards must not acknowledge them while hidden.
    await run("window.__setVisible(false)")
@@ -305,20 +308,21 @@ async function main(){
    await run("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
    assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
    await run("window.__setVisible(true)")
-   await wait("Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   await wait("Math.abs(divider()?.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   await run("(async()=>{for(let i=0;i<15&&!c.textContent.includes('Current message 14.');i++){c.scrollTop+=c.clientHeight/2;await new Promise(requestAnimationFrame)}})()")
    await run("[...c.querySelectorAll('.chat-assistant')].find(el=>el.textContent.includes('Current message 14.')).scrollIntoView({block:'center',behavior:'instant'})")
    await wait("count()?.startsWith('2')")
-   assert.equal(await run("divider===c.querySelector('.unread-divider')"), true)
+   assert.equal(await run("!!divider()"), false)
    await run("document.querySelector('.timeline-latest').click()")
    await wait("!count() && c.scrollHeight-c.clientHeight-c.scrollTop < 2")
    assert.ok((await run(readTimes)).includes('2026-03-01T00:03:00.000Z'))
-   assert.equal(await run("divider===c.querySelector('.unread-divider')"), true)
+   assert.equal(await run("!!divider()"), false)
    // Simulate an unread set appearing while the retained tab follows the tail.
    await run("window.__setVisible(false)")
    await run("localStorage.removeItem('shadow.reply-reads.v1:'+JSON.stringify(['a','web:chat-one'])); window.dispatchEvent(new StorageEvent('storage'))")
    await wait("count()?.startsWith('4')")
    await run("window.__setVisible(true)")
-   await wait("count()?.startsWith('3') && Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   await wait("count()?.startsWith('3') && Math.abs(divider()?.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
    assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
    // Browser-tab visibility changes independently of the workbench pane.
    await run("document.querySelector('.timeline-latest').click()")
@@ -327,7 +331,7 @@ async function main(){
    await run("localStorage.removeItem('shadow.reply-reads.v1:'+JSON.stringify(['a','web:chat-one'])); window.dispatchEvent(new StorageEvent('storage'))")
    await wait("count()?.startsWith('4')")
    await run("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
-   await wait("count()?.startsWith('3') && Math.abs(divider.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
+   await wait("count()?.startsWith('3') && Math.abs(divider()?.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
    assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
    console.log('TIMELINE_SMOKE_OK');
    return;
@@ -342,9 +346,12 @@ async function main(){
    console.log('TIMELINE_SMOKE_OK');
    return;
  }
- await run("window.anchor=[...document.querySelectorAll('.chat-message-entry')].find(x=>x.textContent.includes('Current message 29')); window.anchorKey=anchor.dataset.timelineKey; const c=document.querySelector('.chat-messages'); c.scrollTop=60; window.anchorY=anchor.getBoundingClientRect().top; c.dispatchEvent(new Event('scroll'))");
+ await run("const c=document.querySelector('.chat-messages'); c.scrollTop=60; c.dispatchEvent(new Event('scroll'))");
+ await wait("document.body.innerText.includes('Current message 0.') && document.querySelector('.chat-history').getAttribute('aria-busy')==='true'");
+ await run("window.captureAnchor=()=>{const c=document.querySelector('.chat-messages'); window.anchor=[...c.querySelectorAll('.chat-message-entry')].find(x=>x.getBoundingClientRect().bottom>c.getBoundingClientRect().top); if(!window.anchor) throw Error('No visible row at '+c.scrollTop); window.anchorKey=window.anchor.dataset.timelineKey; window.anchorY=anchor.getBoundingClientRect().top}; captureAnchor()");
  await wait("document.body.innerText.includes('Old one message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
- assert.equal(await run("document.body.innerText.includes('Current message 29')"),true);
+ assert.equal(await run("document.body.innerText.includes('Current message 29')"),false);
+ assert.equal(await run("anchor.dataset.timelineKey===anchorKey && anchor.isConnected"),true);
  assert.ok(Math.abs(await run("anchor.getBoundingClientRect().top-anchorY"))<2);
  assert.deepEqual(await run("[...document.querySelectorAll('[data-history-boundary]')].map(x=>x.dataset.historyBoundary)"),[]);
  // Search reasoning inside a collapsed current tool group after lazy prepend.
@@ -356,21 +363,22 @@ async function main(){
  assert.equal(await run("[...document.querySelectorAll('.tool-entry')].find(x=>x.textContent.includes('first tool'))?.open"),false);
  await run("document.querySelector('.conversation-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
  await wait("!document.querySelector('.conversation-search')");
- await run("const scroller=document.querySelector('.chat-messages'); scroller.scrollTop=60; scroller.dispatchEvent(new Event('scroll'))");
+ await run("const scroller=document.querySelector('.chat-messages');scroller.scrollTop=60; scroller.dispatchEvent(new Event('scroll'))");
  // Move during the pending prepend, and invalidate live history before it resolves.
- await run("document.querySelector('.chat-messages').scrollTop-=30; window.anchorY=anchor.getBoundingClientRect().top; fetch('/fixture-rollover').then(()=>window.__chatLive.event({requestId:'roll',payload:{event:'turn_finished',done:true,status:'completed',turnId:'roll'}}))");
- await wait("document.body.innerText.includes('New live answer') && document.body.innerText.includes('Old zero message 19')");
- assert.equal(await run("document.body.innerText.includes('Current message 29')"),true);
+ await wait("document.querySelector('.chat-history').getAttribute('aria-busy')==='true' && document.body.innerText.includes('Old one message 0.')");
+ await run("scroller.scrollTop-=30; captureAnchor(); fetch('/fixture-rollover').then(()=>window.__chatLive.event({requestId:'roll',payload:{event:'turn_finished',done:true,status:'completed',turnId:'roll'}}))");
+ await wait("document.body.innerText.includes('Old zero message 19') && document.querySelector('.chat-history').getAttribute('aria-busy')==='false'");
+ assert.equal(await run("document.body.innerText.includes('Current message 29')"),false);
  assert.equal(await run("anchor.dataset.timelineKey===anchorKey && anchor.isConnected"),true);
  assert.ok(Math.abs(await run("anchor.getBoundingClientRect().top-anchorY"))<2);
  assert.deepEqual(await run("[...document.querySelectorAll('[data-history-boundary]')].map(x=>x.dataset.historyBoundary)"),[]);
- assert.equal(await run("document.querySelectorAll('.compaction-summary').length"),2);
- assert.deepEqual(await run("[...document.querySelectorAll('.compaction-summary-title')].map(x=>x.textContent)"),['Previous Conversation Summary','Previous Conversation Summary']);
- assert.equal(await run("document.querySelector('[data-event-id=handoff-fixture] strong')?.textContent"),'Recorded handoff transition');
+ assert.equal(await run("document.querySelector('.compaction-summary-title')?.textContent"),'Previous Conversation Summary');
  assert.equal(await run("!!document.querySelector('.timeline-latest')"),true);
  assert.equal(await run("document.querySelector('.reference-composer').getAttribute('aria-disabled') === 'true'"),false);
  await run("document.querySelector('.timeline-latest').click()");
- await wait("!document.querySelector('.timeline-latest')");
+ await wait("!document.querySelector('.timeline-latest') && document.body.innerText.includes('New live answer')");
+ assert.equal(await run("document.querySelector('.compaction-summary-title')?.textContent"),'Previous Conversation Summary');
+ assert.equal(await run("document.querySelector('[data-event-id=handoff-fixture] strong')?.textContent"),'Recorded handoff transition');
  assert.ok(await run("(()=>{const c=document.querySelector('.chat-messages');return c.scrollHeight-c.scrollTop-c.clientHeight<2})()"));
  await run("fetch('/fixture-append').then(()=>window.__chatLive.event({requestId:'append',payload:{event:'turn_finished',done:true,status:'completed',turnId:'append'}}))");
  await wait("document.body.innerText.includes('Latest live message 19')");

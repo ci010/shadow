@@ -13,10 +13,10 @@
     <div class="activity-list trace-guide">
       <template v-for="entry in batch.entries" :key="entry.index">
       <ReasoningItem v-if="entry.reasoning !== undefined" class="tool-entry" :data-msg-idx="entry.index"
-        :text="entry.reasoning" :render-content="renderContent ?? (() => '')" :open="expanded.has(entry.index)" :active="groupOpen"
-        @update:open="$event ? expanded.add(entry.index) : expanded.delete(entry.index)" @interact="chooseEntry">
+        :text="entry.reasoning" :render-content="renderContent ?? (() => '')" :open="expanded.has(relative(entry.index))" :active="groupOpen"
+        @update:open="$event ? expanded.add(relative(entry.index)) : expanded.delete(relative(entry.index))" @interact="chooseEntry">
       </ReasoningItem>
-      <details v-else v-disclosure-motion class="tool-entry" :data-msg-idx="entry.index" :open="expanded.has(entry.index)" @toggle.self="setExpanded(entry.index, $event)">
+      <details v-else v-disclosure-motion class="tool-entry" :data-msg-idx="entry.index" :open="expanded.has(relative(entry.index))" @toggle.self="setExpanded(entry.index, $event)">
         <summary class="tool-call-header" :title="entry.summary || entry.title" @click="chooseEntry">
           <span class="tool-disclosure-icon" aria-hidden="true">
             <span class="tool-icon activity-icon" :class="entry.reasoning !== undefined ? 'i-lucide-brain' : entry.path ? (matchedFileIcon(entry.path) ?? icons[entry.icon]) : icons[entry.icon]" />
@@ -30,7 +30,7 @@
           <span v-if="entry.durationMs !== undefined" class="tool-duration">{{ formatToolDuration(entry.durationMs) }}</span>
           <span v-if="entry.summary && !entry.file" class="tool-args-summary">{{ entry.summary }}</span>
         </summary>
-        <div v-if="groupOpen && expanded.has(entry.index)" class="tool-entry-content">
+        <div v-if="groupOpen && expanded.has(relative(entry.index))" class="tool-entry-content">
           <ToolFileDiffPreview v-if="entry.file && entry.toolCallId && apiBase !== undefined && sessionId"
             :api-base="apiBase" :session-id="sessionId" :tool-call-id="entry.toolCallId" :path="entry.path" :workdir="workdir"
             @open="emit('open', $event)" />
@@ -45,9 +45,9 @@
               <span class="activity-detail-label">{{ t('Arguments') }}</span>
               <ToolPayload boxed class="tool-call-detail" :source="entry.arguments" />
             </div>
-            <details v-if="entry.result !== undefined" v-disclosure-motion class="tool-result" :open="!closedResults.has(entry.index)" @toggle.self="setResultExpanded(entry.index, $event)">
+            <details v-if="entry.result !== undefined" v-disclosure-motion class="tool-result" :open="!closedResults.has(relative(entry.index))" @toggle.self="setResultExpanded(entry.index, $event)">
               <summary class="tool-result-header"><span class="activity-chevron i-lucide-chevron-right" aria-hidden="true" />{{ t('Result') }}</summary>
-              <ToolPayload v-if="!closedResults.has(entry.index)" boxed class="tool-result-content" :source="entry.result || t('(Empty result)')" :images="entry.video ? undefined : entry.images" :preview-image="previewImage" :file-path="entry.readPath" :line-numbers="entry.lineNumbers" :search-result="entry.grep" />
+              <ToolPayload v-if="!closedResults.has(relative(entry.index))" boxed class="tool-result-content" :source="entry.result || t('(Empty result)')" :images="entry.video ? undefined : entry.images" :preview-image="previewImage" :file-path="entry.readPath" :line-numbers="entry.lineNumbers" :search-result="entry.grep" />
             </details>
             <p v-if="entry.reasoning === undefined && entry.result === undefined" class="activity-status">{{ running ? t('Waiting for result…') : t('No result recorded') }}</p>
           </component>
@@ -81,7 +81,12 @@ import ToolVideoPreview from './ToolVideoPreview.vue'
 function hasPreview(entry: ToolActivity) {
   return !!(entry.video || entry.file || (entry.readPath && entry.result !== undefined))
 }
-const props = defineProps<{ generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
+export interface ToolDisclosure {
+  manualOpen?: boolean
+  expanded: Set<number>
+  closedResults: Set<number>
+}
+const props = defineProps<{ disclosure?: ToolDisclosure; anchor?: number; generationFeed?: ReturnType<typeof createGenerationFeed>; batch: ToolActivityBatch; renderContent?: (text: string) => string; defaultOpen?: boolean; running?: boolean; apiBase?: string; sessionId?: string; workdir?: SessionDetails['workdir']; previewImage?: (image: ImagePreview) => void }>()
 const emit = defineEmits<{ interact: []; open: [file: OpenFile] }>()
 const pending = computed(() => props.generationFeed?.current.value?.tools)
 const summaryTitle = computed(() => {
@@ -90,10 +95,14 @@ const summaryTitle = computed(() => {
   return count ? t('Execution process · {count} tool calls', { count }) : t('Execution process')
 })
 const groupOpen = ref(!!props.defaultOpen)
-const manualOpen = ref<boolean>()
+// Persist only lightweight preferences, not tool payloads or DOM. A page
+// prepended above a mounted group also changes its absolute source indices.
+const manualOpen = ref(props.disclosure?.manualOpen)
+const relative = (index: number) => index - (props.anchor ?? 0)
 function chooseGroup() {
   emit('interact')
   manualOpen.value = !groupOpen.value
+  if (props.disclosure) props.disclosure.manualOpen = manualOpen.value
 }
 function onGroupToggle(event: Event) {
   groupOpen.value = isOpen(event)
@@ -101,21 +110,21 @@ function onGroupToggle(event: Event) {
 watch(() => props.defaultOpen, open => {
   groupOpen.value = manualOpen.value ?? !!open
 }, { immediate: true })
-const expanded = reactive(new Set<number>())
+const expanded = reactive(props.disclosure?.expanded ?? new Set<number>())
 function chooseEntry() {
   emit('interact')
 }
-const closedResults = reactive(new Set<number>())
+const closedResults = reactive(props.disclosure?.closedResults ?? new Set<number>())
 function isOpen(event: Event): boolean {
   return event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open
 }
 function setExpanded(index: number, event: Event): void {
-  if (isOpen(event)) expanded.add(index)
-  else expanded.delete(index)
+  if (isOpen(event)) expanded.add(relative(index))
+  else expanded.delete(relative(index))
 }
 function setResultExpanded(index: number, event: Event): void {
-  if (isOpen(event)) closedResults.delete(index)
-  else closedResults.add(index)
+  if (isOpen(event)) closedResults.delete(relative(index))
+  else closedResults.add(relative(index))
 }
 const icons: Record<ToolActivity['icon'], string> = {
   write: 'i-lucide-file-pen-line',

@@ -50,3 +50,19 @@ test('pending rows stay in one tool group, never counted as executions or render
   assert.doesNotMatch(await render(empty), /tool-activity/)
   assert.doesNotMatch(await render(), /draft\.ts/)
 })
+
+test('remounted tool groups restore manual disclosure preferences after a prepend shifts source indices', async () => {
+  const group = component('ToolActivityGroup')
+  const disclosure = { manualOpen: true, expanded: new Set([0]), closedResults: new Set([0]) }
+  for (const anchor of [0, 40]) {
+    const batch = groupToolActivity([
+      ...Array.from({ length: anchor }, () => ({ role: 'user', content: 'old' })),
+      { event: 'tool_call', toolCallId: 'a', content: '', toolCall: { name: 'read', arguments: { path: 'file.ts' } } },
+      { event: 'tool_result', toolCallId: 'a', content: 'result' },
+    ]).get(anchor)!
+    const html = await renderToString(createSSRApp(group, { batch, anchor, disclosure }))
+    assert.match(html, /class="tool-group tool-activity"[^>]* open/)
+    assert.match(html, /class="tool-entry"[^>]* open/)
+    assert.doesNotMatch(html, /class="tool-result"[^>]* open/)
+  }
+})
