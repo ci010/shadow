@@ -9,6 +9,7 @@
           <p role="alert">{{ error || history.error }}</p>
           <button class="btn btn-sm" @click="refresh">{{ t('Retry') }}</button>
         </template>
+        <p v-else-if="automationId === reflectionId">{{ t('Reflection happens during conversations, not on a schedule.') }}</p>
         <p v-else>{{ t('No saved runs yet. The conversation will appear after the first run.') }}</p>
         <AutomationConversationInfo v-if="!opening && automation && !error && !history.error" :conversation="conversation" />
       </div>
@@ -18,6 +19,7 @@
 </template>
 
 <script setup lang="ts">
+import { reflectionId } from '../automations.ts'
 import { t } from '../i18n.ts'
 import { computed, provide, reactive, watch } from 'vue'
 import { automationConversationKey, type AutomationConversation } from '../composables/useAutomationConversation.ts'

@@ -39,7 +39,7 @@ export function configReasoning(config: ProjectConfig): ReasoningSettings {
 export function mergeProjectSettings(config: ProjectConfig, section: 'agent' | 'learning', patch: Record<string, unknown>): ProjectConfig {
   const next = structuredClone(config)
   const allowed = section === 'agent' ? ['model', 'temperature', 'thinking', 'reasoningEffort']
-    : ['enabled', 'reflectIntervalMs', 'encapsulateIntervalMs', 'soulIntervalMs']
+    : ['enabled', 'encapsulateIntervalMs', 'soulIntervalMs']
   if (Object.keys(patch).some(key => !allowed.includes(key))) throw new Error(t('This setting is not project-owned.'))
   const target: Record<string, unknown> = { ...next[section] }
   for (const [key, value] of Object.entries(patch)) {

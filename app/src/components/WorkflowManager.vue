@@ -7,7 +7,7 @@
     <p v-if="snapshot?.botsUnavailable" class="workflow-message failure" role="alert">{{ t('BOT projection unavailable. Refresh to retry.') }}</p>
     <p v-if="snapshot?.bots?.warnings.length" class="workflow-message" role="status">{{ t('BOT inventory is incomplete. Some entries are unavailable or limited.') }}</p>
     <p v-if="snapshot?.runtimeError" class="workflow-message failure" role="alert">{{ t('Workflow persistence or execution needs attention. Check Main before retrying effects.') }}</p>
-    <p v-if="blockedTotal > 0" class="workflow-message warning" role="alert">{{ t('{count} workflow run(s) are blocked and waiting for review. Inspect each blocked workflow to retry or cancel.', { count: blockedTotal }) }}</p>
+    <p v-if="blockedTotal > 0 && !retired" class="workflow-message warning" role="alert">{{ t('{count} workflow run(s) are blocked and waiting for review. Inspect each blocked workflow to retry or cancel.', { count: blockedTotal }) }}</p>
     <p v-if="loading && !snapshot" class="workflow-message" role="status">{{ t('Loading workflows…') }}</p>
     <div v-else-if="empty" class="workflow-empty">
       <h2>{{ t('No workflows yet') }}</h2><p>{{ t('Ask an Agent to create a workflow with a signal source, an explicit first-batch policy and typed actions. Its saved definition will appear here.') }}</p>
@@ -45,7 +45,8 @@
           </div>
 
           <div class="inspector-body">
-            <section class="workflow-overview-card">
+            <p v-if="retired" class="workflow-notice">{{ t('Retired schedule · Read-only history') }}</p>
+            <section v-else class="workflow-overview-card">
               <dl class="workflow-summary-grid">
                 <div class="summary-cell">
                   <dt>{{ t('Configuration') }}</dt>
@@ -92,7 +93,7 @@
 
             <p class="workflow-explanation">{{ t('A workflow run is not a model session. Deterministic actions can finish without starting a conversation.') }}</p>
 
-            <WorkflowAutomationProfile :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :definition="definition" :active="enabled" />
+            <WorkflowAutomationProfile v-if="!retired" :key="`${apiBase}:${definition.id}`" :api-base="apiBase" :definition="definition" :active="enabled" />
 
             <section class="inspector-section">
               <div class="workflow-map-heading">
@@ -189,16 +190,16 @@
                 </div>
                 <div v-if="selectedRun.output?.sessionId" class="meta-row meta-row-stacked"><dt>{{ t('Session ID') }}</dt><dd><code>{{ selectedRun.output.sessionId }}</code></dd></div>
               </dl>
-              <p v-if="selectedRun.error" class="workflow-run-hint" :data-state="selectedRun.status">{{ workflowHint(selectedRun.error) }}</p>
-              <p v-if="selectedRun.status === 'retry' && selectedRun.nextAt" class="workflow-explanation">{{ t('Next eligible retry') }}: {{ formatDateTime(selectedRun.nextAt) }}</p>
+              <p v-if="!retired && selectedRun.error" class="workflow-run-hint" :data-state="selectedRun.status">{{ workflowHint(selectedRun.error) }}</p>
+              <p v-if="!retired && selectedRun.status === 'retry' && selectedRun.nextAt" class="workflow-explanation">{{ t('Next eligible retry') }}: {{ formatDateTime(selectedRun.nextAt) }}</p>
               <p v-if="selectedRun.output?.stale" class="workflow-explanation">{{ t('An older observation was ignored; the stored data is retained.') }}</p>
               <div class="workflow-actions">
                 <RouterLink v-if="selectedRun.output?.sessionId" class="btn btn-sm" :to="{ name: 'chat', params: { projectId, sessionId: selectedRun.output.sessionId } }">{{ t('Open model session') }}</RouterLink>
                 <RouterLink v-if="selectedRun.output?.workKey" class="btn btn-sm" :to="{ name: 'project-board', params: { projectId }, query: { work: selectedRun.output.workKey } }">{{ t('Open Work') }}</RouterLink>
-                <button v-if="['blocked', 'retry'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="requestRetry(selectedRun)">{{ t('Retry run') }}</button>
-                <button v-if="['queued', 'retry', 'blocked'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="operate('cancel', selectedRun.id)">{{ t('Cancel run') }}</button>
+                <button v-if="!retired && ['blocked', 'retry'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="requestRetry(selectedRun)">{{ t('Retry run') }}</button>
+                <button v-if="!retired && ['queued', 'retry', 'blocked'].includes(selectedRun.status)" class="btn btn-sm" :disabled="busy || !!error" @click="operate('cancel', selectedRun.id)">{{ t('Cancel run') }}</button>
               </div>
-              <div v-if="confirmation === selectedRun.id" class="workflow-confirm" role="alert">
+              <div v-if="!retired && confirmation === selectedRun.id" class="workflow-confirm" role="alert">
                 <p>{{ t('Confirm only after inspecting the destination. Retrying may duplicate an effect that already happened. Cancellation does not undo accepted effects.') }}</p>
                 <div class="workflow-confirm-actions">
                   <button class="btn btn-sm" :disabled="busy" @click="operate('retry', selectedRun.id, true)">{{ t('I inspected effects — retry') }}</button>
@@ -239,7 +240,7 @@
               </ol>
             </section>
 
-            <footer class="workflow-footer">
+            <footer v-if="!retired" class="workflow-footer">
               <RouterLink class="inspector-link" :to="chatLocation">
                 <span class="i-lucide-message-square-plus" aria-hidden="true" />
                 <span>{{ t('Create or edit in chat') }}</span>
@@ -267,7 +268,7 @@ import HoverInfo from './HoverInfo.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAutomationCatalog } from '../composables/useAutomationCatalog.ts'
 import { scheduleDetails, scheduleOutcome, scheduleRunDetails } from '../workflow-schedule.ts'
-import { workflowAutomation } from '../workflow-automation.ts'
+import { activeWorkflowDefinitions, retiredLearningWorkflow, workflowAutomation } from '../workflow-automation.ts'
 import { canToggleAutomation } from '../automations.ts'
 import { isRecord } from '../folders-sidebar.ts'
 import { t, formatDateTime } from '../i18n.ts'
@@ -290,8 +291,10 @@ const activated = ref(true), pageVisible = ref(typeof document === 'undefined' |
 const enabled = computed(() => props.active && activated.value && pageVisible.value)
 const catalog = useAutomationCatalog(() => props.apiBase, () => enabled.value)
 const operationId = ref('')
-const definition = computed(() => typeof documentQuery.value.workflow === 'string' ? snapshot.value?.definitions.find(d => d.id === documentQuery.value.workflow) : snapshot.value?.definitions[0])
-const sourceStatus = computed(() => snapshot.value?.sources?.find(s => s.kind === definition.value?.source.kind && s.id === definition.value?.source.id))
+const activeDefinitions = computed(() => activeWorkflowDefinitions(snapshot.value?.definitions ?? []))
+const definition = computed(() => typeof documentQuery.value.workflow === 'string' ? snapshot.value?.definitions.find(d => d.id === documentQuery.value.workflow) : activeDefinitions.value[0])
+const retired = computed(() => retiredLearningWorkflow(definition.value?.id ?? ''))
+const sourceStatus = computed(() => retired.value ? undefined : snapshot.value?.sources?.find(s => s.kind === definition.value?.source.kind && s.id === definition.value?.source.id))
 const runLease = shallowRef<ReturnType<typeof owner.acquire>>()
 const runSnapshot = computed(() => runLease.value?.state.value.value)
 const runError = computed(() => runLease.value?.state.value.error ?? '')
@@ -324,7 +327,7 @@ const referenceHub = inject(WorkflowInputReferencesKey, undefined)
 const inspectorId = useId(), inspectorWidth = ref(380)
 const blockedTotal = computed(() => snapshot.value?.blockedCount ?? snapshot.value?.runs.filter(run => run.status === 'blocked').length ?? 0)
 const botFlows = computed(() => botCanvas(snapshot.value?.bots))
-const empty = computed(() => !!snapshot.value && !snapshot.value.definitions.length && !botFlows.value.length)
+const empty = computed(() => !!snapshot.value && !activeDefinitions.value.length && !botFlows.value.length && !retired.value)
 const selectedBot = computed(() => botFlows.value.find(flow => flow.definition.id === documentQuery.value.bot || typeof documentQuery.value.bot === 'string' && Object.hasOwn(flow.selectionAliases ?? {}, documentQuery.value.bot)))
 const botSelectedNode = computed(() => inspectedNode.value ?? (typeof documentQuery.value.bot === 'string' ? selectedBot.value?.selectionAliases?.[documentQuery.value.bot] : undefined))
 watch(() => documentQuery.value.bot, () => { inspectedNode.value = undefined })
@@ -343,7 +346,7 @@ const inspectorOpen = computed(() => !!selectedBot.value || typeof documentQuery
 const nodeScope = computed(() => JSON.stringify([props.projectId, displayed.value?.id, displayed.value?.revision, linkedRun.value]))
 const inspectedNodeScope = ref<string>()
 const referenceSelection = computed(() => {
-  if (!inspectorOpen.value) return
+  if (!inspectorOpen.value || retired.value) return
   if (selectedBot.value) return botInputReference(props.projectId, selectedBot.value, botSelectedNode.value)
   if (linkedRun.value && !selectedRun.value) return
   if (inspectedNode.value && (nodeScope.value !== inspectedNodeScope.value)) return
@@ -360,7 +363,7 @@ async function closeInspector() {
   if (route.name === 'project-workflows' && route.params.projectId === props.projectId) await router.replace({ query: {} })
   await nextTick(); graphView.value?.focusCanvas()
 }
-const canvasFlows = computed(() => [...(snapshot.value?.definitions ?? []).map(flow => {
+const canvasFlows = computed(() => [...activeDefinitions.value.map(flow => {
   const selected = selectedRun.value?.workflow === flow.id ? selectedRun.value : undefined
   const job = workflowAutomation(catalog.jobs.value, flow.id)
   const schedule = flow.nodes.find(node => node.kind === 'schedule-action')
@@ -397,7 +400,7 @@ async function refresh() { if (enabled.value) await Promise.all([resourceLease.v
 function selectRun(id?: string) { inspectedNode.value = undefined; confirmation.value = ''; void router.replace({ query: { workflow: definition.value?.id, ...(id ? { run: id } : {}) } }) }
 function requestRetry(run: WorkflowRun) { if (run.status === 'blocked') confirmation.value = run.id; else void operate('retry', run.id) }
 async function operate(action: 'pause' | 'resume' | 'retry' | 'cancel', id: string, acknowledgeReplay = false) {
-  if (busy.value) return
+  if (busy.value || (action === 'retry' || action === 'cancel' ? retired.value : retiredLearningWorkflow(id))) return
   busy.value = true; operationId.value = id; operationError.value = ''; notice.value = ''
   const controller = mutation = new AbortController(), base = props.apiBase, project = props.projectId
   try {

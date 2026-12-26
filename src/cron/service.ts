@@ -24,10 +24,15 @@ import {
 import { scheduleDelivery, supportsScheduleAttention } from './delivery.ts'
 import type { WorkRecord } from '../initiatives/work-contract.ts'
 import { dispatchRelevant, WorkDispatchEvents, type WorkDispatchTrigger } from './work-dispatch-events.ts'
-import { WORK_DISPATCH_AUTOMATION } from './defaults.ts'
+import { REFLECTION_DIARY_ID, WORK_DISPATCH_AUTOMATION } from './defaults.ts'
 import { isResultNotification, type ResultNotification } from './result-notifications.ts'
 
 const workFallbackMigration = 'work-dispatch-event-fallback-v1'
+
+const reflectionOptIn = 'context-reflection-explicit-opt-in-v1'
+function retired(id: string): boolean {
+  return id === REFLECTION_DIARY_ID || id === LEARNING_AUTOMATIONS.reflector.id
+}
 
 const JOBS_FILE = '.cron/jobs.json'
 
@@ -180,6 +185,8 @@ export function cronContextMode(job: CronJobDef): CronContextMode {
  */
 export class CronService {
   private jobs = new Map<string, CronJob>()
+  // Round-trip legacy rows without giving them live schedule authority.
+  private retiredJobs: CronJob[] = []
   private scheduledJobs = new Map<string, ScheduledTimer>()
   private jobsPath: string
   private handler: CronJobHandler | null = null
@@ -257,8 +264,27 @@ export class CronService {
 
   setOnChanged(callback: (reason: 'inventory' | 'execution') => void): void { this.onChanged = callback }
 
+  /** Legacy pause is a veto until the owner explicitly enables context reflection.
+   * Never mutate or resume the original schedules (including queued snapshots). */
+  legacyReflectionPaused(): boolean {
+    if (this.initializedDefaults.has(reflectionOptIn)) return false
+    const id = LEARNING_AUTOMATIONS.reflector.id
+    const flow = this.workflows.inspectDefinition(`schedule:${id}`)
+    const node = flow?.nodes[0]
+    return this.retiredJobs.some(job => job.id === id && job.enabled === false)
+      || flow?.enabled === false || !!(node?.kind === 'schedule-action' && isCronJob(node.job) && node.job.enabled === false)
+  }
+
+  async acknowledgeReflectionPause(): Promise<void> {
+    if (!this.legacyReflectionPaused()) return
+    if (this.stopped) throw new Error('CronService is stopped')
+    await this.saveJobs(true)
+    this.onChanged?.('inventory')
+  }
+
   /** Config-owned jobs are reconstructed once per runtime, never duplicated in jobs.json. */
   registerManagedJob(id: string, def: CronJobDef, intervalMs: number, handler: CronJobHandler): void {
+    if (retired(id)) throw new Error('Retired cron job')
     if (this.stopped) throw new Error('CronService is stopped')
     if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647) throw new TypeError('Invalid job interval')
     const job = { ...structuredClone(def), id, createdAt: this.managed.get(id)?.job.createdAt ?? new Date().toISOString() }
@@ -283,6 +309,7 @@ export class CronService {
 
   /** Code-owned, non-agent work uses the same scoped execution and shutdown lifecycle. */
   registerMaintenanceJob(id: string, intervalMs: number, handler: (signal: AbortSignal) => Promise<void>): void {
+    if (retired(id)) throw new Error('Retired cron job')
     if (this.stopped) throw new Error('CronService is stopped')
     if (!id || this.jobs.has(id) || this.managed.has(id) || this.maintenance.has(id)) throw new TypeError('Invalid maintenance job ID')
     if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647) throw new TypeError('Invalid job interval')
@@ -316,7 +343,7 @@ export class CronService {
 
   /** An admitted one-shot may finish after an edit; it can only retire its own configuration. */
   private isCurrentJob(raw: CronJob): boolean {
-    if (this.stopped) return false
+    if (this.stopped || retired(raw.id)) return false
     const managed = this.managed.get(raw.id)
     const live = managed?.job ?? this.jobs.get(raw.id)
     if (!live) return false
@@ -331,7 +358,11 @@ export class CronService {
       // Managed source registration time changes across process starts, not its identity/config.
       const value = JSON.parse(JSON.stringify(rest))
       if (managed) delete value.createdAt
-      if (learningRetune) delete value.schedule
+      if (learningRetune) {
+        delete value.schedule
+        // The display rename must not strand previously admitted Dreaming checks.
+        if (raw.id === LEARNING_AUTOMATIONS.encapsulator.id && value.name === 'Encapsulation') value.name = LEARNING_AUTOMATIONS.encapsulator.name
+      }
       return value
     }
     return canonical(config(live)) === canonical(config(raw))
@@ -350,7 +381,7 @@ export class CronService {
       execute: async (raw, signal, { data }) => {
         // Read the durable observation, including on explicit Workflow retries after restart.
         const trial = !!data && typeof data === 'object' && 'trigger' in data && data.trigger === 'trial'
-        if (!isCronJob(raw) || !scheduleDelivery(raw)) throw new Error('Invalid schedule delivery')
+        if (!isCronJob(raw) || retired(raw.id) || !scheduleDelivery(raw)) throw new Error('Invalid schedule delivery')
         const handler = this.managed.get(raw.id)?.handler ?? this.handler
         if (!handler) throw new Error('Schedule handler unavailable')
         const execute = async () => {
@@ -452,7 +483,7 @@ export class CronService {
   async ensureDefaultJob(key: string, def: CronJobDef): Promise<void> {
     if (this.stopped) throw new Error('CronService is stopped')
     if (!key || key.length > 100) throw new TypeError('Invalid automation default key')
-    if (this.initializedDefaults.has(key)) return
+    if (retired(`default:${key}`) || this.initializedDefaults.has(key)) return
     // A stable installation identity also deduplicates a restart between the job and marker writes.
     const id = `default:${key}`
     if (!this.jobs.has(id)) {
@@ -520,6 +551,7 @@ export class CronService {
   }
 
   addJob(def: CronJobDef, id = globalThis.crypto.randomUUID().slice(0, 8)): string {
+    if (retired(id)) throw new Error('Retired cron job')
     if (this.stopped) throw new Error('CronService is stopped')
     if (this.workflows.hasWorkflowIdentity(`schedule:${id}`) || this.jobs.has(id) || this.managed.has(id) || this.maintenance.has(id)) throw new TypeError('Duplicate cron job ID')
     const job: CronJob = {
@@ -824,7 +856,8 @@ export class CronService {
     if (raw === undefined) return
     const parsed = parseStoredCronJobs(JSON.parse(raw), this.scope?.projectId)
     if (parsed.jobs.some(job => this.maintenance.has(job.id))) throw new TypeError('Cron job conflicts with maintenance')
-    this.jobs = new Map(parsed.jobs.map(job => [job.id, job]))
+    this.retiredJobs = parsed.jobs.filter(job => retired(job.id))
+    this.jobs = new Map(parsed.jobs.filter(job => !retired(job.id)).map(job => [job.id, job]))
     this.initializedDefaults = new Set(parsed.initializedDefaults)
     const job = this.jobs.get(WORK_DISPATCH_ID)
     if (job?.program && job.schedule === 'every 60s' && !this.initializedDefaults.has(workFallbackMigration)
@@ -848,13 +881,17 @@ export class CronService {
     if (this.persistenceError !== undefined) throw this.persistenceError
   }
 
-  private saveJobs(): Promise<void> {
-    const contents = JSON.stringify({ version: 1, ownershipVersion: 2,
-      ...(this.initializedDefaults.size ? { initializedDefaults: [...this.initializedDefaults] } : {}),
-      jobs: Array.from(this.jobs.values()) }, null, 2)
+  private saveJobs(acknowledgeReflection = false): Promise<void> {
+    const defaults = new Set(this.initializedDefaults)
+    const jobs = structuredClone([...this.jobs.values(), ...this.retiredJobs])
     const pending = this.persistenceTail.then(async () => {
       await mkdir(workspacePath(this.workspace, '.cron'), { recursive: true })
-      writePrivateFile(this.jobsPath, contents)
+      // Publish the opt-in only after its own write succeeds. A later queued save
+      // must neither persist a failed opt-in nor overwrite a successful one.
+      if (acknowledgeReflection || this.initializedDefaults.has(reflectionOptIn)) defaults.add(reflectionOptIn)
+      writePrivateFile(this.jobsPath, JSON.stringify({ version: 1, ownershipVersion: 2,
+        ...(defaults.size ? { initializedDefaults: [...defaults] } : {}), jobs }, null, 2))
+      if (acknowledgeReflection) this.initializedDefaults.add(reflectionOptIn)
     })
     this.persistenceTail = pending.then(
       () => { this.persistenceError = undefined },

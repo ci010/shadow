@@ -29,6 +29,7 @@ import {
 import { pendingToolCalls, SessionResumeError } from './recovery.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
 import { recoveryTranscript, retainRecoveryImages } from './recovery-images.ts'
+import { detachedInference, isImportedContext, type InferencePrefix, type ReflectionHost, type ReflectionPoint, type ReflectionSnapshot } from './reflection-hook.ts'
 
 type LoopEvent =
   | { type: 'message'; msg: SessionInput; llm: LlmRuntimeConfig; immediate?: boolean }
@@ -47,14 +48,10 @@ export class Session extends BaseSession {
   private running = false
   private compacting = false
   private failedHotCompactionUsage?: LLMResponseUsage
-  private lastInference?: {
-    physicalId: string
-    messages: ChatMessage[]
-    tools: ToolDefinition[]
-    options: Omit<LLMProviderOptions, 'signal'>
-    history: readonly ChatMessage[]
-    legacyQQ: boolean
-  }
+  private lastInference?: InferencePrefix
+  private reflectionInput?: { id: string; message: ChatMessage; first: ChatMessage }
+  private reflectionReady?: { point: ReflectionPoint; prefix: InferencePrefix; tail: ChatMessage[] }
+  private reflectionTimer?: ReturnType<typeof setTimeout>
   private inbox: LoopEvent[] = []
   /** Host notification once the queue is actually waiting for input. */
   onIdle?: () => void
@@ -88,6 +85,7 @@ export class Session extends BaseSession {
     remoteExecutor?: Executor,
     evalBridge?: ToolBridgeFactory,
     promptCaptures?: PromptCaptureStore,
+    private readonly reflection?: ReflectionHost,
   ) {
     super(
       workspace,
@@ -172,7 +170,11 @@ export class Session extends BaseSession {
     this.bus.emit('session.web-input.changed', { sessionId: this.id })
   }
 
-  protected override onUserMessageWrite(message: ChatMessage, saved: boolean): void {
+  protected override onUserMessageWrite(message: ChatMessage, saved: boolean, ownerInputId?: string): void {
+    if (this.reflection && saved) {
+      if (isImportedContext(message)) this.reflection.imported = true
+      if (ownerInputId) this.reflectionInput = { id: ownerInputId, message, first: this.reflectionInput?.first ?? message }
+    }
     const requestId = webInputRequestId(message.content)
     const entry = requestId && this.webInputs.get(requestId)
     if (!entry) return
@@ -182,10 +184,10 @@ export class Session extends BaseSession {
 
   protected override onInferenceDispatched(
     messages: ChatMessage[], tools: ToolDefinition[], options: Omit<LLMProviderOptions, 'signal'>,
-    history: readonly ChatMessage[], legacyQQ: boolean,
+    history: readonly ChatMessage[], legacyQQ: boolean, nativeMedia: boolean,
   ): void {
     // The projected request includes transient tool content that cannot be rebuilt from the log.
-    this.lastInference = { physicalId: this.physicalSessionId, messages, tools, options, history, legacyQQ }
+    this.lastInference = { physicalId: this.physicalSessionId, messages, tools, options, history, legacyQQ, nativeMedia }
     if (!this.webInputs.size) return
     let changed = false
     for (const message of messages) {
@@ -196,6 +198,64 @@ export class Session extends BaseSession {
       if (this.webInputs.delete(requestId)) changed = true
     }
     if (changed) this.bus.emit('session.web-input.changed', { sessionId: this.id })
+  }
+
+  protected override async finishTurn(fact: SessionTurnFact): Promise<void> {
+    try {
+      await super.finishTurn(fact)
+      if (fact.status === 'completed') this.captureReflection()
+    } finally {
+      this.reflectionInput = undefined
+    }
+  }
+
+  // Only a newly persisted direct input actually present in a dispatched
+  // request can advance this cursor. Freeze the tail here, not after a later
+  // event, follow-up or callback has had a chance to replace lastInference.
+  private captureReflection(): void {
+    const host = this.reflection, input = this.reflectionInput, prefix = this.lastInference
+    if (!host || host.imported || !input || !prefix || this.messagePersistenceFailed || this.tools.boundary
+      || prefix.physicalId !== this.physicalSessionId || !prefix.history.includes(input.message)
+      || !prefix.history.every((message, index) => this.messages[index] === message)
+      || pendingToolCalls(this.messages).length) return
+    this.reflectionInput = undefined
+    const prior = this.reflectionReady?.point
+    const earlier = prior?.model === prefix.options.model ? prior.start : undefined
+    this.reflectionReady = undefined
+    try {
+      host.assertCurrent(prefix.options.model)
+      // Only the activation system prompt is synthetic; a handoff summary
+      // counts as the first physical message in the new segment.
+      const offset = host.omitted - 1
+      const point: ReflectionPoint = {
+        sessionId: this.id, physicalId: prefix.physicalId, segmentIndex: this.state.segmentIndex,
+        start: earlier ?? offset + this.messages.indexOf(input.first), end: offset + this.messages.length,
+        focus: this.state.focus, inputId: input.id, model: prefix.options.model,
+      }
+      // Native readers/callbacks cannot safely escape the foreground turn.
+      if (!prefix.nativeMedia) this.reflectionReady = { point, prefix, tail: this.messages.slice(prefix.history.length) }
+      host.pending?.({ ...point })
+    } catch { /* Best effort; no foreground failure or bus event. */ }
+  }
+
+  private reflect(trigger: ReflectionSnapshot['trigger']): void {
+    const host = this.reflection, ready = this.reflectionReady
+    if (!host || !ready) return
+    this.reflectionReady = undefined
+    clearTimeout(this.reflectionTimer)
+    const { point, prefix, tail } = ready
+    if (!this.accepting || this.state.recovery || this.tools.boundary || point.physicalId !== this.physicalSessionId
+      || !prefix.history.every((message, index) => this.messages[index] === message)
+      || !tail.every((message, index) => this.messages[prefix.history.length + index] === message)) return
+    try {
+      host.assertCurrent(prefix.options.model)
+      this.tools.assertSnapshot?.()
+      const foreground = host.begin()
+      const suffix = this.projectModelHistory(foreground, prefix.legacyQQ, undefined, tail)
+      // The scheduler may decline the snapshot without ever calling infer.
+      void suffix.catch(() => {})
+      host.reflection({ ...point, focus: this.state.focus, trigger, infer: detachedInference(host, prefix, suffix, foreground) })
+    } catch { /* A rejected snapshot must not block sleep, input or handoff. */ }
   }
 
   private steerInput(turn: SessionTurn, input: SessionMessageInput, llm: LlmRuntimeConfig): void {
@@ -353,6 +413,11 @@ export class Session extends BaseSession {
     Object.assign(this.state, next)
     this.messages = [{ role: 'system', content: system }, { role: 'user', name: '__context_handoff__', content: prompt }]
     this.lastInference = undefined
+    this.reflectionInput = this.reflectionReady = undefined
+    if (this.reflection) {
+      this.reflection.omitted = 0
+      this.reflection.imported = false
+    }
     this.usage = undefined
     this.clearReadCache()
     await this.tools.resetDynamicAndWait()
@@ -490,6 +555,7 @@ export class Session extends BaseSession {
       clearTimeout(this.sleepTimer)
       this.sleepTimer = null
     }
+    clearTimeout(this.reflectionTimer)
     this.stopController.abort()
     this.turn?.abort()
     for (const event of this.inbox) {
@@ -654,7 +720,14 @@ export class Session extends BaseSession {
         this.inboxWaiter = null
         reject(new Error('Session stopped'))
       }
+      if (this.reflection && this.reflectionReady && !this.state.recovery) {
+        this.reflectionTimer = setTimeout(() => {
+          if (this.quiescent) this.reflect('idle')
+        }, this.reflection.idleMs)
+        this.reflectionTimer.unref()
+      }
       this.inboxWaiter = (event) => {
+        clearTimeout(this.reflectionTimer)
         this.stopController.signal.removeEventListener('abort', abort)
         resolve(event)
       }
@@ -669,6 +742,7 @@ export class Session extends BaseSession {
   private async sleep(llm: LlmRuntimeConfig): Promise<void> {
     try {
       if (this.state.recovery) return
+      this.reflect('sleep')
       const messages = this.messages
       console.info(
         `[sleep] Putting session to sleep: ${this.id} (${messages.length} messages)`,
@@ -806,6 +880,8 @@ export class Session extends BaseSession {
     const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
     signal.throwIfAborted()
     await boundary?.beforeInference(signal)
+    this.captureReflection()
+    this.reflect('compact')
     const sessionId = this.id
     const state = this.state
     await this.recordContextEvent('work', this.tools.getWorkGuard()?.prompt(this.id) ?? '')
@@ -848,6 +924,11 @@ export class Session extends BaseSession {
     this.messages = newMessages
     // Previous usage describes the old segment, not the continuation prompt.
     this.lastInference = undefined
+    this.reflectionInput = this.reflectionReady = undefined
+    if (this.reflection) {
+      this.reflection.omitted = 0
+      this.reflection.imported = false
+    }
     this.usage = undefined
     this.state.lastKnownTokens = 0
     await this.saveState()

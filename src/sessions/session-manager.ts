@@ -12,6 +12,7 @@ import { localFolderWorkdirRef } from './locality.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { parseSessionFocus, parseSessionFollowUp, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
 import { isOwnerSession } from './owner-policy.ts'
+import { isImportedContext, reflectionScope, type ReflectionHost, type ReflectionHook, type ReflectionPoint } from './reflection-hook.ts'
 import { FOLLOW_UP_MAX_AGE, FOLLOW_UP_MAX_WAKES, FOLLOW_UP_SOURCE, followUpInput, followUpPhase, nextFollowUp, staleFollowUpNotice } from './session-follow-up.ts'
 import { parseFollowUpOptions } from '../utils/followup-options.ts'
 import { UserPresence, resolveUserWaitPolicy, type UserWaitPolicy } from './presence.ts'
@@ -154,6 +155,11 @@ export interface SleepConfig {
 }
 
 export interface SessionManagerDeps {
+  reflection?: ReflectionHook
+  reflectionPending?: (point: ReflectionPoint) => void
+  /** Revoke old notes before releasing a reusable logical identity. Failure stops deletion. */
+  beforeReflectionDelete?: (id: string) => void
+  reflectionIdleMs?: number
   getBuiltinPromptVersion?: () => PromptVersion | undefined
   getAgentVersionDefaults?: () => AgentVersionDefaults
   sessionIdentityAliases?: Readonly<Record<string, string>>
@@ -1276,6 +1282,7 @@ export class SessionManager {
   stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise
     this.stopped = true
+    this.reflectionShutdown.abort()
     clearTimeout(this.sessionFollowUpTimer)
     clearTimeout(this.kickoffWakeTimer)
     this.kickoffWakeTimer = undefined
@@ -1628,6 +1635,11 @@ export class SessionManager {
           const notice = await this.supersedeScheduledSessionFollowUp(sessionId, deliveryInput)
           if (notice) session.markStaleFollowUp(deliveryInput, notice)
         }
+        // No await between cancelling an idle snapshot and mailbox dispatch:
+        // the debounce timer could have fired during admission's durable writes.
+        if (input.source.kind === 'user' && (input.kind === 'message' || input.command.type === 'cancel')) {
+          this.reflectionStops.get(this.sessionStates[sessionId])?.abort()
+        }
         if (parentQuestion && session instanceof EphemeralSession) session.dispatchParentQuestion(deliveryInput, inference)
         else session.dispatch(deliveryInput, inference)
       } catch (error) {
@@ -1861,6 +1873,7 @@ export class SessionManager {
         this.deps.remoteExecutor,
         this.deps.evalBridge,
         this.deps.promptCaptures,
+        ctx.personalGuard || ctx.conversationPolicy || ctx.sessionTools.boundary ? undefined : this.reflectionHost(ctx.state, ctx.omitted, ctx.imported),
       )
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
       sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
@@ -1899,6 +1912,50 @@ export class SessionManager {
 
   /** Cron inventory/operation changes can unblock an already scheduled follow-up. */
   wakeSessionFollowUps(): void { this.armSessionFollowUps() }
+
+  // Foreground cancellation survives Session sleep, but holds no Session or request.
+  private readonly reflectionStops = new WeakMap<SessionState, AbortController>()
+  private readonly reflectionShutdown = new AbortController()
+
+  private canReflect(state: SessionState): boolean {
+    return this.canFollowUp(state) && !state.serviceGeneration && !state.automationReplyTo && !state.retirement
+      && !state.task && !state.parentToolCallId && !state.createdBySessionId && !hasTruncatedLegacyHistory(state)
+      && !this.executionLimits.has(state.sessionId)
+  }
+
+  private reflectionHost(state: SessionState, omitted: number, imported: boolean): ReflectionHost | undefined {
+    const reflection = this.deps.reflection
+    if (!reflection || !this.canReflect(state)) return
+    const id = state.sessionId
+    // promptRevision also changes on unrelated metadata edits. Compare the
+    // actual authority behind this activation, not that global cache counter.
+    const permissions = () => {
+      const role = this.resolveAgentTypeTools(state.agentType)
+      // Model selection is per input, checked against each prefix below.
+      return JSON.stringify([reflectionScope({ ...state, config: undefined }), role.allowedTools, role.blockedTools, role.agentType.allowedModules])
+    }
+    const scope = permissions()
+    const provider = this.deps.provider
+    return {
+      reflection, pending: this.deps.reflectionPending, omitted, imported,
+      idleMs: this.deps.reflectionIdleMs ?? 120_000,
+      provider, // never the live usageProvider wrapper
+      assertCurrent: model => {
+        const current = state.config?.model ?? this.deps.getLlmRuntimeConfig?.().model
+        if (this.stopped || this.deleting.has(id) || this.sessionStates[id] !== state || !this.canReflect(state)
+          || provider !== this.deps.provider || scope !== permissions() || current !== undefined && current !== model) {
+          throw new Error('Reflection context expired')
+        }
+        this.assertFolderAccess(id)
+      },
+      begin: () => {
+        const prior = this.reflectionStops.get(state)
+        const controller = prior && !prior.signal.aborted ? prior : new AbortController()
+        this.reflectionStops.set(state, controller)
+        return AbortSignal.any([controller.signal, this.reflectionShutdown.signal])
+      },
+    }
+  }
 
   private canFollowUp(state: SessionState): boolean {
     return !!this.deps.projectId && isOwnerSession(state, this.deps.projectId)
@@ -3102,6 +3159,8 @@ export class SessionManager {
       if (delegationOwner(child) === sessionId) await this._deleteSessionRecursive(child.sessionId, deleted, visited)
     }
 
+    this.reflectionStops.get(state)?.abort()
+    this.deps.beforeReflectionDelete?.(sessionId)
     delete this.sessions[sessionId]
     await this.deps.backgroundTasks.detachSessionOutput(sessionId)
 
@@ -4639,7 +4698,10 @@ export class SessionManager {
     // Execution must retain unfinished tool calls; display/fork sanitization
     // would discard the very batch that Continue needs to finish.
     const continuing = input.kind === 'control' && (input.command.type === 'resume' || input.command.type === 'retry')
-    const history = sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)
+    // Owner Web sessions have no fork. Preserve the physical offset when the
+    // live model window drops older messages (including split tool pairs).
+    const trackOffset = !continuing && this.deps.reflection && this.canReflect(state)
+    const loaded = sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)
       ? await this.parseSessionLog(SessionManager.currentPhysicalId(state), undefined, undefined, true)
       : continuing
       ? await this.parseSessionLog(
@@ -4649,7 +4711,8 @@ export class SessionManager {
           ? { parentPhysicalId: state.parent.physicalId, forkAt: state.parent.index }
           : undefined,
       )
-      : (await this.getHistory(sessionId, state.channelBoundary || state.serviceGeneration ? { shallow: true } : undefined)).messages
+      : (await this.getHistory(sessionId, trackOffset || state.channelBoundary || state.serviceGeneration ? { shallow: true } : undefined)).messages
+    const history = trackOffset ? truncatePreservingToolPairs(loaded, MAX_HISTORY) : loaded
 
     const sessionTools = conversationPolicy
       ? this.calls.get(sessionId)?.tools ?? this.deps.conversationPolicies!.tools(conversationPolicy, sessionId, state)
@@ -4740,6 +4803,9 @@ export class SessionManager {
       blockedTools,
       promptCtx,
       conversationPolicy,
+      omitted: loaded.length - history.length,
+      // Include any import envelope omitted by the activation window.
+      imported: !!this.deps.reflection && loaded.some(isImportedContext),
       personalGuard: personal?.assertCurrent,
     }
   }

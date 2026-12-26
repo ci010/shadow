@@ -17,6 +17,7 @@ export interface LearningProfileWindow {
   selected: ReadonlySet<string>; lastActivity: ReadonlyMap<string, number>; asOf: number; days: number; signal?: AbortSignal
 }
 interface ProfileSources {
+  contextReflection?(from: number, asOf: number): AutomationProfile['contextReflection']
   encapsulation?(window: LearningProfileWindow): AutomationProfile['encapsulation']
   reflection?(window: LearningProfileWindow): AutomationProfile['reflection']
   diary?(): AutomationProfile['diary']
@@ -83,6 +84,7 @@ export class AutomationProfileService {
     private learningOutcome?: (sessionId: string) => LearningOutcome | undefined, private sources: ProfileSources = {}) {}
   async featureIds(): Promise<string[]> {
     const ids = new Set([...this.cron.listJobs().map(job => job.id), ...Object.values(SYSTEM_AUTOMATIONS).map(job => job.id)])
+    if (this.sources.contextReflection) ids.add(LEARNING_AUTOMATIONS.reflector.id)
     for (const state of await this.sessions.automationFeatureStates()) {
       const automation = state?.projectId === this.projectId ? resolveAutomationSession(state) : undefined
       if (automation && automation.jobId !== 'system:work-observer' && automation.config?.agentType !== 'work-observer') ids.add(automation.jobId)
@@ -102,8 +104,9 @@ export class AutomationProfileService {
     signal?.throwIfAborted()
     const job = this.cron.listJobs().find(job => job.id === featureId)
     const organizer = featureId === SYSTEM_AUTOMATIONS.organizer.id
-    if (!job && !organizer && !records.length) return undefined
     const asOf = this.now(), from = asOf - PERIOD_DAYS[period] * 86_400_000
+    const contextReflection = featureId === LEARNING_AUTOMATIONS.reflector.id ? this.sources.contextReflection?.(from, asOf) : undefined
+    if (!job && !organizer && !records.length && !contextReflection) return undefined
     const pipeline = (Object.keys(LEARNING_AUTOMATIONS) as Pipeline[]).find(key => LEARNING_AUTOMATIONS[key].id === featureId)
     const selected = new Set<string>()
     const lastActivity = new Map<string, number>()
@@ -161,7 +164,7 @@ export class AutomationProfileService {
       : { kind: 'unknown', scope: 'historical_unknown', description: 'Current runtime policy unavailable; historical snapshots are not current frequency.' })
     return {
       featureId, period, window: { from: new Date(from).toISOString(), asOf: new Date(asOf).toISOString(), timezone: 'UTC', semantics: 'events_completed_in_window_runs_started_in_window' },
-      frequency, enabled: job ? job.enabled !== false : frequency.organizer?.enabled, sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
+      frequency, contextReflection, enabled: contextReflection?.enabled ?? (job ? job.enabled !== false : frequency.organizer?.enabled), sessionMode: job ? job.session ?? 'existing' : organizer ? 'fresh' : undefined,
       ...totals, daily: [...days.values()].sort((a, b) => b.date.localeCompare(a.date)), usage, executionOutcomes,
       learningBatches, encapsulation, reflection, diary, organizationOutcomes, organizationScopes, scheduleActivity,
       efficiency: this.sources.efficiency?.(featureId, from, asOf),

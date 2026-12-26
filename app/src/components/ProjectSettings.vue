@@ -19,6 +19,7 @@
           <p id="home-description" class="settings-help">{{ t('This project\'s memory, skills, learning and scratch chats live here. Renaming does not move its Home.') }}</p>
           <button class="btn primary" :disabled="saving || !project || !name.trim()">{{ saving ? t('Saving...') : t('Save name') }}</button>
         </form>
+        <ReflectionPreference v-if="section === 'general' && project?.id === projectId && available && active" :key="apiBase" :api-base="apiBase" />
         <section v-if="section === 'general' && project" class="project-danger">
           <h2>{{ t('Delete project') }}</h2>
           <p class="settings-help">{{ project.id === 'default' ? t('The Default project is required and cannot be deleted.') : t('Permanently delete this project and its Home data. Working folders and their files are kept.') }}</p>
@@ -42,6 +43,7 @@
 
 <script setup lang="ts">
 import UiInput from './UiInput.vue'
+import ReflectionPreference from './ReflectionPreference.vue'
 import ProjectSecrets from './ProjectSecrets.vue'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { t } from '../i18n.ts'

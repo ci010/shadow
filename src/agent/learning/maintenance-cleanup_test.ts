@@ -173,18 +173,18 @@ test('learning scheduler reports cleanup separately without callback replay or r
   releaseBarrier(t, home, () => { if (armed && fail) throw Object.assign(new Error('synthetic cleanup EIO'), { code: 'EIO' }) })
   const cron = new TestCronService(home, 'UTC', scope)
   const service = new LearningService(new Bus(), scope, {
-    async reflector() {
+    async encapsulator() {
       try { return await new MaintenanceGate(home).write(['memory/topics/one.md'], () => { actions++; armed = true; return 'already-published-result' }) }
       catch (error) { cleanup = error; throw error }
-    }, async encapsulator() { return false }, async soulReflector() { return false },
+    }, async reflector() { return false }, async soulReflector() { return false },
   }, { reflectIntervalMs: 10, encapsulateIntervalMs: 20, soulIntervalMs: 30, pipelines: { encapsulator: false, soulReflector: false } }, cron, () => false, ledger)
   try {
-    await assert.rejects(() => service.trigger('reflector'), /Source action returned/)
+    await assert.rejects(() => service.trigger('encapsulator'), /Source action returned/)
     t.mock.timers.tick(100)
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(actions, 1)
-    assert.equal(ledger.retry('reflector').attempts, 0)
-    assert.match(service.status().pipelines.reflector.paused!, /source action must not be replayed/)
+    assert.equal(ledger.retry('encapsulator').attempts, 0)
+    assert.match(service.status().pipelines.encapsulator.paused!, /source action must not be replayed/)
     assert.ok(cleanup instanceof MaintenanceCleanupError)
     fail = false; cleanup.retryCleanup()
     assert.deepEqual(new MaintenanceGate(home).status().writers, [])

@@ -1,5 +1,7 @@
 # Encapsulation automation: candidate and acceptance boundaries
 
+> Historical reference, not current operating instructions. For active sources, limits, controls and recovery see [In-context reflection and Dreaming](context-reflection.md). Legacy private reflection schedules and manual scans are retired.
+
 The encapsulator selects unconsumed completed reflector logs plus retained
 Project Wiki/log candidates. Discovery scans direct Markdown files in
 `memory/topics`, `concepts`, `tools`, `decisions` and direct JSONL files in

@@ -1,19 +1,23 @@
 import { correctionRequest, type CorrectionRequest } from '../../agent/learning/recovery.ts'
 import type { SessionManager } from '../../sessions/session-manager.ts'
 import type { SlashCommandHandler } from '../index.ts'
-import { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
+import type { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
 
 export function createLearnCommand(
   sessions: SessionManager,
   trigger?: (pipeline: keyof typeof LEARNING_AUTOMATIONS) => Promise<unknown>,
   recover?: (request: CorrectionRequest) => void,
   recoveryStatus?: (batchId: string) => unknown,
+  retryDiscordReflection?: () => Promise<unknown>,
 ): SlashCommandHandler {
-  const VALID_NAMES = Object.values(LEARNING_AUTOMATIONS).map(p => p.agentType)
+  const names = ['dreaming', 'encapsulator', 'soul-reflector', 'discord-reflector']
+  const usage = `Usage: /learn <${names.join('|')}>`
+  const outcome = (name: string, result: unknown) => result === false ? `No new activity for ${name}.`
+    : `Triggered ${name}.${typeof result === 'string' ? ` Session: ${result}` : ''}`
 
   return {
     name: 'learn',
-    description: `Trigger a learning pipeline. Usage: /learn <${VALID_NAMES.join('|')}>; /learn recover for bounded correction queue help`,
+    description: `Trigger a learning pipeline. ${usage}; /learn recover for bounded correction queue help`,
     adminOnly: true,
     async execute(_ctx, args): Promise<string> {
       if (args.trim().startsWith('recover-status ')) {
@@ -29,23 +33,21 @@ export function createLearnCommand(
       }
       const name = args.trim().toLowerCase()
 
-      if (name === 'help') return 'Use /learn recover for bounded correction queue help; /learn recover-status <batchId> for status.'
-      if (!name) {
-        return `Usage: /learn <${VALID_NAMES.join('|')}>\n\nPipelines:\n${
-          VALID_NAMES.map((n) => `  - ${n}`).join('\n')
-        }`
+      if (name === 'reflector') return 'Self reflection is context-driven; manual session scans are retired.'
+      if (!name || name === 'help') {
+        return `${usage}\n/learn dreaming (alias: encapsulator) or /learn soul-reflector.\n` +
+          '/learn discord-reflector retries isolated Discord reflection only.\n' +
+          'Use /learn recover for bounded correction queue help; /learn recover-status <batchId> for status.'
       }
-
-      const pipeline = (Object.keys(LEARNING_AUTOMATIONS) as Array<keyof typeof LEARNING_AUTOMATIONS>)
-        .find(key => LEARNING_AUTOMATIONS[key].agentType === name)
-      if (!pipeline) {
-        return `Unknown pipeline "${name}". Available: ${VALID_NAMES.join(', ')}`
+      if (name === 'discord-reflector') {
+        if (!retryDiscordReflection) throw new Error('Discord reflection recovery is unavailable')
+        return outcome(name, await retryDiscordReflection())
       }
-
+      const pipeline = name === 'dreaming' || name === 'encapsulator' ? 'encapsulator'
+        : name === 'soul-reflector' ? 'soulReflector' : undefined
+      if (!pipeline) return `Unknown pipeline "${name}". Available: ${names.join(', ')}`
       if (!trigger) throw new Error('Project learning service is unavailable. Restart Main before retrying.')
-      const result = await trigger(pipeline)
-      return result === false ? `No new activity for ${name}.`
-        : `Triggered ${name}.${typeof result === 'string' ? ` Session: ${result}` : ''}`
+      return outcome(pipeline === 'encapsulator' ? 'dreaming' : name, await trigger(pipeline))
     },
   }
 }

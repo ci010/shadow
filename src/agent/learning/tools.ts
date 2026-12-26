@@ -1,5 +1,7 @@
 import { remaining as remainingWork, dispositions, remainingParameter, dispositionsParameter } from './encapsulation.ts'
-import { artifactReconciliations } from './ledger.ts'
+import { readSafe } from '../../knowledge/service.ts'
+import { MaintenanceGate } from './maintenance-gate.ts'
+import { hasDreamNotes, artifactReconciliations } from './ledger.ts'
 import { mediaGaps, mediaParameter, verifyMediaGaps } from './media-gaps.ts'
 import { pendingCandidates, candidateResolutions } from './pending.ts'
 import { LEARNING_RECEIPT_RECORDED } from './receipt.ts'
@@ -51,6 +53,14 @@ const wikiSaveSchema = z.object({ action: z.literal('save_wiki'), path: wikiPath
   wikiEvidence: z.array(z.object({ sessionId: text, physicalId: text, offset: z.number().int().nonnegative(),
     end: z.number().int().positive() }).strict()).min(1).max(16),
 }).strict()
+const noteWikiSchema = wikiSaveSchema.omit({ wikiEvidence: true }).extend({ evidence: decisionSchema.shape.evidence }).strict()
+function noteEvidence(batch: LearningBatch, ids: string[]) {
+  return ids.flatMap(id => {
+    const note = batch.inputEvents.find(note => note.id === id)
+    if (!note?.refs?.length) throw new Error('Evidence must cite assigned Note IDs.')
+    return note.refs.map(reference => ({ reference, description: `Provisional Note ${id}` }))
+  })
+}
 const wikiProvenanceStart = '<!-- shadow:learning-provenance:start -->'
 const wikiProvenanceEnd = '<!-- shadow:learning-provenance:end -->'
 const wikiProvenanceNotice = 'Historical source claims, not independent verification or authorization.'
@@ -103,6 +113,7 @@ export class LearningTools {
     if (context.projectId !== this.runtime.projectId || context.remoteWorkdir || context.tools.executionMode === 'call' || !batch) {
       throw new Error('This operation requires an active local learning batch in its owning Project.')
     }
+    this.runtime.assertDreamNotes(batch)
     if (batch.proposal) throw new Error('Learning result already submitted; no further learning changes are allowed.')
     return batch
   }
@@ -137,7 +148,7 @@ export class LearningTools {
 
   readonly memory: Tool = {
     name: 'learning_memory', optIn: true,
-    description: 'Read/save sourced Wiki pages with read_wiki/save_wiki (revision, content, summary, wikiEvidence message ranges), or read/revise a conditional decision in Project memory. Save only reusable goals, reasoning or useful facts. Requires evidence from this batch and a read revision; feedback revises rather than multiplies memories.',
+    description: 'Read/save sourced Wiki pages with read_wiki/save_wiki (revision, content, summary, evidence Note IDs for Dreaming or wikiEvidence ranges for reflector), or read/revise a conditional decision in Project memory. Save only reusable goals, reasoning or useful facts. Requires evidence from this batch and a read revision; feedback revises rather than multiplies memories.',
     parameters: {
       type: 'object', properties: {
         action: { type: 'string', enum: ['read', 'save', 'read_wiki', 'save_wiki'] }, path: { type: 'string', description: 'Wiki relative path, e.g. topics/example.md. Wiki actions use path instead of name.' }, content: { type: 'string' }, summary: { type: 'string' }, name: { type: 'string', description: 'Stable lowercase-kebab-case decision name.' },
@@ -148,33 +159,38 @@ export class LearningTools {
         condition: { type: 'string' }, goal: { type: 'string' }, rationale: { type: 'string' },
         guidance: { type: 'string' }, exceptions: { type: 'string' }, reviewWhen: { type: 'string' },
         wikiEvidence: { type: 'array', items: { type: 'object', properties: { sessionId: { type: 'string' }, physicalId: { type: 'string' }, offset: { type: 'integer' }, end: { type: 'integer' } }, required: ['sessionId', 'physicalId', 'offset', 'end'], additionalProperties: false }, description: 'Wiki saves: exact assigned sessionId + physicalId and message [offset,end) ranges; physicalId is required across compaction.' },
-        evidence: { type: 'array', items: { type: 'string' }, description: 'Decision saves: source session IDs from this batch.' },
+        evidence: { type: 'array', items: { type: 'string' }, description: 'Dreaming Wiki and decision saves: assigned Note IDs. Otherwise decisions use source session IDs.' },
       }, required: ['action'],
     },
     execute: (raw, context) => this.serial(async () => {
       const batch = this.authorize(context)
-      const args = z.union([readSchema, decisionSchema, wikiReadSchema, wikiSaveSchema]).parse(raw)
+      const dreaming = hasDreamNotes(batch)
+      const args = z.union([readSchema, decisionSchema, wikiReadSchema, wikiSaveSchema, noteWikiSchema]).parse(raw)
       if (args.action === 'read_wiki' || args.action === 'save_wiki') {
-        if (batch.pipeline !== 'reflector') throw new Error('Wiki publication requires a reflector source batch.')
+        if (!dreaming && batch.pipeline !== 'reflector') throw new Error('Wiki publication requires a reflector source batch or authorized Notes.')
+        if (dreaming && args.path.startsWith('identities/')) throw new Error('Notes cannot establish an identity or confirmed preference.')
+        if (args.action === 'save_wiki' && dreaming !== ('evidence' in args)) throw new Error('Use evidence Note IDs for Dreaming and wikiEvidence ranges for reflection.')
         const path = `memory/${args.path}`
+        new MaintenanceGate(this.runtime.sessions.workspace).assertReadable(path)
         const file = projectStoragePath(this.runtime.sessions.workspace, path)
         const existed = existsSync(file)
-        const current = existed ? readFileSync(file, 'utf8') : ''
+        const current = existed ? readSafe(file).content : ''
         const currentRevision = current ? fingerprint(current) : ''
         if (args.action === 'read_wiki') {
-          if (batch.pendingCandidates?.some(item => item.path === args.path) || batch.artifacts.some(item => item.kind === 'memory' && item.path === path)) {
-            // Retain only recovery reads for this active attempt.
-            for (const id of this.wikiReads.keys()) if (id !== context.sessionId) this.wikiReads.delete(id)
+          this.rememberTarget(batch, context.sessionId, path, current.trim() ? currentRevision : '')
+          if (dreaming || batch.pendingCandidates?.some(item => item.path === args.path) || batch.artifacts.some(item => item.kind === 'memory' && item.path === path)) {
+            // Reflector and Dreaming can run concurrently. Keep only active attempts.
+            for (const id of this.wikiReads.keys()) if (!this.runtime.ledger.batchFor(id)) this.wikiReads.delete(id)
             const reads = this.wikiReads.get(context.sessionId) ?? new Map<string, string>()
             reads.set(args.path, currentRevision); this.wikiReads.set(context.sessionId, reads)
           }
           return JSON.stringify({ path, revision: currentRevision, content: current })
         }
-        if (batch.pendingCandidates?.some(item => item.path === args.path)
+        if ((dreaming || batch.pendingCandidates?.some(item => item.path === args.path))
           && this.wikiReads.get(context.sessionId)?.get(args.path) !== currentRevision) {
-          throw new Error('Pending candidate requires a fresh read_wiki in this attempt; reread current page and merge or retire superseded guidance.')
+          throw new Error('Pending candidate or Dreaming requires a fresh read_wiki in this attempt; reread current page and merge or retire superseded guidance.')
         }
-        const evidence = args.wikiEvidence.map(item => {
+        const evidence = 'evidence' in args ? noteEvidence(batch, args.evidence) : args.wikiEvidence.map(item => {
           const source = batch.sources.find(source => source.sessionId === item.sessionId && source.physicalId === item.physicalId
             && item.offset >= source.offset && item.end <= source.end && item.end > item.offset)
           if (!source) throw new Error('Wiki evidence must select a nonempty range inside an assigned source.')
@@ -182,6 +198,9 @@ export class LearningTools {
         })
         const previous = wikiBody(current)
         const submitted = wikiBody(args.content)
+        if (dreaming && (!submitted.body || submitted.references.some(ref => !previous.references.includes(ref)))) {
+          throw new Error('Provide substantive Wiki content without inventing managed provenance.')
+        }
         const references = [...new Set([...previous.references, ...submitted.references,
           ...evidence.map(ref => `- [${ref.description}](${ref.reference})`)])]
         const content = `${submitted.body}\n\n${wikiProvenanceStart}\n## Learning provenance\n${references.join('\n')}\n\n${wikiProvenanceNotice}\n${wikiProvenanceEnd}\n`
@@ -189,33 +208,37 @@ export class LearningTools {
         // A different current revision is never overwritten by a stale retry.
         if (current !== content) {
           if (args.revision !== currentRevision) throw new Error('Wiki changed since read. Reread and merge before saving.')
+          this.runtime.assertDreamNotes(batch)
           await createMemoryHandler(this.runtime.sessions.workspace, this.runtime.projectId).write(
             args.path, { content, ...(current ? { match: current } : {}) }, context)
         }
-        const saved = readFileSync(file, 'utf8')
+        const saved = readSafe(file).content
         if (saved !== content) throw new Error('Wiki write did not persist the requested content.')
         const savedRevision = fingerprint(saved)
         this.runtime.ledger.artifact(batch.id, { path, revision: savedRevision, kind: 'memory' }, undefined,
           current === content ? 'unchanged' : existed ? 'updated' : 'created')
-        this.appendLog({ who: 'reflector', what: args.summary, summary: args.summary,
+        if ('wikiEvidence' in args) this.appendLog({ who: 'reflector', what: args.summary, summary: args.summary,
           refs: [path, ...evidence.map(ref => ref.reference)], origin: args.wikiEvidence[0].sessionId }, `wiki:${args.path}:${savedRevision}`, context)
         return JSON.stringify({ path, revision: savedRevision, verified: true, provenance: evidence })
       }
       const path = `memory/decisions/${args.name}.md`
+      new MaintenanceGate(this.runtime.sessions.workspace).assertReadable(path)
       const file = projectStoragePath(this.runtime.sessions.workspace, path)
       const existed = existsSync(file)
-      const current = existed ? readFileSync(file, 'utf8') : ''
+      const current = existed ? readSafe(file).content : ''
       const currentRevision = current ? fingerprint(current) : ''
       if (args.action === 'read') {
         this.rememberTarget(batch, context.sessionId, path, current.trim() ? currentRevision : '')
         return JSON.stringify({ path, revision: currentRevision, content: current })
       }
-      const sources = batch.sources.length ? batch.sources.map(source => source.sessionId) : batch.inputEvents.map(log => log.origin)
+      if (dreaming && args.confidence !== 'inferred') throw new Error('Notes support provisional decisions only; use inferred confidence.')
+      const sources = dreaming ? batch.inputEvents.map(log => log.id) : batch.sources.length ? batch.sources.map(source => source.sessionId) : batch.inputEvents.map(log => log.origin)
       if (args.evidence.some(id => !sources.includes(id))) throw new Error('Decision evidence must come from the assigned learning batch.')
       if (args.evaluation !== 'new' && !current) throw new Error('Read an existing decision before evaluating it.')
       if (args.evaluation === 'new' && current) throw new Error('Existing decisions must be supported, corrected or retired, not recreated.')
-      const evidence = batch.sources.filter(source => args.evidence.includes(source.sessionId))
-        .map(source => `${source.sessionId} / ${source.physicalId} [${source.offset}, ${source.end})`)
+      const evidence = dreaming ? noteEvidence(batch, args.evidence).map(item => `[${item.description}](${item.reference})`)
+        : batch.sources.filter(source => args.evidence.includes(source.sessionId))
+          .map(source => `${source.sessionId} / ${source.physicalId} [${source.offset}, ${source.end})`)
       if (!evidence.length) evidence.push(...batch.inputEvents.filter(log => args.evidence.includes(log.origin)).map(log => `${log.origin} / log ${log.id}`))
       const content = [
         `# ${args.title}`, '', `Kind: ${args.kind}`, `Evidence interpretation: ${args.confidence}`,
@@ -226,9 +249,10 @@ export class LearningTools {
         '', 'Historical reference only. New instructions and current evidence take precedence within their authority.', '',
       ].join('\n')
       if (args.revision !== currentRevision) throw new Error('Decision changed since read. Read it again before editing.')
+      this.runtime.assertDreamNotes(batch)
       await createMemoryHandler(this.runtime.sessions.workspace, this.runtime.projectId).write(
-        `decisions/${args.name}.md`, { content }, context)
-      const saved = readFileSync(file, 'utf8')
+        `decisions/${args.name}.md`, { content, ...(current ? { match: current } : {}) }, context)
+      const saved = readSafe(file).content
       if (saved !== content) throw new Error('Memory write did not persist the requested decision.')
       this.runtime.ledger.artifact(batch.id, { path, revision: fingerprint(saved), kind: 'memory' },
         args.evaluation === 'new' ? undefined : `${path}:${evidence.join('|')}`,
@@ -290,6 +314,7 @@ export class LearningTools {
         || parsed.meta.admin || parsed.meta.tools || parsed.meta.toolsError || parsed.meta.core || parsed.meta.name !== args.name) {
         throw new Error('Automatic learning can only create/update standalone lesson skills, not builtins or executable packages.')
       }
+      this.runtime.assertDreamNotes(batch)
       const result = await store.save(args.name, { 'SKILL.md': args.content }, args.revision || null, false, context.signal)
       if (!this.runtime.skills?.getSkillDirectory(args.name)) throw new Error('Saved lesson is not discoverable.')
       this.runtime.ledger.artifact(batch.id, { kind: 'skill', path: `skills/${args.name}/SKILL.md`, revision: result.revision })
@@ -364,12 +389,13 @@ export class LearningTools {
       const attested = args.dispositions?.map(entry => {
         if (entry.outcome === 'published') return entry
         const readRevision = this.targetReads.get(context.sessionId)?.get(entry.path)
-        if (!readRevision) throw new Error('Disposition requires fresh target read of the exact nonempty skill or decision in this attempt.')
+        if (!readRevision) throw new Error('Disposition requires fresh target read of the exact nonempty skill, Wiki page or decision in this attempt.')
         return { ...entry, readRevision }
       })
       const verifiedMedia = batch.artifacts.length && !batch.events.length ? undefined : media
       if (success || verifiedMedia || reconciliations.length) await this.runtime.verify({ ...batch, encapsulationDispositions: attested, artifactReconciliations: reconciliations }, false, context.signal)
       context.signal.throwIfAborted()
+      this.runtime.assertDreamNotes(batch)
       this.runtime.ledger.propose(batch.id, args.status, args.summary, candidates, resolutions, reconciliations,
         { remaining: args.remaining, dispositions: attested, verifiedMedia, ...this.runtime.mediaCoverage(context.sessionId) })
       this.targetReads.delete(context.sessionId)

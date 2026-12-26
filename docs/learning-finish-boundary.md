@@ -1,5 +1,7 @@
 # Learning finish and retry recovery
 
+> Historical reference, not current operating instructions. For active sources, limits, controls and recovery see [In-context reflection and Dreaming](context-reflection.md). Legacy private reflection schedules and manual scans are retired.
+
 Project learning uses the existing SessionManager loop, tool validation and journal;
 this is not a second model loop. Project reflection has no aggregate limit on model
 requests, tool calls or tool-argument bytes. The inference ceilings remain 8 for

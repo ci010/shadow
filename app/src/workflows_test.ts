@@ -61,8 +61,8 @@ test('group conversation chooses fixed targets or latest real receipt across rev
 
 test('managed/fresh conversation navigation reuses the sidebar automation route including no-run fallback', async () => {
   const { automationChatLocation } = await import('./automations.ts')
-  const flow = { ...definition, id: 'schedule:learning:reflector', source: { kind: 'schedule', id: 'learning:reflector' }, nodes: [{ kind: 'schedule-action', action: 'program' }] }
-  const job = { id: 'learning:reflector', name: 'Self reflection', source: 'learning' as const, session: 'fresh' as const, schedule: 'every 1h', enabled: true, editable: true, workflow: { id: flow.id, pending: 0, blocked: 0 } }
+  const flow = { ...definition, id: 'schedule:learning:encapsulator', source: { kind: 'schedule', id: 'learning:encapsulator' }, nodes: [{ kind: 'schedule-action', action: 'program' }] }
+  const job = { id: 'learning:encapsulator', name: 'Dreaming', source: 'learning' as const, session: 'fresh' as const, schedule: 'every 1h', enabled: true, editable: true, workflow: { id: flow.id, pending: 0, blocked: 0 } }
   for (const runs of [[], [{ ...run, workflow: flow.id, output: { sessionId: 'old-retained' } }]]) {
     const target = workflowConversation(flow, runs, [job])!
     assert.deepEqual(target, { kind: 'automation', automationId: job.id })
@@ -102,4 +102,22 @@ test('BOT reference definitions parse beside ordinary flows and render identity 
     { ...bot, nodes: [...bot.nodes, { kind: 'record' }] },
     { ...bot, source: { kind: 'external', id: 'support' } },
   ]) assert.throws(() => parseWorkflows({ projectId: 'fixture', definitions: [invalid], runs: [] }, 'fixture'))
+})
+
+
+test('retired learning schedules retain audit snapshots without live controls or automation routing', async () => {
+  const { activeWorkflowDefinitions, workflowAutomation, existingScheduleId } = await import('./workflow-automation.ts')
+  for (const id of ['learning:reflector', 'default:reflection-diary-v1']) {
+    const flow = { ...definition, id: `schedule:${id}`, source: { kind: 'schedule', id }, nodes: [{ kind: 'schedule-action', action: 'session', job: { id, target: { sessionId: 'fixed' } } }] }
+    const snapshot = parseWorkflows({ projectId: 'fixture', definitions: [flow, definition], runs: [{ ...run, definition: flow, workflow: flow.id }] }, 'fixture')
+    assert.deepEqual(activeWorkflowDefinitions(snapshot.definitions), [definition])
+    assert.equal(snapshot.definitions.length, 2)
+    assert.equal(recentWorkflowRuns(snapshot, flow.id)[0]?.id, run.id)
+    const jobs = [{ id, name: 'Legacy', session: 'fresh' as const, source: 'learning' as const, enabled: true, schedule: 'every 1h', workflow: { id: flow.id, pending: 0, blocked: 0 } }]
+    assert.equal(workflowAutomation(jobs, flow.id), undefined)
+    assert.equal(existingScheduleId(snapshot.definitions[0]!, []), undefined)
+    assert.equal(workflowConversation(snapshot.definitions[0]!, snapshot.runs, jobs), undefined)
+    const client = createWorkflowClient('http://fixture', 'fixture', async () => assert.fail('retired control requested'))
+    await assert.rejects(client.control(flow.id, 'resume', false, new AbortController().signal), /Read-only/)
+  }
 })

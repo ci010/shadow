@@ -32,6 +32,7 @@ export const WORK_DISPATCH_AUTOMATION: CronJobDef = {
   program: { kind: 'work-dispatch', maxConcurrent: 4, maxConcurrentPerDevice: 2, inferenceRequests: 100, toolCalls: 200, argumentBytes: 1000000 },
 }
 
+/** Legacy identity only; never install or execute the retired template. */
 export const REFLECTION_DIARY_DEFAULT_KEY = 'reflection-diary-v1'
 export const REFLECTION_DIARY_ID = `default:${REFLECTION_DIARY_DEFAULT_KEY}`
 export const REFLECTION_DIARY_AUTOMATION: CronJobDef = {

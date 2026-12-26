@@ -82,6 +82,10 @@ export interface ReflectionProfile {
   indexCoverage: 'complete' | 'partial'; evidence: string
 }
 export interface EncapsulationProfile {
+  contextNotes?: number
+  memoryReceipts?: number
+  knowledge?: ReflectionProfile
+  legacyUnconsumed?: number
   skillPath?: RecallPathProfile & { inPublicCatalogNow: number }
   lastDiscovery?: { at: string; eligible: number; offered: number }
   inputByOrigin: { reflectorLog: number; retainedLog: number; wikiSnapshot: number; wikiRevision: number; unknown: number }
@@ -104,6 +108,13 @@ export interface AutomationProfile {
   learningBatches?: LearningBatches
   encapsulation?: EncapsulationProfile
   reflection?: ReflectionProfile
+  /** Event-driven maintenance has no conversation, do not count it as a scheduled run. */
+  contextReflection?: {
+    enabled: boolean; running: number; storageFailuresSinceStart: number
+    attempts: number; metered: number; inputTokens: number | null; outputTokens: number | null
+    cachedTokens: number | null; cacheReports: number; notes: number; empty: number; failed: number
+    cancelled: number; stale: number; recoveryAttempts: number; pending: number; parked: number; oldestPendingAt: string | null
+  }
   diary?: import('./reflection-diary-profile.ts').DiaryProfile
   /** Nonempty UTC start-date buckets only. First and last dates can be partial. */
   daily?: Array<{ date: string; runs: AutomationProfile['runs']; committedRuns?: number; learningOutcomes?: LearningReceipts }>

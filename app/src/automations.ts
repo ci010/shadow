@@ -7,6 +7,9 @@ export function automationChatLocation(projectId: string, id: string, sessionId 
   return { ...projectChatLocation({ projectId, sessionId }), query: { automation: id } }
 }
 
+export const reflectionId = 'learning:reflector'
+export const retiredDiaryId = 'default:reflection-diary-v1'
+
 export interface AutomationSummary {
   workflow?: { id: string; pending: number; blocked: number }
   id: string
@@ -192,7 +195,7 @@ export async function fetchAutomations(
         ...(item.agentType !== undefined ? { agentType: item.agentType as string } : {}),
         ...(item.notice !== undefined ? { notice: item.notice as string } : {}),
       }
-    })
+    }).filter(job => job.id !== retiredDiaryId)
   }, request)
 }
 
@@ -231,7 +234,7 @@ export async function fetchAutomationRuns(
 
 /** Changes the stable automation feature; saved run history is never deleted. */
 export async function setAutomationEnabled(base: string, id: string, enabled: boolean, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
-  if (!identifier(id) || typeof enabled !== 'boolean') throw invalid()
+  if (!identifier(id) || id === retiredDiaryId || typeof enabled !== 'boolean') throw invalid()
   await read(apiUrl(base, `/api/automations/${encodeURIComponent(id)}`), signal, value => {
     if (!record(value) || !record(value.automation) || value.automation.id !== id) throw invalid()
   }, (url, init) => request(url, { ...init, method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }), true)
@@ -239,12 +242,14 @@ export async function setAutomationEnabled(base: string, id: string, enabled: bo
 
 /** Feature admission is independent of whether its saved job definition is editable. */
 export function canToggleAutomation(job: AutomationSummary): boolean {
+  if (job.id === retiredDiaryId) return false
+  if (job.id === reflectionId && (job.source !== 'learning' || job.schedule !== 'Context-driven' || job.workflow || job.intervalMs !== undefined || !job.editable)) return false
   return job.canToggle ?? (job.source !== 'system' && job.editable === true)
 }
 
 /** Changes dispatch configuration, never the selected read-only run. Null restores its configured fallback. */
 export async function setAutomationModel(base: string, id: string, model: string | null, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
-  if (!identifier(id) || model !== null && (!model.trim() || model.length > 512)) throw invalid()
+  if (!identifier(id) || id === reflectionId || id === retiredDiaryId || model !== null && (!model.trim() || model.length > 512)) throw invalid()
   await read(apiUrl(base, `/api/automations/${encodeURIComponent(id)}`), signal, value => {
     if (!record(value) || !record(value.automation) || value.automation.id !== id) throw invalid()
   }, (url, init) => request(url, { ...init, method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) }))
@@ -253,7 +258,7 @@ export async function setAutomationModel(base: string, id: string, model: string
 /** Interval-only mutation: never changes automation admission. */
 export async function setAutomationInterval(base: string, id: string, minutes: number, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
   if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 35791) throw new Error(t('Learning intervals must be whole minutes from 1 to 35791.'))
-  if (!identifier(id)) throw invalid()
+  if (!identifier(id) || id === reflectionId || id === retiredDiaryId) throw invalid()
   await read(apiUrl(base, `/api/automations/${encodeURIComponent(id)}`), signal, value => {
     if (!record(value) || !record(value.automation) || value.automation.id !== id) throw invalid()
   }, (url, init) => request(url, { ...init, method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ intervalMs: minutes * 60_000 }) }))

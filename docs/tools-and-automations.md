@@ -48,15 +48,9 @@ evidence / revalidate when**. Inferred motivations remain hypotheses, not facts
 about a person's identity. Easily recomputed environment facts and temporary
 task state usually stay in source history. No durable change is a valid result.
 
-Reflector is the first-stage evidence learner: independently assess Wiki
-knowledge updates, key logs/corrections/challenges, long-term memory and
-material for downstream skills. A useful unresolved challenge can be logged with
-its source, attempted approaches, observed outcome and uncertainty before it
-supports a mature rule. Do not invent a resolution or force writes to all four
-destinations. Knowledge facts need not be behavioral lessons; prefer updating an
-existing Wiki item over duplicate pages. Stable log keys deduplicate retries,
-not repeated user actions into a behavior counter: counting is not implemented
-by this workflow.
+See [In-context reflection and Dreaming](context-reflection.md) for owner Web
+admission, private Notes, evidence checks and controls. The following batch
+rules govern publication, not the detached text-only reflection call.
 
 Retention thresholds differ by destination: Wiki items need clear, sourced
 information with lasting reference value and a genuine addition or correction;
@@ -68,7 +62,7 @@ which future action changes; that extra test does not gate Wiki or log writes.
 Receipts briefly explain relevant candidates retained or omitted (for example,
 duplicate, transient or unsupported), without an exhaustive checklist or quota.
 
-Reflector actively looks for user corrections, repeated failed approaches,
+Dreaming looks for user corrections, repeated failed approaches,
 promise/execution gaps, overturned assumptions, and successful reusable methods.
 A behavioral-lesson candidate connects the situation, actual choice, observed
 result, supported explanation, next-time adjustment and exceptions. It should identify which future
@@ -76,15 +70,15 @@ decision or action changes, rather than only retelling the conversation. Durable
 stated requirements can still be scoped facts; they need not become universal
 behavioral principles. There is no quota of new memories.
 
-When assigned evidence shows an existing memory used or contradicted, reflection
+When assigned evidence shows an existing memory used or contradicted, Dreaming
 evaluates that outcome to support, narrow, correct or retire the guidance. It does
 not expand source scope to manufacture follow-up evidence. Receipts explain
 learning signals and concrete changes separately from unread/truncated evidence
 and unobserved future usefulness. Attachment markers are not image understanding;
 relevant inaccessible evidence requires Partial/Blocked, not No change.
 These are model instructions, not a semantic-quality validator or proof that later
-behavior improved. Verified completion is still required to advance message
-cursors; prompt instructions alone do not prove source coverage.
+behavior improved. Verified completion is still required to acknowledge batch
+inputs; prompt instructions alone do not prove source coverage.
 
 The local Project learning roles use `learning_memory` to read a revision and save a scoped
 decision. Existing general sessions retain normal `write` access to wiki memory;
@@ -93,107 +87,46 @@ a decision. Retired decisions are retained as historical evidence but must not
 guide new actions. Source identities are checked against the assigned batch;
 the model still owns the semantic interpretation.
 
-Reflector batches must use `learning_memory` actions `read_wiki`/`save_wiki` for
-`topics/`, `concepts/`, `identities/` and `tools/` Markdown pages (lowercase kebab
-filenames). A save takes the read revision, full body (up to 24,000 UTF-16 code
-units), a brief summary, and `wikiEvidence` entries `{sessionId, physicalId, offset, end}`
-selecting exact assigned physical-segment message ranges (missing/wrong physical
-IDs are rejected, including overlapping ranges across compaction). Its managed
-provenance block merges and deduplicates exact prior source references from the
-current page and submitted full content, so reread/edit/save does not accumulate
-sections or drop earlier sources. It also recognizes the earlier generated
-heading/notice format; unrelated prose is preserved. It adds physical-source/range provenance,
-uses the existing memory writer (including alias and permission checks), reads
-back the page, records its hash and appends a deduplicated log. Thus a supported
-Wiki candidate no longer needs separate write/readback/log model turns. This
-neither increases the execution budget nor removes the receipt-only finish turn.
-The host-selected reflector allowlist excludes generic `write`, even if a role
-override or legacy tool registration advertises it. General sessions and the
-encapsulator's draft-writing scope are unchanged. Unsupported Wiki destinations
-require Partial/Blocked naming the candidate, source and missing route; do not
-force them into decisions or bypass the route through filesystem paths. Historical
-direct-write effects/receipts are still audited and reused, not migrated or
-relabeled. This closes a publication bypass, not the separate problem of a model
-omitting an eligible log candidate on every retry; no automatic candidate
-extraction, durable unsaved-intent journal or skill-size recovery is added here.
+For Note-backed Wiki saves, use a fresh read revision and assigned Note IDs,
+not the retired reflector's physical-range `wikiEvidence` contract. Unsupported
+destinations require partial/blocked, not a generic filesystem workaround.
+Verify the persisted result, retain attribution and merge unrelated content.
+[Historical recovery details](learning-finish-boundary.md) describe older
+receipts; they do not authorize new private history scans.
 
-This is recoverable ordered persistence, **not an atomic multi-file transaction**:
-a failure may leave the page or artifact written. Identical replay repairs missing
-bookkeeping without duplicating logs, including after recreating the tool
-instance. Different stale content is rejected; existing pages use exact-match
-replacement through the normal writer. This is optimistic revision checking,
-not a global lock against arbitrary external writers. Later verification rejects
-a changed/rolled-back artifact. An unresolved save error still blocks Applied or
-No change. Partial preserves effects without claiming unread evidence reviewed.
-The host verifies ranges belong to the batch and bytes persisted, not that those
-ranges support the prose, were understood, or that a useful candidate was chosen.
-Human/model quality review must check attribution, explicit correction/action/
-result, applicability and omissions. No heuristic infers truth from keywords or
-forces a new memory; duplicate/no-change controls remain valid. Existing live
-pages are not retroactively repaired by deploying this code.
+Use lowercase kebab-case Markdown names. A Wiki save takes the complete body
+(up to 24,000 UTF-16 code units) and a short summary (up to 280). Provenance
+and readback protect attribution and persistence, not the meaning of the text.
+Revision checks do not lock out external writers. Page, log and receipt writes
+are not an atomic transaction: reconcile changed artifacts rather than
+overwriting another editor's changes.
 
-In that local Project workflow, `learned_skill` writes lesson-only `SKILL.md` packages to the actual shared
-Project skill space, using revision checks and the existing registry. It does
-not grant executable tools, override bundled skills, install agents or make an
-admin/core skill. Those changes use the established authoring route; a local
-draft must be reported as **Draft only**, not as an installed skill.
+`learned_skill` saves revision-checked, lesson-only `SKILL.md` packages in the
+shared Project skill space. The complete lesson after a save or patch must fit
+8,000 UTF-16 code units. This route cannot replace bundled skills, install
+agents, grant executable tools or create admin/core skills. A draft is not
+installed. Session permissions are not an OS sandbox.
 
-Before ending, learning agents submit `learning_result`:
+Batch agents submit `learning_result`:
 
 | Outcome | Meaning |
 | --- | --- |
 | Applied | Recorded effects persisted and passed artifact/log checks |
 | No change | Assigned evidence was reviewed and nothing justified retention |
-| Partial | Some effects exist but the batch is incomplete |
+| Partial | The batch is incomplete; preserve any existing effects |
 | Blocked | A prerequisite failed or a required receipt was absent |
 | Draft only | A proposal is not yet usable shared knowledge |
 
-Only Applied/No change plus completed execution advances progress. This is
-separate from the normal session status; a completed conversation can still be
-blocked as learning. Persistence checks do not prove that a learned claim is true.
-Source review and semantic quality remain model-driven; later sessions should
-identify useful decisions and counterexamples for the next reflection pass.
-Receipt checks include direct Markdown writes and persisted tool failures, not
-only writes through `learning_memory`. An unresolved write or source-read error
-cannot be hidden by reporting No change. A failed source read can be recovered
-by later successful complete pages covering its failed line range on the exact
-same resource; identical offset/limit arguments are not required. Different
-aliases or `/full` and `/overview` are not interchangeable coverage proofs.
-Diagnostics retain the failed path and range for explicit recovery. Unresolved
-write failures remain blocking, independently of read recovery.
-Reflector direct writes need a
-provenance-bearing log entry through `log` before Applied; the structured memory tool creates
-that log automatically. Changed artifacts pause for reconciliation rather than
-automatically overwriting another editor's change.
+Only Applied/No change plus verified completion advances batch progress.
+An unresolved write or source-read error cannot be hidden by reporting No
+change. Recover a failed read with complete pages covering its failed range
+on the same resource; aliases and `/full` versus `/overview` do not prove
+interchangeable coverage. A successful read does not repair a failed write.
+The Project `.learning/state.v1.json` journal holds reservations, effects,
+receipts and retries for both JSONL and SQLite session stores. Importing old
+watermarks is not permission to replay private history.
 
-A reflector retry receives the last available unfinished receipt (status and
-up to 1,200 Unicode characters of summary) as an untrusted lead. It is not
-coverage, permission or acknowledgement. Reuse verified effects, check unread
-ranges first and do not replay old writes. A rejected physical-ID typo can be
-resolved only against a unique assigned history reference for the same logical
-prefix, segment and view, followed by complete reads. A partial receipt may
-defer a prior artifact reconciliation; success against a changed revision still
-requires a fresh Wiki read and explicit reconciliation in this attempt. These
-rules do not unpark old batches or increase retry limits.
-
-The narrow lesson/Soul tool contracts do not make ordinary filesystem access
-an OS sandbox. Session tool permissions and existing authoring boundaries still
-apply. Soul changes are described in the saved outcome; this is not a separate
-push notification or an implicit approval from the user.
-
-The Project `.learning/state.v1.json` journal stores pending bounded ranges,
-logs, receipts and retries. JSONL and SQLite session stores use the same
-journal. Existing `memory/.reflect-watermark.json` progress is imported without
-replaying already-consumed history or relabelling old runs. Historical missed
-writes and run-local skill drafts are not automatically replayed or installed.
-
-Encapsulation and Soul reflection consume explicit unconsumed log batches,
-not a guessed daily filename. Their cursors are independent. A reflection with
-no new logs does not start these downstream model calls. Stable log keys
-avoid duplicating a log when a retained batch is retried; already-persisted
-effects are listed in recovery tasks.
-
-Enabled Project learning keeps checking on its configured schedule and starts
+Scheduled Project learning keeps checking on its configured schedule and starts
 fresh executions when new evidence or an eligible retry is available. Failed
 batches retain their evidence and effects with bounded retry backoff; they do not
 permanently pause the pipeline. Transient batch failures use 1, 2, 4, 8, 16 and
@@ -206,7 +139,7 @@ loads. New evidence and due failed batches receive alternating selection priorit
 when both are available, so a backlog of failing retries cannot monopolize the
 pipeline. Unfinished ranges/logs remain reserved; successful later ranges do
 not advance the acknowledged cursor across an unfinished gap.
-`/learn <reflector|encapsulator|soul-reflector>` bypasses batch cooldown for an
+`/learn dreaming` (alias of `/learn encapsulator`) or `/learn soul-reflector` bypasses batch cooldown for an
 explicit attempt while retaining the same selection fairness and fresh context.
 Disabling learning stops active dispatch; it does not delete pending source
 history or journal data. The current backend must load the new code for these
@@ -220,8 +153,8 @@ These are defaults, not live configuration. Saved learning intervals take preced
 | --- | --- | --- |
 | Organizer delta | Coalesced relevant changes, or explicit delta action | Progress guard |
 | Organizer full | Explicit action | Progress guard |
-| Reflector | Hourly check, pending evidence only | No aggregate request/tool ceiling |
-| Encapsulator | 2-hour check, unconsumed inputs or retries | Progress guard |
+| In-context reflection | Eligible snapshot at idle, sleep or compaction | One detached inference, no tool execution |
+| Dreaming | 2-hour check, eligible inputs or retries | Progress guard |
 | Soul reflector | 12-hour check, unconsumed logs only | 4 requests, 12 calls, 48,000 argument bytes |
 
 With the progress guard, a new successful operation/result pair counts as progress.
@@ -249,7 +182,7 @@ is unseen, not necessarily new. Restarts, aliases and eviction can undercount.
 Reverification is not automatically waste. Only counters, categories and check
 times persist; no read content, paths or fingerprints. `scheduleActivity.triggers`
 separates Work dispatch event, startup and fallback checks when available.
-`scansByKind` groups the entire reflection check by its **final** admission:
+For historical private reflector scans, `scansByKind` groups the entire check by its **final** admission:
 empty, first attempt, retry, or other (e.g. failed before admission). A retry can
 include the cost of looking for fresh sources; this is not causal attribution.
 `scanHints` is available only for instrumented scans in the window: `since` is
@@ -319,45 +252,11 @@ longitudinal title-history reconstruction or self-reflection learning.
 
 The organizer preload prioritizes the latest semantic event, original user goal and latest human correction before filling its bounded evidence page. `GET /api/work/attention` is a read-only Project Work projection of the saved organizer hierarchy. It never starts an organizer or reads diary prose or chat history. Only dated human citations count; deferred/abandoned cards are skipped. The renderer intersects results with live direct-chat navigation. Automatic directions require multiple chats or distinct UTC days, fade after 21 days without cited participation and rank at day granularity. This is a heuristic, not a statement of user intent. A missing snapshot, disabled organizer or old records without evidence can leave suggestions empty. Recent user turns and manual chat pins do not require that snapshot.
 
-For reproducible evaluation run `node --import tsx --test app/src/sidebar-attention_test.ts`. For offline single-Project replay, pipe an explicitly authorized JSON array of only `{ "sessionId": "opaque-id", "at": "2026-01-01T12:00:00Z" }` user-turn records to `node --import tsx scripts/attention-replay.ts`. Use consistent pseudonyms and at least six UTC days. The output contains counts only. After four warm-up days, each checkpoint with an observed next day compares repeat-only, resume and latest-four lists against next-day returns to known chats. `removed` counts departures between lists. This proxy cannot assess semantic regrouping, subjective importance, missing diary batches, label quality or the combined UI; review those separately before changing thresholds. Never feed future classifications into a historical checkpoint.
+For reproducible evaluation run `node --import tsx --test app/src/sidebar-attention_test.ts`. For offline single-Project replay, pipe an explicitly authorized JSON array of only `{ "sessionId": "opaque-id", "at": "2026-01-01T12:00:00Z" }` user-turn records to `node --import tsx scripts/attention-replay.ts`. Use consistent pseudonyms and at least six UTC days. The output contains counts only. After four warm-up days, each checkpoint with an observed next day compares repeat-only, resume and latest-four lists against next-day returns to known chats. `removed` counts departures between lists. This proxy cannot assess semantic regrouping, subjective importance, missing evidence, label quality or the combined UI; review those separately before changing thresholds. Never feed future classifications into a historical checkpoint.
 
-Learning execution policies are selected by the trusted LearningRuntime pipeline,
-not an editable cron override. The reflector has no fixed preparation, save or
-receipt-only request stages. A rejected receipt can be corrected; a verified
-receipt ends the session without another model request. The tool allowlist,
-assigned scope, cancellation and non-concurrency still apply. Ordinary cron
-jobs retain their existing execution defaults.
-New reflector batches target an overview of 60,000 characters / 800 lines across
-at most sixteen sources, up to 500 messages per range. Selection rotates sources and
-prefers a nearby user/turn boundary. One physical history snapshot supplies both
-selection and dispatch coordinates; only numeric boundaries are retained for the
-check. A confirmed upstream log with a summary supplies structured evidence for
-encapsulation. This avoids reopening raw history merely to paraphrase it; exact
-steps, conflicts, current revisions and missing evidence still require verification.
-Persisted cursors still count messages,
-not display lines. This targets manageable source batches without capping
-aggregate execution. A single oversized atomic message is isolated, not skipped;
-partial retains that batch for retry without blocking other available evidence.
-Existing pending batches preserve their scope and effects rather than silently
-shrinking or acknowledging unread evidence.
-
-For a reflector `partial` or `blocked` receipt, `mediaGaps` may identify up to
-four essential inline images when they are the only unresolved evidence. This
-is a claim, not a success receipt. The host checks the pinned physical message,
-role and actual image part; plain placeholder text is not sufficient. A retry
-can check the exact `/full` ranges first. Two matching reports with observed
-complete focused reads on retry, no new writes, no outstanding Wiki candidate
-or unresolved audit failure can park the batch before a third automatic attempt.
-A changed Wiki revision does not by itself prevent this: the worker must reread
-the current Wiki in the same attempt, attest that every reconciled effect is
-retained, and pass host verification against the actual current content. Superseded
-or drifting revisions cannot take this shortcut. Ask result placeholders remain
-text, not access to the underlying screenshot. Only a separately available,
-authorized original may be inspected; no new media access is granted.
-Any later success requires observed coverage of the assigned nonempty overview
-ranges in that attempt, plus the usual review and verification. A text read is
-not proof of image understanding. No media payload is copied to the ledger. Existing automatic retry caps stay in
-force; lifting per-attempt budgets does not authorize bulk retries.
+Scheduled learning policies come from `LearningRuntime`, not an editable
+cron override. A verified receipt can end a session without another model
+request. Assigned scope, cancellation and non-concurrency still apply.
 
 A `v:sessions/…/c/<message>.<call>` coordinate names the assistant request, not
 the tool result. When a result number was used by mistake, the VFS can suggest
@@ -382,7 +281,7 @@ schedules the intervals; src/config/schema.ts supplies their defaults. The gener
 
 Managed Discord conversations and their children are excluded from the legacy
 Project source enumeration, including recovery of old pending batches.
-`DiscordLearning` connects to the same `LearningService` schedule, but keeps
+`DiscordLearning` shares Dreaming dispatch opportunities but keeps
 independent protected journals for each Bot/conversation/authorization
 epoch/revision under the Project configuration's
 `channel-integrations/learning`. Turning off learning stops this dispatch too.
@@ -420,7 +319,6 @@ back off independently and pause after three attempts; their progress is not
 merged into the Project learning journal. In **Discord access > Knowledge**,
 expand **Conversation learning** for per-context status and paused reasons.
 Worker IDs and receipts remain available in owner APIs and session history.
-Use `/learn <pipeline>` in an owner chat to retry after reconciliation.
 
 ## Discord configuration tools
 
@@ -1470,7 +1368,6 @@ view does not rewrite historical records or inspect prompts to classify them.
 - Automatic delta admission first checks for a hierarchy-only phase when more than five roots remain and that hierarchy fingerprint has not been evaluated. This phase reads root summaries, not conversation evidence; `organization_patch` accepts empty `groups`/`hierarchy` only for an explicit `rootRegroup` in this phase. Evidence phases still require nonempty, cited groups. At most one hierarchy patch is committed per run, with fixed revision, full root-page coverage, cycle and four-level depth checks.
 - A successful hierarchy finish, including an honest no-change result, records the resulting hierarchy fingerprint. Card-only changes do not invalidate it. Root/edge/label changes can make another evaluation eligible; a failed hierarchy phase backs off and does not block eligible evidence work. Too many root pages for the bounded execution budget remains partial, not falsely fully checked.
 - Admission metadata is bounded inside the existing optional focus snapshot, not a new event store. With an existing snapshot, checked fingerprints and failed source-version cooldowns survive restart. Before the first snapshot exists, failed-source cooldowns are memory-only and may be retried after restart. Explicit full organization bypasses automatic busy/cooldown filtering; delta respects it.
-- Project-private learning uses one provenance/lineage eligibility predicate for scheduling and source selection, including unfinished batch execution/recovery. Delegated sessions (structural `parentSessionId` or native `parentToolCallId`), internal system and learning automation, known historical internal addresses, missing sources and channel-scoped histories are excluded. Virtual addresses, agent names, fork snapshots and shared workspace roots alone do not exclude genuine root conversations. Reflectors learn delegated results from parent summaries, user acceptance and corrections, preserving reported-versus-verified attribution. Child-only evidence may be missed when it is not returned to the parent. Legacy unfinished batches containing any excluded source are retained with an `excluded` reason and removed from retry/recovery selection, without advancing reviewed cursors or deleting effects, attempts or outcomes. Mixed batches release their eligible reservations for fresh review; excluded effects are not newly published downstream. Completed batches and existing downstream consumption are unchanged. Agent names alone do not exclude a human-owned session. User cron work remains eligible. Channel learning retains its separate journal.
 - No additional model scoring, periodic project-summary generation or automatic outcome attribution was added. Existing correction/result evidence remains available; assistant completion reports are not independent verification. Provider-token aggregation, material semantic fingerprints, richer sourced outcome feedback and dedicated coverage UI remain candidates, not implemented features.
 
 ### Read-only automation profiling
@@ -1481,7 +1378,8 @@ The UTC half-open window is `[asOf - period, asOf)`. Run counts use exact persis
 
 `executionOutcomes` is independent of `learningOutcomes` (one receipt per attempt, or unknown), and of organizer outcomes including committed partial runs. `runs` retains the legacy mixed status for compatibility. `learningBatches` joins selected attempts to distinct non-excluded Project ledger batches; it reports their current acknowledgement, retry/recovery and saved artifact, event and evaluation counts. Recovered means acknowledged after more than one attempt. These are current snapshots of batches touched in the period, not a count of new files, publications or successful reuse. A file updated in two batches can count twice. Backlog is current across all dates, with parked included in pending. Counts across overlapping periods are not additive.
 
-`v:stats/automations/learning%3Areflector` adds `reflection`. For touched batches,
+For current detached attempts see [reflection and Dreaming counters](context-reflection.md#reading-the-numbers).
+`v:stats/automations/learning%3Areflector` retains historical `reflection` statistics separately from `contextReflection`. For legacy touched batches,
 `memoryReceipts` counts the final saved revision per path per batch, including
 unfinished writes. `writes` classifies those receipts by observed create/update,
 exact-content replay or unknown (including historical records). It isn't a count
@@ -1522,7 +1420,7 @@ there is no backfill of new signals from transcripts after upgrade or rebuild.
 
 - `lastDiscovery`, when present, is the latest pre-selection snapshot in this runtime, independent of the requested window. It counts distinct eligible inputs and the subset offered (at most eight), not the number actually assigned. Selection may prefer a pending retry. Reading statistics doesn't scan the Wiki.
 
-- For those same touched batches, `inputByOrigin` counts assigned inputs, not evaluations or a live inventory. Earlier completed reflector event IDs take precedence over retained event files. Discovery Wiki inputs are snapshots, or `wikiRevision` when their ID differs from the prior assigned snapshot at that path in ledger order. Neither classification establishes freshness. Unrecognized inputs stay unknown.
+- For touched batches, `inputByOrigin` counts assigned inputs, not evaluations or a live inventory. For legacy inputs, earlier completed reflector event IDs take precedence over retained event files. Discovery Wiki inputs are snapshots, or `wikiRevision` when their ID differs from the prior assigned snapshot at that path in ledger order. Neither classification establishes freshness. Unrecognized inputs stay unknown.
 - `skillReceipts` counts last Skill artifacts per path per batch, including unfinished writes. `uniqueSkillTargets` deduplicates paths; `revisedTargets` counts paths with multiple distinct revisions in this selection. `repeatedRevisions` counts repeat occurrences of an identical path/revision pair. These are not creation counts. `unanchoredSkillReceipts` lack a usable name or follow-up anchor.
 - `recalledWithin7d` and `recalledWithin30d` use **separate, older cohorts**, not the recent touched batches. For N days of follow-up and a P-day profile, anchor dates are `[today UTC − N − P, today UTC − N)`. Each name uses its earliest eligible anchor in that cohort: last activity of the final completed learning attempt of an acknowledged batch, a proxy rather than a write or publication timestamp. `observedTargets` counts `eligibleTargets` with at least one ordinary-conversation body read on UTC days +1 through +N. Same-day order cannot be recovered. Do not add cohorts or compare them as retention of the same group.
 - The Project stats index projects unique name/day pairs from existing v2 conversation Skill recall metadata, with a one-time metadata journal replay on upgrade. Learning, automation, unknown and legacy reads do not qualify. `indexCoverage` describes index catch-up only: missing telemetry is not evidence of non-use. No session IDs, read content or ratings are added. A name may resolve to another revision or source; neither distinct conversations, exact version, causal attribution nor task success can be inferred.
@@ -1713,7 +1611,7 @@ EventService and transport notifications remain separate concepts.
 Project log injection keeps the existing provenance split and relevance gate
 (initiative/shared modified files, or capped pass-through without signals).
 Both own and related logs now inject short briefings instead of complete
-`what`/`why`/`challenge`/`refs`. New reflector entries through `log` require a standalone
+`what`/`why`/`challenge`/`refs`. Legacy reflector entries through `log` required a standalone
 `summary` of 1–280 Unicode code points; whitespace is normalized and oversized
 summaries are rejected, not silently truncated. The ledger accepts absent summaries
 for old records. Ordinary non-learning log callers remain backwards compatible.
@@ -1937,80 +1835,4 @@ assessment and physical cleanup are documented in [Workspace lineage](workspace-
 
 ## Reflection diary
 
-**Reflection diary** is a built-in Workflow automation, scheduled daily at 04:00
-in the scheduler's time zone. Enable it in Workflows when you want newly
-admitted direct user messages sent to the configured model for reflection. It is
-off by default. It does not consult the user's read receipts. Messages newly
-admitted to an existing conversation are eligible; forwarded and internal inputs,
-assistant replies, and historical records without direct-admission provenance are not.
-
-A normal run handles up to eight batches of up to twelve messages, one batch per
-conversation segment, starting with the least recently consumed segments. On a full
-batch, a bounded lookahead (64 records) can detect another input without consuming
-it. After eight batches, the host checks at most three more segment prefixes (up to
-record 256, not 256 records past a long cursor). It may process up to two extra
-complete batches, in order, only when the next batch contains a trusted admission
-at least 24 hours old. It never jumps a fresh batch. Explicit job execution limits,
-request/tool limits or timeout prevent expansion. Pending recovery keeps its original
-range and takes precedence. No timer or saved schedule is changed.
-
-`v:stats/automations/default%3Areflection-diary-v1` includes `diary` only after a run
-finishes in the current process. This snapshot is independent of the rolling period.
-`pendingMessages` and `pendingSegments` cover observed, deduplicated inputs not yet
-saved in the diary. Check `pendingLowerBound`, `probeStop` and segment counts: zero
-with incomplete coverage does **not** rule out a backlog. `oldestPendingAgeMs` is
-measured at `finishedAt`; `processingLagMs` is the maximum admission-to-save lag of
-newly saved inputs. Unknown ages are null. `notesWritten`, `emptySubmissions` and
-`profileChanges` distinguish notes, empty batches and actual profile additions;
-`profileChangesLowerBound` marks uncertain appends. Recovery doesn't recount saved
-notes. Base/hard limit flags describe completed batches, not work still waiting.
-Reading this view never scans the diary or message history for pending inputs.
-
-Each batch
-starts with timestamped previews. Its dedicated continuation can read only truncated text
-from those batch references, not arbitrary conversation history. The host appends
-an entry to the Project's `memory/reflection-diary.json` only after a successful
-run with an explicit submission. An empty submission records that the batch had
-no model-written diary notes. Evidence and tentative inference are separate.
-Existing diary entries and Wiki pages are not changed.
-
-For a direct Web owner batch, the model may also receive up to two earlier
-observation excerpts (300 characters each) from that logical chat to distinguish
-new corrections from repeated requests. This requires explicit same-Project Web
-owner provenance for both batches and strictly earlier source timestamps. Legacy,
-ambiguous or mixed batches are skipped for comparison. Excerpts contain only
-prior evidence summaries, not the inference field or a historical transcript.
-They are untrusted context, not new citation targets or profile evidence. New
-notes must be grounded in the current batch. No extra scheduled run is created.
-
-Independently of the model's notes, the host may append observations to the
-sender's existing Project identity profile (`memory/identities/<name>.md`). It
-uses the same account mapping as runtime user context, including the Project
-and bot scope for addressed channels. Only direct, non-group inputs with stored
-sender provenance are eligible; older records without it remain diary-only.
-Unmapped senders and absent profiles are skipped, not created or inferred from
-a chat ID or display name.
-
-Profile updates recognize a bounded English/Chinese set of standalone
-statements about reply length, reply format, delivery verification, and reviewing
-a plan before implementation. For example, “I prefer bullet points in replies”
-and “I prefer a verification summary with every delivery” are **explicit**.
-Matching requests such as “Please include the test results” require two distinct
-admissions from the same account on different UTC dates and are labeled a
-**tentative pattern**, not a preference. Repetition does not override an explicit
-preference in the same category. These are descriptive preferences, not grants
-of permission or Project policy. Profile entries cite the admission IDs and dates. Unrecognized or
-sensitive statements and model-generated labels are not profile inputs. Manual
-profile content and direct corrections take precedence. The reflection tool
-cannot choose a profile, write a file, or supply profile text.
-
-The diary records the required profile writes before attempting them. A batch
-advances its watermark only after its diary entry and any required profile
-appends have completed. An interrupted or partial commit retries the saved
-plan without rerunning the model or appending another diary entry. A receipt
-in each profile makes successful appends replay-safe; leave it attached to the
-observation while a run is pending. Appends preserve existing bytes and check
-for file replacement. A profile that disappears or is relinked after planning
-leaves the batch pending for review rather than silently redirecting or skipping
-it. This is restart recovery, not an atomic transaction across files or a
-merge with an external editor saving an older copy of the file.
+Retired. See [controls, history and rollback](context-reflection.md#controls-history-and-rollback). Existing diary records are not a queue for Dreaming.

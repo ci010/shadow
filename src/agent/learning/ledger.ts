@@ -36,6 +36,25 @@ const logSchema = z.object({
   why: z.string().optional(), challenge: z.string().optional(), refs: z.array(z.string()).optional(),
 }).strict()
 export type LearningLog = z.infer<typeof logSchema>
+
+// A source label is never a file capability. Only the Project's host callback
+// supplies this inventory, including when validating a journal after restart.
+const dreamNote = logSchema.pick({ id: true, path: true, origin: true, what: true, when: true }).extend({
+  id: z.string().regex(/^[0-9a-f]{64}$/), who: z.literal('context-reflection'),
+  refs: z.array(z.string().regex(/^v:sessions\/[a-zA-Z0-9_-]+\/full$/)).min(1),
+}).strict().refine(log => log.path === `.learning/notes/${log.id}.md`)
+export function dreamInventory(notes: LearningLog[]) {
+  const inventory = new Map<string, LearningLog>()
+  for (const raw of notes) {
+    const note = dreamNote.parse(raw)
+    if (inventory.has(note.id) && !isDeepStrictEqual(inventory.get(note.id), note)) throw new Error('Conflicting Dreaming Note revisions')
+    inventory.set(note.id, note)
+  }
+  return inventory
+}
+export function hasDreamNotes(batch: LearningBatch): boolean {
+  return batch.pipeline === 'encapsulator' && batch.inputEvents.some(log => log.who === 'context-reflection' || log.path.startsWith('.learning/notes/'))
+}
 const artifactSchema = z.object({
   path: text, revision: text, kind: z.enum(['memory', 'skill', 'soul']),
 }).strict()
@@ -187,16 +206,46 @@ export class LearningLedger {
   lastReflectionSource(): string | undefined {
     return this.state.batches.findLast(batch => batch.pipeline === 'reflector' && !batch.excluded && batch.sources.length)?.sources[0].sessionId
   }
+  private confirmedReflectorBatch(batch: LearningBatch): boolean {
+    if (batch.pipeline !== 'reflector' || batch.excluded || batch.state !== 'done') return false
+    const attempt = batch.attempts.at(-1)
+    const receipt = attempt && this.state.outcomes[attempt]
+    return !!receipt && (receipt.status === 'applied' || receipt.status === 'no_change')
+  }
   /** Only attest the exact historical record, never current truth or read permission. */
   confirmedReflection(log: LearningLog): boolean {
-    return this.state.batches.some(batch => {
-      if (batch.pipeline !== 'reflector' || batch.excluded || batch.state !== 'done') return false
-      const attempt = batch.attempts.at(-1)
-      const receipt = attempt && this.state.outcomes[attempt]
-      return !!receipt && (receipt.status === 'applied' || receipt.status === 'no_change')
-        && batch.sources.some(source => source.sessionId === log.origin)
-        && batch.events.some(event => event.id === log.id && isDeepStrictEqual(event, log))
-    })
+    return this.state.batches.some(batch => this.confirmedReflectorBatch(batch)
+      && batch.sources.some(source => source.sessionId === log.origin)
+      && batch.events.some(event => event.id === log.id && isDeepStrictEqual(event, log)))
+  }
+  private consumedNotes?: readonly string[]
+  /** Immutable exclusion list for the host inventory. Legacy log IDs are not Notes. */
+  consumedDreamNoteIds(): readonly string[] {
+    if (!this.consumedNotes) {
+      const consumed = new Set(this.state.consumed.encapsulator)
+      const ids = new Set<string>()
+      for (const batch of this.state.batches) {
+        if (batch.state !== 'done' || batch.excluded || !hasDreamNotes(batch)) continue
+        for (const note of batch.inputEvents) if (consumed.has(note.id)) ids.add(note.id)
+      }
+      this.consumedNotes = Object.freeze([...ids])
+    }
+    return this.consumedNotes
+  }
+  /** Migration visibility only. No new reservation, discovery stats, or history scan. */
+  legacyUnconsumedCount(): number {
+    const unavailable = this.unavailableIds('encapsulator')
+    let count = 0
+    for (const batch of this.state.batches) {
+      if (!this.confirmedReflectorBatch(batch)) continue
+      const origins = new Set(batch.sources.map(source => source.sessionId))
+      for (const log of batch.events) {
+        if (!origins.has(log.origin) || unavailable.has(log.id)) continue
+        unavailable.add(log.id)
+        count++
+      }
+    }
+    return count
   }
   private lastDiscovery?: { at: string; eligible: number; offered: number }
   // Optional instrumentation, separate from the strict v1 learning journal.
@@ -286,17 +335,28 @@ export class LearningLedger {
     })
   }
   logsFor(pipeline: 'encapsulator' | 'soulReflector', retained: LearningLog[] = []): LearningLog[] {
-    const consumed = new Set([...this.state.consumed[pipeline], ...this.state.batches
+    return this.availableLogs(pipeline, retained, false)
+  }
+  dreamInputs(notes: ReadonlyMap<string, LearningLog>): LearningLog[] {
+    return this.availableLogs('encapsulator', [...notes.values()], true)
+  }
+  private unavailableIds(pipeline: 'encapsulator' | 'soulReflector') {
+    return new Set([...this.state.consumed[pipeline], ...this.state.batches
       .filter(batch => batch.pipeline === pipeline && batch.state !== 'done' && !batch.excluded).flatMap(batch => batch.inputEvents.map(log => log.id))])
-    const candidates: LearningLog[] = []
-    const known = retained.length ? new Set<string>() : undefined
-    for (const batch of this.state.batches) {
-      if (known) for (const event of batch.events) known.add(event.id)
-      if (batch.pipeline === 'reflector' && batch.state === 'done') candidates.push(...batch.events)
+  }
+  private availableLogs(pipeline: 'encapsulator' | 'soulReflector', retained: LearningLog[], dreaming: boolean): LearningLog[] {
+    const candidates: LearningLog[] = dreaming ? retained : []
+    if (!dreaming) {
+      const known = retained.length ? new Set<string>() : undefined
+      for (const batch of this.state.batches) {
+        if (known) for (const event of batch.events) known.add(event.id)
+        if (batch.pipeline === 'reflector' && batch.state === 'done') candidates.push(...batch.events)
+      }
+      for (const log of retained) if (!known?.has(log.id)) candidates.push(log)
     }
-    for (const log of retained) if (!known?.has(log.id)) candidates.push(log)
-    const seen = new Set(consumed)
+    const seen = this.unavailableIds(pipeline)
     const eligible = candidates.filter(log => {
+      if (!dreaming && (log.who === 'context-reflection' || log.path.startsWith('.learning/notes/'))) return false
       if (seen.has(log.id) || this.retiredDocumentReference(log)) return false
       seen.add(log.id)
       return true
@@ -342,7 +402,7 @@ export class LearningLedger {
     delete batch.mediaReview
     if (evaluation && !batch.evaluated.includes(evaluation)) batch.evaluated.push(evaluation)
     this.save()
-    if (operation && batch.pipeline === 'reflector' && artifact.kind === 'memory') {
+    if (operation && (batch.pipeline === 'reflector' || hasDreamNotes(batch)) && artifact.kind === 'memory') {
       this.signals?.write(id, artifact.path, artifact.revision, operation)
     }
   }
@@ -398,6 +458,7 @@ export class LearningLedger {
           ...this.state.consumed[batch.pipeline], ...batch.inputEvents.map(log => log.id),
         ])]
       }
+      if (hasDreamNotes(batch)) this.consumedNotes = undefined
       batch.state = 'done'
       // Only verified contiguous ranges acknowledge history; later successes cannot skip a failed hole.
       for (const source of batch.sources) {

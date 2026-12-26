@@ -242,15 +242,15 @@ not inherited. **Trusted host execution is not an OS sandbox**: opting into
 `exec` can access host files and credentials beyond application memory controls.
 Use it only for genuinely trusted private management work.
 
-Scheduled reflection, encapsulation and Soul reflection use the existing
-learning scheduler and session loop, but separate protected journals, source
+Discord reflection can run alongside [Dreaming](context-reflection.md) when
+reflection is enabled, not as a private owner snapshot. Discord workers share
+the scheduler and session loop but have separate protected journals, source
 versions, cursors, retries and records per conversation epoch. Workers can only
 read their exact batch and stage domain-local records. Encapsulation creates
 instruction-only skills in that Conversation domain; Soul reflection creates
 private `soul-draft` resources, never global SOUL updates. Verified completed
 receipts gate cursor advancement. **Knowledge > Conversation learning**
-shows progress/paused reasons; `/learn <pipeline>` in an owner chat retries
-paused work. See [domain learning](tools-and-automations.md#discord-conversation-learning).
+shows progress and paused reasons. See [domain learning](tools-and-automations.md#discord-conversation-learning).
 
 ### Threads, DMs and changing access
 

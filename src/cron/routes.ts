@@ -5,7 +5,8 @@ import { AutomationProfileService, isAutomationPeriod } from './profile.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { CronService } from './service.ts'
 import { cronContextMode } from './service.ts'
-import { SYSTEM_AUTOMATIONS, resolveAutomationSession, type AutomationSummary, type AutomationRunSummary, type LearningOutcome } from './contracts.ts'
+import { REFLECTION_DIARY_ID } from './defaults.ts'
+import { LEARNING_AUTOMATIONS, SYSTEM_AUTOMATIONS, resolveAutomationSession, type AutomationSummary, type AutomationRunSummary, type LearningOutcome } from './contracts.ts'
 
 /** Mounted on the owning project's router; never reads another project's stores. */
 export function registerAutomationRoutes(app: Hono, cron: CronService, sessions: SessionManager, projectId: string,
@@ -13,6 +14,7 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
   learningControls?: { preference: (jobId: string) => boolean; globallyEnabled: () => boolean; update: (jobId: string, enabled: boolean) => Promise<void>; interval?: (jobId: string) => number; updateInterval?: (jobId: string, intervalMs: number) => Promise<void> },
   systemControls?: { preference: (jobId: string) => boolean; update: (jobId: string, enabled: boolean) => Promise<void>; authorize: (request: Request) => boolean | Promise<boolean>; modelSettings?: (jobId: string) => { model?: string; defaultModel: string }; updateModel?: (jobId: string, model: string | null) => Promise<void> }, profileService?: AutomationProfileService,
   programControls?: { running?: () => boolean; cancel?: () => Promise<boolean>; validate: (config: WorkDispatchConfig, signal: AbortSignal) => Promise<void>; validateAdmission: (config: WorkDispatchConfig, signal: AbortSignal) => Promise<void>; resume: (key: string, version: number, signal: AbortSignal, acknowledgeToolReplay: boolean) => Promise<void> }): (workflowId: string, enabled: boolean, request: Request) => Promise<void> {
+  const reflection = LEARNING_AUTOMATIONS.reflector
   const profiler = profileService ?? new AutomationProfileService(cron, sessions, projectId)
   app.get('/api/automations/:id/profile', async c => {
     const id = c.req.param('id')
@@ -31,6 +33,7 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
   const summaries = async (authorized = false): Promise<AutomationSummary[]> => {
     const jobs = new Map<string, AutomationSummary>()
     for (const { automation } of (await records()).sort((a, b) => a.automation.startedAt.localeCompare(b.automation.startedAt))) {
+      if (automation.jobId === REFLECTION_DIARY_ID) continue
       jobs.set(automation.jobId, {
         id: automation.jobId, name: Object.values(SYSTEM_AUTOMATIONS).find(job => job.id === automation.jobId)?.name ?? automation.name, source: automation.config?.source ?? 'cron',
         session: 'fresh', schedule: automation.config?.schedule ?? 'Historical schedule unavailable',
@@ -50,6 +53,14 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
         configuredEnabled: job.source === 'learning' ? learningControls?.preference(job.id) ?? job.enabled !== false : job.enabled !== false,
         disabledByGlobal: job.source === 'learning' && !!learningControls && !learningControls.globallyEnabled(),
         ...(job.source === 'learning' ? { notice: learningNotice?.(job.id), intervalMs: learningControls?.interval?.(job.id) } : {}),
+      })
+    }
+    if (learningControls) {
+      const configuredEnabled = learningControls.preference(reflection.id) && !cron.legacyReflectionPaused()
+      const disabledByGlobal = !learningControls.globallyEnabled()
+      jobs.set(reflection.id, {
+        ...reflection, source: 'learning', session: 'fresh', schedule: 'Context-driven',
+        enabled: configuredEnabled && !disabledByGlobal, configuredEnabled, disabledByGlobal, editable: true,
       })
     }
     if (systemControls) for (const job of Object.values(SYSTEM_AUTOMATIONS)) jobs.set(job.id, {
@@ -76,7 +87,8 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
     if (systemControls && !await systemControls.authorize(c.req.raw)) return c.json({ error: 'forbidden' }, 403)
     const system = systemControls && Object.values(SYSTEM_AUTOMATIONS).some(job => job.id === id)
     const job = cron.listJobs().find(job => job.id === id && cronContextMode(job) === 'fresh')
-    if (!system && (!job || job.source === 'learning' && !learningControls)) return c.json({ error: 'automation_not_found' }, 404)
+    const contextReflection = id === reflection.id && !!learningControls
+    if (!system && !contextReflection && (!job || job.source === 'learning' && !learningControls)) return c.json({ error: 'automation_not_found' }, 404)
     if (job?.program && !systemControls) return c.json({ error: 'forbidden' }, 403)
     let body: unknown
     try { body = await c.req.json() } catch { return c.json({ error: 'invalid_automation_update' }, 400) }
@@ -113,7 +125,10 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
       catch (error) { return c.json({ error: 'invalid_work_dispatch_configuration', message: String(error) }, 400) }
     }
     if (system) await systemControls!.update(id, body.enabled)
-    else if (job!.source === 'learning') await learningControls!.update(id, body.enabled)
+    else if (contextReflection) {
+      await learningControls!.update(id, body.enabled)
+      if (body.enabled) await cron.acknowledgeReflectionPause()
+    } else if (job!.source === 'learning') await learningControls!.update(id, body.enabled)
     else if (!await cron.setJobEnabled(id, body.enabled)) return c.json({ error: 'automation_not_found' }, 404)
     return c.json({ automation: (await summaries(true)).find(job => job.id === id) })
   })
@@ -148,7 +163,7 @@ export function registerAutomationRoutes(app: Hono, cron: CronService, sessions:
   })
   app.get('/api/automations/:id/runs', async c => {
     const id = c.req.param('id')
-    if (!(await summaries()).some(job => job.id === id)) return c.json({ error: 'automation_not_found' }, 404)
+    if (id !== REFLECTION_DIARY_ID && !(await summaries()).some(job => job.id === id)) return c.json({ error: 'automation_not_found' }, 404)
     const offset = Number(c.req.query('offset') ?? 0)
     const limit = Number(c.req.query('limit') ?? 30)
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {

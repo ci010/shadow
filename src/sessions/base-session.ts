@@ -9,6 +9,7 @@ import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { DeferredCalls } from './deferred-calls.ts'
+import { withAbort } from './with-abort.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
@@ -255,10 +256,10 @@ export abstract class BaseSession {
 
   protected beforeWorkNotificationPersisted(_input: SessionMessageInput): Promise<SessionMessageInput | undefined> | undefined { return undefined }
 
-  protected onUserMessageWrite(_message: ChatMessage, _saved: boolean): void {}
+  protected onUserMessageWrite(_message: ChatMessage, _saved: boolean, _ownerInputId?: string): void {}
   protected onInferenceDispatched(
     _messages: ChatMessage[], _tools: ToolDefinition[], _options: Omit<LLMProviderOptions, 'signal'>,
-    _history: readonly ChatMessage[], _legacyQQ: boolean,
+    _history: readonly ChatMessage[], _legacyQQ: boolean, _nativeMedia: boolean,
   ): void {}
 
   private readonly staleFollowUpNotices = new WeakMap<SessionMessageInput, SessionMessageInput>()
@@ -307,6 +308,11 @@ export abstract class BaseSession {
     if (this.isManagedWorkNotification(input)) this.workNotificationInputs.set(message, input)
     if (input.source.kind === 'user' && input.content.trim()) {
       const { channel, senderId, channelAddress, isGroup } = input.source.sender
+      // Runtime admission evidence only: never reconstruct from sender tags, event origins or replayed logs.
+      if (channel === 'web' && !channelAddress && !isGroup && input.policy !== 'silent' && !input.automationReplyTo
+        && `web:${input.source.sender.chatId}` === this.id && input.source.sender.admin === true) {
+        this.ownerInputs.add(message)
+      }
       this.directInputs.set(message, { sessionId: this.id, id: input.id, text: input.content, at: input.timestamp,
         ...(!isGroup && senderId.trim() ? { profileSource: { channel, senderId, channelAddress } } : {}),
       })
@@ -319,6 +325,7 @@ export abstract class BaseSession {
     return message
   }
 
+  private readonly ownerInputs = new WeakSet<ChatMessage>()
   private directInputs = new WeakMap<ChatMessage, NonNullable<StoredMessage['direct_input']>>()
   private recordedChannelMessages = new WeakMap<ChatMessage, string>()
   // A no-tool message can still be rejected by the turn loop after persistence.
@@ -422,7 +429,7 @@ export abstract class BaseSession {
         if (admitted) this.pendingWebUploads.push({ message, ...admitted })
         const notification = guarded.get(inputs[index]!)
         if (notification) this.persistedWorkNotifications.set(...notification)
-        this.onUserMessageWrite(message, true)
+        this.onUserMessageWrite(message, true, this.ownerInputs.has(inputs[index]!) ? stored[index]!.direct_input?.id : undefined)
         if (!recorded[index]) this.bus.emit('session.message.appended', {
           sessionId: this.id, physicalSessionId: this.physicalSessionId, message,
         })
@@ -756,7 +763,7 @@ export abstract class BaseSession {
         saving = true
         const instruction = organizing
           ? 'Host saving boundary: only organization_patch and organization_finish. Persist supported changes now; finish partial:true for incomplete coverage.'
-          : 'Host saving boundary: only learned_skill save/patch, learning_memory save and learning_result. Persist supported corrections now using already read revisions. No reads/checks. If insufficient evidence or unresolved work, report partial/blocked with remaining items.'
+          : 'Host saving boundary: only learned_skill save/patch, learning_memory save/save_wiki and learning_result. Persist supported corrections now using already read revisions. No reads/checks. If insufficient evidence or unresolved work, report partial/blocked with remaining items.'
         await this.appendMessages(llm, { role: 'user', content: instruction + guard })
       }
       const toolDefs = this.tools.getDefinitions().filter(def =>
@@ -887,7 +894,7 @@ export abstract class BaseSession {
             const request = draft ? draft.observe(dispatch) : dispatch()
             // Main handed this exact context to the provider adapter. This is
             // dispatch, not acceptance by the upstream service.
-            this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ)
+            this.onInferenceDispatched(inferenceMessages, toolDefs, options, inferenceHistory, legacyQQ, nativeMedia.length > 0)
             return request
           }).catch(error => {
             this.providerFailure = providerFailureKind(error)
@@ -1665,17 +1672,4 @@ export abstract class BaseSession {
 
 function failMissingRemoteExecutor(): never {
   throw new Error('Session workdir requires the remote executor')
-}
-
-function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => {
-      signal.removeEventListener('abort', abort)
-      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
-    }
-    signal.addEventListener('abort', abort, { once: true })
-    promise.then(value => { signal.removeEventListener('abort', abort); resolve(value) },
-      error => { signal.removeEventListener('abort', abort); reject(error) })
-    if (signal.aborted) abort()
-  })
 }
