@@ -35,6 +35,7 @@ import { JournaledShellExecutor, ShellJournal } from '../execution/shell-journal
 import { hasMatchingChildBinding, openChildBridge } from '../network/iroh/child.ts'
 import { matchesLegacyUpgrade, pairingScopeEndpoint } from '../cluster/iroh-upgrade.ts'
 import { isIrohMainEndpoint, type ChildBootstrapConfigV1 } from './bootstrap-config.ts'
+import { effectiveChildConfig } from './child-cutover.ts'
 import { ChildMainConnector } from './child-main-connector.ts'
 import {
   type ChildRuntimeHandle,
@@ -74,6 +75,8 @@ export async function startProductionChildRuntime(
   const validation = validateDeviceCredentialReferenceV1(referenceValue)
   if (!validation.success) throw new TypeError(validation.errors.join('; '))
   const reference = validation.value
+  const bootstrapEndpoint = config.mainEndpoint
+  config = await effectiveChildConfig(config, paths.dataDir, reference)
   const keyStore = options.keyStore ??
     createPlatformDeviceKeyStore(paths.dataDir)
   const credentialProvider = new ProtectedEd25519DeviceCredentialProvider(
@@ -98,7 +101,7 @@ export async function startProductionChildRuntime(
     },
   })
   // Re-pairing must not advertise a previous Main's managed workdirs.
-  const scopeEndpoint = await pairingScopeEndpoint(paths.dataDir, config.localNodeId, reference.credentialId, config.mainEndpoint)
+  const scopeEndpoint = await pairingScopeEndpoint(paths.dataDir, config.localNodeId, reference.credentialId, bootstrapEndpoint)
   const pairingScope = createHash('sha256').update(JSON.stringify([
     new URL(scopeEndpoint).href, reference.credentialId,
   ])).digest('hex')

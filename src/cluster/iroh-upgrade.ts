@@ -54,7 +54,7 @@ export function upgradeMessage(auth: DeviceAuthenticationV1, mainId: string, pee
     auth.deviceId, auth.nodeId, auth.credentialId, challenge]))
 }
 
-function validSignature(key: string, message: Buffer, signature: string | null) {
+export function validSignature(key: string, message: Buffer, signature: string | null) {
   if (!signature || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return false
   const bytes = Buffer.from(signature, 'base64url')
   if (bytes.toString('base64url') !== signature) return false

@@ -10,6 +10,7 @@ import { pairProductionChild, type ProductionChildPairingOptions } from './produ
 import { presentPinPairing } from '../cluster/pin-pairing-client.ts'
 import { ChildAlreadyApprovedError } from './child-pairing-diagnostics.ts'
 import { matchesLegacyUpgrade } from '../cluster/iroh-upgrade.ts'
+import { assertNoChildCutover, effectiveChildConfig } from './child-cutover.ts'
 import { deriveRuntimePaths } from './runtime-cli.ts'
 
 /** PIN input travels only over stdin; this command is also shipped in the backend bundle. */
@@ -49,14 +50,16 @@ export async function runChildPairingCli(
     || typeof value.displayName !== 'string' || !value.displayName.trim() || value.displayName.length > 128) {
     throw new TypeError('Pairing input is invalid')
   }
-  const config = parseBootstrapConfigV1(JSON.parse(await readFile(args[1], 'utf8')))
-  if (config.mode !== 'child') throw new TypeError('Pairing requires Child configuration')
-  const paths = deriveRuntimePaths(args[1], config.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
+  const saved = parseBootstrapConfigV1(JSON.parse(await readFile(args[1], 'utf8')))
+  if (saved.mode !== 'child') throw new TypeError('Pairing requires Child configuration')
+  const paths = deriveRuntimePaths(args[1], saved.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
+  const referenceStore = new AtomicDeviceCredentialReferenceStore(paths.childCredentialPath)
+  const existing = await referenceStore.load()
+  const config = await effectiveChildConfig(saved, paths.dataDir, existing)
+  const cutover = config.mainEndpoint !== saved.mainEndpoint
   if (isIrohMainEndpoint(config.mainEndpoint) !== !!invitation) throw new TypeError('Pairing input is invalid for this transport')
   const iroh = await import('../network/iroh/child.ts')
   const offer = invitation ? iroh.checkInvitation(config.mainEndpoint, invitation, value.offerId, value.pin) : undefined
-  const referenceStore = new AtomicDeviceCredentialReferenceStore(paths.childCredentialPath)
-  const existing = await referenceStore.load()
   if (rePair && !existing) throw new TypeError('Re-pairing requires the saved Child credential')
   const keyStore = overrides.keyStore ?? createPlatformDeviceKeyStore(paths.dataDir)
   const child = { ...config, dataDir: paths.dataDir, keyStore }
@@ -65,7 +68,7 @@ export async function runChildPairingCli(
   const probe = async (resolved: Awaited<ReturnType<typeof resolveDeviceCredentialForConnect>>, signal: AbortSignal) => {
     // The original route can be unreachable after a relay change. Do not
     // consume the new pairing ticket or commit any hints for an approved peer.
-    const hint = offer && (rePair || !existing) ? { kind: 'iroh' as const, endpointId: offer.transport.endpointId,
+    const hint = offer && (cutover || rePair || !existing) ? { kind: 'iroh' as const, endpointId: offer.transport.endpointId,
       addresses: offer.transport.addresses ?? [], ...(offer.transport.relayUrl && { relayUrl: offer.transport.relayUrl }) } : undefined
     const bridge = invitation ? await iroh.openChildBridge(child, signal, { hint }) : undefined
     try {
@@ -101,13 +104,18 @@ export async function runChildPairingCli(
     })
     const signal = AbortSignal.timeout(15_000)
     const resolved = await resolveDeviceCredentialForConnect(provider, parsed.value, { endpoint: config.mainEndpoint, localNodeId: config.localNodeId, signal })
-    const info = JSON.parse(await readFile(join(dirname(paths.childCredentialPath), 'device-pairing-info.v1.json'), 'utf8'))
-    if (info.version !== 1 || info.nodeId !== config.localNodeId || info.fingerprint !== parsed.value.deviceIdentityFingerprint) throw new TypeError('Saved Child pairing identity does not match this node')
+    if (!cutover) {
+      const info = JSON.parse(await readFile(join(dirname(paths.childCredentialPath), 'device-pairing-info.v1.json'), 'utf8'))
+      if (info.version !== 1 || info.nodeId !== config.localNodeId || info.fingerprint !== parsed.value.deviceIdentityFingerprint) throw new TypeError('Saved Child pairing identity does not match this node')
+    }
     const approval = await probe(resolved, signal)
     if (approval === 'restored') {
       write('{"version":1,"state":"route-restored"}\n')
       return
     }
+    // A cutover invitation can refresh an approved route, never re-enrol or
+    // rewrite the original credential when the authenticated probe fails.
+    if (cutover) throw new Error('Cannot verify the existing Child Iroh cutover approval')
     if (approval === 'approved') {
       if (rePair) throw new ChildAlreadyApprovedError()
     } else if (invitation) {
@@ -197,6 +205,7 @@ export async function restoreChildIdentity(configPath: string, keyStore?: Produc
   const config = parseBootstrapConfigV1(JSON.parse(await readFile(configPath, 'utf8')))
   if (config.mode !== 'child') throw new TypeError('Identity restoration requires Child configuration')
   const paths = deriveRuntimePaths(configPath, config.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
+  await assertNoChildCutover(paths.dataDir)
   const reference = await new AtomicDeviceCredentialReferenceStore(paths.childCredentialPath).load()
   const parsed = validateDeviceCredentialReferenceV1(reference)
   if (!parsed.success) throw new TypeError('A valid saved credential is required for identity restoration')
@@ -211,6 +220,7 @@ export async function restoreChildIdentity(configPath: string, keyStore?: Produc
   try {
     const file = await open(staging, 'wx', 0o600)
     try { await file.writeFile(JSON.stringify({ ...config, localNodeId: parsed.value.nodeId }) + '\n'); await file.sync() } finally { await file.close() }
+    await assertNoChildCutover(paths.dataDir)
     await rename(staging, configPath)
   } finally { await rm(staging, { force: true }) }
 }

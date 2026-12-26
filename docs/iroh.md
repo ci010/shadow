@@ -45,6 +45,28 @@ node --import tsx scripts/iroh-check.ts --relay https://relay.example.org
 
 It uses two temporary admissions without replacing the permanent roster, dials by ID and relay URL, exchanges a nonce and cancels the tickets. A final direct path is possible even here. Verify between two networks before depending on remote access; this is not a cross-NAT certification.
 
+## Prepare a coordinated switch before replacing either build
+
+For an existing, approved HTTP(S) fleet, **prepare once, then change both builds**. This is separate from the in-place `child upgrade` command below. The previous build continues to use its original Main listener and Child bootstrap (A). The candidate reads those identities plus independent sidecars (C). It never enables the old device listener on a prepared Main, including when Iroh is unavailable. Local gateway HTTP, the internal Iroh bridge and workbench WebSockets are unaffected. A bare HTTP address is not trusted as a Main identity.
+
+Use a separate candidate checkout with dependencies installed on each host, under the same OS accounts as the running installations. The following source commands use the original registry and bootstrap **paths**, not copies or the backend `app.json`. They create protected transport keys and publish new files, without starting another backend. Resolve pending requests first. Do not change approvals or run another migration concurrently.
+
+```sh
+# Main: note mainId locally and the offer corresponding to each nodeId.
+node --import tsx scripts/iroh-prepare.ts main --registry /absolute/path/to/devices/registry.v1.json
+# On each Child, verify the full Main ID independently; do not obtain it from the old HTTP listener.
+node --import tsx scripts/iroh-prepare.ts child --config /absolute/path/to/child.json --main-id <trusted-id> --offer <offer>
+# Main: repeat --proof for every approved Child. Check again just before switching.
+node --import tsx scripts/iroh-prepare.ts finish --registry /absolute/path/to/devices/registry.v1.json --proof <proof>
+node --import tsx scripts/iroh-prepare.ts check --registry /absolute/path/to/devices/registry.v1.json
+```
+
+Transfer offers and proofs over a trusted channel. They contain signed public metadata, not decryption keys, PINs or grants. The Main signs the address hint and approval generation. Child signs its new transport identity, the trusted Main and original approval with both its existing protected device key and the new transport key. Main requires the complete set and rechecks each proof against the current registry. The read-only `check` checks Main's key and approvals, **not** Child reachability. If anything conflicts, do not switch or delete identities. A later reapproval over HTTP needs fresh proof; conflicting existing sidecars are not silently replaced.
+
+- Main keeps `iroh-prepared-identity.v1.json` (initial key reference), `iroh-cutover.v1.json` (active settings including optional relay, and signed bindings), and any `iroh-registry.v1.json` (Iroh-only state) beside the original registry. Back these up with the protected keys and relay journals. Child keeps `iroh-cutover.v1.json` and `iroh-target.v1.json` under its own data directory. The target can refresh; the approved identity cannot change with a route. Do not use `child upgrade`, `--restore` or identity replacement on these homes.
+- The original registry remains authoritative for original approvals and revocations. Normal runtime inventory updates and revocations still persist in the old format. No Iroh fields or new Iroh-only grants are exported to it. Only one backend per home may run. A partial preparation is not a ready installation; retry the same preparation before changing builds. Never remove C to recover a live connection.
+- Stop both previous builds, start the prepared Main and Child and verify `direct`, a real file read and live session access. A mixed old/new pair cannot communicate; coordinate restart or both sides' rollback. To roll back, stop both new builds and start both previous builds on the same homes, without editing configuration. Only the previous binaries resume the old listener. Rollback does not resurrect revoked devices or grant HTTP access to new Iroh-only peers.
+
 ## Explicitly upgrade an existing HTTP(S) Child
 
 Upgrade **both builds**. Keep the original HTTP(S) connection working, enable Iroh on Main and obtain the trusted Main endpoint ID directly from its local settings. Fully quit Child first. Run under the same OS login as Child, supplying the existing bootstrap path and the 64 hex digits **without** `iroh://`:
@@ -88,7 +110,9 @@ SHADOW_ELECTRON_LAB=integrated node --import tsx --test desktop/src/runtime-auth
 
 The acceptance script uses isolated synthetic homes and in-memory key stores, the Main runtime, Child CLI, production connector and test desktop IPC. It verifies approval, route recovery, a Child-issued invitation without administrative access, subscription, an actual remote session and Child file read, coexistence with HTTP and revocation. Local mode also upgrades an approved legacy Child and checks that rollback requires a reachable, authorizing legacy listener. The long run repeats the read after 195 seconds. `integrated` runs sandboxed Electron against the real device path, validates iframe isolation and a 4 MiB media range, disconnects, reconnects and revokes; it is a test renderer, not a complete Vue wizard walkthrough. `direct` and `bridge` are controls with a legacy pairing.
 
-`scripts/iroh-migration_test.ts` pairs a disposable HTTP Child, creates a remote session, explicitly supplies the trusted Main ID, disables the old device listener, and checks fresh remote reads, repeated conversation opens on the same WebSocket, grant continuity, relay route persistence and revocation. It uses real loopback QUIC and simulated external relay admission and management. This is **not** a test of automatic migration from a bare HTTP address, public TLS, or data forwarding through a relay.
+`scripts/iroh-migration_test.ts` pairs a disposable HTTP Child and creates a remote session. It checks both the in-place upgrade and the independently prepared switch, fresh remote reads, repeated conversation opens on the same WebSocket, grant continuity, relay route persistence and revocation. It uses real loopback QUIC and simulated external relay admission and management. This is **not** a test of automatic trust from a bare HTTP address, public TLS, or data forwarding through a relay.
+
+Use `node --import tsx scripts/iroh-acceptance.ts local 90 --prepared --restart --sqlite` or add `--prepared` to **both** `main` and `child` commands below (not `--crash`). The test forwards only a disposable v1 pairing presentation via a pinned fixture connection to a loopback HTTP listener. It exchanges signed preparation records there, restarts Main, and starts the production Child with its original HTTP bootstrap without renewing the pairing or supplying another invitation. The actual workspace connection must be direct Iroh. This exercises the preparation path on matching candidate builds, not an installed old release.
 
 For two trusted computers, run `node --import tsx scripts/iroh-acceptance.ts main <Main-private-IPv4> 240` on Main. Set `IROH_ACCEPT_MAIN` on Child to the printed `id@ip:port` and run `node --import tsx scripts/iroh-acceptance.ts child <Child-private-IPv4> 240`. Verify both disposable public IDs out-of-band, then write the displayed Child ID to the temporary file named by Main. No real invitation or credentials are needed. Require **both** processes to pass.
 

@@ -2,7 +2,8 @@ import { childTransportError, isIrohEndpoint } from './pairing-transport.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { access, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { isIPv4 } from 'node:net'
+import { access, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { dirname, join, parse, relative, sep } from 'node:path'
 import { isMissingRuntimeConfig, normalizeMainDirectoryPath } from './runtime-config.js'
@@ -100,6 +101,54 @@ async function hasIrohBinding(dataDir: string) {
   catch (error) { if (isMissingRuntimeConfig(error)) return false; throw error }
 }
 
+async function hasCutover(dataDir: string) {
+  try {
+    if (!(await lstat(join(dataDir, 'iroh-cutover.v1.json'))).isFile()) throw new TypeError('Invalid Iroh cutover file')
+    return true
+  } catch (error) { if (isMissingRuntimeConfig(error)) return false; throw error }
+}
+
+// Desktop is built independently. Mirror the public target checks here; only
+// the backend can authenticate the protected device and Iroh keys.
+function validRoute(target: Record<string, unknown>) {
+  if (target?.kind !== 'iroh' || Object.keys(target).some(k => !['kind', 'endpointId', 'addresses', 'relayUrl'].includes(k))) return false
+  const addresses = target.addresses === undefined ? [] : target.addresses
+  if (!Array.isArray(addresses) || addresses.length > 8 || new Set(addresses).size !== addresses.length ||
+      !addresses.every(address => {
+        const m = typeof address === 'string' && /^([\d.]+):([1-9]\d{0,4})$/.exec(address)
+        return m && isIPv4(m[1]!) && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)/.test(m[1]!) && Number(m[2]) <= 65535
+      })) return false
+  if (target.relayUrl === undefined) return addresses.length > 0
+  if (typeof target.relayUrl !== 'string') return false
+  const url = new URL(target.relayUrl)
+  return url.protocol === 'https:' && !url.port && !/(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net)\.?$/.test(url.hostname)
+    && (target.relayUrl === url.origin || target.relayUrl === url.origin + '/')
+}
+
+async function effectiveConfig(config: ChildConfig, endpoint: string): Promise<ChildConfig> {
+  const { dataDir, localNodeId } = config
+  if (!await hasCutover(dataDir)) return config
+  try {
+    const c = JSON.parse(await readFile(join(dataDir, 'iroh-cutover.v1.json'), 'utf8'))
+    const ref = JSON.parse(await readFile(join(dataDir, 'credentials', 'device-credential.v1.json'), 'utf8'))
+    const binding = JSON.parse(await readFile(join(dataDir, 'iroh-target.v1.json'), 'utf8'))
+    if (c.version !== 1 || c.role !== 'child' || Object.keys(c).length !== 9 || c.nodeId !== localNodeId ||
+        c.legacyEndpoint !== endpoint || isIrohEndpoint(endpoint) || typeof c.mainEndpoint !== 'string' || !isIrohEndpoint(c.mainEndpoint) ||
+        typeof c.peerId !== 'string' || !/^[0-9a-f]{64}$/.test(c.peerId) || c.mainEndpoint === `iroh://${c.peerId}` ||
+        ref.version !== 1 || ref.kind !== 'protected-device-credential' || Object.keys(ref).length !== 8 ||
+        ![ref.nodeId, ref.deviceId, ref.credentialId, ref.providerId, ref.keyId].every(id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) ||
+        ref.nodeId !== localNodeId || ref.deviceId !== c.deviceId || ref.credentialId !== c.credentialId ||
+        typeof ref.deviceIdentityFingerprint !== 'string' || !ref.deviceIdentityFingerprint || ref.deviceIdentityFingerprint !== c.deviceIdentityFingerprint ||
+        binding.version !== 1 || Object.keys(binding).length !== 4 || binding.nodeId !== localNodeId || binding.peerId !== c.peerId ||
+        !validRoute(binding.target) || binding.target.endpointId !== c.mainEndpoint.slice(7) ||
+        (await inspectChildIdentity(dataDir, localNodeId)).identityIssue) throw new TypeError('Mismatched Child Iroh cutover')
+    return { ...config, mainEndpoint: c.mainEndpoint, allowInsecureLocalTransport: false }
+  } catch (cause) {
+    // ENOENT for a dependency is not a missing bootstrap (first pairing).
+    throw new TypeError('Invalid or incomplete Child Iroh cutover', { cause })
+  }
+}
+
 // Inspect public identity metadata only; never return credential contents across IPC.
 async function inspectChildIdentity(dataDir: string, nodeId?: string): Promise<Pick<ChildSetupInfo, 'fingerprint' | 'identityIssue'>> {
   let fingerprint: string | undefined
@@ -141,6 +190,7 @@ export class FileChildBootstrap implements ChildBootstrap {
         ...identity, ...(isIrohEndpoint(config.mainEndpoint) && await hasIrohBinding(config.dataDir) ? { endpointPinned: true } : {}) }
     } catch (error) {
       if (!isMissingRuntimeConfig(error)) throw error
+      if (await hasCutover(this.defaultHome)) throw new TypeError('Missing original Child configuration for Iroh cutover')
       return { dataDir: this.defaultHome, workdir: this.defaultWorkdir, displayName: hostname(),
         endpoint: '', allowInsecureLocalTransport: false, saved: false,
         ...await inspectChildIdentity(this.defaultHome) }
@@ -163,11 +213,16 @@ export class FileChildBootstrap implements ChildBootstrap {
       || (Object.hasOwn(value, 'allowDeviceHome') && typeof value.allowDeviceHome !== 'boolean')
       || Object.keys(value).length !== (Object.hasOwn(value, 'allowDeviceHome') ? 8 : 7)
       || Object.keys(value.workdirs[0]).sort().join(',') !== 'displayName,rootPath,workdirId') throw new TypeError('Saved Child configuration is invalid')
-    parseChildLocation({ endpoint: value.mainEndpoint,
+    const { endpoint } = parseChildLocation({ endpoint: value.mainEndpoint,
       dataDir: value.dataDir, workdir: value.workdirs[0].rootPath,
       allowInsecureLocalTransport: value.allowInsecureLocalTransport })
-    await this.validateFolders?.([value.dataDir, value.workdirs[0].rootPath])
-    return value
+    try {
+      await this.validateFolders?.([value.dataDir, value.workdirs[0].rootPath])
+      return await effectiveConfig(value, endpoint)
+    } catch (cause) {
+      if (!isMissingRuntimeConfig(cause)) throw cause
+      throw new TypeError('Saved Child configuration is incomplete', { cause })
+    }
   }
 
   async pair(raw: ChildPairInput, rePair = false): Promise<void> {
@@ -183,6 +238,7 @@ export class FileChildBootstrap implements ChildBootstrap {
     if (identity.identityIssue) throw new Error('Child identity conflicts with the saved configuration or cannot be read. Restore the matching Child configuration; existing identity data is retained.')
     const changed = config && (config.mainEndpoint !== input.endpoint || config.workdirs[0].rootPath !== input.workdir
       || config.allowInsecureLocalTransport !== input.allowInsecureLocalTransport)
+    if ((!config || changed) && await hasCutover(input.dataDir)) throw new Error('Cannot replace the original Child configuration during Iroh cutover')
     if (rePair && changed) throw new Error('Keep the saved Main endpoint, transport and work folder when pairing again.')
     if (config && changed) {
       if (isIrohEndpoint(config.mainEndpoint) && config.mainEndpoint !== input.endpoint && await hasIrohBinding(config.dataDir)) {

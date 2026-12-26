@@ -14,6 +14,7 @@ import { openChildBridge } from '../network/iroh/child.ts'
 import { loadEndpointKey } from '../network/iroh/endpoint.ts'
 import { isEndpoint } from '../network/relay-auth/proof.ts'
 import { parseBootstrapConfigV1 } from './bootstrap-config.ts'
+import { assertNoChildCutover } from './child-cutover.ts'
 import { deriveRuntimePaths } from './runtime-cli.ts'
 
 async function optional(path: string) {
@@ -53,6 +54,7 @@ export async function runUpgrade(args: string[], store?: ProtectedDeviceKeyStore
   const config = parseBootstrapConfigV1(raw)
   if (config.mode !== 'child') throw new Error('Expected Child bootstrap configuration')
   const { dataDir, childCredentialPath } = deriveRuntimePaths(path, config.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
+  await assertNoChildCutover(dataDir)
   const lock = join(dataDir, 'iroh-upgrade.lock')
   const handle = await open(lock, 'wx', 0o600)
   try {
@@ -66,6 +68,7 @@ export async function runUpgrade(args: string[], store?: ProtectedDeviceKeyStore
     const profilePath = join(dataDir, upgradeProfile)
     const bindingPath = join(dataDir, 'iroh-target.v1.json')
     const unchanged = async () => {
+      await assertNoChildCutover(dataDir)
       if (await readFile(path, 'utf8') !== original || !isDeepStrictEqual(reference, await references.load())) {
         throw new Error('Child configuration changed during upgrade')
       }

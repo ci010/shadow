@@ -1,5 +1,5 @@
-// Regression for an *explicitly pinned* upgrade. This does not establish that
-// a legacy HTTP profile already knows the Main ID, or certify relay forwarding.
+// Both preparations pin a trusted Main; neither trusts bare HTTP as the
+// source of its identity. The external relay boundary is simulated.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
@@ -18,6 +18,8 @@ import { startMainRuntime } from '../src/runtime/main/start.ts'
 import { startProductionChildRuntime } from '../src/runtime/production-child.ts'
 import { deriveRuntimePaths } from '../src/runtime/runtime-cli.ts'
 import { withTempWorkspace } from '../src/testing/workspace.ts'
+import { checkMain, finishMain, prepareChild, prepareMain } from './iroh-prepare.ts'
+import { readMainCutover } from '../src/cluster/iroh-cutover.ts'
 
 const host = '127.0.0.1'
 const origin = 'http://127.0.0.1:5273'
@@ -51,7 +53,8 @@ class TestDesktop extends EventEmitter {
   }
 }
 
-test('approved HTTP workspace survives explicit Iroh migration and first relay addition on the same live socket',
+for (const migration of ['explicit', 'prepared'] as const)
+test(`approved HTTP workspace survives ${migration} Iroh migration and first relay addition on the same live socket`,
   { timeout: 45_000 }, t => withTempWorkspace(async root => {
     const mainKeys = memoryStore(), keyStore = memoryStore()
     const dataDir = join(root, 'child'), folder = join(root, 'folder'), workspace = join(root, 'home')
@@ -76,8 +79,10 @@ test('approved HTTP workspace survives explicit Iroh migration and first relay a
     const raw = { agent: { workspace, sessionStorage: 'sqlite', model: 'fixture@openai' }, network: { proxyEnabled: false },
       providers: { openai: { baseUrl: 'http://127.0.0.1:1/v1' } }, channels: {}, mcp: {}, learning: { enabled: false } }
     await writeFile(configPath, JSON.stringify(raw))
-    const main = await startMainRuntime(ConfigSchema.parse(raw), { configPath, gateway, localNodeId: 'fixture-main',
-      clusterSnapshotPath: join(root, 'devices', 'registry.v1.json'), iroh: { host, keyStore: mainKeys } })
+    const registry = join(root, 'devices', 'registry.v1.json')
+    const startMain = () => startMainRuntime(ConfigSchema.parse(raw), { configPath, gateway, localNodeId: 'fixture-main',
+      clusterSnapshotPath: registry, iroh: { host, keyStore: mainKeys } })
+    let main = await startMain()
     const nodeId = 'original-child', workdirId = 'original-folder'
     const paths = deriveRuntimePaths(bootstrap, dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
     const desktop = new TestDesktop()
@@ -126,12 +131,52 @@ test('approved HTTP workspace survives explicit Iroh migration and first relay a
         assert.equal((await json(preview)).content, marker)
       }
       await checkFile()
-      await child.shutdown()
-      desktop.connected = true
       const path = '/nodes/v1/iroh'
-      const { endpointId } = await json(path, { enabled: true }, 'PUT')
-      await runUpgrade(['--config', bootstrap, '--main-id', endpointId], keyStore)
-      await json('/nodes/v1/network', { ...legacy, enabled: false }, 'PUT')
+      const legacyPath = join(root, 'devices', 'device-network.v1.json')
+      const original = await readFile(bootstrap, 'utf8'), listener = await readFile(legacyPath, 'utf8')
+      let endpointId: string
+      if (migration === 'prepared') {
+        const opts = { keyStore: mainKeys, host, port: await freePort() }
+        const before = await readFile(registry, 'utf8')
+        const { mainId, offers } = await prepareMain(registry, opts)
+        endpointId = mainId
+        assert.equal(await readMainCutover(join(root, 'devices')), null, 'partial C must not enable legacy ingress')
+        await assert.rejects(checkMain(registry, opts), /incomplete/)
+        const offer = offers[0].offer
+        await assert.rejects(prepareChild(bootstrap, 'aa'.repeat(32), offer, { keyStore }), /trusted Main/)
+        const { proof } = await prepareChild(bootstrap, mainId, offer, { keyStore })
+        assert.deepEqual(await prepareChild(bootstrap, mainId, offer, { keyStore }), { nodeId, proof })
+        for (const key of ['deviceSignature', 'peerSignature', 'approvedAt']) {
+          const invalid = JSON.parse(Buffer.from(proof, 'base64url').toString())
+          invalid[key] = key === 'approvedAt' ? new Date(0).toISOString() : 'A'.repeat(86)
+          await assert.rejects(finishMain(registry, [Buffer.from(JSON.stringify(invalid)).toString('base64url')], opts), /matching signed proofs/)
+        }
+        await assert.rejects(finishMain(registry, [], opts), /matching signed proofs/)
+        assert.deepEqual(await finishMain(registry, [proof], opts), { mainId, prepared: 1 })
+        assert.deepEqual(await finishMain(registry, [proof], opts), { mainId, prepared: 1 })
+        assert.deepEqual(await checkMain(registry, opts), { mainId, prepared: 1 })
+        assert.equal(await readFile(registry, 'utf8'), before)
+        assert.equal((await json('/nodes/v1/network')).endpoint, address)
+        await checkFile()
+        await child.shutdown()
+        await main.shutdown()
+        main = await startMain()
+        await main.ready
+        await until(async () => (await json(path)).state === 'listening')
+        assert.equal((await json(path)).endpointId, mainId)
+        for (const [route, method, body] of [['/nodes/v1/network', 'PUT', legacy], ['/pair/v1/offers', 'POST', {}]] as const) {
+          const response = await fetch(adminBase + route, { method, body: JSON.stringify(body), headers: {
+            Authorization: `Bearer ${gateway.launchCredential}`, 'Content-Type': 'application/json' } })
+          assert.equal(response.status, 409)
+          assert.equal((await response.json()).error, 'iroh_only')
+        }
+      } else {
+        await child.shutdown()
+        endpointId = (await json(path, { enabled: true }, 'PUT')).endpointId
+        await runUpgrade(['--config', bootstrap, '--main-id', endpointId], keyStore)
+        await json('/nodes/v1/network', { ...legacy, enabled: false }, 'PUT')
+      }
+      desktop.connected = true
       assert.equal((await json('/nodes/v1/network')).state, 'disabled')
       const oldPort = createConnection({ host, port: legacy.port })
       try {
@@ -184,6 +229,14 @@ test('approved HTTP workspace survives explicit Iroh migration and first relay a
       await closed
       await until(async () => rosters.at(-1)?.length === 1)
       assert.deepEqual(rosters.at(-1), [endpointId])
+      if (migration === 'prepared') {
+        assert.equal(await readFile(bootstrap, 'utf8'), original)
+        assert.equal(await readFile(legacyPath, 'utf8'), listener)
+        assert.equal(await readFile(paths.childCredentialPath, 'utf8'), reference)
+        const saved = JSON.parse(await readFile(registry, 'utf8'))
+        assert.equal(saved.nodes[0].state, 'revoked')
+        assert(!JSON.stringify(saved).includes('irohEndpointId'))
+      }
     } finally {
       live?.terminate()
       try { await child?.shutdown() } finally { await main.shutdown() }

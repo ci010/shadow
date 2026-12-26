@@ -23,6 +23,7 @@ const loopback = '127.0.0.1'
 const origin = 'http://127.0.0.1:5273'
 const nodeId = 'iroh-acceptance-child', workdirId = 'acceptance-only'
 const [mode, address, timeout] = process.argv.slice(2).filter(arg => !arg.startsWith('--'))
+const prepared = process.argv.includes('--prepared')
 const crash = process.argv.includes('--crash')
 const restart = crash || process.argv.includes('--restart')
 const host = mode === 'local' ? loopback : address
@@ -185,30 +186,66 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
   })
   shutdowns.add(stop)
   try {
-    const runtime = await currentHost
+    let runtime = await currentHost
     await runtime.ready
     lifetime.signal.throwIfAborted()
     await settledNetwork('disabled')
-    log('[main] enable Iroh')
-    await json('/nodes/v1/iroh', 'PUT', { enabled: true })
-    const encrypted = await settledNetwork('listening')
-    if (mode === 'local') await exerciseUpgrade(root, json, encrypted.endpointId)
-    log('[main] issue v2 offer')
-    const { invitation } = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
-    const { transport } = parseIrohInvitation(invitation)
-    assert(!transport.relayUrl && transport.addresses?.some(a => a.startsWith(host + ':')))
-    await send(stream, invitation)
+    if (prepared) {
+      // Forward just the synthetic v1 presentation over the pinned lab channel.
+      // Do not expose an HTTP listener or an unencrypted PIN on the LAN.
+      const port = await freePort()
+      await json('/nodes/v1/network', 'PUT', { version: 1, enabled: true, host: loopback, port, allowInsecureLocalTransport: true })
+      const offer = await json<{ offerId: string; pin: string }>('/pair/v1/offers', 'POST', undefined, 201)
+      await send(stream, JSON.stringify({ ...offer, port }))
+      const pairing = await control(conn.acceptBi())
+      const response = await fetch(`http://${loopback}:${port}/pair/v1/present`, { method: 'POST', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: await receive(pairing, 4096), signal: lifetime.signal })
+      assert(response.ok)
+      await send(pairing, await response.text())
+    } else {
+      log('[main] enable Iroh')
+      await json('/nodes/v1/iroh', 'PUT', { enabled: true })
+      const encrypted = await settledNetwork('listening')
+      if (mode === 'local') await exerciseUpgrade(root, json, encrypted.endpointId)
+      log('[main] issue v2 offer')
+      const { invitation } = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
+      const { transport } = parseIrohInvitation(invitation)
+      assert(!transport.relayUrl && transport.addresses?.some(a => a.startsWith(host + ':')))
+      await send(stream, invitation)
+    }
     log('[main] delivered; waiting for exact device fingerprint')
     type Pending = { pendingId: string; nodeId: string; deviceIdentityFingerprint: string }
     const pending = await until(async () => (await json<{ pending: Pending[] }>('/nodes/v1/pending')).pending.find(p => p.nodeId === nodeId))
     assert.equal(pending.deviceIdentityFingerprint, fingerprint)
     await json(`/nodes/v1/pending/${encodeURIComponent(pending.pendingId)}/approve`, 'POST', { version: 1, expectedDeviceIdentityFingerprint: fingerprint })
+    if (prepared) {
+      stage.main = 'prepare'
+      const { prepareMain, finishMain } = await import('./iroh-prepare.ts')
+      const registry = options.clusterSnapshotPath
+      const listener = join(root, 'devices', 'device-network.v1.json')
+      const before = await readFile(listener, 'utf8'), approval = await readFile(registry, 'utf8')
+      const { mainId, offers } = await prepareMain(registry, { ...options.iroh, port: await freePort() })
+      const exchange = await control(conn.openBi())
+      await send(exchange, JSON.stringify({ mainId, offer: offers[0].offer }))
+      await finishMain(registry, [await receive(exchange, 4096)], options.iroh)
+      assert.equal(await readFile(registry, 'utf8'), approval)
+      await runtime.shutdown()
+      currentHost = startMainRuntime(ConfigSchema.parse(raw), options)
+      runtime = await currentHost
+      await runtime.ready
+      assert.equal((await settledNetwork('listening')).endpointId, mainId)
+      assert.equal((await json<{ state: string }>('/nodes/v1/network')).state, 'disabled')
+      assert.equal(await readFile(listener, 'utf8'), before)
+      log('[main] prepared legacy approval restored on Iroh only; original listener settings preserved')
+    }
     // Simulate an approved but stranded Child. Recovery uses only the same
     // pinned Main; the new route must come from the authenticated workbench.
-    const recovery = await control(conn.openBi())
-    const fresh = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
-    await send(recovery, fresh.invitation)
-    assert.equal(await receive(recovery, 32), 'route-restored')
+    if (!prepared) {
+      const recovery = await control(conn.openBi())
+      const fresh = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
+      await send(recovery, fresh.invitation)
+      assert.equal(await receive(recovery, 32), 'route-restored')
+    }
     assert.equal((await json<{ pending: Pending[] }>('/nodes/v1/pending')).pending.length, 0)
     log('[main] approved; waiting for online workdir')
     const node = async () => (await json<NodeInventoryResponse>('/nodes/v1')).nodes.find(n => n.nodeId === nodeId)
@@ -231,8 +268,11 @@ async function main(root: string, ep: Endpoint, pinned: Promise<string>) {
     // Changing the legacy LAN listener must never invalidate the encrypted
     // workspace grant or interrupt an existing execution stream.
     const legacy = { version: 1, enabled: true, host: loopback, port: await freePort(), allowInsecureLocalTransport: true }
-    await json('/nodes/v1/network', 'PUT', legacy)
-    await json('/nodes/v1/network', 'PUT', { ...legacy, enabled: false })
+    if (prepared) await json('/nodes/v1/network', 'PUT', legacy, 409)
+    else {
+      await json('/nodes/v1/network', 'PUT', legacy)
+      await json('/nodes/v1/network', 'PUT', { ...legacy, enabled: false })
+    }
     if (longIdle) {
       log('[main] checking execution liveness across 195 seconds of inactivity')
       for (let i = 0; i < 39; ++i) {
@@ -509,36 +549,65 @@ async function child(root: string, ep: Endpoint, destination: string) {
   const heartbeat = setInterval(() => {
     try { conn.sendDatagram(Buffer.from([0])) } catch { clearInterval(heartbeat) }
   }, 5000)
-  const irohInvitation = await receive(stream, 4096).finally(() => clearInterval(heartbeat))
-  const { offerId, pin, transport } = parseIrohInvitation(irohInvitation)
-  assert(!transport.relayUrl && transport.addresses?.every(a => a.split(':')[0] === addr.split(':')[0]))
+  const invitation = await receive(stream, 4096).finally(() => clearInterval(heartbeat))
   const rootPath = join(root, 'only-folder')
   await mkdir(rootPath)
-  const config = { version: 1 as const, mode: 'child' as const, localNodeId: nodeId, mainEndpoint: `iroh://${transport.endpointId}`,
-    dataDir: join(root, 'child-data'), allowDeviceHome: false, workdirs: [{ workdirId, rootPath, displayName: 'Acceptance only' }] }
-  const bootstrap = join(root, 'bootstrap.json')
-  await writeFile(bootstrap, JSON.stringify(config))
-  const paths = deriveRuntimePaths(bootstrap, config.dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
-  async function* input() { yield JSON.stringify({ offerId, pin, displayName: 'Acceptance Child', irohInvitation }) }
+  const dataDir = join(root, 'child-data'), bootstrap = join(root, 'bootstrap.json')
+  const paths = deriveRuntimePaths(bootstrap, dataDir, { platform: process.platform === 'win32' ? 'windows' : 'posix' })
+  const baseConfig = { version: 1 as const, mode: 'child' as const, localNodeId: nodeId, dataDir,
+    allowDeviceHome: false, workdirs: [{ workdirId, rootPath, displayName: 'Acceptance only' }] }
+  let mainId: string
   stage.child = 'pairing'
   log('[child] real pairing CLI')
-  await runChildPairingCli(['--config', bootstrap], input(), () => {}, { keyStore })
-  const recovery = await control(conn.acceptBi())
-  const fresh = await receive(recovery, 4096)
-  const parsed = parseIrohInvitation(fresh)
-  assert.equal(parsed.transport.endpointId, transport.endpointId)
-  assert(!parsed.transport.relayUrl && parsed.transport.addresses?.every(a => a.split(':')[0] === addr.split(':')[0]))
-  const bindingPath = join(config.dataDir, 'iroh-target.v1.json')
-  const binding = JSON.parse(await readFile(bindingPath, 'utf8'))
-  const reference = await readFile(paths.childCredentialPath, 'utf8')
-  await writeFile(bindingPath, JSON.stringify({ ...binding, target: { ...binding.target, addresses: [host + ':1'] } }))
-  async function* resume() { yield JSON.stringify({ offerId: parsed.offerId, pin: parsed.pin, displayName: 'Acceptance Child', irohInvitation: fresh }) }
-  log('[child] restore stale route without replacing approval')
-  await runChildPairingCli(['--config', bootstrap, '--re-pair'], resume(),
-    text => assert.equal(JSON.parse(text).state, 'route-restored'), { keyStore })
-  assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), binding)
-  assert.equal(await readFile(paths.childCredentialPath, 'utf8'), reference)
-  await send(recovery, 'route-restored')
+  if (prepared) {
+    const { offerId, pin, port } = JSON.parse(invitation)
+    assert(Number.isInteger(port) && port >= 1024 && port <= 65535)
+    const mainEndpoint = `http://${addr.split(':')[0]}:${port}`
+    const original = JSON.stringify({ ...baseConfig, mainEndpoint, allowInsecureLocalTransport: true })
+    await writeFile(bootstrap, original)
+    async function* input() { yield JSON.stringify({ offerId, pin, displayName: 'Acceptance Child' }) }
+    await runChildPairingCli(['--config', bootstrap], input(), () => {}, { keyStore, fetchPairing: async (url, init) => {
+      assert.equal(String(url), mainEndpoint + '/pair/v1/present')
+      const pairing = await control(conn.openBi())
+      await send(pairing, String(init?.body))
+      return new Response(await receive(pairing, 4096))
+    } })
+    stage.child = 'prepare'
+    const reference = await readFile(paths.childCredentialPath, 'utf8')
+    const exchange = await control(conn.acceptBi())
+    const trusted = JSON.parse(await receive(exchange, 4096))
+    mainId = trusted.mainId
+    const { prepareChild } = await import('./iroh-prepare.ts')
+    const { proof } = await prepareChild(bootstrap, mainId, trusted.offer, { keyStore })
+    assert.equal(await readFile(bootstrap, 'utf8'), original)
+    assert.equal(await readFile(paths.childCredentialPath, 'utf8'), reference)
+    await send(exchange, proof)
+    log('[child] independent transport prepared; original HTTP bootstrap and credential unchanged')
+  } else {
+    const { offerId, pin, transport } = parseIrohInvitation(invitation)
+    mainId = transport.endpointId
+    assert(!transport.relayUrl && transport.addresses?.every(a => a.split(':')[0] === addr.split(':')[0]))
+    await writeFile(bootstrap, JSON.stringify({ ...baseConfig, mainEndpoint: `iroh://${mainId}` }))
+    async function* input() { yield JSON.stringify({ offerId, pin, displayName: 'Acceptance Child', irohInvitation: invitation }) }
+    await runChildPairingCli(['--config', bootstrap], input(), () => {}, { keyStore })
+    const recovery = await control(conn.acceptBi())
+    const fresh = await receive(recovery, 4096)
+    const parsed = parseIrohInvitation(fresh)
+    assert.equal(parsed.transport.endpointId, mainId)
+    assert(!parsed.transport.relayUrl && parsed.transport.addresses?.every(a => a.split(':')[0] === addr.split(':')[0]))
+    const bindingPath = join(dataDir, 'iroh-target.v1.json')
+    const binding = JSON.parse(await readFile(bindingPath, 'utf8'))
+    const reference = await readFile(paths.childCredentialPath, 'utf8')
+    await writeFile(bindingPath, JSON.stringify({ ...binding, target: { ...binding.target, addresses: [host + ':1'] } }))
+    async function* resume() { yield JSON.stringify({ offerId: parsed.offerId, pin: parsed.pin, displayName: 'Acceptance Child', irohInvitation: fresh }) }
+    log('[child] restore stale route without replacing approval')
+    await runChildPairingCli(['--config', bootstrap, '--re-pair'], resume(),
+      text => assert.equal(JSON.parse(text).state, 'route-restored'), { keyStore })
+    assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), binding)
+    assert.equal(await readFile(paths.childCredentialPath, 'utf8'), reference)
+    await send(recovery, 'route-restored')
+  }
+  const config = JSON.parse(await readFile(bootstrap, 'utf8'))
   log('[child] start production connector')
   const processManager = new ProcessManager()
   processManager.spawn = async () => { throw new Error('No processes in acceptance') }
@@ -565,7 +634,7 @@ async function child(root: string, ep: Endpoint, destination: string) {
     assert(projects.projects.some(p => p.id === 'default'))
     await json('/projects/default/api/sessions')
     const view = await json<{ endpointId: string }>('/nodes/v1/iroh')
-    assert.equal(view.endpointId, transport.endpointId)
+    assert.equal(view.endpointId, mainId)
     const invite = await json<{ invitation: string }>('/pair/v2/offers', 'POST', undefined, 201)
     assert.equal(parseIrohInvitation(invite.invitation).transport.endpointId, view.endpointId)
     await json('/nodes/v1/iroh', 'PUT', { enabled: false }, 401)
@@ -707,7 +776,7 @@ async function cli() {
   const lan = host === loopback ? [] : Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && privateHost(i.address))
   if (!['main', 'child', 'local'].includes(mode) || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800 ||
     (restart && (mode === 'child' || reconnect || dpapi)) ||
-    (crash && (host !== loopback || process.argv.includes('--restart'))) ||
+    (crash && (prepared || host !== loopback || process.argv.includes('--restart'))) ||
     (mode === 'child' && (process.argv.includes('--sqlite') || process.argv.includes('--reconnect'))) ||
     (host !== loopback && (!lan.some(i => i?.address === host) || (mode === 'child' && lanHost() !== host))) ||
     (mode === 'child' && (!target || !validTarget(target)))) {

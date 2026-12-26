@@ -7,6 +7,7 @@ import type { Connection, Endpoint } from '@number0/iroh'
 import type { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { MainCluster } from '../../cluster/main-cluster.ts'
+import { cutoverFile, type MainCutover } from '../../cluster/iroh-cutover.ts'
 import type { IrohPairing } from '../../cluster/pairing-api.ts'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 import { createPlatformDeviceKeyStore } from '../../cluster/protected-device-key-stores.ts'
@@ -41,6 +42,7 @@ interface Options {
   invalidate: () => void
   guard: (req: Request) => Response | undefined
   overrides?: MainRuntimeOptions['iroh']
+  cutover?: MainCutover | null
 }
 interface Runtime {
   endpoint: Endpoint
@@ -72,7 +74,7 @@ function transientBind(error: unknown) {
 type Relay = Parameters<typeof createDeviceController>[0]['relay']
 const slotPattern = /^iroh-(main|admin)-[a-f0-9-]{36}$/
 const id = (name: 'main' | 'admin') => `iroh-${name}-${randomUUID()}`
-function parseConfig(config: Settings) {
+export function parseIrohNetworkSettings(config: Settings) {
   if (!config || config.version !== 1 || typeof config.enabled !== 'boolean' ||
     typeof config.id !== 'string' || !/^[0-9a-f]{64}$/.test(config.id) || !slotPattern.test(config.slot) ||
     !config.slot.startsWith('iroh-main-') || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 ||
@@ -127,7 +129,7 @@ export class MainIrohNetwork {
   private stableAt = 0
 
   constructor(private readonly options: Options) {
-    this.file = join(options.directory, 'iroh-network.v1.json')
+    this.file = join(options.directory, options.cutover === undefined ? 'iroh-network.v1.json' : cutoverFile)
   }
   get enabled() { return !this.stopped && !!this.runtime }
   readonly pairing: IrohPairing = {
@@ -175,12 +177,13 @@ export class MainIrohNetwork {
     return this.options.overrides?.keyStore ?? createPlatformDeviceKeyStore(this.options.directory)
   }
   private async save(settings: Settings) {
-    parseConfig(settings)
+    parseIrohNetworkSettings(settings)
     await mkdir(this.options.directory, { recursive: true })
     const tmp = `${this.file}.${randomUUID()}.tmp`
     try {
       const file = await open(tmp, 'wx', 0o600)
-      try { await file.writeFile(JSON.stringify(settings)); await file.sync() } finally { await file.close() }
+      const record = this.options.cutover ? { ...this.options.cutover, network: settings } : settings
+      try { await file.writeFile(JSON.stringify(record)); await file.sync() } finally { await file.close() }
       await rename(tmp, this.file)
       this.settings = settings
     } catch (error) {
@@ -199,7 +202,9 @@ export class MainIrohNetwork {
     this.startup = this.serial(async () => {
       const signal = this.lifetime.signal
       try {
-        this.settings = parseConfig(JSON.parse(await readFile(this.file, { encoding: 'utf8', signal })))
+        const cutover = this.options.cutover
+        this.settings = parseIrohNetworkSettings(cutover === undefined
+          ? JSON.parse(await readFile(this.file, { encoding: 'utf8', signal })) : cutover?.network)
       } catch (error) {
         if (!signal.aborted && (error as NodeJS.ErrnoException).code !== 'ENOENT') this.invalid = true
       }

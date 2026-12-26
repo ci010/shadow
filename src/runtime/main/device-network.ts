@@ -44,6 +44,7 @@ export interface DeviceNetworkState extends DeviceNetworkConfig {
 }
 
 interface DeviceNetworkOptions {
+  readonly irohOnly?: boolean
   readonly sharedGateway?: Hono
   readonly sharedPort?: number
   readonly authorizeViewer?: (request: Request) => boolean
@@ -127,6 +128,9 @@ export class MainDeviceNetwork {
   get enabled(): boolean { return !this.closing && this.config.enabled && !this.error && (!!this.server || this.primaryShared) }
 
   async init(): Promise<void> {
+    // The old listener configuration belongs to the old binary. Never open a
+    // transient TCP listener while the new endpoint or key store is starting.
+    if (this.options.irohOnly) return
     try {
       let contents: string
       try { contents = await readFile(this.options.configPath, 'utf8') }
@@ -156,6 +160,7 @@ export class MainDeviceNetwork {
   configure(value: unknown): Promise<DeviceNetworkState> {
     return this.serialize(async () => {
       if (this.closing) throw new Error('Main is shutting down')
+      if (this.options.irohOnly) throw new TypeError('This installation uses only Iroh for device access')
       const config = parseDeviceNetworkConfig(value)
       if (config.enabled) this.requireAddress(config.host)
       await this.save(config)
@@ -189,6 +194,7 @@ export class MainDeviceNetwork {
         maxSize: 2048,
         onError: context => context.json({ error: 'body_too_large' }, 413),
       }), async context => {
+        if (this.options.irohOnly) return context.json({ error: 'iroh_only' }, 409)
         if (context.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           return context.json({ error: 'content_type_required' }, 415)
         }

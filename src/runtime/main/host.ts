@@ -25,6 +25,8 @@ import { createAggregatedProvider } from '../../providers/factory.ts'
 import { providerPlugin } from '../../providers/routes.ts'
 import { createMainCluster, MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS } from '../../cluster/main-cluster.ts'
 import { AtomicFileRegistrySnapshotAdapter } from '../../cluster/persistence.ts'
+import { boundPeer, readMainCutover } from '../../cluster/iroh-cutover.ts'
+import { cutoverRegistry } from '../../cluster/cutover-registry.ts'
 import { GatewayClientAddressRegistry, isLoopbackGatewayRequest, registerGatewayRoutes, resolveLaunchCredential, serveGateway } from '../../gateway/server.ts'
 import { authorizeMainNodeInventory, mainLocalNodeInventory } from '../node-inventory.ts'
 import { LocalRuntimeControl } from '../local-control.ts'
@@ -206,7 +208,11 @@ export async function startProjectHost(
   const copilotAuth = new CopilotAuthenticatorV2()
   let provider = createAggregatedProvider(config, copilotAuth, hostHome)
   let deviceNetwork: MainDeviceNetwork | undefined
-  const iroh = new MainIrohNetwork({ app, directory: options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices,
+  const registryPath = options.clusterSnapshotPath ?? resolve(appPaths.devices, 'registry.v1.json')
+  const directory = dirname(registryPath)
+  const cutover = await readMainCutover(directory)
+  const irohOnly = cutover !== undefined
+  const iroh = new MainIrohNetwork({ app, directory, cutover,
     addresses: clientAddresses, overrides: options.iroh, owner: authorizeOwner, viewer: request => !!directUi?.authorize(request),
     guard: request => deviceNetwork ? deviceNetwork.guardDedicatedRequest(request, true) : new Response(null, { status: 404 }),
     invalidate: () => directUi?.reset('iroh'),
@@ -232,7 +238,8 @@ export async function startProjectHost(
         },
       },
     }),
-    snapshotAdapter: new AtomicFileRegistrySnapshotAdapter(options.clusterSnapshotPath ?? resolve(appPaths.devices, 'registry.v1.json')),
+    snapshotAdapter: irohOnly ? cutoverRegistry(registryPath, node => cutover ? boundPeer(cutover, node) : undefined)
+      : new AtomicFileRegistrySnapshotAdapter(registryPath),
     localHello: { protocolMajor: 1, protocolMinor: 0, implementationVersion: '0.1.0', features: ['workdir-execution-v2'] },
     authorizeOfferCreation: request => !!directUi?.authorize(request) || authorizeOwner(request),
     authorizeNodeAdministration: authorizeOwner,
@@ -245,7 +252,7 @@ export async function startProjectHost(
     authorizeViewer: request => directUi?.authorize(request) ?? false,
     hasViewerCredential: request => directUi?.hasCredential(request) ?? false,
     invalidateUi: () => directUi?.reset('legacy'),
-    configPath: resolve(options.clusterSnapshotPath ? dirname(options.clusterSnapshotPath) : appPaths.devices, 'device-network.v1.json'),
+    irohOnly, configPath: resolve(directory, 'device-network.v1.json'),
     cluster: mainCluster,
     clientAddresses,
     authorize: request => (request.method === 'GET' && !!directUi?.authorize(request)) || authorizeOwner(request),
@@ -371,6 +378,7 @@ export async function startProjectHost(
     }
     await next()
   })
+  if (irohOnly) app.post('/pair/v1/offers', c => c.json({ error: 'iroh_only' }, 409))
   const deviceIngress = [...MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS, ...DIRECT_DEVICE_UI_ROUTES]
   for (const { method, path } of deviceIngress) app.on(method, path, async (c, next) => {
     if (!network.enabled && !iroh.isIroh(c.req.raw) && !iroh.pairing.peer(c.req.raw)) return c.notFound()

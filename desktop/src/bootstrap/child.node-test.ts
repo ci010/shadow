@@ -346,3 +346,53 @@ test('only completed Child reopens pairing, preserving setup and requiring expli
   assert.equal(await readFile(configPath, 'utf8'), original)
   assert.deepEqual(await profiles.load(), { version: 1, role: 'child' })
 })
+
+test('Child cutover keeps legacy bytes and folders, requires the bridge, never treats missing dependencies as first pairing', async t => {
+  const directory = join(root, randomUUID())
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const configPath = join(directory, 'config.json')
+  const raw = input(directory)
+  const child = new FileChildBootstrap(configPath, async () => {}, raw.dataDir, raw.workdir)
+  await child.pair(raw)
+  const original = await readFile(configPath, 'utf8')
+  const config = await child.readConfig()
+  const auth = { nodeId: config.localNodeId, deviceId: 'device', credentialId: 'cred', deviceIdentityFingerprint: 'fixture' }
+  const ref = { version: 1, kind: 'protected-device-credential', providerId: 'fixture', keyId: 'key', ...auth }
+  const peerId = 'cd'.repeat(32)
+  const marker = join(raw.dataDir, 'iroh-cutover.v1.json')
+  const binding = join(raw.dataDir, 'iroh-target.v1.json')
+  const credential = join(raw.dataDir, 'credentials', 'device-credential.v1.json')
+  const c = { version: 1, role: 'child', ...auth, legacyEndpoint: config.mainEndpoint, mainEndpoint: irohEndpoint, peerId }
+  await writeFile(marker, JSON.stringify(c))
+  await assert.rejects(child.info(), /cutover/)
+  await mkdir(join(raw.dataDir, 'credentials'))
+  await writeFile(credential, JSON.stringify(ref))
+  await assert.rejects(child.info(), /cutover/)
+  await assert.rejects(child.pair(raw), /cutover/)
+  const target = { kind: 'iroh', addresses: ['127.0.0.1:12345'], endpointId: irohEndpoint.slice(7) }
+  await writeFile(binding, JSON.stringify({ version: 1, nodeId: auth.nodeId, peerId, target }))
+  await writeFile(marker, JSON.stringify({ ...c, credentialId: 'foreign' }))
+  await assert.rejects(child.readConfig(), /cutover/)
+  await writeFile(marker, JSON.stringify(c))
+  assert.deepEqual(await child.readConfig(), { ...config, mainEndpoint: irohEndpoint, allowInsecureLocalTransport: false })
+  const info = await child.info()
+  assert.equal(info.endpointPinned, true)
+  assert.equal(info.endpoint, irohEndpoint)
+  assert.equal(info.allowInsecureLocalTransport, false)
+  await assert.rejects(child.pair(raw), /cutover/)
+  await child.pair(irohInput(directory), true)
+  const coordinator = new BootstrapCoordinator(new AtomicFileBootstrapStateStorage(join(directory, 'wizard.json')),
+    { writeMain: async () => {} }, { initialize: async () => {} },
+    { start: async options => {
+      assert.equal(options.requireIrohBridge, true)
+      return { phase: 'ready', role: 'child', apiBase: 'http://127.0.0.1:47952' }
+    } }, new AtomicLaunchProfileStore(join(directory, 'launch.json')),
+    { readMain: async () => { throw new Error('unexpected Main') } }, undefined, child)
+  await coordinator.dispatch({ type: 'select-role', mode: 'child' })
+  assert.equal((await handlePairChild(coordinator, [irohInput(directory)])).ok, true)
+  assert.equal((await coordinator.ensureRuntime()).ok, true)
+  assert.equal(await readFile(configPath, 'utf8'), original)
+  await rm(configPath)
+  await assert.rejects(child.info(), /cutover/)
+  await assert.rejects(child.pair(raw), /identity|cutover/)
+})
