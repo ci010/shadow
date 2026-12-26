@@ -51,7 +51,7 @@
         <button v-if="embedded && executionParent" @click="close(); inspectExecution(executionParent.sessionId)">{{ t('Back to owning execution') }}</button>
         <details v-if="historyMarkers.length && conversationDocumentVisible" class="mobile-history">
           <summary>{{ t('Message history') }}</summary>
-          <MessageHistoryRail list :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && chatRouteActive" @navigate="takeOverReading(); browseHistory(); close()" />
+          <MessageHistoryRail list :entries="historyMarkers" :index-at-offset="historyIndexAtOffset" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && chatRouteActive" @navigate="takeOverReading(); browseHistory(); close()" />
         </details>
       </template>
     </template>
@@ -137,7 +137,8 @@
           <Virtualizer v-if="allPresentationRows.length" ref="virtualizer" :key="historyContext" class="history-virtualizer"
             :data="allPresentationRows" :scroll-ref="messagesContainer" :start-margin="startMargin" :shift="shift"
             :item-size="104" :buffer-size="560" :keep-mounted="keepMounted" @resize="resizeHistory" v-slot="{ item: { msg, idx } }">
-          <div :key="historyRowKey({ msg, idx })" class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
+          <HistoryRow :key="historyRowKey({ msg, idx })">
+          <div class="chat-message-entry" v-reply-read="replyReadTarget(msg)" :data-search-message-idx="idx" :data-timeline-key="msg.timelineKey" :data-history-row-key="historyRowKey({ msg, idx })">
             <div v-if="unreadBoundary && !viewingPhysicalId && isReplyAt(msg, unreadBoundary)" class="unread-divider" role="separator" :aria-label="t('Unread replies')">{{ t('Unread replies') }}</div>
             <AutomationResultMessage v-if="runResult?.replaceIndex === idx" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
             <div v-else-if="automationConversation?.automation.value?.source === 'system' && !backgroundProcess(msg) && (msg.role === 'user' || (msg.role === 'assistant' && !msg.event && !!msg.content))"
@@ -271,6 +272,7 @@
             </template>
             <IoRequestCard v-for="run in ioAfter.get(idx)" :key="run.id" :run="run" :base="apiBase" />
           </div>
+          </HistoryRow>
           </Virtualizer>
           <AutomationResultMessage v-if="runResult && runResult.replaceIndex === undefined" v-reply-read="pendingFailure" :key="runResult.key" :result="runResult" :render-content="renderMarkdown" />
           <AutomationDiscussionLink v-if="discussion && publishedRun" :link="discussion" :delivery-unknown="replyState?.deliveryUnknown" :draft="replyState?.draft" @open="openDiscussion(discussion)" />
@@ -298,7 +300,7 @@
             <span class="i-lucide-arrow-down" aria-hidden="true" />{{ unreadCount ? t('{count} unread', { count: unreadCount }) : '' }}
           </button>
         </HoverInfo></div>
-        <MessageHistoryRail v-if="!mobileLayout" :entries="historyMarkers" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && conversationDocumentVisible && chatRouteActive" @navigate="takeOverReading(); browseHistory()" />
+        <MessageHistoryRail v-if="!mobileLayout" :entries="historyMarkers" :index-at-offset="historyIndexAtOffset" :container="messagesContainer" :reveal="revealHistoryIndex" :active="visible && conversationDocumentVisible && chatRouteActive" @navigate="takeOverReading(); browseHistory()" />
         </div>
       </template>
     </div>
@@ -591,9 +593,9 @@ import { mergeInputDelivery } from '../chat-input-delivery.ts'
 import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
-import { ref, shallowRef, shallowReactive, reactive, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
+import { ref, shallowRef, shallowReactive, reactive, markRaw, computed, inject, provide, nextTick, onActivated, onDeactivated, onMounted, onUpdated, onUnmounted, useId, watch } from 'vue'
 import { Virtualizer } from 'virtua/vue'
-import { historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
+import { HistoryRow, historyPageLead, historyPresentationRows, historyRevealRow, useProgressiveHistory } from '../progressive-history'
 import { HISTORY_PREPEND_PAGE_SIZE } from '../../../src/shared/history-wire.ts'
 import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from '../chat-render-hotspots'
 import { useRoute, useRouter } from 'vue-router'
@@ -1876,7 +1878,12 @@ function timelineKey(msg: ChatMsg): string {
   return transientKeys.get(msg)!
 }
 function tagTimelineMessages(items: ChatMsg[]): ChatMsg[] {
-  return items.map(msg => ({ ...msg, timelineKey: timelineKey(msg) }))
+  // Snapshots replace persisted rows as a unit. Avoid deep proxy tracking
+  // across all projections, but keep in-flight admission/delivery mutable.
+  return items.map(msg => {
+    const tagged = { ...msg, timelineKey: timelineKey(msg) }
+    return msg.delivery ? tagged : markRaw(tagged)
+  })
 }
 function resetTimeline(): void {
   olderSegments.value = []
@@ -1892,10 +1899,14 @@ function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physi
     // A partial segment must not masquerade as a complete archived segment,
     // otherwise older navigation would skip its unseen prefix after rollover.
     if (currentHistoryStart.value > 0 && currentTimelinePhysicalId !== physicalId) olderSegments.value = []
-    else olderSegments.value = retainTimelineRollover(olderSegments.value, tagTimelineMessages(current.filter(message => !message.delivery)), [], currentTimelinePrevious, previousId, currentTimelinePhysicalId ?? previousId)
+    else if (previousId && previousId !== currentTimelinePrevious) {
+      olderSegments.value = retainTimelineRollover(olderSegments.value, tagTimelineMessages(current.filter(message => !message.delivery)), [], currentTimelinePrevious, previousId, currentTimelinePhysicalId ?? previousId)
+    }
   }
   if (viewingPhysicalId.value) resetTimeline()
-  const tagged = currentTimelinePhysicalId === physicalId ? reconcileTimelineKeys(items, tagTimelineMessages(current)) : items
+  const tagged = currentTimelinePhysicalId === physicalId
+    ? reconcileTimelineKeys(items, current.map(msg => msg.timelineKey ? msg : { ...msg, timelineKey: timelineKey(msg) }))
+    : items
   const expandedKeys = new Set([...expandedThinking].map(index => messages.value[index]?.timelineKey).filter(Boolean))
   messages.value = [...olderSegments.value.flatMap(segment => segment.messages), ...tagTimelineMessages(tagged)]
   expandedThinking.clear()
@@ -2168,7 +2179,12 @@ const {
   commit: commitHistoryPosition,
   onSelection: () => { browseHistory(); historyLeftBottom = true },
   onPendingScroll: acceptPendingScroll,
+  onCompensation: top => { retainedHistoryScrollTop = progressiveScrollTop = top },
 })
+function historyIndexAtOffset(offset: number) {
+  const handle = virtualizer.value
+  return handle ? allPresentationRows.value[handle.findItemIndex(offset)]?.idx : undefined
+}
 function liveGroup(idx: number, msg: ChatMsg) {
   return msg.liveView === 'preparing' || idx === pendingGroup.value
 }
@@ -4330,9 +4346,10 @@ function trackHistoryScroll(): void {
   if (!progressiveActive() || navigatingHistory() || opening.value === 'seeking' || (loadingHistory.value && opening.value === 'loading')) return
   const container = messagesContainer.value
   if (!container) return
-  const movedUp = container.scrollTop + 1 < retainedHistoryScrollTop
-  retainedHistoryScrollTop = container.scrollTop
-  if (progressiveScrollTop !== undefined && Math.abs(container.scrollTop - progressiveScrollTop) < 1) {
+  const top = container.scrollTop
+  const upward = retainedHistoryScrollTop - top
+  retainedHistoryScrollTop = top
+  if (progressiveScrollTop !== undefined && Math.abs(top - progressiveScrollTop) < 1) {
     progressiveScrollTop = undefined
     return
   }
@@ -4347,19 +4364,28 @@ function trackHistoryScroll(): void {
   }
   else if (historyLeftBottom) historyBrowsing.value = false
   scrollWindow()
-  if (movedUp && !atBottom) requestNearbyPage()
-  else if (atBottom || container.scrollTop > 0) pendingNearbyPage = false
+  if (upward > 0 && !atBottom) {
+    const now = performance.now()
+    requestNearbyPage(historyPageLead(container.clientHeight, upward, now - lastUpward))
+    lastUpward = now
+  } else if (atBottom || upward < 0) resetPaging()
 }
 
+let lastUpward = -Infinity
 let pendingNearbyPage = false
+function resetPaging() {
+  lastUpward = -Infinity
+  pendingNearbyPage = false
+}
 function historyWheel(event: WheelEvent) {
   takeOverReading()
   if (event.deltaY < 0 && messagesContainer.value?.scrollTop === 0) requestNearbyPage()
 }
-function requestNearbyPage() {
+function requestNearbyPage(lead?: number) {
   const container = messagesContainer.value
-  if (!container || !progressiveActive() || searchOpen.value || !canLoadOlder.value
-    || container.scrollTop > Math.max(240, container.clientHeight * 0.75)) return
+  if (!container?.clientHeight || !canReadReplies.value || navigatingHistory() || searchOpen.value
+    || opening.value !== 'reading' || !historyBrowsing.value || !canLoadOlder.value
+    || container.scrollTop > (lead ?? historyPageLead(container.clientHeight, 0, 0))) return
   pendingNearbyPage = loadingHistory.value || !!historyRequest
   if (!pendingNearbyPage) void prependOlderSegment()
 }
@@ -4372,9 +4398,11 @@ watch([loadingHistory, historySettled], async () => {
   pendingNearbyPage = false
   if (historyBrowsing.value) requestNearbyPage()
 })
-watch([activeSessionId, viewingPhysicalId, progressiveActive, () => route.fullPath], () => {
-  pendingNearbyPage = false
-}, { flush: 'sync' })
+// A successful prepend already serves gestures made during that request.
+// Don't queue another against the old offset before Virtua has shifted it.
+watch([currentHistoryStart, oldestPhysicalId], () => { pendingNearbyPage = false }, { flush: 'sync' })
+watch([activeSessionId, viewingPhysicalId, canReadReplies, searchOpen, historyBrowsing, () => route.fullPath],
+  resetPaging, { flush: 'sync' })
 
 function acceptPendingScroll() {
   const container = messagesContainer.value

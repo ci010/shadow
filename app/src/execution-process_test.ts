@@ -60,8 +60,8 @@ test('actual ChatTab message template emits no empty assistant article and keeps
   const ts = (await import('typescript')).default
   const source = await readFile(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
   const template = parse(source).descriptor.template!.content
-  const start = template.indexOf('<div :key="historyRowKey({ msg, idx })"')
-  const end = template.indexOf('</Virtualizer>', start)
+  const start = template.indexOf('<div class="chat-message-entry"')
+  const end = template.indexOf('</HistoryRow>', start)
   const rowTemplate = template.slice(start, end)
   assert.ok(start >= 0 && end > start)
   const compiled = compileTemplate({ source: `<div><template v-for="{ msg, idx } in rows">${rowTemplate}</template></div>`, filename: 'ChatProcessRows.vue', id: 'process', ssr: true, ssrCssVars: [] })

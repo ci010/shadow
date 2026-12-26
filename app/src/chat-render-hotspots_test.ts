@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, createRenderer, defineComponent, h, nextTick, onUpdated, ref } from 'vue'
 import { createCommitBottomScroll, firstSessionIndex, withCallActivity } from './chat-render-hotspots.ts'
+import { useMessageClock } from './message-clock.ts'
 
 test('session index preserves first duplicate and tracks replacement, mutation and ID changes', () => {
   const sessions = ref([{ sessionId: 'a', label: 'first' }, { sessionId: 'a', label: 'second' }])
@@ -62,15 +63,44 @@ test('different commit, user version, context generation and element never reuse
   assert.deepEqual(other.counts(), { reads: 1, writes: 1, topReads: 1 })
 })
 
-test('Vue component commit stamp coalesces bottom/progressive callbacks without delaying reveal', async () => {
-  // Use Vue's real renderer/update/nextTick lifecycle rather than a simulated queue.
+// Use Vue's real renderer/update/nextTick lifecycle rather than a simulated queue.
+function createTestRenderer() {
   type Node = { children: Node[] }
-  const renderer = createRenderer<Node, Node>({
+  return createRenderer<Node, Node>({
     patchProp() {}, insert(child, parent) { parent.children.push(child) }, remove() {},
     createElement: () => ({ children: [] }), createText: () => ({ children: [] }),
     createComment: () => ({ children: [] }), setText() {}, setElementText() {},
     parentNode: () => null, nextSibling: () => null,
   })
+}
+
+test('mounting another virtual row does not tick every visible timestamp', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let updates = 0
+  const timestamp = defineComponent({ setup() {
+    const clock = useMessageClock()
+    onUpdated(() => { updates++ })
+    return () => h('time', clock.value.toISOString())
+  } })
+  const renderer = createTestRenderer()
+  const mount = () => {
+    const app = renderer.createApp(timestamp)
+    app.mount({ children: [] })
+    t.after(() => app.unmount())
+  }
+  mount()
+  await nextTick()
+  updates = 0
+  mount()
+  await nextTick()
+  assert.equal(updates, 0)
+  t.mock.timers.tick(15_000)
+  await nextTick()
+  assert.equal(updates, 2)
+})
+
+test('Vue component commit stamp coalesces bottom/progressive callbacks without delaying reveal', async () => {
+  const renderer = createTestRenderer()
   const rows = ref(4), f = layout(), follow = createCommitBottomScroll()
   let commit = 0
   const app = renderer.createApp(defineComponent({ setup() {

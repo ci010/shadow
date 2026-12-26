@@ -43,8 +43,8 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   // Exercise every presentation branch in this fixture. The timeline suite
   // mounts the real scrollport and Virtualizer separately.
   const template = descriptor.template!.content.replaceAll('\r\n', '\n')
-    .replace(/<Virtualizer\b[^>]*>\s*<div /, '<div v-for="{ msg, idx } in presentationRows" ')
-    .replace('</Virtualizer>', '')
+    .replace(/<Virtualizer\b[^>]*>\s*<HistoryRow ([^>]*)>\s*<div /, '<div v-for="{ msg, idx } in presentationRows" $1 ')
+    .replace(/<\/HistoryRow>\s*<\/Virtualizer>/, '')
   const start = template.indexOf('<div v-for="{ msg, idx } in presentationRows"')
   const end = template.indexOf('<IoRequestCard v-for="run in ioAfter.get(-1)"')
   assert(start >= 0 && end > start)

@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, effectScope, nextTick, ref } from 'vue'
-import { historyPresentationRows, historyRevealRow, useProgressiveHistory } from './progressive-history.ts'
+import { historyPageLead, historyPresentationRows, historyRevealRow, useProgressiveHistory } from './progressive-history.ts'
+
+test('paging lead expands only for recent upward samples and caps at four screens', () => {
+  assert.equal(historyPageLead(600, 10, 16), 450)
+  assert.equal(historyPageLead(600, 100, 16), 1500)
+  assert.equal(historyPageLead(600, 4000, 1), 2400)
+  assert.equal(historyPageLead(600, 4000, 200), 450)
+  assert.equal(historyPageLead(200, 0, 0), 240)
+})
 
 function fixture() {
   const rows = ref(Array.from({ length: 1000 }, (_, idx) => ({ key: `key-${idx}`, idx })))
@@ -45,6 +53,25 @@ test('shift only on reader prepends, not live appends, promotion, session change
   await nextTick()
   assert.equal(f.history.shift.value, false)
   assert.equal(f.commits.at(-1), 'bottom')
+})
+
+test('the final prepend accounts for the removed older control once, after Virtua shifts', async t => {
+  const f = fixture()
+  t.after(() => f.scope.stop())
+  const list = { offsetTop: 60 }
+  Object.assign(f.container, { querySelector: () => list })
+  f.scroll(55)
+  await nextTick()
+  await nextTick()
+  assert.equal(f.history.startMargin.value, 60)
+  f.rows.value.unshift({ key: 'first', idx: -1 })
+  list.offsetTop = 12
+  await nextTick()
+  f.container.scrollTop += 104
+  await nextTick()
+  f.history.resize()
+  await nextTick()
+  assert.deepEqual(f.commits, [55 + 104 - 48])
 })
 
 test('a hidden pane ignores scroll changes and restores the reader position, including zero', async t => {

@@ -1299,6 +1299,13 @@ root keyed by timeline identity so prepends can move rather than recreate it.
 and navigation) to `keepMounted` indices, and requests `shift` only for reader
 prepends, not streaming appends. Virtua compensates for newly measured heights;
 the adapter accounts for controls above the list and cached pane activation.
+The keyed slot defers message rendering until the row mounts: virtual range
+updates can inspect row keys without rebuilding all buffered message bodies.
+While reading, consecutive upward scroll samples extend the near-top trigger
+to cover up to 240 ms of travel (at most four viewports). The normal trigger
+is the greater of 240 px and three quarters of a viewport. A prepend consumes queued
+requests for that cursor. The adapter rebases after Virtua's shift and resize
+corrections so they do not count as more upward scrolling.
 Only a following pane tracks the bottom. Search, unread and rail navigation
 mount their destination directly instead of rendering every intervening row.
 Use the conversation search rather than browser Find for offscreen messages.

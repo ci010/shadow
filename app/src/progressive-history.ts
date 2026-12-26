@@ -1,5 +1,16 @@
-import { computed, nextTick, onScopeDispose, shallowRef, watch, type ComputedRef } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch, type ComputedRef, type FunctionalComponent } from 'vue'
 import type { VirtualizerHandle } from 'virtua/vue'
+
+// Virtua invokes the slot for every buffered row to discover its key, then
+// invokes it again in ListItem. Defer the actual subtree to the mounted row.
+export const HistoryRow: FunctionalComponent = (_, { slots }) => slots.default?.()
+
+// Leave room for a request and its Vue patch, without pulling a page on
+// every small scroll. A lone jump (e.g. Home) has no velocity sample.
+export function historyPageLead(height: number, pixels: number, elapsed: number) {
+  const speed = elapsed > 0 && elapsed <= 120 ? pixels / Math.max(8, elapsed) : 0
+  return Math.max(240, height * 0.75, Math.min(height * 4, speed * 240))
+}
 
 // Virtua owns sizing, range selection, recycling and resize/shift compensation.
 // Keep conversation policy (reader intent, navigation and interaction keys) here.
@@ -14,6 +25,7 @@ export function useProgressiveHistory<T>(options: {
   commit: (position: number | 'bottom') => void
   onSelection: () => void
   onPendingScroll: () => void
+  onCompensation?: (top: number) => void
 }) {
   const virtualizer = shallowRef<VirtualizerHandle>()
   const context = computed(options.context)
@@ -84,7 +96,7 @@ export function useProgressiveHistory<T>(options: {
 
   // Check for user input before virtua applies its own resize correction.
   function onResize() {
-    if (options.active() && options.following()) options.onPendingScroll()
+    if (options.active() && !restoring) options.onPendingScroll()
     // While scrolling down, virtua normally keeps the end of a partially
     // visible item in view. A selection inside a growing stream instead
     // belongs to its original text, not the newly appended end of the row.
@@ -118,6 +130,9 @@ export function useProgressiveHistory<T>(options: {
     }
     if (options.following()) options.commit('bottom')
     retainedTop = container.scrollTop
+    // Virtua writes scrollTop in a post-flush effect. Rebase before the
+    // browser delivers the resulting scroll, including coalesced input.
+    if (!options.following()) options.onCompensation?.(retainedTop)
   }
   watch([options.rows, options.container, options.active, options.following], resize, { flush: 'post' })
   onScopeDispose(() => { disposed = true; generation++ })

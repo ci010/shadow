@@ -628,6 +628,43 @@ test('an upward gesture at the top during a refresh queues only one page and rec
   assert.equal(state.loadingHistory, true, 'queued page starts without another scroll event')
 })
 
+test('fast reading leads the edge without paging on a single jump, compensation or an already served gesture', async t => {
+  const state = fixture(t).mount('a').state()
+  const container = { scrollTop: 2500, scrollHeight: 3000, clientHeight: 500 }
+  state.messagesContainer = container
+  state.currentHistoryStart = 120
+  state.loadingHistory = true
+  state.takeOverReading()
+  state.trackHistoryScroll()
+  let time = 100
+  t.mock.method(performance, 'now', () => time)
+  container.scrollTop = 1500
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, false)
+  time += 16
+  container.scrollTop -= 120
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, true)
+  state.currentHistoryStart -= 40
+  assert.equal(state.pendingNearbyPage, false, 'the prepend served this gesture')
+  await Vue.nextTick()
+  await Vue.nextTick()
+  state.resizeHistory()
+  container.scrollTop = 200 // virtua writes after emitting resize, before nextTick
+  await Vue.nextTick()
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, false)
+  state.searchOpen = true
+  container.scrollTop = 80
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, false)
+  state.searchOpen = false
+  state.pageVisible = false
+  container.scrollTop = 0
+  state.trackHistoryScroll()
+  assert.equal(state.pendingNearbyPage, false)
+})
+
 test('while older history loads a pending downward scroll wins over refresh and bottom callbacks', async t => {
   const state = fixture(t).mount('a').state()
   state.loadingHistory = true
