@@ -47,11 +47,12 @@ const intervalFields = {
   encapsulator: 'encapsulateIntervalMs',
   soulReflector: 'soulIntervalMs',
 } as const
-const pipelines = Object.keys(intervalFields) as Pipeline[]
+const scheduled = ['encapsulator', 'soulReflector'] as const
+type Scheduled = typeof scheduled[number]
 
 function validateConfig(config: LearningConfig): void {
   if (config.enabled !== undefined && typeof config.enabled !== 'boolean') throw new TypeError('Learning enabled must be a boolean')
-  if (config.pipelines && Object.entries(config.pipelines).some(([key, value]) => !pipelines.includes(key as Pipeline) || typeof value !== 'boolean')) throw new TypeError('Invalid learning pipeline preference')
+  if (config.pipelines && Object.entries(config.pipelines).some(([key, value]) => !Object.hasOwn(intervalFields, key) || typeof value !== 'boolean')) throw new TypeError('Invalid learning pipeline preference')
   for (const field of Object.values(intervalFields)) {
     if (!Number.isInteger(config[field]) || config[field] < 1 || config[field] > 2_147_483_647) {
       throw new TypeError(`Learning ${field} must be a positive timer interval`)
@@ -64,18 +65,17 @@ export class LearningService {
   private config: LearningConfig
   private stopped = false
   private stopping?: Promise<void>
-  private subscriptions: string[] = []
   private running = new Map<Pipeline, { promise: Promise<void>; controller: AbortController }>()
   private states: Record<Pipeline, LearningPipelineStatus>
   private started: boolean
 
   constructor(
-    private bus: Bus,
+    _bus: Bus,
     private scope: ProjectScope,
     private callbacks: LearningCallbacks,
     config: LearningConfig,
     private cron: CronService,
-    private isLearningSession: (sessionId: string) => boolean = () => false,
+    _isLearningSession: (sessionId: string) => boolean = () => false,
     private ledger?: LearningLedger,
     private lifecycle: { deferStart?: boolean; changed?: () => void; pending?: (pipeline: Pipeline) => boolean } = {},
   ) {
@@ -89,30 +89,29 @@ export class LearningService {
       encapsulator: { intervalMs: config.encapsulateIntervalMs, pending: false, dispatching: false },
       soulReflector: { intervalMs: config.soulIntervalMs, pending: false, dispatching: false },
     }
-    for (const pipeline of pipelines) {
+    for (const pipeline of scheduled) {
       const retry = ledger?.retry(pipeline)
       Object.assign(this.states[pipeline], {
         pending: !!ledger, lastError: retry?.lastError, paused: undefined,
         retryAt: undefined,
       })
     }
-    this.subscriptions.push(bus.on('session.input.accepted', scope.bind((event) => {
-      if (!event.sessionId.startsWith('sleep:') && !event.sessionId.startsWith('heartbeat:') && !this.isLearningSession(event.sessionId)) this.enqueue('reflector')
-    })))
-    this.subscriptions.push(bus.on('session.turn.finished', scope.bind((event) => {
-      if (!this.isLearningSession(event.sessionId) && !event.sessionId.startsWith('heartbeat:') && !event.sessionId.startsWith('sleep:')) this.enqueue('reflector')
-    })))
     this.schedule()
   }
 
   private get enabled(): boolean { return this.config.enabled !== false }
   private pipelineEnabled(pipeline: Pipeline): boolean { return this.enabled && this.config.pipelines?.[pipeline] !== false }
 
+  /** Context admission only: no timer, cursor scan, retry or Workflow. */
+  contextReflectionEnabled(): boolean {
+    return this.started && !this.stopped && this.pipelineEnabled('reflector') && !this.cron.legacyReflectionPaused()
+  }
+
   start(): void {
     if (this.stopped) throw new Error('LearningService is stopped')
     if (this.started) return
     this.started = true
-    for (const pipeline of pipelines) {
+    for (const pipeline of scheduled) {
       const retry = this.ledger?.retry(pipeline)
       Object.assign(this.states[pipeline], { pending: !!this.ledger, lastError: retry?.lastError, paused: undefined,
         retryAt: undefined })
@@ -139,9 +138,11 @@ export class LearningService {
     validateConfig(config)
     const previous = this.config
     this.config = structuredClone(config)
-    const preferenceOnly = previous.enabled === config.enabled && Object.values(intervalFields).every(field => previous[field] === config[field])
+    // Preserve the compatibility status field, but never use it to schedule work.
+    this.states.reflector.intervalMs = config.reflectIntervalMs
+    const preferenceOnly = previous.enabled === config.enabled && scheduled.every(key => previous[intervalFields[key]] === config[intervalFields[key]])
       && JSON.stringify(previous.pipelines) !== JSON.stringify(config.pipelines)
-    for (const pipeline of pipelines) {
+    for (const pipeline of scheduled) {
       this.states[pipeline].intervalMs = config[intervalFields[pipeline]]
       if (this.pipelineEnabled(pipeline) && (!preferenceOnly || previous.pipelines?.[pipeline] !== config.pipelines?.[pipeline])) {
         this.states[pipeline].pending = true
@@ -164,6 +165,7 @@ export class LearningService {
   async trigger(pipeline: Pipeline): Promise<unknown> {
     if (this.stopped) throw new Error('LearningService is stopped')
     if (!this.started) throw new Error('Learning recovery has not finished')
+    if (pipeline === 'reflector') throw new Error('Self reflection is context-driven; manual session scans are retired')
     if (this.ledger) new MaintenanceGate(this.ledger.workspace).assertIdle()
     const accepted = this.accepted.get(pipeline)
     if (accepted) return accepted
@@ -194,7 +196,7 @@ export class LearningService {
 
   private schedule(): void {
     if (this.stopped || !this.started) return
-    for (const pipeline of pipelines) {
+    for (const pipeline of scheduled) {
       const builtin = LEARNING_AUTOMATIONS[pipeline]
       const intervalMs = this.states[pipeline].intervalMs
       this.cron.registerManagedJob(builtin.id, {
@@ -204,7 +206,7 @@ export class LearningService {
     }
   }
 
-  private async dispatch(pipeline: Pipeline, job: CronJob, signal: AbortSignal): Promise<void> {
+  private async dispatch(pipeline: Scheduled, job: CronJob, signal: AbortSignal): Promise<void> {
     const state = this.states[pipeline]
     if ((!this.pipelineEnabled(pipeline) && !this.manual.has(pipeline)) || this.stopped || (!state.pending && !this.ledger) || this.running.has(pipeline)) return
     if (!this.manual.has(pipeline) && (state.paused || state.retryAt && Date.parse(state.retryAt) > Date.now())) return
@@ -240,13 +242,11 @@ export class LearningService {
         state.retryAt = undefined
         state.paused = undefined
         this.ledger?.setRetry(pipeline, { attempts: 0 })
-        if (this.ledger && pipeline === 'reflector') {
-          if (result !== false || this.lifecycle.pending?.(pipeline)) state.pending = true
-          for (const downstream of ['encapsulator', 'soulReflector'] as const) {
-            if (this.ledger.logsFor(downstream).length || this.lifecycle.pending?.(downstream)) this.enqueue(downstream)
-          }
-        } else if (this.ledger && pipeline !== 'reflector' &&
-          (this.ledger.logsFor(pipeline).length || this.lifecycle.pending?.(pipeline))) state.pending = true
+        // Dreaming's host knows about context notes and isolated Discord work;
+        // legacy private log cursors must not keep it perpetually pending.
+        if (pipeline === 'encapsulator' && this.lifecycle.pending) {
+          state.pending = this.lifecycle.pending(pipeline)
+        } else if (this.ledger && (this.ledger.logsFor(pipeline).length || this.lifecycle.pending?.(pipeline))) state.pending = true
       }
     }).catch((error: unknown) => {
       state.lastError = error instanceof Error ? error.message : String(error)
@@ -293,10 +293,8 @@ export class LearningService {
 
   private async stopOwned(): Promise<void> {
     this.stopped = true
-    for (const pipeline of pipelines) this.cron.unregisterManagedJob(LEARNING_AUTOMATIONS[pipeline].id)
-    for (const subscription of this.subscriptions) this.bus.off(subscription)
-    this.subscriptions = []
-    for (const pipeline of pipelines) this.states[pipeline].pending = false
+    for (const pipeline of scheduled) this.cron.unregisterManagedJob(LEARNING_AUTOMATIONS[pipeline].id)
+    for (const pipeline of scheduled) this.states[pipeline].pending = false
     for (const task of this.running.values()) task.controller.abort(new Error('Learning stopped'))
     await Promise.all([...this.running.values()].map((task) => task.promise))
   }

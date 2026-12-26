@@ -71,7 +71,11 @@ test('real Main starts and reopens fresh BOT metadata with healthy default Proje
         assert.equal(profile.efficiency.checks, 0)
         const reflector = await request('/projects/default/api/automations/learning%3Areflector/profile')
         const reflection = (await reflector.json()).profile
-        assert.equal(reflection.frequency.intervalMs, 3_600_000)
+        assert.equal(reflection.frequency.kind, 'event')
+        assert.equal(reflection.frequency.intervalMs, undefined)
+        assert.equal(reflection.contextReflection.attempts, 0)
+        assert.equal(reflection.contextReflection.pending, 0)
+        assert.equal(reflection.contextReflection.inputTokens, null)
         assert.equal(reflection.efficiency.scansByKind.empty.count, 0)
         assert.equal(reflection.efficiency.scanHints, undefined)
         const dispatch = await request('/projects/default/api/automations/default%3Awork-dispatch-v1/profile')

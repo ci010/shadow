@@ -9,6 +9,10 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { ProjectConfigStore } from '../projects/config-store.ts'
 import { ConfigSchema } from '../config/schema.ts'
 import { join } from 'node:path'
+import { mkdir, readFile, rename, rmdir, writeFile } from 'node:fs/promises'
+import { workspacePath } from '../utils/paths.ts'
+import { REFLECTION_DIARY_AUTOMATION, REFLECTION_DIARY_ID } from './defaults.ts'
+import { LEARNING_AUTOMATIONS } from './contracts.ts'
 
 const sessions = { querySessionHistoryStates: async () => ({ states: [], total: 0 }), automationFeatureStates: async () => [], listHistoryStates: async () => [], listSessions: () => [] } as unknown as SessionManager
 
@@ -50,7 +54,6 @@ test('learning preferences persist while master is off and inventory distinguish
     await restored.init()
     assert.equal(restored.current().learning.pipelines?.reflector, false)
     const cron = new CronService(workspace)
-    cron.registerManagedJob('learning:reflector', { session: 'fresh', source: 'learning', schedule: 'every 1h', enabled: false }, 3600000, async () => {})
     const app = new Hono()
     registerAutomationRoutes(app, cron, sessions, 'a', undefined, undefined, {
       preference: () => restored.current().learning.pipelines?.reflector !== false,
@@ -60,7 +63,7 @@ test('learning preferences persist while master is off and inventory distinguish
     try {
       const result = await app.request('/api/automations/learning:reflector', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) })
       assert.equal(result.status, 200)
-      assert.deepEqual((await result.json()).automation, { id: 'learning:reflector', name: 'learning:reflector', source: 'learning', session: 'fresh', schedule: 'every 1h', enabled: false, configuredEnabled: true, editable: true, disabledByGlobal: true, workflow: { id: 'schedule:learning:reflector', pending: 0, blocked: 0 } })
+      assert.deepEqual((await result.json()).automation, { id: 'learning:reflector', name: 'In-context reflection', agentType: 'reflector', source: 'learning', session: 'fresh', schedule: 'Context-driven', enabled: false, configuredEnabled: true, editable: true, disabledByGlobal: true })
       const restarted = new ProjectConfigStore(options)
       await restarted.init()
       assert.equal(restarted.current().learning.pipelines?.reflector, true)
@@ -183,55 +186,55 @@ test('Workflow controls persist config-owned preferences and schedule state toge
   const options = { configPath: join(workspace, 'project.json'), home: workspace, getSharedConfig: () => ConfigSchema.parse({}) }
   const store = new ProjectConfigStore(options); await store.init()
   let cron = new CronService(workspace), globallyEnabled = true
-  const registerLearning = () => cron.registerManagedJob('learning:reflector', { session: 'fresh', source: 'learning', schedule: 'every 1h', enabled: globallyEnabled && store.current().learning.pipelines?.reflector !== false }, 3600000, async () => {})
+  const registerLearning = () => cron.registerManagedJob('learning:encapsulator', { session: 'fresh', source: 'learning', schedule: 'every 1h', enabled: globallyEnabled && store.current().learning.pipelines?.encapsulator !== false }, 3600000, async () => {})
   await cron.start(); registerLearning()
   const ordinary = cron.addJob({ session: 'existing', target: { sessionId: 'web:fixed' }, schedule: 'every 1h', task: 'fixed delivery' })
   let fail = false
   const app = new Hono()
   const setFeature = registerAutomationRoutes(app, cron, sessions, 'fixture', undefined, undefined, {
-    preference: () => store.current().learning.pipelines?.reflector !== false, globallyEnabled: () => globallyEnabled,
+    preference: () => store.current().learning.pipelines?.encapsulator !== false, globallyEnabled: () => globallyEnabled,
     update: async (_id, enabled) => {
       if (fail) throw new Error('synthetic config write failure')
-      await store.update(raw => ({ ...raw, learning: { ...(raw.learning as object), pipelines: { reflector: enabled } } }))
+      await store.update(raw => ({ ...raw, learning: { ...(raw.learning as object), pipelines: { encapsulator: enabled } } }))
       registerLearning()
     },
   }, { authorize: request => request.headers.get('x-owner') === 'yes', preference: () => true, update: async () => {} })
   registerWorkflowRoutes(app, cron.workflow, request => request.headers.get('x-owner') === 'yes', setFeature)
   const control = (id: string, action: string, owner = 'yes') => app.request('/api/workflows/control', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-owner': owner }, body: JSON.stringify({ id, action }) })
-  const flow = 'schedule:learning:reflector'
+  const flow = 'schedule:learning:encapsulator'
   try {
     assert.equal((await control(flow, 'pause', 'no')).status, 403)
-    assert.equal(store.current().learning.pipelines?.reflector, undefined)
+    assert.equal(store.current().learning.pipelines?.encapsulator, undefined)
     fail = true
     assert.equal((await control(flow, 'pause')).status, 409)
     assert.equal(cron.workflow.enabled(flow), true)
-    assert.notEqual(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, false)
+    assert.notEqual(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, false)
     fail = false
     assert.equal((await control(flow, 'pause')).status, 200)
-    assert.equal(store.current().learning.pipelines?.reflector, false)
+    assert.equal(store.current().learning.pipelines?.encapsulator, false)
     assert.equal(cron.workflow.enabled(flow), false)
-    assert.equal(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, false)
+    assert.equal(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, false)
     assert.equal((await control(`schedule:${ordinary}`, 'pause')).status, 200)
     assert.equal(cron.listJobs().find(job => job.id === ordinary)!.enabled, false)
     assert.equal(cron.workflow.enabled(`schedule:${ordinary}`), false)
     assert.equal((await control(flow, 'resume')).status, 200)
-    assert.equal(store.current().learning.pipelines?.reflector, true)
+    assert.equal(store.current().learning.pipelines?.encapsulator, true)
     assert.equal(cron.workflow.enabled(flow), true)
-    assert.equal(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, true)
+    assert.equal(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, true)
     globallyEnabled = false; registerLearning()
     assert.equal((await control(flow, 'resume')).status, 200)
-    assert.equal(store.current().learning.pipelines?.reflector, true, 'Preference saves without overriding the master switch')
+    assert.equal(store.current().learning.pipelines?.encapsulator, true, 'Preference saves without overriding the master switch')
     assert.equal(cron.workflow.enabled(flow), true)
-    assert.equal(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, false)
+    assert.equal(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, false)
     globallyEnabled = true; registerLearning()
-    assert.equal(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, true)
+    assert.equal(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, true)
     assert.equal((await control(flow, 'pause')).status, 200)
     await cron.stop()
     const restored = new ProjectConfigStore(options); await restored.init()
-    assert.equal(restored.current().learning.pipelines?.reflector, false)
+    assert.equal(restored.current().learning.pipelines?.encapsulator, false)
     cron = new CronService(workspace); await cron.start(); registerLearning()
     assert.equal(cron.workflow.enabled(flow), false)
-    assert.equal(cron.listJobs().find(job => job.id === 'learning:reflector')!.enabled, false)
+    assert.equal(cron.listJobs().find(job => job.id === 'learning:encapsulator')!.enabled, false)
     assert.equal(cron.listJobs().find(job => job.id === ordinary)!.enabled, false)
   } finally { await cron.stop() }
 }))
@@ -292,3 +295,85 @@ test('linked cron protects its Session while scheduled and through removal durin
     } finally { release.resolve(); await cron.stop() }
   })
 })
+
+for (const pause of ['workflow', 'node', 'job'] as const) test(`retired schedules are inert; ${pause} pause survives until explicit context opt-in`, async () => withTempWorkspace(async workspace => {
+  const id = LEARNING_AUTOMATIONS.reflector.id
+  const createdAt = new Date().toISOString()
+  const reflection = { ...LEARNING_AUTOMATIONS.reflector, createdAt, source: 'learning' as const, session: 'fresh' as const, schedule: 'every 3600000ms', enabled: pause !== 'node' }
+  const diary = { ...REFLECTION_DIARY_AUTOMATION, createdAt, id: REFLECTION_DIARY_ID, enabled: true, schedule: 'every 1h' }
+  const jobs = pause === 'job' ? [diary, { ...reflection, enabled: false }] : [diary]
+  const path = workspacePath(workspace, '.cron/jobs.json')
+  await mkdir(workspacePath(workspace, '.cron'), { recursive: true })
+  await writeFile(path, JSON.stringify({ version: 1, ownershipVersion: 2, jobs }))
+  const old = new CronService(workspace)
+  try {
+    for (const job of [diary, reflection]) {
+      const workflow = `schedule:${job.id}`
+      const source = { kind: 'schedule' as const, id: job.id }
+      old.workflow.define({ id: workflow, source, name: job.name!, enabled: true,
+        nodes: [{ kind: 'schedule-action', job, action: 'agent', replay: 'safe' }] })
+      old.workflow.admit([{ workflow, source, observations: [{ id: 'pending', data: null }] }])
+      if (pause === 'workflow' && job.id === id) old.workflow.manage(workflow, 'pause')
+    }
+  } finally { await old.stop() }
+  const cron = new CronService(workspace)
+  let executions = 0
+  cron.setHandler(async () => { executions++ })
+  await cron.start()
+  const app = new Hono()
+  const control = registerAutomationRoutes(app, cron, sessions, 'fixture', undefined, undefined, {
+    preference: () => true, globallyEnabled: () => true, update: async () => {},
+  }, { authorize: request => request.headers.has('x-owner'), preference: () => true, update: async () => {} })
+  const patch = (authorized: boolean) => app.request(`/api/automations/${id}`, { method: 'PATCH',
+    headers: authorized ? { 'x-owner': 'yes' } : {}, body: JSON.stringify({ enabled: true }) })
+  try {
+    assert.equal(cron.legacyReflectionPaused(), true)
+    assert.deepEqual(cron.listJobs(), [])
+    for (const job of [diary, reflection]) {
+      const workflow = `schedule:${job.id}`
+      assert.throws(() => cron.addJob(job, job.id), /Retired/)
+      assert.throws(() => cron.registerManagedJob(job.id, job, 60_000, async () => {}), /Retired/)
+      await assert.rejects(cron.runNow(job.id), /Unknown/)
+      assert.equal(await cron.setJobEnabled(job.id, true), false)
+      await assert.rejects(control(workflow, true, new Request('https://fixture/', { headers: { 'x-owner': 'yes' } })), /unavailable/)
+      assert.equal((await app.request(`/api/automations/${job.id}/run`, { method: 'POST', headers: { 'x-owner': 'yes' } })).status, 404)
+    }
+    assert.equal((await patch(false)).status, 403)
+    assert.equal(cron.legacyReflectionPaused(), true)
+    const inventory = (await (await app.request('/api/automations')).json()).automations
+    assert.equal(inventory.some((job: { id: string }) => job.id === diary.id), false)
+    const context = inventory.find((job: { id: string }) => job.id === id)
+    assert.equal(context.configuredEnabled, false)
+    assert.equal(context.enabled, false)
+    assert.equal(context.canToggle, false)
+    assert.equal(context.intervalMs, undefined)
+    assert.equal(context.workflow, undefined)
+    if (pause === 'workflow') {
+      // Block atomic replacement in this disposable fixture: neither an
+      // in-flight write nor a rejected one may lift the old pause.
+      await rename(path, `${path}.fixture`)
+      await mkdir(path)
+      try {
+        const failed = cron.acknowledgeReflectionPause()
+        assert.equal(cron.legacyReflectionPaused(), true)
+        await assert.rejects(failed)
+        assert.equal(cron.legacyReflectionPaused(), true)
+      } finally {
+        await rmdir(path)
+        await rename(`${path}.fixture`, path)
+      }
+    }
+    assert.equal((await (await patch(true)).json()).automation.enabled, true)
+    await cron.workflow.drain()
+    assert.equal(executions, 0)
+    assert.equal(cron.workflow.enabled(`schedule:${id}`), pause !== 'workflow')
+    assert.equal(cron.workflow.inspectRuns(`schedule:${diary.id}`)[0].error, 'authority_unavailable')
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).jobs, jobs)
+  } finally { await cron.stop() }
+  const restored = new CronService(workspace)
+  try {
+    await restored.start()
+    assert.equal(restored.legacyReflectionPaused(), false)
+    assert.deepEqual(restored.listJobs(), [])
+  } finally { await restored.stop() }
+}))

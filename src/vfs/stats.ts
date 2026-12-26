@@ -5,7 +5,7 @@ import { isAutomationPeriod, type AutomationProfileService } from '../cron/profi
 import { resolveAutomationSession } from '../cron/contracts.ts'
 import type { VirtualFsHandler, VirtualFsListHandler } from './virtual-fs.ts'
 /** Aggregate-only Project metadata. Discovery never scans event logs. */
-export function createStatsHandler(sessions: SessionManager, topics: () => TopicService, profiles: SessionProfileService, automations: AutomationProfileService, indexed?: { memoryRecall(): unknown; modelRequests(): unknown }): { read: VirtualFsHandler; list: VirtualFsListHandler } {
+export function createStatsHandler(sessions: SessionManager, topics: () => TopicService, profiles: SessionProfileService, automations: AutomationProfileService, indexed?: { memoryRecall(): unknown; modelRequests(): unknown; learningValue?(context: Parameters<VirtualFsHandler>[1], period: string): unknown }): { read: VirtualFsHandler; list: VirtualFsListHandler } {
   const authorize = (context: Parameters<VirtualFsHandler>[1]) => {
     topics().assertActor(context.projectId, context.sessionId)
     if (context.projectId !== profiles.projectId) throw new Error('Stats belong to the current Project.')
@@ -22,6 +22,7 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
       authorize(context)
       const rows = await entries()
       if (indexed) rows.push({ name: 'model-requests', content: 'Logical model requests, observed attempts, latency samples and estimated streamed output speed.' })
+      if (context.admin && indexed?.learningValue) rows.push({ name: 'learning-value', content: 'Owner learning evidence, later same-body opens and explicit feedback.' })
       if (context.admin && indexed) rows.push({ name: 'memory-recall', content: 'Top successful Memory reads, split by source.' })
       return rows
     },
@@ -34,17 +35,19 @@ export function createStatsHandler(sessions: SessionManager, topics: () => Topic
           '- `v:stats/usage` — Calendar usage and first streamed answer text latency.',
           '- `v:stats/project` — Current Project aggregate usage (rolling 24h and total).',
           ...(indexed ? ['- `v:stats/model-requests` — Measured logical model requests, attempts, latency and cache metrics.'] : []),
+          ...(context.admin && indexed?.learningValue ? ['- `v:stats/learning-value` — owner Web only: linked reflection, Dreaming, active writes, same-body opens and explicit feedback (24h; append /7d or /30d). See v:learning for authorized details.'] : []),
           ...(context.admin && indexed ? ['- `v:stats/memory-recall` — Top successful Memory reads, split by source (admin only).'] : []),
           '- `v:stats/sessions/<URL-encoded logical ID>` — Conversation usage summary (tokens, cache hit rate, tool calls), e.g. `v:stats/sessions/web%3Aexample`.',
           '- `v:stats/sessions/<URL-encoded logical ID>/requests` — Recent per-request model call metrics (time, model, input/cached/output tokens, cacheHitRate, durationMs).',
           '- `v:stats/automations/<URL-encoded feature ID>` — Rolling 24h. Append `/7d` or `/30d` for history, e.g. `v:stats/automations/learning%3Areflector/7d`. Daily rows use UTC session starts; scheduler attempts count handler returns/errors, not model sessions. Learning receipts count attempts; batch totals count current results of distinct touched batches; backlog is current, all dates. Where available, efficiency counts completed checks, source scans and sampled line overlap, not token waste. scheduleActivity.triggers separates Work events from fallback checks.',
-          '- `v:stats/automations/learning%3Aencapsulator` — encapsulation: inputs, Skill paths, revisions and skillPath diagnostics.',
-          '- `v:stats/automations/learning%3Areflector` — reflection: Wiki writes, wikiPath and logPath. For both pipelines, 7/30-day cohorts measure later ordinary reads by path, Skill name or event ID, not success. Hints are runtime selection, not exposure; null = unavailable.',
-          '- `v:stats/automations/default%3Areflection-diary-v1` — diary: latest run in this process, not a rolling total. Check pendingLowerBound and probeStop before interpreting lag or zero pending.',
+          '- `v:stats/automations/learning%3Aencapsulator` — Dreaming: encapsulation.contextNotes, knowledge (Wiki and decisions), skillPath and current legacyUnconsumed count. Mature 7/30-day cohorts measure later ordinary reads, not success. Hints are selection, not exposure; null = unavailable.',
+          '- `v:stats/automations/learning%3Areflector` — contextReflection contains current maintenance metrics and pending markers. Scheduled runs and reflection refer to the retired scanner. Reflection diary is history only.',
         ]
         return lines.join('\n')
       }
       if (path === 'model-requests' && indexed) return JSON.stringify(indexed.modelRequests(), null, 2)
+      const learning = /^learning-value(?:\/(24h|7d|30d))?$/.exec(path)
+      if (learning && context.admin && indexed?.learningValue) return JSON.stringify(indexed.learningValue(context, learning[1] ?? '24h'), null, 2)
       if (path === 'memory-recall') {
         if (!context.admin || !indexed) throw new Error('Memory recall statistics require administrator access.')
         return JSON.stringify({ limit: 100, rows: indexed.memoryRecall() }, null, 2)

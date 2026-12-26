@@ -1,5 +1,6 @@
 import type { SkillRecallStore } from '../skills/recall.ts'
-import { safePath } from '../knowledge/service.ts'
+import { readSafe, safePath } from '../knowledge/service.ts'
+import { activeRevision, notifyActive, type ActiveHook } from '../agent/learning/active-audit.ts'
 import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
 import { readSessionEditPatch } from './session-edit-patch.ts'
 import { SELF_EDIT_PATCH_ROUTE } from '../sessions/file-change-path.ts'
@@ -31,7 +32,7 @@ import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { isNotFoundError } from '../utils/runtime.ts'
 import type { A2aSessions } from '../a2a/sessions.ts'
-import { WriteTool } from '../tools/filesystem.ts'
+import { applyReplacement, WriteTool } from '../tools/filesystem.ts'
 import { formatSessionHistory, shortPhysicalReference } from '../sessions/history-view.ts'
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -308,9 +309,9 @@ export function createSkillsHandler(
       if (!recall) throw new Error('Skill recall statistics are not configured')
       return recall.render()
     }
-    const record = (path: string) => {
+    const record = (path: string, body?: string) => {
       if (!recall || (options?.offset ?? 1) > 1) return
-      try { recall.record(path, context) } catch (error) {
+      try { recall.record(path, context, body) } catch (error) {
         console.warn('[skills] Failed to record Skill recall', error)
       }
     }
@@ -389,7 +390,7 @@ export function createSkillsHandler(
         }
       }
       skills.markSkillUsed(name, context.sessionId)
-      record(name)
+      record(name, skillBody)
       return content
     }
 
@@ -469,7 +470,8 @@ async function walkResourceFiles(root: string, signal: AbortSignal, rel = ''): P
  *
  * Wiki writes share the filesystem writer; source records and internal state stay read-only here.
  */
-export function createMemoryHandler(workspace: string, projectId?: string, recall?: (entry: string, context: ExecutionContext) => void): {
+export function createMemoryHandler(workspace: string, projectId?: string,
+  recall?: (entry: string, context: ExecutionContext, body: string) => void, onChange?: ActiveHook): {
   read: VirtualFsHandler
   list: VirtualFsListHandler
   write: VirtualFsWriteHandler
@@ -507,7 +509,7 @@ export function createMemoryHandler(workspace: string, projectId?: string, recal
     }
     if (info.nlink !== 1) throw new Error('Memory paths must be unlinked regular files')
     const body = await readFile(target, { encoding: 'utf8', signal: context.signal })
-    if (body.trim() && (options?.offset ?? 1) <= 1 && /\.md$/i.test(subpath) && !/^(?:sessions|events)\//i.test(subpath)) recall?.(subpath, context)
+    if (body.trim() && (options?.offset ?? 1) <= 1 && /\.md$/i.test(subpath) && !/^(?:sessions|events)\//i.test(subpath)) recall?.(subpath, context, body)
     return body
   }
 
@@ -531,7 +533,10 @@ export function createMemoryHandler(workspace: string, projectId?: string, recal
     if (projectId !== undefined && context.projectId !== projectId) throw new Error('Memory belongs to a different Project.')
     if (context.remoteWorkdir) throw new Error('Memory writes require a local workdir.')
     if (context.tools.executionMode === 'call') throw new Error('Memory writes are unavailable in call mode.')
-    return new MaintenanceGate(workspace).write([`memory/${subpath}`], async () => {
+    const path = `memory/${subpath}`
+    let before: string | undefined
+    let previousRevision = 'unknown'
+    const result = await maintenance.write([path], async () => {
       const parts = subpath.split('/')
       if (parts.some(part => !part || part.startsWith('.') || /[<>:"\\|?*\u0000-\u001f\u007f]/.test(part)
         || /[. ]$/.test(part) || /~\d/.test(part)
@@ -559,10 +564,29 @@ export function createMemoryHandler(workspace: string, projectId?: string, recal
         if (!request.replaceAll && text.indexOf(request.match, index + request.match.length) !== -1) {
           throw new Error('Memory match is ambiguous; include more context or use flag "g".')
         }
+        before = text
+        if (onChange) previousRevision = activeRevision(text)
+      } else if (onChange) {
+        try {
+          const snapshot = readSafe(target)
+          before = snapshot.content
+          previousRevision = snapshot.revision
+        } catch (error) {
+          if (isNotFoundError(error)) { before = ''; previousRevision = 'missing' }
+        }
       }
       return writer.execute({ path: target, content: request.content, match: request.match,
         flag: request.replaceAll ? 'g' : '' }, context)
     })
+    if (onChange && !context.layerfsWorkdir && /^OK (?:write|edit)\b/.test(result)) {
+      let after = request.content
+      notifyActive(onChange, context, () => {
+        // Reuse the writer's line-ending rules, not a second, potentially racing disk read.
+        if (request.match !== undefined) after = applyReplacement(before!, request.match, request.content, request.replaceAll)!
+        return { path, previousRevision, revision: activeRevision(after) }
+      }, () => before === undefined ? undefined : [before, after])
+    }
+    return result
   }
 
   const directory: VirtualDirectoryHandler = async (subpath, context) => {

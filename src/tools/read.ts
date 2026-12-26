@@ -370,6 +370,13 @@ export class ReadTool implements Tool<ToolResult> {
         ? raw : relative(this.workspace, raw)
       // Only check virtual mounts for paths that don't escape the workspace
       if (!rel.startsWith('..')) {
+        // Match the same workspace-relative spelling and slash aliases as VirtualFs.parse.
+        // Wrap before hooks, spill handling or page telemetry can see any evidence.
+        const audit = /^\/*v:learning(?:\/|$)/i.test(rel.replace(/\\/g, '/'))
+        if (audit && context.recoveringToolCall) throw new Error('Learning audit reads cannot be replayed. Request a fresh read.')
+        const virtualText = (text: string) => audit
+          ? transientToolResult([{ type: 'text', text }], 'v:learning audit read; evidence omitted. Read again if needed.')
+          : text
         if (listMode && isVirtualPath(rel)) {
           const directory = await this.virtualFs.directory(rel, context)
           if (directory) {
@@ -382,7 +389,7 @@ export class ReadTool implements Tool<ToolResult> {
             let page = `${this.virtualFs.notice(rel)}${directory.header}\n[items ${range} of ${directory.items.length}]\n${items.length ? items.join('\n') : '(none)'}`
             if (end < directory.items.length) page += `\n\n[${directory.items.length - end} more item(s) — use offset=${end + 1} to continue]`
             validateContentTokens(page, '.txt')
-            return page
+            return virtualText(page)
           }
         }
         const isEditPatch = rel.replace(/\\/g, '/').startsWith(`v:sessions/${SELF_EDIT_PATCH_ROUTE}`)
@@ -406,14 +413,16 @@ export class ReadTool implements Tool<ToolResult> {
           const content = await result
           const notice = this.virtualFs.notice(rel)
           if (typeof content !== 'string') {
+            if (audit) throw new Error('Learning audit reads support text only.')
             checkImagePaging(args)
             return imageResult(rel, imageFromBytes(content.image, content.mime), notice)
           }
           if (listMode) {
             const page = this.applyListPaging(content, args)
             validateContentTokens(page, '.txt')
-            return notice + page
+            return virtualText(notice + page)
           }
+          if (audit) return virtualText(notice + this.pageText(content, args, showLineNumbers, true))
           return notice + this.virtualPage(context, rel, content, /^v:sessions\/(?!remote:)/.test(rel) && args.limit === undefined ? { ...args, limit: 200 } : args, showLineNumbers)
         }
       }

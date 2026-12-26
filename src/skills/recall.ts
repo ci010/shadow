@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 export class SkillRecallStore {
   private readonly db: DatabaseSync
 
-  constructor(path: string, legacyPath?: string, private readonly indexedRecord?: (path: string, context?: ExecutionContext) => void,
+  constructor(path: string, legacyPath?: string, private readonly indexedRecord?: (path: string, context?: ExecutionContext, body?: string) => void,
     private readonly indexedRender?: () => string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = new DatabaseSync(path)
@@ -39,8 +39,8 @@ export class SkillRecallStore {
     }
   }
 
-  record(path: string, context?: ExecutionContext): void {
-    if (this.indexedRecord) return this.indexedRecord(path, context)
+  record(path: string, context?: ExecutionContext, body?: string): void {
+    if (this.indexedRecord) return this.indexedRecord(path, context, body)
     this.db.prepare(`INSERT INTO skill_recall VALUES (?, 1)
       ON CONFLICT(skill_path) DO UPDATE SET reads = reads + 1`).run(path)
   }

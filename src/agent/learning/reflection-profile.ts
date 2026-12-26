@@ -66,7 +66,7 @@ export function matureCohort(window: LearningProfileWindow, days: number, channe
 }
 
 export function reflectionProfile(batches: readonly LearningBatch[], window: LearningProfileWindow, signals: LearningSignals,
-  complete: boolean): ReflectionProfile {
+  complete: boolean, pipeline: 'reflector' | 'encapsulator' = 'reflector'): ReflectionProfile {
   const receipts: [string, string, string][] = []
   const revisions = new Map<string, Set<string>>(), logs = new Set<string>()
   let repeatedRevisions = 0, unanchoredReceipts = 0, decisionEvaluations = 0
@@ -79,7 +79,7 @@ export function reflectionProfile(batches: readonly LearningBatch[], window: Lea
     return result.eligibleTargets && !result.hints ? null : result
   }
   for (const batch of batches) {
-    if (batch.excluded || batch.pipeline !== 'reflector') continue
+    if (batch.excluded || batch.pipeline !== pipeline) continue
     const touched = batch.attempts.some(id => window.selected.has(id))
     const attempt = batch.attempts.at(-1)
     const at = batch.state === 'done' && attempt ? window.lastActivity.get(attempt) : undefined

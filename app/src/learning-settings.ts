@@ -5,8 +5,7 @@ import { isRecord } from './folders-sidebar.ts'
 
 export type { LearningPipelineStatus, LearningStatus }
 export const learningPipelines = [
-  { id: 'reflector', get label() { return t('Self-reflection') } },
-  { id: 'encapsulator', get label() { return t('Skill encapsulation') } },
+  { id: 'encapsulator', get label() { return t('Dreaming') } },
   { id: 'soulReflector', get label() { return t('Identity reflection') } },
 ] as const
 

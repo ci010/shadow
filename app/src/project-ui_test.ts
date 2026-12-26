@@ -1000,35 +1000,43 @@ test('same-platform bot editors retain separate unsaved names and secrets during
 })
 
 test('connected Child with empty legacy scopes loads and saves project settings while preserving drafts', async t => {
-  let saved = {
-    ...config('a-default'),
-    learning: { enabled: true, reflectIntervalMs: 60_000, encapsulateIntervalMs: 60_000, soulIntervalMs: 60_000 },
-  }
+  const requests: Array<{ path: string; method?: string; body: unknown }> = []
   t.mock.method(globalThis, 'fetch', async (input: URL, init?: RequestInit) => {
-    if (input.pathname === '/api/projects') {
-      return Response.json({ projects: [{ id: 'a', name: 'Project A', createdAt: '2026-09-14' }] })
-    }
-    if (input.pathname.endsWith('/api/models')) return Response.json({ models: ['a-default'] })
-    assert.equal(input.pathname, '/projects/a/api/config')
-    if (init?.method === 'PATCH') saved = JSON.parse(String(init.body))
-    return Response.json(saved)
+    if (input.pathname === '/api/projects') return Response.json({ projects: [{ id: 'a', name: 'Project A', createdAt: '2026-09-14' }] })
+    if (input.pathname === '/projects/a/api/config') return Response.json(config('a-default'))
+    requests.push({ path: input.pathname, method: init?.method, body: JSON.parse(String(init?.body)) })
+    return Response.json({ automation: { id: 'learning:reflector' } })
   })
   const state = mountScript(t, 'ProjectSettings.vue',
     { apiBase: 'http://fixture/projects/a/', hostApiBase: 'http://fixture', projectId: 'a' }, undefined, {
-      'vue-router': { useRoute: () => ({ name: 'project-settings', params: { projectId: 'a', section: 'models' } }) },
+      'vue-router': { useRoute: () => ({ name: 'project-settings', params: { projectId: 'a', section: 'general' } }) },
+      '../composables/useLiveClient.ts': { useLiveClientPool: () => ({
+        client: () => ({ subscribe: () => ({ ready: async () => {}, close() {} }) }),
+        observeHost: () => () => {},
+      }) },
       '../composables/useInstallationContext.ts': { useInstallationContext: () => ref({ mode: 'child', mainConnection: 'connected', uiScopes: [] }) },
     })
   await settle()
-  state().learningIntervals.reflectIntervalMs = 7
-  state().name = 'Unsaved project name'
   assert.equal(state().available, true)
-  assert.equal(state().name, 'Unsaved project name')
-  state().learningEnabled = false
-  await state().saveLearning()
-  assert.equal(state().error, '')
-  assert.equal(saved.learning.reflectIntervalMs, 420_000)
-  assert.equal(saved.learning.enabled, false)
-  assert.equal(state().learningRevision, 1)
+  assert.equal(state().project.id, 'a')
+  state().name = 'Unsaved project name'
+  const job = { id: 'learning:reflector', source: 'learning', schedule: 'Context-driven', configuredEnabled: true,
+    enabled: false, disabledByGlobal: true, editable: true, canToggle: false }
+  const jobs = ref([job])
+  let refreshed = 0
+  const control = mountScript(t, 'ReflectionPreference.vue', { apiBase: 'http://fixture/projects/a/' }, undefined, {
+    '../composables/useAutomationCatalog.ts': { useAutomationCatalog: () => ({
+      enabled: ref(true), loading: ref(false), error: ref(''), jobs, refresh: () => refreshed++,
+    }) },
+  })
+  assert.equal(control().configured, true, 'Use preference even when globally disabled')
+  await control().toggle()
+  assert.equal(requests.length, 0)
+  jobs.value = [{ ...job, canToggle: true }]
+  await control().toggle()
+  assert.equal(control().failed, false)
+  assert.equal(refreshed, 1)
+  assert.deepEqual(requests, [{ path: '/projects/a/api/automations/learning%3Areflector', method: 'PATCH', body: { enabled: false } }])
   assert.equal(state().name, 'Unsaved project name')
 })
 
@@ -1042,7 +1050,7 @@ test('offline Child project settings retain connection availability guard', asyn
     })
   await settle()
   assert.equal(state().available, false)
-  await state().saveLearning()
+  await state().load()
   assert.equal(calls, 0)
   assert.match(state().error, /Main is unavailable/)
 })
@@ -1129,4 +1137,37 @@ test('project creation can be cancelled and reopened without a stale draft', asy
   state().saving = false
   state().cancelCreateProject()
   await nextTick()
+})
+
+
+test('retired workflow links open audit runs without exposing the schedules as live workflows', async t => {
+  const definitions = ['learning:reflector', 'default:reflection-diary-v1', 'learning:encapsulator'].map(id => ({
+    id: `schedule:${id}`, source: { kind: 'schedule', id }, revision: 1, enabled: true, nodes: [{ kind: 'schedule-action' }],
+  }))
+  const jobs = ref([{ id: 'learning:encapsulator', name: 'Dreaming', enabled: true, editable: true, workflow: { id: definitions[2]!.id } }])
+  const route = reactive({ name: 'project-workflows', params: { projectId: 'a' }, fullPath: '/a', query: { workflow: definitions[0]!.id, run: 'old' } })
+  const owner = { acquire: (_base: string, _project: string, query?: { workflow: string }) => ({
+    state: ref({ value: { definitions, runs: query ? [{ id: 'old', workflow: query.workflow, status: 'blocked', definition: definitions.find(flow => flow.id === query.workflow) }] : [] } }),
+    release() {},
+  }) }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => { requests++; return Response.json({}) })
+  const state = mountScript(t, 'WorkflowManager.vue', { apiBase: 'https://fixture.test/projects/a', projectId: 'a' }, undefined, {
+    'vue-router': { useRoute: () => route, useRouter: () => ({}) },
+    '../stores/workflow.ts': { useWorkflowResourceStore: () => ({ owner }) },
+    '../composables/useAutomationCatalog.ts': { useAutomationCatalog: () => ({ jobs, error: ref(''), loaded: ref(true), loading: ref(false) }) },
+  })
+  for (const flow of definitions.slice(0, 2)) {
+    route.query.workflow = flow.id
+    await nextTick()
+    assert.equal(state().selectedRun.workflow, flow.id)
+    assert.equal(state().retired, true)
+    assert.equal(state().selectedControl, undefined)
+    assert.equal(state().referenceSelection, undefined)
+    assert.equal(state().canvasFlows.length, 1)
+    assert.equal(state().canvasFlows[0].conversation.automationId, 'learning:encapsulator')
+    await state().operate('resume', flow.id)
+    await state().operate('retry', 'old')
+  }
+  assert.equal(requests, 0)
 })

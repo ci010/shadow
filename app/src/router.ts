@@ -6,7 +6,7 @@ import SpansTab from './components/SpansTab.vue'
 import ProjectsWorkspace from './components/ProjectsWorkspace.vue'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/projects/:projectId/settings/learning', redirect: to => ({ name: 'chat', params: { projectId: to.params.projectId }, query: { automation: 'learning:reflector' } }) },
+  { path: '/projects/:projectId/settings/learning', redirect: to => ({ name: 'project-workflows', params: { projectId: to.params.projectId }, query: { workflow: 'schedule:learning:encapsulator' } }) },
   { path: '/', redirect: '/chat' },
   { path: '/chat/:sessionId?', redirect: to => ({ name: 'chat', params: { projectId: 'default', sessionId: to.params.sessionId }, query: to.query }) },
   { path: '/projects/:projectId/chat/:sessionId?', name: 'chat', component: ProjectsWorkspace },

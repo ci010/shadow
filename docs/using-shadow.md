@@ -382,18 +382,14 @@ backlog includes older unfinished batches, even outside the selected period.
 For topic organization, compare completed runs with actual saved patches and
 check the latest capacity preflight separately from the historical counts.
 
-Self reflection now checks hourly by default, reading larger consecutive ranges.
-A saved interval (including 30 minutes) still takes precedence. Encapsulation
-continues to check every two hours by default. Neither check starts a private
-learning session without eligible material. To assess a frequency change, compare
-selected messages, retries, completion and backlog, not just the number of runs.
-The [automation profile](tools-and-automations.md#dedicated-project-automation-budgets)
-API and `v:stats/automations` also report sampled read overlap, stop reasons and
-separate source scans for empty checks, fresh attempts and retries. Scanned
-messages are not model input counts. If required image evidence remains
-unavailable on a focused recheck, the batch can be parked for manual review
-without losing its writes or acknowledging unread work. The optional
-`learningBatches.backlog.mediaParked` count is included in the parked total.
+In **Project Settings → General**, **In-context reflection** lets an eligible
+owner Web conversation leave a private Note after a completed turn, normally
+at two minutes idle or on sleep or compaction. No Note is a valid result.
+**Workflows → Dreaming** reviews available Notes together (default two-hour
+check). Its schedule is independent of the reflection switch. See
+[controls, recovery and statistics](context-reflection.md).
+
+For an [audit of a specific change](context-reflection.md#auditing-a-learning-result), ask Shadow in a private owner Web chat to trace a conversation or knowledge page through `v:learning`. Ask for the change ID. To give feedback, send `/learn feedback <changeId> helpful` directly (not queued). Other labels: `wrong`, `not_useful`, `applied`, `clear`. This is a single replaceable report, not an instruction to rewrite or undo the change. `v:stats/learning-value` keeps explicit feedback separate from later opens of the same text.
 
 Learning runs show **Applied**, **No change**, **Partial**, **Blocked**, or
 **Draft only** independently of their execution status. Opening a run shows the
@@ -403,7 +399,7 @@ older completed run has no learning receipt, not that its effects were checked.
 Failure/retry notices explain when configuration needs attention. Enabled
 learning continues scheduled fresh executions; an old failed batch does not
 silently disable the automation. Failed evidence remains pending rather than
-being marked reviewed. Use `/learn reflector`, `/learn encapsulator`, or
+being marked reviewed. Use `/learn dreaming` (`/learn encapsulator`) or
 `/learn soul-reflector` for an explicit retry; existing effects are retained
 rather than blindly replayed.
 See [learning outcomes and recovery](tools-and-automations.md#learning-outcomes-and-recovery).
@@ -1079,7 +1075,7 @@ the source of truth after reconnection.
 
 ## Writing memory
 
-Local sessions with the `write` tool, including Self reflection runs, can create
+Local sessions with the `write` tool can create
 or overwrite Project wiki Markdown files at `v:memory/<group>/<name>.md`.
 Use `match` and `content` for an exact edit after reading the file; ambiguous
 matches require more context or `flag: "g"`. Virtual writes do not support append.

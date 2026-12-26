@@ -1,5 +1,7 @@
 import { TextDecoder } from 'node:util'
 import { z } from 'zod'
+import { activeRevision, notifyActive, type ActiveHook } from '../agent/learning/active-audit.ts'
+import { parseSkillFile } from '../skills/parse.ts'
 import type { SkillsManager } from '../skills/loader.ts'
 import type { SkillEditStore } from '../skills/edit-store.ts'
 import type { ExecutionContext } from './context.ts'
@@ -20,6 +22,7 @@ export interface SkillEditingOptions {
   store: SkillEditStore
   skills: SkillsManager
   canEdit: (sessionId: string) => boolean
+  onChange?: ActiveHook
 }
 
 /** Read baselines belong to an active session, not to shared model arguments. */
@@ -99,6 +102,14 @@ export class SkillEditing {
       throw new Error('Read the existing Skill with read on v:skills/.raw/<name> before editing it. No files were saved.')
     }
     const result = await this.options.store.save(args.name, args.files, expected, context.admin, context.signal)
+    let body = ''
+    const original = () => current.files['SKILL.md']?.toString('utf8') ?? ''
+    notifyActive(this.options.onChange, context, () => {
+      const manifest = args.files['SKILL.md'] ?? original()
+      body = parseSkillFile(manifest, result.name).body
+      return { path: `skills/${result.name}/SKILL.md`, revision: result.revision,
+        previousRevision: expected ?? 'missing', bodyRevision: activeRevision(body) }
+    }, () => [parseSkillFile(original(), result.name).body, body])
     this.remember(context, args.name, result.revision)
     this.options.skills.markSkillUsed(args.name, context.sessionId)
     return JSON.stringify({

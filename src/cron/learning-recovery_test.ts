@@ -4,11 +4,12 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { LEARNING_AUTOMATIONS } from './contracts.ts'
 import { TestCronService } from './testing.ts'
 
-const builtin = LEARNING_AUTOMATIONS.reflector
+const builtin = LEARNING_AUTOMATIONS.encapsulator
 const old = { ...builtin, source: 'learning' as const, session: 'fresh' as const, schedule: 'every 1800000ms' }
 
 for (const [label, previous, current, accepted] of [
   ['interval only', old, old, true],
+  ['pre-Dreaming name', { ...old, name: 'Encapsulation' }, old, true],
   ['task changed', old, { ...old, task: 'different' }, false],
   ['non-learning source', old, { ...old, source: 'cron' as const }, false],
   ['unknown managed identity', { ...old, id: 'learning:fixture' }, { ...old, id: 'learning:fixture' }, false],

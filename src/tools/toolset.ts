@@ -417,7 +417,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     description: 'Project conventions, memory, Wiki, diagnostics and read-only Project resources',
     tools: [],
     dynamicTools: ['sql'],
-    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots', 'v:inbox', 'v:shadows'],
+    vfsPrefixes: ['v:memory', 'v:runtime', 'v:stats', 'v:learning', 'v:github', 'v:workflows', 'v:signals', 'v:connections', 'v:bots', 'v:inbox', 'v:shadows'],
     instruction: ({ offers }) => {
       const parts: string[] = []
       if (offers('read') && offers('write')) {

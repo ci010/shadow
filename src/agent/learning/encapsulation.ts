@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { LearningBatch } from './ledger.ts'
 
 // Hints only. Never authorize a write or extend the original input reservation.
-const target = z.string().regex(/^(?:skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL|memory\/decisions\/[a-z0-9]+(?:-[a-z0-9]+)*)\.md$/).max(160)
+const target = z.string().regex(/^(?:skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL|memory\/(?:decisions|topics|concepts|tools)\/[a-z0-9]+(?:-[a-z0-9]+)*)\.md$/).max(160)
 const note = z.string().trim().min(1).max(500)
 const item = z.object({ path: target, inputId: z.string().min(1).max(8000), next: note }).strict()
 export const remaining = z.array(item).max(8)
@@ -41,11 +41,11 @@ export function prepareCheckpoint(batch: LearningBatch, success: boolean, additi
 
 export const remainingParameter = {
   type: 'array', maxItems: 8,
-  description: 'Encapsulator partial/blocked/draft_only: new unsaved items by exact path (skills/<slug>/SKILL.md or memory/decisions/<slug>.md), assigned input log ID and next action. Omit prior items; retained automatically.',
+  description: 'Encapsulator partial/blocked/draft_only: new unsaved items by exact path (skills/<slug>/SKILL.md or memory/<decisions|topics|concepts|tools>/<slug>.md), assigned input log ID and next action. Omit prior items; retained automatically.',
   items: { type: 'object', properties: { path: { type: 'string' }, inputId: { type: 'string' }, next: { type: 'string', maxLength: 500 } }, required: ['path', 'inputId', 'next'], additionalProperties: false },
 }
 export const dispositionsParameter = {
   type: 'array', maxItems: 8,
-  description: 'Encapsulator applied/no_change only: resolve every prior remaining path. Published requires a new matching artifact. Otherwise use learned_skill or learning_memory read on that exact nonempty target in this attempt and explain the evidence. Missing or changed targets require partial or fresh review.',
+  description: 'Encapsulator applied/no_change only: resolve every prior remaining path. Published requires a new matching artifact. Otherwise use learned_skill or learning_memory read/read_wiki on that exact nonempty target in this attempt and explain the evidence. Missing or changed targets require partial or fresh review.',
   items: { type: 'object', properties: { path: { type: 'string' }, outcome: { type: 'string', enum: ['published', 'duplicate', 'unsupported', 'superseded'] }, reason: { type: 'string', maxLength: 500 } }, required: ['path', 'outcome', 'reason'], additionalProperties: false },
 }

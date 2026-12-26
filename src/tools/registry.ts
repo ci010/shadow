@@ -379,7 +379,7 @@ export class SessionTools extends Tools {
   private isPublication(name: string, args: Record<string, unknown>): boolean {
     if (this.reservedReceipt === 'organization_finish') return name === 'organization_patch'
     return name === 'learned_skill' && (args.action === 'save' || args.action === 'patch')
-      || name === 'learning_memory' && args.action === 'save'
+      || name === 'learning_memory' && (args.action === 'save' || args.action === 'save_wiki')
   }
   private receiptOnly?: string
   /** Host loop may narrow a bounded task at its final inference boundary. */
@@ -691,7 +691,7 @@ export class SessionTools extends Tools {
       ? 'Only organization_finish is allowed at this finish boundary.' : 'Only the learning receipt is allowed at this finish boundary.')
     if (this.savingOnly && name !== this.reservedReceipt && !this.isPublication(name, args)) {
       if (this.reservedReceipt === 'organization_finish') return this.rejectExecution('Only organization_patch or organization_finish at the saving boundary.')
-      return this.rejectExecution('Only learned_skill save/patch, learning_memory save or learning_result at the saving boundary. Report unread scope as partial.')
+      return this.rejectExecution('Only learned_skill save/patch, learning_memory save/save_wiki or learning_result at the saving boundary. Report unread scope as partial.')
     }
     if (this.trustedAllowlist && !this.trustedAllowlist.includes(name)) return this.rejectExecution("Tool is outside the trusted one-shot allowlist.")
     if (this.trustedAllowlist && name === 'import_tool' &&
@@ -886,7 +886,7 @@ export class SessionTools extends Tools {
         && (this.trustedCalls + 1 > this.trustedBudgets.toolCalls - publicationReserve.calls
           || this.trustedBytes + bytes > this.trustedBudgets.argumentBytes - publicationReserve.bytes)) {
         if (this.reservedReceipt === 'organization_finish') return this.rejectExecution('Exploration limit: use organization_patch or organization_finish now.')
-        return this.rejectExecution('Exploration limit: preserve save and receipt capacity. Use learned_skill save/patch or learning_memory save for supported work now; report partial with remaining items.')
+        return this.rejectExecution('Exploration limit: preserve save and receipt capacity. Use learned_skill save/patch or learning_memory save/save_wiki for supported work now; report partial with remaining items.')
       }
       if (this.trustedCalls + 1 > this.trustedBudgets.toolCalls - reserve
         || this.trustedBytes + bytes > this.trustedBudgets.argumentBytes - byteReserve) {

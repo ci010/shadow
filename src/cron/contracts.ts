@@ -106,8 +106,8 @@ export interface LearningOutcome {
   evaluated: number
 }
 export const LEARNING_AUTOMATIONS = {
-  reflector: { id: 'learning:reflector', name: 'Self reflection', agentType: 'reflector' },
-  encapsulator: { id: 'learning:encapsulator', name: 'Encapsulation', agentType: 'encapsulator' },
+  reflector: { id: 'learning:reflector', name: 'In-context reflection', agentType: 'reflector' },
+  encapsulator: { id: 'learning:encapsulator', name: 'Dreaming', agentType: 'encapsulator' },
   soulReflector: { id: 'learning:soul-reflector', name: 'Soul reflection', agentType: 'soul-reflector' },
 } as const
 

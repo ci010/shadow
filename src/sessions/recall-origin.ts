@@ -27,3 +27,15 @@ export function recallOrigin(sessionId: string, inputSource: 'user' | 'session' 
   // A message from an automation worker must not launder reads into an ordinary recipient.
   return inputSessionId ? lineage(inputSessionId) : 'unknown'
 }
+
+/** For same-body reuse, a delegated read belongs to the initiating conversation, not a new audience. */
+export function recallRoot(id: string, get: (id: string) => SessionState | null | undefined): string | undefined {
+  const seen = new Set<string>()
+  while (!seen.has(id)) {
+    seen.add(id)
+    const state = get(id)
+    if (!state) return
+    if (!state.parentSessionId) return state.sessionId
+    id = state.parentSessionId
+  }
+}

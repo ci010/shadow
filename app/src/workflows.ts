@@ -5,7 +5,7 @@ import { formatWorkflowSchedule } from './workflow-schedule.ts'
 import { isRecord } from './folders-sidebar.ts'
 import { projectJson } from './projects.ts'
 import { automationChatLocation, type AutomationSummary } from './automations.ts'
-import { workflowAutomation } from './workflow-automation.ts'
+import { retiredLearningWorkflow, workflowAutomation } from './workflow-automation.ts'
 
 export type WorkflowStatus = 'queued' | 'running' | 'retry' | 'blocked' | 'completed' | 'cancelled'
 export interface WorkflowNode { kind: string; [key: string]: unknown }
@@ -123,7 +123,7 @@ export function workflowConversationLocation(projectId: string, conversation: Wo
 }
 /** Fixed delivery stays ordinary chat; fresh/managed runs reuse sidebar latest-run navigation. */
 export function workflowConversation(definition: WorkflowDefinition, runs: WorkflowRun[], jobs: readonly AutomationSummary[] = []): WorkflowConversation | undefined {
-  if (definition.source.kind === 'bot') return undefined
+  if (retiredLearningWorkflow(definition.id) || definition.source.kind === 'bot') return undefined
   const fixed = definition.nodes.map(node => workflowTargetSession(node, definition)).find(Boolean)
   if (fixed) return { sessionId: fixed, kind: 'fixed' as const }
   const automation = workflowAutomation(jobs, definition.id)
@@ -205,6 +205,7 @@ export function createWorkflowClient(base: string, projectId: string, request: t
       }
     },
     async control(id: string, action: 'pause' | 'resume' | 'retry' | 'cancel', acknowledgeReplay: boolean, signal: AbortSignal) {
+      if ((action === 'pause' || action === 'resume') && retiredLearningWorkflow(id)) throw new Error(t('Read-only'))
       await projectJson(base, '/api/workflows/control', { method: 'POST', signal, body: JSON.stringify({ id, action, acknowledgeReplay }) }, request)
     },
   }

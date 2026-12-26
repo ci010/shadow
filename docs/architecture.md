@@ -423,8 +423,7 @@ earlier and can still prevent host startup. Shutdown stops project
 producers/sessions and flushes/closes owned services before releasing shared
 gateway/device/telemetry infrastructure; in-memory work is not crash-durable.
 
-[`LearningService`](../src/agent/learning/service.ts) owns per-project activity buffers,
-subscriptions, activity gates, dispatch cancellation, and status at
+[`LearningService`](../src/agent/learning/service.ts) owns scheduled learning gates, dispatch cancellation and status at
 `/projects/<id>/api/learning`. Enabled/interval settings apply live.
 Its managed fresh jobs run on the project's `CronService`, rather than
 independent learning timers.
@@ -1594,60 +1593,10 @@ can bypass application memory controls through host authority.
 
 ### Learning pipelines
 
-Each project's `LearningService` registers in-process activity aggregation
-and managed fresh jobs on its existing `CronService`:
+[In-context reflection and Dreaming](context-reflection.md) separates evidence capture from publication:
 
-- **Reflector**, default hourly poll (saved intervals win): process pinned physical-segment ranges
-  only when their sources are ready: non-busy and not pending/running/waiting,
-  after 24 hours since latest recorded user/message activity, or a fresh
-  host-recorded `completedAt` at/after the last human input with `completed: true`.
-  Legacy completion without a marker uses the quiet path. Self metadata clients
-  cannot supply that timestamp. Both stores retain/validate it; later user input
-  invalidates the shortcut without changing completion display semantics.
-  Existing pending batches use the same gate (also on manual runs), waiting
-  without losing effects or consuming retries. Activity fingerprints are checked
-  across history reads and just before dispatch, not continuously during execution.
-  New batches use up to sixteen sources and an overview target of 60,000 characters /
-  800 lines, up to 500 messages per range. Selection rotates the starting source
-  and prefers a user or turn boundary near a cut. Selection and dispatch share
-  numeric coordinates from the same per-segment snapshot, not retained transcripts.
-  Consumption cursors still count messages. If an excluded mixed batch leaves a
-  gap, selection stops at the next reservation and only contiguous verified
-  ranges advance the cursor. A bounded in-memory hint remembers segment size
-  and version, never contents. Selection can skip parsing only when the frontier
-  has reached that size and source state is unchanged. It checks the live tail's
-  file metadata (JSONL) or last append sequence (SQLite) at each poll, older
-  segments every six hours. Without a stamp it falls back to six-hour checks.
-  Force a full parse on the first eligible check after 24 hours, on a changed
-  version, and on manual selection. Retries still reconstruct pinned coordinates.
-  For VFS pagination during a
-  private reflection, only the last assigned physical overview (up to 2 MiB) is
-  reused in memory, checking actor, eligibility and source version. No full view
-  or overview is retained by this cache across attempts.
-  A single oversized atomic message is isolated rather than skipped; it can
-  still require a partial result and source repair; that batch is retried without
-  pausing unrelated new evidence. Existing pending batches
-  retain their original scope and effects.
-  Independently assess Wiki knowledge updates, key logs/corrections/challenges,
-  long-term memory and downstream skill material. Wiki centers on what/why;
-  Skills center on how. Goal hypotheses may precede user confirmation when
-  explicitly provisional, evidenced, scoped and falsifiable, with alternative
-  explanations. They never become permission or override human choices. A bounded
-  source range is a reading fragment, not proof of a complete problem phase.
-  Valuable unresolved evidence need not become a mature decision before it can be logged; uncertainty and
-  source references remain required. Do not build a wiki for every entity or
-  force a write to each destination. `learning_memory` stores evidence,
-  stated/inferred interpretation, applicability, exceptions and revalidation
-  triggers in `memory/decisions`. Later evidence can support, correct or retire
-  a decision.
-- **Encapsulator**, default 2-hour poll: consume exact unconsumed logs from
-  verified reflection batches, including earlier dates. `learned_skill` uses
-  the shared Skill edit store, checks revisions and verifies immediate discovery
-  of lesson-only skills. Executable packages, bundled skills and admin/core
-  capabilities are not automatically installed.
-- **Soul reflector**, default 12-hour poll: conservatively review the same
-  durable logs, with a separate consumption cursor. `learning_soul` requires
-  two distinct source sessions and retention of the user-notification clause.
+- The session offers an eligible owner Web snapshot at idle, sleep or compaction. `ContextReflection` can settle a private Note or no-note without executing tools. The Project outbox is independent of the session store. This replaces scheduled private history scans and the reflection diary.
+- `LearningService` schedules **Dreaming** (`learning:encapsulator`, default two hours) and **Soul reflection** (default 12 hours) through `CronService`. Dreaming can synthesize across authorized Notes and publish sourced memory or reusable lessons. Soul uses a separate log cursor; `learning_soul` requires two distinct source sessions and retention of the user-notification clause.
 
 `LearningRuntime` binds each batch to its actual run. The Project-local journal
 is independent of the JSONL/SQLite session-store selection; both persist the
@@ -1658,14 +1607,7 @@ receipt acknowledges input. Historical runs have no fabricated receipt.
 Failures retain their batch and effects; log keys are idempotent within the
 batch. No-op reflections do not start downstream model calls.
 
-Enabled Project pipelines continue scheduled fresh executions; a failed batch
-is retained with retry backoff rather than permanently pausing the automation.
-New source selection reserves unfinished ranges without acknowledging them;
-out-of-order successful ranges cannot move the acknowledged cursor across a
-failed gap. Retry state and unconsumed batches survive restart. Old pipeline-level
-paused records are normalized on load. `/learn` remains an explicit retry path.
-Valid legacy watermarks are retained, not reset to reprocess private history.
-Corrupt progress is surfaced rather than silently discarded.
+Scheduled pipelines retain retries, reservations and acknowledged progress across restarts. Retired schedules are not catch-up queues; no private-history cursor reset is required. Corrupt progress is surfaced rather than silently discarded.
 
 These are model-driven external-memory updates, not weight training. Verified
 persistence/discovery is not proof of semantic truth or improved performance.
@@ -4160,11 +4102,4 @@ owned until session reset/sleep so borrowed children retain their handles.
 Folder declaration snapshots last for that selected scope; switch away/back
 (or start a new session) to reload edits. Remote folders have no Main fallback.
 
-Learning automation intervals are edited in each automation's bottom conversation
-settings card, alongside its statistics (whole minutes, 1–35791). Interval saves
-patch only that job's interval and never its enabled state. The existing Automation
-enable/disable action is the sole UI admission control. A legacy `learning.enabled:
-false` remains paused until an explicit enable: that action clears the legacy pause
-and materializes all other learning pipelines as disabled, enabling only the chosen
-job. No startup migration silently resumes learning. Old Project Settings Learning
-URLs redirect to the self-reflection automation conversation.
+Scheduled learning intervals accept whole minutes (1–35791), without changing enablement. The separate context preference has no schedule. See [controls, history and rollback](context-reflection.md#controls-history-and-rollback).

@@ -79,28 +79,15 @@ test('reflection retries the same bounded input, then processes new direct input
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('reflection default is a daily Workflow and committed entries repair interrupted acknowledgement', async () => {
+test('reflection default is retired and committed entries repair interrupted acknowledgement', async () => {
   const root = await mkdtemp(join(process.cwd(), '.test-reflection-'))
   const cron = new TestCronService(root)
   try {
     await cron.start()
     await cron.ensureDefaultJob(REFLECTION_DIARY_DEFAULT_KEY, REFLECTION_DIARY_AUTOMATION)
-    const definition = cron.workflow.inspect().definitions.find(flow => flow.id === `schedule:${REFLECTION_DIARY_ID}`)
-    assert.equal(definition?.name, REFLECTION_DIARY_AUTOMATION.name)
-    const configured = cron.listJobs().find(item => item.id === REFLECTION_DIARY_ID)
-    assert.equal(configured?.schedule, '0 4 * * *')
-    assert.equal(configured?.enabled, false)
-    // Exercise the same Workflow action/handler boundary as timer delivery.
-    const deliveries: Array<typeof configured> = []
-    cron.setHandler(async raw => { deliveries.push(raw) })
-    await cron.setJobEnabled(REFLECTION_DIARY_ID, true)
-    await cron.runNow(REFLECTION_DIARY_ID)
-    const [delivered] = deliveries
-    assert.equal(delivered?.id, REFLECTION_DIARY_ID)
-    assert.equal(delivered?.executionLimits, undefined)
-    assert.equal(delivered?.maxInferenceRequests, undefined)
-    assert.equal(delivered?.maxToolCalls, undefined)
-    assert.equal(delivered?.timeoutMs, undefined)
+    assert.equal(cron.workflow.inspectDefinition(`schedule:${REFLECTION_DIARY_ID}`), undefined)
+    assert.equal(cron.listJobs().length, 0)
+    await assert.rejects(cron.runNow(REFLECTION_DIARY_ID), /Unknown/)
     const marks = new Watermarks(root, 'test', 'reflection-diary-v1')
     const batch = marks.prepare(physical, null, '1')
     marks.claim(batch.id, 'interrupted')

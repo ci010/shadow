@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createLearnCommand } from './learn.ts'
-import type { SlashCommandContext } from '../index.ts'
+import { CommandDispatcher, type SlashCommandContext } from '../index.ts'
 import { fakeSessions } from '../../agent/learning/test-fixtures.ts'
 import { withTempWorkspace } from '../../testing/workspace.ts'
 
@@ -21,10 +21,10 @@ test('learning command describes usage and rejects unknown names without trigger
   assert.equal(command.name, 'learn')
   assert.equal(command.adminOnly, true)
   assert.match(command.description, /learn recover for bounded correction queue help/)
-  assert.equal(await command.execute(ctx, '  '),
-    'Usage: /learn <reflector|encapsulator|soul-reflector>\n\nPipelines:\n  - reflector\n  - encapsulator\n  - soul-reflector')
-  assert.equal(await command.execute(ctx, ' Unknown '),
-    'Unknown pipeline "unknown". Available: reflector, encapsulator, soul-reflector')
+  assert.match(await command.execute(ctx, '  '), /^Usage: \/learn <dreaming\|encapsulator\|soul-reflector\|discord-reflector>/)
+  assert.match(await command.execute(ctx, 'help'), /isolated Discord reflection only/)
+  assert.match(await command.execute(ctx, ' Unknown '), /Unknown pipeline "unknown"/)
+  assert.match(await command.execute(ctx, ' REFLECTOR '), /retired/)
 })
 
 test('learning command normalizes names and adapts trigger outcomes', async () => {
@@ -35,11 +35,11 @@ test('learning command normalizes names and adapts trigger outcomes', async () =
     calls.push(pipeline)
     return results.shift()
   })
-  assert.equal(await command.execute(ctx, ' REFLECTOR '), 'No new activity for reflector.')
-  assert.equal(await command.execute(ctx, ' Encapsulator '), 'Triggered encapsulator. Session: accepted-session')
+  assert.equal(await command.execute(ctx, ' DREAMING '), 'No new activity for dreaming.')
+  assert.equal(await command.execute(ctx, ' Encapsulator '), 'Triggered dreaming. Session: accepted-session')
   assert.equal(await command.execute(ctx, ' SOUL-REFLECTOR '), 'Triggered soul-reflector.')
-  assert.equal(await command.execute(ctx, 'reflector'), 'Triggered reflector.')
-  assert.deepEqual(calls, ['reflector', 'encapsulator', 'soulReflector', 'reflector'])
+  assert.equal(await command.execute(ctx, 'dreaming'), 'Triggered dreaming.')
+  assert.deepEqual(calls, ['encapsulator', 'encapsulator', 'soulReflector', 'encapsulator'])
   assert.equal(started.length, 0)
 })
 
@@ -49,7 +49,7 @@ test('learning command cannot bypass the durable learning service', async () => 
       { sessionId: 'web:fixture', segmentIndex: 0, total: 3 },
     ])
     const command = createLearnCommand(sessions)
-    for (const pipeline of ['reflector', 'encapsulator', 'soul-reflector']) {
+    for (const pipeline of ['dreaming', 'encapsulator', 'soul-reflector', 'discord-reflector']) {
       await assert.rejects(command.execute(ctx, pipeline), /unavailable/)
     }
   })
@@ -61,7 +61,7 @@ test('learning command reports rejected triggers instead of success', async () =
       { sessionId: 'web:fixture', segmentIndex: 0, total: 3 },
     ])
     const injected = createLearnCommand(sessions, async () => { throw new Error('Learning stopped') })
-    await assert.rejects(injected.execute(ctx, 'reflector'), /Learning stopped/)
+    await assert.rejects(injected.execute(ctx, 'dreaming'), /Learning stopped/)
   })
 })
 
@@ -78,4 +78,59 @@ test('admin recovery command validates JSON, queues without manual trigger and e
   assert.match(await command.execute(ctx, `recover ${JSON.stringify(request)}`), /not executed/)
   assert.deepEqual(queued, [request])
   assert.match(await command.execute(ctx, `recover-status ${request.batchId}`), /pending/)
+})
+
+test('only explicit admin Discord retry can reach the scoped callback, never the private pipeline', async () => {
+  const { sessions } = fakeSessions('.', [])
+  const dispatcher = new CommandDispatcher()
+  let retries = 0
+  dispatcher.register(createLearnCommand(sessions, async () => assert.fail('no private scan'), undefined, undefined, async () => {
+    retries++
+    if (retries === 1) return false
+    if (retries === 2) return 'scoped-session'
+    throw new Error('Discord recovery denied')
+  }))
+  const raw = '/learn discord-reflector'
+  assert.match((await dispatcher.dispatch(raw, { ...ctx, admin: false }))!, /Permission denied/)
+  assert.match((await dispatcher.dispatch('/learn reflector', ctx))!, /retired/)
+  assert.match((await dispatcher.dispatch(`${raw} extra`, ctx))!, /Unknown pipeline/)
+  assert.equal(retries, 0)
+  assert.equal(await dispatcher.dispatch(raw, ctx), 'No new activity for discord-reflector.')
+  assert.equal(await dispatcher.dispatch('/learn DISCORD-REFLECTOR', ctx), 'Triggered discord-reflector. Session: scoped-session')
+  await assert.rejects(dispatcher.dispatch(raw, ctx), /Discord recovery denied/)
+  assert.equal(retries, 3)
+})
+
+test('feedback is an exact interactive private Web owner command, not a learning trigger', async () => {
+  const { sessions, started, records } = fakeSessions('.', [{ sessionId: ctx.sessionId, segmentIndex: 0, total: 0 }])
+  Object.assign(sessions, { projectId: 'a' })
+  const id = 'd'.repeat(64)
+  const content = `/learn feedback ${id} helpful`
+  const msg = { ...ctx.msg, senderId: 'web-user', admin: true, platformMessageId: ctx.msg.messageId, content }
+  const dispatcher = new CommandDispatcher()
+  const calls: string[] = []
+  dispatcher.register(createLearnCommand(sessions, async () => assert.fail(), undefined, undefined, undefined,
+    (source, change, rating) => {
+      assert.equal(source.msg, msg)
+      assert.equal(change, id)
+      calls.push(rating)
+      return 'saved'
+    }))
+  assert.match((await dispatcher.dispatch('/learn help', ctx))!, /learn feedback/)
+  for (const patch of [{ isGroup: true }, { channel: 'discord' }, { senderId: 'bot' }, { admin: false },
+    { chatId: 'another' }, { retry: true }, { silent: true }, { delivery: 'queue' as const },
+    { eventMeta: {} }, { channelAdmissionId: 'external' }, { content: '/learn dreaming' }, { platformMessageId: undefined }]) {
+    assert.match((await dispatcher.dispatch(content, { ...ctx, msg: { ...msg, ...patch } }))!, /unavailable/)
+  }
+  for (const command of ['/learn feedback', `${content} private-comment`, content.replace(id, 'short'), content.replace('helpful', 'other')]) {
+    const output = await dispatcher.dispatch(command, { ...ctx, msg: { ...msg, content: command } })
+    assert.match(output!, /^Usage:/)
+    assert.doesNotMatch(output!, /private-comment/)
+  }
+  assert.match(await createLearnCommand(sessions).execute({ ...ctx, msg }, content.slice(7)), /unavailable/)
+  assert.equal(await dispatcher.dispatch(content, { ...ctx, msg }), 'saved')
+  records.get(ctx.sessionId)!.projectId = 'b'
+  assert.match((await dispatcher.dispatch(content, { ...ctx, msg }))!, /unavailable/)
+  assert.deepEqual(calls, ['helpful'])
+  assert.equal(started.length, 0)
 })

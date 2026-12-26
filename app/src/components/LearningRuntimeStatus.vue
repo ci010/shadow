@@ -19,7 +19,7 @@
           </dd>
         </div>
       </dl>
-      <p class="learning-help">{{ t('Launch acceptance is not task completion. Open Self-reflection conversations to follow the resulting work.') }}</p>
+      <p class="learning-help">{{ t('Launch acceptance is not task completion.') }}</p>
     </template>
   </section>
 </template>
