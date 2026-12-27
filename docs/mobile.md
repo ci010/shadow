@@ -249,19 +249,44 @@ Pasted secrets are cleared on submission and are never placed in URLs or browser
 On Android over Iroh, switching apps keeps the workbench, scroll position and
 unsent draft **in memory**, hidden and inert. New Main requests, presence and
 resource renewals pause. Under **Settings → Main connection → Background
-connection limit**, choose immediate disconnect, 30 seconds, 1 minute, 5 minutes
-(default), or 15 minutes. The choice is local to the phone and applies next time
-it goes into the background. This is a maximum for retaining a healthy, subscribed
-WebSocket with a bounded queue, not a guarantee that Android will keep it alive.
-It does not change the subscription confirmation timeout or force the underlying
-Iroh endpoint to stop. No background reconnect of the workbench or foreground
-service is started. A content-free cover stays in place while the app rechecks
-the pinned phone and Main session, before showing the workbench or delivering
-buffered events. A lost or expired socket or a full queue triggers a fresh
-subscription after verification;
-no pending write is replayed. A temporary outage keeps the draft hidden during
-retry. Revocation, changed identity, a replaced bridge port or Android killing
-the process can discard the in-memory view.
+connection limit**, choose immediate disconnect, 30 seconds, 1, 5, 15 or 30
+minutes (default 30 minutes), 1 or 2 hours, or **As long as possible**. Existing
+choices are preserved. This is a local upper bound, not a guarantee; even without
+an app deadline, Android, network loss, missed heartbeats or the bounded event
+queue may end the connection sooner. It does not change the subscription timeout.
+
+**Keep this chat connected on Android** is an optional user-started foreground
+service for the current encrypted connection. It requires a nonzero limit and
+notification access. The service notification has a stop action. It can increase
+battery use; no push registration, boot start or wake lock is used. Stopping the
+service leaves normal foreground chat available. The app does not start a new
+workbench connection in the background. On return, it verifies the pinned peer
+and session before showing chat. Buffered events are delivered in order; after
+a lost parked socket the same verified client requests deltas from the last
+applied cursors. A changed epoch, expired journal or changed identity can require
+new snapshots. No pending write is replayed.
+
+### Encrypted local copies (Android over Iroh)
+
+**Settings → Main connection → Save recent chats and text drafts on this phone**
+is on by default. Turning it off deletes the dedicated device copy. The app uses
+an Android Keystore key and private, backup-excluded storage. The copy is bound
+to the Main identity, phone identity and grant; it is not an authorization. It
+contains a bounded recent list (30 titles per Project, up to six lists), up to
+12 ordinary direct conversations (up to 40 recent text messages each), and up to
+24 text drafts (65,536 UTF-16 units each). A 2 MiB total limit may evict older
+entries earlier. This is not a backup. Tool traces, file bytes, unsent file
+selections and streaming partial results are not restored. Older browser drafts
+are not imported into a new phone grant.
+
+With the same authorization, the app can show a read-only saved preview while
+refreshing an available conversation. If Main verification fails transiently
+after checking the pinned bridge, **Unlock saved conversations** uses the system
+screen lock. Offline reading is text only, within 24 hours of the last successful
+verification, for up to five minutes per unlock. It never enables API calls or
+sends. Leaving the app locks the reader. While offline, remote changes including
+revocation cannot be known immediately. Disconnecting locally or receiving a
+confirmed revocation removes the device copy and its key.
 
 The separate HTTP(S) client still tears down the chat on ordinary backgrounding.
 During a system picker it can retain the original file input and attachment draft

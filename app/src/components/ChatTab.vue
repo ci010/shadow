@@ -115,7 +115,14 @@
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
             <span v-if="loadingHistory" class="sr-only" role="status">{{ t('Loading older messages…') }}</span>
           </div>
-          <ConversationSkeleton v-if="loadingHistory && messages.length === 0"
+          <section v-if="mobilePreview?.length" class="saved-preview">
+            <p role="status">{{ t('Saved preview · Loading conversation…') }}</p>
+            <article v-for="(line, index) of mobilePreview" :key="index">
+              <header>{{ line.role === 'user' ? t('User message') : t('Assistant message') }}</header>
+              <div dir="auto">{{ line.text }}</div>
+            </article>
+          </section>
+          <ConversationSkeleton v-else-if="loadingHistory && messages.length === 0"
             :active="visible && conversationDocumentVisible && chatRouteActive" />
           <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
           <p v-if="embedded && sessionsError" class="composer-error" role="alert">{{ sessionsError }}</p>
@@ -626,6 +633,8 @@ import {
 } from '../followup-options.ts'
 import { conversationFileLink } from '../conversation-file-link.ts'
 import { discordReviewLink } from '../discord-integration.ts'
+import { mobileOfflineKey } from '../mobile-offline.ts'
+import { mobileDirectoryKey, mobileLines, mobileScratchKey, useMobileDraft } from '../mobile-chat-binding.ts'
 import { composerDraftKey, useComposerDraft } from '../composables/useComposerDraft.ts'
 import { useInputReferenceDraft } from '../composables/useInputReferenceDraft.ts'
 import { WorkflowInputReferencesKey, captureInputReferences, inputReferenceKey, type LabeledInputReference, type AttachReferenceResult } from '../workflow-input-references.ts'
@@ -942,7 +951,7 @@ const composerPopoverTitle = computed(() =>
     : canAttachFiles.value
     ? t('Add files, or use the local Main desktop app to attach folders')
     : t('Folder context requires the local Main desktop app'))
-const canSend = computed(() => (inlineAsk.value
+const canSend = computed(() => !mobilePreview?.value?.length && (inlineAsk.value
   ? inlineTarget.value >= 0 && (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0)
   : !awaitingAskSnapshot.value && !providerSendBlocked.value && !modelSelection?.loading.value && !modelSelection?.error.value && !isExecution.value && (!props.embedded || !!activeSession.value) && canSendChatMessage(
   inputText.value,
@@ -1016,7 +1025,15 @@ const composerKey = computed(() => activeSessionId.value
 const composerBox = ref<HTMLElement>()
 const audioDraftRevision = ref(0)
 watch([draft, () => props.draftRevision], () => { if (!activeSessionId.value) audioDraftRevision.value++ }, { flush: 'sync' })
-const composerDraft = useComposerDraft(composerKey, () => window.localStorage)
+const mobileOffline = inject(mobileOfflineKey, null)
+const mobileDirectory = inject(mobileDirectoryKey, null)
+const mobileProject = () => props.projectId || liveProjectId(props.apiBase)
+const mobileTitle = () => mobileDirectory?.title(mobileProject(), activeSessionId.value)
+const composerDraft = mobileOffline
+  ? useMobileDraft(mobileOffline, mobileProject, () => activeSessionId.value || mobileScratchKey(editorOwner,
+    draft.value.folder?.id, draftRemote.value?.nodeId, draftRemote.value?.workdirId),
+    () => !props.embedded && !props.inspection && (activeSessionId.value ? !!mobileTitle() : !!mobileDirectory?.has(mobileProject())))
+  : useComposerDraft(composerKey, () => window.localStorage)
 const referenceDraft = useInputReferenceDraft(composerKey)
 const inputReferences = referenceDraft.items
 const otioReferenceDraft = useOtioReferenceDraft(composerKey)
@@ -1734,7 +1751,13 @@ const diagnosisOpen = ref(false)
 const diagnosisTrigger = shallowRef<HTMLElement>()
 const conversationDocumentVisible = ref(true)
 const knowledgeDocumentVisible = ref(false)
-const composerVisible = computed(() => editorGroups ? conversationDocumentVisible.value : (props.inspection || (route.name !== 'project-board' && route.name !== 'project-settings' && route.name !== 'project-workflows')) && !knowledgeDocumentVisible.value)
+const mobilePreview = mobileOffline && computed(() => {
+  if (!mobileOffline.ready.value || props.inspection || props.embedded || !paneActive.value || !props.selectedOwner
+    || !loadingHistory.value || messages.value.length || viewingPhysicalId.value || !sessionReadable.value
+    || !mobileTitle() || !activeSession.value || sessionsError.value || composerError.value || streaming.value) return
+  return mobileOffline.preview(mobileProject(), activeSessionId.value)
+})
+const composerVisible = computed(() => !mobilePreview?.value?.length && (editorGroups ? conversationDocumentVisible.value : (props.inspection || (route.name !== 'project-board' && route.name !== 'project-settings' && route.name !== 'project-workflows')) && !knowledgeDocumentVisible.value))
 function knowledgeNavigation(active: boolean, entryId?: string) {
   knowledgeDocumentVisible.value = active
   emit('knowledge-navigation', active, entryId)
@@ -1855,6 +1878,18 @@ interface ChatMsg {
 }
 
 const messages = ref<ChatMsg[]>([])
+// Keep just the text projection while native storage is still opening. Do not
+// read from displayMessages: it also includes pending inputs and generation.
+const mobileHistory = mobileOffline && shallowRef<{ project: string; id: string; lines: ReturnType<typeof mobileLines> }>()
+if (mobileOffline && mobileHistory) {
+  watch([activeSessionId, mobileProject], () => { mobileHistory.value = undefined }, { flush: 'sync' })
+  watch([mobileOffline.ready, mobileHistory, mobileTitle], ([ready, snapshot, title]) => {
+    if (ready && snapshot && title && snapshot.project === mobileProject() && snapshot.id === activeSessionId.value) {
+      mobileOffline.rememberChat(snapshot.project, snapshot.id, title, snapshot.lines)
+      mobileHistory.value = undefined
+    }
+  })
+}
 const olderSegments = shallowRef<TimelineSegment<ChatMsg, unknown>[]>([])
 let currentTimelinePhysicalId: string | undefined
 let currentTimelinePrevious: string | null | undefined
@@ -2906,7 +2941,8 @@ async function sessionsDeleted(ids: string[]): Promise<void> {
   const activeDeleted = ids.includes(activeSessionId.value)
   for (const id of ids) {
     const key = composerDraftKey(props.apiBase, props.projectId ?? '', id)
-    composerDraft.remove(key)
+    if ('remove' in composerDraft) composerDraft.remove(key)
+    if (!props.managed) mobileDirectory?.forget(mobileProject(), id)
     otioReferenceDraft.remove(key)
     gltfReferenceDraft.remove(key)
   }
@@ -3157,6 +3193,7 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
   historyRequest = controller
   const chatId = activeSessionId.value.replace('web:', '')
   const sessionId = activeSessionId.value
+  const historyProject = mobileOffline && mobileProject()
   const physicalIdBefore = currentTimelinePhysicalId
   if (from !== undefined) olderDirectRead = controller
   directRefreshPending = false
@@ -3176,6 +3213,10 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     const res = initial ? { ok: true, status: 200, data: initial.chat }
       : await chatResources.readDirect(buildUrl('/api/chat/session', { chatId, ...historyWindowQuery(from) }), chatReadScope(), controller.signal)
     if (controller.signal.aborted) return
+    if (historyProject && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      mobileDirectory?.forget(historyProject, sessionId)
+      if (mobileHistory) mobileHistory.value = undefined
+    }
     if (res.status === 404 && activeSessionId.value === sessionId) {
       disconnectEventStream()
       // Stale routes/resources (including deletion from another pane) are not
@@ -3212,6 +3253,11 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
     const pending = delivery?.map(({ status, ...entry }): ChatMsg => ({ role: 'user', ...entry, delivery: status }))
     const previous = viewingPhysicalId.value ? [] : messages.value.slice(timelinePrefixLength.value)
     const persisted = collapseHistory(data.history ?? [])
+    if (mobileHistory && historyProject && historyProject === mobileProject() && activeSessionId.value === sessionId
+      && !props.embedded && !props.inspection && from === undefined && data.history) {
+      mobileHistory.value = { project: historyProject, id: sessionId,
+        lines: mobileLines(persisted, delivery && new Set(delivery.map(row => row.requestId))) }
+    }
     if (!props.embedded && activeSessionId.value === sessionId) attentionHistory(props.apiBase, props.projectId || liveProjectId(props.apiBase), sessionId, persisted)
     let history = mergeCommandResults(persisted, data.commandResults)
     if (physicalIdBefore && data.currentPhysicalId === physicalIdBefore) {
@@ -3772,7 +3818,7 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
   sendRequest = controller
   composerError.value = ''
   let accepted = false
-  composerDraft.clearSubmitting()
+  const admitted = composerDraft.clearSubmitting()
   if (chatInput.value) chatInput.value.style.height = 'auto'
   try {
     const uploaded = await uploadChatAttachments(props.apiBase, sessionId.replace('web:', ''), attachments, controller.signal)
@@ -3782,6 +3828,7 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
     if (!yieldQuestion.value) throw new Error(t('The question is unavailable. Reload it before sending your answer.'))
     if (!await yieldQuestion.value.submitCustom(question.id, content, uploaded.map(item => item.path))) return
     accepted = true
+    if (admitted) admitted()
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
     clearPendingAttachments()
     contextItems.value = []
@@ -3969,6 +4016,7 @@ async function sendMessage(overrideContent?: string, opts?: {
   retryContent?: string
   retryMedia?: string[]
 }): Promise<void> {
+  if (mobilePreview?.value?.length) return
   if (inlineAsk.value) {
     if (!opts?.retry && overrideContent === undefined) await stageInlineCustomAnswer()
     return
@@ -4051,10 +4099,8 @@ async function sendMessage(overrideContent?: string, opts?: {
   const visibleOptimistic = () => optimisticMessage
     && (messages.value.find(message => message.timelineKey === optimisticMessage?.timelineKey) ?? optimisticMessage)
   const clearedComposer = !retry && overrideContent === undefined
-  if (clearedComposer) {
-    composerDraft.clearSubmitting()
-    if (chatInput.value) chatInput.value.style.height = 'auto'
-  }
+  const admitted = clearedComposer && composerDraft.clearSubmitting()
+  if (clearedComposer && chatInput.value) chatInput.value.style.height = 'auto'
 
   try {
     const sessionId = activeSessionId.value || await captureDraft.prepare(controller.signal)
@@ -4083,7 +4129,8 @@ async function sendMessage(overrideContent?: string, opts?: {
     }
     if (startingDraft) {
       referenceDraftKey = composerDraftKey(props.apiBase, props.projectId ?? '', sessionId)
-      composerDraft.migrate(referenceDraftKey)
+      if ('migrate' in composerDraft) composerDraft.migrate(referenceDraftKey)
+      else composerDraft.promote(sessionId, submittedText)
       referenceDraft.migrate(referenceDraftKey)
       otioReferenceDraft.migrate(referenceDraftKey)
       gltfReferenceDraft.migrate(referenceDraftKey)
@@ -4165,6 +4212,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       throw new Error(t('Main returned an invalid command result. Refresh the conversation before retrying.'))
     }
     accepted = true
+    if (admitted) admitted()
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
     if (admittedMessage) admittedMessage.requestId = admission.requestId
@@ -4710,6 +4758,11 @@ function resendLastMessage() {
 </script>
 
 <style scoped>
+.saved-preview { color: var(--c-text-body); font-size: .8rem; line-height: 1.5; }
+.saved-preview p, .saved-preview header { color: var(--c-text-muted); font-size: 12px; }
+.saved-preview p { position: sticky; top: 0; padding-block: 6px; background: var(--c-bg); }
+.saved-preview article { padding: 8px 12px; margin-block: 8px; background: var(--c-bg-card); }
+.saved-preview article div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-workspace {
   position: relative;
   display: grid;

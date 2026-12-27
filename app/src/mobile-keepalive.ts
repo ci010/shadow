@@ -7,12 +7,16 @@ export const keepAliveChoices = [
   { ms: 60_000, label: '1 minute' },
   { ms: 300_000, label: '5 minutes' },
   { ms: 900_000, label: '15 minutes' },
+  { ms: 1_800_000, label: '30 minutes' },
+  { ms: 3_600_000, label: '1 hour' },
+  { ms: 7_200_000, label: '2 hours' },
+  { ms: -1, label: 'As long as possible' },
 ] as const
 function readDuration() {
   try {
     const saved = localStorage.getItem(key)
-    return keepAliveChoices.find(choice => String(choice.ms) === saved)?.ms ?? 300_000
-  } catch { return 300_000 }
+    return keepAliveChoices.find(choice => String(choice.ms) === saved)?.ms ?? 1_800_000
+  } catch { return 1_800_000 }
 }
 
 // Device preference only. A WebView without writable storage keeps it until exit.

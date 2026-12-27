@@ -1,0 +1,5 @@
+<resources>
+    <string name="chat_service">Shadow chat connection</string>
+    <string name="chat_service_detail">Keeping chat available across devices</string>
+    <string name="chat_service_stop">Stop service</string>
+</resources>

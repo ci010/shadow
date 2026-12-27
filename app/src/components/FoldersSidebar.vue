@@ -112,7 +112,8 @@ import { useCatalogResourceStore } from '../stores/catalog.ts'
 import { requireResourcePinia } from '../stores/app.ts'
 import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { t } from '../i18n.ts'
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
+import { mobileOfflineKey } from '../mobile-offline.ts'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { composerDraftKey, composerDraftEditedAt, composerDraftRevision } from '../composables/useComposerDraft.ts'
 import { sessionListMetadata } from '../session-list-metadata.ts'
 import FolderDialog from './FolderDialog.vue'
@@ -198,7 +199,9 @@ const executionsByOwner = computed(() => activeSubagentsByOwner(props.sessions, 
 const folderNames = computed(() => sidebarFolderLabels(folders.value, nodes.value, t('This computer')))
 const chatGroups = computed(() => groupBotConversations(groups.value.unified, props.projectId, props.bots))
 const storageRevision = ref(0)
+const mobileOffline = inject(mobileOfflineKey, null)
 const draftActivity = computed(() => {
+  if (mobileOffline) return new Map<string, number>()
   void composerDraftRevision.value
   void storageRevision.value
   const activity = new Map<string, number>()

@@ -179,6 +179,9 @@ import { createAutomationReplies } from '../automation-reply-client.ts'
 import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectGroup from './ProjectGroup.vue'
+import { mobileOfflineKey } from '../mobile-offline.ts'
+import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
+import { bindMobileCatalog, bindMobileCompose, bindMobileDirectory, mobileDirectoryKey } from '../mobile-chat-binding.ts'
 import ProjectWorkbench from './ProjectWorkbench.vue'
 import ProjectConversation from './ProjectConversation.vue'
 import FolderOwnershipDialog from './FolderOwnershipDialog.vue'
@@ -274,6 +277,7 @@ function quoteExplorer(projectId: string, text: string) {
 function ownerFocused(owner: string) { return !appTab.value && editorGroups.active(selectedProjectId.value)?.owner === owner }
 
 const liveState = useProjectLiveState()
+const mobileOffline = inject(mobileOfflineKey, null)
 const route = useRoute()
 const router = useRouter()
 const installation = useInstallationContext()
@@ -774,6 +778,7 @@ async function refresh() {
 }
 watch(() => props.apiBase, (base, _previous, onCleanup) => {
   const current = catalog = liveState.acquireCatalog(base)
+  const stopReconcile = mobileOffline && bindMobileCatalog(mobileOffline, current.state)
   const stop = watch(() => [current.state.revision, current.state.loading, current.state.error], () => {
     loading.value = current.state.loading && !current.state.value
     error.value = current.state.error
@@ -788,7 +793,7 @@ watch(() => props.apiBase, (base, _previous, onCleanup) => {
       syncRoute(false)
     }
   }, { immediate: true })
-  onCleanup(() => { stop(); current.release(); if (catalog === current) catalog = undefined })
+  onCleanup(() => { stopReconcile?.(); stop(); current.release(); if (catalog === current) catalog = undefined })
 }, { immediate: true })
 async function createProject() {
   if (saving.value) return
@@ -876,6 +881,10 @@ provide(OtioStartDraftKey, {
   },
 })
 const keyboardActive = ref(true)
+const mobileReading = mobileOffline && useCatalogVisibility(() => !error.value)
+const mobileDirectory = mobileOffline && bindMobileDirectory(mobileOffline, liveState, () => props.apiBase,
+  () => mobileReading?.value ? projects.value.map(project => project.id) : [])
+if (mobileDirectory) provide(mobileDirectoryKey, mobileDirectory)
 function projectNavigationKeydown(event: KeyboardEvent) {
   const destination = projectNavigationShortcut(event)
   if (!destination || !keyboardActive.value || !props.visible || creating.value
@@ -888,8 +897,8 @@ function projectNavigationKeydown(event: KeyboardEvent) {
   else if (destination === 'board') void router.push({ name: 'project-board', params: { projectId } })
   else void router.push({ name: 'project-workflows', params: { projectId }, query: workflowQueries.get(projectId) ?? {} })
 }
-// The unaddressed message lives only in this workspace instance. No project
-// composer key, file upload or session allocation until the destination resolves.
+// An unaddressed draft is separate from any destination composer. No files or
+// requests are persisted. Freeze its key during the explicit first-message handoff.
 const composingSend = ref(false)
 const composeId = appEditorId('compose')
 const composeActive = computed(() => appEditorActive.value && appTab.value === 'compose' && editorGroups.focused(composeId))
@@ -900,9 +909,11 @@ function setComposeView(component: Element | ComponentPublicInstance | null) {
 watch([composeActive, composingSend], ([active, busy]) => {
   if (active && !busy) void nextTick(() => { if (composeActive.value) composeView?.focus() })
 }, { flush: 'post' })
-const composeText = ref('')
 const composeFiles = shallowRef<File[]>([])
 const composeTarget = shallowRef<ComposeTarget>()
+const mobileCompose = mobileOffline && bindMobileCompose(mobileOffline, composeTarget, projects,
+  selectedProjectId, composingSend, composeFiles, project => !!mobileDirectory?.has(project))
+const composeText = mobileCompose?.text ?? ref('')
 const composeSettings = shallowRef<ConversationSettings>({})
 const composeError = ref('')
 watch([composeTarget, composeSettings], () => { composeError.value = '' }, { flush: 'sync' })
@@ -936,6 +947,7 @@ watch(() => props.apiBase, () => {
 }, { flush: 'sync' })
 watch(() => props.visible && keyboardActive.value, active => { if (!active) cancelHandoff() }, { flush: 'sync' })
 async function routeFirstMessage(target: ComposeTarget) {
+  mobileCompose?.retainSource()
   const { projectId } = target
   let { folder } = target
   const settings = composeSettings.value
@@ -1168,6 +1180,7 @@ function prepared(key: string, sessionId: string) {
   }
 }
 function deleted(projectId: string, sessionId: string) {
+  mobileDirectory?.forget(projectId, sessionId)
   if (projectWorkbenches.get(projectId)?.sessionId === sessionId) projectWorkbenches.delete(projectId)
   registry.removeSession({ projectId, sessionId })
   resources.value = [...registry.resources]
@@ -1189,6 +1202,7 @@ function forgetProject(projectId: string) {
   if (route.params.projectId === projectId) void router.replace({ name: 'projects' })
 }
 function projectDeleted(projectId: string) {
+  if (mobileOffline?.ready.value) mobileOffline.forgetProject(projectId)
   forgetProject(projectId)
   projects.value = projects.value.filter(project => project.id !== projectId)
   notice.value = t('Project deleted. Working folders and their files were kept.')

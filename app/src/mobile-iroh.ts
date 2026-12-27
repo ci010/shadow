@@ -8,6 +8,11 @@ export interface ShadowIroh {
   open(options: { target: PhoneTarget; create: boolean }): Promise<{ origin: string; peerId: string }>
   update(options: { target: PhoneTarget }): Promise<void>
   close(): Promise<void>
+  residency?(): Promise<{ active: boolean }>
+  startResidency?(options: { ms: number }): Promise<{ active: boolean }>
+  limitResidency?(options: { ms: number }): Promise<void>
+  stopResidency?(): Promise<void>
+  addListener?(name: 'residencyStopped', handler: () => void): Promise<{ remove(): Promise<void> }>
   status(): Promise<{ path: PhonePath; peerId?: string }>
 }
 export function phonePathLabel(path?: PhonePath) {

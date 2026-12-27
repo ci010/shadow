@@ -100,16 +100,26 @@ public class ShadowCredentialsPlugin extends Plugin {
 
     @PluginMethod
     public synchronized void remove(PluginCall call) {
+        Context context = getContext().getApplicationContext();
+        boolean removed = false;
         try {
-            if (!preferences().edit().remove("record").commit()) {
-                throw new IllegalStateException("Credential removal failed");
-            }
+            boolean committed = preferences().edit().remove("record").commit();
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
             store.deleteEntry(ALIAS);
-            call.resolve();
-        } catch (Exception error) {
-            call.reject("Secure credential removal failed.", "SECURE_STORAGE_REMOVE_FAILED");
+            removed = committed;
+        } catch (Exception ignored) {
+            // Still erase offline data if credential removal failed.
         }
+        final boolean credentialsRemoved = removed;
+        OfflineQueue.shared.invalidate(() -> {
+            try {
+                new OfflineStore(context).clear();
+                if (!credentialsRemoved) throw new IllegalStateException();
+                call.resolve();
+            } catch (Exception ignored) {
+                call.reject("Secure credential removal failed.", "SECURE_STORAGE_REMOVE_FAILED");
+            }
+        });
     }
 }

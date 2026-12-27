@@ -1,0 +1,5 @@
+<resources>
+    <string name="chat_service">Shadow 聊天连接</string>
+    <string name="chat_service_detail">正在维持跨设备聊天连接</string>
+    <string name="chat_service_stop">停止服务</string>
+</resources>

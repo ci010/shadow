@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ShadowCredentialsPlugin.class);
+        registerPlugin(ShadowOfflinePlugin.class);
         registerPlugin(ShadowIrohPlugin.class);
         super.onCreate(savedInstanceState);
     }

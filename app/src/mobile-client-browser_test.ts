@@ -45,6 +45,15 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
               return {origin:m.origin,peerId:'b'.repeat(64)};
             },
             status: async () => ({path:'direct'}),
+            residency: async () => ({active:!!window.__mobile.service}),
+            startResidency: async ({ms}) => {
+              const m=window.__mobile;
+              if (m.denied) throw Error();
+              m.service=ms; return {active:true};
+            },
+            stopResidency: async () => { window.__mobile.service=0 },
+            limitResidency: async ({ms}) => { if(window.__mobile.service) window.__mobile.service=ms },
+            addListener: async (name,handler) => { window.__mobile.stopped=handler;return {remove:async()=>{}} },
             close: async () => { window.__mobile.origin=undefined },
             update: async ({target}) => { window.__mobile.route=target },
           } : ({
@@ -176,10 +185,26 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         assert(await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-panel").scrollWidth <= document.querySelector(".mobile-preferences-panel").clientWidth'));
         await wait(win,'document.body.innerText.includes("Iroh · Direct")');
         assert(!await win.webContents.executeJavaScript('document.body.innerText.includes("LAN HTTP")'));
-        assert.deepEqual(await win.webContents.executeJavaScript('Array.from(document.querySelector("#mobile-keepalive").options,o=>Number(o.value))'),[0,30000,60000,300000,900000]);
-        assert.equal(await win.webContents.executeJavaScript('document.querySelector("#mobile-keepalive").value'), '300000');
+        assert.deepEqual(await win.webContents.executeJavaScript('Array.from(document.querySelector("#mobile-keepalive").options,o=>Number(o.value))'),[0,30000,60000,300000,900000,1800000,3600000,7200000,-1]);
+        assert.equal(await win.webContents.executeJavaScript('document.querySelector("#mobile-keepalive").value'), '1800000');
+        const toggle = 'document.querySelector("#mobile-residency")';
+        await wait(win,'!'+toggle+'.disabled');
+        assert(await win.webContents.executeJavaScript('!window.__mobile.service && !'+toggle+'.checked'));
+        await win.webContents.executeJavaScript('window.__mobile.denied=true;'+toggle+'.click()');
+        await wait(win,'!!document.querySelector(".mobile-connection [role=alert]")');
+        await win.webContents.executeJavaScript('window.__mobile.denied=false;'+toggle+'.click()');
+        await wait(win,'window.__mobile.service===1800000 && '+toggle+'.checked');
+        await win.webContents.executeJavaScript(toggle+'.click()');
+        await wait(win,'!window.__mobile.service && !'+toggle+'.checked && !'+toggle+'.disabled');
+        await win.webContents.executeJavaScript(toggle+'.click()');
+        await wait(win,toggle+'.checked');
+        await win.webContents.executeJavaScript('window.__mobile.service=0;window.__mobile.stopped()');
+        await wait(win,'!'+toggle+'.checked');
+        await win.webContents.executeJavaScript(toggle+'.click()');
+        await wait(win,toggle+'.checked');
         const setLimit=ms=>win.webContents.executeJavaScript('var el=document.querySelector("#mobile-keepalive");el.value='+ms+';el.dispatchEvent(new Event("change"));localStorage.getItem("shadow.mobile.iroh.keepAliveMs")');
         assert.equal(await setLimit(900000),'900000');
+        await wait(win,'window.__mobile.service===900000');
         // Ordinary Iroh resume retains both the live subscription and the workbench,
         // but neither the hidden chat nor its teleports may be used while unverified.
         await wait(win,'!!document.querySelector(".reference-composer")');
@@ -204,6 +229,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         assert(await win.webContents.executeJavaScript('window.__mobile.tickets.length===window.__mobile.ticketCount && !window.__mobile.sockets[2].closed'));
         assert(await win.webContents.executeJavaScript('!window.__mobile.cover.isConnected'));
         assert.equal(await setLimit(0),'0');
+        await wait(win,'!window.__mobile.service && '+toggle+'.disabled && !'+toggle+'.checked');
         assert(await win.webContents.executeJavaScript('!window.__mobile.sockets[2].closed'));
         await win.webContents.executeJavaScript('window.__mobile.state({isActive:false})');
         assert(await win.webContents.executeJavaScript('window.__mobile.sockets[2].closed && !!document.querySelector(".mobile-resume")'));

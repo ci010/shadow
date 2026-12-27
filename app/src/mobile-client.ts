@@ -140,6 +140,10 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   let operation: AbortController | undefined
   let generation = 0
   const retrying = ref(false)
+  // The read-only offline viewer is available only after the pinned bridge
+  // succeeded and session verification hit a transient transport failure.
+  const offlineAllowed = ref(false)
+  let confirmingOffline = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryDelay = 1000
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -191,8 +195,9 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     busy.value = false
   }
   function clearPicker() { filePicker = undefined; preserveChat.value = false }
-  function fail(message: string) { clearPicker(); error.value = message; view.value = 'error' }
+  function fail(message: string) { offlineAllowed.value = false; clearPicker(); error.value = message; view.value = 'error' }
   async function remove() {
+    offlineAllowed.value = false
     credentials = undefined
     try { await persist(() => store.remove()) }
     catch { fail(t('Could not clear credentials from secure storage. Retry disconnect before using this device again.')); return false }
@@ -266,6 +271,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   }
   function connected(refreshRoute = false) {
     if (!active || disposed || !credentials) return
+    offlineAllowed.value = false
     lifetime = new AbortController()
     resourceError.value = ''
     preserveChat.value = false
@@ -285,7 +291,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     if (!active || disposed) return
     if (!credentials) { view.value = 'pairing'; return }
     const { id, signal } = begin()
-    if (!automatic) retryDelay = 1000
+    if (!automatic) { retryDelay = 1000; offlineAllowed.value = false }
     retrying.value = automatic
     let transient = false
     view.value = 'loading'
@@ -333,6 +339,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     } catch {
       if (id !== generation) return
       if (transient) {
+        offlineAllowed.value = true
         path.value = 'offline'
         retryTimer = setTimeout(online, retryDelay)
         retryDelay = Math.min(30_000, retryDelay * 2)
@@ -428,6 +435,22 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       error.value = revoked ? '' : t('Disconnected on this device. Main was unreachable, so remote revocation was not confirmed. Revoke the mobile session on Main.')
     }
   }
+  async function confirmOffline<T>(read: () => Promise<T>) {
+    if (disposed || !active || confirmingOffline || !offlineAllowed.value || !credentials?.target || view.value !== 'error') return
+    const grant = credentials
+    confirmingOffline = true
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+    try {
+      const value = await read()
+      if (!disposed && active && offlineAllowed.value && credentials === grant && view.value === 'error') return value
+    } finally {
+      confirmingOffline = false
+      if (!disposed && active && credentials === grant && offlineAllowed.value && view.value === 'error') {
+        retryTimer = setTimeout(online, retryDelay)
+      }
+    }
+  }
   function setActive(value: boolean) {
     if (disposed || active === value) return
     active = value
@@ -436,11 +459,14 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (!credentials) closeBridge()
       stop(); view.value = 'paused'
     }
+    // Android opens a separate Activity to verify the device credential. Let
+    // that one operation finish before resuming automatic Main verification.
+    else if (confirmingOffline && offlineAllowed.value) view.value = 'error'
     else if (credentials) void refresh()
     else void load()
   }
   return {
-    view, origin, path, online, retrying, supportsIroh: !!bridge, error, resourceError, busy, preserveChat, pair, load, refresh: () => refresh(), disconnect, setActive,
+    view, origin, path, online, retrying, offlineAllowed, confirmOffline, supportsIroh: !!bridge, error, resourceError, busy, preserveChat, pair, load, refresh: () => refresh(), disconnect, setActive,
     beginFilePicker() {
       if (!active || disposed || view.value !== 'connected') return () => {}
       const token = filePicker = Symbol('file-picker')

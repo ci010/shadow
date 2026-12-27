@@ -8,13 +8,11 @@
         <p v-else>{{ session.origin.value }}</p>
         <p v-if="!session.path.value && session.origin.value.startsWith('http:')" role="alert">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
         <p>{{ t('Sessions and tasks run on Main, not this device.') }}</p>
-        <template v-if="session.credentials()?.target">
-          <label for="mobile-keepalive">{{ t('Background connection limit') }}</label>
-          <select id="mobile-keepalive" :value="keepAliveMs" aria-describedby="mobile-keepalive-help"
-            @change="setKeepAliveMs(Number(($event.target as HTMLSelectElement).value))">
-            <option v-for="{ ms, label } in keepAliveChoices" :key="ms" :value="ms">{{ t(label) }}</option>
-          </select>
-          <p id="mobile-keepalive-help" class="hint">{{ t('Applies next time this app goes into the background. The system may close the connection sooner.') }}</p>
+        <MobileKeepAlive :session="session" />
+        <template v-if="offline && session.credentials()?.target">
+          <label class="lan-consent"><input type="checkbox" :checked="offline.enabled.value" @change="offline.setEnabled(($event.target as HTMLInputElement).checked)" />{{ t('Save recent chats and text drafts on this phone') }}</label>
+          <p class="hint">{{ t('Encrypted on this device. Offline reading requires screen lock verification and a connection within the last 24 hours. Turning this off removes saved copies.') }}</p>
+          <p v-if="offline.failed.value" role="alert">{{ t('Local copies unavailable. Check device storage and try again.') }}</p>
         </template>
         <p v-if="session.resourceError.value" role="alert">{{ session.resourceError.value }}</p>
         <div class="connection-actions">
@@ -24,6 +22,7 @@
       </div>
     </details>
   </section>
+  <MobileOfflineReader v-else-if="offline?.reading.value && session.offlineAllowed.value && session.view.value !== 'paused'" :cache="offline" />
   <!-- Keep one opaque, content-free surface from pause through verification. -->
   <main v-else-if="session.preserveChat.value && session.credentials()?.target && !session.retrying.value &&
     (session.view.value === 'paused' || session.view.value === 'loading')" class="mobile-resume">
@@ -49,6 +48,8 @@
       <template v-else>
         <p v-if="session.error.value" class="connection-error" role="alert">{{ session.error.value }}</p>
         <p v-else role="status">{{ session.view.value === 'paused' ? t('Live updates are paused while the app is in the background.') : t('Checking the secure connection…') }}</p>
+        <button v-if="offline?.enabled.value && session.offlineAllowed.value && session.view.value === 'error'" class="unlock-offline" :disabled="offline.unlocking.value" @click="offline.unlock()">{{ t('Unlock saved conversations') }}</button>
+        <p v-if="offline?.unlockFailed.value && session.offlineAllowed.value" role="alert">{{ t('No recent copy available or unlock cancelled. Check your screen lock or reconnect.') }}</p>
         <div class="connection-actions">
           <button v-if="!session.busy.value && session.view.value !== 'paused'" class="primary" @click="session.credentials() ? session.refresh() : session.load()">{{ t('Retry') }}</button>
           <button :disabled="session.busy.value && !session.retrying.value" @click="session.disconnect()">{{ t('Disconnect / change Main') }}</button>
@@ -60,14 +61,17 @@
 
 <script setup lang="ts">
 import { t } from './i18n.ts'
-import { ref, watch } from 'vue'
+import { inject, ref, watch } from 'vue'
 import { clearClientDiagnostics } from './client-diagnostics.ts'
-import { keepAliveChoices, keepAliveMs, setKeepAliveMs } from './mobile-keepalive.ts'
+import MobileKeepAlive from './MobileKeepAlive.vue'
+import MobileOfflineReader from './MobileOfflineReader.vue'
+import { mobileOfflineKey } from './mobile-offline.ts'
 import { phonePathLabel } from './mobile-iroh.ts'
 import { parsePhonePairing } from './mobile-pairing.ts'
 import type { MobileSession } from './mobile-client.ts'
 import LanguageSelector from './components/LanguageSelector.vue'
 const props = defineProps<{ session: MobileSession; connected?: boolean }>()
+const offline = inject(mobileOfflineKey, null)
 watch(props.session.view, view => {
   if (view === 'pairing') clearClientDiagnostics()
 }, { immediate: true, flush: 'sync' })
@@ -92,7 +96,7 @@ async function pair() {
 .mobile-resume span { animation: reveal-status 0s 800ms backwards; }
 @keyframes reveal-status { from { opacity: 0; } to { opacity: 1; } }
 .resume-footer { margin: 12px 12px calc(env(safe-area-inset-bottom) + 12px); height: 48px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); }
-select { width: 100%; min-height: 48px; margin: 6px 0; padding: 0 10px; border: 1px solid var(--c-border-soft); background: var(--c-bg-input); color: var(--c-text); font-size: 16px; }
+.unlock-offline { margin-bottom: 12px; width: 100%; }
 .mobile-auth-shell { min-height: 100dvh; display: grid; place-items: center; padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: var(--c-bg-soft); color: var(--c-text); }
 .mobile-auth-panel { width: min(440px, 100%); padding: 24px; border: 1px solid var(--c-border); background: var(--c-bg-card); }
 .mobile-auth-panel > .language-selector { margin-bottom: 20px; }

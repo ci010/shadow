@@ -242,3 +242,21 @@ test('missing subscription ack expires the parked socket without retrying in bac
   t.mock.timers.tick(60_000)
   assert.equal(tickets(), 1)
 })
+
+for (const ms of [1_800_000, 3_600_000, 7_200_000, -1, Infinity]) {
+  test(`idle heartbeats preserve the parked connection up to the ${ms} limit`, async t => {
+    const { client, socket, tickets } = await fixture(t)
+    client.suspend(true, ms)
+    const finite = ms > 0 && Number.isFinite(ms)
+    const duration = finite ? ms : 8_000_000
+    for (let elapsed = 4000; elapsed < duration; elapsed += 4000) {
+      t.mock.timers.tick(4000)
+      socket.receive({ type: 'heartbeat', cursor: 'fixture:0' })
+    }
+    assert.equal(socket.closed, false)
+    t.mock.timers.tick(4000)
+    client.resume()
+    assert.equal(socket.closed, finite)
+    assert.equal(tickets(), 1)
+  })
+}

@@ -10,6 +10,8 @@ import { createInstallationContextProvider } from './composables/useInstallation
 import { createMobileClientContext } from './installation-context.ts'
 import { createMobileSession, createMobileFetch, mobileBootTarget, mobileSessionKey, type CredentialStore } from './mobile-client.ts'
 import { keepAliveMs } from './mobile-keepalive.ts'
+import { installMobileResidency, stopMobileResidency } from './mobile-residency.ts'
+import { createMobileOffline, mobileOfflineKey, type OfflineBridge } from './mobile-offline.ts'
 import { createLiveClient } from './live-client.ts'
 import { createLiveClientPool, liveTransportKey } from './stores/live.ts'
 import { installMobileCaptureRestriction } from './io/mobile-policy.ts'
@@ -35,6 +37,9 @@ export async function startMobileClient() {
   const restoreCapture = installMobileCaptureRestriction()
   const bridge = Capacitor.isPluginAvailable?.('ShadowIroh') ? registerPlugin<ShadowIroh>('ShadowIroh') : undefined
   const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis), bridge)
+  const stopResidency = installMobileResidency(session, bridge)
+  const offline = bridge && Capacitor.isPluginAvailable?.('ShadowOffline')
+    ? createMobileOffline(session, registerPlugin<OfflineBridge>('ShadowOffline')) : undefined
   const adapter = createMobileFetch({
     fetch: originalFetch.bind(globalThis), credentials: session.credentials,
     webviewOrigin: `${location.protocol}//${location.host}`, signal: session.signal, unauthorized: session.unauthorized,
@@ -53,12 +58,16 @@ export async function startMobileClient() {
     let client: ReturnType<typeof createLiveClient> | undefined
     const pool = createLiveClientPool((host, options) => {
       if (host !== appOrigin) throw new Error(t('This operation is not available to the mobile client.'))
-      client = createLiveClient(origin, options)
+      client = createLiveClient(origin, {
+        ...options, replayAfterPark: !!session.credentials()?.target,
+        onParkLost: () => stopMobileResidency(session),
+      })
       if (session.signal().aborted) client.suspend()
       return client
     })
     const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(appOrigin)))
     app.provide(liveTransportKey, pool)
+    if (offline && session.credentials()?.target) app.provide(mobileOfflineKey, offline)
     app.onUnmount(() => pool.dispose())
     app.use(i18n).provide(mobileSessionKey, session).mount(chatRoot)
     return {
@@ -70,7 +79,10 @@ export async function startMobileClient() {
         return current?.accessToken === accessToken && (current.appOrigin ?? current.origin) === appOrigin &&
           (session.view.value !== 'connected' || current.origin === origin)
       },
-      suspend: (keepSocket: boolean) => client?.suspend(keepSocket, keepAliveMs.value),
+      suspend: (keepSocket: boolean) => {
+        if (client) client.suspend(keepSocket, keepAliveMs.value)
+        else stopMobileResidency(session)
+      },
       resume: () => client?.resume(),
       unmount: () => app.unmount(),
     }
@@ -91,6 +103,7 @@ export async function startMobileClient() {
   function showConnection() {
     if (connection) return
     connection = createApp(MobileConnection, { session })
+    if (offline) connection.provide(mobileOfflineKey, offline)
     connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
   }
   const stopView = watch(session.view, view => {
@@ -119,7 +132,10 @@ export async function startMobileClient() {
     showConnection()
   }, { immediate: true, flush: 'sync' })
   window.addEventListener('online', session.online)
-  const stop = () => { window.removeEventListener('online', session.online); stopView(); clearViews() }
+  const stop = () => {
+    window.removeEventListener('online', session.online)
+    stopView(); clearViews(); stopResidency(); offline?.dispose()
+  }
   let removeListener: (() => Promise<void>) | undefined
   try {
     const listener = await CapacitorApp.addListener('appStateChange', ({ isActive }) => session.setActive(isActive))

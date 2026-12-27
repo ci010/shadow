@@ -46,6 +46,9 @@ export function createLiveClient(base: string, options: {
   socket?: (url: string, protocols: string[]) => Socket
   ticket?: (url: string, signal: AbortSignal) => Promise<string[] | undefined>
   status?: (status: LiveStatus) => void
+  onParkLost?: () => void
+  /** Only for clients destroyed on grant, peer or origin change. */
+  replayAfterPark?: boolean
   diagnostic?: (failure: LiveFailure) => void
   heartbeatTimeoutMs?: number
   readyTimeoutMs?: number
@@ -55,19 +58,32 @@ export function createLiveClient(base: string, options: {
   const socketUrl = () => apiUrl(hostBase(base), '/api/live/ws')
   let suspended = false
   const parkBytes = 2 * 1024 * 1024
-  let parked: { until: number; heartbeat: number; frames: string[]; bytes: number; expiry: ReturnType<typeof setTimeout> } | undefined
+  let parked: { until: number; heartbeat: number; frames: string[]; bytes: number; expiry?: ReturnType<typeof setTimeout> } | undefined
   let draining = false
   function healthy() {
     return socket && socketOpened && (socket.readyState === undefined || socket.readyState === 1) && socketErrorTimer === undefined
   }
   function abandonPark() {
     if (!parked) return
-    resetConnection()
+    // Do not advance past undelivered frames. After the same pinned grant is
+    // checked again, ask Main for journal deltas from the last applied cursor.
+    // Main can still reject the topic or reset an expired cursor/changed epoch.
+    if (options.replayAfterPark && subscribers.size) stopSocket()
+    else resetConnection()
+    options.onParkLost?.()
     update({ phase: 'idle' })
   }
   function parkExpired(now: number) {
     return !parked || !healthy() || now >= parked.until || now - lastFrameAt >= parked.heartbeat ||
       (pending && acknowledgementTimer !== undefined && now >= pending.until)
+  }
+  function watchPark() {
+    if (!parked) return
+    const now = Date.now()
+    if (parkExpired(now)) return abandonPark()
+    // Sleep does not reset the budget. A healthy stream updates lastFrameAt;
+    // a silent one releases the optional service without a background retry.
+    watchdog = setTimeout(watchPark, Math.max(1, parked.heartbeat - (now - lastFrameAt)))
   }
   function bufferFrame(data: unknown) {
     // A queued frame arriving after a WebView freeze must not revive a stale socket.
@@ -75,6 +91,17 @@ export function createLiveClient(base: string, options: {
     if (!parked || parkExpired(now) ||
         typeof data !== 'string' ||
         parked.frames.length >= 512 || data.length > parkBytes - parked.bytes) return abandonPark()
+    // Valid heartbeats have no replay effects. Never fill the bounded event
+    // queue with hours of idle traffic; still enforce the watchdog above.
+    if (data.length < 256 && data.includes('heartbeat')) {
+      try {
+        const frame = JSON.parse(data)
+        if (frame?.type === 'heartbeat' && isRealtimeEnvelope(frame)) {
+          lastFrameAt = now
+          return
+        }
+      } catch { return abandonPark() }
+    }
     parked.bytes += new TextEncoder().encode(data).byteLength
     if (parked.bytes > parkBytes) return abandonPark()
     // Going Home can itself issue a subscription change. Its acknowledgement
@@ -676,16 +703,20 @@ export function createLiveClient(base: string, options: {
       for (const waiter of [...waiters]) waiter.reject(new DOMException(t('Live subscription closed'), 'AbortError'))
       // Backgrounding can itself change subscriptions. A previously live
       // socket can buffer that ack in sequence, with its deadline still armed.
-      if (keepSocket && parkMs > 0 && !draining && subscribers.size && ready && healthy()) {
+      const unlimited = parkMs === -1 || parkMs === Infinity
+      if (keepSocket && (unlimited || (parkMs > 0 && parkMs <= 2_147_483_647)) && !draining && subscribers.size && ready && healthy()) {
         clearTimeout(timer)
         clearTimeout(watchdog)
         clearTimeout(stabilityTimer)
         timer = watchdog = stabilityTimer = undefined
         ready = false
-        parked = { until: Date.now() + parkMs, heartbeat: heartbeatMs(), frames: [], bytes: 0, expiry: setTimeout(abandonPark, parkMs) }
+        parked = { until: unlimited ? Infinity : Date.now() + parkMs, heartbeat: heartbeatMs(), frames: [], bytes: 0 }
+        if (!unlimited) parked.expiry = setTimeout(abandonPark, parkMs)
+        watchPark()
         return
       }
       resetConnection()
+      if (keepSocket) options.onParkLost?.()
       update({ phase: 'idle' })
     },
     resume() {
