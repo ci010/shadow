@@ -11,6 +11,14 @@ Hold **Ctrl+Shift** (default) for 300 ms to start; release any bound key to stop
 Another key cancels the hold. Repeats and IME composition do not arm it. Losing
 window focus cancels recording. This is not an OS-global microphone hook.
 
+**New conversation** uses the same microphone, shortcuts and continuous dictation
+as Project chat. Before a destination is known, transcription uses the current
+Project's audio settings (or the first available Project, as in Audio settings).
+This fallback never selects a recipient: the transcript stays in the draft.
+With a resolved destination, direct send follows that Project's preference and
+the normal first-message checks. Imported backgrounds require manual review.
+Changing the destination or workspace cancels pending recording and transcription.
+
 In **App settings → Audio input**, select the Project, choose **Record shortcut**,
 then press and release a mouse side button (**Mouse 4** or **Mouse 5**, DOM
 button 3 or 4) or a keyboard combination. Recording the binding does not start
@@ -303,8 +311,9 @@ route selection, idempotent config and failure behavior, **not** real model infe
 The Electron `final voice transcript` case in `app/src/composer-rendered_test.ts`
 uses synthetic PCM and a loopback ASR stub. It exercises the microphone controls,
 Project HTTP routes, one multipart upload per recording, editable preview, the Project preference,
-one final text-only chat submission and
-staged-content guards. It stops at the chat request boundary; no real microphone,
+text-only chat submission, staged-content guards, an unaddressed first draft,
+first-message submission, and two consecutive dictation segments before changing
+Project. It stops at the chat request or first-message event; no real microphone,
 third-party ASR service or LLM is used.
 
 ### Live source-service acceptance (2026-10-12)

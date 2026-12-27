@@ -48,7 +48,12 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
       load(id) {
         if (id === '\0fixture-mic') return `export * from '/src/audio-input.ts';
           import {pcmWav} from '/src/audio-input.ts';
-          export async function recordMicrophone() {
+          export function prepareMicrophone() { return { cancel(){} } }
+          export async function recordMicrophone(signal, options) {
+            if (options.streamOnly) window.__composerFixture.speak = () => {
+              options.onSamples(Float32Array.from({length:16000}, (_,i) => .2*Math.sin(i*(.07+.03*Math.sin(i/2000)))),16000);
+              options.onSamples(new Float32Array(16000),16000);
+            };
             const pcm = Float32Array.from({length:3200}, (_, i) => 0.1 * Math.sin(i / 10));
             return {stop:async()=>pcmWav(pcm,16000), cancel(){}};
           }`
@@ -57,7 +62,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
-          && !['ChatTab', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
+          && !['ChatTab', 'ComposeFirst', 'ComposeProjects', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
         if (id !== '\0composer-fixture') return
@@ -67,6 +72,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
           import { provideMobileChrome } from '/src/composables/useMobileChrome.ts';
           import { provideModelSelection } from '/src/model-selection.ts';
           import AudioInputSettings from '/src/components/AudioInputSettings.vue';
+          import ComposeFirst from '/src/components/ComposeFirst.vue';
           import ChatTab from '/src/components/ChatTab.vue';
           import YieldQuestion from '/src/components/YieldQuestion.vue';
           const sessionId = 'web:chat-composer-fixture';
@@ -75,7 +81,8 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
           const selectedSession = ref(sessionId);
           const view = ref();
           const dedicated = ref(false), audioSettings = ref(false);
-          const fixture = {sent:[], answers:[], uploads:[], patches:[], configs:{}, question:null, reject:false, rejectSettings:false, sequence:0,
+          const first = ref(false), text = ref(''), target = ref(), files = ref([]);
+          const fixture = {firstMessages:[], showFirst() {first.value=true;}, sent:[], answers:[], uploads:[], patches:[], configs:{}, question:null, reject:false, rejectSettings:false, sequence:0,
             get config() {return this.configs[selectedSession.value] ??= {};},
             state:() => view.value.$.setupState,
             audioSettings:visible => {audioSettings.value=visible;},
@@ -147,7 +154,12 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             provideModelSelection({current:ref('gpt-project@fixture'),defaultReasoning:ref({reasoningEffort:'medium'}),
               options:ref(['gpt-agent@fixture','gpt-override@fixture']),disabled:ref(false),loading:ref(false),error:ref(''),
               select:async()=>{throw new Error('Conversation controls must not change project defaults');}});
-            return () => audioSettings.value
+            return () => first.value
+              ? h(ComposeFirst,{ref:view,apiBase:location.origin,active:true,busy:false,error:'',currentProjectId:'fixture',
+                  projects:[{id:'fixture',name:'Fixture'},{id:'other',name:'Other'}],settings:{},
+                  modelValue:text.value,'onUpdate:modelValue':v=>text.value=v,files:files.value,'onUpdate:files':v=>files.value=v,
+                  target:target.value,'onUpdate:target':v=>target.value=v,onSubmit:v=>fixture.firstMessages.push([v.projectId,text.value])})
+              : audioSettings.value
               ? h(AudioInputSettings,{apiBase:location.origin,projects:[{id:'fixture',name:'Fixture'}]})
               : dedicated.value
               ? h(YieldQuestion,{sessionId,apiBase:location.origin + '/projects/fixture',active:true,stage:'waiting',canAnswer:true})
@@ -194,5 +206,5 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
   const [code] = await once(child, 'close')
   assert.equal(code, 0, output)
   assert.match(output, /COMPOSER_SMOKE_OK/)
-  if (voice) assert.equal(transcriptions, 2, 'one request each for preview and direct send')
+  if (voice) assert.equal(transcriptions, 6, 'four manual recordings plus two dictation segments')
 })

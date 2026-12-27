@@ -53,11 +53,12 @@ import { AudioSignalMeter } from '../audio-signal.ts'
 import { openAudioStream } from '../audio-stream.ts'
 import { apiUrl } from '../api-url'
 import { t } from '../i18n.ts'
-const props = withDefaults(defineProps<{ disabled: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string; navigation?: string }>(), { visible: true, keyboardActive: true })
+const props = withDefaults(defineProps<{ disabled: boolean; draftOnly?: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string; navigation?: string }>(), { visible: true, keyboardActive: true })
 const livePool = useLiveClientPool()
 const emit = defineEmits<{ transcript: [text: string, autoSend: boolean] }>()
 const status = ref<AudioStatus>(), loading = ref(false), error = ref(''), notice = ref('')
-const { enabled: autoSend } = useAudioAutoSend(() => props.apiBase)
+const { enabled: directSend } = useAudioAutoSend(() => props.apiBase)
+const autoSend = computed(() => !props.draftOnly && directSend.value)
 const swipeCancel = ref(false)
 let touchY: number | undefined
 const level = ref(0), provisional = ref('')

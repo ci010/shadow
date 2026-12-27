@@ -471,39 +471,37 @@
           <ComposerEffort ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
             :inherited="inheritedReasoning" :disabled="inferenceLocked || savingSettings"
             :apply="changeReasoningSettings" />
-          <div class="composer-input">
-            <ReferenceComposer
-              ref="chatInput"
-              :key="inlineDraftKey"
-              :images="composerImages"
-              @preview="previewComposerImage"
-              :id="domId('message-input')"
-              v-model="inputText"
-              :placeholder="answeringQuestion ? t('Type your answer...') : mobileLayout ? t('Message...') : remoteConversation ? t('Ask anything about this remote workspace...') : t('Ask anything, or add files and folders for context...')"
-              :aria-label="answeringQuestion ? t('Your answer to the pending question') : t('Message')"
-              :aria-describedby="answeringQuestion ? domId('reply-context') : undefined"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-haspopup="listbox"
-              :aria-expanded="!!(sessionReferenceMenu?.open || slashMenu?.open)"
-              :aria-controls="sessionReferenceMenu?.open ? sessionReferenceMenu.listId : slashMenu?.open ? slashMenu.listId : undefined"
-              :aria-activedescendant="sessionReferenceMenu?.activeId || slashMenu?.activeId"
-              :disabled="submissionBusy || !!inlineAsk && inlineTarget < 0"
-              @keydown="handleKeyDown"
-              @input="updateComposerSelection()"
-              @focus="composerFocused = true; updateComposerSelection()"
-              @blur="composerFocused = false"
-              @click="updateComposerSelection(); openConversationLink($event)"
-              @keyup="updateComposerSelection"
-              @select="updateComposerSelection"
-              @compositionstart="composerComposing = true"
-              @compositionend="composerComposing = false; updateComposerSelection()"
-              @paste.capture="handleComposerPaste"
-              @wheel="effort?.wheel($event)"
-            />
-          </div>
-          <div class="composer-toolbar">
-            <div class="composer-controls">
+          <MessageComposer
+            ref="composer"
+            :editor-key="inlineDraftKey"
+            :images="composerImages"
+            @preview="previewComposerImage"
+            :id="domId('message-input')"
+            v-model="inputText"
+            :placeholder="answeringQuestion ? t('Type your answer...') : mobileLayout ? t('Message...') : remoteConversation ? t('Ask anything about this remote workspace...') : t('Ask anything, or add files and folders for context...')"
+            :aria-label="answeringQuestion ? t('Your answer to the pending question') : t('Message')"
+            :aria-describedby="answeringQuestion ? domId('reply-context') : undefined"
+            :aria-expanded="!!(sessionReferenceMenu?.open || slashMenu?.open)"
+            :aria-controls="sessionReferenceMenu?.open ? sessionReferenceMenu.listId : slashMenu?.open ? slashMenu.listId : undefined"
+            :aria-activedescendant="sessionReferenceMenu?.activeId || slashMenu?.activeId"
+            :disabled="submissionBusy || !!inlineAsk && inlineTarget < 0"
+            @keydown="handleKeyDown"
+            @input="updateComposerSelection()"
+            @focus="composerFocused = true; updateComposerSelection()"
+            @blur="composerFocused = false"
+            @click="updateComposerSelection(); openConversationLink($event)"
+            @keyup="updateComposerSelection"
+            @select="updateComposerSelection"
+            @compositionstart="composerComposing = true"
+            @compositionend="composerComposing = false; updateComposerSelection()"
+            @paste.capture="handleComposerPaste"
+            @wheel="effort?.wheel($event)"
+            :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined"
+            :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId"
+            :audio-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @auto-send="sendTranscript"
+            :audio-disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution"
+            :hint="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue')">
+            <template #controls>
               <ComposerPopover ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
                 <template #trigger><span class="i-lucide-plus w-5 h-5" aria-hidden="true" /></template>
                 <template #default="{ close }">
@@ -521,41 +519,39 @@
                   </button>
                   <div v-if="mobileLayout" class="mobile-message-settings">
                     <ModelSelector :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
-
                     <button v-if="requestBusy && !answeringQuestion" class="context-action" :disabled="!canSend" @click="close(); sendMessage()">{{ t('Send guidance to running agent') }}</button>
                   </div>
                 </template>
               </ComposerPopover>
               <ModelSelector v-if="!mobileLayout" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
-
-            </div>
-            <div class="composer-submit">
-            <span class="composer-hint" role="status">{{ currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue') }}</span>
-            <button
-              v-if="requestBusy"
-              class="composer-send composer-stop"
-              :disabled="currentRequest?.state.stopping"
-              :aria-busy="currentRequest?.state.stopping || undefined"
-              :aria-label="t('Stop current request')"
-              :title="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : t('Stop current request; queued messages are kept')"
-              @click="stopCurrentRequest()"
-            >
-              <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <AudioSetupButton :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
-            <button
-              v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
-              class="composer-send"
-              :class="{ 'composer-queue': queueModifier && !inlineAsk }"
-              :disabled="!canSend"
-              :aria-label="queueModifier && !inlineAsk ? t('Add to queue') : answeringQuestion ? t('Send answer') : t('Send message')"
-              :title="submissionBusy ? t('Sending...') : queueModifier && !inlineAsk ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
-              @click="sendMessage(undefined, { queue: queueModifier || $event.ctrlKey })"
-            >
-              <span :class="queueModifier && !inlineAsk ? 'i-lucide-list-plus' : answeringQuestion ? 'i-lucide-message-circle-reply' : 'i-lucide-arrow-up'" class="w-5 h-5" aria-hidden="true" />
-            </button>
-            </div>
-          </div>
+            </template>
+            <template #stop>
+              <button
+                v-if="requestBusy"
+                class="composer-send composer-stop"
+                :disabled="currentRequest?.state.stopping"
+                :aria-busy="currentRequest?.state.stopping || undefined"
+                :aria-label="t('Stop current request')"
+                :title="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : t('Stop current request; queued messages are kept')"
+                @click="stopCurrentRequest()"
+              >
+                <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </template>
+            <template #send>
+              <button
+                v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
+                class="composer-send"
+                :class="{ 'composer-queue': queueModifier && !inlineAsk }"
+                :disabled="!canSend"
+                :aria-label="queueModifier && !inlineAsk ? t('Add to queue') : answeringQuestion ? t('Send answer') : t('Send message')"
+                :title="submissionBusy ? t('Sending...') : queueModifier && !inlineAsk ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
+                @click="sendMessage(undefined, { queue: queueModifier || $event.ctrlKey })"
+              >
+                <span :class="queueModifier && !inlineAsk ? 'i-lucide-list-plus' : answeringQuestion ? 'i-lucide-message-circle-reply' : 'i-lucide-arrow-up'" class="w-5 h-5" aria-hidden="true" />
+              </button>
+            </template>
+          </MessageComposer>
           </div>
           <p v-if="mobileLayout && (preparingSend || submittingMessage || imageEditsBusy.size || savingSettings || pickingContext)"
             class="mobile-composer-note" role="status">{{ preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : imageEditsBusy.size ? t('Preparing image...') : savingSettings ? t('Saving settings...') : t('Choosing context...') }}</p>
@@ -640,10 +636,9 @@ import ModelSelector from './ModelSelector.vue'
 import ComposerPopover from './ComposerPopover.vue'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
-import ReferenceComposer from './ReferenceComposer.vue'
+import MessageComposer from './MessageComposer.vue'
 import ComposerEffort from './ComposerEffort.vue'
 import type { ComposerInput } from '../composer-references.ts'
-import AudioSetupButton from './AudioSetupButton.vue'
 import SlashCommandMenu from './SlashCommandMenu.vue'
 import MessageHistoryRail from './MessageHistoryRail.vue'
 import FileWorkbench from './files/FileWorkbench.vue'
@@ -983,7 +978,8 @@ const isDirectChat = computed(() => {
   const id = activeSessionId.value
   return isDirectConversation(id) && (!props.embedded || !!activeSession.value) && !isExecution.value
 })
-const chatInput = ref<ComposerInput>()
+const composer = ref<InstanceType<typeof MessageComposer>>()
+const chatInput = computed<ComposerInput | undefined>(() => composer.value?.editor)
 const messagesContainer = ref<HTMLElement>()
 const searchOpen = ref(false)
 const historyBrowsing = ref(false)
@@ -3945,13 +3941,12 @@ function resetStreamPresentation() {
   streamMedia.value = []
 }
 
-function acceptTranscript(text: string, autoSend: boolean) {
+function sendTranscript(text: string) {
   // Never submit staged content, commands, answers, or guidance as a side effect of dictation.
-  const empty = !inputText.value && !pendingAttachments.value.length && !contextItems.value.length
+  const transcriptOnly = inputText.value === text && !pendingAttachments.value.length && !contextItems.value.length
     && !inputReferences.value.length && !selectedWorkflowReference.value && !manuallyAttachedReferences.value.length
     && !otioReferences.value.length && !gltfReferences.value.length
-  inputText.value = [inputText.value, text].filter(Boolean).join('\n')
-  if (autoSend && empty && !text.trimStart().startsWith('/') && canSend.value && !requestBusy.value
+  if (transcriptOnly && canSend.value && !requestBusy.value
     && !inlineAsk.value && !answeringQuestion.value && !awaitingCall.value && !composerComposing.value
     && paneActive.value && props.keyboardActive && chatRouteActive.value && !loadingHistory.value && !viewingPhysicalId.value) {
     void sendMessage()

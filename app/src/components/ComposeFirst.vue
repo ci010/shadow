@@ -16,7 +16,7 @@ import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import type { ImagePreview } from '../image-viewer.ts'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
-import ReferenceComposer from './ReferenceComposer.vue'
+import MessageComposer from './MessageComposer.vue'
 import SessionReferenceMenu from './SessionReferenceMenu.vue'
 import { projectBase } from '../api-url.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
@@ -33,7 +33,8 @@ const emit = defineEmits<{
 }>()
 const surface = ref<HTMLElement>()
 const menu = ref<HTMLElement>()
-const editor = ref<ComposerInput>()
+const composer = ref<InstanceType<typeof MessageComposer>>()
+const editor = computed<ComposerInput | undefined>(() => composer.value?.editor)
 const search = ref<HTMLInputElement>()
 const upload = ref<HTMLInputElement>()
 const listId = useId()
@@ -52,6 +53,24 @@ const ready = computed(() => props.active && !props.busy && !importing.value && 
   ? !!resolved.value && !!props.modelValue.trim() && !props.modelValue.trimStart().startsWith('/')
   : !!props.modelValue.trim() || props.files.length > 0))
 watch([() => project.value?.id, () => props.active, () => props.apiBase], () => { importing.value = false })
+const headingBox = ref<HTMLElement>()
+// Match Audio settings before a destination is picked. This fallback supplies
+// transcription and preferences only; it must not address a first message.
+const audioBase = computed(() => {
+  const scope = project.value ?? props.projects.find(item => item.id === props.currentProjectId) ?? props.projects[0]
+  return scope && projectBase(props.apiBase, scope.id)
+})
+const audioDraftKey = computed(() => JSON.stringify(['compose', target.value?.projectId, resolved.value?.projectId,
+  target.value?.folder?.id, target.value?.background?.id]))
+async function sendTranscript(text: string) {
+  const destination = resolved.value
+  if (!destination || target.value?.background || props.files.length || composing.value) return
+  const key = audioDraftKey.value
+  // Wait for the controlled draft to round-trip before testing readiness.
+  await nextTick()
+  if (key === audioDraftKey.value && props.modelValue === text && !props.files.length && !composing.value
+    && !choosing.value && !preview.value && ready.value) submit()
+}
 const importProject = computed(() => project.value ?? props.projects.find(item => item.id === props.currentProjectId))
 function openImportedChat(projectId: string, sessionId: string) {
   importing.value = false
@@ -252,7 +271,7 @@ function editorKeydown(event: KeyboardEvent) {
 <template>
   <section ref="surface" class="compose-first" :class="{ 'mobile-chat': mobile?.enabled.value }" :aria-label="t('New chat')" :aria-busy="busy"
     @keydown="keydown" @compositionstart="composing = true" @compositionend="composing = false">
-    <div class="compose-heading">
+    <div ref="headingBox" class="compose-heading">
       <DraftHeading />
       <ComposerEffort v-if="active" :key="project?.id" ref="effort" :model="modelSelector?.current ?? ''"
         :load-catalog="modelSelector?.loadCatalog" :efforts-for-model="modelSelector?.effortsForModel"
@@ -271,21 +290,24 @@ function editorKeydown(event: KeyboardEvent) {
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
           @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
         <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
-        <div class="composer-input">
-          <SessionReferenceMenu ref="references" :api-base="base" :project-id="project?.id ?? ''" session-id=""
-            :sessions="lease?.sessions.state.value ?? []" :empty-status="referenceStatus"
-            :text="modelValue" :input="editor" :focused="focused" :active="active && !busy && !choosing && !composing"
-            :selection-start="selection?.[0] ?? 0" :selection-end="selection?.[1] ?? 0" @complete="completeReference" />
-          <ReferenceComposer ref="editor" :model-value="modelValue" :disabled="busy" role="combobox"
-            aria-autocomplete="list" aria-haspopup="listbox" :aria-expanded="!!references?.open"
-            :aria-controls="references?.open ? references.listId : undefined" :aria-activedescendant="references?.activeId"
-            @focus="focused = true; rememberSelection()" @input="rememberSelection" @click="rememberSelection"
-            @keyup="rememberSelection" @select="rememberSelection" @compositionend="rememberSelection"
-            :aria-label="t('Message')" :placeholder="t('Write a message…')" @update:model-value="emit('update:modelValue', $event)"
-            @keydown="editorKeydown" @wheel="effort?.wheel($event)" @blur="focused = false; rememberSelection()" @paste.capture="paste" />
-        </div>
-        <div class="composer-toolbar">
-          <div class="composer-controls">
+        <MessageComposer ref="composer" :model-value="modelValue" :disabled="busy"
+          :aria-expanded="!!references?.open"
+          :aria-controls="references?.open ? references.listId : undefined" :aria-activedescendant="references?.activeId"
+          @focus="focused = true; rememberSelection()" @input="rememberSelection" @click="rememberSelection"
+          @keyup="rememberSelection" @select="rememberSelection" @compositionend="rememberSelection"
+          :aria-label="t('Message')" :placeholder="t('Write a message…')" @update:model-value="emit('update:modelValue', $event)"
+          @keydown="editorKeydown" @wheel="effort?.wheel($event)" @blur="focused = false; rememberSelection()" @paste.capture="paste"
+          :feedback-target="headingBox" :audio-base="audioBase" :draft-key="audioDraftKey"
+          :visible="active && !importing && !choosing && !preview" :keyboard-active="active" :audio-disabled="busy || resolved?.folder?.kind === 'remote'"
+          :draft-only="!resolved || !!target?.background" @auto-send="sendTranscript"
+          :hint="busy ? t('Sending...') : attachmentDropTarget ? t('Drop files to attach') : t('Enter to send · Shift+Enter for a new line')">
+          <template #suggestions>
+            <SessionReferenceMenu ref="references" :api-base="base" :project-id="project?.id ?? ''" session-id=""
+              :sessions="lease?.sessions.state.value ?? []" :empty-status="referenceStatus"
+              :text="modelValue" :input="editor" :focused="focused" :active="active && !busy && !choosing && !composing"
+              :selection-start="selection?.[0] ?? 0" :selection-end="selection?.[1] ?? 0" @complete="completeReference" />
+          </template>
+          <template #controls>
             <HoverInfo :text="t('Attach files')" v-slot="{ triggerProps }">
               <button v-bind="triggerProps" class="composer-control" :aria-label="t('Attach files')" :disabled="busy" @click="upload?.click()">
                 <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
@@ -300,16 +322,15 @@ function editorKeydown(event: KeyboardEvent) {
             </HoverInfo>
             <ComposeModelSelector v-if="active" ref="modelSelector" :key="JSON.stringify([apiBase, project?.id])" v-model="settings" @update:model-value="edit"
               :api-base="apiBase" :project-id="project?.id" :busy="busy" />
-          </div>
-          <div class="composer-submit">
-            <span class="composer-hint" role="status">{{ busy ? t('Sending...') : attachmentDropTarget ? t('Drop files to attach') : t('Enter to send · Shift+Enter for a new line') }}</span>
+          </template>
+          <template #send>
             <HoverInfo :text="t('Send message')" v-slot="{ triggerProps }">
               <button v-bind="triggerProps" class="composer-send send" :disabled="!ready" :aria-label="t('Send message')" @click="submit">
                 <span class="i-lucide-arrow-up w-5 h-5" aria-hidden="true" />
               </button>
             </HoverInfo>
-          </div>
-        </div>
+          </template>
+        </MessageComposer>
       </div>
       <p v-if="error" class="composer-error" role="alert">{{ error }}</p>
       <div v-if="choosing" ref="menu" tabindex="-1" class="destination-menu">
@@ -346,7 +367,9 @@ function editorKeydown(event: KeyboardEvent) {
 /* Reuse the greeting's space without covering the project picker or moving the editor. */
 .compose-heading { position: relative; display: grid; flex: none; }
 .compose-heading .effort-feedback { bottom: 12px; }
-.compose-heading:has(.effort-meter) .draft-heading { opacity: 0; }
+/* Keep project cards and workspace choices reachable throughout recording. */
+.compose-heading :deep(.audio-feedback) { width: min(calc(100% - 24px), var(--conversation-max-width)); margin-inline: auto; box-sizing: border-box; }
+.compose-heading:has(.effort-meter, .audio-feedback) .draft-heading { opacity: 0; }
 .workspace-slot { display: flex; flex-direction: column; flex: 1 1 200px; min-height: 0; }
 .chat-composer { position: relative; }
 .composer-control { display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 5px 9px; min-height: 32px; border: none; background: transparent; color: var(--c-text-secondary); font: inherit; cursor: pointer; }
@@ -363,6 +386,12 @@ function editorKeydown(event: KeyboardEvent) {
 .destination-menu small, .destination-menu p { margin-block: 0; color: var(--c-text-secondary); font-size: 12px; }
 .destination-menu [role=alert] { color: var(--c-error); }
 .composer-control:focus-visible, .destination-menu :focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
+/* Unlike chat's single mobile popover, this toolbar keeps import and model controls inline. */
+.compose-first.mobile-chat :deep(.composer-controls) { flex: 1 1 auto; max-width: none; flex-wrap: wrap; }
+@container chat-composer (max-width: 560px) {
+  .compose-first :deep(.composer-controls) { flex-wrap: wrap; }
+  .import-label { display: none; }
+}
 .import-label { margin-left: 5px; font-size: 12px; white-space: nowrap }
 @media (max-width: 900px) { .import-label { display: none } }
 @media (max-width: 700px), (pointer: coarse) {

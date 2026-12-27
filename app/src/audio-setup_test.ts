@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 test('App settings setup offers host-side configuration without submitting a conversation turn', async () => {
   const component = await readFile(new URL('./components/AudioSetupButton.vue', import.meta.url), 'utf8')
-  const chat = await readFile(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
+  const chat = await readFile(new URL('./components/MessageComposer.vue', import.meta.url), 'utf8')
   const settings = await readFile(new URL('./components/AudioInputSettings.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(component, /role="dialog"|type="checkbox"|project-audio configure/)
   assert.match(settings, /project-audio configure-remote/)

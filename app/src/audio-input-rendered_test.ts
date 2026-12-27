@@ -195,9 +195,9 @@ test('Composer audio does not depend on message submission state', async t => {
   await e.view.button().click(); await settle(); await e.view.button().click(); await settle()
   assert.equal(e.stats().draft, 'recognized'); assert.equal(e.stats().uploads, 1)
   const source = readFileSync(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
-  const binding = source.split('\n').find(line => line.includes('<AudioSetupButton'))!
+  const binding = source.match(/<MessageComposer[\s\S]*?:audio-disabled="[^"]+"/)![0]
   assert.doesNotMatch(binding, /setup-disabled|@request=/)
-  assert.doesNotMatch(binding.match(/:disabled="[^"]+/)![0], /requestBusy|submissionBusy|inputText/)
+  assert.doesNotMatch(binding.match(/:audio-disabled="[^"]+/)![0], /requestBusy|submissionBusy|inputText/)
 })
 
 
@@ -294,10 +294,13 @@ test('touch swipe cancels held and tapped recordings without adding controls or 
 })
 
 test('microphone is immediately before Send and shares the composer theme breathing', () => {
-  const chat = readFileSync(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
-  const submit = chat.slice(chat.indexOf('<div class="composer-submit">'), chat.indexOf('</div>', chat.indexOf('<div class="composer-submit">')))
-  assert.match(submit, /<AudioSetupButton[\s\S]*@transcript="[^"]+"[^>]*\/>\s*<button\s+v-if="showComposerSend(?: && \(!inlineAsk \|\| inlineTarget >= 0\))?"/)
-  assert.doesNotMatch(chat.slice(chat.indexOf('<div class="composer-controls">'), chat.indexOf('<div class="composer-submit">')), /AudioSetupButton/)
+  for (const host of ['ChatTab', 'ComposeFirst']) {
+    const source = readFileSync(new URL(`./components/${host}.vue`, import.meta.url), 'utf8')
+    assert.match(source, /<MessageComposer[\s\S]*?<template #send>/)
+    assert.doesNotMatch(source, /<AudioSetupButton|<ReferenceComposer/)
+  }
+  const composer = readFileSync(new URL('./components/MessageComposer.vue', import.meta.url), 'utf8')
+  assert.match(composer, /<AudioSetupButton[\s\S]*@transcript="[^"]+"[^>]*\/>\s*<slot name="send"/)
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
   assert.match(css, /@keyframes input-breathe/); assert.match(css, /var\(--c-blue\)/); assert.match(css, /var\(--c-purple\)/)
 })
