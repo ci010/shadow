@@ -717,7 +717,7 @@ import { imageAttachmentReference, insertAttachmentReference, isImageAttachment,
 import { hasFileReference, readFileReference } from '../file-reference-drag.ts'
 import { hasImageReference, readImageReference, type ImageContextBusy, type ImageContextUpdate } from '../image-context.ts'
 import { useInstallationContext } from '../composables/useInstallationContext.ts'
-import { isUserMessage, resendableUserMessage, messageHistoryMarkers, groupMessageHistoryMarkers } from '../message-history.ts'
+import { isUserMessage, resendableUserMessage, messageHistoryMarkers } from '../message-history.ts'
 import CommandResult from './CommandResult.vue'
 import { mergeCommandResults } from '../command-results.ts'
 import { isCommandReceipt, type CommandReceipt } from '../../../src/slash-commands/receipt.ts'
@@ -4678,9 +4678,7 @@ watch(composerDock, element => {
 }, { flush: 'post' })
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
 const canResend = computed(() => !requestBusy.value && !currentRecovery.value && !!resendCandidate.value)
-const historyMarkers = computed(() => groupMessageHistoryMarkers(
-  messageHistoryMarkers(messages.value, allSessions.value), messages.value,
-))
+const historyMarkers = computed(() => messageHistoryMarkers(messages.value))
 
 function resendLastMessage() {
   const message = resendCandidate.value

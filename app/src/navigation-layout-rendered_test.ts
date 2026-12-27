@@ -55,7 +55,7 @@ test('Knowledge and conversation controls preserve layout, navigation and global
           import KnowledgeGraph from '/src/components/KnowledgeGraph.vue';
           import Rail from '/src/components/MessageHistoryRail.vue';
           import ConversationEvent from '/src/components/ConversationEvent.vue';
-          import { messageHistoryMarkers, groupMessageHistoryMarkers } from '/src/message-history.ts';
+          import { messageHistoryMarkers } from '/src/message-history.ts';
           import { render } from '/composer-actions.js';
           const state = reactive({ requestBusy:false, currentRequest:{state:{stopping:false}},
             installation:{uiScopes:['chat:write']}, canSend:true, submissionBusy:false, sent:0, stopped:0 });
@@ -67,10 +67,11 @@ test('Knowledge and conversation controls preserve layout, navigation and global
           }));
           const messages = reactive([
             { role: 'user', content: 'Human request', senderName: 'Alice' },
-            { role: 'assistant', content: 'Reply' },
+            { role: 'assistant', content: 'Checking now' },
             { role: 'user', content: 'Review progress', sessionSource: { id: 'web:reviewer', intent: 'progress' } },
             { role: 'user', content: 'Review complete', isSystemEvent: true,
               eventMeta: { type: 'subagent-complete', source: 'Worker', attrs: { 'source-session-id': 'task:worker' } } },
+            { role: 'assistant', content: 'Final reply' },
           ]);
           createApp({ setup() {
             const mode = ref('knowledge'); const container = ref();
@@ -89,9 +90,9 @@ test('Knowledge and conversation controls preserve layout, navigation and global
               __browseConversation:browseHistory,
               __conversationScrollState:() => ({historyBrowsing,historyLeftBottom}),
             });
-            const pending = ref(null); const list = ref(false);
-            Object.assign(window, { __navigationMessages:messages, __setPending:request => pending.value = request, __setHistoryList:value => list.value = value });
-            const entries = computed(() => groupMessageHistoryMarkers(messageHistoryMarkers(messages, [{ sessionId: 'web:reviewer', label: 'Reviewer' }]), messages));
+            const list = ref(false);
+            Object.assign(window, { __navigationMessages:messages, __setHistoryList:value => list.value = value });
+            const entries = computed(() => messageHistoryMarkers(messages));
             return () => h('div', { style: 'height:100vh;display:flex;flex-direction:column;min-width:0' }, [
               h('button', { id:'switch', onClick: () => mode.value = mode.value === 'knowledge' ? 'chat' : 'composer' }, 'Next surface'),
               mode.value === 'knowledge'

@@ -3,41 +3,29 @@
     <div v-if="windowed" aria-hidden="true" :style="{ flex: `0 0 ${entries.length * markerHeight}px` }" />
     <div v-for="{ entry, ordinal } in rendered" :key="entry.index" class="history-entry"
       :style="windowed ? { position: 'absolute', top: `${railPadding + ordinal * markerHeight}px` } : undefined"
-      v-memo="[entry, ordinal, list, windowed, currentOrdinal === ordinal, expandedGroup === entry.index, preview?.index === entry.index, i18n.global.locale.value]">
+      v-memo="[entry, ordinal, list, windowed, currentOrdinal === ordinal, preview?.index === entry.index, i18n.global.locale.value]">
     <button
       class="history-marker"
-      :class="[entry.kind, entry.status, { previewing: preview?.index === entry.index }]"
-      :aria-label="t('{value1}: {label} from {source}{value4}: {value5}', { value1: entry.members ? t('Expand collaboration') : t('Jump to message {number}', { number: ordinal + 1 }), label: entry.label, source: entry.source, value4: entry.sourceId && entry.sourceId !== entry.source ? ` (${entry.sourceId})` : '', value5: entry.preview.slice(0, 160) })"
+      :class="[entry.kind, { previewing: preview?.index === entry.index }]"
+      :aria-label="t('{value1}: {label} from {source}{value4}: {value5}', { value1: t('Jump to message {number}', { number: ordinal + 1 }), label: entry.label, source: entry.source, value4: '', value5: entry.preview.slice(0, 160) })"
       :data-ordinal="ordinal"
       :aria-current="currentOrdinal === ordinal ? 'true' : undefined"
-      :aria-expanded="entry.members ? (list ? expandedGroup === entry.index : preview?.index === entry.index) : undefined"
-      :aria-describedby="!entry.members && preview?.index === entry.index ? tooltipId : undefined"
+      :aria-describedby="preview?.index === entry.index ? tooltipId : undefined"
       @mouseenter="showPreview(entry, $event)"
       @focus="focusedOrdinal = ordinal; showPreview(entry, $event)"
       @blur="focusedOrdinal = -1; scheduleHide()"
-      @click="selectEntry(entry, $event)"
+      @click="jumpTo(entry.index)"
     ><template v-if="list"><strong>{{ entry.source }} · {{ entry.label }}</strong><span class="history-list-preview">{{ entry.preview }}</span></template><span v-else aria-hidden="true" /></button>
-    <div v-if="list && entry.members && expandedGroup === entry.index" class="history-members">
-      <button v-for="member in entry.members" :key="member.index" type="button" @click="jumpTo(member.index)">
-        <strong>{{ member.source }} · {{ member.label }}</strong><span>{{ member.preview }}</span>
-      </button>
-    </div>
     </div>
   </nav>
   <Teleport to="body">
     <OverlayTransition>
-    <div v-if="preview" :id="tooltipId" class="history-preview" :class="[preview.kind, preview.status]"
-      :role="preview.members ? 'dialog' : 'tooltip'" :aria-label="preview.members ? t('Internal collaboration messages') : undefined"
+    <div v-if="preview" :id="tooltipId" class="history-preview" :class="preview.kind"
+      role="tooltip"
       :style="previewPosition" @mouseenter="keepPreview" @mouseleave="scheduleHide" @focusin="keepPreview" @focusout="scheduleHide"
       @keydown.esc.stop.prevent="hidePreview">
       <div class="history-preview-source"><strong>{{ preview.source }}</strong><span>{{ preview.label }}</span></div>
-      <div v-if="preview.sourceId && preview.sourceId !== preview.source" class="history-preview-source-id">{{ preview.sourceId }}</div>
-      <div v-if="preview.members" class="history-members">
-        <button v-for="member in preview.members" :key="member.index" type="button" @click="jumpTo(member.index)">
-          <strong>{{ member.source }} · {{ member.label }}</strong><span>{{ member.preview }}</span>
-        </button>
-      </div>
-      <div v-else class="history-preview-message">{{ preview.preview }}</div>
+      <div class="history-preview-message">{{ preview.preview }}</div>
       <time :datetime="preview.timestamp" :title="preview.timestamp">{{ formatMessageTime(preview.timestamp) }}</time>
     </div>
     </OverlayTransition>
@@ -72,7 +60,6 @@ let browsingRail = false
 const preview = ref<MessageHistoryMarker>()
 const previewPosition = ref<Record<string, string>>({})
 const tooltipId = useId()
-const expandedGroup = ref<number>()
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 let frame: number | undefined
 let active = true
@@ -91,17 +78,10 @@ function showPreview(entry: MessageHistoryMarker, event: Event) {
     width: `${width}px`,
     left: '0px',
     top: '0px',
-    transform: `translate3d(${Math.max(8, rect.left - width - 10)}px, ${Math.max(8, Math.min(rect.top - 24, window.innerHeight - (entry.members ? 340 : 220)))}px, 0)`,
+    transform: `translate3d(${Math.max(8, rect.left - width - 10)}px, ${Math.max(8, Math.min(rect.top - 24, window.innerHeight - 220))}px, 0)`,
     '--tooltip-move-duration': preview.value ? '180ms' : '0ms',
   }
   preview.value = entry
-}
-async function selectEntry(entry: MessageHistoryMarker, event: Event) {
-  if (!entry.members) { jumpTo(entry.index); return }
-  if (props.list) { expandedGroup.value = expandedGroup.value === entry.index ? undefined : entry.index; return }
-  showPreview(entry, event)
-  await nextTick()
-  document.getElementById(tooltipId)?.querySelector<HTMLButtonElement>('button')?.focus()
 }
 let navigation: AbortController | undefined
 async function jumpTo(index: number) {
@@ -261,7 +241,6 @@ watch([() => props.container, rail], (_values, previous) => {
 watch(() => props.active, activate)
 watch(() => [props.entries, props.entries.length, props.list], async () => {
   hidePreview()
-  if (expandedGroup.value !== undefined && !props.entries.some(entry => entry.index === expandedGroup.value && entry.members)) expandedGroup.value = undefined
   await nextTick()
   refreshRail()
 })
@@ -284,11 +263,6 @@ onUnmounted(deactivate)
 .history-marker { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 15px; width: 100%; height: 15px; padding: 0 5px; border: 0; background: transparent; cursor: pointer; }
 .history-marker span { display: block; width: 30px; height: 3px; border-radius: var(--radius-sm); background: var(--c-text-muted); transform: scaleX(.333333); transform-origin: right; transition: transform .15s ease; }
 .history-marker.user span { height: 4px; background: var(--c-blue); transform: scaleX(.6); }
-.history-marker.session span { height: 3px; }
-.history-marker.collaboration span { height: 6px; background: transparent; border-block: 2px solid var(--c-text-muted); box-sizing: border-box; }
-.history-marker.decision span { height: 5px; transform: scaleX(.6); background: var(--c-purple); }
-.history-marker.decision.waiting-user span, .history-marker.decision.waiting-parent span { background: var(--c-warn); }
-.history-marker.event span { height: 5px; background: transparent; border-block: 1px solid var(--c-text-muted); box-sizing: border-box; }
 .message-history-rail:not(.history-list) .history-marker[aria-current] span { transform: scaleX(1); transition: none; background: var(--c-blue); border-color: var(--c-blue); }
 .history-marker:hover span, .history-marker.previewing span, .history-marker:focus-visible span { transform: scaleX(.8); background: var(--c-blue); border-color: var(--c-blue); }
 .history-marker:focus-visible { outline: 1px solid var(--c-blue); outline-offset: -1px; border-radius: var(--radius-control); }
@@ -296,28 +270,16 @@ onUnmounted(deactivate)
 .history-preview { transition: transform var(--tooltip-move-duration, 0ms) var(--overlay-easing); }
 .history-preview.overlay-enter-active { transition: opacity var(--overlay-enter-duration) var(--overlay-easing), transform var(--tooltip-move-duration, 0ms) var(--overlay-easing); }
 .history-preview.overlay-leave-active { transition: opacity var(--overlay-leave-duration) ease-out; }
-.history-preview.decision { border-left: 3px solid var(--c-purple); }
-.history-preview.waiting-user, .history-preview.waiting-parent { border-left-color: var(--c-warn); }
-.history-preview.decision .history-preview-message { -webkit-line-clamp: 5; white-space: pre-line; }
-.history-members { max-height: 240px; overflow-y: auto; }
-.history-members button { display: block; width: 100%; padding: 8px; border: 0; background: transparent; color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
-.history-members button:hover { background: var(--c-bg-muted); }
-.history-members button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-.history-members strong { display: block; font-size: 12px; color: var(--c-text-secondary); }
-.history-members button > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; }
 .history-preview-message { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; font-weight: 600; line-height: 1.5; }
 .history-preview-source { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 12px; line-height: 1.5; }
 .history-preview-source strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-preview-source span { flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-secondary); }
-.history-preview-source-id { margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-secondary); font-size: 11px; }
 .history-preview time { display: block; margin-top: 4px; color: var(--c-text-secondary); font-size: 12px; line-height: 1.5; }
 .message-history-rail.history-list { position: static; width: 100%; max-height: 40dvh; transform: none; padding: 0; align-items: stretch; }
 .message-history-rail.history-list .history-marker { flex: 0 0 auto; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; height: auto; min-height: 44px; padding: 10px; color: var(--c-text); font: inherit; font-size: 13px; text-align: left; }
 .history-list .history-marker strong { font-size: 12px; font-weight: 500; color: var(--c-text-secondary); }
 .history-list .history-marker .history-list-preview { width: auto; height: auto; border: 0; background: transparent; transform: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .history-list .history-marker[aria-current], .history-list .history-marker:hover { background: var(--c-selection-bg); color: var(--c-blue); }
-.history-list .history-marker.decision { border-left: 3px solid var(--c-purple); }
-.history-list .history-marker.waiting-user, .history-list .history-marker.waiting-parent { border-left-color: var(--c-warn); }
 .history-list .history-marker.user strong { color: var(--c-blue); }
 @media (prefers-reduced-motion: reduce) {
   .history-marker span, .history-preview, .history-preview.overlay-enter-active, .history-preview.overlay-leave-active { transition: none; }

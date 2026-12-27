@@ -1,5 +1,5 @@
-// Markers and mounted message rows are both ordered. A group starts at its
-// first member; assistant-only stretches belong to the preceding marker.
+// Markers and mounted message rows are both ordered. Rows without markers
+// (such as tool activity) belong to the preceding message.
 export function historyOrdinal(length: number, valueAt: (ordinal: number) => number, target: number): number {
   let lo = 0, hi = length
   while (lo < hi) {

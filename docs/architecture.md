@@ -1309,13 +1309,11 @@ Only a following pane tracks the bottom. Search, unread and rail navigation
 mount their destination directly instead of rendering every intervening row.
 Use the conversation search rather than browser Find for offscreen messages.
 
-The conversation's right-hand message history rail includes human turns, incoming
-session messages, and session-sourced events (including execution completions).
-Previews identify the sender and message type, retaining the source session ID
-when a display name is available. Selecting a marker scrolls to that message or
-event in the current conversation; it does not switch to the source session.
-These navigation entries do not make session messages or events resendable as
-human prompts.
+The conversation's right-hand history rail and mobile history list include human
+messages (including attachments) and nonempty assistant text replies, both
+intermediate and final. Tools, reasoning-only entries, session handoffs and
+system events have no markers. Each marker keeps the original message index
+so selecting it jumps to the corresponding bubble in the conversation.
 
 The read-only task and call trace shows the model and reasoning effort from the
 latest inference request recorded for that execution, not the current project

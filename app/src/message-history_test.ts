@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatMessageTime, messageTime, resendableUserMessage, messageHistoryMarkers, groupMessageHistoryMarkers, type HistoryMessage } from './message-history.ts'
+import { formatMessageTime, messageTime, resendableUserMessage, messageHistoryMarkers, type HistoryMessage } from './message-history.ts'
 import { parseLiveSessionMessage } from './chat-events.ts'
 
 test('resend targets only a trailing human message and preserves its attachments', () => {
@@ -30,15 +30,23 @@ test('I/O and background notifications never become resend prompts or fallback c
   ]), undefined)
 })
 
-test('session messages appear alongside human turns with distinct attribution', () => {
-  assert.deepEqual(messageHistoryMarkers([
-    { role: 'user', content: 'Human request' },
-    { role: 'user', content: 'Delegated task', sessionSource: { id: 'web:chat-admin', intent: 'handoff' } },
-    { role: 'user', content: 'Human follow-up', senderName: 'Alice' },
-  ], [{ sessionId: 'web:chat-admin', label: 'Admin' }]).map(({ index, kind, source, sourceId, label }) => ({ index, kind, source, sourceId, label })), [
-    { index: 0, kind: 'user', source: 'User', sourceId: undefined, label: 'User message' },
-    { index: 1, kind: 'session', source: 'Admin', sourceId: 'web:chat-admin', label: 'Received handoff' },
-    { index: 2, kind: 'user', source: 'Alice', sourceId: undefined, label: 'User message' },
+test('history keeps intermediate and final replies at their original chat indexes', () => {
+  const messages: HistoryMessage[] = [
+    { role: 'user', content: 'Start', senderName: 'Alice' },
+    { role: 'assistant', content: 'Checking\n now' },
+    { role: 'assistant', content: 'exec', event: 'tool_call' },
+    { role: 'tool', content: 'Output', event: 'tool_result' },
+    { role: 'assistant', content: ' ', reasoningContent: 'Thinking' },
+    { role: 'assistant', content: '', media: ['image.png'] },
+    { role: 'assistant', content: 'Error', isError: true },
+    { role: 'assistant', content: 'Summary', isSummary: true },
+    { role: 'command', content: 'Mode changed' },
+    { role: 'assistant', content: 'Done', timestamp: '2026-09-20T01:00:00Z' },
+  ]
+  assert.deepEqual(messageHistoryMarkers(messages), [
+    { index: 0, kind: 'user', source: 'Alice', label: 'User message', preview: 'Start', timestamp: undefined },
+    { index: 1, kind: 'assistant', source: 'Assistant', label: 'Assistant message', preview: 'Checking now', timestamp: undefined },
+    { index: 9, kind: 'assistant', source: 'Assistant', label: 'Assistant message', preview: 'Done', timestamp: messages[9].timestamp },
   ])
 })
 
@@ -53,6 +61,7 @@ test('history rail excludes tools, summaries and unrelated system events while p
     { role: 'user', content: 'Second question' },
   ]).map(({ index, preview, timestamp }) => ({ index, preview, timestamp })), [
     { index: 0, preview: 'First question', timestamp: '2026-09-10T02:00:00Z' },
+    { index: 1, preview: 'Response', timestamp: undefined },
     { index: 6, preview: 'Second question', timestamp: undefined },
   ])
 })
@@ -64,7 +73,7 @@ test('empty and media-only histories have honest previews without fabricated dat
   assert.equal(formatMessageTime('not a timestamp'), 'Time unavailable')
 })
 
-test('session events and live sender envelopes are navigable without becoming resendable', () => {
+test('session events and live sender envelopes are neither navigable nor resendable', () => {
   const messages = [
     '<sender source="session" id="web:review" name="Reviewer" intent="progress"/>Checking changes',
     '<event type="subagent-complete" source="Worker" source-session-id="task:worker"/>Finished\n review',
@@ -76,27 +85,8 @@ test('session events and live sender envelopes are navigable without becoming re
     assert(parsed)
     return parsed
   })
-  const markers = messageHistoryMarkers(messages)
-  assert.deepEqual(markers.map(marker => marker.index), [0, 1, 2, 3])
-  assert.deepEqual(markers.map(marker => marker.source), ['Reviewer', 'Worker', 'Reviewer', 'Legacy worker'])
-  assert.deepEqual(markers.map(marker => marker.label), ['Received progress update', 'Agent completed', 'message', 'Agent failed'])
-  assert.equal(markers[1].preview, 'Finished review')
-  assert.equal(markers[3].preview, 'Agent failed')
-  assert.equal(markers[1].sourceId, 'task:worker')
-  assert.equal(markers[2].sourceId, 'web:review')
-  assert(markers.every(marker => marker.timestamp === '2026-09-20T01:00:00Z'))
+  assert.deepEqual(messageHistoryMarkers(messages), [])
   for (const message of messages) assert.equal(resendableUserMessage([message]), undefined)
-})
-
-test('unlisted sessions retain recorded names or IDs and missing identity is explicit', () => {
-  const markers = messageHistoryMarkers([
-    { role: 'user', content: 'Named', sessionSource: { id: 'web:missing', name: 'Archived topic' } },
-    { role: 'user', content: 'Unnamed', sessionSource: { id: 'web:missing' } },
-    { role: 'user', content: 'Legacy', sessionSource: {} },
-    { role: 'user', content: 'Done', isSystemEvent: true, eventMeta: { type: 'subagent-complete', source: 'Worker', attrs: { executionId: 'task:old' } } },
-  ])
-  assert.deepEqual(markers.map(marker => marker.source), ['Archived topic', 'web:missing', 'Unknown session', 'Worker'])
-  assert.equal(markers[3].sourceId, 'task:old')
 })
 
 test('hover times use local calendar days for Today, Yesterday and older dates', () => {
@@ -129,51 +119,6 @@ test('missing or invalid historical timestamps never turn into current time', ()
     assert.equal(time.dateTime, undefined)
     assert.equal(time.label, 'Time unavailable')
   }
-})
-
-test('routine collaboration groups across assistant and tool activity while preserving per-message anchors', () => {
-  const messages: HistoryMessage[] = [
-    { role: 'user', content: 'Start' },
-    { role: 'user', content: 'Checking', sessionSource: { id: 'a', intent: 'progress' } },
-    { role: 'assistant', content: 'Continue investigating' },
-    { role: 'assistant', content: 'read({})', event: 'tool_call' },
-    { role: 'tool', content: 'Read result', event: 'tool_result' },
-    { role: 'user', content: 'Acknowledged', sessionSource: { id: 'b', intent: 'acknowledgement' } },
-    { role: 'user', content: 'Checking again', sessionSource: { id: 'a', intent: 'progress' } },
-    { role: 'user', content: 'My next instruction' },
-  ]
-  const grouped = groupMessageHistoryMarkers(messageHistoryMarkers(messages), messages)
-  assert.deepEqual(grouped.map(marker => marker.kind), ['user', 'collaboration', 'user'])
-  assert.deepEqual(grouped[1].members?.map(member => member.index), [1, 5, 6])
-  assert.equal(grouped[1].source, '3 messages · 2 sessions')
-  assert.equal(grouped[1].preview, 'Checking again')
-})
-
-test('decisions, explicit requests, completion events and context boundaries break collaboration groups', () => {
-  const progress: HistoryMessage = { role: 'user', content: 'Update', sessionSource: { id: 'a', intent: 'progress' } }
-  const decision: HistoryMessage = { role: 'assistant', event: 'tool_call', content: '', toolCallId: 'ask',
-    toolCall: { name: 'ask', arguments: { question: 'Increase budget?', options: ['Yes', 'No'], default_option: 'No' } } }
-  for (const boundary of [
-    { role: 'user', content: 'Question', sessionSource: { id: 'b', intent: 'question' } },
-    { role: 'user', content: 'Request', sessionSource: { id: 'b', intent: 'request' } },
-    { role: 'user', content: 'Handoff', sessionSource: { id: 'b', intent: 'handoff' } },
-    { role: 'user', content: 'Unclassified update or decision request', sessionSource: { id: 'b' } },
-    { role: 'user', content: 'Done', isSystemEvent: true, eventMeta: { type: 'subagent-complete', source: 'a', attrs: {} } },
-    { role: 'user', content: 'Context', isSummary: true },
-    { role: 'command', content: 'Mode changed' },
-    decision,
-  ]) {
-    const messages = [progress, boundary, progress]
-    const markers = groupMessageHistoryMarkers(messageHistoryMarkers(messages), messages)
-    assert.equal(markers.some(marker => marker.kind === 'collaboration'), false)
-  }
-  const messages = [decision, { role: 'tool', event: 'tool_result', toolCallId: 'ask',
-    content: JSON.stringify({ requestId: 'r', option: 'No', answeredBy: 'timeout', answeredAt: '2026-09-21T10:00:00Z' }) }]
-  const markers = messageHistoryMarkers(messages)
-  assert.equal(markers.length, 1)
-  assert.equal(markers[0].kind, 'decision')
-  assert.match(markers[0].label, /timeout/)
-  assert.match(markers[0].preview, /Increase budget\?.*Response: No/s)
 })
 
 test('footer dates use a four-calendar-day window, full years, and localized day labels', () => {

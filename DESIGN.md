@@ -455,7 +455,7 @@ The Go to session entry opens a top-centered quick-open dialog, also available w
 
 Tree rows use neutral ink and muted hover; selected rows use selection background and primary ink. The project name and chevron share one neutral disclosure button that expands or collapses the sidebar group without navigating. Reveal content downwards and fold it upwards, moving subsequent Projects with it. Allow immediate reversal, respect reduced motion and keep hidden controls out of keyboard navigation. Project names use 13px/500 on a 20px line and align with the Projects heading. Leave 2px after collapsed rows and 8px after expanded groups. Hover highlights the whole header. On fine-pointer desktops, reserve the settings and add slots but reveal them only on hover, keyboard focus or while the menu is open. Keep actions visible on touch devices. Keyboard focus retains the blue outline. Maintain the icon/text/disclosure columns rather than distributing extra space between siblings. Tree icons are normally (16px); labels truncate within the row. Focus remains a visible blue outline, including the tree row's focus-within treatment.
 
-Selected automation rows and model options use the same primary-ink/selection-background pair. The history rail distinguishes peer and event types through size and pattern rather than identity color; current, hovered, previewed, and keyboard-focused markers use interaction blue.
+Selected automation rows and model options use the same primary-ink/selection-background pair. The history rail shows user messages as longer blue marks and assistant text replies as shorter neutral marks; current, hovered, previewed, and keyboard-focused markers use interaction blue.
 
 ### Context chips
 
