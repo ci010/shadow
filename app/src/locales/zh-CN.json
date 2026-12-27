@@ -618,7 +618,7 @@
   "Local transcription": "本地转写",
   "Send final text automatically in this Project": "在此项目中自动发送转写结果",
   "Show the continuous dictation button": "显示连续听写按钮",
-  "Click the waveform to listen for up to 60 seconds. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.": "点击波形按钮后，最多监听 60 秒。设备在本地检测说话声，分段交给项目的转写服务。文字只填入草稿，不会自动发送。",
+  "Click the waveform to start listening. Click stop to finish. Leaving this chat or switching windows cancels dictation. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.": "点击波形按钮开始持续听写，点击停止按钮结束。离开当前聊天或切换窗口会取消听写。设备在本地检测说话声，分段交给项目的转写服务。文字只填入草稿，不会自动发送。",
   "Microphone gesture not recognized. Update and restart the desktop app, then try again.": "未识别麦克风操作。请更新并重启桌面端后重试。",
   "Start continuous dictation": "开始连续听写",
   "Stop dictation": "停止听写",

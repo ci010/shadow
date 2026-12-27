@@ -571,3 +571,56 @@ test('continuous dictation needs a trusted click, uses bundled VAD and only appe
   assert.equal(e.stats().transcripts, 2); assert.equal(e.stats().cancels, 3)
   assert.equal(e.stats().starts, 3)
 })
+
+
+test('one foreground dictation stream delivers PCM and a second draft segment beyond one minute', async t => {
+  const originals = { window: globalThis.window, document: globalThis.document, fetch }
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
+  const win = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => key.includes('.dictation:') ? 'true' : null } })
+  Object.assign(globalThis, { window: win, document: Object.assign(new EventTarget(), { hidden: false, hasFocus: () => true }) })
+  let starts = 0, claims = 0, stops = 0, uploads = 0
+  const track = Object.assign(new EventTarget(), { stop: () => stops++ })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => {
+    starts++; return { getTracks: () => [track], getAudioTracks: () => [track] }
+  } } } })
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/libfvad.wasm')) return new Response(readFileSync(new URL('./libfvad.wasm', import.meta.url)))
+    if (String(url).endsWith('/transcribe')) {
+      assert.ok(init?.body instanceof Blob && init.body.size > 44)
+      return Response.json({ text: `segment ${++uploads}` })
+    }
+    return Response.json({ asr: { ready: true, route: 'local' }, tts: { ready: false, route: 'local' } })
+  }
+  const node = { connect() {}, disconnect() {} }
+  const processor = { ...node, onaudioprocess: null as ((event: unknown) => void) | null }
+  const context = { sampleRate: 16000, createScriptProcessor: () => processor, createMediaStreamSource: () => node, createGain: () => ({ ...node, gain: {} }) }
+  const actual = createRequire(import.meta.url)('./audio-input.ts')
+  const draft = ['existing']
+  const view = mount(t, 'AudioSetupButton.vue', { disabled: false, apiBase: 'http://localhost/', draftKey: 'a',
+    onTranscript(text: string, send: boolean) { assert.equal(send, false); draft.push(text) },
+  }, { '../audio-input': { ...actual, prepareMicrophone: () => ({ context, claim: async () => { claims++ }, cancel() {} }) } })
+  t.after(() => { Object.assign(globalThis, originals); Object.defineProperty(globalThis, 'navigator', navigatorDescriptor) })
+  await settle()
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  await (view.button('Start continuous dictation').props.onClick as Function)({ button: 0, isTrusted: true })
+  const feed = (samples: Float32Array) => processor.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } })
+  const speech = Float32Array.from({ length: 16000 }, (_, i) => .2 * Math.sin(i * (.07 + .03 * Math.sin(i / 2000))))
+  const silence = new Float32Array(16000)
+  feed(speech); feed(silence)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(draft, ['existing', 'segment 1'])
+  for (let i = 0; i < 65; i++) feed(silence)
+  elapsed = 67_000; t.mock.timers.tick(elapsed); await nextTick()
+  assert.match(view.text(), /1:07/)
+  feed(speech); feed(silence)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(draft, ['existing', 'segment 1', 'segment 2'])
+  elapsed = 3_661_000; t.mock.timers.tick(250); await nextTick()
+  assert.match(view.text(), /1:01:01/)
+  track.dispatchEvent(new Event('ended')); await nextTick()
+  assert.equal(processor.onaudioprocess, null)
+  assert.deepEqual({ claims, starts, stops }, { claims: 1, starts: 1, stops: 1 })
+  assert.doesNotMatch(view.text(), /Listening/)
+})

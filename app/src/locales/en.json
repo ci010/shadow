@@ -616,7 +616,7 @@
   "Local transcription": "Local transcription",
   "Send final text automatically in this Project": "Send final text automatically in this Project",
   "Show the continuous dictation button": "Show the continuous dictation button",
-  "Click the waveform to listen for up to 60 seconds. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.": "Click the waveform to listen for up to 60 seconds. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.",
+  "Click the waveform to start listening. Click stop to finish. Leaving this chat or switching windows cancels dictation. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.": "Click the waveform to start listening. Click stop to finish. Leaving this chat or switching windows cancels dictation. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.",
   "Microphone gesture not recognized. Update and restart the desktop app, then try again.": "Microphone gesture not recognized. Update and restart the desktop app, then try again.",
   "Start continuous dictation": "Start continuous dictation",
   "Stop dictation": "Stop dictation",

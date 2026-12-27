@@ -36,8 +36,11 @@ Changes apply immediately and are stored locally per Project, like auto-send.
 
 In **App settings → Audio input**, select the Project and enable **Show the
 continuous dictation button** (off by default, saved on this device). This only
-shows a waveform beside the normal microphone. Click it to listen once, for up
-to 60 seconds including permission prompts. The status strip shows listening
+shows a waveform beside the normal microphone. Click it once to start listening
+in the current foreground chat. Setup and permission prompts still time out after
+60 seconds. Once started, listening has no session timer: it uses the same mic
+stream without renewing desktop permission. Losing the stream or a transcription
+error stops dictation. The status strip shows listening
 and elapsed time. Click the square to release the mic and finish the current
 speech segment. Click again during processing or press Esc to cancel outstanding
 work. Losing window focus, hiding the pane, switching sessions or navigating
@@ -113,7 +116,7 @@ stream errors or stale revisions never insert partials. No duplex, TTS queue, ac
 endpointing or barge-in is provided by this stage. Escape, window blur, hidden
 page, changing Project/draft, deactivation and unmount discard capture and abort
 requests, including pending microphone acquisition.
-Recordings are limited to 60 seconds (the limit cancels, rather than auto-uploading).
+Ordinary microphone recordings are limited to 60 seconds (the limit cancels, rather than auto-uploading).
 The Project endpoint accepts at most 10 MiB and never caller-supplied paths. Local
 inference deletes its private temporary WAV; external transcription forwards the
 bounded WAV from memory. There is no silent fallback in either direction.

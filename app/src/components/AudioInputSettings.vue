@@ -27,7 +27,7 @@
       <label><input type="checkbox" :checked="enabled" @change="toggle" />{{ t('Send final text automatically in this Project') }}</label>
       <p>{{ enabled ? t('Busy chat or existing draft? Text stays in the composer.') : t('Review and edit the transcript before sending.') }}</p>
       <label><input type="checkbox" :checked="dictation === 'true'" @change="toggleDictation" />{{ t('Show the continuous dictation button') }}</label>
-      <p>{{ t('Click the waveform to listen for up to 60 seconds. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.') }}</p>
+      <p>{{ t('Click the waveform to start listening. Click stop to finish. Leaving this chat or switching windows cancels dictation. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.') }}</p>
       <p v-if="saveFailed" role="alert">{{ t('Could not save the audio preference on this device.') }}</p>
       <details>
         <summary>{{ t('Change audio setup') }}</summary>

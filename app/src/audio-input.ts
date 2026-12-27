@@ -101,9 +101,16 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
   }
   signal?.addEventListener('abort', cleanup, { once: true })
   const collect = (samples: Float32Array) => {
-    if (closed || length >= context.sampleRate * 60) return
+    if (closed) return
+    // VAD owns its bounded segment buffer. Never accumulate a session recording.
+    if (options.streamOnly) {
+      if (options.onLevel) options.onLevel(meter.push(samples))
+      options.onSamples?.(samples, context.sampleRate)
+      return
+    }
+    if (length >= context.sampleRate * 60) return
     const data = samples.slice(0, context.sampleRate * 60 - length)
-    if (!options.streamOnly) chunks.push(data)
+    chunks.push(data)
     length += data.length
     const level = meter.push(data)
     options.onLevel?.(level); options.onSamples?.(data, context.sampleRate)
@@ -125,6 +132,7 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
         await context.audioWorklet.addModule(new URL('./audio-capture-worklet.js?no-inline', import.meta.url).href)
         signal?.throwIfAborted()
         processor = new AudioWorkletNode(context, 'shadow-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] })
+        if (options.onInterrupted) processor.onprocessorerror = () => { if (!closed) options.onInterrupted?.() }
         processor.port.onmessage = event => { if (event.data.stopped) flush?.(); else if (event.data.samples instanceof Float32Array) collect(event.data.samples) }
       } catch (error) { signal?.throwIfAborted(); if (closed) throw error /* unsupported worklet: use fallback below */ }
     }

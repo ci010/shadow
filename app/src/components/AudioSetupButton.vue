@@ -82,7 +82,12 @@ const dictationHint = computed(() => continuous.value ? dictationAction.value : 
   ? `${dictationAction.value}. ${t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.value?.asr.target, model: status.value?.asr.model })}` : dictationAction.value)
 const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? continuous.value ? 'Listening · draft only' : 'Recording…' : 'Processing audio…'))
 const seconds = ref(0)
-const duration = computed(() => `0:${String(seconds.value).padStart(2, '0')}`)
+const duration = computed(() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const minutes = Math.floor(seconds.value / 60)
+  const clock = minutes < 60 ? minutes : `${Math.floor(minutes / 60)}:${pad(minutes % 60)}`
+  return `${clock}:${pad(seconds.value % 60)}`
+})
 watch(phase, (value, _, cleanup) => {
   if (value !== 'recording') return
   seconds.value = 0
@@ -218,8 +223,8 @@ async function toggleDictation(event: MouseEvent) {
   controller = new AbortController()
   const { signal } = controller
   continuous.value = true; phase.value = 'acquiring'; error.value = notice.value = ''
-  // The 60 s budget includes loading and any permission prompts. Never renew the grant.
-  limit = setTimeout(() => { if (endDictation) endDictation(); else cancel() }, 60_000)
+  // Bound acquisition only. Never renew the gesture grant or reopen a lost stream.
+  limit = setTimeout(cancel, 60_000)
   let tail = Promise.resolve(), queued = 0, inserted = false
   const fail = (e: unknown) => {
     if (own !== generation) return
@@ -247,9 +252,10 @@ async function toggleDictation(event: MouseEvent) {
       },
     }, prepared)
     if (own !== generation) { recording.cancel(); return }
+    clearTimeout(limit)
     phase.value = 'recording'; capture = recording
     endDictation = () => {
-      endDictation = undefined; clearTimeout(limit)
+      endDictation = undefined
       recording.cancel(); capture = undefined; phase.value = 'processing'
       try { segments.finish() } catch (e) { fail(e); return }
       limit = setTimeout(() => fail(new Error(t('Transcription failed.'))), 60_000)
