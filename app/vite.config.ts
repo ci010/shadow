@@ -116,6 +116,14 @@ export default defineConfig({
   // Keep the running app's optimized modules out of that shared directory.
   cacheDir: 'node_modules/.vite-shadow-app',
   plugins: [routing.plugin, {
+    // The bundled WebView must boot on LAN even when public DNS or Google
+    // Fonts is unreachable. A stylesheet blocks the module that opens Iroh.
+    name: 'shadow-offline-mobile-entry',
+    apply: (_config, env) => env.mode === 'mobile',
+    transformIndexHtml(html) {
+      return html.replace(/<link\b[^>]*\bhref=["']https:\/\/fonts\.(?:googleapis|gstatic)\.com(?:\/[^"']*)?["'][^>]*>/gi, '')
+    },
+  }, {
     // Bundle only the trusted browser worker, even when pnpm skipped postinstall.
     name: 'shadow-playground-worker-source', buildStart() {
       execFileSync(process.execPath, [fileURLToPath(new URL('../packages/three-playground/generate.mjs', import.meta.url))])

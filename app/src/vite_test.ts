@@ -4,7 +4,7 @@ import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createConnection } from 'node:net'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
@@ -24,6 +24,25 @@ async function isolatedCache(t: TestContext): Promise<string> {
 }
 
 assert.equal(config.server!.host, process.env.VITE_DEV_HOST ?? '127.0.0.1', 'Development defaults to loopback; LAN binding requires explicit opt-in')
+
+test('mobile entry does not wait for external fonts; the desktop entry is unchanged', async t => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8')
+  const root = await isolatedCache(t)
+  const plugin = config.plugins!.find(p => (p as { name?: string })?.name === 'shadow-offline-mobile-entry')
+  assert.ok(plugin)
+  for (const mode of ['mobile', 'development']) {
+    const vite = await createServer({
+      root, mode, configFile: false, envFile: false, plugins: [plugin], logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, watch: null },
+    })
+    try {
+      const entry = await vite.transformIndexHtml('/index.html', html)
+      assert.equal(/fonts\.(googleapis|gstatic)\.com/.test(entry), mode !== 'mobile')
+      assert.match(entry, /src="\/src\/main\.ts"/)
+      assert.match(entry, /favicon\.png/)
+    } finally { await vite.close() }
+  }
+})
 
 test('Vite never serves a local PIN file through filesystem or raw module URLs', async t => {
   const root = await mkdtemp(resolve('.shadow-test-vite-pin-'))
