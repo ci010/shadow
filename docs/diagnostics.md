@@ -19,6 +19,40 @@ available identifier. User/context entries and orphan tool results have no marke
 Tool results stay attached by call ID. This works with older JSONL and SQLite records without a storage migration;
 it does not infer a common call for orphan results or separate assistant records.
 
+## Client connection reports
+
+For interrupted live updates, use the connection notice rather than exporting a
+conversation trace. Check the destination Project before sending. Record the
+local time, whether the device just resumed or changed networks, and whether
+**Retry live updates** helped. A queued report is not yet available on Main.
+Sending uses the existing authenticated Project HTTP API, not the live socket;
+it cannot bypass a disconnected network, tunnel, or expired pairing.
+
+After reconnection, open **Connection diagnostics** from the desktop toolbar
+or from the phone navigation menu under **Settings**. Select a Project first.
+The client records a rolling five-minute window locally. Only **Send** requests
+upload; exporting copies JSON on mobile or downloads it on desktop/Web.
+A retryable failure may leave one pending snapshot per destination (six total,
+24-hour lifetime). Return to the same Project on the same installation or phone
+pairing to retry. Clients without a stable destination identity, including Child
+and Web clients with only a `local` placeholder, require manual sending instead.
+
+In a private owner Web conversation in the receiving Project, ask the assistant
+to read `v:diagnostics`, then `v:diagnostics/<report-id>`. These are read-only
+snapshots, not remote access to a device. Use the report ID to distinguish two
+clients with similar symptoms. Client IDs and timestamps are client-reported,
+not verified device identities or proof of event order across machines. Compare
+server receipt time with client times, allowing for clock skew and offline delay.
+Where available, match HTTP `requestId` to Main's `API transport` entries. Missing
+IDs or logs do not establish that a request never reached Main. A socket close
+code alone does not identify which network hop failed.
+
+Reports use a fixed schema of up to 120 events with timestamps, enumerated
+codes and numeric counters. They do not include chat text, attachments, raw
+exception messages, stacks, URLs, headers or credentials. The server keeps up
+to 100 reports per Project for up to seven days from receipt, with periodic
+cleanup. Treat exported copies separately; server cleanup cannot remove them.
+
 ### Native video calls
 
 In **Diagnosis → Trace → Native tools**, select a model call to inspect its

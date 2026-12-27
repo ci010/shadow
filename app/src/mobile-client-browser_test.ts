@@ -78,6 +78,10 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             if(path==='/mobile/v1/session') return fixture.revoked ? new Response(null,{status:401}) : Response.json({version:2,authenticated:true,expiresAt:null});
             if(path==='/api/live/ws') return fixture.revoked || fixture.legacy ? new Response(null,{status:401}) : fixture.ticket(request);
             if(path==='/api/projects') return Response.json({version:1,projects:[]});
+            if(path==='/projects/default/api/runtime/client-diagnostics') {
+              fixture.report = await request.json();
+              return Response.json({id:fixture.report.id});
+            }
             return Response.json({});
           };
           if(new URL(location.href).searchParams.has('admin')) {createApp(MobileAdministration,{apiBase:location.origin}).mount('#app');fixture.ready=true;} else {
@@ -124,6 +128,18 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await wait(win,'window.__mobile.sockets[0]?.subscribed');
         assert(await win.webContents.executeJavaScript('window.__mobile.stored.includes("synthetic-native-access-token")'));
         assert.equal(await win.webContents.executeJavaScript('Object.values(localStorage).some(value=>value.includes("synthetic-native-access-token"))'),false);
+        // The diagnostics action remains available without an active failure notice.
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-menu-trigger").click()');
+        await wait(win,'!!document.querySelector(".mobile-preferences-toggle")');
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-toggle").click()');
+        await wait(win,'document.body.innerText.includes("Connection diagnostics")');
+        await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Connection diagnostics")).click()');
+        await wait(win,'document.body.innerText.includes("Send to project: default")');
+        assert(await win.webContents.executeJavaScript('!window.__mobile.report && document.querySelector(".status-popover").scrollWidth <= document.querySelector(".status-popover").clientWidth'));
+        await win.webContents.executeJavaScript('document.querySelector(".status-popover .actions button").click()');
+        await wait(win,'window.__mobile.report && document.body.innerText.includes("Report sent.") && document.body.innerText.includes(window.__mobile.report.id)');
+        assert(await win.webContents.executeJavaScript('window.__mobile.calls.some(c=>c.url.endsWith("/api/runtime/client-diagnostics") && c.authorization && c.method==="POST")'));
+        assert.doesNotMatch(await win.webContents.executeJavaScript('JSON.stringify(window.__mobile.report)'),/synthetic-native|main.example|https?:/);
         await win.webContents.executeJavaScript('window.__mobile.state({isActive:false})');
         await wait(win,'document.body.innerText.includes("Connection paused")');
         assert.equal(await win.webContents.executeJavaScript('!!document.querySelector(".app-shell")'),false);

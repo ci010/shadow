@@ -16,6 +16,12 @@
     <template #actions>
       <Teleport :to="mobile.actionsTarget.value || 'body'" :disabled="!mobile.enabled.value || !mobile.actionsTarget.value">
           <MobileConnection v-if="mobileSession" :session="mobileSession" connected />
+          <HoverInfo v-if="diagnosticProject" :text="t('Connection diagnostics')" v-slot="{ triggerProps }">
+            <button type="button" class="theme-toggle" v-bind="triggerProps" :aria-label="t('Connection diagnostics')" @click="openDiagnostics">
+              <span class="i-lucide-activity w-3.5 h-3.5" aria-hidden="true" />
+              <span v-if="mobile.enabled.value">{{ t('Connection diagnostics') }}</span>
+            </button>
+          </HoverInfo>
           <button v-if="browserNotifications" class="theme-toggle" :disabled="browserNotifications.requesting.value"
             :aria-pressed="browserNotifications.active.value"
             :aria-label="browserNotifications.active.value ? t('Disable system notifications') : t('Enable system notifications')"
@@ -47,7 +53,7 @@
         {{ t('Project') }}
         <router-link :to="{ name: 'project-settings', params: { projectId: route.params.projectId, section: 'general' } }">{{ route.params.projectId }}</router-link>
       </div>
-      <ConnectionStatus :child-title="showChildRecovery ? recoveryTitle : undefined" :live-error="liveError"
+      <ConnectionStatus ref="connection" :project="diagnosticProject" :diagnostics="diagnostics" :child-title="showChildRecovery ? recoveryTitle : undefined" :live-error="liveError"
         :notification-error="monitoringError || sounds.error.value"
         @retry="livePool.retry()" @manage-node="router.push({ name: 'settings', params: { section: 'nodes' } })" />
       <div
@@ -78,7 +84,7 @@
 <script setup lang="ts">
 import { t } from './i18n.ts'
 import { installRevealBorder } from './reveal-border.ts'
-import { computed, ref, onMounted, onUnmounted, watch, provide, inject } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch, provide, inject, nextTick } from 'vue'
 import { startPresence } from './presence.ts'
 import { mobileSessionKey } from './mobile-client.ts'
 import MobileConnection from './MobileConnection.vue'
@@ -94,6 +100,8 @@ import MobileChrome from './components/MobileChrome.vue'
 import { provideMobileChrome } from './composables/useMobileChrome.ts'
 import SettingsView from './components/SettingsView.vue'
 import ConnectionStatus from './components/ConnectionStatus.vue'
+import HoverInfo from './components/HoverInfo.vue'
+import { useClientDiagnostics } from './composables/useClientDiagnostics.ts'
 import IoHost from './components/io/IoHost.vue'
 import { createIoBridge, ioBridgeKey } from './io/bridge.ts'
 import { projectChatLocation } from './projects.ts'
@@ -123,6 +131,13 @@ watch(() => route.fullPath, (path) => {
 }, { immediate: true })
 const { isDark, toggleTheme } = useTheme()
 const installationContext = useInstallationContext()
+const connection = ref<InstanceType<typeof ConnectionStatus>>()
+const diagnosticProject = computed(() => typeof route.params.projectId === 'string' ? route.params.projectId : undefined)
+const diagnostics = useClientDiagnostics(() => diagnosticProject.value)
+function openDiagnostics() {
+  mobile.menuOpen.value = false
+  void nextTick(() => connection.value?.open())
+}
 const { sounds, monitoringError, toggle: toggleSounds, browserNotifications } = useAppNotificationSounds(() => ({
   base: installationContext.value.apiBase, allowed: true,
 }))

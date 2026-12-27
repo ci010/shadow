@@ -3,7 +3,17 @@ import { hasInjectionContext, inject, markRaw, onScopeDispose, type InjectionKey
 import { hostBase } from '../api-url.ts'
 import { createLiveClient, type LiveClient, type LiveStatus } from '../live-client.ts'
 
+type LiveFailure = Parameters<NonNullable<NonNullable<Parameters<typeof createLiveClient>[1]>['diagnostic']>>[0]
+export type LiveSample = { failure: LiveFailure } | { projectId: string; cursor?: string }
+
 export function createLiveClientPool(createClient = createLiveClient) {
+  const samples = new Set<(host: string, sample: LiveSample) => void>()
+  const seen = new WeakSet<object>()
+  function sample(host: string, data: LiveSample) {
+    for (const listener of samples) {
+      try { listener(host, data) } catch { /* observation must not affect delivery */ }
+    }
+  }
   const clients = new Map<string, LiveClient>()
   const statuses = new Map<string, LiveStatus>()
   const observers = new Set<(statuses: readonly LiveStatus[]) => void>()
@@ -20,14 +30,38 @@ export function createLiveClientPool(createClient = createLiveClient) {
       const host = hostBase(base)
       let client = clients.get(host)
       if (!client) {
-        client = createClient(host, { status: status => {
+        const source = createClient(host, { diagnostic: failure => sample(host, { failure }), status: status => {
           statuses.set(host, status)
           for (const observer of hostObservers.get(host) ?? []) observer(status)
           notify()
         } })
+        client = { ...source, subscribe(topic, observer) {
+          const projectId = topic.projectId
+          if (!projectId) return source.subscribe(topic, observer)
+          return source.subscribe(topic, {
+            ...observer,
+            event(event) {
+              if (samples.size && !seen.has(event)) {
+                seen.add(event)
+                sample(host, { projectId, cursor: event.cursor })
+              }
+              observer.event(event)
+            },
+            reset(reason) {
+              if (reason !== 'initial' && reason !== 'subscription') sample(host, { projectId })
+              observer.reset(reason)
+            },
+          })
+        } }
         clients.set(host, client)
       }
       return client
+    },
+    observeSamples(observer: (host: string, sample: LiveSample) => void) {
+      samples.add(observer)
+      const stop = () => { samples.delete(observer); disposers.delete(stop) }
+      disposers.add(stop)
+      return stop
     },
     observeHost(base: string, observer: (status: LiveStatus) => void) {
       if (disposed) throw new Error('Live client pool is disposed')

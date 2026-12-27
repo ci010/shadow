@@ -126,6 +126,8 @@ export function registerProjectGateway(app: Hono, options: {
   })
   app.all('*', async (c, next) => {
     if ((c.req.method === 'GET' || c.req.method === 'HEAD') && isProjectPagePath(c.req.path)) return next()
+    // Do not silently deliver an unscoped diagnostic report to Default.
+    if (c.req.path === '/api/runtime/client-diagnostics') return c.json({ error: 'project_required' }, 400)
     // Imports require an explicit /projects/:projectId scope even for Default.
     if (/^\/api\/session-imports(?:\/|$)/.test(c.req.path)) return c.json({ error: 'project_required' }, 400)
     const target = options.lookup(DEFAULT_PROJECT_ID)

@@ -45,12 +45,16 @@
 
 <script setup lang="ts">
 import { t } from './i18n.ts'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { clearClientDiagnostics } from './client-diagnostics.ts'
 import { phonePathLabel } from './mobile-iroh.ts'
 import { parsePhonePairing } from './mobile-pairing.ts'
 import type { MobileSession } from './mobile-client.ts'
 import LanguageSelector from './components/LanguageSelector.vue'
 const props = defineProps<{ session: MobileSession; connected?: boolean }>()
+watch(props.session.view, view => {
+  if (view === 'pairing') clearClientDiagnostics()
+}, { immediate: true, flush: 'sync' })
 const pairingText = ref('')
 const allowLanHttp = ref(false)
 async function pair() {

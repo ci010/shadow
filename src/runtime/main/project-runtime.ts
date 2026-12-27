@@ -271,6 +271,7 @@ import { SessionProfileService } from '../../sessions/profile.ts'
 import { createStatsHandler } from '../../vfs/stats.ts'
 import { createRuntimeHandler } from '../../vfs/runtime.ts'
 import { FrontendLog, registerFrontendLogRoutes } from '../frontend-log.ts'
+import { ClientDiagnostics, mountClientDiagnostics, registerClientDiagnostics } from '../client-diagnostics.ts'
 import { requestDiagnostic } from '../../gateway/request-diagnostic.ts'
 import { RuntimeDiagnosticLog } from '../diagnostic-log.ts'
 
@@ -1436,6 +1437,11 @@ export async function createProjectRuntime(
   cleanup.push(() => mcpManager.stop())
 
   // ── Virtual filesystem mounts ─────────────────────────────────────────
+  const clientDiagnostics = new ClientDiagnostics(projectStoragePath(workspace, 'state', 'client-diagnostics.sqlite'))
+  cleanup.push(() => clientDiagnostics.close())
+  registerClientDiagnostics(app, clientDiagnostics, dependencies.authorize)
+  mountClientDiagnostics(vfs, clientDiagnostics, project.id, id =>
+    isOwnerSession(sessions.getSessionState(id), project.id) && !sessions.isManagedConversation(id))
   const frontendLog = new FrontendLog()
   registerFrontendLogRoutes(app, frontendLog, dependencies.authorize)
   cleanup.push(() => frontendLog.dispose())

@@ -62,3 +62,31 @@ export function installFrontendNetworkLog(
     if (target.fetch === wrappedFetch) target.fetch = originalFetch
   }
 }
+
+/** Production side channel. Capture the current owner's sink at dispatch so a
+ * response finishing after a project switch can't enter the new owner's log. */
+export function observeHttp(target: typeof globalThis, select: (url: URL) =>
+  ((ms: number, response?: Response, aborted?: boolean) => void) | undefined) {
+  const original = target.fetch
+  let active = true
+  const wrapped: typeof fetch = function(this: unknown, input, init) {
+    let sink: ReturnType<typeof select>
+    try {
+      if (active) sink = select(new URL(input instanceof Request ? input.url : input, target.location.href))
+    } catch { /* unknown request */ }
+    const started = performance.now()
+    const result = Reflect.apply(original, this, [input, init]) as Promise<Response>
+    if (sink) void result.then(
+      response => { if (active) sink?.(Math.round(performance.now() - started), response) },
+      () => { if (active) sink?.(Math.round(performance.now() - started), undefined,
+        init?.signal?.aborted || (input instanceof Request && input.signal.aborted)) },
+    ).catch(() => {})
+    return result
+  }
+  instrumentedFetch.set(wrapped, original)
+  target.fetch = wrapped
+  return () => {
+    active = false
+    if (target.fetch === wrapped) target.fetch = original
+  }
+}
