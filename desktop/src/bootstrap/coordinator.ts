@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type { BootstrapStateStorage } from './storage.js'
 import { isMissingRuntimeConfig, normalizeMainDirectoryPath, type RuntimeConfigReader, type RuntimeConfigWriter } from './runtime-config.js'
@@ -53,6 +53,7 @@ export interface ChildRuntimeContext {
   readonly version: 1
   readonly mode: 'child'
   readonly localNodeId: string
+  readonly mainStorageScope?: string
   readonly mainConnection: 'connecting'
   readonly mainLatencyMs: null
   readonly apiBase: string
@@ -324,6 +325,11 @@ export class BootstrapCoordinator {
       if (current.mode === 'child') return {
         ok: true,
         context: { version: 1, mode: 'child', localNodeId: config.localNodeId,
+          // The loopback bridge is ephemeral. Do not expose the peer pin or
+          // use a recycled port to partition the renderer's offline receipts.
+          ...('mainEndpoint' in config && isIrohEndpoint(config.mainEndpoint) ? {
+            mainStorageScope: `iroh:${createHash('sha256').update(config.mainEndpoint).digest('hex')}`,
+          } : {}),
           mainConnection: 'connecting', mainLatencyMs: null, apiBase: status.apiBase },
       }
       return {

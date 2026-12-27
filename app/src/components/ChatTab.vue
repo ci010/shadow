@@ -4278,6 +4278,21 @@ watch(canReadReplies, visible => {
 function takeOverReading(): void {
   opening.value = 'reading'
 }
+// Another device can pass the opening target while earlier pages are loading,
+// or while this tab is parked on a missing page. Only retarget before the
+// reader takes control; a remote receipt must never scroll an active reader.
+watch(() => activeSession.value?.readThrough, through => {
+  if (!through || !unreadBoundary.value || through < unreadBoundary.value
+    || (opening.value !== 'seeking' && opening.value !== 'blocked')) return
+  attemptedWindows.clear()
+  unreadBoundary.value = undefined
+  opening.value = 'pending'
+  if (!unreadCount.value) {
+    historyBrowsing.value = false
+    historyLeftBottom = false
+    scrollToBottom()
+  }
+})
 watch([opening, canReadReplies, () => !!activeSession.value, messagesContainer, loadingHistory,
   historySettled, searchOpen, viewingPhysicalId, () => route.fullPath], async (_, __, onCleanup) => {
   if (opening.value !== 'pending' && opening.value !== 'seeking') return

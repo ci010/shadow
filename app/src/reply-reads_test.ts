@@ -151,3 +151,138 @@ test('a stale window reacts to a newer Main acknowledgement without waiting for 
   await new Promise<void>(done => setImmediate(done))
   assert.equal(badge.value, 0)
 })
+
+test('phone resume flushes the newest unsent receipt without an online event or a new message', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let resume!: () => void
+  const sent: string[] = []
+  const reads = createReplyReads(memoryStorage())
+  const disconnect = reads.connect('https://main.test', async (_url, init) => {
+    sent.push(JSON.parse(String(init!.body)).readThrough)
+    assert.equal(init!.keepalive, true)
+    if (sent.length === 1) throw Error('suspended')
+    return Response.json({ readThrough: sent.at(-1) })
+  }, { observeConnection(flush) { resume = flush; return () => {} } })
+  const key = reads.unread(session).get(times[0]!)!
+  reads.mark(key, times[0]!)
+  reads.mark(key, times[1]!)
+  resume()
+  assert.deepEqual(sent, [times[1]], 'pagehide starts delivery synchronously')
+  await new Promise<void>(done => setImmediate(done))
+  resume()
+  await new Promise<void>(done => setImmediate(done))
+  assert.deepEqual(sent, [times[1], times[1]])
+  disconnect()
+  resume()
+  t.mock.timers.tick(60000)
+  assert.equal(sent.length, 2)
+})
+
+test('transient workspace or grant failures retry, but permanent denial is not retried forever', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  for (const status of [409, 401, 403]) {
+    let count = 0
+    const sync = createReplySync('https://main.test', async () => {
+      count++
+      if (status === 409 && count === 2) return Response.json({ readThrough: times[0] })
+      return Response.json({ error: status === 409 ? 'folder_unavailable' : 'denied' }, { status })
+    })
+    sync.enqueue(session, times[0]!)
+    for (const delay of [150, 1001, 3000]) {
+      t.mock.timers.tick(delay)
+      await new Promise<void>(done => setImmediate(done))
+    }
+    assert.equal(count, status === 403 ? 1 : 2)
+    assert.equal(sync.through(sessionKey(session)), status === 409 ? Date.parse(times[0]!) : undefined)
+    sync.dispose()
+  }
+})
+
+test('local receipts migrate to one logical Main and do not cross pairings, even with identical histories', async t => {
+  const legacy = 'shadow.reply-reads.v1:' + sessionKey(session)
+  const values = new Map([[legacy, JSON.stringify([times[0], new Date(999).toISOString()])]])
+  const storage = () => ({ getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) }, removeItem: (key: string) => { values.delete(key) } })
+  const reads = createReplyReads(storage)
+  const sent: string[] = []
+  const request: typeof fetch = async (url, init) => {
+    sent.push(String(url))
+    return Response.json(JSON.parse(String(init!.body)))
+  }
+  const first = reads.connect('http://127.0.0.1:4001', request, { scope: 'iroh:first' })
+  const pending = reads.unread(session)
+  assert.deepEqual([...pending.keys()], times.slice(1))
+  reads.mark(pending.get(times[1]!)!, times[1]!)
+  first() // App unmounted before the coalescing timer ran.
+  const second = reads.connect('http://127.0.0.1:4001', request, { scope: 'iroh:second' })
+  assert.equal(reads.unread(session).size, 3)
+  second()
+  const restarted = createReplyReads(storage)
+  t.after(restarted.connect('http://127.0.0.1:4002', request, { scope: 'iroh:first' }))
+  assert.deepEqual([...restarted.unread(session).keys()], times.slice(2))
+  await new Promise(resolve => setTimeout(resolve, 160))
+  assert.deepEqual(sent, ['http://127.0.0.1:4002/projects/a/api/sessions/web%3Achat-a/read-through'])
+})
+
+test('one published run syncs independently of its siblings, including a timeout with no final reply', async t => {
+  const rows = parseSessionSummary({ sessions: ['completed', 'cancelled'].map((executionStatus, i) => ({
+    sessionId: `cron:${i}`, mode: 'task', executionStatus, finalReplyTimes: i ? [] : times,
+    automation: { jobId: 'daily', runId: String(i), name: 'Daily', contextMode: 'fresh', startedAt: times[0],
+      attentionAt: times[2], ...(i ? { attentionFailure: 'timeout' } : {}), config: { source: 'cron', schedule: 'daily' } },
+  })) }, 'a')
+  const [success, failure] = rows
+  const desktop = createReplyReads(memoryStorage())
+  const phone = createReplyReads(memoryStorage())
+  const sent = Promise.withResolvers<string>()
+  t.after(desktop.connect('https://main.test', async (url, init) => {
+    sent.resolve(String(url))
+    return Response.json(JSON.parse(String(init!.body)))
+  }))
+  assert.deepEqual([...desktop.unread(success).keys()], [times[2]])
+  const failed = desktop.unreadAutomationResult(failure)!
+  desktop.mark(failed.key, failed.time)
+  assert.equal(await sent.promise, 'https://main.test/projects/a/api/sessions/cron%3A1/read-through')
+  assert.equal(phone.unreadAutomationResult({ ...failure!, readThrough: failed.time }), undefined)
+  assert.ok(phone.unreadAutomationResult(success))
+  assert.equal(phone.unread({ ...success!, readThrough: times[2] }).size, 0)
+})
+
+test('resume racing a suspended POST still retries immediately and leaves one grant refresh attempt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const first = Promise.withResolvers<Response>()
+  let attempts = 0
+  const sync = createReplySync('https://main.test', async () => {
+    if (++attempts === 1) return first.promise
+    if (attempts === 2) return new Response(null, { status: 401 })
+    return Response.json({ readThrough: times[1] })
+  })
+  t.after(sync.dispose)
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise<void>(done => setImmediate(done)) }
+  sync.enqueue(session, times[1]!)
+  await tick(150)
+  sync.flush()
+  first.reject(Error('suspended'))
+  await tick(0)
+  await tick(1)
+  assert.equal(attempts, 2)
+  await tick(2100)
+  assert.equal(sync.through(sessionKey(session)), Date.parse(times[1]!))
+})
+
+test('rerendering after a rejected receipt does not restart the retry loop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let attempts = 0
+  const reads = createReplyReads(memoryStorage())
+  t.after(reads.connect('https://main.test', async () => { attempts++; return new Response(null, { status: 403 }) }))
+  const key = reads.unread(session).get(times[0]!)!
+  reads.mark(key, times[0]!)
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(200)
+    await new Promise<void>(done => setImmediate(done))
+    assert.equal(reads.unread(session).size, 2)
+  }
+  assert.equal(attempts, 1)
+  reads.mark(key, times[1]!)
+  t.mock.timers.tick(200)
+  assert.equal(attempts, 2)
+})

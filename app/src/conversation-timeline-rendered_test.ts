@@ -92,7 +92,11 @@ for (const scenario of ['handoff', 'timeline', 'streaming', 'unread', 'automatio
             };
           }});
           app.provide(Symbol.for('shadow.live-client-pool'), {onDispose:()=>()=>{},observeHost:(_base, callback) => { callback({phase:'live'}); return () => {}; },client:() => ({
-            subscribe:(scope, handlers) => { if(scope.kind === 'chat') window.__chatLive = handlers; return {close(){},ready:async()=>{}} }
+            subscribe:(scope, handlers) => {
+              if(scope.kind === 'chat') window.__chatLive = handlers;
+              if(scope.kind === 'session-summary') window.__summaryLive = handlers;
+              return {close(){},ready:async()=>{}}
+            }
           })});
           app.use(router); await router.isReady(); app.mount('#app');
           window.__navigate = url => router.push(url);`
@@ -333,6 +337,23 @@ async function main(){
    await run("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
    await wait("count()?.startsWith('3') && Math.abs(divider()?.getBoundingClientRect().top-c.getBoundingClientRect().top-12) < 5")
    assert.deepEqual(await run(readTimes), ['2026-03-01T00:00:00.000Z'])
+   // Another owner device advanced while we were reading. Update the count,
+   // not the position. Then simulate a stale history missing the next target.
+   await run(\`const position=c.scrollTop; const pushRead=(minute, last)=>{
+     const times=Array.from({length:last+1},(_,i)=>'2026-03-01T00:0'+i+':00.000Z');
+     window.__summaryLive.projectionSnapshot({event:'snapshot',revision:'read-'+minute+'-'+last,
+       data:{sessions:[{sessionId:'web:chat-one',mode:'session',finalReplyTimes:times,readThrough:times[minute]}]}})
+   }; pushRead(2,3)\`);
+   await wait("count()?.startsWith('1')")
+   assert.ok(await run('Math.abs(c.scrollTop-position)<2'))
+   await run("document.querySelector('.timeline-latest').click()")
+   await wait("!count() && c.scrollHeight-c.clientHeight-c.scrollTop < 2")
+   await run('window.__setVisible(false); pushRead(3,4)')
+   await wait("count()?.startsWith('1')")
+   await run('window.__setVisible(true)')
+   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+   await run('pushRead(4,4)')
+   await wait("!document.querySelector('.timeline-latest')")
    console.log('TIMELINE_SMOKE_OK');
    return;
  }

@@ -79,3 +79,24 @@ test('historical owner read-through checks access and exact replies, updates HTT
     }
   } finally { readProgress.close() }
 })
+
+test('fresh receipts require the exact published result of a settled run, not just any indexed reply', () => {
+  const events: string[] = []
+  const progress = new SessionReadThrough(':memory:', id => events.push(id))
+  const run: SessionState = { sessionId: 'cron:run', segmentIndex: 0, mode: 'task', executionStatus: 'failed',
+    statePersistence: { version: 1, kind: 'fresh-automation', jobId: 'daily' }, automationCallerSettled: true,
+    automation: { jobId: 'daily', name: 'Daily', runId: 'run', contextMode: 'fresh', startedAt: first,
+      config: { source: 'cron', schedule: 'daily' }, attentionAt: second } }
+  try {
+    assert.equal(progress.advance({ ...run, finalReplyTimes: [first] }, first), undefined)
+    assert.equal(progress.advance({ ...run, automationCallerSettled: false }, second), undefined)
+    assert.equal(progress.advance({ ...run, executionStatus: 'cancelled' }, second), undefined)
+    assert.equal(progress.advance({ ...run, executionStatus: 'running' }, second), undefined)
+    assert.equal(progress.advance({ ...run, parentSessionId: sessionId }, second), undefined)
+    assert.deepEqual(events, [])
+    assert.equal(progress.advance(run, second), second)
+    assert.equal(progress.advance({ ...run, sessionId: 'cron:timeout', executionStatus: 'cancelled',
+      automation: { ...run.automation!, attentionFailure: 'timeout' } }, second), second)
+    assert.deepEqual(events, ['cron:run', 'cron:timeout'])
+  } finally { progress.close() }
+})

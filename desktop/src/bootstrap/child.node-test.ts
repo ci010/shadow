@@ -73,7 +73,7 @@ test('Iroh retry preserves v1 identity, not invitation, and startup uses only th
   await assert.rejects(child.pair(input(directory)), /original Iroh Main/)
   await assert.rejects(child.pair({ ...raw, endpoint: `iroh://${'cd'.repeat(32)}` }), /original Iroh Main/)
   assert.deepEqual(await child.readConfig(), first)
-  const apiBase = 'http://127.0.0.1:47952'
+  let apiBase = 'http://127.0.0.1:47952'
   const coordinator = new BootstrapCoordinator(new AtomicFileBootstrapStateStorage(join(directory, 'wizard.json')),
     { writeMain: async () => {} }, { initialize: async () => {} },
     { start: async options => {
@@ -88,9 +88,17 @@ test('Iroh retry preserves v1 identity, not invitation, and startup uses only th
   assert.ok(result.ok)
   assert.equal(result.context.apiBase, apiBase)
   assert.equal(result.context.localNodeId, first.localNodeId)
+  assert.ok(result.context.mode === 'child')
+  assert.match(result.context.mainStorageScope!, /^iroh:[a-f0-9]{64}$/)
+  assert.ok(!JSON.stringify(result.context).includes(irohEndpoint.slice(7)))
+  apiBase = 'http://127.0.0.1:47953'
+  const restarted = await coordinator.ensureRuntime()
+  assert.ok(restarted.ok && restarted.context.mode === 'child')
+  assert.equal(restarted.context.apiBase, apiBase)
+  assert.equal(restarted.context.mainStorageScope, result.context.mainStorageScope)
   for (const name of ['config.json', 'wizard.json', 'launch.json']) {
     const text = await readFile(join(directory, name), 'utf8')
-    for (const secret of [irohInvitation, raw.pin, raw.offerId, apiBase]) assert.ok(!text.includes(secret))
+    for (const secret of [irohInvitation, raw.pin, raw.offerId, result.context.apiBase, apiBase]) assert.ok(!text.includes(secret))
   }
 })
 

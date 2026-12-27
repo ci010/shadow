@@ -1,7 +1,10 @@
 import { shallowReactive } from 'vue'
 import { apiUrl, projectBase, sessionKey, type SessionRef } from './api-url.ts'
 
-interface Receipt { ref: SessionRef; time: string; due: number; backoff: number }
+interface Receipt {
+  ref: SessionRef; time: string; due: number; backoff: number
+  retriedAuth?: boolean; flushAfterSend?: boolean
+}
 
 /** Coalesce scrolls and limit concurrency when importing old profiles. A
  * transient failure in one chat must not delay other chats' receipts. */
@@ -9,6 +12,9 @@ export function createReplySync(base: string, request = fetch) {
   // A stale client may learn of further progress from the POST response
   // without a new broadcast (Main was already ahead).
   const confirmed = shallowReactive(new Map<string, number>())
+  // A reactive summary may offer the same local receipt on every render.
+  // Do not retry permanent failures until a newer receipt or a new connection.
+  const rejected = new Map<string, number>()
   const pending = new Map<string, Receipt>()
   const active = new Set<string>()
   const controller = new AbortController()
@@ -30,17 +36,18 @@ export function createReplySync(base: string, request = fetch) {
   function enqueue(ref: SessionRef, time: string) {
     const key = sessionKey(ref)
     const previous = pending.get(key)
-    if (Date.parse(time) <= (previous ? Date.parse(previous.time) : confirmed.get(key) ?? -Infinity)) return
+    if (Date.parse(time) <= (previous ? Date.parse(previous.time) : Math.max(confirmed.get(key) ?? -Infinity, rejected.get(key) ?? -Infinity))) return
     const due = Math.min(previous?.due ?? Infinity, Date.now() + 120)
     pending.set(key, { ref, time, due, backoff: 1000 })
     schedule(due)
   }
   async function send(key: string, entry: Receipt) {
     active.add(key)
+    entry.flushAfterSend = false
     const { ref, time } = entry
     try {
       const url = apiUrl(projectBase(base, ref.projectId), `/api/sessions/${encodeURIComponent(ref.sessionId)}/read-through`)
-      const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const response = await request(url, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ readThrough: time }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
       if (response.ok) {
         const result = await response.json()
@@ -49,14 +56,22 @@ export function createReplySync(base: string, request = fetch) {
           return
         }
       } else if (response.status < 500 && response.status !== 429 && response.status !== 408) {
-        if (pending.get(key) === entry) pending.delete(key) // Deleted session or expired reply window.
+        // Child can refresh its grant after a 401. Give it one retry, not an
+        // unbounded authorization loop. A temporarily unavailable workspace
+        // can also recover without a new reply or another visit to this chat.
+        if (response.status === 401 && !entry.retriedAuth) { entry.retriedAuth = true; return }
+        if (response.status === 409 && (await response.json().catch(() => null))?.error === 'folder_unavailable') return
+        if (pending.get(key) === entry) {
+          pending.delete(key)
+          rejected.set(key, Date.parse(time))
+        }
         return
       }
     } catch { /* Offline: keep the local receipt and retry with backoff. */ }
     finally {
       active.delete(key)
       if (pending.get(key) === entry) {
-        entry.due = Date.now() + entry.backoff
+        entry.due = entry.flushAfterSend ? 0 : Date.now() + entry.backoff
         entry.backoff = Math.min(30000, entry.backoff * 2)
       }
       if (pending.size) schedule(Date.now())
@@ -72,8 +87,15 @@ export function createReplySync(base: string, request = fetch) {
     }
   }
   function flush() {
-    for (const entry of pending.values()) entry.due = 0
-    schedule(Date.now())
+    // pagehide can freeze timers immediately. Start the bounded batch now,
+    // rather than scheduling another turn of the event loop.
+    if (!pending.size || controller.signal.aborted) return
+    clearTimeout(timer)
+    for (const [key, entry] of pending) {
+      entry.due = 0
+      if (active.has(key)) entry.flushAfterSend = true
+    }
+    drain()
   }
   function dispose() {
     clearTimeout(timer)

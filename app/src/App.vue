@@ -153,7 +153,17 @@ const resolvedBase = computed(() => installationContext.value.apiBase)
 {
   const stop = watch(resolvedBase, (base, _previous, cleanup) => {
     const live = livePool.client(base)
-    cleanup(connectReplyReads(base))
+    const installation = installationContext.value
+    cleanup(connectReplyReads(base, fetch, {
+      scope: installation.mode === 'main' && window.shadowDesktop
+        ? `main:${installation.localNodeId}` : installation.mainStorageScope,
+      observeConnection(flush) {
+        const stopLive = livePool.observeHost(base, status => { if (status.phase === 'live') flush() })
+        // A retained phone can resume on the same socket without a new live event.
+        const stopMobile = mobileSession && watch(mobileSession.view, view => { if (view === 'connected') flush() })
+        return () => { stopLive(); stopMobile?.() }
+      },
+    }))
     const presenceProject = () => typeof route.params.projectId === 'string' ? route.params.projectId : 'default'
     cleanup(startPresence(() => projectBase(base, presenceProject()), window, document, window.shadowDesktop?.presence, fetch,
       report => live.reportPresence?.(presenceProject(), report) ?? false))

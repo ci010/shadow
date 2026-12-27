@@ -19,6 +19,7 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import { physicalSessionId } from './session-identity.ts'
 import { sessionsApiPlugin } from './routes.ts'
+import { SessionReadThrough } from './read-through.ts'
 import { SessionProfileService } from './profile.ts'
 import { createSessionsHandler } from '../vfs/mounts.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -46,6 +47,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     await withTempWorkspace(async root => {
       const store = new Store(join(root, 'sessions')); await store.init()
       const { manager } = fixture(root, store)
+      const readProgress = new SessionReadThrough(':memory:', () => {})
       try {
         await manager.start()
         const dispatcher = new CronDispatcher(manager, async () => assert.fail('not an existing chat'))
@@ -58,7 +60,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         }
         await manager.stop()
         await manager.start()
-        const app = new Hono(); sessionsApiPlugin(manager)(app)
+        const app = new Hono()
+        sessionsApiPlugin(manager, { readProgress, authorizeOwnerDecision: () => true })(app)
         const data = await (await app.request('/api/sessions/summary?scope=navigation')).json()
         const rows = parseSessionSummary(data, 'fixture-project')
         const reads = createReplyReads(() => { throw Error('isolated') })
@@ -71,8 +74,16 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         reads.mark(key, time)
         assert.equal(unread().length, 1)
         assert.notEqual(unread()[0]!.sessionId, first.sessionId)
+        const posted = await app.request(`/api/sessions/${encodeURIComponent(first.sessionId)}/read-through`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ readThrough: time }),
+        })
+        assert.equal(posted.status, 200)
+        const updated = await (await app.request('/api/sessions/summary?scope=navigation')).json()
+        const remote = createReplyReads(() => { throw Error('another device') })
+        const remaining = parseSessionSummary(updated, 'fixture-project').filter(row => remote.unreadAutomationResult(row))
+        assert.deepEqual(remaining.map(row => row.sessionId), [unread()[0]!.sessionId])
         assert.ok(ids.every(id => !manager.getSessionState(id)))
-      } finally { await manager.stop(); store.close() }
+      } finally { readProgress.close(); await manager.stop(); store.close() }
     })
   })
 

@@ -3304,11 +3304,15 @@ Ordinary conversation badges count indexed final replies newer than `readThrough
 Main stores the shared Web owner's furthest observed reply per logical session in
 Project state (`session-read-through.sqlite`), independently of JSONL or SQLite
 session snapshots. The Project-scoped `POST /api/sessions/:key/read-through`
-accepts only a timestamp in that session's bounded `finalReplyTimes` index. A
-forward change invalidates metadata for the existing summary subscribers; it
-is not a completed turn. Renderers coalesce writes, retry temporary failures and
-import only matching local receipts. Fresh automation results remain independent
-local per-run receipts, including failures without an assistant reply.
+accepts only a timestamp in that session's bounded `finalReplyTimes` index for
+ordinary conversations. A fresh scheduled run instead accepts only its settled,
+published `attentionAt`, including a failure or timeout without an assistant
+reply. Each run has a separate logical session ID. A forward change invalidates
+metadata for the existing summary subscribers; it is not a completed turn.
+Renderers scope local receipts by Main, Project and session. Iroh clients use a
+stable peer partition, not the bridge port. They import only matching legacy
+timestamps, coalesce writes and retry temporary failures. They
+flush pending receipts on page hide, foreground restoration and live reconnection.
 
 Notification sounds are owned once by the renderer application, not by individual
 chat panes or Electron business logic. After a user gesture unlocks Web Audio,

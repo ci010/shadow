@@ -11,6 +11,8 @@ export interface InstallationContextV1 {
   mainWorkspace?: boolean
   mode: InstallationMode
   localNodeId: string
+  /** Stable Main partition when the desktop transport uses a temporary bridge. */
+  mainStorageScope?: string
   mainConnection: MainConnectionState
   mainLatencyMs: number | null
   apiBase: string
