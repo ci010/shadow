@@ -31,7 +31,7 @@
       <p v-if="saveFailed" role="alert">{{ t('Could not save the audio preference on this device.') }}</p>
       <details>
         <summary>{{ t('Change audio setup') }}</summary>
-        <p>{{ t('On the Shadow host, follow docs/audio-setup.md for the selected command, then refresh audio status.') }}</p>
+        <p>{{ t('Ask your agent to use the audio-input Skill to set up transcription, then refresh audio status.') }}</p>
         <p>{{ t('Local · configure on this computer') }} <code>project-audio configure</code></p>
         <p>{{ t('Remote · configure an API') }} <code>project-audio configure-remote</code></p>
       </details>

@@ -639,7 +639,7 @@
   "Stop and send": "Stop and send",
   "Local · configure on this computer": "Local · configure on this computer",
   "Remote · configure an API": "Remote · configure an API",
-  "On the Shadow host, follow docs/audio-setup.md for the selected command, then refresh audio status.": "On the Shadow host, follow docs/audio-setup.md for the selected command, then refresh audio status.",
+  "Ask your agent to use the audio-input Skill to set up transcription, then refresh audio status.": "Ask your agent to use the audio-input Skill to set up transcription, then refresh audio status.",
   "Speech output is configured, but transcription still needs setup.": "Speech output is configured, but transcription still needs setup.",
   "Choose where audio is processed. Setup does not record or upload audio.": "Choose where audio is processed. Setup does not record or upload audio.",
   "Change audio setup": "Change audio setup",

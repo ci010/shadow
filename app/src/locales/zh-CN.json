@@ -639,7 +639,7 @@
   "Stop and send": "停止并发送",
   "Local · configure on this computer": "本地 · 在此电脑配置",
   "Remote · configure an API": "远程 · 配置 API",
-  "On the Shadow host, follow docs/audio-setup.md for the selected command, then refresh audio status.": "请在 Shadow 主机上按照 docs/audio-setup.md 执行所选命令，然后刷新音频状态。",
+  "Ask your agent to use the audio-input Skill to set up transcription, then refresh audio status.": "可以让智能体使用 audio-input 技能配置语音转写，完成后刷新音频状态。",
   "Speech output is configured, but transcription still needs setup.": "语音输出已配置，但转写仍需设置。",
   "Choose where audio is processed. Setup does not record or upload audio.": "选择音频处理位置。设置过程不会录音或上传音频。",
   "Change audio setup": "更改音频设置",
