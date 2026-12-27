@@ -55,6 +55,29 @@ test('park preserves the live stream and ordered cursors without handshakes, UI 
   assert.equal(socket.closed, true)
 })
 
+test('a longer park needs live traffic and repeated suspension cannot move its deadline', async t => {
+  const { client, socket, tickets } = await fixture(t)
+  client.suspend(true, 300_000)
+  for (let i = 0; i < 74; i++) {
+    t.mock.timers.tick(4000)
+    socket.receive({ type: 'heartbeat', cursor: 'fixture:0' })
+  }
+  client.suspend(true, 900_000)
+  assert.equal(socket.closed, false)
+  t.mock.timers.tick(4000)
+  assert.equal(socket.closed, true)
+  assert.equal(tickets(), 1)
+})
+
+test('a queued heartbeat cannot rescue an expired heartbeat budget after a freeze', async t => {
+  const { client, socket, tickets } = await fixture(t)
+  client.suspend(true, 900_000)
+  t.mock.timers.setTime(Date.now() + 6000)
+  socket.receive({ type: 'heartbeat', cursor: 'fixture:0' })
+  assert.equal(socket.closed, true)
+  assert.equal(tickets(), 1)
+})
+
 test('repeated warm resumes do not extend the watchdog on a silent socket', async t => {
   const { client, socket, tickets } = await fixture(t)
   for (let i = 0; i < 2; i++) {
@@ -168,11 +191,43 @@ test('a subscription change just before background keeps its ack behind foregrou
   client.suspend(true)
   await rejected
   socket.ack({ added: [{ topic: added, reason: 'initial' }] })
+  // A timely ack must stop its wire timer even while delivery is paused.
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(4000)
+    socket.receive({ type: 'heartbeat', cursor: 'fixture:0' })
+  }
+  assert.equal(socket.sent.length, 2)
   assert.equal(resets, 0)
   assert.equal(socket.closed, false)
   client.resume()
   await next.ready()
   assert.equal(resets, 1)
+  assert.equal(tickets(), 1)
+})
+
+test('a frozen acknowledgement timer cannot extend the pending subscription deadline', async t => {
+  const { client, socket, tickets } = await fixture(t)
+  client.subscribe({ kind: 'resources', projectId: 'p' }, { event() {} })
+  t.mock.timers.tick(0)
+  client.suspend(true, 300_000)
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(4000)
+    socket.receive({ type: 'heartbeat', cursor: 'fixture:0' })
+  }
+  t.mock.timers.setTime(Date.now() + 2001)
+  client.resume()
+  assert.equal(socket.closed, true)
+  assert.equal(tickets(), 1)
+})
+
+test('an unrelated ack cannot cancel a parked subscription deadline', async t => {
+  const { client, socket, tickets } = await fixture(t)
+  client.subscribe({ kind: 'resources', projectId: 'p' }, { event() {} })
+  t.mock.timers.tick(0)
+  client.suspend(true, 300_000)
+  socket.ack({ id: socket.command.id + 1 })
+  t.mock.timers.tick(10_000)
+  assert.equal(socket.closed, true)
   assert.equal(tickets(), 1)
 })
 

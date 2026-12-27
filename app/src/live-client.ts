@@ -54,9 +54,8 @@ export function createLiveClient(base: string, options: {
   const waiters = new Set<Waiter>()
   const socketUrl = () => apiUrl(hostBase(base), '/api/live/ws')
   let suspended = false
-  const parkMs = 30_000
   const parkBytes = 2 * 1024 * 1024
-  let parked: { until: number; frames: string[]; bytes: number; expiry: ReturnType<typeof setTimeout> } | undefined
+  let parked: { until: number; heartbeat: number; frames: string[]; bytes: number; expiry: ReturnType<typeof setTimeout> } | undefined
   let draining = false
   function healthy() {
     return socket && socketOpened && (socket.readyState === undefined || socket.readyState === 1) && socketErrorTimer === undefined
@@ -66,13 +65,33 @@ export function createLiveClient(base: string, options: {
     resetConnection()
     update({ phase: 'idle' })
   }
+  function parkExpired(now: number) {
+    return !parked || !healthy() || now >= parked.until || now - lastFrameAt >= parked.heartbeat ||
+      (pending && acknowledgementTimer !== undefined && now >= pending.until)
+  }
   function bufferFrame(data: unknown) {
-    if (!parked || !healthy() || Date.now() >= parked.until || typeof data !== 'string' ||
+    // A queued frame arriving after a WebView freeze must not revive a stale socket.
+    const now = Date.now()
+    if (!parked || parkExpired(now) ||
+        typeof data !== 'string' ||
         parked.frames.length >= 512 || data.length > parkBytes - parked.bytes) return abandonPark()
     parked.bytes += new TextEncoder().encode(data).byteLength
     if (parked.bytes > parkBytes) return abandonPark()
+    // Going Home can itself issue a subscription change. Its acknowledgement
+    // may arrive on time but cannot be applied until foreground verification.
+    // Stop only the wire deadline; keep the frame and pending state for normal
+    // in-order validation, without invoking subscribers or making requests.
+    if (pending && acknowledgementTimer !== undefined) {
+      try {
+        const frame = JSON.parse(data)
+        if (frame?.type === 'subscribed' && frame.id === pending.id) {
+          clearTimeout(acknowledgementTimer)
+          acknowledgementTimer = undefined
+        }
+      } catch { return abandonPark() }
+    }
     parked.frames.push(data)
-    lastFrameAt = Date.now()
+    lastFrameAt = now
   }
   let ticketDeadline: ReturnType<typeof setTimeout> | undefined
   let ticketRequest: AbortController | undefined
@@ -82,7 +101,7 @@ export function createLiveClient(base: string, options: {
   let supportsProjections = false
   let supportsConversationOpen = false
   let socketPresence = false
-  let pending: { id: number; desired: Set<string>; opening: Map<string, ConversationConsumers>; capabilitiesKnown: boolean; topology: Map<string, number> } | undefined
+  let pending: { until: number; id: number; desired: Set<string>; opening: Map<string, ConversationConsumers>; capabilitiesKnown: boolean; topology: Map<string, number> } | undefined
   let acknowledgementTimer: ReturnType<typeof setTimeout> | undefined
   let rejectedTopics = new Set<string>()
   const topicCursors = new Map<string, string>()
@@ -253,13 +272,14 @@ export function createLiveClient(base: string, options: {
     }
     const projecting = new Set([...subscribers].filter(s => !s.closed && supportsProjections && projectionTopic(s.topic) && (!s.initialized || s.refreshRequested)).map(s => realtimeTopicKey(s.topic)))
     if (!opening.size && !projecting.size && desired.size === acknowledged.size && [...desired].every(key => acknowledged.has(key)) && ready) return
-    pending = { id: ++requestId, desired, opening, capabilitiesKnown: supportsConversationOpen,
+    const ackMs = options.readyTimeoutMs ?? readLiveTimeouts().subscription * 1000
+    pending = { until: Date.now() + ackMs, id: ++requestId, desired, opening, capabilitiesKnown: supportsConversationOpen,
       topology: new Map([...desired].map(key => [key, topicTopology.get(key) ?? 0])),
     }
     acknowledgementTimer = setTimeout(() => {
       if (parked) abandonPark()
       else reconnect({ transport: 'ws', stage: 'subscribe', code: 'timeout' })
-    }, options.readyTimeoutMs ?? readLiveTimeouts().subscription * 1000)
+    }, ackMs)
     try {
       socket.send(JSON.stringify({ type: opening.size ? 'openConversation' : 'subscribe', id: requestId,
         ...(opening.size ? { conversations: selected.filter(topic => opening.has(realtimeTopicKey(topic))) } : {}),
@@ -645,7 +665,7 @@ export function createLiveClient(base: string, options: {
       }
     },
     isLive: () => ready,
-    suspend(keepSocket = false) {
+    suspend(keepSocket = false, parkMs = 30_000) {
       if (disposed) return
       if (suspended) {
         if (!keepSocket) abandonPark()
@@ -656,13 +676,13 @@ export function createLiveClient(base: string, options: {
       for (const waiter of [...waiters]) waiter.reject(new DOMException(t('Live subscription closed'), 'AbortError'))
       // Backgrounding can itself change subscriptions. A previously live
       // socket can buffer that ack in sequence, with its deadline still armed.
-      if (keepSocket && !draining && subscribers.size && ready && healthy()) {
+      if (keepSocket && parkMs > 0 && !draining && subscribers.size && ready && healthy()) {
         clearTimeout(timer)
         clearTimeout(watchdog)
         clearTimeout(stabilityTimer)
         timer = watchdog = stabilityTimer = undefined
         ready = false
-        parked = { until: Date.now() + parkMs, frames: [], bytes: 0, expiry: setTimeout(abandonPark, parkMs) }
+        parked = { until: Date.now() + parkMs, heartbeat: heartbeatMs(), frames: [], bytes: 0, expiry: setTimeout(abandonPark, parkMs) }
         return
       }
       resetConnection()
@@ -671,7 +691,7 @@ export function createLiveClient(base: string, options: {
     resume() {
       if (disposed || !suspended) return
       // Frozen WebViews may resume before an overdue timer can fire.
-      if (parked && (!healthy() || Date.now() >= parked.until || Date.now() - lastFrameAt >= heartbeatMs())) abandonPark()
+      if (parked && parkExpired(Date.now())) abandonPark()
       suspended = false
       if (parked) {
         const { frames, expiry } = parked

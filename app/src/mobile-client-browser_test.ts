@@ -132,6 +132,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await wait(win,'window.__mobile.sockets[0]?.subscribed');
         assert(await win.webContents.executeJavaScript('window.__mobile.stored.includes("synthetic-native-access-token")'));
         assert.equal(await win.webContents.executeJavaScript('Object.values(localStorage).some(value=>value.includes("synthetic-native-access-token"))'),false);
+        assert(await win.webContents.executeJavaScript('!document.querySelector("#mobile-keepalive")'));
         // The diagnostics action remains available without an active failure notice.
         await win.webContents.executeJavaScript('document.querySelector(".mobile-menu-trigger").click()');
         await wait(win,'!!document.querySelector(".mobile-preferences-toggle")');
@@ -175,6 +176,10 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         assert(await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-panel").scrollWidth <= document.querySelector(".mobile-preferences-panel").clientWidth'));
         await wait(win,'document.body.innerText.includes("Iroh · Direct")');
         assert(!await win.webContents.executeJavaScript('document.body.innerText.includes("LAN HTTP")'));
+        assert.deepEqual(await win.webContents.executeJavaScript('Array.from(document.querySelector("#mobile-keepalive").options,o=>Number(o.value))'),[0,30000,60000,300000,900000]);
+        assert.equal(await win.webContents.executeJavaScript('document.querySelector("#mobile-keepalive").value'), '300000');
+        const setLimit=ms=>win.webContents.executeJavaScript('var el=document.querySelector("#mobile-keepalive");el.value='+ms+';el.dispatchEvent(new Event("change"));localStorage.getItem("shadow.mobile.iroh.keepAliveMs")');
+        assert.equal(await setLimit(900000),'900000');
         // Ordinary Iroh resume retains both the live subscription and the workbench,
         // but neither the hidden chat nor its teleports may be used while unverified.
         await wait(win,'!!document.querySelector(".reference-composer")');
@@ -185,15 +190,23 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
           m.editor=document.querySelector('.reference-composer');
           m.editor.textContent='unsent mobile draft';m.editor.dispatchEvent(new Event('input',{bubbles:true}));
           m.ticketCount=m.tickets.length;
-          m.deferCheck=true;m.state({isActive:false});m.state({isActive:true});
+          m.deferCheck=true;m.state({isActive:false});
+          m.cover=document.querySelector('.mobile-resume');m.state({isActive:true});
         \`);
         await wait(win,'typeof window.__mobile.verify==="function"');
         assert(await win.webContents.executeJavaScript('window.__mobile.root.inert && getComputedStyle(window.__mobile.root).visibility==="hidden" && document.body.hasAttribute("data-mobile-chat-suspended")'));
+        await wait(win,'window.__mobile.cover?.isConnected && getComputedStyle(window.__mobile.cover.querySelector("span")).opacity==="1"');
+        assert(await win.webContents.executeJavaScript('!document.querySelector(".mobile-auth-shell") && window.__mobile.cover.offsetHeight===innerHeight && !document.body.innerText.includes("unsent mobile draft") && document.elementFromPoint(100,100).closest(".mobile-resume")!==null'));
         assert(await win.webContents.executeJavaScript('!window.__mobile.sockets[2].closed && window.__mobile.shell.isConnected'));
         await win.webContents.executeJavaScript('window.__mobile.deferCheck=false;window.__mobile.verify()');
         await wait(win,'!window.__mobile.root.inert && !document.body.hasAttribute("data-mobile-chat-suspended")');
         assert(await win.webContents.executeJavaScript('window.__mobile.shell.isConnected && window.__mobile.editor.isConnected && window.__mobile.editor.textContent==="unsent mobile draft"'));
         assert(await win.webContents.executeJavaScript('window.__mobile.tickets.length===window.__mobile.ticketCount && !window.__mobile.sockets[2].closed'));
+        assert(await win.webContents.executeJavaScript('!window.__mobile.cover.isConnected'));
+        assert.equal(await setLimit(0),'0');
+        assert(await win.webContents.executeJavaScript('!window.__mobile.sockets[2].closed'));
+        await win.webContents.executeJavaScript('window.__mobile.state({isActive:false})');
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets[2].closed && !!document.querySelector(".mobile-resume")'));
         await win.webContents.executeJavaScript('window.__mobile.offline=true;window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
         await wait(win,'document.body.innerText.includes("Retrying the encrypted connection automatically")');
         assert(await win.webContents.executeJavaScript('window.__mobile.root.inert && window.__mobile.shell.isConnected && window.__mobile.sockets[2].closed'));

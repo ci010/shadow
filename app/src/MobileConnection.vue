@@ -8,6 +8,14 @@
         <p v-else>{{ session.origin.value }}</p>
         <p v-if="!session.path.value && session.origin.value.startsWith('http:')" role="alert">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
         <p>{{ t('Sessions and tasks run on Main, not this device.') }}</p>
+        <template v-if="session.credentials()?.target">
+          <label for="mobile-keepalive">{{ t('Background connection limit') }}</label>
+          <select id="mobile-keepalive" :value="keepAliveMs" aria-describedby="mobile-keepalive-help"
+            @change="setKeepAliveMs(Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="{ ms, label } in keepAliveChoices" :key="ms" :value="ms">{{ t(label) }}</option>
+          </select>
+          <p id="mobile-keepalive-help" class="hint">{{ t('Applies next time this app goes into the background. The system may close the connection sooner.') }}</p>
+        </template>
         <p v-if="session.resourceError.value" role="alert">{{ session.resourceError.value }}</p>
         <div class="connection-actions">
           <button @click="session.refresh()">{{ t('Retry connection') }}</button>
@@ -16,6 +24,13 @@
       </div>
     </details>
   </section>
+  <!-- Keep one opaque, content-free surface from pause through verification. -->
+  <main v-else-if="session.preserveChat.value && session.credentials()?.target && !session.retrying.value &&
+    (session.view.value === 'paused' || session.view.value === 'loading')" class="mobile-resume">
+    <div class="resume-header">Shadow</div>
+    <div role="status"><span v-if="session.view.value === 'loading'">{{ t('Checking the secure connection…') }}</span></div>
+    <div class="resume-footer" aria-hidden="true" />
+  </main>
   <main v-else class="mobile-auth-shell">
     <section class="mobile-auth-panel" aria-labelledby="mobile-auth-title" :aria-busy="session.busy.value">
       <LanguageSelector />
@@ -47,6 +62,7 @@
 import { t } from './i18n.ts'
 import { ref, watch } from 'vue'
 import { clearClientDiagnostics } from './client-diagnostics.ts'
+import { keepAliveChoices, keepAliveMs, setKeepAliveMs } from './mobile-keepalive.ts'
 import { phonePathLabel } from './mobile-iroh.ts'
 import { parsePhonePairing } from './mobile-pairing.ts'
 import type { MobileSession } from './mobile-client.ts'
@@ -70,6 +86,13 @@ async function pair() {
 </script>
 
 <style scoped>
+.mobile-resume { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--c-bg-card); color: var(--c-text); }
+.resume-header { padding: calc(env(safe-area-inset-top) + 14px) 16px 14px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--c-border-soft); }
+.mobile-resume [role=status] { flex: 1; display: grid; place-items: center; font-size: 14px; color: var(--c-text-muted); }
+.mobile-resume span { animation: reveal-status 0s 800ms backwards; }
+@keyframes reveal-status { from { opacity: 0; } to { opacity: 1; } }
+.resume-footer { margin: 12px 12px calc(env(safe-area-inset-bottom) + 12px); height: 48px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); }
+select { width: 100%; min-height: 48px; margin: 6px 0; padding: 0 10px; border: 1px solid var(--c-border-soft); background: var(--c-bg-input); color: var(--c-text); font-size: 16px; }
 .mobile-auth-shell { min-height: 100dvh; display: grid; place-items: center; padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: var(--c-bg-soft); color: var(--c-text); }
 .mobile-auth-panel { width: min(440px, 100%); padding: 24px; border: 1px solid var(--c-border); background: var(--c-bg-card); }
 .mobile-auth-panel > .language-selector { margin-bottom: 20px; }

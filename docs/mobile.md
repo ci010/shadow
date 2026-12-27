@@ -248,11 +248,17 @@ Pasted secrets are cleared on submission and are never placed in URLs or browser
 
 On Android over Iroh, switching apps keeps the workbench, scroll position and
 unsent draft **in memory**, hidden and inert. New Main requests, presence and
-resource renewals pause. For up to 30 seconds a healthy, fully subscribed
-WebSocket can be retained with a bounded queue. No background reconnect or
-foreground service is started. Returning rechecks the pinned phone and Main
-session before showing the workbench or delivering buffered events. A lost or
-expired socket or a full queue triggers a fresh subscription after verification;
+resource renewals pause. Under **Settings → Main connection → Background
+connection limit**, choose immediate disconnect, 30 seconds, 1 minute, 5 minutes
+(default), or 15 minutes. The choice is local to the phone and applies next time
+it goes into the background. This is a maximum for retaining a healthy, subscribed
+WebSocket with a bounded queue, not a guarantee that Android will keep it alive.
+It does not change the subscription confirmation timeout or force the underlying
+Iroh endpoint to stop. No background reconnect of the workbench or foreground
+service is started. A content-free cover stays in place while the app rechecks
+the pinned phone and Main session, before showing the workbench or delivering
+buffered events. A lost or expired socket or a full queue triggers a fresh
+subscription after verification;
 no pending write is replayed. A temporary outage keeps the draft hidden during
 retry. Revocation, changed identity, a replaced bridge port or Android killing
 the process can discard the in-memory view.

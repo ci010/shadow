@@ -9,6 +9,7 @@ import router from './router.ts'
 import { createInstallationContextProvider } from './composables/useInstallationContext.ts'
 import { createMobileClientContext } from './installation-context.ts'
 import { createMobileSession, createMobileFetch, mobileBootTarget, mobileSessionKey, type CredentialStore } from './mobile-client.ts'
+import { keepAliveMs } from './mobile-keepalive.ts'
 import { createLiveClient } from './live-client.ts'
 import { createLiveClientPool, liveTransportKey } from './stores/live.ts'
 import { installMobileCaptureRestriction } from './io/mobile-policy.ts'
@@ -69,7 +70,7 @@ export async function startMobileClient() {
         return current?.accessToken === accessToken && (current.appOrigin ?? current.origin) === appOrigin &&
           (session.view.value !== 'connected' || current.origin === origin)
       },
-      suspend: (keepSocket: boolean) => client?.suspend(keepSocket),
+      suspend: (keepSocket: boolean) => client?.suspend(keepSocket, keepAliveMs.value),
       resume: () => client?.resume(),
       unmount: () => app.unmount(),
     }
@@ -92,7 +93,7 @@ export async function startMobileClient() {
     connection = createApp(MobileConnection, { session })
     connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
   }
-  const stopView = watch(session.view, (view, _, cleanup) => {
+  const stopView = watch(session.view, view => {
     const connected = view === 'connected'
     if (chat && (!chat.matches() || (!connected && !session.preserveChat.value))) {
       chat.unmount(); chat = undefined
@@ -115,15 +116,6 @@ export async function startMobileClient() {
       return
     }
     chat?.suspend(warm && (view === 'paused' || view === 'loading'))
-    if (warm && !connection) {
-      if (view === 'paused') return
-      if (view === 'loading') {
-        // Avoid flashing the pairing screen for a one-round-trip check.
-        const timer = setTimeout(showConnection, 400)
-        cleanup(() => clearTimeout(timer))
-        return
-      }
-    }
     showConnection()
   }, { immediate: true, flush: 'sync' })
   window.addEventListener('online', session.online)
