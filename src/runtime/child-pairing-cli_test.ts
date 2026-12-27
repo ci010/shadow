@@ -213,3 +213,24 @@ test('explicit re-pair requires the original credential and a fresh pending resp
   assert.equal(await readFile(join(f.dataDir, 'credentials', 'device-credential.v1.json'), 'utf8'), original)
   assert.deepEqual(output, ['{"version":1,"state":"pending"}\n'])
 })
+
+test('Iroh CLI validates transport, invitation, Main, offer and PIN before provisioning', async t => {
+  const f = await fixture(t)
+  const base = { offerId: 'offer-1', pin: '123456', displayName: 'Child' }
+  const endpointId = 'ab'.repeat(32)
+  const irohInvitation = 'shadow-child:v2:' + Buffer.from(JSON.stringify({ ...{ version: 2, offerId: base.offerId, pin: base.pin },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), transport: { kind: 'iroh', endpointId, addresses: ['127.0.0.1:1234'] } })).toString('base64url')
+  const attempt = (value: object) => runChildPairingCli(['--config', f.configPath], (async function* () { yield JSON.stringify(value) })(),
+    () => assert.fail('unexpected pairing output'), { keyStore: f.keyStore })
+  await assert.rejects(attempt({ ...base, irohInvitation }), /transport/)
+  const config = { version: 1, mode: 'child', dataDir: f.dataDir, localNodeId: 'child', mainEndpoint: `iroh://${endpointId}` }
+  await writeFile(f.configPath, JSON.stringify(config))
+  await assert.rejects(attempt(base), /transport/)
+  await assert.rejects(attempt({ ...base, irohInvitation, offerId: 'different' }), /does not match/)
+  await assert.rejects(attempt({ ...base, irohInvitation, pin: '111111' }), /does not match/)
+  await assert.rejects(attempt({ ...base, irohInvitation: irohInvitation.padEnd(4097, 'a') }), /invalid/)
+  await assert.rejects(attempt({ ...base, irohInvitation: irohInvitation.padEnd(4096, '*') }), /Invalid Iroh/)
+  await writeFile(f.configPath, JSON.stringify({ ...config, mainEndpoint: `iroh://${'ff'.repeat(32)}` }))
+  await assert.rejects(attempt({ ...base, irohInvitation }), /does not match/)
+  assert.equal(f.keys.size, 0)
+})

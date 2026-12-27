@@ -41,3 +41,28 @@ test('unsupported invitation fields cannot silently become device-only invitatio
     assert.throws(() => decodeChildInvitation(encoded, now), /Invalid Child invitation/)
   }
 })
+
+const lan = { kind: 'iroh', endpointId: 'a'.repeat(64), addresses: ['192.168.1.12:4321'] }
+const remote = { kind: 'iroh', endpointId: lan.endpointId, relayUrl: 'https://relay.example.com', admissionTicket: 'A'.repeat(43) }
+function envelope(transport: object) {
+  return 'shadow-child:v2:' + Buffer.from(JSON.stringify({ ...invitation, version: 2, transport })).toString('base64url')
+}
+
+test('encrypted invitations expose the Main identity, not the admission ticket', () => {
+  for (const transport of [lan, remote, { ...lan, ...remote }]) {
+    assert.deepEqual(decodeChildInvitation(envelope(transport), now), {
+      ...invitation, version: 2, endpoint: `iroh://${lan.endpointId}`, relayUrl: 'relayUrl' in transport ? remote.relayUrl : undefined,
+    })
+  }
+  assert.throws(() => decodeChildInvitation(envelope(lan), Date.parse(invitation.expiresAt)), /expired/)
+})
+
+test('encrypted invitations reject invalid targets, relay credentials, malformed envelopes and unknown fields', () => {
+  for (const transport of [
+    { ...lan, addresses: [] }, { ...lan, addresses: ['8.8.8.8:80'] }, { ...lan, addresses: ['10.0.0.1:65536'] },
+    { ...lan, endpointId: lan.endpointId.toUpperCase() }, { ...lan, adminToken: 'secret' }, { ...lan, relayUrl: remote.relayUrl },
+    { ...lan, admissionTicket: remote.admissionTicket }, { ...remote, admissionTicket: 'secret' },
+    { ...remote, relayUrl: 'https://user:secret@relay.example.com' }, { ...remote, relayUrl: 'http://relay.example.com' },
+  ]) assert.throws(() => decodeChildInvitation(envelope(transport), now), /Invalid Child invitation/)
+  assert.throws(() => decodeChildInvitation(envelope(lan) + '=', now), /Invalid Child invitation/)
+})

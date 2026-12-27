@@ -11,8 +11,9 @@
         <p>{{ t('Your setup is still saved.') }}</p>
         <code v-if="error" class="workspace-error">{{ error }}</code>
         <template v-if="confirming">
-          <p>{{ t('If this execution node is still approved, ask the Main administrator to revoke it in Device management first. Then paste a new invitation from the same Main.') }}</p>
-          <p>{{ t('Restarting stops Child and may interrupt running tasks. Your device identity and folders stay the same. Main must approve the new request.') }}</p>
+          <p>{{ t('For an encrypted connection, paste a new invitation from the same Main after restarting. If this device is still approved, it can update its route without another approval.') }}</p>
+          <p>{{ t('For a saved HTTP or HTTPS connection, pair again using the same Main address and protocol. If the device is still approved, ask Main to revoke it in Device management first, then approve the new request.') }}</p>
+          <p>{{ t('Restarting stops Child and may interrupt running tasks. Your device identity and folders stay the same.') }}</p>
           <p>{{ t('If automatic restart is unavailable in a development launch, reopen Shadow manually after it closes.') }}</p>
           <p v-if="restartFailed" role="alert">{{ t('Could not restart Child for pairing. Close and reopen Shadow to try again.') }}</p>
           <div class="workspace-actions">

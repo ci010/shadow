@@ -35,8 +35,15 @@ export function createChildWorkspaceConnection(apiBase: string, options: {
       timer = schedule(() => { timer = undefined; void refresh() }, 30_000)
     }
   }
+  let retryOnFailure = false
   const stopHost = options.observeHost?.(apiBase, status => {
+    const becameLive = phase !== 'live' && status.phase === 'live'
     phase = status.phase
+    // observeHost reports its current status synchronously, before Vue mounts.
+    if (becameLive && attempted && !disposed && !page?.hidden) {
+      if (running) retryOnFailure = true
+      else if (!available.value) { void refresh(); return }
+    }
     scheduleFallback()
   })
   async function refresh() {
@@ -77,7 +84,11 @@ export function createChildWorkspaceConnection(apiBase: string, options: {
     } catch { if (!disposed) { available.value = false; error.value = 'main_workspace_connection_failed' } }
     finally {
       running = false
-      if (!disposed) { checking.value = false; scheduleFallback() }
+      // A live edge can precede settlement of the old probe. Never overlap it.
+      const retry = retryOnFailure && phase === 'live' && !available.value
+      retryOnFailure = false
+      if (retry && !disposed && !page?.hidden) void refresh()
+      else if (!disposed) { checking.value = false; scheduleFallback() }
     }
   }
   const visibilityChanged = () => {

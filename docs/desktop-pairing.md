@@ -15,15 +15,25 @@ first and verify that only your own trusted devices remain approved. Generate
 fresh device invitations for unfinished account-based invitations. Existing
 account data is left on disk but is no longer read.
 
+## Encrypted or legacy transport?
+
+For a new computer, see [encrypted Iroh setup](iroh.md). Enable encrypted
+connections in **Settings → Nodes**; a private LAN needs no server. A private
+relay is optional for use across networks. The address/port and explicit
+cleartext steps below apply to **Legacy HTTP connection**, not Iroh. The two
+listeners can coexist. An existing HTTP(S) Child can [upgrade explicitly](iroh.md#explicitly-upgrade-an-existing-https-child)
+without deleting its identity or workdirs.
+
 ## Main workspace on Child
 
 After Main approves the request, Child opens Main's projects,
 conversations and shared workspace without a second invitation or login. The
 packaged Child uses its bundled renderer; development uses its local Vite
-renderer. Both send workspace HTTP and the shared realtime WebSocket directly
-to the paired Main address. Execution stays on its separate authenticated
-connection. Neither the Child sidecar nor its Micro Apps starts a loopback HTTP
-listener. Local status uses scoped IPC; application files, previews and uploads
+renderer. For HTTP(S), both send workspace HTTP and the shared realtime WebSocket
+directly to the paired Main address. For Iroh the Child sidecar binds an ephemeral
+loopback bridge to that Main only. Execution keeps its own authenticated channel;
+Iroh multiplexes the channels on one encrypted connection. The bridge does not
+serve a separate app. Local status uses scoped IPC; application files, previews and uploads
 still refer to Main's workspace, not Child's home. If the paired endpoint has a
 reverse-proxy path prefix, previews and their assets and release requests use
 that same prefix.
@@ -32,9 +42,8 @@ The Child obtains a revocable device workspace grant with its existing protected
 signing key. This grant never enters Vue. An approved Child desktop can create
 a device invitation, but only Main can approve, reject or revoke devices, change
 Main's network settings or manage phone access. A paired Child has access to the
-owner's workspace, not a separate account. Disable device
-networking to suspend all paired workspace grants and connections, or revoke a
-single device. Ordinary Main desktop access remains on the same gateway.
+owner's workspace, not a separate account. Disable both transports to suspend
+all paired workspace grants and connections, or revoke a single device. Ordinary Main desktop access remains on the same gateway.
 
 Saved Child profiles, paired endpoints and credential references continue to
 work; any legacy Child launch port is ignored. Upgrade both ends together. If
@@ -104,9 +113,10 @@ Commands run with the Child user's OS permissions. Workdir routing and file
 checks are not an OS sandbox, and this flow does not add per-command approval
 prompts.
 
-Before any credential reference is saved, a failed attempt can correct the
-endpoint, HTTP opt-in and shared work folder while retaining the same node
-identity, protected key and home. The PIN clears after each attempt. A saved
+Before a credential reference or an Iroh route has been saved, a failed attempt
+can correct the endpoint, HTTP opt-in and shared work folder while retaining
+the same node identity, protected key and home. A submitted Iroh request pins
+its Main even if the response was lost; retry with an invitation from that Main. The PIN clears after each attempt. A saved
 pairing or pending reference pins the endpoint/scope; retry resumes it rather
 than silently pairing a different Main.
 

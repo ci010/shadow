@@ -39,6 +39,18 @@ test('bootstrap config normalizes valid Main and Child values', () => {
   )
 })
 
+test('Iroh endpoints have one canonical spelling and cannot enable insecure transport', () => {
+  const id = 'ab'.repeat(32)
+  const config = { version: 1, mode: 'child', dataDir: './state', localNodeId: 'child-node',
+    mainEndpoint: `iroh://${id}`, allowInsecureLocalTransport: false }
+  assertEquals(parseBootstrapConfigV1(config), config)
+  for (const mainEndpoint of [`iroh://${id}/`, `iroh://${id}:1`, `iroh://${id.toUpperCase()}`, `IROH://${id}`,
+    `iroh://${id} `, ` iroh://${id}`, `iroh://${id}\n`, `iroh://${id}?`, `iroh://${id.slice(1)}`]) {
+    assertThrows(() => parseBootstrapConfigV1({ ...config, mainEndpoint }))
+  }
+  assertThrows(() => parseBootstrapConfigV1({ ...config, allowInsecureLocalTransport: true }))
+})
+
 test('insecure local transport is an explicit Child-only setting', () => {
   assertEquals(
     parseBootstrapConfigV1({

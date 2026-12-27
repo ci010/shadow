@@ -1,3 +1,5 @@
+import { isIrohHex } from './contracts.ts'
+import { encodeBase64Url, irohBindingPayload } from './device-challenge.ts'
 import type { DeviceCredentialReferenceStore } from './device-credential-reference-store.ts'
 import {
   type DeviceCredentialReferenceV1,
@@ -19,6 +21,7 @@ export interface PinPairingClientOptions {
   readonly credentialProvider: ProtectedEd25519DeviceCredentialProvider
   readonly referenceStore: DeviceCredentialReferenceStore
   readonly fetchPairing?: PairingFetch
+  readonly irohEndpointId?: string
   readonly idFactory?: () => string
   readonly allowInsecureHttp?: boolean
   readonly signal?: AbortSignal
@@ -33,6 +36,10 @@ export interface PinPairingClientResult {
 export async function presentPinPairing(
   options: PinPairingClientOptions,
 ): Promise<PinPairingClientResult> {
+  const { irohEndpointId, fetchPairing } = options
+  if (irohEndpointId !== undefined && (!isIrohHex(irohEndpointId) || !fetchPairing)) {
+    throw new TypeError('Iroh pairing requires a valid endpoint identity and transport')
+  }
   const url = pairingUrl(options.endpoint, options.allowInsecureHttp ?? false)
   const signal = options.signal ?? new AbortController().signal
   const idFactory = options.idFactory ?? (() => crypto.randomUUID())
@@ -40,16 +47,34 @@ export async function presentPinPairing(
   const pendingId = idFactory()
   const credentialId = options.existingReference?.credentialId ?? idFactory()
   const keyId = options.existingReference?.keyId ?? `device-key-${deviceId}`
-  if (options.existingReference) {
-    await options.credentialProvider.resolve(options.existingReference, { endpoint: options.endpoint, localNodeId: options.localNodeId, signal })
-    if (options.existingReference.nodeId !== options.localNodeId) throw new TypeError('Saved credential does not match this node')
+  const context = { endpoint: options.endpoint, localNodeId: options.localNodeId, signal }
+  const existing = options.existingReference && await options.credentialProvider.resolve(options.existingReference, context)
+  if (options.existingReference && options.existingReference.nodeId !== options.localNodeId) {
+    throw new TypeError('Saved credential does not match this node')
   }
   const identity = await options.credentialProvider.loadOrCreateKey(keyId, signal)
   signal.throwIfAborted()
 
-  const response = await (options.fetchPairing ?? fetch)(url, {
+  const reference: DeviceCredentialReferenceV1 = {
+    version: 1,
+    kind: 'protected-device-credential',
+    providerId: identity.providerId,
+    keyId: identity.keyId,
+    deviceId,
+    nodeId: options.localNodeId,
+    credentialId,
+    deviceIdentityFingerprint: identity.deviceIdentityFingerprint,
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (irohEndpointId !== undefined) {
+    const { proof } = existing ?? await options.credentialProvider.resolve(reference, context)
+    const payload = irohBindingPayload(options.offerId, deviceId, options.localNodeId, credentialId, irohEndpointId)
+    headers['X-Shadow-Iroh-Binding'] = encodeBase64Url(await proof.sign(payload))
+    signal.throwIfAborted()
+  }
+  const response = await (fetchPairing ?? fetch)(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       version: 1,
       offerId: options.offerId,
@@ -68,16 +93,6 @@ export async function presentPinPairing(
     throw new Error(`Main pairing request failed with status ${response.status}`)
   }
   const pending = parsePending(await response.json(), pendingId)
-  const reference: DeviceCredentialReferenceV1 = {
-    version: 1,
-    kind: 'protected-device-credential',
-    providerId: identity.providerId,
-    keyId: identity.keyId,
-    deviceId,
-    nodeId: options.localNodeId,
-    credentialId,
-    deviceIdentityFingerprint: identity.deviceIdentityFingerprint,
-  }
   await options.referenceStore.save(reference)
   return { ...pending, reference: structuredClone(reference) }
 }

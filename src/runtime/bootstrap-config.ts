@@ -87,7 +87,10 @@ export function parseBootstrapConfigV1(input: unknown): BootstrapConfigV1 {
   if (mode === 'child') {
     const rawEndpoint = readNonEmptyString(input, 'mainEndpoint', issues)
     if (rawEndpoint !== undefined) {
-      mainEndpoint = normalizeMainEndpoint(rawEndpoint, issues)
+      if (isIrohMainEndpoint(input.mainEndpoint)) {
+        mainEndpoint = rawEndpoint
+        if (input.allowInsecureLocalTransport === true) issues.push('Iroh does not allow insecure local transport')
+      } else mainEndpoint = normalizeMainEndpoint(rawEndpoint, issues)
     }
     if (
       input.allowInsecureLocalTransport !== undefined &&
@@ -110,9 +113,8 @@ export function parseBootstrapConfigV1(input: unknown): BootstrapConfigV1 {
       ...base,
       mode,
       mainEndpoint,
-      ...(typeof input.allowInsecureLocalTransport !== 'boolean' ? {} : {
-        allowInsecureLocalTransport: input.allowInsecureLocalTransport,
-      }),
+      ...(isIrohMainEndpoint(mainEndpoint) ? { allowInsecureLocalTransport: false } :
+        typeof input.allowInsecureLocalTransport === 'boolean' ? { allowInsecureLocalTransport: input.allowInsecureLocalTransport } : {}),
       ...(workdirs === undefined ? {} : { workdirs }),
       ...(typeof input.allowDeviceHome === 'boolean' ? { allowDeviceHome: input.allowDeviceHome } : {}),
     }
@@ -199,6 +201,10 @@ function readNonEmptyString(
     return undefined
   }
   return value.trim()
+}
+
+export function isIrohMainEndpoint(value: unknown): boolean {
+  return typeof value === 'string' && /^iroh:\/\/[a-f0-9]{64}$/.test(value)
 }
 
 function normalizeMainEndpoint(

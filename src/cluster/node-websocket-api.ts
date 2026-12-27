@@ -33,6 +33,8 @@ export interface MainNodeSession {
   run(): Promise<void>
   close(info: DuplexCloseInfo): Promise<void>
   readonly state?: string
+  sendHeartbeat?(): void
+  checkLiveness?(): Promise<boolean>
   hasAdvertisedNodeSupport?(): boolean
   hasAdvertisedWorkdir?(workdirId: string): boolean
   supportsExecutionProtocol?(): boolean
@@ -42,6 +44,7 @@ export interface MainNodeSession {
 
 export interface NodeWebSocketApiOptions {
   readonly acceptsConnection?: (() => boolean) | undefined
+  readonly isIroh?: ((request: Request) => boolean) | undefined
   readonly registry: InMemoryPairingNodeRegistry
   readonly localHello: VersionHelloV1
   readonly authorizeUpgrade: (
@@ -64,7 +67,7 @@ export interface NodeWebSocketApi extends RemoteNodeJobDispatcher {
   hasAdvertisedWorkdir(nodeId: string, workdirId: string): boolean
   supportsExecutionProtocol(nodeId: string): boolean
   closeNode(nodeId: string, reason: string): Promise<void>
-  disconnectAll(reason: string): Promise<void>
+  disconnectAll(reason: string, transport?: 'legacy' | 'iroh'): Promise<void>
   closeAll(reason?: string): Promise<void>
 }
 
@@ -78,6 +81,7 @@ export function createNodeWebSocketApi(
   options: NodeWebSocketApiOptions,
 ): NodeWebSocketApi {
   const sessions = new Map<MainNodeSession, string>()
+  const encryptedSessions = new WeakSet<MainNodeSession>()
   const sessionsByNode = new Map<string, MainNodeSession>()
   const jobs = new Map<string, {
     readonly nodeId: string
@@ -146,7 +150,18 @@ export function createNodeWebSocketApi(
             clean: true,
           })
         }
+        // An idle execution stream is independent of the workbench's live WS.
+        // Do not impose new heartbeat requirements on older HTTP peers.
+        const encrypted = options.isIroh?.(context.req.raw) === true
+        if (encrypted) encryptedSessions.add(session)
+        const timer = encrypted ? setInterval(() => {
+          if (session.state !== 'authenticated' || !session.checkLiveness) return
+          void session.checkLiveness().then(alive => {
+            if (alive && session.state === 'authenticated') session.sendHeartbeat?.()
+          }).catch(() => session.close(shutdownCloseInfo('Device heartbeat failed'))).catch(() => {})
+        }, 15_000).unref() : undefined
         void session.run().catch(() => {}).finally(() => {
+          clearInterval(timer)
           sessions.delete(session)
           if (sessionsByNode.get(nodeId) === session) {
             sessionsByNode.delete(nodeId)
@@ -200,9 +215,11 @@ export function createNodeWebSocketApi(
         await session.close({ code: 'revoked', reason, clean: true })
       }))
     },
-    async disconnectAll(reason): Promise<void> {
-      sessionsByNode.clear()
-      await Promise.all([...sessions.keys()].map(session => {
+    async disconnectAll(reason, transport): Promise<void> {
+      // A migrated node may have either kind of session. Use the verified socket, not its registry profile.
+      await Promise.all([...sessions].map(([session, nodeId]) => {
+        if (transport && (transport === 'iroh') !== encryptedSessions.has(session)) return
+        if (sessionsByNode.get(nodeId) === session) sessionsByNode.delete(nodeId)
         disconnectSessionJobs(session, reason)
         return session.close(shutdownCloseInfo(reason))
       }))

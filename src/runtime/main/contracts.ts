@@ -12,6 +12,11 @@ export interface MainRuntimeOptions {
   readonly localNodeId?: string
   readonly configPath?: string
   readonly clusterSnapshotPath?: string
+  /** Embedded/test hosts may supply an isolated key store and a specific private interface. */
+  readonly iroh?: {
+    readonly keyStore?: import('../../cluster/device-credentials.ts').ProtectedDeviceKeyStore
+    readonly host?: string
+  }
   readonly gateway?: {
     readonly port?: number
     readonly host?: string

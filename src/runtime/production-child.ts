@@ -11,7 +11,6 @@ import { assertExecutionSupported } from '../execution/workdir-contracts.ts'
 import { RemoteLayerFSService } from '../execution/layerfs/remote-service.ts'
 import { RemoteLayerFSRuntimes } from '../execution/layerfs/remote-runtime.ts'
 import { LAYERFS_REMOTE_OPERATION, LAYERFS_REMOTE_FEATURE } from '../execution/layerfs/remote-contract.ts'
-import { DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE } from '../cluster/direct-device-ui.ts'
 import { ProcessManager } from '../execution/processes/manager.ts'
 import {
   createNodeProcessProbeHandler,
@@ -21,7 +20,7 @@ import {
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ManagedChildWorkdirs } from '../execution/managed-child-workdirs.ts'
-import { requestDeviceChallengeProtocol } from '../cluster/device-challenge-client.ts'
+import { requestDeviceChallengeProtocol, requestDeviceUiGrant } from '../cluster/device-challenge-client.ts'
 import { AtomicDeviceCredentialReferenceStore } from '../cluster/device-credential-reference-store.ts'
 import {
   ProtectedEd25519DeviceCredentialProvider,
@@ -33,7 +32,10 @@ import type { ExecutionSupport } from '../cluster/contracts.ts'
 import type { NodeWebSocketFactory } from '../cluster/websocket-node-transport.ts'
 import { LocalExecutor } from '../execution/local-executor.ts'
 import { JournaledShellExecutor, ShellJournal } from '../execution/shell-journal.ts'
-import type { ChildBootstrapConfigV1 } from './bootstrap-config.ts'
+import { hasMatchingChildBinding, openChildBridge } from '../network/iroh/child.ts'
+import { matchesLegacyUpgrade, pairingScopeEndpoint } from '../cluster/iroh-upgrade.ts'
+import { isIrohMainEndpoint, type ChildBootstrapConfigV1 } from './bootstrap-config.ts'
+import { effectiveChildConfig } from './child-cutover.ts'
 import { ChildMainConnector } from './child-main-connector.ts'
 import {
   type ChildRuntimeHandle,
@@ -73,6 +75,8 @@ export async function startProductionChildRuntime(
   const validation = validateDeviceCredentialReferenceV1(referenceValue)
   if (!validation.success) throw new TypeError(validation.errors.join('; '))
   const reference = validation.value
+  const bootstrapEndpoint = config.mainEndpoint
+  config = await effectiveChildConfig(config, paths.dataDir, reference)
   const keyStore = options.keyStore ??
     createPlatformDeviceKeyStore(paths.dataDir)
   const credentialProvider = new ProtectedEd25519DeviceCredentialProvider(
@@ -97,8 +101,9 @@ export async function startProductionChildRuntime(
     },
   })
   // Re-pairing must not advertise a previous Main's managed workdirs.
+  const scopeEndpoint = await pairingScopeEndpoint(paths.dataDir, config.localNodeId, reference.credentialId, bootstrapEndpoint)
   const pairingScope = createHash('sha256').update(JSON.stringify([
-    new URL(config.mainEndpoint).href, reference.credentialId,
+    new URL(scopeEndpoint).href, reference.credentialId,
   ])).digest('hex')
   const mcpConfig = await readChildMcpConfig(join(paths.dataDir, 'child-mcp.json'))
   const registeredWorkdirs = config.workdirs ?? []
@@ -203,6 +208,8 @@ export async function startProductionChildRuntime(
     },
     request => journal.processResultPath(request),
   ), journal)
+  let bridge: Awaited<ReturnType<typeof openChildBridge>> | undefined
+  const apiBase = () => bridge?.apiBase ?? config.mainEndpoint
   const validateCredential = async (signal: AbortSignal): Promise<void> => {
     await resolveDeviceCredentialForConnect(
       credentialProvider,
@@ -213,6 +220,11 @@ export async function startProductionChildRuntime(
         signal,
       },
     )
+    const child = { ...config, dataDir: paths.dataDir, keyStore }
+    if (isIrohMainEndpoint(config.mainEndpoint)) bridge = await openChildBridge(child, signal, { supervised: true })
+    else if (!await matchesLegacyUpgrade(paths.dataDir, config.localNodeId, reference.credentialId, config.mainEndpoint)) {
+      await hasMatchingChildBinding(child)
+    }
   }
   const connector = new ChildMainConnector({
     localHello: {
@@ -231,11 +243,14 @@ export async function startProductionChildRuntime(
     workdirs: () => workdirs.workdirs,
     webSocketFactory: options.webSocketFactory,
     authenticationProtocol: async ({ endpoint, authentication, signal }) => {
+      // Discovery has its own deadline. Start the challenge budget only once
+      // the pinned transport is available, not while Main is restarting.
+      await bridge?.connect()
       const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
       const credential = await resolveDeviceCredentialForConnect(
         credentialProvider,
         reference,
-        { endpoint, localNodeId: config.localNodeId, signal: boundedSignal },
+        { endpoint: config.mainEndpoint, localNodeId: config.localNodeId, signal: boundedSignal },
       )
       return await requestDeviceChallengeProtocol(
         endpoint,
@@ -245,6 +260,7 @@ export async function startProductionChildRuntime(
         boundedSignal,
       )
     },
+    irohHeartbeat: isIrohMainEndpoint(config.mainEndpoint),
     session: { maxOutboundQueue: 128, heartbeatTimeoutMs: 90_000 },
   })
   workdirs.onWorkdir = async workdir => {
@@ -256,43 +272,36 @@ export async function startProductionChildRuntime(
   let connectionError: string | null = null
   let connectionEpoch = 0
   let grant: { token: string; expiresAt: number } | undefined
-  let grantRequest: Promise<unknown> | undefined
+  let grantRequest: Promise<string | null> | undefined
+  let grantEpoch = new AbortController()
   let lastInvalidation = 0
+  const requestGrant = (signal: AbortSignal) => {
+    if (bridge && connection !== 'connected') return Promise.resolve(null)
+    if (grant && grant.expiresAt > Date.now() + 60_000) return Promise.resolve(grant.token)
+    const epoch = grantEpoch.signal
+    return grantRequest ??= (async () => {
+      const bounded = AbortSignal.any([signal, epoch, AbortSignal.timeout(8000)])
+      const credential = await resolveDeviceCredentialForConnect(credentialProvider, reference,
+        { endpoint: config.mainEndpoint, localNodeId: config.localNodeId, signal: bounded })
+      const value = await requestDeviceUiGrant(apiBase(), credential, bounded, options.fetchChallenge)
+      if (!value || bounded.aborted) return null
+      grant = value
+      return grant.token
+    })().finally(() => { if (!epoch.aborted) grantRequest = undefined })
+  }
   const desktop = options.desktopChannel ? new ChildDesktopControl(options.desktopChannel, {
-      endpoint: config.mainEndpoint,
+      get endpoint() { return apiBase() },
       invalidateGrant: () => {
         const now = Date.now()
         if (now - lastInvalidation < 1000) return
         lastInvalidation = now
         grant = undefined
       },
-      grant: signal => {
-        if (grant && grant.expiresAt > Date.now() + 60_000) return Promise.resolve(grant.token)
-        return grantRequest ??= (async () => {
-          const capturedEpoch = connectionEpoch
-          const bounded = AbortSignal.any([signal, AbortSignal.timeout(8000)])
-          const credential = await resolveDeviceCredentialForConnect(credentialProvider, reference,
-            { endpoint: config.mainEndpoint, localNodeId: config.localNodeId, signal: bounded })
-          const proof = await requestDeviceChallengeProtocol(config.mainEndpoint, {
-            deviceId: reference.deviceId, nodeId: reference.nodeId, credentialId: reference.credentialId,
-          }, credential.proof, options.fetchChallenge, bounded, DEVICE_UI_SESSION_CHALLENGE)
-          const endpoint = new URL(config.mainEndpoint)
-          endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + DEVICE_UI_SESSION
-          const response = await (options.fetchChallenge ?? fetch)(endpoint, { method: 'POST', redirect: 'error', signal: bounded,
-            headers: { 'X-Shadow-Device-Proof': proof } })
-          if (!response.ok) { await response.body?.cancel(); return null }
-          const value = await response.json() as { version?: unknown; token?: unknown; expiresAt?: unknown }
-          if (capturedEpoch !== connectionEpoch || value?.version !== 1 || typeof value.token !== 'string' ||
-            !/^[A-Za-z0-9_-]{43}$/.test(value.token) || typeof value.expiresAt !== 'number' ||
-            !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now() || value.expiresAt > Date.now() + 31 * 60_000) return null
-          grant = { token: value.token, expiresAt: value.expiresAt }
-          return grant.token
-        })().finally(() => { grantRequest = undefined })
-      },
+      grant: requestGrant,
       stop: () => runtime?.shutdown(),
       inventory: async () => ({ version: 1, nodes: [await childLocalNodeInventory(config, workdirs.workdirs, support(), '0.1.0', connection === 'connected' ? 'connected' : 'offline')] }),
       status: () => ({
-        version: 1, nodeId: config.localNodeId, mainEndpoint: config.mainEndpoint,
+        version: 1, nodeId: config.localNodeId, mainEndpoint: apiBase(),
         connection, error: connectionError, fingerprint: reference.deviceIdentityFingerprint,
         dataDir: paths.dataDir, workdirs: config.workdirs ?? [],
         allowInsecureLocalTransport: config.allowInsecureLocalTransport ?? false,
@@ -300,30 +309,31 @@ export async function startProductionChildRuntime(
     })
     : undefined
   runtime = startChildRuntime(config, {
-    nodeIdentity: new CredentialIdentityService(validateCredential),
+    nodeIdentity: {
+      start: validateCredential,
+      async shutdown() { await bridge?.close() },
+    },
     localExecutors: new LocalExecutorService(processManager, workdirs, async () => { await Promise.all([layerfsRuntimes.close(), mcp.reset(), ...[...migrations.values()].map(service => service.reset()), ...[...browsers.values()].map(browser => browser.shutdown())]) }),
     mainConnector: connector,
     localControl: desktop,
-  }, { connectionChanged: (state, error) => {
-    if ((connection === 'connected') !== (state === 'connected')) { connectionEpoch++; grant = undefined }
+  }, { apiBase, connectionChanged: (state, error) => {
+    if ((connection === 'connected') !== (state === 'connected')) {
+      connectionEpoch++
+      grant = undefined
+      grantRequest = undefined
+      grantEpoch.abort()
+      grantEpoch = new AbortController()
+    }
     connection = state
-    connectionError = error
+    connectionError = error && bridge
+      ? 'Iroh Main unavailable. Check device approval or revocation, LAN connectivity and private relay; retrying automatically.'
+      : error
+    if (state === 'connected') bridge?.online(requestGrant)
+    else bridge?.offline()
     if (state !== 'connected') void mcp.reset().catch(() => console.error('[child] MCP disconnect cleanup failed'))
   } })
   if (desktop) runtime.ready.then(() => desktop.markReady(), () => {})
   return runtime
-}
-
-class CredentialIdentityService implements ChildRuntimeService {
-  constructor(readonly validate: (signal: AbortSignal) => Promise<void>) {}
-
-  start(signal: AbortSignal): Promise<void> {
-    return this.validate(signal)
-  }
-
-  shutdown(): Promise<void> {
-    return Promise.resolve()
-  }
 }
 
 class LocalExecutorService implements ChildRuntimeService {
@@ -345,6 +355,9 @@ class LocalExecutorService implements ChildRuntimeService {
 
 function assertChildTransport(config: ChildBootstrapConfigV1): void {
   const endpoint = new URL(config.mainEndpoint)
+  if (endpoint.protocol === 'iroh:' && (!isIrohMainEndpoint(config.mainEndpoint) || config.allowInsecureLocalTransport)) {
+    throw new TypeError('Invalid Iroh Child transport')
+  }
   if (
     endpoint.protocol === 'http:' &&
     !config.allowInsecureLocalTransport &&

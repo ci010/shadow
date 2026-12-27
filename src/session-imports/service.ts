@@ -2,8 +2,8 @@ import { lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { projectDataPaths } from '../utils/data-paths.ts'
-import { buildTimeline, initTimeline } from './timeline.ts'
-import { initSource, stageSource } from './source.ts'
+import { buildTimeline, deleteTimeline, initTimeline, readTimeline } from './timeline.ts'
+import { deleteSource, initSource, stageSource } from './source.ts'
 import type { ImportDeviceSource } from './devices.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { copilotHandoff } from './chat.ts'
@@ -91,13 +91,17 @@ export class SessionImportService {
   private closed = false
   private readonly lifetime = new AbortController()
   private writing = false
+  private active = 0
+  private readonly drained = Promise.withResolvers<void>()
   readonly projectId: string
   constructor(private readonly options: ImportOptions) { this.projectId = options.projectId }
-  close() {
-    if (this.closed) return
+  async close() {
     this.closed = true
     this.lifetime.abort()
-    if (!this.writing) this.db?.close()
+    // A query may be yielding with an open iterator, or a transaction may
+    // still need to roll back. Both must unwind before releasing the home.
+    if (this.active) await this.drained.promise
+    if (this.db?.isOpen) this.db.close()
   }
   private check() {
     if (this.closed || !this.options.available()) throw new ImportFailure('project_unavailable', 503)
@@ -144,14 +148,25 @@ export class SessionImportService {
   }
   // Yield between chunks without exposing uncommitted data to another request.
   // Only this Project's archive connection is reserved, not the Main event loop.
-  private async exclusive<T>(write: (database: DatabaseSync) => Promise<T>) {
+  private async access<T>(mode: 'read' | 'write', operation: (database: DatabaseSync) => Promise<T>) {
     const db = this.store()
-    this.writing = true
-    try { return await write(db) }
+    if (mode === 'write') this.writing = true
+    this.active++
+    try { return await operation(db) }
     finally {
-      this.writing = false
-      if (this.closed) db.close()
+      if (mode === 'write') this.writing = false
+      if (--this.active === 0 && this.closed) this.drained.resolve()
     }
+  }
+  timeline(id: string, page: number, query: string, signal: AbortSignal) {
+    return this.access('read', db => readTimeline(db, this.projectId, id, page, query, AbortSignal.any([signal, this.lifetime.signal])))
+  }
+  delete(id: string) {
+    return this.access('write', db => transaction(db, () => {
+      deleteTimeline(db, this.projectId, id)
+      deleteSource(db, this.projectId, id)
+      return db.prepare('DELETE FROM copilot_v1 WHERE project=? AND id=?').run(this.projectId, id)
+    }))
   }
   private async index<T extends { id: string; title: string }>(db: DatabaseSync, meta: T, signal: AbortSignal) {
     const stats = await buildTimeline(db, this.projectId, meta.id, signal)
@@ -164,7 +179,7 @@ export class SessionImportService {
     const meta = JSON.parse(String(row.meta))
     // Upgrade old full-source archives lazily; never rewrite a projection-only v1 archive.
     if (meta.paged === undefined && meta.rawHash && (meta.rawOnly || meta.count > 20)) {
-      return this.exclusive(database => transaction(database, async () => {
+      return this.access('write', database => transaction(database, async () => {
         const upgraded = await this.index(database, meta, AbortSignal.any([signal, this.lifetime.signal]))
         this.check()
         database.prepare("UPDATE copilot_v1 SET meta=?, events='[]' WHERE project=? AND id=?").run(JSON.stringify(upgraded), this.projectId, id)
@@ -206,7 +221,7 @@ export class SessionImportService {
         this.check()
         if (folderId && !this.hasFolder(folderId)) throw new ImportFailure('workspace_unavailable', 409)
       }
-      return await this.exclusive(async database => {
+      return await this.access('write', async database => {
         const row = database.prepare('SELECT meta FROM copilot_v1 WHERE project=? AND id=?').get(projectId, id)
         const prior = row && JSON.parse(String(row.meta)) as (typeof meta & ChatLink) | undefined
         const entry: typeof meta & ChatLink = prior?.rawHash ? prior : await transaction(database, async () => {

@@ -7,7 +7,7 @@ import {
   createNodeWebSocketApi,
   type NodeWebSocketApi,
 } from './node-websocket-api.ts'
-import { pairingApiPlugin } from './pairing-api.ts'
+import { type IrohPairing, pairingApiPlugin } from './pairing-api.ts'
 import { nodeAdministrationApiPlugin } from './node-administration-api.ts'
 import {
   mainNodeInventory,
@@ -35,6 +35,9 @@ export const MAIN_CLUSTER_LAUNCH_CREDENTIAL_EXEMPTIONS = [
 ] as const
 
 export interface MainClusterOptions {
+  readonly irohPairing?: IrohPairing
+  readonly isIroh?: (request: Request) => boolean
+  readonly acceptsDevice?: (request: Request, nodeId: string) => boolean
   readonly snapshotAdapter: RegistrySnapshotAdapter
   readonly localHello: VersionHelloV1
   readonly authorizeOfferCreation: (
@@ -63,8 +66,9 @@ export interface MainCluster {
   observeInventory(observer: () => void): () => void
   getNodeInventory(): NodeInventoryResponse
   approve(approval: ApprovalV1, now?: Date): Promise<DeviceAuthenticationV1>
+  bindIrohEndpoint?(authentication: DeviceAuthenticationV1, endpointId: string): Promise<void>
   revoke(nodeId: string, now?: Date): Promise<void>
-  disconnectNodeConnections(reason: string): Promise<void>
+  disconnectNodeConnections(reason: string, transport?: 'iroh' | 'legacy'): Promise<void>
   closeNodeConnections(reason?: string): Promise<void>
   save(now?: Date): Promise<void>
 }
@@ -99,8 +103,12 @@ export async function createMainCluster(
   const nodeApi: NodeWebSocketApi = createNodeWebSocketApi({
     registry,
     acceptsConnection: options.acceptsConnection,
+    isIroh: options.isIroh,
     localHello: options.localHello,
-    authorizeUpgrade: (request) => authority.verifyWebSocketRequest(request),
+    authorizeUpgrade: async request => {
+      const verified = await authority.verifyWebSocketRequest(request)
+      return verified && options.acceptsDevice?.(request, verified.authentication.nodeId) !== false ? verified : null
+    },
     session: {
       maxOutboundQueue: 128,
       heartbeatTimeoutMs: 90_000,
@@ -170,8 +178,10 @@ export async function createMainCluster(
     const reason = 'Device removed by Main'
     if (node.state !== 'revoked') registry.revoke(node, reason, revokedAt)
     // Fail closed in memory, disconnect even if persistence fails, and allow retry.
-    await Promise.all([persistence.save(revokedAt), nodeApi.closeNode(nodeId, reason)])
+    const closing = Promise.all([persistence.save(revokedAt), nodeApi.closeNode(nodeId, reason)])
+    // Revoke live grants and QUIC streams even while disk writes are pending or fail.
     inventoryChanged()
+    await closing
   }
   let stopping = false
   const stoppingGate: GatewayPlugin = (app) => {
@@ -196,6 +206,7 @@ export async function createMainCluster(
       stoppingGate,
       pairingApiPlugin({
         service: pairing,
+        irohPairing: options.irohPairing,
         authorizeOfferCreation: options.authorizeOfferCreation,
         clientKey: options.clientKey,
         now,
@@ -210,8 +221,12 @@ export async function createMainCluster(
         authorize: options.authorizeNodeAdministration ?? options.authorizeOfferCreation,
         approve,
         reject: (id, fingerprint, time) => persistence.decide(time, draft => {
+          const ticketHash = draft.getPending().find(record => record.pendingId === id)?.iroh?.ticketHash
           draft.reject(id, fingerprint)
-          return () => registry.reject(id, fingerprint)
+          return () => {
+            registry.reject(id, fingerprint)
+            if (ticketHash) options.irohPairing?.rejected(ticketHash)
+          }
         }),
         revoke,
         now,
@@ -237,8 +252,18 @@ export async function createMainCluster(
       return () => { inventoryObservers.delete(observer) }
     },
     approve,
+    async bindIrohEndpoint(authentication, endpointId) {
+      const auth = structuredClone(authentication)
+      await persistence.decide(now(), draft => {
+        draft.bindIrohEndpoint(auth, endpointId)
+        return () => registry.bindIrohEndpoint(auth, endpointId)
+      })
+      inventoryChanged()
+    },
     revoke,
-    disconnectNodeConnections: reason => nodeApi.disconnectAll(reason),
+    async disconnectNodeConnections(reason, transport) {
+      await nodeApi.disconnectAll(reason, transport)
+    },
     closeNodeConnections: (reason) => {
       stopping = true
       return nodeApi.closeAll(reason)

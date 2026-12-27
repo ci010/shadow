@@ -14,6 +14,7 @@ import type { ChildBootstrapConfigV1 } from './bootstrap-config.ts'
 import type { RuntimeDerivedPaths } from './runtime-cli.ts'
 
 export interface ProductionChildPairingOptions {
+  readonly irohInvitation?: string
   readonly offerId: string
   readonly pin: string
   readonly displayName: string
@@ -35,6 +36,17 @@ export async function pairProductionChild(
     throw new Error('Child already has a credential reference')
   }
   const keyStore = options.keyStore ?? createPlatformDeviceKeyStore(paths.dataDir)
+  if (config.mainEndpoint.startsWith('iroh:')) {
+    if (!options.irohInvitation || config.allowInsecureLocalTransport) throw new TypeError('Expected secure Iroh pairing input')
+    const { pairIrohChild } = await import('../network/iroh/child.ts')
+    return await pairIrohChild({ ...config, dataDir: paths.dataDir, keyStore }, options.irohInvitation, options.offerId, options.pin, {
+      localNodeId: config.localNodeId, displayName: options.displayName, referenceStore,
+      credentialProvider: new ProtectedEd25519DeviceCredentialProvider(keyStore), idFactory: options.idFactory,
+    }, options.signal ?? AbortSignal.timeout(25_000))
+  }
+  if (options.irohInvitation !== undefined) throw new TypeError('Iroh invitation requires an Iroh endpoint')
+  const { hasMatchingChildBinding } = await import('../network/iroh/child.ts')
+  await hasMatchingChildBinding({ ...config, dataDir: paths.dataDir, keyStore })
   return await presentPinPairing({
     endpoint: config.mainEndpoint,
     offerId: options.offerId,

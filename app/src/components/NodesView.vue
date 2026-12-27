@@ -46,6 +46,7 @@
             <div class="node-details">
               <dl class="node-facts">
                 <div><dt>{{ t('Node ID') }}</dt><dd><code>{{ node.nodeId }}</code></dd></div>
+                <div v-if="peerLabel(node.nodeId)"><dt>{{ t('Encrypted connection') }}</dt><dd>{{ peerLabel(node.nodeId) }}</dd></div>
                 <div v-if="node.occupancy && node.occupancy.display !== 'unknown'"><dt>{{ t('Display') }}</dt><dd>{{ node.occupancy.display === 'headless' ? t('No display detected') : t('Display detected') }}</dd></div>
                 <div v-if="node.occupancy?.observedAt"><dt>{{ t('Activity sample') }}</dt><dd>{{ formatDateTime(node.occupancy.observedAt) }}</dd></div>
                 <div v-if="node.implementationVersion && node.occupancy"><dt>{{ t('Version') }}</dt><dd>{{ node.implementationVersion }}</dd></div>
@@ -236,6 +237,14 @@ onUnmounted(() => {
   stop()
   document.removeEventListener('visibilitychange', visibilityChanged)
 })
+
+function peerLabel(nodeId: string): string {
+  const peers = pairing.value?.iroh?.peers
+  const peer = peers && Object.hasOwn(peers, nodeId) ? peers[nodeId] : undefined
+  if (!peer) return ''
+  const path = peer.path === 'direct' ? t('Direct') : peer.path === 'relay' ? t('Relay') : t('Connecting…')
+  return peer.rttMs === undefined ? path : t('{path} · {ms} ms round trip', { path, ms: Math.round(peer.rttMs) })
+}
 
 function usageLabel(usage: NonNullable<NodeInventoryEntry['occupancy']>): string {
   if (usage.state === 'locked') return t('Screen locked')

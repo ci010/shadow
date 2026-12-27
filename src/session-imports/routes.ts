@@ -1,9 +1,8 @@
 import { z } from 'zod'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { deleteTimeline, readTimeline } from './timeline.ts'
-import { deleteSource, pageForLine, readSource } from './source.ts'
-import { SessionImportService, transaction, type ImportOptions, ImportFailure } from './service.ts'
+import { pageForLine, readSource } from './source.ts'
+import { SessionImportService, type ImportOptions, ImportFailure } from './service.ts'
 
 const sourceHeader = z.object({
   sourceKey: z.string().min(1).max(512).regex(/^[^\/\\\x00-\x1f]+$/).refine(key => key !== '.' && key !== '..'),
@@ -126,7 +125,7 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
       .strict().safeParse(await c.req.json().catch(() => null))
     if (!input.success) return c.json({ error: 'invalid_page' }, 400)
     if (!await options.authorize(c.req.raw) || !options.available()) return c.json({ error: 'unauthorized' }, 403)
-    const result = await readTimeline(store(), projectId, c.req.param('id'), input.data.page, input.data.query, c.req.raw.signal)
+    const result = await service.timeline(c.req.param('id'), input.data.page, input.data.query, c.req.raw.signal)
     if (!await options.authorize(c.req.raw) || !options.available()) return c.json({ error: 'unauthorized' }, 403)
     return result ? c.json(result) : c.json({ error: 'not_found' }, 404)
   })
@@ -136,12 +135,7 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
     return archive ? c.json(archive) : c.json({ error: 'not_found' }, 404)
   })
   routes.delete('/:id', async c => {
-    const database = store(), id = c.req.param('id')
-    const result = await transaction(database, () => {
-      deleteTimeline(database, projectId, id)
-      deleteSource(database, projectId, id)
-      return database.prepare('DELETE FROM copilot_v1 WHERE project=? AND id=?').run(projectId, id)
-    })
+    const result = await service.delete(c.req.param('id'))
     return result.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404)
   })
   for (const path of ['/preview', '/']) {

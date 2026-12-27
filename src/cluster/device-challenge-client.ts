@@ -3,7 +3,8 @@ import {
   type DeviceChallengeV1,
   encodeDeviceChallengeProtocol,
 } from './device-challenge.ts'
-import type { DeviceCredentialProof } from './device-credentials.ts'
+import type { DeviceCredentialProof, ResolvedDeviceCredential } from './device-credentials.ts'
+import { DEVICE_UI_SESSION, DEVICE_UI_SESSION_CHALLENGE } from './direct-device-ui.ts'
 import type { DeviceAuthenticationV1 } from './registry.ts'
 
 export type ChallengeFetch = (
@@ -12,6 +13,21 @@ export type ChallengeFetch = (
 ) => Promise<Response>
 
 export class DeviceApprovalUnavailableError extends Error {}
+
+/** Shared by the desktop backend, route recovery and explicit transport upgrade. */
+export async function requestDeviceUiGrant(base: string, credential: ResolvedDeviceCredential, signal: AbortSignal, send: ChallengeFetch = fetch) {
+  const proof = await requestDeviceChallengeProtocol(base, credential.authentication, credential.proof, send, signal, DEVICE_UI_SESSION_CHALLENGE)
+  const endpoint = new URL(base)
+  endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + DEVICE_UI_SESSION
+  const response = await send(endpoint, { method: 'POST', redirect: 'error', signal,
+    headers: { 'X-Shadow-Device-Proof': proof } })
+  if (!response.ok) { await response.body?.cancel(); return null }
+  const value = await response.json() as { version?: unknown; token?: unknown; expiresAt?: unknown }
+  if (value?.version !== 1 || typeof value.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.token) ||
+      typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) ||
+      value.expiresAt <= Date.now() || value.expiresAt > Date.now() + 31 * 60_000) return null
+  return { token: value.token, expiresAt: value.expiresAt }
+}
 
 export class DeviceChallengeRequestError extends Error {
   constructor(readonly status: number) {

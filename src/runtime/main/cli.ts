@@ -40,7 +40,7 @@ export async function runBackendCli(
 
 export async function runRootProcessEntry(
   hooks: BackendProcessHooks = nodeProcessHooks,
-): Promise<ProcessEntryResult | { readonly route: 'child-pair' | 'project-audio' | 'project-video' }> {
+): Promise<ProcessEntryResult | { readonly route: 'child-pair' | 'child-upgrade' | 'project-audio' | 'project-video' }> {
   const runtimeArgs = hooks.argv.slice(hooks.argv[1] === 'server' || hooks.argv[1] === 'child' || hooks.argv[1] === 'project-audio' || hooks.argv[1] === 'project-video' ? 1 : 2)
   // Do not let retired desktop IPC commands fall through to the default Main.
   if (runtimeArgs[0]?.startsWith('--desktop-')) throw new Error('Unsupported desktop command')
@@ -62,6 +62,11 @@ export async function runRootProcessEntry(
     const { runProjectAudioCli } = await import('../../audio-cpp/host-cli.ts')
     process.stdout.write(JSON.stringify(await runProjectAudioCli(runtimeArgs.slice(1)), null, 2) + '\n')
     return { route: 'project-audio' }
+  }
+  if (runtimeArgs[0] === 'child' && runtimeArgs[1] === 'upgrade') {
+    const { runUpgrade } = await import('../child-upgrade-cli.ts')
+    process.stdout.write(await runUpgrade(runtimeArgs.slice(2)) + '\n')
+    return { route: 'child-upgrade' }
   }
   if (runtimeArgs[0] === 'child' && runtimeArgs[1] === 'pair') {
     try { await runChildPairingCli(runtimeArgs.slice(2)) }
