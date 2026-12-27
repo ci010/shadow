@@ -44,7 +44,13 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
     assert.equal(await directoryFingerprint(join(target, 'dist')), fingerprint)
     await rm(prepared, { recursive: true, force: true })
     assert.deepEqual((await readdir(join(target, 'dist/node_modules'))).sort(),
-      ['@esbuild', '@jsquash', '@number0', 'chrome-devtools-mcp', 'esbuild', 'typescript', 'wasm-feature-detect'])
+      ['@esbuild', '@img', '@jsquash', '@number0', 'chrome-devtools-mcp', 'detect-libc', 'esbuild', 'semver', 'sharp', 'typescript', 'wasm-feature-detect'])
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import sharp from 'sharp';
+      import assert from 'node:assert/strict';
+      const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
+      assert.equal((await sharp(png).metadata()).width, 2);
+    `], { cwd: join(target, 'dist') })
     const irohPackages = (await readdir(join(target, 'dist/node_modules/@number0'))).sort()
     assert.equal(irohPackages.length, 2)
     assert.equal(irohPackages[0], 'iroh')

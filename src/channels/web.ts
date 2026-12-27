@@ -1,6 +1,8 @@
 import { parseCopilotBackground } from '../shared/copilot-background.ts'
 import { parseInputReferences } from '../shared/input-references.ts'
-import { validateChatImage, readImage, MAX_CHAT_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
+import { isImagePath } from '../utils/image-input.ts'
+import { IMAGE_HEADER_BYTES, uploadMime } from '../utils/chat-image-file.ts'
+import { imageHeader } from '../utils/image-variants.ts'
 import { displayMessage } from '../sessions/display-images.ts'
 import { historyImageResponse } from './history-image.ts'
 import { presenceReportSchema } from '../sessions/presence.ts'
@@ -270,8 +272,9 @@ export class WebChannel extends AbstractChannel {
         const file = formData.get('file')
         const rawName = file instanceof File ? file.name || 'upload' : file
         const stream = file instanceof File ? file.stream() : raw ? c.req.raw.body : null
-        if (!rawName || !stream || (raw && !nativeMediaKind(rawName))) {
-          return c.json({ error: 'Expected a multipart file or a supported audio or video stream.' }, 400)
+        const rawImage = raw && !!rawName && /\.(?:png|jpe?g|webp|gif)$/i.test(rawName)
+        if (!rawName || !stream || (raw && !rawImage && !nativeMediaKind(rawName))) {
+          return c.json({ error: 'Expected a multipart file or a supported image, audio or video stream.' }, 400)
         }
 
         const chatId = formData.get('chatId')
@@ -300,14 +303,14 @@ export class WebChannel extends AbstractChannel {
         ).workdir
         if (!workdir.available) return c.json({ error: 'Upload unavailable' }, 409)
         let imageExtension: string | undefined
-        const checkMedia = raw || (workdir.locality === 'remote' && !!nativeMediaKind(rawName))
+        const checkMedia = (raw || workdir.locality === 'remote') && !!nativeMediaKind(rawName)
         if (checkMedia && (file instanceof File ? file.size : Number(c.req.header('Content-Length'))) > MAX_PRIVATE_MEDIA_BYTES) {
           return c.json({ error: 'Audio or video exceeds 128 MiB.' }, 400)
         }
         if (!checkMedia && workdir.locality === 'remote' && file instanceof File) {
-          if (file.size > MAX_CHAT_IMAGE_BYTES) return c.json({ error: 'Image exceeds 16 MiB.' }, 400)
           try {
-            const image = validateChatImage(new Uint8Array(await file.arrayBuffer()))
+            const image = imageHeader(new Uint8Array(await file.slice(0, IMAGE_HEADER_BYTES).arrayBuffer()))
+            if (!image.width || !image.height) throw new Error('Invalid image dimensions.')
             imageExtension = image.mime === 'image/jpeg' ? '.jpg' : `.${image.mime.slice(6)}`
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : 'Unsupported remote media' }, 400)
@@ -330,7 +333,13 @@ export class WebChannel extends AbstractChannel {
         const body = checkMedia ? checkedMediaStream(rawName, stream) : stream
         const { path, size } = await streamToUploads(this.workspace, owner, safeName, body, {
           signal: c.req.raw.signal,
-          beforeCommit: async () => {
+          beforeCommit: async (_size, tempPath) => {
+            if (rawImage) {
+              const mime = await uploadMime(tempPath).catch(() => null)
+              if (mime !== `image/${ext.slice(1).toLowerCase().replace(/^jpg$/, 'jpeg')}`) {
+                throw new MediaUploadError('Invalid image or mismatched image format.')
+              }
+            }
             if (!await this.authorize(c.req.raw)) throw new ChannelAdmissionError('Web authorization revoked', 403)
             this.sessionManager?.assertFolderAccess?.(sessionId)
             if (parentSessionId) this.sessionManager?.assertFolderAccess?.(parentSessionId)
@@ -851,7 +860,7 @@ export class WebChannel extends AbstractChannel {
     if (!await resolveSessionMediaPath(root, 'uploads')) return null
     const resolved = await resolveSessionMediaPath(uploads, relative(uploads, candidate))
     if (!resolved) return null
-    try { await readImage(resolved, undefined, { chatUpload: true }); return resolved } catch { return null }
+    try { await uploadMime(resolved); return resolved } catch { return null }
   }
 
   private async validateRemoteMedia(sessionId: string, media?: string[]): Promise<void> {

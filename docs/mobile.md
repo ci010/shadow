@@ -205,9 +205,9 @@ a rebuilt app.
 
 ### Image delivery (matching Main, desktop and Android builds)
 
-For a photo attachment, **Standard** may resize large camera JPEGs before
-upload (2048 px long edge, JPEG quality 0.86, only if smaller). **Original**
-skips that step. Standard is not a metadata scrubber: unsupported images,
+**Original** is the default: the app uploads the full photo. If selected,
+**Standard** may resize large camera JPEGs before upload (2048 px long edge,
+JPEG quality 0.86, only if smaller). Standard is not a metadata scrubber: unsupported images,
 small photos, likely screenshots and unsuccessful conversions can be sent
 unchanged. Choose Original for fine details or archival use. The viewer can
 only retrieve the version actually uploaded. Upload progress counts completed
@@ -226,10 +226,14 @@ have been optimized. Removing a private upload can make its original unavailable
 
 On paired Android and Iroh Child connections, these authorized `/api/media`
 requests use the same encrypted transport as chat. No additional listener or
-HTTP downgrade is needed. A phone JPEG can be up to 16 MiB and 48 million
-pixels; JPEGs exceeding the ordinary model input limit require a smaller
-model copy. PNG, GIF and WebP inputs retain the 5 MiB / 25 million pixel limit.
-This does not increase individual provider limits or change previous model history.
+HTTP downgrade is needed. JPEG, PNG, GIF and WebP uploads above 5 MiB use
+the streaming endpoint. The 5 MiB / 25 million pixel budget applies to the
+model copy, not the original on Main. Over-budget photos are automatically
+reduced; animated originals retain their animation, but a reduced model copy
+uses the first frame. Device, transport, disk, decoder safety and provider
+limits still apply. If processing fails before admission, the bubble identifies
+the image by number. Retry reads the original uploads again instead of replaying
+the previous turn. Failed delivery entries are runtime-only.
 
 Future camera/file/location execution capabilities would require
 a separate native Child implementation and protocol/lifecycle work.

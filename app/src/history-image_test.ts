@@ -87,6 +87,9 @@ test('byte limit prevents a large original from evicting the entire thumbnail ca
     return url.endsWith('original')
       ? new Response(new Uint8Array(16 * 1024 * 1024 + 1), { headers: { 'Content-Type': 'image/jpeg' } }) : response()
   })
-  for (const variant of ['thumb', 'original', 'thumb', 'original'] as const) await loadHistoryImage(scope, source, variant, signal)
+  for (const variant of ['thumb', 'original', 'thumb', 'original'] as const) {
+    const blob = await loadHistoryImage(scope, source, variant, signal)
+    if (variant === 'original') assert.equal(blob.size, 16 * 1024 * 1024 + 1)
+  }
   assert.equal(calls, 3)
 })

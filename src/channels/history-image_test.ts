@@ -16,6 +16,8 @@ import { readConversationSnapshot } from '../sessions/conversation-snapshot.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { newPhysicalSessionId, sessionWorkspacePath } from '../utils/paths.ts'
 import { WebChannel } from './web.ts'
+import { buildMediaParts } from '../agent/message-builder.ts'
+import { MAX_IMAGE_BYTES } from '../utils/image-input.ts'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const image: ImageContentPart = { type: 'image_url', image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }
@@ -90,5 +92,43 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
       assert.equal((await app.request(url(0).replace('original', 'thumb'))).status, 401)
       assert.equal((await app.request(url(1))).status, 401)
     } finally { await web.stop(); await sessions.stop(); store.close?.() }
+  })
+})
+
+test('streamed large chat photo: full original survives admission; only the reduced copy enters history', async () => {
+  await withTempWorkspace(async workspace => {
+    const store = new JsonlSessionStore(join(workspace, 'sessions'))
+    await store.init()
+    const sessions = new SessionManager({ workspace, store, bus: new Bus(),
+      agentTypes: { resolve: () => ({ name: 'general' }) },
+      getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 999, temperature: 0 }),
+    } as unknown as SessionManagerDeps)
+    const app = new Hono()
+    const web = new WebChannel(new Bus(), { workspace, sessionManager: sessions, authorize: () => true })
+    try {
+      await store.saveState(sessionId, { sessionId, segmentIndex: 0, physicalIdVersion: 2, mode: 'session', executionStatus: 'completed' })
+      await web.start(app)
+      const raw = (body: Uint8Array<ArrayBuffer>) => app.request('/api/chat/upload?chatId=chat-photos&file=photo.png', {
+        method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body,
+      })
+      assert.equal((await raw(original)).status, 400)
+      const large = Buffer.concat([png, Buffer.alloc(17 * 1024 * 1024)])
+      const response = await raw(large)
+      assert.equal(response.status, 200)
+      const { path } = await response.json()
+      const parts = await buildMediaParts([path], workspace, workspace)
+      const part = parts[0]
+      assert.ok(part.type === 'image_url' && part.originalUpload)
+      assert.match(part.image_url.url, /^data:image\/webp;base64,/)
+      assert.ok(Buffer.from(part.image_url.url.split(',')[1], 'base64').length <= MAX_IMAGE_BYTES)
+      assert.equal(part.originalUpload.sha256, createHash('sha256').update(large).digest('hex'))
+      await store.createSessionLog(newPhysicalSessionId(sessionId, 0), [{ role: 'user', content: parts }])
+      await sessions.start()
+      const id = /shadow-image:([a-f0-9]{64}):0/.exec(JSON.stringify(displayHistory([{ role: 'user', content: parts }], 0)))![1]
+      const full = await app.request(`/api/media?sessionId=${sessionId}&segment=0&imageId=${id}&variant=original`)
+      assert.equal(full.status, 200)
+      assert.equal(full.headers.get('content-length'), String(large.length))
+      assert.equal(createHash('sha256').update(Buffer.from(await full.arrayBuffer())).digest('hex'), part.originalUpload.sha256)
+    } finally { await web.stop(); await sessions.stop() }
   })
 })

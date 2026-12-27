@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, openAsBlob } from 'node:fs'
+import { uploadHeader } from '../utils/chat-image-file.ts'
 import { lstat, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ImageContentPart } from '../providers/provider.ts'
@@ -73,19 +74,20 @@ async function uploadBytes(root: string, source: NonNullable<ImageContentPart['o
   if (!(await lstat(root)).isDirectory() || !(await lstat(dir)).isDirectory()) return
   const path = join(dir, source.name)
   const before = await lstat(path)
-  if (!before.isFile() || before.nlink !== 1 || !before.size || before.size > MAX_CHAT_IMAGE_BYTES) return
+  if (!before.isFile() || before.nlink !== 1 || !before.size) return
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
     if (stat.ino !== before.ino || stat.dev !== before.dev || stat.size !== before.size || stat.nlink !== 1) return
-    const bytes = Buffer.alloc(stat.size)
-    for (let at = 0; at < bytes.length;) {
-      signal.throwIfAborted()
-      const { bytesRead } = await file.read(bytes, at, bytes.length - at, null)
-      if (!bytesRead) return
-      at += bytesRead
-    }
-    if (createHash('sha256').update(bytes).digest('hex') === source.sha256) return bytes
+    const { mime } = await uploadHeader(file)
+    // A file-backed Blob checks for changes on every read. Verify the exact
+    // original before returning it without retaining a full-size JS buffer.
+    const bytes = await openAsBlob(path, { type: mime })
+    const after = await lstat(path)
+    if (after.ino !== stat.ino || after.dev !== stat.dev || after.nlink !== 1 || after.ctimeMs !== stat.ctimeMs) return
+    const hash = createHash('sha256')
+    await bytes.stream().pipeTo(new WritableStream({ write(chunk) { hash.update(chunk) } }), { signal })
+    if (hash.digest('hex') === source.sha256) return { bytes, mime }
   } finally { await file.close() }
 }
 
@@ -106,8 +108,7 @@ async function load(sessions: SessionManager, root: string, part: ImageContentPa
   const { mime } = validateChatImage(bytes)
   if (variant === 'original') {
     if (!part.originalUpload || createHash('sha256').update(bytes).digest('hex') === part.originalUpload.sha256) return { bytes, mime }
-    const original = await uploadBytes(root, part.originalUpload, signal)
-    return original && { bytes: original, mime: validateChatImage(original).mime }
+    return uploadBytes(root, part.originalUpload, signal)
   }
   const derived = await imageVariant(bytes, variant, signal)
   if (!derived) return { bytes, mime }
@@ -148,8 +149,9 @@ export async function historyImageResponse(sessions: SessionManager, home: strin
       || after.segmentIndex < Number(segment) || physicalSessionId(after, Number(segment)) !== physical) return unavailable()
     await sessions.assertHistoricalFolderAccess(id)
     if (!await authorize(request)) return unavailable(403)
-    return new Response(request.method === 'HEAD' ? null : new Uint8Array(result.bytes), { headers: {
-      'Content-Type': result.mime, 'Content-Length': String(result.bytes.length),
+    const body = result.bytes instanceof Blob ? result.bytes : new Uint8Array(result.bytes)
+    return new Response(request.method === 'HEAD' ? null : body, { headers: {
+      'Content-Type': result.mime, 'Content-Length': String(body instanceof Blob ? body.size : body.byteLength),
       'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
     } })
   } catch { return unavailable() }

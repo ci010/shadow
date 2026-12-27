@@ -167,7 +167,7 @@ export async function streamToUploads(
   body: ReadableStream<Uint8Array>,
   options?: {
     signal?: AbortSignal
-    beforeCommit?: (size: number) => Promise<void> | void
+    beforeCommit?: (size: number, tempPath: string) => Promise<void> | void
   },
 ): Promise<{ path: string; size: number }> {
   const uploadsDir = join(sessionWorkspacePath(workspace, sessionId), 'uploads')
@@ -214,7 +214,7 @@ export async function streamToUploads(
     out.end()
     await finished(out)
     options?.signal?.throwIfAborted()
-    if (options?.beforeCommit) await options.beforeCommit(size)
+    if (options?.beforeCommit) await options.beforeCommit(size, tempPath)
     options?.signal?.throwIfAborted()
     await rename(tempPath, finalPath)
     return { path: `uploads/${filename}`, size }

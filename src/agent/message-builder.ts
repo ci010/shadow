@@ -4,7 +4,19 @@ import type { ChannelMessageMetadata, MessageContext } from '../bus/events.ts'
 import { inputSender, type EventInputSource, type SessionMessageInput } from '../sessions/input.ts'
 import type { ChatMessage, ContentPart } from '../providers/provider.ts'
 import { resolveAgentPath } from '../utils/paths.ts'
+import { ImageConversionError } from '../utils/chat-image-file.ts'
 import { imageFromDataUrl, isImagePath, readImage } from '../utils/image-input.ts'
+import type { ChatInputDelivery } from '../shared/chat-input-delivery.ts'
+
+export class ChatImageError extends Error {
+  readonly failure: NonNullable<ChatInputDelivery['imageFailure']>
+  constructor(index: number, cause: unknown) {
+    const reason = cause instanceof ImageConversionError ? 'convert' : 'invalid'
+    const detail = reason === 'convert' ? 'could not create a model copy' : 'invalid or unavailable upload'
+    super(`Chat image #${index}: ${detail}.`, { cause })
+    this.failure = { index, reason }
+  }
+}
 
 // ---------------------------------------------------------------------------
 //  Helpers
@@ -153,10 +165,11 @@ export async function buildUserChatMessage(
   msg: SessionMessageInput,
   workspace: string,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<ChatMessage> {
   const message = buildTextInputMessage(msg)
   if (msg.media && msg.media.length > 0) {
-    const media = await buildMediaParts(msg.media, workspace, cwd)
+    const media = await buildMediaParts(msg.media, workspace, cwd, signal)
     const sender = msg.source.kind === 'user' ? msg.source.sender : undefined
     message.content.push(...media.map((part, index) => part.type === 'image_url' && sender?.channel === 'qq'
       ? { ...part, displayOnly: sender.displayMetadata?.attachments?.some(
@@ -184,6 +197,7 @@ export async function buildMediaParts(
 ): Promise<ContentPart[]> {
   const parts: ContentPart[] = []
 
+  let imageIndex = 0
   for (const src of media) {
     signal?.throwIfAborted()
     if (!isImagePath(src)) {
@@ -192,6 +206,7 @@ export async function buildMediaParts(
       continue
     }
 
+    imageIndex++
     if (
       src.startsWith('data:') || src.startsWith('http://') ||
       src.startsWith('https://')
@@ -207,7 +222,11 @@ export async function buildMediaParts(
       : resolveAgentPath(workspace, cwd, src)
     const name = basename(resolvedSrc)
     const chatUpload = basename(dirname(resolvedSrc)) === 'uploads' && /^web_[0-9a-f-]{36}_/.test(name)
-    const image = await readImage(resolvedSrc, signal, { chatUpload })
+    const image = await readImage(resolvedSrc, signal, { chatUpload }).catch(error => {
+      signal?.throwIfAborted()
+      if (!chatUpload) throw error
+      throw new ChatImageError(imageIndex, error)
+    })
     // The model copy may be reduced here or losslessly converted at admission.
     // Pin the upload bytes, never an absolute path, for the viewer's original action.
     if (chatUpload && (image.originalSha256 || image.mime === 'image/png')) {

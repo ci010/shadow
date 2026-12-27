@@ -18,6 +18,9 @@ export function nativeProbeArgs(version: string): string[] {
     assert.equal(iroh.__napiBindingTarget, 'native');
     const binding = require.resolve(native);
     assert.ok(binding.endsWith('.node') && require.cache[binding]?.loaded);
+    const { default: sharp } = await import('sharp');
+    const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
+    assert.equal((await sharp(png).metadata()).format, 'png');
     const esbuild = require('esbuild');
     assert.match(esbuild.transformSync('let x: number = 42', { loader: 'ts' }).code, /42/);
     console.log('SHADOW_NATIVE_OK');

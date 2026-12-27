@@ -364,3 +364,26 @@ test('inline references retain exact upload pairing across deletion, duplicate n
   const edited = replaceDraftImageAttachment(remaining, pending[2]!.key, new File(['edit'], 'marked.png', { type: 'image/png' }), { createObjectUrl: () => 'blob:edit', revokeObjectUrl: () => {} })
   assert.equal(imageAttachmentReference(edited[1]!), third)
 })
+
+test('large supported images stream unchanged by default; small and unsupported files stay multipart', async () => {
+  const limit = 5 * 1024 * 1024
+  const bytes = new Blob([new Uint8Array(limit + 1)])
+  for (const name of ['图 1.JPG', 'two.jpeg', 'three.png', 'four.webp', 'five.gif', 'small.png', 'other.bmp']) {
+    const file = new File([name === 'small.png' ? bytes.slice(0, limit) : bytes], name)
+    await uploadChatAttachments('http://main', 'chat-upload', [{ key: name, kind: 'image', file }],
+      new AbortController().signal, async (input, init) => {
+        if (name === 'small.png' || name === 'other.bmp') {
+          assert.ok(init?.body instanceof FormData)
+          assert.equal(init.body.get('file'), file)
+        } else {
+          assert.equal(init?.body, file)
+          assert.equal(new Headers(init.headers).get('content-type'), 'application/octet-stream')
+          const params = new URL(String(input)).searchParams
+          assert.equal(params.get('file'), name)
+          assert.equal(params.get('chatId'), 'chat-upload')
+          assert.equal(params.get('parentSessionId'), 'web:parent')
+        }
+        return Response.json({ path: `/uploads/${name}` })
+      }, 'web:parent')
+  }
+})

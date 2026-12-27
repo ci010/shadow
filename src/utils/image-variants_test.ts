@@ -81,3 +81,17 @@ test('GIF and WebP preserve transparency without upscaling, cancellation propaga
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(await imageVariant(Buffer.from('not an image'), 'preview'), undefined)
 })
+
+test('high resolution uploads above 48 MP are reduced on disk even when the file is small', async () => {
+  const { default: sharp } = await import('sharp')
+  const dir = await mkdtemp(join(tmpdir(), 'shadow-high-res-'))
+  try {
+    const path = join(dir, 'camera.jpg')
+    await sharp({ create: { width: 8192, height: 6144, channels: 3, background: 'blue' } }).jpeg().toFile(path)
+    assert.ok((await readFile(path)).length < MAX_IMAGE_BYTES)
+    await assert.rejects(readImage(path), /25 million pixels/)
+    const model = await readImage(path, undefined, { chatUpload: true })
+    assert.deepEqual([model.mime, model.width, model.height], ['image/webp', 2048, 1536])
+    assert.equal(model.originalSha256, createHash('sha256').update(await readFile(path)).digest('hex'))
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

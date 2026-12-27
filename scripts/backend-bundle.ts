@@ -1,5 +1,5 @@
-import { builtinModules, createRequire } from 'node:module'
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { builtinModules, createRequire, findPackageJSON } from 'node:module'
+import { cp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { build, type Plugin } from 'vite'
 import { build as buildScriptModule, transform } from 'esbuild'
@@ -16,7 +16,7 @@ export const backendEntries = [
 // Copy these packages intact: adjacent WASM/compiler/native assets and the Chrome
 // adapter child entry (with its bundled dependencies and license notices) are not
 // discoverable as ordinary imports in the backend graph.
-export const backendExternals = ['@jsquash/jpeg', '@jsquash/png', '@jsquash/webp', '@number0/iroh', 'typescript', 'esbuild', 'chrome-devtools-mcp']
+export const backendExternals = ['@jsquash/jpeg', '@jsquash/png', '@jsquash/webp', '@number0/iroh', 'sharp', 'typescript', 'esbuild', 'chrome-devtools-mcp']
 
 // Like esbuild, the N-API loader resolves a platform-specific optional dependency
 // relative to itself, not the repository. Prepared bundles are host-native.
@@ -25,8 +25,43 @@ export function irohNativePackage({ platform, arch }: NativeTarget = process): s
   const base = `@number0/iroh-${platform}-${arch}`
   if (platform === 'win32') return `${base}-msvc`
   if (platform !== 'linux') return base
+  return `${base}-${linuxLibc()}${arch === 'arm' ? 'eabihf' : ''}`
+}
+
+function linuxLibc(): 'gnu' | 'musl' {
   const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } }
-  return `${base}-${header.glibcVersionRuntime ? 'gnu' : 'musl'}${arch === 'arm' ? 'eabihf' : ''}`
+  return header.glibcVersionRuntime ? 'gnu' : 'musl'
+}
+
+// Sharp does not export ./package.json. Follow pnpm links before locating peers.
+async function packageManifest(name: string, from: string): Promise<string> {
+  const manifest = findPackageJSON(name, resolve(from, 'package.json'))
+  if (!manifest) throw new Error(`Missing backend package: ${name}`)
+  return realpath(manifest)
+}
+
+async function stageSharp(root: string, modules: string, { platform, arch }: NativeTarget): Promise<void> {
+  const manifest = await packageManifest('sharp', root)
+  const installed = JSON.parse(await readFile(manifest, 'utf8'))
+  const prepared = JSON.parse(await readFile(join(modules, 'sharp/package.json'), 'utf8'))
+  const musl = platform === 'linux' && linuxLibc() === 'musl'
+  const target = `${musl ? 'linuxmusl' : platform}-${arch}`
+  // Windows ships libvips in the binding itself; other targets use a sibling package.
+  const packages = [`@img/sharp-${target}`]
+  if (platform !== 'win32') packages.push(`@img/sharp-libvips-${target}`)
+  const scope = join(modules, '@img')
+  for (const name of await readdir(scope)) {
+    if (name.startsWith('sharp-')) await rm(join(scope, name), { recursive: true })
+  }
+  for (const name of packages) {
+    const binding = await packageManifest(name, dirname(manifest))
+    const metadata = JSON.parse(await readFile(binding, 'utf8'))
+    if (installed.version !== prepared.version || metadata.name !== name
+      || metadata.version !== prepared.optionalDependencies?.[name]) {
+      throw new Error(`Incompatible desktop binding: ${name}`)
+    }
+    await cp(dirname(binding), join(modules, name), { recursive: true, dereference: true })
+  }
 }
 
 /** Compile direct TS entries into the same relocatable layout used in dev and production.
@@ -149,7 +184,7 @@ export async function compileBackend(root: string, output: string, entries = bac
   await copyAgentDesktopAssets(root, output)
   const copied = new Map<string, string>()
   async function copyPackage(name: string, from: string): Promise<void> {
-    const manifest = createRequire(join(from, 'package.json')).resolve(name + '/package.json')
+    const manifest = await packageManifest(name, from)
     const metadata = JSON.parse(await readFile(manifest, 'utf8'))
     if (copied.has(name)) {
       if (copied.get(name) !== metadata.version) throw new Error(`Conflicting external package versions: ${name}`)
@@ -167,6 +202,7 @@ export async function compileBackend(root: string, output: string, entries = bac
     if (name === 'esbuild') await copyPackage(`@esbuild/${process.platform}-${process.arch}`, packageRoot)
   }
   for (const name of backendExternals) await copyPackage(name, root)
+  await stageSharp(root, join(output, 'node_modules'), process)
   await writeFile(join(output, 'package.json'), JSON.stringify({ name: '@shadow/backend-bundle', private: true, type: 'module' }, null, 2) + '\n')
 }
 
@@ -190,6 +226,7 @@ export async function stageBackend(root: string, target: string, desktop?: Nativ
   // Prepared JS may come from Ubuntu. Resolve optional packages from their
   // installed loaders (pnpm), but check against the verified prepared versions.
   const modules = join(staged, 'node_modules')
+  await stageSharp(root, modules, desktop)
   const require = createRequire(resolve(root, 'package.json'))
   for (const [loader, native] of [
     ['@number0/iroh', irohNativePackage(desktop)],

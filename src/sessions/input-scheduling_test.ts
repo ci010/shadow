@@ -5,7 +5,7 @@ import { withProviderRetry, type RateLimitWait } from '../providers/retry.ts'
 import { ProviderHttpError } from '../providers/provider.ts'
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { describe, test } from 'node:test'
@@ -2417,3 +2417,42 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     f.calls[0].resolve(done())
   })
 }
+
+for (const storage of ['jsonl', 'sqlite'] as const) test(`${storage}: an unsaved photo retry rereads the original uploads, not the prior turn`, async () => {
+  const f = await fixture({ storage, state: { sessionId: 'web:owner' } })
+  try {
+    const dir = join(sessionWorkspacePath(f.workspace, f.state.sessionId), 'uploads')
+    await mkdir(dir, { recursive: true })
+    const photo = () => join(dir, `web_${crypto.randomUUID()}_photo.png`)
+    const media = [photo(), 'notes.txt', photo()]
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    await writeFile(media[0], png)
+    await writeFile(media[2], 'not a photo')
+    const submit = (retry = false) => {
+      const id = crypto.randomUUID()
+      f.session.dispatch(channelMessageInput({ channel: 'web', chatId: 'owner', senderId: 'owner', messageId: id,
+        platformMessageId: id, timestamp: new Date().toISOString(), content: '', media, retry }), llm)
+      return id
+    }
+    f.session.dispatch(input('previous'), llm)
+    await waitFor(() => f.calls.length === 1)
+    f.calls[0].resolve(done())
+    await waitFor(() => f.session.quiescent)
+    const first = submit()
+    await waitFor(() => f.session.webInputDelivery.some(item => item.status === 'failed'))
+    assert.deepEqual(f.session.webInputDelivery[0].imageFailure, { index: 2, reason: 'invalid' })
+    assert.deepEqual(f.session.webInputDelivery[0].media, media)
+    assert.equal(f.calls.length, 1)
+    await waitFor(() => f.session.quiescent)
+    await writeFile(media[2], Buffer.concat([png, Buffer.alloc(6 * 1024 * 1024)]))
+    const second = submit(storage === 'sqlite') // also cover older clients using retry:true
+    await waitFor(() => f.calls.length === 2)
+    assert.deepEqual(f.session.webInputDelivery, [])
+    const messages = f.calls[1].messages
+    assert.ok(!messages.some(m => webInputRequestId(m.content) === first))
+    const sent = messages.filter(m => webInputRequestId(m.content) === second)
+    assert.equal(sent.length, 1)
+    assert.match(JSON.stringify(sent), /data:image\/webp;base64,/)
+    f.calls[1].resolve(done())
+  } finally { await f.close() }
+})

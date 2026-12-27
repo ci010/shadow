@@ -1,7 +1,8 @@
 import { open } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { createHash } from 'node:crypto'
-import { imageHeader, imageVariant, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_PIXELS } from './image-variants.ts'
+import { imageHeader, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_PIXELS } from './image-variants.ts'
+import { modelCopy, modelCopyFromFile, uploadHeader } from './chat-image-file.ts'
 import { optimizePngForModel } from './image-optimization.ts'
 import type { ImageContentPart } from '../providers/provider.ts'
 
@@ -22,13 +23,12 @@ export function isImagePath(path: string): boolean {
 }
 
 function validate(bytes: Uint8Array, chat: boolean, expectedMime?: string) {
-  const jpeg = chat && bytes[0] === 255 && bytes[1] === 216
-  if (!bytes.length || bytes.length > (jpeg ? MAX_CHAT_IMAGE_BYTES : MAX_IMAGE_BYTES)) {
-    throw new Error(`Image must be nonempty and at most ${jpeg ? 16 : 5} MiB. Resize or crop it before reading.`)
+  if (!bytes.length || bytes.length > (chat ? MAX_CHAT_IMAGE_BYTES : MAX_IMAGE_BYTES)) {
+    throw new RangeError(`Image must be nonempty and at most ${chat ? 16 : 5} MiB. Resize or crop it before reading.`)
   }
   const { mime, width, height } = imageHeader(bytes, expectedMime)
-  if (!width || !height || width * height > (jpeg ? MAX_CHAT_IMAGE_PIXELS : MAX_IMAGE_PIXELS)) {
-    throw new Error(`Image dimensions exceed ${jpeg ? 48 : 25} million pixels. Resize or crop it before reading.`)
+  if (!width || !height || width * height > (chat ? MAX_CHAT_IMAGE_PIXELS : MAX_IMAGE_PIXELS)) {
+    throw new RangeError(`Image dimensions exceed ${chat ? 48 : 25} million pixels. Resize or crop it before reading.`)
   }
   return { mime, width, height }
 }
@@ -50,7 +50,7 @@ function asImageInput(bytes: Uint8Array, header: ReturnType<typeof validate>): I
 }
 
 function parseImageDataUrl(url: string, chat = false): { bytes: Uint8Array; mime: string } {
-  const max = chat && /^data:image\/jpeg;/i.test(url) ? MAX_CHAT_IMAGE_BYTES : MAX_IMAGE_BYTES
+  const max = chat ? MAX_CHAT_IMAGE_BYTES : MAX_IMAGE_BYTES
   const match = url.length <= Math.ceil(max / 3) * 4 + 23 && /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]*={0,2})$/i.exec(url)
   if (!match || match[2].length > Math.ceil(max / 3) * 4) {
     throw new Error(`Expected a PNG, JPEG, GIF or WebP data URL of at most ${max / 1048576} MiB.`)
@@ -73,10 +73,8 @@ async function modelImageFromBytes(
   signal?.throwIfAborted()
   const header = validate(bytes, chat, expectedMime)
   const pixels = header.width * header.height
-  if (chat && header.mime === 'image/jpeg' && (bytes.length > MAX_IMAGE_BYTES || pixels > MAX_IMAGE_PIXELS)) {
-    const result = await imageVariant(bytes, 'model', signal)
-    signal?.throwIfAborted()
-    if (!result) throw new Error('Could not convert large JPEG to a model image within 5 MiB. Resize or crop it before reading.')
+  if (chat && (bytes.length > MAX_IMAGE_BYTES || pixels > MAX_IMAGE_PIXELS)) {
+    const result = await modelCopy(bytes, MAX_IMAGE_BYTES, signal)
     return { ...imageFromBytes(result, 'image/webp'), originalSha256: createHash('sha256').update(bytes).digest('hex') }
   }
   const original = asImageInput(bytes, header)
@@ -107,8 +105,14 @@ export async function readImage(path: string, signal?: AbortSignal, options?: { 
   try {
     const stat = await file.stat()
     if (!stat.isFile()) throw new Error('Image input must be a regular file.')
-    const max = options?.chatUpload ? MAX_CHAT_IMAGE_BYTES : MAX_IMAGE_BYTES
-    if (stat.size > max) throw new Error(`Image exceeds ${max / 1048576} MiB. Resize or crop it before reading.`)
+    if (!stat.size) throw new Error('Image must be nonempty.')
+    if (options?.chatUpload) {
+      const { width, height } = await uploadHeader(file)
+      if (stat.size > MAX_IMAGE_BYTES || width * height > MAX_IMAGE_PIXELS) {
+        const { output, originalSha256 } = await modelCopyFromFile(path, file, MAX_IMAGE_BYTES, signal)
+        return { ...imageFromBytes(output, 'image/webp'), originalSha256 }
+      }
+    } else if (stat.size > MAX_IMAGE_BYTES) throw new Error('Image exceeds 5 MiB. Resize or crop it before reading.')
     // Bound allocation even if the file grows after stat.
     const bytes = Buffer.alloc(stat.size + 1)
     let length = 0

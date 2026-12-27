@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mergeInputDelivery } from './chat-input-delivery.ts'
+import { imageFailureLabel, mergeInputDelivery } from './chat-input-delivery.ts'
+import { i18n } from './i18n.ts'
 import { reconcileTimelineKeys } from './conversation-timeline.ts'
 
 test('Main queue and steer status win over a racing history read, then one normal bubble remains', () => {
@@ -33,4 +34,14 @@ test('queue A keeps its identity as steer B moves into history ahead of it', () 
   assert.deepEqual(rows.map(row => [row.requestId, row.delivery, row.timelineKey]), [
     ['b', undefined, 'row-b'], ['a', 'queue', 'row-a'],
   ])
+})
+
+test('delivery image failures identify the one-based image and localize the recovery advice', t => {
+  const locale = i18n.global.locale.value
+  t.after(() => { i18n.global.locale.value = locale })
+  i18n.global.locale.value = 'en'
+  assert.match(imageFailureLabel({ index: 3, reason: 'convert' }), /^Chat image #3: conversion failed/)
+  i18n.global.locale.value = 'zh-CN'
+  assert.match(imageFailureLabel({ index: 3, reason: 'convert' }), /第 3 张图片转换失败/)
+  assert.match(imageFailureLabel({ index: 2, reason: 'invalid' }), /无法读取第 2 张图片/)
 })

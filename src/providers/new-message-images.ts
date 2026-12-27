@@ -54,7 +54,7 @@ export async function prepareNewMessageImages(messages: ChatMessage[], signal?: 
       if (part.type !== 'image_url' || part.displayOnly === true) { content.push(part); continue }
       const url = part.image_url.url
       const remote = /^https?:\/\//i.test(url)
-      // The enlarged JPEG allowance is only for new user input, never tools or remote reads.
+      // Inline user images have a bounded decode budget; file uploads are reduced separately before this step.
       const image = await imageFromDataUrlForModel(remote ? await snapshotImage(url, signal) : url,
         signal, message.role === 'user' && !remote)
       content.push({ ...part, image_url: { ...part.image_url, url: image.image_url.url } } satisfies ImageContentPart)

@@ -18,14 +18,16 @@ function imageUrl(scope: HistoryImageScope, value: string, variant: HistoryImage
   }).href
 }
 
-const maxBytes = 16 * 1024 * 1024
+// Cache budget, not a download limit. Deliver larger originals on demand
+// without retaining them globally or evicting the cached previews.
+const cacheBudgetBytes = 16 * 1024 * 1024
 const cache = new Map<string, Blob>()
 let bytes = 0
 function retain(url: string, blob: Blob) {
-  if (blob.size > maxBytes) return
+  if (blob.size > cacheBudgetBytes) return
   cache.set(url, blob)
   bytes += blob.size
-  while (cache.size > 96 || bytes > maxBytes) {
+  while (cache.size > 96 || bytes > cacheBudgetBytes) {
     const oldest = cache.keys().next().value!
     bytes -= cache.get(oldest)!.size
     cache.delete(oldest)

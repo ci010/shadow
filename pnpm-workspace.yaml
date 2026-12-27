@@ -18,6 +18,7 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   koffi: false
+  sharp: false # Use the prebuilt @img binaries, never build against system libvips.
   vue-demi: false # Vue 3 is the package default; no compatibility switch script needed.
 
 patchedDependencies:

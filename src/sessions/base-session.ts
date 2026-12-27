@@ -19,7 +19,7 @@ import { isLegacyVideoEvent } from './runtime-context-contract.ts'
 import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
 import { continuedUserInvolvement, createResponseContext, reconcileResponseContinuity, type ResponseContext } from './response-context.ts'
-import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
+import { buildTextInputMessage, buildUserChatMessage, ChatImageError } from '../agent/message-builder.ts'
 import { access, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { folderIdentifier } from '../folders/identifier.ts'
@@ -290,7 +290,7 @@ export abstract class BaseSession {
   }
 
   protected async buildInputMessage(input: SessionMessageInput, cwd: string): Promise<ChatMessage> {
-    const message = await buildUserChatMessage(input, this.workspace, cwd)
+    const message = await buildUserChatMessage(input, this.workspace, cwd, this.imagePreparationSignal)
     if (input.source.kind === 'user' && input.source.sender.channel === 'web' && input.media?.length) {
       this.webUploads.set(message, [...input.media])
     }
@@ -1659,6 +1659,13 @@ export abstract class BaseSession {
       }
       fact.status = 'failed'
       fact.error = errMsg(err)
+      if (err instanceof ChatImageError && msg.channel === 'web' && this.id.startsWith('web:')) {
+        // Delivery already carries the indexed failure. End the live request
+        // without a second provider error or a synthetic failure in history.
+        this.emitOutbound({ channel: msg.channel, chatId: msg.chatId, channelAddress: msg.channelAddress,
+          content: '', replyTo: msg.platformMessageId, done: true, event: 'response' })
+        return fact
+      }
       // Fallback for uncertainty outside the per-tool result boundary. Ordinary
       // typed tool uncertainty is recorded there and does not fail this turn.
       const toolOutcomeUnknown = err instanceof ToolOutcomeUnknownError

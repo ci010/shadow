@@ -51,8 +51,8 @@ async function main() {
         const request = window.fetch, fixture = window.__composerFixture;
         fixture.samples=[]; fixture.postAttempts=0;
         window.fetch = async (url,init) => {
-          if (String(url).endsWith('/chat/upload')) {
-            const upload = init.body.get('file'), image = await createImageBitmap(upload);
+          if (new URL(String(url), location.origin).pathname.endsWith('/chat/upload')) {
+            const upload = init.body instanceof FormData ? init.body.get('file') : init.body, image = await createImageBitmap(upload);
             fixture.samples.push([image.width,image.height,upload.size < file.size,upload === file]); image.close();
             if (fixture.samples.length === 1) return new Promise((_,reject) => init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
             if (fixture.samples.length === 2) return Response.json({error:'Upload failed'},{status:503});
@@ -62,20 +62,20 @@ async function main() {
           return request(url,init);
         };
       })()`)
-      await wait(`document.querySelector('.photo-quality button')?.getAttribute('aria-pressed') === 'true'`)
+      await wait(`document.querySelectorAll('.photo-quality button')[1]?.getAttribute('aria-pressed') === 'true'`)
       await key()
       await wait(`window.__composerFixture.samples.length === 1 && !!document.querySelector('.attachment-transfer [role=status]')`)
-      assert.deepEqual(await execute(`window.__composerFixture.samples[0]`), [1536,2048,true,false])
+      assert.deepEqual(await execute(`window.__composerFixture.samples[0]`), [1920,2560,false,true])
       await execute(`document.querySelector('.attachment-transfer button').click()`)
       await wait(`document.querySelector('.attachment-transfer button')?.textContent.includes('Retry')`)
       assert.equal(await execute(`window.__composerFixture.state().inputText`), 'Photo draft')
       window.setContentSize(390, 844)
       await wait(`document.querySelector('.chat-workspace').classList.contains('mobile-chat')`)
       assert.equal(await execute(`document.documentElement.scrollWidth > innerWidth`), false)
-      await execute(`document.querySelectorAll('.photo-quality button')[1].click()`)
+      await execute(`document.querySelectorAll('.photo-quality button')[0].click()`)
       await execute(`document.querySelector('.attachment-transfer button').click()`)
       await wait(`document.querySelector('.composer-error')?.textContent.includes('Upload failed')`)
-      assert.deepEqual(await execute(`window.__composerFixture.samples[1]`), [1920,2560,false,true])
+      assert.deepEqual(await execute(`window.__composerFixture.samples[1]`), [1536,2048,true,false])
       assert.equal(await execute(`window.__composerFixture.postAttempts`), 0)
       await execute(`document.querySelector('.attachment-transfer button').click()`)
       await wait(`document.querySelector('.composer-error')?.textContent.includes('Unconfirmed')`)

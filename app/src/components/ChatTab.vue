@@ -253,7 +253,12 @@
               </div>
               <div class="chat-footer">
               <span v-if="sendNow && waitingInput(msg) && sendNow.states.get(msg.requestId) === 'stale'" class="chat-delivery-label" role="status">{{ t('This message is no longer waiting.') }}</span>
-              <span v-else-if="msg.delivery" class="chat-delivery-label" role="status">{{ deliveryLabel(msg.delivery) }}</span>
+              <span v-else-if="msg.delivery" class="chat-delivery-label" role="status">
+                {{ deliveryLabel(msg.delivery) }}
+                <span v-if="msg.delivery === 'failed' && msg.imageFailure" class="block">{{ imageFailureLabel(msg.imageFailure) }}</span>
+              </span>
+              <button v-if="msg.delivery === 'failed' && msg.imageFailure && isDirectChat && !viewingPhysicalId && !inspection"
+                type="button" class="send-now" :disabled="!canRetryDelivery" @click.stop="retryDelivery(msg)">{{ t('Retry') }}</button>
               <template v-if="sendNow && waitingInput(msg) && sendNow.states.get(msg.requestId) !== 'stale'">
                 <HoverInfo :text="t('Interrupt the current turn and handle this message first without sending a duplicate.')" v-slot="{ triggerProps }">
                   <button v-bind="triggerProps" type="button" class="send-now"
@@ -601,7 +606,7 @@ import { canUseConversationHistory, createConversationSnapshotRefresh } from '..
 import { createMarkdown } from '../markdown.ts'
 import { t, formatNumber } from '../i18n.ts'
 import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.ts'
-import { mergeInputDelivery } from '../chat-input-delivery.ts'
+import { imageFailureLabel, mergeInputDelivery } from '../chat-input-delivery.ts'
 import { createSendNow, waitingInput } from '../chat-send-now.ts'
 import { isChatInputDelivery, webInputRequestId, type ChatInputDelivery } from '../../../src/shared/chat-input-delivery.ts'
 import { attentionHistory, attentionSubmission } from '../attention-feedback.ts'
@@ -934,9 +939,9 @@ const pendingAttachments = computed({
     }
   },
 })
-const messageQuality = ref<PhotoQuality>('standard')
+const messageQuality = ref<PhotoQuality>('original')
 const photoQuality = computed({
-  get: () => inlineAsk.value ? inlineDraft.value?.composers[inlineTarget.value]?.quality ?? 'standard' : messageQuality.value,
+  get: () => inlineAsk.value ? inlineDraft.value?.composers[inlineTarget.value]?.quality ?? 'original' : messageQuality.value,
   set: (quality: PhotoQuality) => {
     if (!inlineAsk.value) messageQuality.value = quality
     else {
@@ -1866,6 +1871,7 @@ interface ChatMsg {
   liveView?: 'draft' | 'stream' | 'preparing'
   requestId?: string
   delivery?: BubbleDelivery
+  imageFailure?: ChatInputDelivery['imageFailure']
   role: string
   content: string
   responseContext?: ResponseContext
@@ -2696,7 +2702,7 @@ function selectExecutionLocation(target: ExecutionLocation | undefined): void {
 }
 
 function clearPendingAttachments(): void {
-  messageQuality.value = 'standard'
+  messageQuality.value = 'original'
   revokeChatAttachmentPreviews(messageAttachmentsDraft.value)
   messageAttachmentsDraft.value = []
   imageEditsBusy.value.clear()
@@ -3189,7 +3195,7 @@ function submitFirstMessage({ text, files, folderId, settings, copilotBackground
   modelOverride.value = settings.model || ''
   inputText.value = text
   pendingAttachments.value = attachments
-  messageQuality.value = quality ?? 'standard'
+  messageQuality.value = quality ?? 'original'
   void sendMessage(undefined, { composeFirst: true, copilotBackground })
   return true
 }
@@ -4080,10 +4086,12 @@ async function sendMessage(overrideContent?: string, opts?: {
   retry?: boolean
   retryContent?: string
   retryMedia?: string[]
+  failedDelivery?: ChatMsg
 }): Promise<void> {
   if (mobilePreview?.value?.length) return
+  const retry = opts?.retry === true || !!opts?.failedDelivery
   if (inlineAsk.value) {
-    if (!opts?.retry && overrideContent === undefined) await stageInlineCustomAnswer()
+    if (!retry && overrideContent === undefined) await stageInlineCustomAnswer()
     return
   }
   if (awaitingAskSnapshot.value) return
@@ -4099,7 +4107,6 @@ async function sendMessage(overrideContent?: string, opts?: {
     composerError.value = t('This child conversation is unavailable. Close it and refresh the conversation list.')
     return
   }
-  const retry = opts?.retry === true
   const submittedText = inputText.value
   const draftContent = retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
   // Global composition has no implicit selection in the destination workbench.
@@ -4122,7 +4129,7 @@ async function sendMessage(overrideContent?: string, opts?: {
   const attachments = retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
   const model = explicitModel.value
   const savedDraftKey = !opts?.composeFirst && pendingDraftSettings.value ? draftSettingsKey.value : undefined
-  if (remoteConversation.value && (attachments.some(item => !isRemoteChatMedia(item.file)) || (contextItems.value.length && !isSameMachineAsExecution.value))) {
+  if (!retry && remoteConversation.value && (attachments.some(item => !isRemoteChatMedia(item.file)) || (contextItems.value.length && !isSameMachineAsExecution.value))) {
     composerError.value = t('Remove unsupported attachments and file or folder context before sending to a remote workspace.')
     return
   }
@@ -4231,7 +4238,15 @@ async function sendMessage(overrideContent?: string, opts?: {
       stream: false,
     }
     if (opts?.queue && !retry) payload.delivery = 'queue'
-    if (retry) {
+    if (opts?.failedDelivery) {
+      // This input never reached model history. A normal admission processes the
+      // original uploads again; retry:true would instead rerun the previous turn.
+      const failed = opts.failedDelivery
+      if (!messages.value.includes(failed) || failed.delivery !== 'failed') return
+      payload.content = failed.content
+      if (failed.media?.length) payload.media = failed.media
+      optimisticMessage = failed
+    } else if (retry) {
       payload.retry = true
       // Fallback content used only if the original request never reached the backend.
       if (opts?.retryContent) payload.content = opts.retryContent
@@ -4280,7 +4295,11 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (admitted) admitted()
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
-    if (admittedMessage) admittedMessage.requestId = admission.requestId
+    if (admittedMessage) {
+      admittedMessage.requestId = admission.requestId
+      admittedMessage.delivery = 'sending'
+      delete admittedMessage.imageFailure
+    }
     if (!admission.commandReceipt && generation === sessionSelectionGeneration) confirmResume?.(admission.requestId)
     if (!retry) referenceDraft.admitted(referenceDraftKey, references)
     if (sentOtioReferences.length) otioReferenceDraft.remove(referenceDraftKey, new Set(sentOtioReferences.map(item => item.key)))
@@ -4362,6 +4381,10 @@ function retryLastRequest(): void {
   // The message being retried (last user bubble) is sent as a fallback so the
   // request still works if the original send never reached the backend.
   const last = resendableUserMessage(messages.value)
+  if (last?.delivery === 'failed') {
+    void retryDelivery(last)
+    return
+  }
   const retryContent = last?.content
   const retryMedia = last?.media
   void sendMessage(undefined, { retry: true, retryContent, retryMedia })
@@ -4812,12 +4835,22 @@ watch(composerDock, element => {
   dockObserver.observe(element)
 }, { flush: 'post' })
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
-const canResend = computed(() => !requestBusy.value && !currentRecovery.value && !!resendCandidate.value)
+const canResend = computed(() => !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
+const canRetryDelivery = computed(() => isDirectChat.value && !props.inspection && !viewingPhysicalId.value
+  && !requestBusy.value && !submissionBusy.value && !currentRecovery.value && !providerNotice.value && !answeringQuestion.value)
+
+function retryDelivery(row: ChatMsg) {
+  if (!canRetryDelivery.value) return
+  const failedDelivery = messages.value.find(message => message.delivery === 'failed' && timelineKey(message) === timelineKey(row))
+  if (failedDelivery) return sendMessage(undefined, { failedDelivery })
+}
 const historyMarkers = computed(() => messageHistoryMarkers(messages.value))
 
 function resendLastMessage() {
   const message = resendCandidate.value
-  if (!canResend.value || !message) return
+  if (!message) return
+  if (message.delivery === 'failed') return retryDelivery(message)
+  if (!canResend.value) return
   void sendMessage(undefined, { retry: true, retryContent: message.content, retryMedia: message.media })
 }
 </script>

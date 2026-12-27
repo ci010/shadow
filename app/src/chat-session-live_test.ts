@@ -1005,7 +1005,7 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   else state.currentWorkdir = { kind: 'remote', displayPath: 'Z:\\fixture' }
   assert.equal(state.remoteConversation, true)
   assert.equal(state.canAttachFiles, true)
-  const image = new File(['synthetic image'], 'photo.png', { type: 'image/png' })
+  const image = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'photo.png', { type: 'image/png' })
   const text = new File(['synthetic text'], 'notes.txt', { type: 'text/plain' })
   let prevented = 0
   const paste = (files: File[]) => state.handleComposerPaste({
@@ -1045,11 +1045,16 @@ for (const draft of [false, true]) test(`remote ${draft ? 'draft' : 'existing se
   const upload = f.requests.find(request => request.path.endsWith('/upload'))!
   assert.ok(upload)
   assert.equal(f.requests.some(request => request.path.endsWith('/send')), false, 'Send waits for completed Main upload')
-  assert.equal((upload.body as FormData).get('chatId'), draft ? 'chat-prepared-remote' : root.slice(4))
+  assert.equal(upload.body, image, 'large original is the stream body, not a multipart field')
   const paths = ['/fixture/main/uploads/clipboard.png', '/fixture/main/uploads/sound.WAV', '/fixture/main/uploads/clip.mp4']
-  const uploads = f.requests.filter(request => request.path.endsWith('/upload'))
-  assert.equal(uploads.length, paths.length)
-  uploads.forEach((request, index) => request.finish({ path: paths[index] }))
+  // The upload pool starts two files at a time. Let a worker pick up the third.
+  for (const [index, path] of paths.entries()) {
+    const next = f.requests.filter(request => request.path.endsWith('/upload'))[index]
+    assert.ok(next)
+    if (index > 0) assert.equal((next.body as FormData).get('chatId'), draft ? 'chat-prepared-remote' : root.slice(4))
+    next.finish({ path })
+    await flush()
+  }
   await settle()
   const send = f.requests.find(request => request.path.endsWith('/send'))!
   assert.ok(send)
@@ -1720,13 +1725,13 @@ async function openHistory(t: TestContext, sessionId = root, cold = false) {
   const load = sessionId === root ? state.loadDirectChat() : state.loadReadonlySession()
   t.mock.timers.tick(0)
   if (cold) { await flush(); socket.dispatchEvent(new Event('open')) }
-  const ack = (index: number, history: unknown[]) => {
+  const ack = (index: number, history: unknown[], inputDelivery: unknown[] = []) => {
     const command = sent[index]
     assert.equal(command?.type, 'openConversation')
     assert.deepEqual(command.conversations, [topic])
     frame({ type: 'subscribed', id: command.id, conversationOpen: true,
       added: index ? [] : [{ topic, reason: 'initial' }], removed: [], rejected: [],
-      conversations: [{ topic, data: { inputDelivery: [],
+      conversations: [{ topic, data: { inputDelivery,
         chat: { chatId: sessionId.slice(4), currentPhysicalId: 'segment', historyStart: 0, history } } }],
     })
   }
@@ -1775,6 +1780,36 @@ for (const id of [root, task]) test(`failed authorized restore of ${id} falls ba
   await flushHistory(t)
   assert.equal(reads().length, 1)
   assert.equal(sent.length, 2)
+})
+
+test('image delivery retry submits the selected original uploads as a new input without consuming the draft', async t => {
+  const { state, ack, load, requests } = await openHistory(t)
+  const media = ['a.png', 'notes.txt', 'b.jpg', 'c.webp'].map(name => `/fixture/uploads/${name}`)
+  const failed = { requestId: 'old', status: 'failed', timestamp: new Date().toISOString(), content: 'Compare',
+    media, imageFailure: { index: 3, reason: 'convert' } }
+  ack(0, [], [failed, { ...failed, requestId: 'other', content: 'Other', media: media.slice(1) }])
+  await load
+  const row = state.displayMessages[0]
+  assert.deepEqual(row.imageFailure, failed.imageFailure)
+  assert.equal(state.canResend, false, 'the image retry action belongs to its own bubble')
+  state.inputText = 'Next draft'
+  const file = new File(['new'], 'next.png', { type: 'image/png' })
+  state.pendingAttachments = [{ key: 'next', kind: 'image', file }]
+  const sending = state.retryDelivery(row)
+  state.retryDelivery(row)
+  await flush()
+  assert.deepEqual(requests.map(request => request.path), ['/projects/a/api/chat/send'])
+  const payload = JSON.parse(String(requests[0].body))
+  assert.equal(payload.retry, undefined)
+  assert.equal(payload.content, failed.content)
+  assert.deepEqual(payload.media, media)
+  requests[0].finish({ chatId: root.slice(4), requestId: 'new' })
+  await sending
+  assert.equal(state.messages[0].requestId, 'new')
+  assert.equal(state.messages[0].imageFailure, undefined)
+  assert.equal(state.messages[1].requestId, 'other')
+  assert.equal(state.inputText, 'Next draft')
+  assert.equal(state.pendingAttachments[0].file, file)
 })
 
 async function pendingHistoryRefresh(t: TestContext) {

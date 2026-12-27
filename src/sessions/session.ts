@@ -3,7 +3,7 @@ import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { cleanupTempFiles } from '../utils/paths.ts'
 import { physicalSessionId } from './session-identity.ts'
-import { sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
+import { retryMessage, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
 import { followUpPhase } from './session-follow-up.ts'
 import { isContextSizeError, type ChatMessage, type LLMProvider, type LLMProviderOptions, type LLMResponseUsage } from '../providers/provider.ts'
 import { estimateTokens } from '../utils/estimate-tokens.ts'
@@ -16,7 +16,7 @@ import { runCompactDraft, type CompactReadArgs } from './handoff/draft-runner.ts
 import { scopeCompactRead } from './handoff/read-scope.ts'
 import { toolResultText, type ToolDefinition } from '../tools/tool.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
-import { buildUserChatMessage } from '../agent/message-builder.ts'
+import { buildUserChatMessage, ChatImageError } from '../agent/message-builder.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import type { SessionStore } from './session-store.ts'
 import type { SessionStartEvent, SessionState } from './session-store.ts'
@@ -151,17 +151,37 @@ export class Session extends BaseSession {
 
   get webInputDelivery(): ChatInputDelivery[] { return [...this.webInputs.values()] }
 
-  private trackWebInput(input: SessionInput, status: ChatInputDelivery['status']): void {
+  protected override async buildInputMessage(input: SessionMessageInput, cwd: string): Promise<ChatMessage> {
+    try {
+      return await super.buildInputMessage(input, cwd)
+    } catch (error) {
+      if (error instanceof ChatImageError) this.trackWebInput(input, 'failed', error.failure)
+      throw error
+    }
+  }
+
+  private trackWebInput(input: SessionInput, status: ChatInputDelivery['status'], imageFailure?: ChatInputDelivery['imageFailure']): void {
     if (!this.id.startsWith('web:') || input.kind !== 'message' || input.source.kind !== 'user'
       || input.source.sender.channel !== 'web') return
     const requestId = input.replyTo?.platformMessageId
     if (!requestId || !/^[a-f0-9-]{36}$/.test(requestId)) return
     const previous = this.webInputs.get(requestId)
     if (previous?.status === status || status === 'failed' && (!previous || this.savedWebInputs.has(requestId))) return
-    this.setWebInputDelivery({ requestId, status, content: input.content, timestamp: input.timestamp, media: input.media })
+    this.setWebInputDelivery({ requestId, status, content: input.content, timestamp: input.timestamp, media: input.media,
+      ...(imageFailure ? { imageFailure } : {}) })
+  }
+
+  private failedImageInput(content: string, media?: string[]) {
+    if (!media?.length) return
+    return this.webInputDelivery.findLast(entry => entry.imageFailure && entry.content === content
+      && entry.media?.length === media.length && media.every((path, i) => path === entry.media![i]))
   }
 
   private setWebInputDelivery(entry: ChatInputDelivery): void {
+    if (entry.status !== 'failed' && !this.webInputs.has(entry.requestId)) {
+      const replaced = this.failedImageInput(entry.content, entry.media)
+      if (replaced) this.webInputs.delete(replaced.requestId)
+    }
     this.webInputs.set(entry.requestId, entry)
     if (entry.status === 'failed') {
       const failures = this.webInputDelivery.filter(entry => entry.status === 'failed')
@@ -285,6 +305,12 @@ export class Session extends BaseSession {
     if (!this.accepting) throw new Error(`Session ${this.id} is stopped`)
     if (msg.kind === 'control' && msg.command.type === 'resume' && !this.quiescent) {
       throw new SessionResumeError('The conversation has active or queued work. Wait before continuing.')
+    }
+    // Older clients send retry:true even when an upload failed before history
+    // admission. Rebuild only that exact unsaved input, never a persisted turn.
+    if (msg.kind === 'control' && msg.command.type === 'retry' && msg.source.kind === 'user'
+      && msg.source.sender.channel === 'web' && this.failedImageInput(msg.command.fallbackContent ?? '', msg.command.media)) {
+      msg = retryMessage(msg)
     }
     // Cancel sleep timer — we have work.
     if (this.sleepTimer) {

@@ -259,10 +259,10 @@ async function uploadOneChatAttachment(
   request: typeof fetch,
   parentSessionId?: string,
 ): Promise<UploadedChatAttachment> {
-  // Keep small files on the multipart endpoint. Larger audio/video goes
+  // Keep small files on the multipart endpoint. Larger supported media goes
   // straight to a private upload stream, without buffering a multipart body.
   const file = attachment.file
-  const stream = file.size > 5 * 1024 * 1024 && isAudioVideoAttachment(file)
+  const stream = file.size > 5 * 1024 * 1024 && (isAudioVideoAttachment(file) || /\.(png|jpe?g|gif|webp)$/i.test(file.name))
   const fields = stream ? new URLSearchParams() : new FormData()
   fields.set('chatId', chatId)
   if (parentSessionId) fields.set('parentSessionId', parentSessionId)
@@ -319,7 +319,7 @@ export async function uploadChatAttachments(
       const index = next++
       const attachment = attachments[index]!
       let file = attachment.file
-      if (options.quality !== 'original' && !attachment.sourceKey && standardPhotoCandidate(file)) {
+      if (options.quality === 'standard' && !attachment.sourceKey && standardPhotoCandidate(file)) {
         decoding = decoding.then(async () => {
           combined.throwIfAborted()
           file = await standardPhoto(file, combined)

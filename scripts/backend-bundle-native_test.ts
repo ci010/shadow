@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { createRequire, findPackageJSON } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -18,7 +18,7 @@ async function preparedFixture() {
   const modules = join(dist, 'node_modules')
   await mkdir(join(dist, 'src'), { recursive: true })
   await writeFile(join(dist, 'src/index.js'), '// prepared')
-  for (const name of ['@number0/iroh-linux-x64-gnu', '@esbuild/linux-x64', 'esbuild/bin']) {
+  for (const name of ['@number0/iroh-linux-x64-gnu', '@esbuild/linux-x64', 'esbuild/bin', '@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64']) {
     await mkdir(join(modules, name), { recursive: true })
     await writeFile(join(modules, name, 'esbuild'), 'linux')
   }
@@ -41,10 +41,25 @@ for (const [platform, arch, suffix] of [['win32', 'x64', '-msvc'], ['darwin', 'a
       await mkdir(pkg, { recursive: true })
       await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: native, version: '1' }))
     }
+    const natives = [`sharp-${platform}-${arch}`]
+    if (platform === 'darwin') natives.push(`sharp-libvips-${platform}-${arch}`)
+    const optionalDependencies: Record<string, string> = {}
+    for (const name of natives) {
+      const pkg = join(root, 'node_modules/@img', name)
+      await mkdir(pkg, { recursive: true })
+      const version = name.includes('libvips') ? '2' : '1'
+      optionalDependencies[`@img/${name}`] = version
+      await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: `@img/${name}`, version }))
+    }
+    for (const base of [modules, join(root, 'node_modules')]) {
+      await mkdir(join(base, 'sharp'), { recursive: true })
+      await writeFile(join(base, 'sharp/package.json'), JSON.stringify({ name: 'sharp', version: '1', optionalDependencies }))
+    }
     const before = await directoryFingerprint(dist)
     await stageBackend(root, target, desktop)
     assert.deepEqual((await readdir(join(staged, '@number0'))).sort(), ['iroh', binding])
     assert.deepEqual(await readdir(join(staged, '@esbuild')), [`${platform}-${arch}`])
+    assert.deepEqual((await readdir(join(staged, '@img'))).sort(), natives)
     assert.deepEqual(await readdir(join(staged, 'esbuild')), ['package.json'])
     assert.equal(await readFile(join(target, 'dist/src/index.js'), 'utf8'), '// prepared')
     await writeFile(join(root, 'node_modules/@number0', binding, 'package.json'), JSON.stringify({ name: `@number0/${binding}`, version: '2' }))
@@ -61,6 +76,10 @@ test('isolated native probe imports staged Iroh and runs target esbuild', async 
   await symlink(installed, join(root, 'node_modules'), 'junction')
   for (const name of ['@number0/iroh', 'esbuild']) {
     await cp(dirname(require.resolve(`${name}/package.json`)), join(modules, name), { recursive: true })
+  }
+  const sharp = require.resolve('sharp')
+  for (const name of ['sharp', '@img/colour', 'detect-libc', 'semver']) {
+    await cp(dirname(findPackageJSON(name, sharp)!), join(modules, name), { recursive: true, dereference: true })
   }
   await stageBackend(root, target, desktopTarget())
   await rm(join(root, 'node_modules'))

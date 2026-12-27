@@ -1,3 +1,13 @@
+import type { ChatInputDelivery } from '../../src/shared/chat-input-delivery.ts'
+import { t } from './i18n.ts'
+
+export function imageFailureLabel({ index, reason }: NonNullable<ChatInputDelivery['imageFailure']>): string {
+  switch (reason) {
+    case 'convert': return t('Chat image #{index}: conversion failed. Retry or send a PNG or JPEG.', { index })
+    case 'invalid': return t('Chat image #{index}: could not read the image. Check the file or send another image.', { index })
+  }
+}
+
 interface DeliveryTimelineMessage {
   requestId?: string
   delivery?: string

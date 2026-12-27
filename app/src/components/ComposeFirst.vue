@@ -36,8 +36,8 @@ const emit = defineEmits<{
   imported: [projectId: string]; openChat: [projectId: string, sessionId: string]
   'update:modelValue': [value: string]; 'update:files': [value: File[]]; submit: [target: ComposeTarget, quality: PhotoQuality]
 }>()
-const quality = ref<PhotoQuality>('standard')
-watch(() => props.files.length, count => { if (!count) quality.value = 'standard' })
+const quality = ref<PhotoQuality>('original')
+watch(() => props.files.length, count => { if (!count) quality.value = 'original' })
 const surface = ref<HTMLElement>()
 const menu = ref<HTMLElement>()
 const composer = ref<InstanceType<typeof MessageComposer>>()
