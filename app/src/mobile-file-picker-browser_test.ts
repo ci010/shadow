@@ -39,9 +39,10 @@ test('rendered ChatTab file input survives native picker background, submits con
       load(id) {
         if (id === '\0picker-chat') return `import {defineComponent,h,onErrorCaptured,provide,ref} from 'vue'; import {ioBridgeKey,createIoBridge} from '/src/io/bridge.ts'; import ChatTab from '/src/components/ChatTab.vue';
           import {useLiveTransportStore} from '/src/stores/live.ts';
+          import {provideMobileChrome} from '/src/composables/useMobileChrome.ts';
           import {useLiveClientPool} from '/src/composables/useLiveClient.ts';
           export default defineComponent({setup:()=>{
-            const pool=useLiveClientPool();
+            provideMobileChrome(); const pool=useLiveClientPool();
             if(useLiveTransportStore().pool!==pool) throw new Error('Expected a single mobile live pool');
             let denied=false;
             try { pool.client('https://external.example') } catch { denied=true }
@@ -124,11 +125,46 @@ test('rendered ChatTab file input survives native picker background, submits con
         assert.equal(await win.webContents.executeJavaScript('Object.values(localStorage).some(value=>value.includes("synthetic-native-access-token"))'),false);
         await wait(win,'!!document.querySelector(".composer-file-input")');
         await win.webContents.executeJavaScript(\`
+          window.__openMedia=()=>document.querySelector('button[aria-label="Message options"]').click();
+          window.__action=label=>[...document.querySelectorAll('.media-actions button')].find(n=>n.textContent.trim()===label).click();
+          HTMLInputElement.prototype.click=function(){ window.__picked=[this.accept,this.getAttribute('capture'),this.multiple];this.dispatchEvent(new Event('cancel')) };
+          window.__stopped=0;
+          navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop(){window.__stopped++}}]});
+          window.MediaRecorder=class {
+            start(){this.state='recording'}
+            stop(){this.state='inactive';queueMicrotask(()=>{this.ondataavailable({data:new Blob(['test'],{type:'audio/webm'})});this.onstop()})}
+          };
+          void 0;
+        \`);
+        for(const [label,expected] of [['Take photo',['image/*','environment',false]],['Record video',['video/*','environment',false]],['Photo library',['image/*',null,true]]]) {
+          await wait(win,'!document.querySelector(".mobile-sheet-leave-active")');
+          await win.webContents.executeJavaScript('window.__openMedia()');
+          await wait(win,'document.querySelectorAll(".media-actions button").length===4');
+          await win.webContents.executeJavaScript('window.__action('+JSON.stringify(label)+')');
+          assert.deepEqual(await win.webContents.executeJavaScript('window.__picked'),expected);
+        }
+        for(const action of ['Cancel','Stop and attach']) {
+          await wait(win,'!document.querySelector(".mobile-sheet-leave-active")');
+          await win.webContents.executeJavaScript('window.__openMedia()');
+          await wait(win,'document.querySelectorAll(".media-actions button").length===4');
+          await win.webContents.executeJavaScript('window.__action("Record audio")');
+          await wait(win,'!!document.querySelector(".media-actions .stop")');
+          await win.webContents.executeJavaScript('window.__action('+JSON.stringify(action)+')');
+          if(action==='Cancel') {
+            assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll(".attachment-chip").length'),0);
+            await win.webContents.executeJavaScript('window.__openMedia()');
+          }
+        }
+        await wait(win,'document.querySelector(".attachment-chip")?.textContent.includes(".weba")');
+        assert.equal(await win.webContents.executeJavaScript('window.__stopped'),2);
+        assert.equal(await win.webContents.executeJavaScript('window.__mobile.uploads.length'),0);
+        await win.webContents.executeJavaScript(\`
+          document.querySelector('.attachment-chip button').click();
           window.__originalInput=document.querySelector('.composer-file-input');
           window.__doc=document;
           window.__submitEvents=0; document.addEventListener('submit',()=>window.__submitEvents++);
           HTMLInputElement.prototype.click=function(){ if(this.type==='file') {window.__mobile.state({isActive:false});window.__mobile.state({isActive:false});} };
-          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Add attachments or context').click();
+          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Message options').click();
         \`);
         await wait(win,\`[...document.querySelectorAll('button')].some(n=>n.textContent.includes('Add file'))\`);
         await win.webContents.executeJavaScript(\`[...document.querySelectorAll('button')].find(n=>n.textContent.includes('Add file')).click()\`);
@@ -167,7 +203,7 @@ test('rendered ChatTab file input survives native picker background, submits con
         await win.webContents.executeJavaScript('window.__originalInput=document.querySelector(".composer-file-input")');
         // Cancel retains the same input but adds/sends nothing.
         await win.webContents.executeJavaScript(\`(async()=>{
-          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Add attachments or context').click();
+          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Message options').click();
           await new Promise(resolve=>setTimeout(resolve,30));
           [...document.querySelectorAll('button')].find(n=>n.textContent.includes('Add file')).click();
           window.__originalInput.dispatchEvent(new Event('cancel'));window.__mobile.state({isActive:true});
@@ -177,7 +213,7 @@ test('rendered ChatTab file input survives native picker background, submits con
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.submits.length'),1);
         // Pick again, then fail resume authentication: the retained draft is destroyed.
         await win.webContents.executeJavaScript(\`(async()=>{
-          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Add attachments or context').click();
+          [...document.querySelectorAll('button')].find(n=>n.getAttribute('aria-label')==='Message options').click();
           await new Promise(resolve=>setTimeout(resolve,30));
           [...document.querySelectorAll('button')].find(n=>n.textContent.includes('Add file')).click();
           const revokedData=new DataTransfer();revokedData.items.add(new File(['must not send'],'revoked-draft.txt'));window.__originalInput.files=revokedData.files;window.__originalInput.dispatchEvent(new Event('change',{bubbles:true}));

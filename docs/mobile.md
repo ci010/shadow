@@ -191,10 +191,19 @@ The phone is not an always-online execution node. Main continues accepted work
 while the app is backgrounded or offline; foreground re-entry checks the
 session and reconnects live updates against committed history. Notification
 delivery, background task execution and offline agent operation are not part of
-this release. Camera, microphone and screen-capture I/O are explicitly unavailable
-in the native client; it does not request or advertise those permissions.
-Manual file selection/uploads and forms remain available. Future
-camera/file/location execution capabilities would require
+this release. Agent-requested camera, microphone and screen-capture I/O remain
+unavailable in the native client. Manual file selection/uploads and forms remain available.
+
+On phones, tap **+** in a new or existing conversation to select photos, take a
+photo, record video or record an audio attachment. The system picker may offer
+files instead of direct capture depending on the device. In secure contexts with
+MediaRecorder, audio recording stays in the sheet. Stop to attach (automatic
+at 10 minutes), or cancel, dismiss the sheet or background the page to discard.
+Otherwise the system audio picker is used. Attachments stay in the draft until
+sent; recording does not invoke transcription. Native permission changes require
+a rebuilt app.
+
+Future camera/file/location execution capabilities would require
 a separate native Child implementation and protocol/lifecycle work.
 
 ## Why not mobile Main or the existing Child?

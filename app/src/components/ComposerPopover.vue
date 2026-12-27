@@ -3,13 +3,13 @@
     <slot name="trigger" />
   </button>
   <MobileSheet v-if="sheetLayout && sheetMounted" :open="open" :label="label" :return-focus="trigger" @update:open="close(true)" @after-leave="sheetMounted = false">
-    <slot :close="() => close(true)" />
+    <slot :close="() => close(true)" :open="open" />
   </MobileSheet>
   <Teleport v-if="!sheetLayout" to="body">
     <OverlayTransition>
     <div v-if="open" class="composer-popover-backdrop" @pointerdown.self="close(false)">
       <div ref="panel" class="composer-popover" role="dialog" tabindex="-1" :aria-label="label" :style="position" @keydown="keydown">
-        <slot :close="() => close(true)" />
+        <slot :close="() => close(true)" :open="open" />
       </div>
     </div>
     </OverlayTransition>

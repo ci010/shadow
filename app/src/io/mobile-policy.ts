@@ -4,7 +4,7 @@ import { t } from '../i18n.ts'
 let restricted = false
 export const MOBILE_CAPTURE_UNAVAILABLE = 'Camera, microphone, and screen capture are not supported by this mobile client. Use the browser or desktop app, or upload an existing file.'
 
-/** Native permissions and usage descriptions are not configured in this client. */
+/** User-initiated composer attachments do not grant agent-requested I/O capabilities. */
 export function installMobileCaptureRestriction() {
   const previous = restricted
   restricted = true

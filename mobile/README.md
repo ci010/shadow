@@ -136,8 +136,11 @@ plaintext or weaker storage when a key, record, or native plugin fails.
 
 The plugin is app-local: Android registers it before bridge initialization;
 iOS uses a custom bridge view controller registered in the main storyboard and
-includes both Swift source files in the Xcode target. No camera or broad storage
-permissions are requested. iOS declares a local-network usage description.
+includes both Swift source files in the Xcode target. The message composer uses the system photo/video picker and
+requests microphone access for audio attachments. Android delegates photos and
+videos to camera apps without a camera permission. iOS declares camera,
+microphone and local-network usage descriptions. No broad storage permission
+is requested.
 Native protected storage protects the persisted secret, not JavaScript executing
 inside a compromised renderer; authentication and authorization remain Main's
 responsibility.

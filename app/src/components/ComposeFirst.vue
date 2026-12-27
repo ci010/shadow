@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import ComposerPopover from './ComposerPopover.vue'
+import { mobileSessionKey } from '../mobile-client.ts'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { composeCursor, filterComposeProjects, resolveComposeTarget, type ComposeTarget } from '../compose-first.ts'
 import type { FolderRecord } from '../folders-client.ts'
 import type { ConversationSettings } from '../session-settings.ts'
@@ -16,6 +18,8 @@ import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import type { ImagePreview } from '../image-viewer.ts'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
+import ComposerMedia from './ComposerMedia.vue'
+import { configurePicker, type MediaPicker } from '../composer-media.ts'
 import MessageComposer from './MessageComposer.vue'
 import SessionReferenceMenu from './SessionReferenceMenu.vue'
 import { projectBase } from '../api-url.ts'
@@ -37,6 +41,25 @@ const composer = ref<InstanceType<typeof MessageComposer>>()
 const editor = computed<ComposerInput | undefined>(() => composer.value?.editor)
 const search = ref<HTMLInputElement>()
 const upload = ref<HTMLInputElement>()
+const mobileSession = inject(mobileSessionKey, undefined)
+let releasePicker: (() => void) | undefined
+let pickerKey: string | undefined
+function closePicker() { releasePicker?.(); releasePicker = undefined }
+onBeforeUnmount(closePicker)
+function pick(mode: MediaPicker) {
+  if (!upload.value || props.busy) return
+  closePicker()
+  pickerKey = audioDraftKey.value
+  configurePicker(upload.value, mode)
+  releasePicker = mobileSession?.beginFilePicker()
+  try { upload.value.click() } catch (cause) { closePicker(); throw cause }
+}
+function picked() {
+  closePicker()
+  if (!upload.value) return
+  if (pickerKey === audioDraftKey.value) attach(Array.from(upload.value.files ?? []))
+  upload.value.value = ''
+}
 const listId = useId()
 const choosing = ref(false)
 const settings = defineModel<ConversationSettings>('settings', { required: true })
@@ -288,7 +311,7 @@ function editorKeydown(event: KeyboardEvent) {
       <div class="composer-box" :class="{ 'attachment-drop-target': attachmentDropTarget }"
         @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
-          @change="attach(Array.from(upload!.files ?? [])); upload!.value = ''" />
+          @change="picked" @cancel="closePicker" />
         <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
         <MessageComposer ref="composer" :model-value="modelValue" :disabled="busy"
           :aria-expanded="!!references?.open"
@@ -308,8 +331,15 @@ function editorKeydown(event: KeyboardEvent) {
               :selection-start="selection?.[0] ?? 0" :selection-end="selection?.[1] ?? 0" @complete="completeReference" />
           </template>
           <template #controls>
-            <HoverInfo :text="t('Attach files')" v-slot="{ triggerProps }">
-              <button v-bind="triggerProps" class="composer-control" :aria-label="t('Attach files')" :disabled="busy" @click="upload?.click()">
+            <ComposerPopover v-if="mobile?.enabled.value" sheet :label="t('Message options')" :disabled="busy">
+              <template #trigger><span class="i-lucide-plus w-5 h-5" aria-hidden="true" /></template>
+              <template #default="{ close, open }">
+                <ComposerMedia v-if="open && active && !busy" :key="audioDraftKey" @pick="close(); pick($event)" @attach="close(); attach([$event])" />
+                <div class="mobile-view-row"><button type="button" @click="close(); pick('files')"><span class="i-lucide-file-plus" aria-hidden="true" />{{ t('Attach files') }}</button></div>
+              </template>
+            </ComposerPopover>
+            <HoverInfo v-else :text="t('Attach files')" v-slot="{ triggerProps }">
+              <button v-bind="triggerProps" class="composer-control" :aria-label="t('Attach files')" :disabled="busy" @click="pick('files')">
                 <span class="i-lucide-plus w-5 h-5" aria-hidden="true" />
               </button>
             </HoverInfo>

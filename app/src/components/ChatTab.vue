@@ -504,7 +504,9 @@
             <template #controls>
               <ComposerPopover ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
                 <template #trigger><span class="i-lucide-plus w-5 h-5" aria-hidden="true" /></template>
-                <template #default="{ close }">
+                <template #default="{ close, open }">
+                  <ComposerMedia v-if="mobileLayout && open && visible && composerVisible && chatRouteActive && canAttachFiles && !submissionBusy" :key="inlineDraftKey"
+                    @pick="close(); openAttachmentPicker($event)" @attach="close(); attachPickedFiles([$event])" />
                   <button type="button" class="context-action" :disabled="!canOpenComposerPopover" @click="close(); canPickContext ? pickContext('file') : openAttachmentPicker()">
                     <span class="context-icon i-lucide-file-plus" aria-hidden="true" />
                     {{ t('Add file') }}
@@ -636,6 +638,8 @@ import ModelSelector from './ModelSelector.vue'
 import ComposerPopover from './ComposerPopover.vue'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
+import ComposerMedia from './ComposerMedia.vue'
+import { configurePicker, type MediaPicker } from '../composer-media.ts'
 import MessageComposer from './MessageComposer.vue'
 import ComposerEffort from './ComposerEffort.vue'
 import type { ComposerInput } from '../composer-references.ts'
@@ -2776,7 +2780,7 @@ function removePendingAttachment(key: string): void {
 }
 
 let pickerDraftKey: string | undefined
-function openAttachmentPicker(): void {
+function openAttachmentPicker(mode: MediaPicker = 'files'): void {
   composerError.value = ''
   if (!canAttachFiles.value || !attachmentInput.value) {
     composerError.value = t('File attachments are unavailable.')
@@ -2785,7 +2789,7 @@ function openAttachmentPicker(): void {
   closeAttachmentPicker()
   pickerDraftKey = inlineDraftKey.value
   finishAttachmentPicker = mobileSession?.beginFilePicker()
-  attachmentInput.value.value = ''
+  configurePicker(attachmentInput.value, mode, remoteConversation.value ? remoteChatAccept : '')
   try { attachmentInput.value.click() }
   catch (cause) { closeAttachmentPicker(); throw cause }
 }
@@ -2797,8 +2801,12 @@ function handleAttachmentInput(event: Event): void {
   const files = Array.from(input.files ?? [])
   if (files.length === 0) return
   if (pickerDraftKey !== inlineDraftKey.value) { input.value = ''; return }
+  input.value = ''
+  attachPickedFiles(files)
+}
+
+function attachPickedFiles(files: File[]) {
   if (!canAttachFiles.value) {
-    input.value = ''
     composerError.value = composerPopoverTitle.value
     return
   }
@@ -2809,7 +2817,6 @@ function handleAttachmentInput(event: Event): void {
   } catch (cause) {
     composerError.value = cause instanceof Error ? cause.message : t('Could not attach the files. Drop them again.')
   }
-  input.value = ''
   chatInput.value?.focus({ preventScroll: true })
 }
 
