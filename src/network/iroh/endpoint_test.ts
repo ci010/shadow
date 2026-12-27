@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
-import { SecretKey } from '@number0/iroh'
+import { EndpointBuilder, RelayMode, SecretKey } from '@number0/iroh'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 import { loadEndpointKey, openLoopbackEndpointForTest, openPrivateEndpoint, SHADOW_ALPN } from './endpoint.ts'
 
@@ -44,6 +44,21 @@ test('production endpoint rejects absent or invalid relay rather than falling ba
   }
   await assert.rejects(openPrivateEndpoint({ ...options, relayUrl: 'https://127.0.0.1', signal: AbortSignal.abort() }),
     { name: 'AbortError' })
+})
+
+test('LAN listeners and dialers start with an empty, hot-addable relay map', async t => {
+  // Both disabled and custom([]) initially report zero home relays. Only the
+  // latter can later establish a home relay without replacing the endpoint.
+  const mode = t.mock.method(EndpointBuilder.prototype, 'relayMode')
+  for (const accept of [true, false]) {
+    const ep = await openLoopbackEndpointForTest({ secretKey: randomBytes(32), accept })
+    t.after(() => ep.close())
+    const selected = mode.mock.calls.at(-1)!.arguments[0]
+    assert.equal(selected.toString(), RelayMode.customFromUrls([]).toString())
+    assert.deepEqual(selected.relayMap().urls(), [])
+    assert.deepEqual(ep.homeRelayStatus(), [])
+  }
+  assert.equal(mode.mock.callCount(), 2)
 })
 
 test('native QUIC exchanges both halves of a loopback-only stream without relays', { timeout: 15000 }, async t => {

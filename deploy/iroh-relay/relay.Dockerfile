@@ -10,5 +10,8 @@ FROM alpine:3.23
 RUN --mount=type=bind,from=release,source=/release.tar.gz,target=/release.tar.gz \
     tar -xzf /release.tar.gz -C /usr/local/bin ./iroh-relay && chmod 755 /usr/local/bin/iroh-relay
 COPY --chmod=0444 relay.toml start.sh /etc/relay/
+# BuildKit can also apply the COPY mode to the new destination directory.
+RUN chmod 0555 /etc/relay && chmod 0444 /etc/relay/relay.toml /etc/relay/start.sh
 USER 10001:10001
+RUN test -r /etc/relay/start.sh && test -r /etc/relay/relay.toml
 ENTRYPOINT ["/bin/sh", "/etc/relay/start.sh"]

@@ -147,7 +147,9 @@ async function bind({ secretKey, accept, signal, host, port = 0 }: EndpointOptio
   builder.secretKey(secretKey)
   builder.alpns(accept ? [SHADOW_ALPN, DATA_ALPN, PHONE_ALPN] : [])
   builder.minRelayProtocolVersion(RelayProtocolVersion.V3)
-  builder.relayMode(relay ? RelayMode.customFromUrls([relay.href]) : RelayMode.disabled())
+  // Disabled omits the native relay transport: insertRelay can then resolve
+  // without ever connecting. An empty custom map allows hot-add without n0.
+  builder.relayMode(RelayMode.customFromUrls(relay ? [relay.href] : []))
   if (host) {
     builder.bindAddr(`${host}:${port}`)
     // bindAddr overrides one address family only. Never leave v6 on [::] for LAN.

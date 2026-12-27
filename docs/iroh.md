@@ -29,6 +29,8 @@ In Main's encrypted connection settings, enter the private relay origin and its 
 
 ### Adding the first relay to a live Iroh LAN
 
+Start Main and Child with a build that uses an empty custom relay map for LAN mode. This keeps the native relay transport available without contacting any relay. Older processes that started with relay transport disabled must be restarted on the updated build before hot-add, even if the relay settings UI is already visible.
+
 Configure it on **Main only** while the approved Children can still reach Main. For an already listening LAN endpoint, Main checks the proposed relay, adds it to the existing endpoint and synchronizes the approved roster without replacing the listener, dropping workspace grants or closing active streams. The route stays pending until both roster synchronization and native relay admission succeed. Repeating the same settings is safe. A failed initial probe leaves the existing LAN path in place. Changing the URL, rotating credentials or removing a relay is not a hot-add operation.
 
 After publication, a reliable control stream tells connected Children to refresh. It carries no address or credential. Child fetches the authenticated target, saves it and adds the relay to its existing endpoint. On-connect and periodic refresh are still available. A Child that is already offline must regain a working route first. **Relay online on Main does not confirm that a particular Child has received its route, or that traffic is being relayed.** Verify actual relay use on separated networks before leaving the LAN behind.
