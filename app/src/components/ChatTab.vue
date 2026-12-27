@@ -542,7 +542,7 @@
             >
               <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <AudioSetupButton :feedback-target="composerBox" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
+            <AudioSetupButton :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
             <button
               v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
               class="composer-send"

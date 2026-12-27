@@ -26,6 +26,16 @@ test('real Electron gates fake media devices for packaged file and loopback rend
     external: ['electron'],
     logLevel: 'silent',
   })))
+  await build({
+    stdin: {
+      resolveDir: resolve(source, '../../app/src'),
+      contents: `export { createApp, h } from 'vue';
+        export { useSideHold } from './audio-preference.ts';
+        export { prepareMicrophone } from './audio-input.ts'`,
+    },
+    outfile: join(directory, 'side-hold.js'),
+    globalName: 'sideHold', bundle: true, platform: 'browser', format: 'iife', logLevel: 'silent',
+  })
   const env: NodeJS.ProcessEnv = {}
   for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[name] !== undefined) env[name] = process.env[name]

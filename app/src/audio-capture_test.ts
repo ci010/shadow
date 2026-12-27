@@ -142,3 +142,13 @@ test('aborted signal disposes a prepared gesture without microphone acquisition'
   await assert.rejects(recordMicrophone(controller.signal, {}, prepared), /abort/i)
   assert.equal(env.stats().acquisitions, 0); assert.equal(env.stats().closes, 1)
 })
+
+test('a preload gesture rejection before the hold threshold is not masked by cleanup', async t => {
+  const env = mockCapture(t)
+  window.shadowDesktop = { mediaCapture: createMediaCaptureApi({ invoke: async () => undefined }, () => false, () => false) } as any
+  const prepared = prepareMicrophone()
+  await settle()
+  await assert.rejects(recordMicrophone(undefined, {}, prepared), /Microphone requires a trusted composer gesture/)
+  assert.equal(env.stats().acquisitions, 0)
+  assert.equal(env.stats().closes, 1)
+})

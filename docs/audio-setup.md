@@ -32,6 +32,37 @@ Press Escape or choose **Cancel** to keep the previous shortcut. **Disable**
 leaves click and long-press available; **Restore default** brings back Ctrl+Shift.
 Changes apply immediately and are stored locally per Project, like auto-send.
 
+### Optional continuous dictation
+
+In **App settings → Audio input**, select the Project and enable **Show the
+continuous dictation button** (off by default, saved on this device). This only
+shows a waveform beside the normal microphone. Click it to listen once, for up
+to 60 seconds including permission prompts. The status strip shows listening
+and elapsed time. Click the square to release the mic and finish the current
+speech segment. Click again during processing or press Esc to cancel outstanding
+work. Losing window focus, hiding the pane, switching sessions or navigating
+also cancels; returning never restarts listening. Already inserted text stays in
+the editable draft. **Dictation never auto-sends**, even with manual audio
+auto-send enabled. Wait for processing to finish before sending the draft.
+
+The client checks 20 ms frames locally (WebRTC VAD, aggressive mode), keeps
+300 ms pre-roll and splits on 700 ms of non-voice or at 20 seconds. Only segments
+with ≥240 ms classified voice are posted, as mono 16 kHz WAV to the Project's
+existing `/api/audio/transcribe`, in order. If more than three segments are
+outstanding, dictation stops and cancels outstanding requests. A remote Project
+service may forward segments to a third party **while listening**. Cancellation
+cannot retract uploaded audio. Background voices, noise or music can trigger
+false positives; quiet or short speech can be missed. This is not speaker ID.
+
+`app/src/libfvad.wasm` is the unmodified `dist/libfvad.wasm` from npm
+`@ozymandiasthegreat/vad@2.0.7` (SHA-256
+`3fadafc9c5c1c3117d0178ae631484c6dabc72e0f8742b95c370cd39f46cf171`).
+The app ships the [BSD license](../app/public/libfvad-LICENSE.txt) and
+[patent grant](../app/public/libfvad-PATENTS.txt). No package JS, CDN, external
+model download, new desktop grant or server-side Silero setup is required.
+
+### Permissions and manual recording
+
 Recording requires browser/OS microphone permission and the existing trusted
 desktop capture grant in Electron. Composer gestures reserve a microphone-only,
 65-second grant and resume WebAudio in the original event, before the 300 ms hold
@@ -62,9 +93,7 @@ gate passes; streaming may then upload to the configured local service while rec
 These low fixed thresholds deliberately prioritize retaining quiet speech over rejecting
 noise. They are not adaptive speech classification: background noise/music can pass and
 ASR can still hallucinate. Unicode punctuation-only output remains suppressed separately.
-No VAD model is added/downloaded. A genuine optional local VAD could be evaluated later
-with explicit model/license approval and quiet-speech acceptance samples; it is not
-implemented or claimed here. Releases while awaiting
+For manual recordings, releases while awaiting
 permission are remembered and stop capture immediately when acquisition completes.
 Capture uses the actual AudioContext rate (not an assumed 16 kHz). A windowed-sinc
 low-pass converts to mono 16 kHz PCM16, suppressing downsampling aliases; streaming
@@ -194,6 +223,38 @@ requires a separate Silero VAD model directory which this package does not suppl
 For a short, presegmented WAV, pass setup `options: ["--audio-chunk-mode", "none"]`
 to avoid that extra dependency. Do not claim automatic VAD/long-audio readiness
 from a short unchunked inference test.
+
+## Optional ASR bridge: install, verify and switch back
+
+A bridge is a separately installed service, not a Shadow dependency. Use this
+checklist when helping someone add a provider or recover a missing one:
+
+1. Identify the Project, Main host OS/architecture, and the user's preferred
+   provider. Inspect the existing ASR selection first. Keep its configuration
+   file or original setup command for rollback; do not replace a working route
+   just to probe another. A loopback bridge can still upload speech to the cloud.
+2. Check whether the service is already running at its documented address. If
+   missing, use the provider's supported installation instructions for that host.
+   Verify the publisher, version, license and available checksum before installing.
+   Ask before installing a persistent service, enabling billing or forwarding audio.
+   If the provider already exposes the API below, skip the extra bridge entirely.
+3. Start the bridge on a free loopback port per its documentation. Check its
+   documented health endpoint if available. Test the actual model **before**
+   switching: for a local, keyless bridge, use the example below with its own port,
+   model ID and a consented synthetic WAV (mono PCM16, 16 kHz). Expect a successful
+   JSON response with `text` matching the spoken phrase, not merely HTTP 200.
+
+   ```sh
+   curl --fail --max-time 60 -F 'model=MODEL_ID' -F 'file=@test.wav' http://127.0.0.1:8000/v1/audio/transcriptions
+   ```
+
+4. Follow **Remote API** below, then refresh **App settings → Audio input**.
+   Verify a short manual recording in the draft before enabling continuous dictation.
+   Report the selected destination, whether audio leaves the host, and what was tested.
+5. If the service disappears after reboot, check its process and documented startup
+   procedure on Main. Do not silently reinstall it, redirect recordings, or change
+   providers. To revert, rerun `configure-remote` with the saved offline bridge JSON
+   or the previous local setup command, refresh and retest before retiring the bridge.
 
 ## Remote API
 

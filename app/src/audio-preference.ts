@@ -5,7 +5,7 @@ import { t } from './i18n.ts'
 // Settings and composers may be mounted concurrently, including in other windows.
 const revision = ref(0)
 export const recordingShortcut = ref(false)
-function useAudioPreference(projectBase: () => string, name: string) {
+export function useAudioPreference(projectBase: () => string, name: string) {
   const key = computed(() => `shadow.audio.${name}:${projectBase().replace(/\/+$/, '')}`)
   function sync(event: StorageEvent) {
     if (!event.key || event.key === key.value) revision.value++

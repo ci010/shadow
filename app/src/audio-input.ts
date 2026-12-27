@@ -28,6 +28,9 @@ export function pcmWav(samples: Float32Array, sampleRate: number): Blob {
 }
 
 export interface CaptureOptions {
+  /** Segment consumers use cancel() for immediate release, never the full recording. */
+  streamOnly?: boolean
+  onInterrupted?: () => void
   onLevel?: (level: number) => void
   /** Actual-rate mono Float32 blocks. Consumer must resample before PCM16 ingress. */
   onSamples?: (samples: Float32Array, sampleRate: number) => void
@@ -63,12 +66,15 @@ export function prepareMicrophone(): MicrophonePreparation {
     void bridge?.revoke({ runId }).catch(() => {})
     void grant.then(() => bridge?.revoke({ runId })).catch(() => {})
   }
+  let failed = false
   const ready = Promise.all([grant.then(value => { expiresAt = value?.expiresAt ?? Infinity }), context.resume()]).then(() => {
     if (cancelled || expiresAt <= Date.now()) throw new Error('Microphone reservation expired or cancelled')
-  }).catch(error => { cancel(); throw error })
+  }).catch(error => { failed = true; cancel(); throw error })
   void ready.catch(() => {}) // a short hold may cancel without ever claiming
   return { context, cancel, claim: async () => {
-    if (claimed || cancelled) throw new Error('Microphone reservation expired or cancelled')
+    // A preload rejection can precede the hold timer. Surface it via ready,
+    // but never wait on a pending grant after an explicit cancellation.
+    if (claimed || (cancelled && !failed)) throw new Error('Microphone reservation expired or cancelled')
     claimed = true
     await ready
     if (cancelled || expiresAt <= Date.now()) throw new Error('Microphone reservation expired or cancelled')
@@ -97,7 +103,8 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
   const collect = (samples: Float32Array) => {
     if (closed || length >= context.sampleRate * 60) return
     const data = samples.slice(0, context.sampleRate * 60 - length)
-    chunks.push(data); length += data.length
+    if (!options.streamOnly) chunks.push(data)
+    length += data.length
     const level = meter.push(data)
     options.onLevel?.(level); options.onSamples?.(data, context.sampleRate)
   }
@@ -107,6 +114,11 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
     // Cancellation while the permission dialog is pending must stop late tracks.
     if (closed || signal?.aborted) { stream.getTracks().forEach(track => track.stop()); signal?.throwIfAborted(); throw new Error('Recording cancelled') }
+    if (options.onInterrupted) {
+      for (const track of stream.getAudioTracks()) {
+        track.addEventListener('ended', () => { if (!closed) options.onInterrupted?.() }, { once: true })
+      }
+    }
     source = context.createMediaStreamSource(stream)
     if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       try {
@@ -137,6 +149,7 @@ export async function recordMicrophone(signal?: AbortSignal, options: CaptureOpt
       if (closed || signal?.aborted) throw new Error('Recording cancelled')
       const valid = meter.hasSignal
       cleanup()
+      if (options.streamOnly) throw new Error('No full recording retained')
       if (!valid) throw new NoAudioSignalError()
       const samples = new Float32Array(length); let offset = 0
       for (const chunk of chunks) { samples.set(chunk, offset); offset += chunk.length }

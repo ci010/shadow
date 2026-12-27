@@ -90,7 +90,8 @@ function mount(t: TestContext, filename: string, props: Record<string, unknown>,
 }
 
 
-function environment(t: TestContext) {
+function environment(t: TestContext, gestureDenied = false) {
+  let feed: ((samples: Float32Array, rate: number) => void) | undefined
   const originalWindow = globalThis.window, originalDocument = globalThis.document, originalFetch = globalThis.fetch
   const storage = new Map<string, string>()
   const win = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, v: string) => storage.set(key, v) } }), doc = Object.assign(new EventTarget(), { hasFocus: () => true, hidden: false })
@@ -104,13 +105,17 @@ function environment(t: TestContext) {
   const recording = () => ({ cancel: () => { cancels++ }, stop: async () => { stops++; if (signalError) throw new actual.NoAudioSignalError(); return audio } })
   let uploadHeaders: Headers | undefined, autoSent = false
   globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/libfvad.wasm')) return new Response(readFileSync(new URL('./libfvad.wasm', import.meta.url)))
     if (String(url).endsWith('/transcribe')) { uploads++; uploadHeaders = new Headers(init?.headers); return transcriptionReply ? transcriptionReply() : Response.json({ text }) }
     statusReads++; return statusReply ? statusReply() : Response.json({ asr: { ready, route: 'local' }, tts: { ready: true, route: 'local' } })
   }
 
   const actual = createRequire(import.meta.url)('./audio-input.ts') as typeof import('./audio-input.ts')
   const view = mount(t, 'AudioSetupButton.vue', { disabled: false, apiBase: 'http://localhost/a/', draftKey: 'a', onTranscript: (v: string, send: boolean) => { transcripts++; draft = v; autoSent = send }, onRequest: () => { requests++ } }, {
-    '../audio-input': { ...actual, prepareMicrophone: () => { reservations++; return { cancel() { releasedReservations++ } } }, recordMicrophone: (_signal: unknown, _options: unknown, prepared: unknown) => { if (prepared) claimedReservations++; starts++; return pending ? new Promise(resolve => { resolveCapture = resolve }) : Promise.resolve(recording()) } },
+    '../audio-input': { ...actual, prepareMicrophone: () => { reservations++; return { cancel() { releasedReservations++ } } }, recordMicrophone: (_signal: unknown, options: import('./audio-input.ts').CaptureOptions, prepared: unknown) => {
+      if (gestureDenied) throw new TypeError('Microphone requires a trusted composer gesture')
+      feed = options.onSamples
+      if (prepared) claimedReservations++; starts++; return pending ? new Promise(resolve => { resolveCapture = resolve }) : Promise.resolve(recording()) } },
   })
   t.after(() => Object.assign(globalThis, { window: originalWindow, document: originalDocument, fetch: originalFetch }))
   function event(type: string, values: Record<string, unknown> = {}) { const e = new Event(type, { cancelable: true }); Object.assign(e, values); win.dispatchEvent(e); return e.defaultPrevented }
@@ -121,7 +126,7 @@ function environment(t: TestContext) {
     assert.equal(statusReads, count)
     await settle()
   }
-  return { view, event, key, wait, waitForStatusReads, doc,
+  return { view, event, key, wait, waitForStatusReads, doc, feed: (samples: Float32Array) => feed!(samples, 16000),
     upload: () => ({ token: uploadHeaders?.get('X-Shadow-ASR-Route'), autoSent }),
     overrideStatus: (reply: () => Response) => { statusReply = reply },
     overrideTranscription: (reply: () => Promise<Response>) => { transcriptionReply = reply }, stats: () => ({ statusReads, reservations, releasedReservations, claimedReservations, starts, stops, cancels, uploads, draft, transcripts, requests }), draft: (v: string) => { draft = v }, noSignal: () => { signalError = true }, zeroAudio: () => { audio = actual.pcmWav(new Float32Array(1600), 16000) }, ready: (v: boolean) => { ready = v }, text: (v: string) => { text = v }, pending: () => { pending = true }, resolve: () => resolveCapture?.(recording()) }
@@ -524,4 +529,45 @@ test('side buttons bind on release without recording; only the active binding ow
   assert.equal(e.stats().cancels, 3); assert.equal(e.stats().uploads, 1)
   settings.button('Disable').click(); await nextTick(); assert.equal(mouse('mousedown', 4), false)
   settings.button('Restore default').click(); await nextTick(); assert.equal(e.view.button().props['aria-keyshortcuts'], 'Control+Shift')
+})
+
+test('gesture denial offers desktop recovery rather than a generic expired reservation', async t => {
+  const e = environment(t, true); await settle()
+  await e.view.button().click(); await settle()
+  assert.match(e.view.text(), /Update and restart the desktop app/)
+})
+
+test('continuous dictation needs a trusted click, uses bundled VAD and only appends draft text', async t => {
+  const e = environment(t); await settle()
+  e.view.state.apiBase = 'http://localhost/projects/a/'; await settle()
+  const settings = mount(t, 'AudioInputSettings.vue', { apiBase: 'http://localhost', projects: [{ id: 'a', name: 'A' }] })
+  await settle()
+  const inputs = settings.nodes().filter(n => n.tag === 'input')
+  assert.equal(inputs[1]!.props.checked, false)
+  assert.equal(e.view.nodes().filter(n => n.tag === 'button').length, 1)
+  for (const input of inputs) (input.props.onChange as Function)({ target: { checked: true } })
+  await settle()
+  const start = (isTrusted: boolean) => (e.view.button('Start continuous dictation').props.onClick as Function)({ button: 0, isTrusted })
+  await start(false); assert.equal(e.stats().reservations, 0)
+  await start(true); await settle()
+  assert.equal(e.stats().claimedReservations, 1)
+  assert.match(e.view.text(), /Listening · draft only/)
+  const silence = new Float32Array(20000)
+  const modulated = Float32Array.from({ length: 16000 }, (_, i) => .2 * Math.sin(i * (.07 + .03 * Math.sin(i / 2000))))
+  e.feed(silence); await settle(); assert.equal(e.stats().uploads, 0)
+  e.feed(modulated); e.feed(silence); await settle()
+  assert.equal(e.stats().transcripts, 1); assert.equal(e.upload().autoSent, false)
+  e.feed(modulated); await e.view.button('Stop dictation').click(); await settle()
+  assert.equal(e.stats().transcripts, 2); assert.equal(e.stats().cancels, 1)
+  assert.equal(e.upload().autoSent, false)
+  await start(true); e.event('blur'); await settle()
+  assert.equal(e.stats().cancels, 2)
+  await start(true)
+  let resolve!: (response: Response) => void
+  e.overrideTranscription(() => new Promise(r => { resolve = r }))
+  e.feed(modulated); e.feed(silence); await settle()
+  e.view.state.navigation = '/other'; await settle()
+  resolve(Response.json({ text: 'late' })); await settle()
+  assert.equal(e.stats().transcripts, 2); assert.equal(e.stats().cancels, 3)
+  assert.equal(e.stats().starts, 3)
 })

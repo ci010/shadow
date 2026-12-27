@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
@@ -96,6 +96,36 @@ async function main(): Promise<void> {
         assert.equal(await execute(`navigator.mediaDevices.getUserMedia({video:true}).then(s => {s.getTracks().forEach(t => t.stop());return 'allowed'}, e => e.name)`), 'NotAllowedError', `${kind}: camera not granted`)
         await execute(`mediaCapture.revoke({runId:'run-1'})`)
         assert.equal(await execute(denied), 'NotAllowedError', `${kind}: revocation prevents reacquisition`)
+        // Drive real trusted events through both isolated-world and Vue capture listeners.
+        await execute(await readFile(join(root, 'side-hold.js'), 'utf8'))
+        for (const [button, buttons, binding] of [['back', 8, 'Mouse4'], ['forward', 16, 'Mouse5']] as const) {
+          await execute(`{
+            const key = 'shadow.audio.talkShortcut:fixture';
+            localStorage.setItem(key, '${binding}');
+            const { createApp, h, useSideHold, prepareMicrophone } = sideHold;
+            window.result = 'missing';
+            window.fixture = createApp({ setup() {
+              let preparation;
+              const release = () => { preparation?.cancel(); window.result = 'released' };
+              useSideHold(binding => binding === '${binding}', () => {
+                preparation = prepareMicrophone();
+                window.result = new Promise(resolve => setTimeout(resolve, 300))
+                  .then(() => preparation.claim()).then(() => 'armed', e => e.message);
+              }, release, release);
+              return () => h('button', { 'data-composer-microphone': '', 'data-keyboard-active': true,
+                'data-talk-preference': key, 'data-talk-mouse': '${binding}' }, 'Record');
+            }});
+            void fixture.mount(document.body);
+          }`)
+          await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: 200, y: 100, button, buttons, clickCount: 1 })
+          assert.equal(await execute('result'), 'armed', `${kind}: ${button} press reserves before hold timer`)
+          assert.match(await execute(`mediaCapture.armComposerMicrophone({runId:'again',capabilities:['microphone'],durationMs:65000}).then(() => 'armed', e => e.message)`), /trusted composer gesture/)
+          assert.equal(await execute(denied), 'allowed')
+          await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 200, y: 100, button, buttons: 0, clickCount: 1 })
+          assert.equal(await execute('result'), 'released')
+          await execute('fixture.unmount()')
+          assert.equal(await execute(denied), 'NotAllowedError')
+        }
         const cameraWithAudio = `navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s => {s.getTracks().forEach(t => t.stop());return 'allowed'}, e => e.name)`
         await execute(`mediaCapture.arm({runId:'camera-only',capabilities:['camera'],durationMs:10000})`, true)
         assert.equal(await execute(cameraWithAudio), 'NotAllowedError', `${kind}: camera does not imply microphone permission`)

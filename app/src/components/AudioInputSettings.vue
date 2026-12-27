@@ -26,6 +26,8 @@
       <p v-if="invalid" role="alert">{{ t('Unsupported or reserved shortcut. Try F8 or Ctrl+Alt+M.') }}</p>
       <label><input type="checkbox" :checked="enabled" @change="toggle" />{{ t('Send final text automatically in this Project') }}</label>
       <p>{{ enabled ? t('Busy chat or existing draft? Text stays in the composer.') : t('Review and edit the transcript before sending.') }}</p>
+      <label><input type="checkbox" :checked="dictation === 'true'" @change="toggleDictation" />{{ t('Show the continuous dictation button') }}</label>
+      <p>{{ t('Click the waveform to listen for up to 60 seconds. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.') }}</p>
       <p v-if="saveFailed" role="alert">{{ t('Could not save the audio preference on this device.') }}</p>
       <details>
         <summary>{{ t('Change audio setup') }}</summary>
@@ -40,7 +42,7 @@
 import { computed, ref, watch } from 'vue'
 import UiSelect from './UiSelect.vue'
 import { projectBase } from '../api-url.ts'
-import { useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
+import { useAudioPreference, useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
 import { DEFAULT_TALK_SHORTCUT, talkChord, talkKey, validTalkShortcut } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import type { AudioStatus } from '../audio-input.ts'
@@ -54,6 +56,12 @@ const projectId = computed(() => props.projects.find(p => p.id === (selection.va
 const base = computed(() => projectId.value ? projectBase(props.apiBase, projectId.value) : '')
 const { enabled, save } = useAudioAutoSend(() => base.value)
 const saveFailed = ref(false)
+const { stored: dictation, save: saveDictation } = useAudioPreference(() => base.value, 'dictation')
+function toggleDictation(event: Event) {
+  const input = event.target as HTMLInputElement
+  saveFailed.value = !saveDictation(input.checked)
+  input.checked = dictation.value === 'true'
+}
 const { shortcut, label, instructions, save: saveShortcut } = useTalkShortcut(() => base.value)
 const listening = ref(false), invalid = ref(false)
 function setShortcut(value: string) {

@@ -22,6 +22,11 @@
 .composer-send:focus-visible, .context-action:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .composer-error { margin: 8px 4px; color: var(--c-error); font-size: 12px; overflow-wrap: anywhere; }
 .composer-submit { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 10px; margin-left: auto; min-width: 74px; max-width: 100%; container: composer-submit / inline-size; }
+/* Inline-size containment otherwise reserves space for the manual mic and Send only. */
+.composer-toolbar :deep(.composer-submit:has(.dictation-button)) { min-width: 110px; }
+@media (pointer: coarse) {
+  .composer-toolbar :deep(.composer-submit:has(.dictation-button)) { min-width: 146px; }
+}
 .composer-hint { min-width: 0; white-space: nowrap; text-align: right; color: var(--c-text-secondary); font-size: 11px; line-height: 1.4; }
 @container composer-submit (max-width: 320px) {
   .composer-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }

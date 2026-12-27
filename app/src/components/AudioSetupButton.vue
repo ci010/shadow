@@ -1,15 +1,23 @@
 <template>
   <div class="audio-input">
+    <HoverInfo v-if="dictation === 'true'" :text="dictationHint" v-slot="{ triggerProps }">
+      <button v-bind="triggerProps" type="button" data-composer-microphone
+        class="dictation-button" :class="{ listening: continuous }" :aria-label="dictationAction" :aria-pressed="continuous"
+        :disabled="!continuous && (disabled || loading || !canRecord || phase !== 'idle' || !keyboardActive)"
+        @click="toggleDictation">
+        <span :class="continuous ? 'i-lucide-square' : 'i-lucide-audio-lines'" class="w-5 h-5" aria-hidden="true" />
+      </button>
+    </HoverInfo>
     <HoverInfo :text="hint" :disabled="phase !== 'idle'" v-slot="{ triggerProps }">
       <button v-bind="triggerProps" type="button" data-composer-microphone
         :data-keyboard-active="!!shortcut && !recordingShortcut && visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord"
         :data-talk-preference="preferenceKey"
-        :disabled="disabled || phase === 'processing'" :aria-disabled="disabled || loading || phase === 'processing'"
-        :aria-busy="loading || phase === 'processing'" :aria-label="mouse && phase === 'idle' ? `${actionLabel}. ${hint}` : actionLabel"
+        :disabled="disabled || continuous || phase === 'processing'" :aria-disabled="disabled || continuous || loading || phase === 'processing'"
+        :aria-busy="loading || phase === 'processing'" :aria-label="continuous ? t('Audio input') : mouse && phase === 'idle' ? `${actionLabel}. ${hint}` : actionLabel"
         :aria-keyshortcuts="mouse ? undefined : shortcut || undefined"
         :data-talk-mouse="mouse"
         @click="click" @pointerdown="pointerDown" @pointermove="pointerMove" @contextmenu.prevent>
-        <span v-if="canRecord && autoSend" class="audio-auto-send i-lucide-send" aria-hidden="true" />
+        <span v-if="!continuous && canRecord && autoSend" class="audio-auto-send i-lucide-send" aria-hidden="true" />
         <span class="audio-mic-indicator" :class="`audio-mic-${phase}`" :data-audio-phase="phase" :style="{ '--audio-level': level }" aria-hidden="true"><span class="i-lucide-mic w-5 h-5" /></span>
       </button>
     </HoverInfo>
@@ -19,9 +27,11 @@
           <div class="audio-progress">
             <strong role="status" aria-live="polite">{{ phaseLabel }}</strong>
             <span v-if="phase === 'recording'" aria-hidden="true">{{ duration }}</span>
-            <span v-if="phase !== 'processing'">{{ swipeCancel ? t('Release to cancel') : t('Esc or swipe up on the microphone to cancel.') }}</span>
+            <span v-if="continuous">{{ t('Esc cancels pending dictation.') }}</span>
+            <span v-else-if="phase !== 'processing'">{{ swipeCancel ? t('Release to cancel') : t('Esc or swipe up on the microphone to cancel.') }}</span>
           </div>
-          <div v-if="entry === 'remote-ready' && phase !== 'processing'">{{ t('After recording: {target} ({model})', { target: status?.asr.target, model: status?.asr.model }) }}</div>
+          <div v-if="continuous && entry === 'remote-ready'">{{ t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status?.asr.target, model: status?.asr.model }) }}</div>
+          <div v-else-if="entry === 'remote-ready' && phase !== 'processing'">{{ t('After recording: {target} ({model})', { target: status?.asr.target, model: status?.asr.model }) }}</div>
           <div v-if="provisional" class="audio-provisional" role="status"><small>{{ t('Provisional · buffered local transcription') }}</small><p>{{ provisional }}</p></div>
         </template>
         <span v-if="error" role="alert">{{ error }}</span>
@@ -32,7 +42,8 @@
 </template>
 <script setup lang="ts">
 import HoverInfo from './HoverInfo.vue'
-import { useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
+import { SpeechSegments, loadDetector } from '../audio-vad.ts'
+import { useAudioPreference, useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
 import { talkChord, talkKey } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
@@ -42,7 +53,7 @@ import { AudioSignalMeter } from '../audio-signal.ts'
 import { openAudioStream } from '../audio-stream.ts'
 import { apiUrl } from '../api-url'
 import { t } from '../i18n.ts'
-const props = withDefaults(defineProps<{ disabled: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string }>(), { visible: true, keyboardActive: true })
+const props = withDefaults(defineProps<{ disabled: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string; navigation?: string }>(), { visible: true, keyboardActive: true })
 const livePool = useLiveClientPool()
 const emit = defineEmits<{ transcript: [text: string, autoSend: boolean] }>()
 const status = ref<AudioStatus>(), loading = ref(false), error = ref(''), notice = ref('')
@@ -64,7 +75,12 @@ const hint = computed(() => {
   return instructions.value
 })
 const actionLabel = computed(() => canRecord.value && autoSend.value ? t(phase.value === 'idle' ? 'Record and send' : 'Stop and send') : t(phase.value === 'idle' ? 'Audio input' : 'Stop and transcribe'))
-const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? 'Recording…' : 'Processing audio…'))
+const { stored: dictation } = useAudioPreference(() => props.apiBase, 'dictation')
+const continuous = ref(false)
+const dictationAction = computed(() => continuous.value ? t(phase.value === 'recording' ? 'Stop dictation' : 'Cancel dictation') : t('Start continuous dictation'))
+const dictationHint = computed(() => continuous.value ? dictationAction.value : !canRecord.value ? setupHint.value : entry.value === 'remote-ready'
+  ? `${dictationAction.value}. ${t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.value?.asr.target, model: status.value?.asr.model })}` : dictationAction.value)
+const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? continuous.value ? 'Listening · draft only' : 'Recording…' : 'Processing audio…'))
 const seconds = ref(0)
 const duration = computed(() => `0:${String(seconds.value).padStart(2, '0')}`)
 watch(phase, (value, _, cleanup) => {
@@ -86,7 +102,9 @@ let arm: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setT
 let preparation: MicrophonePreparation | undefined
 let owner: 'click' | 'pointer' | 'keyboard' | 'side' | undefined, pendingStop = false, suppressClick = false, active = true, blockedChord = false
 let pointerId: number | undefined, clickReset: ReturnType<typeof setTimeout> | undefined
+let endDictation: (() => void) | undefined
 function cancel() {
+  endDictation = undefined; continuous.value = false
   touchY = undefined; swipeCancel.value = false
   error.value = ''; notice.value = ''
   if (pointerId !== undefined) suppressClick = true
@@ -116,7 +134,7 @@ async function refresh() {
   try {
     const value = await capability.read(controller.signal)
     if (own === generation) status.value = value
-  } catch (e) { if (own === generation) error.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) { if (own === generation) error.value = audioError(e) }
   finally { if (own === generation) loading.value = false }
 }
 async function start(kind: typeof owner) {
@@ -150,11 +168,11 @@ async function start(kind: typeof owner) {
         if (!opened) notice.value = t('Streaming unavailable; transcribing locally when stopped.')
       })()
       // Mark rejection handled while the user is still recording; stop surfaces it.
-      void streaming.catch(e => { if (own === generation) { cancel(); error.value = e instanceof Error ? e.message : String(e) } })
+      void streaming.catch(e => { if (own === generation) { cancel(); error.value = audioError(e) } })
     }
     limit = setTimeout(() => { cancel(); error.value = t('Recording limit reached. Record again and stop within 60 seconds.') }, 60_000)
     if (pendingStop) void stop()
-  } catch (e) { if (own === generation) { phase.value = 'idle'; owner = undefined; error.value = e instanceof Error ? e.message : String(e) } }
+  } catch (e) { if (own === generation) { phase.value = 'idle'; owner = undefined; error.value = audioError(e) } }
 }
 async function stop() {
   if (phase.value === 'acquiring') { pendingStop = true; return }
@@ -177,25 +195,87 @@ async function stop() {
       return
     }
     if (own !== generation) return
-    const headers: Record<string, string> = { 'Content-Type': 'audio/wav' }
-    if (route) headers['X-Shadow-ASR-Route'] = route
-    const response = await fetch(apiUrl(props.apiBase, '/api/audio/transcribe'), { method: 'POST', headers, body: wav, signal: controller?.signal })
-    const value = await response.json()
-    if (!response.ok) throw new Error(value.error || t('Transcription failed.'))
-    if (typeof value.text !== 'string') throw new Error(t('Invalid transcription response.'))
-    deliver(value.text)
-  } catch (e) { if (own === generation) { if (e instanceof NoAudioSignalError) notice.value = t('No speech recognized. Try again.'); else error.value = e instanceof Error ? e.message : String(e) } }
+    deliver(await transcribe(wav, route, controller!.signal))
+  } catch (e) { if (own === generation) { if (e instanceof NoAudioSignalError) notice.value = t('No speech recognized. Try again.'); else error.value = audioError(e) } }
   finally { if (own === generation) { generation++; stream?.cancel(); stream = undefined; controller?.abort(); controller = undefined; streaming = undefined; provisional.value = ''; level.value = 0; phase.value = 'idle' } }
 }
+async function transcribe(wav: Blob, route: string | undefined, signal: AbortSignal): Promise<string> {
+  const headers: Record<string, string> = { 'Content-Type': 'audio/wav' }
+  if (route) headers['X-Shadow-ASR-Route'] = route
+  const response = await fetch(apiUrl(props.apiBase, '/api/audio/transcribe'), { method: 'POST', headers, body: wav, signal })
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.error || t('Transcription failed.'))
+  if (typeof value.text !== 'string') throw new Error(t('Invalid transcription response.'))
+  return value.text
+}
+async function toggleDictation(event: MouseEvent) {
+  if (continuous.value) { if (endDictation) endDictation(); else cancel(); return }
+  if (!event.isTrusted || event.button !== 0 || dictation.value !== 'true' || !active || !props.visible || !props.keyboardActive
+    || props.disabled || loading.value || !canRecord.value || recordingShortcut.value || !document.hasFocus() || document.hidden
+    || phase.value !== 'idle' || arm || hold || !reserve()) return
+  const route = entry.value === 'remote-ready' ? status.value?.asr.routeToken : undefined
+  const own = ++generation
+  controller = new AbortController()
+  const { signal } = controller
+  continuous.value = true; phase.value = 'acquiring'; error.value = notice.value = ''
+  // The 60 s budget includes loading and any permission prompts. Never renew the grant.
+  limit = setTimeout(() => { if (endDictation) endDictation(); else cancel() }, 60_000)
+  let tail = Promise.resolve(), queued = 0, inserted = false
+  const fail = (e: unknown) => {
+    if (own !== generation) return
+    cancel(); error.value = audioError(e)
+  }
+  try {
+    const detect = await loadDetector(signal).catch(() => { throw new Error(t('Could not load speech detection. Try manual recording.')) })
+    if (own !== generation) return
+    const segments = new SpeechSegments(detect, wav => {
+      if (++queued > 3) throw new Error(t('Transcription fell behind. Dictation stopped.'))
+      tail = tail.then(async () => {
+        if (own !== generation) return
+        const text = recognizedTranscript(await transcribe(wav, route, signal))
+        queued--
+        if (own === generation && text) { inserted = true; emit('transcript', text, false) }
+      }).catch(fail)
+    })
+    const prepared = preparation; preparation = undefined
+    const recording = await recordMicrophone(signal, {
+      streamOnly: true,
+      onInterrupted: () => { if (own === generation) cancel() },
+      onSamples(samples, rate) {
+        if (own !== generation) return
+        try { segments.push(samples, rate) } catch (e) { fail(e) }
+      },
+    }, prepared)
+    if (own !== generation) { recording.cancel(); return }
+    phase.value = 'recording'; capture = recording
+    endDictation = () => {
+      endDictation = undefined; clearTimeout(limit)
+      recording.cancel(); capture = undefined; phase.value = 'processing'
+      try { segments.finish() } catch (e) { fail(e); return }
+      limit = setTimeout(() => fail(new Error(t('Transcription failed.'))), 60_000)
+      void tail.then(() => {
+        if (own !== generation) return
+        cancel()
+        if (!inserted) notice.value = t('No speech recognized. Try again.')
+      })
+    }
+  } catch (e) { fail(e) }
+}
 function click(event?: MouseEvent) {
+  if (continuous.value) return
   if (suppressClick && event?.detail !== 0) { suppressClick = false; return }
   if (props.disabled || loading.value) return
   if (phase.value === 'acquiring' || phase.value === 'recording') { void stop(); return }
   if (canRecord.value) void start('click'); else notice.value = setupHint.value
 }
+function audioError(e: unknown) {
+  const message = e instanceof Error ? e.message : String(e)
+  return message.includes('Microphone requires a trusted composer gesture')
+    ? t('Microphone gesture not recognized. Update and restart the desktop app, then try again.') : message
+}
 function reserve() {
   try { preparation?.cancel(); preparation = prepareMicrophone(); return true }
-  catch (e) { error.value = e instanceof Error ? e.message : String(e); return false }
+  catch (e) { error.value = audioError(e); return false }
 }
 function pointerDown(e: PointerEvent) {
   if (e.button !== 0 || pointerId !== undefined || !active || !props.visible || props.disabled || loading.value || !canRecord.value || hold || arm) return
@@ -293,6 +373,7 @@ function attach() {
   window.addEventListener('pointerup', pointerUp)
   window.addEventListener('pointercancel', cancel)
   window.addEventListener('blur', cancel)
+  window.addEventListener('pagehide', cancel)
   document.addEventListener('visibilitychange', visibility)
 }
 function detach() {
@@ -304,6 +385,7 @@ function detach() {
   window.removeEventListener('pointerup', pointerUp)
   window.removeEventListener('pointercancel', cancel)
   window.removeEventListener('blur', cancel)
+  window.removeEventListener('pagehide', cancel)
   document.removeEventListener('visibilitychange', visibility)
 }
 onMounted(() => { attach(); activateCapability() }); onActivated(() => { attach(); activateCapability() }); onDeactivated(detach); onUnmounted(detach)
@@ -318,7 +400,8 @@ watch(status, value => {
 }, { flush: 'sync' })
 watch(() => props.disabled, value => { if (value) cancel() })
 watch(() => props.visible, value => { if (!value) { cancel(); releaseCapability() } else activateCapability() })
-watch(() => props.keyboardActive, value => { if (value === false && (owner === 'keyboard' || owner === 'side' || arm)) cancel() })
+watch(() => props.keyboardActive, value => { if (value === false && (continuous.value || owner === 'keyboard' || owner === 'side' || arm)) cancel() })
+watch([() => props.navigation, dictation, recordingShortcut], () => { if (continuous.value) cancel() }, { flush: 'sync' })
 </script>
 <style scoped>
 .audio-input { display: flex; align-items: center; gap: 4px; position: relative; font-size: 12px; }
@@ -331,6 +414,7 @@ watch(() => props.keyboardActive, value => { if (value === false && (owner === '
 @keyframes audio-processing-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .audio-mic-recording, .audio-mic-processing::after { animation: none; } }
 .audio-input button:hover { background: var(--c-bg-muted); color: var(--c-text); }
+.audio-input button.listening { color: var(--c-primary); background: var(--c-selection-bg); }
 .audio-input button:disabled { cursor: default; opacity: .5; }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
 .audio-input { flex-shrink: 0; }
