@@ -5,6 +5,7 @@ import type { Endpoint } from '@number0/iroh'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 
 export const SHADOW_ALPN = new TextEncoder().encode('shadow/device/1')
+export const PHONE_ALPN = Buffer.from('shadow/phone/1')
 export const DATA_ALPN = Buffer.from('shadow/device-data/1')
 
 export function privateHost(host: string) {
@@ -144,7 +145,7 @@ async function bind({ secretKey, accept, signal, host, port = 0 }: EndpointOptio
   const builder = Endpoint.builder()
   builder.applyMinimal()
   builder.secretKey(secretKey)
-  builder.alpns(accept ? [SHADOW_ALPN, DATA_ALPN] : [])
+  builder.alpns(accept ? [SHADOW_ALPN, DATA_ALPN, PHONE_ALPN] : [])
   builder.minRelayProtocolVersion(RelayProtocolVersion.V3)
   builder.relayMode(relay ? RelayMode.customFromUrls([relay.href]) : RelayMode.disabled())
   if (host) {

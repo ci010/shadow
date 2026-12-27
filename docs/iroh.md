@@ -1,6 +1,6 @@
 # Encrypted Main–Child networking with Iroh
 
-Iroh is an **opt-in transport for one owner's computers**. It runs in the normal Main and Child backends, not in the renderer. Existing HTTP(S) profiles, phone access, Dev Tunnels and the ordinary local Main gateway are separate. No server or subscription is required for a private IPv4 LAN. A private relay is optional for remote access. Use matching builds on both computers; this does not implement accounts, multi-owner sharing or public discovery.
+Iroh is an **opt-in transport for one owner's computers**. It runs in the normal Main and Child backends, not in the renderer. [Encrypted Android phone access](mobile.md#android-encrypted-phone-access-over-iroh) shares this endpoint and the private relay roster, but uses its own `shadow/phone/1` protocol and phone authorizations, not Child credentials. Existing HTTP(S) profiles, the separate HTTP(S) phone listener, Dev Tunnels and the ordinary local Main gateway remain separate. No server or subscription is required for a private IPv4 LAN. A private relay is optional for remote access. Use matching builds on both computers; this does not implement accounts, multi-owner sharing or public discovery.
 
 ## Connect two computers
 

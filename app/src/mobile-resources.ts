@@ -18,10 +18,11 @@ export function mobileResourcePath(value: string, origin: string): string | null
   url.searchParams.delete('ticket')
   return url.pathname + url.search
 }
-export function validateResourceTicket(data: unknown, path: string, origin: string): { url: string; expires: number } {
+export function validateResourceTicket(data: unknown, path: string, origin: string, relative = false): { url: string; expires: number } {
   const value = data as Record<string, unknown> | null
   if (!value || value.version !== 1 || typeof value.url !== 'string' || typeof value.expiresAt !== 'string') throw new Error(t('Main returned an invalid resource ticket.'))
-  const url = new URL(value.url)
+  if (relative && (!/^\/(?!\/)/.test(value.url) || /[\\\s]/.test(value.url))) throw new Error(t('Main returned an invalid resource ticket.'))
+  const url = new URL(value.url, relative ? origin : undefined)
   const expires = Date.parse(value.expiresAt)
   if (url.origin !== origin || url.protocol !== new URL(origin).protocol || url.username || url.password || url.hash ||
     !url.searchParams.get('ticket') || mobileResourcePath(url.href, origin) !== path ||
@@ -93,7 +94,7 @@ export function useMobileResources() {
     if (!expiries.has(path)) expiries.set(path, 0)
     try {
       const value = await session.resourceTicket(path, request.signal)
-      const ticket = validateResourceTicket(value, path, session.origin.value)
+      const ticket = validateResourceTicket(value, path, session.origin.value, !!session.credentials()?.target)
       if (request.signal.aborted) return
       cache.set(path, ticket.url)
       expiries.set(path, ticket.expires)
@@ -108,12 +109,13 @@ export function useMobileResources() {
   }
   function resolve(value: string | null | undefined): string | undefined {
     if (!session || !value) return value ?? undefined
-    const path = mobileResourcePath(value, session.origin.value)
+    const base = session.credentials()?.appOrigin ?? session.origin.value
+    const path = mobileResourcePath(value, base) ?? (base !== session.origin.value ? mobileResourcePath(value, session.origin.value) : null)
     if (!path) {
       try {
-        const url = new URL(value, session.origin.value)
+        const url = new URL(value, base)
         // Never navigate an authenticated Main API without a scoped ticket.
-        if (url.origin === session.origin.value && /\/(?:api|debug|local|cluster|pair|nodes)(?:\/|$)/.test(url.pathname)) return undefined
+        if ((url.origin === base || url.origin === session.origin.value) && /\/(?:api|debug|local|cluster|pair|nodes)(?:\/|$)/.test(url.pathname)) return undefined
         return value
       } catch { return undefined }
     }

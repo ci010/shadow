@@ -16,7 +16,17 @@ physical-device release certification. Native signing, installation, Keychain /
 Keystore behavior, background/resume and TLS access must be verified on real
 iOS and Android devices. See [native builds and signing](../mobile/README.md).
 
-## Enable a separate mobile endpoint
+## Android: encrypted phone access over Iroh
+
+This is a client connection, **not** a Child enrollment. Start the matching Main build with encrypted connections enabled, then on **Main → Settings → Nodes → Phone access** select **Create encrypted Android invitation**. Do not enable the separate HTTP phone listener. Send the complete `Shadow-Phone/2` text privately to your own Android device, paste it in **Phone pairing details**, leave **Allow LAN HTTP** off and connect. Pairing is LAN-only over a direct private path. An invitation includes the pinned Main endpoint and a one-use five-minute code; protect it like a password. Do not use the desktop Child invitation. Existing HTTP(S) phone installations do not migrate silently: disconnect the old session and use a new encrypted invitation.
+
+The Android app protects a persistent Iroh identity using Android Keystore. A loopback-only bridge carries the bundled WebView's HTTP and ticketed WebSockets over authenticated QUIC streams (`shadow/phone/1`); no public HTTP listener is added. Main binds each mobile authorization, resource ticket and live connection to the phone's verified Iroh peer. A new valid invitation from the same Main can replace a lost authorization for that phone, invalidating its previous grants. **Disconnect phone** on Main revokes it. Turning off the old HTTP listener does not revoke encrypted phones. Do not expect execution folders or node administration on a phone.
+
+On LAN, look for **Direct** in the phone connection details or the Main phone list. Android can check for changed private hints using bounded link-local discovery; QUIC still checks the fixed Main ID. If the network filters multicast and the old address no longer works, reconnect with a fresh invitation on the new LAN. The client revalidates when foregrounded and retries transient failures without replaying chat requests. No background availability guarantee is made.
+
+For remote use configure a [private Iroh relay](iroh.md#optional-self-hosted-relay) on Main. The phone uses only that private relay, not a default public service. Leave the paired app open while it can still reach Main: authenticated hints refresh on connection, resume and approximately every 20 seconds in the foreground. A phone already out of reach cannot learn a new relay until it reconnects. The private relay roster includes paired phone endpoint IDs, not workbench grants. Remote revocation can lag local revocation during a relay management outage. With a working private relay, an authenticated connection can still optimize to a direct network path. Check **Relay** on a network without direct connectivity to confirm forwarding. LAN testing alone is not proof of cellular reachability.
+
+## Separate HTTP(S) mobile endpoint (iOS and compatible Android clients)
 
 ### Trusted LAN: use the desktop app (no environment variables)
 

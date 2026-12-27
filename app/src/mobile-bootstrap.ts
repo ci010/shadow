@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import type { ShadowIroh } from './mobile-iroh.ts'
 import { App as CapacitorApp } from '@capacitor/app'
 import { defineComponent, h, watch, type App as VueApp } from 'vue'
 import { createResourceApp as createApp } from './stores/app.ts'
@@ -31,7 +32,8 @@ export async function startMobileClient() {
   }
   const originalFetch = globalThis.fetch
   const restoreCapture = installMobileCaptureRestriction()
-  const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis))
+  const bridge = Capacitor.isPluginAvailable?.('ShadowIroh') ? registerPlugin<ShadowIroh>('ShadowIroh') : undefined
+  const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis), bridge)
   const adapter = createMobileFetch({
     fetch: originalFetch.bind(globalThis), credentials: session.credentials,
     webviewOrigin: `${location.protocol}//${location.host}`, signal: session.signal, unauthorized: session.unauthorized,
@@ -46,20 +48,27 @@ export async function startMobileClient() {
   // A mobile root has exactly one authorized host. The shared client still
   // owns tickets, retries and subscriptions; the root owns its lifetime.
   const mountChat = () => {
-    const { origin, accessToken } = session.credentials()!
+    const { origin, appOrigin = origin, accessToken } = session.credentials()!
     let client: ReturnType<typeof createLiveClient> | undefined
     const pool = createLiveClientPool((host, options) => {
-      if (host !== origin) throw new Error(t('This operation is not available to the mobile client.'))
-      client = createLiveClient(host, options)
+      if (host !== appOrigin) throw new Error(t('This operation is not available to the mobile client.'))
+      client = createLiveClient(origin, options)
       if (session.signal().aborted) client.suspend()
       return client
     })
-    const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(origin)))
+    const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(appOrigin)))
     app.provide(liveTransportKey, pool)
     app.onUnmount(() => pool.dispose())
     app.use(i18n).provide(mobileSessionKey, session).mount(chatRoot)
     return {
-      matches: () => session.credentials()?.origin === origin && session.credentials()?.accessToken === accessToken,
+      matches: () => {
+        const current = session.credentials()
+        // During verification the loopback origin is deliberately empty.
+        // Resume the retained picker only if both the logical scope and the
+        // revalidated WS/resource port match; otherwise remount fresh clients.
+        return current?.accessToken === accessToken && (current.appOrigin ?? current.origin) === appOrigin &&
+          (session.view.value !== 'connected' || current.origin === origin)
+      },
       suspend: () => client?.suspend(),
       resume: () => client?.resume(),
       unmount: () => app.unmount(),
@@ -98,7 +107,8 @@ export async function startMobileClient() {
       connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
     }
   }, { immediate: true, flush: 'sync' })
-  const stop = () => { stopView(); clearViews() }
+  window.addEventListener('online', session.online)
+  const stop = () => { window.removeEventListener('online', session.online); stopView(); clearViews() }
   let removeListener: (() => Promise<void>) | undefined
   try {
     const listener = await CapacitorApp.addListener('appStateChange', ({ isActive }) => session.setActive(isActive))

@@ -3,7 +3,7 @@ import { validateMobileAuthorizations } from './mobile-authorization-store.ts'
 import { isLanHttpHost } from '../shared/lan-http.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { IncomingMessage } from 'node:http'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { normalizeGatewayUpgradeRequest } from './websocket.ts'
 import { REALTIME_SOCKET_PATH, registerRealtimeRoute, type RealtimeHub } from '../realtime/hub.ts'
 import type { RealtimeTopic } from '../realtime/protocol.ts'
@@ -19,7 +19,15 @@ const HEADERS = ['authorization', 'content-type', 'range', 'if-none-match', 'x-s
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 
+export interface PhoneIngress {
+  peer(incoming: IncomingMessage): string | undefined
+  canPair(incoming: IncomingMessage): boolean
+  target(): object | undefined
+  changed(revokedPeer?: string, signOut?: boolean): void
+}
+
 interface MobileSession {
+  peerId?: string
   id: string
   expiresAt: number | null
   accessHash: string
@@ -102,11 +110,12 @@ export class MobileAccess {
     launchCredential: string
     clientAddresses: GatewayClientAddressRegistry
     store?: MobileAuthorizationStore
+    phone?: PhoneIngress
     now?: () => number
   }) {
     this.publicOrigin = mobilePublicOrigin(options.publicOrigin, options.allowLanHttp)
     if (!options.launchCredential) throw new TypeError('Mobile access requires a Main launch credential')
-    const records = validateMobileAuthorizations({ version: 1, authorizations: options.store?.load() ?? [] })
+    const records = validateMobileAuthorizations({ version: 1, authorizations: options.store?.load() ?? [] }, !!options.phone)
     for (const record of records) {
       if (record.expiresAt !== null && record.expiresAt <= this.now()) continue
       const session = { ...record, bridgeToken: secret(), controller: new AbortController() }
@@ -124,13 +133,14 @@ export class MobileAccess {
   }
 
   private save(sessions: Iterable<MobileSession>): void {
-    this.options.store?.save([...sessions].map(({ id, accessHash, expiresAt }) => ({ id, accessHash, expiresAt })))
+    this.options.store?.save([...sessions].map(({ id, accessHash, expiresAt, peerId }) => ({ id, accessHash, expiresAt, ...(peerId && { peerId }) })))
   }
 
-  private revoke(session: MobileSession): void {
+  private revoke(session: MobileSession, signOut = false): void {
     // Never acknowledge a revocation that could reappear on restart.
     this.save([...this.sessions.values()].filter(value => value !== session))
     this.detach(session)
+    this.options.phone?.changed(session.peerId, signOut)
   }
 
   private detach(session: MobileSession): void {
@@ -153,6 +163,15 @@ export class MobileAccess {
     const expiresAt = this.now() + CODE_TTL
     this.codes.set(digest(code), expiresAt)
     return { version: 1, url: this.publicOrigin, code: code.match(/.{4}/g)!.join('-'), expiresAt: new Date(expiresAt).toISOString() }
+  }
+
+  canInvitePhone() {
+    this.prune()
+    return !!this.options.phone && this.sessions.size < 32 && this.codes.size < 32
+  }
+
+  phonePeers() {
+    return [...this.sessions.values()].flatMap(({ id, peerId }) => peerId ? [{ id, peerId }] : [])
   }
 
   listSessions() {
@@ -200,6 +219,34 @@ export class MobileAccess {
 
   createGateway(main: Hono, live?: MobileRealtime): Hono {
     const app = new Hono()
+    const phone = this.options.phone
+    const peers = new WeakMap<Context, string>()
+    const sessionFor = (context: Context) => {
+      const request = context.req.raw
+      const session = this.sessions.get(digest(bearer(request)))
+      return session?.peerId === peers.get(context) ? session : undefined
+    }
+    if (phone) {
+      // Limit each stream to one in-flight request, including while reading
+      // an unpaired request body. Normal sequential keep-alive is unaffected.
+      const busy = new WeakSet<IncomingMessage['socket']>()
+      app.use('*', async (c, next) => {
+        const incoming = (c.env as { incoming?: IncomingMessage })?.incoming
+        const id = incoming && phone.peer(incoming)
+        const host = incoming?.headers.host
+        if (!incoming || !id || !host || !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(host) || Number(host.split(':')[1]) > 65535) {
+          return c.json({ error: 'unauthorized' }, 401)
+        }
+        const socket = incoming.socket
+        if (busy.has(socket)) {
+          socket.destroy()
+          return c.body(null, 429)
+        }
+        busy.add(socket)
+        peers.set(c, id)
+        try { await next() } finally { busy.delete(socket) }
+      })
+    }
     app.use('*', async (c, next) => {
       c.header('Cache-Control', 'no-store')
       c.header('Referrer-Policy', 'no-referrer')
@@ -217,11 +264,19 @@ export class MobileAccess {
         normalizeGatewayUpgradeRequest(c)
         this.options.clientAddresses.capture(c.req.raw, { transport: 'tcp', hostname: incoming.socket.remoteAddress })
       }
+      if (phone && c.req.path === REALTIME_SOCKET_PATH) {
+        // Realtime tickets already enforce exact audience. Include authenticated
+        // transport identity, not just the (often identical) Android port.
+        const id = peers.get(c)!
+        const url = new URL(c.req.url)
+        url.hostname = `${id.slice(0, 32)}.${id.slice(32)}.invalid`
+        c.req.raw = new Request(url, c.req.raw)
+      }
       // HTTPS uses a loopback TLS proxy; explicit LAN HTTP also accepts private numeric TCP peers.
       const peer = this.options.clientAddresses.resolve(c.req.raw)
       const host = peer.slice(4).replace(/^::ffff:/, '')
       const lanPeer = this.options.allowLanHttp && this.publicOrigin.startsWith('http:') && peer.startsWith('tcp:') && isLanHttpHost(host.includes(':') ? `[${host}]` : host)
-      if (!lanPeer && !['tcp:127.0.0.1', 'tcp:::1', 'tcp:::ffff:127.0.0.1'].includes(peer)) {
+      if (!phone && !lanPeer && !['tcp:127.0.0.1', 'tcp:::1', 'tcp:::ffff:127.0.0.1'].includes(peer)) {
         return c.json({ error: 'loopback_proxy_required' }, 403)
       }
       const origin = c.req.header('Origin')
@@ -242,11 +297,16 @@ export class MobileAccess {
         }
         c.header('Access-Control-Allow-Methods', METHODS.join(', '))
         c.header('Access-Control-Allow-Headers', HEADERS.join(', '))
+        if (phone) c.header('Access-Control-Allow-Private-Network', 'true')
         c.header('Access-Control-Max-Age', '600')
         return c.body(null, 204)
       }
       if (!METHODS.includes(c.req.method)) return c.json({ error: 'method_not_allowed' }, 405)
       this.prune()
+      if (phone && !this.phonePeers().some(p => p.peerId === peers.get(c))
+        && !(c.req.method === 'POST' && c.req.path === '/mobile/v1/pair' && this.codes.size)) {
+        return c.json({ error: 'unauthorized' }, 401)
+      }
       await next()
       c.header('Cache-Control', 'no-store')
       c.header('Referrer-Policy', 'no-referrer')
@@ -262,7 +322,7 @@ export class MobileAccess {
       // sees the bearer; the hub gets a credential-free, revocable principal.
       const owners = new WeakMap<Request, AbortSignal>()
       app.post(REALTIME_SOCKET_PATH, async (c, next) => {
-        const session = this.sessions.get(digest(bearer(c.req.raw)))
+        const session = sessionFor(c)
         // Existing short-lived grants must first renew via /mobile/v1/session.
         if (!session || session.expiresAt !== null) return c.json({ error: 'unauthorized' }, 401)
         const owner = new Request(c.req.url, { method: 'POST', headers: { Origin: c.req.header('Origin')! } })
@@ -285,21 +345,37 @@ export class MobileAccess {
       if (!body || Object.keys(body).length !== 1 || typeof body.code !== 'string'
         || !/^[A-Fa-f0-9-]{24,29}$/.test(body.code)) return c.json({ error: 'invalid_pairing_request' }, 400)
       const key = digest(body.code.replaceAll('-', '').toUpperCase())
+      this.prune()
+      const peerId = peers.get(c)
+      if (phone && (!peerId || !phone.canPair((c.env as { incoming: IncomingMessage }).incoming))) {
+        return c.json({ error: 'pairing_not_allowed' }, 401)
+      }
       if (!this.codes.has(key)) return c.json({ error: 'invalid_pairing_code' }, 401)
-      if (this.sessions.size >= 32) return c.json({ error: 'session_capacity_reached' }, 429)
+      // A lost first reply or an offline sign-out can leave this same phone
+      // without its bearer. Only a NEW owner-issued LAN code may rotate it.
+      const previous = peerId ? [...this.sessions.values()].find(s => s.peerId === peerId) : undefined
+      if (!previous && this.sessions.size >= 32) return c.json({ error: 'session_capacity_reached' }, 429)
       this.codes.delete(key)
       const accessToken = secret()
       const session: MobileSession = {
-        id: randomUUID(), accessHash: digest(accessToken), bridgeToken: secret(), expiresAt: null,
+        peerId, id: randomUUID(), accessHash: digest(accessToken), bridgeToken: secret(), expiresAt: null,
         controller: new AbortController(),
       }
-      this.save([...this.sessions.values(), session])
+      const retained = [...this.sessions.values()].filter(value => value !== previous)
+      this.save([...retained, session])
+      if (previous) this.detach(previous)
       this.sessions.set(session.accessHash, session)
       this.bridges.set(digest(session.bridgeToken), session)
+      phone?.changed()
       return c.json({ version: 2, accessToken, expiresAt: null })
     })
+    if (phone) app.get('/mobile/v1/iroh/target', c => {
+      if (!sessionFor(c)) return c.json({ error: 'unauthorized' }, 401)
+      const target = phone.target()
+      return target ? c.json(target) : c.json({ error: 'unavailable' }, 503)
+    })
     app.get('/mobile/v1/session', c => {
-      const session = this.sessions.get(digest(bearer(c.req.raw)))
+      const session = sessionFor(c)
       if (!session) return c.json({ error: 'unauthorized' }, 401)
       // Only a live, authenticated legacy authorization can be migrated.
       if (session.expiresAt !== null) {
@@ -310,15 +386,16 @@ export class MobileAccess {
       return c.json({ version: 2, authenticated: true, expiresAt: null })
     })
     app.delete('/mobile/v1/session', c => {
-      const session = this.sessions.get(digest(bearer(c.req.raw)))
+      const session = sessionFor(c)
       if (!session) return c.json({ error: 'unauthorized' }, 401)
-      this.revoke(session)
+      this.revoke(session, true)
       return c.body(null, 204)
     })
     app.post('/mobile/v1/resource-ticket', async c => {
-      const session = this.sessions.get(digest(bearer(c.req.raw)))
+      const session = sessionFor(c)
       if (!session) return c.json({ error: 'unauthorized' }, 401)
       const body = await readObject(c.req.raw)
+      if (session.controller.signal.aborted) return c.json({ error: 'unauthorized' }, 401)
       if (!body || Object.keys(body).length !== 1 || typeof body.path !== 'string' || body.path.length > 4096
         || !body.path.startsWith('/') || body.path.startsWith('//') || body.path.includes('\\')) {
         return c.json({ error: 'invalid_resource_path' }, 400)
@@ -334,20 +411,20 @@ export class MobileAccess {
       url.search = url.searchParams.toString()
       this.tickets.set(digest(token), { session, path: `${url.pathname}${url.search}`, expiresAt })
       url.searchParams.set('ticket', token)
-      return c.json({ version: 1, url: url.href, expiresAt: new Date(expiresAt).toISOString() })
+      return c.json({ version: 1, url: phone ? url.pathname + url.search : url.href, expiresAt: new Date(expiresAt).toISOString() })
     })
     app.all('*', async c => {
       const url = new URL(c.req.url)
       if (!businessPath(url.pathname, c.req.method)) return c.json({ error: 'mobile_route_not_allowed' }, 403)
       const resourceRequest = mobileResourcePath(url.pathname)
-      let session = this.sessions.get(digest(bearer(c.req.raw)))
+      let session = sessionFor(c)
       if (url.searchParams.has('ticket')) {
         if (session || !['GET', 'HEAD'].includes(c.req.method) || url.searchParams.getAll('ticket').length !== 1) {
           return c.json({ error: 'invalid_resource_ticket' }, 401)
         }
         const ticket = this.tickets.get(digest(url.searchParams.get('ticket')!))
         url.searchParams.delete('ticket')
-        if (ticket && ticket.path === `${url.pathname}${url.search}`) session = ticket.session
+        if (ticket && ticket.session.peerId === peers.get(c) && ticket.path === `${url.pathname}${url.search}`) session = ticket.session
       }
       if (!session) return c.json({ error: 'unauthorized' }, 401)
       const headers = new Headers(c.req.raw.headers)

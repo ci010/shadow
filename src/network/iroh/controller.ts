@@ -4,13 +4,14 @@ import type { MainCluster, MainClusterOptions } from '../../cluster/main-cluster
 import { encodeInvitation, hashTicket, RelayRevisionConflict, type relayAdmin } from './admission.ts'
 
 interface DeviceOptions {
+  phonePeers?: () => string[]
   mainId: string
   addresses: () => string[]
   relay?: { admin: ReturnType<typeof relayAdmin>; dbPath: string; advertised?: () => boolean }
 }
 
 export function createDeviceController(options: DeviceOptions) {
-  return new DeviceController(options.mainId, options.addresses, options.relay)
+  return new DeviceController(options.mainId, options.addresses, options.relay, options.phonePeers)
 }
 
 /** One writer per private relay. The durable Shadow registry is authoritative;
@@ -38,7 +39,7 @@ export class DeviceController {
   private forceSync = false
   private conflict?: RelayRevisionConflict
 
-  constructor(mainId: string, addresses?: () => string[], relay?: DeviceOptions['relay']) {
+  constructor(mainId: string, addresses?: () => string[], relay?: DeviceOptions['relay'], private readonly phonePeers?: () => string[]) {
     if (!/^[a-f0-9]{64}$/.test(mainId)) throw new Error('Invalid Main endpoint ID')
     this.mainId = mainId
     this.addresses = addresses
@@ -221,7 +222,8 @@ export class DeviceController {
     while (this.dirty && !signal.aborted) {
       this.dirty = false
       try {
-        const ids = retire ? [] : [...this.approved()].sort()
+        // Phones belong only in the relay roster, never the device approval set.
+        const ids = retire ? [] : [...new Set([...this.approved(), ...(this.phonePeers?.() ?? [])])].sort()
         const snapshot = JSON.stringify(ids)
         if (this.forceSync || this.synced !== snapshot) {
           this.forceSync = false

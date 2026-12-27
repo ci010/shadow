@@ -28,7 +28,7 @@ test('phone settings browser verifies opt-in, pairing, revocation and narrow lay
           import 'uno.css'; import '/src/styles.css';
           import { createApp } from 'vue';
           import MobileAdministration from '/src/components/MobileAdministration.vue';
-          const state = window.fixture = { mutations: [], network: {enabled:false,port:3125,allowLanHttp:false,managedByEnvironment:false,state:'disabled',endpoint:null,error:null,sessions:[]} };
+          const state = window.fixture = { mutations: [], network: {enabled:false,port:3125,allowLanHttp:false,managedByEnvironment:false,state:'disabled',irohAvailable:true,irohSessions:[],endpoint:null,error:null,sessions:[]} };
           Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{state.copied=text;}}});
           window.fetch = async (input,init) => {
             const path = new URL(input,location.href).pathname;
@@ -41,6 +41,8 @@ test('phone settings browser verifies opt-in, pairing, revocation and narrow lay
               }
               return Response.json(state.network);
             }
+            if(path.endsWith('/iroh/pairing')) return Response.json({version:2,target:{kind:'iroh',endpointId:'a'.repeat(64),addresses:['192.168.20.12:4000']},code:'abcd'.repeat(6),expiresAt:new Date(Date.now()+300000).toISOString()});
+            if(path.endsWith('/iroh/sessions/phone-2') && init.method==='DELETE') {state.network.irohSessions=[];return Response.json(state.network);}
             if(path.endsWith('/pairing')) return Response.json({url:state.network.endpoint,code:'ABCD-ABCD-ABCD-ABCD-ABCD-ABCD',expiresAt:new Date(Date.now()+300000).toISOString()});
             if(init?.method==='DELETE') {state.network.sessions=[];return Response.json(state.network);}
             throw new Error('Unexpected request '+path);
@@ -118,6 +120,18 @@ test('phone settings browser verifies opt-in, pairing, revocation and narrow lay
             await click('Turn off phone access');
             await wait('document.body.innerText.includes("Phone listener is off")');
             assert.equal(await execute('!!document.querySelector("textarea")'),false);
+            await click('Create encrypted Android invitation');
+            await wait('!!document.querySelector("textarea")');
+            await click('Copy phone pairing details');
+            assert.equal(await execute('window.fixture.copied.startsWith("Shadow-Phone/2"+String.fromCharCode(10))'),true);
+            assert.equal(await execute('window.fixture.network.enabled'),false);
+            await execute('window.fixture.network.irohSessions=[{id:"phone-2",expiresAt:null,path:"relay"}]');
+            await click('Refresh phone access');
+            await wait('document.body.innerText.includes("phone-2")');
+            assert.match(await execute('document.querySelector(".phone-session").innerText'),/Relay/);
+            await click('Disconnect phone');
+            await wait('!document.body.innerText.includes("phone-2")');
+            assert.equal(await execute('document.documentElement.scrollWidth <= innerWidth'),true);
             console.log('DEVICE_UI_SMOKE_OK');
           } finally {window.destroy();}
         }

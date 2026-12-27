@@ -96,6 +96,32 @@ for (const offlineRelay of [false, true]) {
   })
 }
 
+test('phone authorizations join the private relay only, never the device registry', async t => {
+  let roster: string[] = []
+  const phone = 'b'.repeat(64)
+  const phones = [phone]
+  const admin = relayAdmin('https://relay.test', 'a'.repeat(32), async (url, init) => {
+    assert.ok(url.endsWith('/sync'))
+    roster = JSON.parse(String(init.body)).endpoints
+    return Response.json({ ok: true })
+  })
+  const controller = createDeviceController({ mainId: target.endpointId, addresses: () => target.addresses,
+    phonePeers: () => phones, relay: { dbPath: ':memory:', admin } })
+  t.after(() => controller.close())
+  const cluster = await createMainCluster({ snapshotAdapter: new InMemoryRegistrySnapshotAdapter(),
+    irohPairing: controller.pairing, clientKey: () => 'desktop', authorizeOfferCreation: () => true,
+    authorizeNodeAdministration: () => false,
+    localHello: { implementationVersion: 'test', protocolMajor: 1, protocolMinor: 0, features: [] } })
+  t.after(() => cluster.closeNodeConnections())
+  controller.attach(cluster)
+  await controller.reconcile()
+  assert.deepEqual(roster, [target.endpointId, phone])
+  assert.deepEqual(cluster.registry.getApprovedNodes(), [])
+  phones.pop()
+  await controller.reconcile()
+  assert.deepEqual(roster, [target.endpointId])
+})
+
 test('explicit relay retirement retries lost cancellation, clears roster and stops resync', async t => {
   const rosters: string[][] = [], cancellations: string[] = []
   const admin = relayAdmin('https://relay.test', 'a'.repeat(32), async (url, init) => {

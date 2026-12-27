@@ -1,3 +1,8 @@
+import type { Connection } from '@number0/iroh'
+import { createAdaptorServer } from '@hono/node-server'
+import { gatewayWebSockets } from '../../gateway/websocket.ts'
+import { PhoneConnections } from '../../network/iroh/phone.ts'
+import type { MainIrohNetwork } from './iroh-network.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
@@ -24,6 +29,10 @@ export function parseMobileNetworkSettings(value: unknown): MobileNetworkSetting
 export class MainMobileNetwork {
   private settings: MobileNetworkSettings = { enabled: false, port: 3125, allowLanHttp: false }
   private access?: MobileAccess
+  private phone?: MobileAccess
+  private iroh?: Pick<MainIrohNetwork, 'target' | 'phoneRosterChanged'>
+  private readonly connections = new PhoneConnections(id => this.phonePeers().includes(id))
+  private phoneServer?: ReturnType<typeof createAdaptorServer>
   private server?: GatewayServer
   private error: string | null = null
   private operation: Promise<unknown> = Promise.resolve()
@@ -34,11 +43,47 @@ export class MainMobileNetwork {
     live: MobileRealtime
     authorizeDeviceAdmin?: (request: Request) => boolean
   }) {}
-  authorizeMain(request: Request) { return this.access?.authorizeMain(request) ?? false }
+  // Attach before the endpoint starts, so its first roster includes restored grants.
+  attachIroh(iroh: Pick<MainIrohNetwork, 'target' | 'phoneRosterChanged'>) {
+    if (!this.options.launchCredential) return
+    this.iroh = iroh
+    try {
+      const access = new MobileAccess({
+        publicOrigin: 'http://127.0.0.1', allowLanHttp: true,
+        launchCredential: this.options.launchCredential, clientAddresses: this.options.clientAddresses,
+        store: new AtomicMobileAuthorizationStore(join(dirname(this.options.configPath), 'mobile-iroh-authorizations.v1.json'), true),
+        phone: {
+          peer: incoming => this.connections.peer(incoming.socket),
+          canPair: incoming => !this.closing && !!iroh.target()?.addresses.length && this.connections.canPair(incoming.socket),
+          target: () => iroh.target(),
+          changed: (revoked, signOut) => {
+            if (revoked) this.connections.close(revoked, signOut)
+            iroh.phoneRosterChanged()
+          },
+        },
+      })
+      // Never listen(): only authenticated QUIC stream objects enter this server.
+      const app = access.createGateway(this.options.main, this.options.live)
+      this.phoneServer = createAdaptorServer({ fetch: app.fetch, serverOptions: { maxHeaderSize: 32 * 1024 } })
+      gatewayWebSockets(app).injectWebSocket(this.phoneServer)
+      this.phone = access
+    } catch {
+      console.error('[mobile-network] Encrypted phone access unavailable. Check phone authorization state.')
+    }
+  }
+  phonePeers = () => this.phone?.phonePeers().map(p => p.peerId) ?? []
+  async servePhone(connection: Connection) {
+    const server = this.phoneServer
+    if (!server || !this.phone || this.closing) return
+    await this.connections.serve(connection, socket => server.emit('connection', socket))
+  }
+  authorizeMain(request: Request) { return !!(this.access?.authorizeMain(request) || this.phone?.authorizeMain(request)) }
   state() {
     return { ...this.settings, ...(this.options.environment ? { enabled: true, port: this.options.environment.port, allowLanHttp: !!this.options.environment.allowLanHttp } : {}), managedByEnvironment: !!this.options.environment,
       state: this.error ? 'error' : this.server ? 'listening' : 'disabled',
       endpoint: this.server ? this.access!.publicOrigin : null, error: this.error,
+      irohAvailable: !!(!this.closing && this.phone?.canInvitePhone() && this.iroh?.target()?.addresses.length),
+      irohSessions: this.phone?.phonePeers().map(({ id, peerId }) => ({ id, expiresAt: null, path: this.connections.path(peerId) })) ?? [],
       sessions: this.access?.listSessions() ?? [] }
   }
   init() {
@@ -105,7 +150,13 @@ export class MainMobileNetwork {
       return this.state()
     })
   }
-  shutdown() { this.closing = true; return this.serialize(() => this.stop()) }
+  shutdown() {
+    this.closing = true
+    this.connections.close()
+    this.phone?.close()
+    this.phone = undefined
+    return this.serialize(() => this.stop())
+  }
   plugin(): GatewayPlugin {
     return app => {
       // Preserve the launch-credential CLI management API for existing deployments.
@@ -128,6 +179,17 @@ export class MainMobileNetwork {
         if (c.req.header('Content-Type')?.split(';')[0].trim() !== 'application/json') return c.json({ error: 'content_type_required' }, 415)
         try { return c.json(await this.configure(await c.req.json())) }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : 'Phone settings could not be saved' }, error instanceof TypeError || error instanceof SyntaxError ? 400 : 500) }
+      })
+      app.post('/nodes/v1/mobile/iroh/pairing', c => {
+        const target = this.iroh?.target()
+        if (!this.phone || this.closing || !target?.addresses.length) return c.json({ error: 'Encrypted LAN unavailable' }, 409)
+        if (!this.phone.canInvitePhone()) return c.json({ error: 'Phone pairing capacity reached' }, 429)
+        const { code, expiresAt } = this.phone.createPairing()
+        return c.json({ version: 2, target, code, expiresAt })
+      })
+      app.delete('/nodes/v1/mobile/iroh/sessions/:id', c => {
+        if (!this.phone?.revokeSession(c.req.param('id'))) return c.json({ error: 'session_not_found' }, 404)
+        return c.json(this.state())
       })
       app.post('/nodes/v1/mobile/pairing', c => {
         if (!this.access || this.closing) return c.json({ error: 'Enable phone access first' }, 409)

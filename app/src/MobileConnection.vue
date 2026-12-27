@@ -4,8 +4,9 @@
       <summary>{{ t('Main connection') }}{{ session.resourceError.value ? t(' · File error') : '' }}</summary>
       <div class="connection-content">
         <strong>{{ t('Connected to Main') }}</strong>
-        <p>{{ session.origin.value }}</p>
-        <p v-if="session.origin.value.startsWith('http:')" role="alert">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
+        <p v-if="session.path.value">{{ t('Encrypted connection') }} · Iroh · {{ phonePathLabel(session.path.value) }}</p>
+        <p v-else>{{ session.origin.value }}</p>
+        <p v-if="!session.path.value && session.origin.value.startsWith('http:')" role="alert">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
         <p>{{ t('Sessions and tasks run on Main, not this device.') }}</p>
         <p v-if="session.resourceError.value" role="alert">{{ session.resourceError.value }}</p>
         <div class="connection-actions">
@@ -21,7 +22,8 @@
       <h1 id="mobile-auth-title">{{ session.view.value === 'pairing' ? t('Connect to Main') : session.view.value === 'error' ? t('Cannot connect to Main') : session.view.value === 'paused' ? t('Connection paused') : t('Connecting to Main') }}</h1>
       <p>{{ t('This device is a Shadow client. Sessions and tasks run on your Main computer.') }}</p>
       <form v-if="session.view.value === 'pairing'" @submit.prevent="pair">
-        <label><input id="allow-lan-http" v-model="allowLanHttp" type="checkbox">{{ t('Allow LAN HTTP (unencrypted; trusted networks only)') }}</label>
+        <p v-if="session.supportsIroh" class="hint">{{ t('For encrypted pairing, join the same LAN as Main and paste the Android invitation. Leave LAN HTTP off.') }}</p>
+        <label class="lan-consent"><input id="allow-lan-http" v-model="allowLanHttp" type="checkbox">{{ t('Allow LAN HTTP (unencrypted; trusted networks only)') }}</label>
         <p v-if="allowLanHttp" role="alert">{{ t('HTTP is not encrypted. Pairing codes, credentials and conversations can be read or changed by others on the network. Use a private/loopback numeric IP only. HTTPS will never automatically downgrade.') }}</p>
         <label for="phone-pairing">{{ t('Phone pairing details') }}</label>
         <textarea id="phone-pairing" v-model="pairingText" rows="4" autocomplete="off" autocapitalize="off" :spellcheck="false" :disabled="session.busy.value" required aria-describedby="mobile-pair-help" />
@@ -34,7 +36,7 @@
         <p v-else role="status">{{ session.view.value === 'paused' ? t('Live updates are paused while the app is in the background.') : t('Checking the secure connection…') }}</p>
         <div class="connection-actions">
           <button v-if="!session.busy.value && session.view.value !== 'paused'" class="primary" @click="session.credentials() ? session.refresh() : session.load()">{{ t('Retry') }}</button>
-          <button :disabled="session.busy.value" @click="session.disconnect()">{{ t('Disconnect / change Main') }}</button>
+          <button :disabled="session.busy.value && !session.retrying.value" @click="session.disconnect()">{{ t('Disconnect / change Main') }}</button>
         </div>
       </template>
     </section>
@@ -44,6 +46,7 @@
 <script setup lang="ts">
 import { t } from './i18n.ts'
 import { ref } from 'vue'
+import { phonePathLabel } from './mobile-iroh.ts'
 import { parsePhonePairing } from './mobile-pairing.ts'
 import type { MobileSession } from './mobile-client.ts'
 import LanguageSelector from './components/LanguageSelector.vue'
@@ -55,7 +58,7 @@ async function pair() {
   pairingText.value = ''
   try {
     const details = parsePhonePairing(submitted, allowLanHttp.value)
-    await props.session.pair(details.url, details.code, allowLanHttp.value)
+    await props.session.pair('target' in details ? details.target : details.url, details.code, allowLanHttp.value)
   } catch (cause) {
     props.session.error.value = cause instanceof Error ? cause.message : ''
   }
@@ -69,6 +72,8 @@ async function pair() {
 h1 { margin: 0 0 14px; font-size: 24px; line-height: 1.25; font-weight: 600; }
 p { margin: 0 0 18px; font-size: 14px; line-height: 1.6; color: var(--c-text-secondary); overflow-wrap: anywhere; }
 form { display: grid; gap: 10px; }
+.lan-consent { display: flex; gap: 10px; align-items: center; min-height: 48px; }
+.lan-consent input { flex: none; width: 18px; padding: 0; }
 label { font-size: 14px; font-weight: 600; }
 input, textarea { width: 100%; min-width: 0; min-height: 48px; padding: 10px 12px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); background: var(--c-bg-input); color: var(--c-text); font: inherit; font-size: 16px; }
 .hint { font-size: 13px; margin: 0 0 10px; }
@@ -83,5 +88,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .mobile-connection { position: relative; max-width: calc(100vw - 24px); color: var(--c-text); }
 .connection-content { width: min(360px, calc(100vw - 24px)); padding: 16px; background: var(--c-bg-card); border: 1px solid var(--c-border); box-shadow: 0 8px 24px var(--c-shadow); }
 summary { width: fit-content; margin-left: auto; }
+.mobile-global-actions .mobile-connection { grid-column: 1 / -1; min-width: 0; }
+.mobile-global-actions .mobile-connection summary,
+.mobile-global-actions .connection-content { width: 100%; }
 strong { display: block; margin-bottom: 8px; }
 </style>

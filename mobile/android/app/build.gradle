@@ -1,4 +1,11 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
+}
 
 def signingNames = ['SHADOW_ANDROID_KEYSTORE_PATH', 'SHADOW_ANDROID_STORE_PASSWORD', 'SHADOW_ANDROID_KEY_ALIAS', 'SHADOW_ANDROID_KEY_PASSWORD']
 def signingValues = signingNames.collect { System.getenv(it) }
@@ -15,8 +22,9 @@ android {
         applicationId "app.shadow.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode Integer.parseInt(System.getenv('SHADOW_BUILD_NUMBER') ?: '2')
-        versionName "0.1.1"
+        versionCode Integer.parseInt(System.getenv('SHADOW_BUILD_NUMBER') ?: '3')
+        versionName "0.1.2"
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -42,6 +50,14 @@ android {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
+        // Sideloadable LAN test package, without debug WebView inspection or
+        // verbose Capacitor bridge logging. Never uses publisher signing inputs.
+        internal {
+            initWith release
+            matchingFallbacks = ['release']
+            debuggable false
+            signingConfig signingConfigs.debug
+        }
     }
 }
 
@@ -57,6 +73,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    implementation 'computer.iroh:iroh-android:2.0.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

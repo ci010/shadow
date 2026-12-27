@@ -17,7 +17,13 @@ Upgrade the bundled app and Main together. Live updates require authenticated
 the same path using a one-use proof, never the bearer. Older SSE clients are
 unsupported. See [phone listener and WSS proxy requirements](../docs/mobile.md).
 
-## Connect on a trusted LAN
+## Encrypted Android connection
+
+Use **Create encrypted Android invitation** in Main's phone settings. Paste the complete `Shadow-Phone/2` invitation in the Android app on the same LAN without enabling LAN HTTP. This requires the matching Main with encrypted connections enabled. See [phone access, route refresh, revocation and private Relay](../docs/mobile.md#android-encrypted-phone-access-over-iroh). The `ShadowIroh` Capacitor plugin uses the official `computer.iroh:iroh-android:2.0.0` bindings; its separate Keystore-protected endpoint identity is never exported to the WebView. No desktop execution capability is registered.
+
+For an installable **internal test APK**, run `pnpm mobile:build` then `cd mobile/android` and `sh gradlew --no-daemon :app:assembleInternal` (`gradlew.bat` on Windows). The APK under `app/build/outputs/apk/internal/` is non-debuggable but signed with the local Android debug key. This is not publisher signing. Use the same local signing identity for updates. Use `:app:testDebugUnitTest` for native connection policy tests.
+
+## Connect via the separate HTTP(S) listener (iOS or compatible Android clients)
 
 No environment variables are needed on Main: open **Nodes → Phone access** in
 the authorized desktop app, acknowledge unencrypted LAN HTTP, and enable access.
@@ -188,7 +194,7 @@ The signed artifact is `android-signed-release-aab`. For local signing set the
 three credential environment variables and `SHADOW_ANDROID_KEYSTORE_PATH` to an
 absolute path, then run `:app:bundleRelease`. All four signing variables must be
 present together. `SHADOW_BUILD_NUMBER` overrides Android's development
-`versionCode` (default 1); CI uses the workflow run number.
+`versionCode` (default 3); CI uses the workflow run number.
 
 iOS environment secrets:
 

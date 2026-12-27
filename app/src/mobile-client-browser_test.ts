@@ -37,8 +37,17 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
       },
       load(id) {
         if (id === '\0capacitor-core-fixture') return `
-          export const Capacitor = {isNativePlatform: () => window.__mobile.native};
-          export const registerPlugin = () => ({
+          export const Capacitor = {isNativePlatform: () => window.__mobile.native, isPluginAvailable: name => name === "ShadowIroh"};
+          export const registerPlugin = name => name === 'ShadowIroh' ? {
+            open: async ({target,create}) => {
+              const m = window.__mobile;
+              m.origin = create ? 'http://127.0.0.1:49401' : 'http://127.0.0.1:49402';
+              return {origin:m.origin,peerId:'b'.repeat(64)};
+            },
+            status: async () => ({path:'direct'}),
+            close: async () => { window.__mobile.origin=undefined },
+            update: async ({target}) => { window.__mobile.route=target },
+          } : ({
             get: async () => ({value:window.__mobile.stored}),
             set: async ({value}) => {window.__mobile.stored=value},
             remove: async () => {window.__mobile.stored=null},
@@ -63,7 +72,9 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             const path = new URL(request.url).pathname;
             if(path==='/nodes/v1/mobile/settings') return Response.json({enabled:true,port:3125,allowLanHttp:true,managedByEnvironment:false,state:'listening',endpoint:'http://192.168.1.10:3125',error:null,sessions:[]});
             if(path==='/nodes/v1/mobile/pairing') return Response.json({url:'http://192.168.1.10:3125',code:'abcd-abcd-abcd-abcd-abcd-abcd',expiresAt:new Date(Date.now()+300000).toISOString()});
+            if(path==='/mobile/v1/iroh/target') return Response.json({kind:'iroh', endpointId:'a'.repeat(64), addresses:['192.168.1.2:3999']});
             if(path==='/mobile/v1/pair') return Response.json({version:2,accessToken:'synthetic-native-access-token',expiresAt:null});
+            if(path==='/mobile/v1/session' && fixture.offline) throw new TypeError('offline');
             if(path==='/mobile/v1/session') return fixture.revoked ? new Response(null,{status:401}) : Response.json({version:2,authenticated:true,expiresAt:null});
             if(path==='/api/live/ws') return fixture.revoked || fixture.legacy ? new Response(null,{status:401}) : fixture.ticket(request);
             if(path==='/api/projects') return Response.json({version:1,projects:[]});
@@ -135,6 +146,19 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await wait(win,'window.__mobile.stored===null && !!document.querySelector("#phone-pairing")');
         assert.equal(await win.webContents.executeJavaScript('window.__mobile.sockets.length'),2);
         assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed)'));
+        await win.webContents.executeJavaScript('window.__mobile.revoked=false;document.querySelector("#phone-pairing").value="Shadow-Phone/2 "+JSON.stringify({version:2,target:{kind:"iroh",endpointId:"a".repeat(64),addresses:["192.168.1.2:3999"]},code:"abcd".repeat(6),expiresAt:new Date(Date.now()+60000).toISOString()});document.querySelector("#phone-pairing").dispatchEvent(new Event("input"));document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));');
+        await wait(win,'window.__mobile.sockets[2]?.subscribed');
+        assert(await win.webContents.executeJavaScript('window.__mobile.route && !window.__mobile.stored.includes("127.0.0.1")'));
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-menu-trigger").click()');
+        await wait(win,'!!document.querySelector(".mobile-preferences-toggle")');
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-toggle").click();document.querySelector(".mobile-connection summary").click()');
+        assert(await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-panel").scrollWidth <= document.querySelector(".mobile-preferences-panel").clientWidth'));
+        await wait(win,'document.body.innerText.includes("Iroh · Direct")');
+        assert(!await win.webContents.executeJavaScript('document.body.innerText.includes("LAN HTTP")'));
+        await win.webContents.executeJavaScript('window.__mobile.offline=true;window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
+        await wait(win,'document.body.innerText.includes("Retrying the encrypted connection automatically")');
+        await win.webContents.executeJavaScript('window.__mobile.offline=false;window.dispatchEvent(new Event("online"))');
+        await wait(win,'window.__mobile.origin.endsWith(":49402") && window.__mobile.sockets[3]?.subscribed');
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?admin=1');
         await wait(win,'document.body.innerText.includes("Phone listener is on")');
         await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Create phone pairing code")).click()');
@@ -151,7 +175,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
       }finally{win.destroy();app.quit()}
     }).catch(error=>{console.error(error);app.exit(1)});
   `)
-  const screenshotDir = resolve(root, '.tmp', 'phone-pairing-review')
+  const screenshotDir = resolve(directory, 'phone-pairing-review')
   await mkdir(screenshotDir, { recursive: true })
   const env: NodeJS.ProcessEnv = { MOBILE_FIXTURE_URL: origin, MOBILE_SCREENSHOT_DIR: screenshotDir }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {

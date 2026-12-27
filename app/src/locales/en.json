@@ -1,4 +1,11 @@
 {
+  "Main is unreachable. Retrying the encrypted connection automatically.": "Main is unreachable. Retrying the encrypted connection automatically.",
+  "For encrypted pairing, join the same LAN as Main and paste the Android invitation. Leave LAN HTTP off.": "For encrypted pairing, join the same LAN as Main and paste the Android invitation. Leave LAN HTTP off.",
+  "Create encrypted Android invitation": "Create encrypted Android invitation",
+  "To pair Android over Iroh, enable encrypted connections and join the same LAN. No HTTP listener is needed.": "To pair Android over Iroh, enable encrypted connections and join the same LAN. No HTTP listener is needed.",
+  "Encrypted connection unavailable. Check Main and retry, or disconnect this phone.": "Encrypted connection unavailable. Check Main and retry, or disconnect this phone.",
+  "Encrypted pairing failed. Check Main, join the same LAN and use a new invitation.": "Encrypted pairing failed. Check Main, join the same LAN and use a new invitation.",
+  "Encrypted phone invitations require the Android app with Iroh support.": "Encrypted phone invitations require the Android app with Iroh support.",
   "Encrypted LAN connection is on. No server required.": "Encrypted LAN connection is on. No server required.",
   "No LAN address available. Check Main’s network.": "No LAN address available. Check Main’s network.",
   "Main is restoring encrypted connection settings…": "Main is restoring encrypted connection settings…",

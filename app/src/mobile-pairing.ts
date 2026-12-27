@@ -1,3 +1,4 @@
+import { encryptedPairing, type IrohPairing } from './mobile-iroh.ts'
 import { validateMainOrigin } from './mobile-client.ts'
 import { t } from './i18n.ts'
 
@@ -6,7 +7,15 @@ const invalid = () => new Error(t('Paste the complete phone pairing details copi
 
 // Both the versioned payload and Main's original three-line clipboard format.
 // Transport permission always comes from the phone's separate consent control.
-export function parsePhonePairing(value: string, allowLanHttp = false): PhonePairing {
+export function parsePhonePairing(value: string, allowLanHttp = false): PhonePairing | (IrohPairing & { url?: never }) {
+  const encrypted = /^Shadow-Phone\/2\s+/.exec(value.trim())
+  if (encrypted) {
+    let data: unknown
+    try { data = JSON.parse(value.trim().slice(encrypted[0].length)) } catch { throw invalid() }
+    if (!encryptedPairing(data)) throw invalid()
+    if (Date.parse(data.expiresAt) <= Date.now()) throw new Error(t('This code is invalid, expired, or already used. Generate a new code on Main.'))
+    return data
+  }
   const parts = value.trim().split(/\s+/)
   if (parts[0] === 'Shadow-Phone/1') parts.shift()
   else if (parts[0]?.startsWith('Shadow-Phone/')) throw invalid()
@@ -21,7 +30,11 @@ export function parsePhonePairing(value: string, allowLanHttp = false): PhonePai
   return { url, code: code!, ...(expiresAt ? { expiresAt } : {}) }
 }
 
-export function formatPhonePairing(value: PhonePairing): string {
+export function formatPhonePairing(value: PhonePairing | IrohPairing): string {
+  if ('target' in value) {
+    if (!encryptedPairing(value)) throw invalid()
+    return `Shadow-Phone/2\n${JSON.stringify(value)}`
+  }
   // Formatting does not grant consent. HTTP still requires explicit phone opt-in.
   const url = validateMainOrigin(value.url, true)
   const text = `Shadow-Phone/1\n${url}\n${value.code}\n${value.expiresAt ?? ''}`.trim()

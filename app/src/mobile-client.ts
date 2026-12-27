@@ -1,9 +1,13 @@
+import { loopbackOrigin, phoneAppOrigin, phonePeer, phoneTarget, type PhonePath, type PhoneTarget, type ShadowIroh } from './mobile-iroh.ts'
 import { isLanHttpHost } from '../../src/shared/lan-http.ts'
 import { t } from './i18n.ts'
 import { ref, type InjectionKey } from 'vue'
 
 export type MobileCredentials = {
   origin: string
+  appOrigin?: string
+  target?: PhoneTarget
+  peerId?: string
   allowLanHttp?: boolean
   accessToken: string
 } & ({ version: 1; expiresAt: string } | { version: 2; expiresAt: null })
@@ -35,6 +39,12 @@ function validAuthorization(data: { version?: unknown; expiresAt?: unknown }): b
 }
 export function parseMobileCredentials(value: string): MobileCredentials {
   const data = JSON.parse(value)
+  if (data && ('target' in data || 'peerId' in data)) {
+    if (data.version !== 2 || data.expiresAt !== null || !phoneTarget(data.target) || !phonePeer(data.peerId) ||
+        typeof data.accessToken !== 'string' || !/^[\x21-\x7e]{16,4096}$/.test(data.accessToken)) throw new Error(t('Saved mobile credentials are invalid or expired. Pair this device again.'))
+    // No loopback port from storage or a remote response is ever authoritative.
+    return { version: 2, expiresAt: null, target: data.target, peerId: data.peerId, accessToken: data.accessToken, origin: '' }
+  }
   if (!data || !validAuthorization(data) || typeof data.origin !== 'string' ||
     validateMainOrigin(data.origin, data.allowLanHttp === true) !== data.origin || typeof data.accessToken !== 'string' ||
     !/^[\x21-\x7e]{16,4096}$/.test(data.accessToken)) {
@@ -70,7 +80,7 @@ export function createMobileFetch(options: {
     const webview = new URL(options.webviewOrigin)
     const credentials = options.credentials()
     const local = url.protocol === webview.protocol && url.host === webview.host
-    const remote = !!credentials && url.origin === credentials.origin
+    const remote = !!credentials && (url.origin === credentials.origin || url.origin === credentials.appOrigin)
     const ticket = url.pathname === '/api/live/ws'
     if (ticket && ((!local && !remote) || url.search || url.hash || url.username || url.password)) {
       throw new Error(t('This operation is not available to the mobile client.'))
@@ -113,7 +123,9 @@ export function createMobileFetch(options: {
   }
 }
 
-export function createMobileSession(store: CredentialStore, request: typeof fetch) {
+export function createMobileSession(store: CredentialStore, request: typeof fetch, bridge?: ShadowIroh) {
+  const path = ref<PhonePath>()
+  let routeTimer: ReturnType<typeof setTimeout> | undefined
   const view = ref<'loading' | 'pairing' | 'connected' | 'paused' | 'error'>('loading')
   const origin = ref('')
   const error = ref('')
@@ -127,6 +139,9 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   let lifetime = new AbortController()
   let operation: AbortController | undefined
   let generation = 0
+  const retrying = ref(false)
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 1000
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let active = true
   let disposed = false
@@ -136,12 +151,43 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     storeQueue = next.catch(() => {})
     return next
   }
+  let nativeQueue: Promise<unknown> = Promise.resolve()
+  function native<T>(work: () => Promise<T>) {
+    const next = nativeQueue.then(work, work)
+    nativeQueue = next.catch(() => {})
+    return next
+  }
+  function closeBridge() {
+    if (bridge && path.value) void native(() => bridge.close())
+    path.value = undefined
+  }
+  function save(current: MobileCredentials) {
+    const { version, expiresAt, accessToken, target, peerId } = current
+    const value = JSON.stringify(target ? { version, expiresAt, accessToken, target, peerId } : current)
+    return persist(() => store.set({ value }))
+  }
+  async function openBridge(target: PhoneTarget, signal: AbortSignal, expectedPeer?: string) {
+    if (!bridge || !phoneTarget(target)) throw new Error()
+    path.value = 'connecting'
+    const result = await native(() => {
+      signal.throwIfAborted()
+      return bridge.open({ target, create: expectedPeer === undefined })
+    })
+    signal.throwIfAborted()
+    if (!loopbackOrigin(result.origin) || !phonePeer(result.peerId) || (expectedPeer && result.peerId !== expectedPeer)) throw new Error()
+    origin.value = result.origin
+    return result.peerId
+  }
   function stop() {
     generation++
     operation?.abort()
     operation = undefined
     lifetime.abort()
     clearTimeout(expiryTimer)
+    clearTimeout(routeTimer)
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+    retrying.value = false
     busy.value = false
   }
   function clearPicker() { filePicker = undefined; preserveChat.value = false }
@@ -153,6 +199,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     return true
   }
   async function loseAuth() {
+    closeBridge()
     clearPicker()
     stop()
     const id = generation
@@ -176,24 +223,84 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     if (token) headers.set('authorization', `Bearer ${token}`)
     return request(new URL(path, origin.value), { ...init, headers, credentials: 'omit', redirect: 'error', cache: 'no-store' })
   }
+  // Route discovery is best effort. Never replace a pin with a different Main,
+  // and never let a late background response resurrect a removed grant.
+  async function syncRoute(current: MobileCredentials, signal: AbortSignal) {
+    if (!bridge || !current.target) return
+    const pinned = current.target.endpointId
+    try {
+      const response = await json('/mobile/v1/iroh/target', { signal }, current.accessToken)
+      signal.throwIfAborted()
+      if (response.status === 401) { await loseAuth(); return }
+      if (response.ok) {
+        const target: unknown = await response.json()
+        signal.throwIfAborted()
+        if (phoneTarget(target) && target.endpointId === pinned) {
+          if (JSON.stringify(target) !== JSON.stringify(current.target)) {
+            const next = { ...current, target }
+            await save(next)
+            current.target = target
+          }
+          await native(() => { signal.throwIfAborted(); return bridge.update({ target }) })
+        }
+      }
+    } catch { /* Retry with the last pinned routes while foregrounded. */ }
+    if (signal.aborted) {
+      if (signal.reason?.name === 'TimeoutError' && current === credentials && active) path.value = 'offline'
+      return
+    }
+    try {
+      const status = await bridge.status()
+      if (!signal.aborted) path.value = ['direct', 'relay', 'connecting'].includes(status.path) ? status.path : 'offline'
+    } catch { if (!signal.aborted) path.value = 'offline' }
+  }
+  function scheduleSync() {
+    const session = lifetime.signal
+    routeTimer = setTimeout(async () => {
+      if (!credentials || session.aborted) return
+      await syncRoute(credentials, AbortSignal.any([session, AbortSignal.timeout(10_000)]))
+      if (!session.aborted) scheduleSync()
+    }, 20_000)
+  }
   function connected() {
     if (!active || disposed || !credentials) return
     lifetime = new AbortController()
     resourceError.value = ''
     preserveChat.value = false
     view.value = 'connected'
+    if (credentials.target) scheduleSync()
     if (credentials.version === 1) expiryTimer = setTimeout(() => { void loseAuth() }, Math.min(2_147_483_647, Date.parse(credentials.expiresAt) - Date.now()))
   }
   function unsupportedMain() {
     fail(t('Main returned an invalid session response. Check that Main supports this mobile client.'))
   }
-  async function refresh(ticketDenied = false) {
+  // Retry only foreground grant verification. The timer and the online event
+  // compete for the same pending attempt; begin() consumes it synchronously.
+  function online() {
+    if (retryTimer !== undefined && !busy.value && active && !disposed && credentials?.target) void refresh(false, true)
+  }
+  async function refresh(ticketDenied = false, automatic = false) {
     if (!active || disposed) return
     if (!credentials) { view.value = 'pairing'; return }
     const { id, signal } = begin()
+    if (!automatic) retryDelay = 1000
+    retrying.value = automatic
+    let transient = false
     view.value = 'loading'
     try {
+      if (credentials.target) {
+        credentials.origin = ''
+        credentials.appOrigin ??= await phoneAppOrigin(credentials.target)
+        if (id !== generation) return
+        await openBridge(credentials.target, signal, credentials.peerId)
+        if (id !== generation) return
+        credentials.origin = origin.value
+      }
+      // Native open, identity checks, secure storage and protocol errors are
+      // not connectivity failures. Never replay a rejected live ticket.
+      transient = !!credentials.target && !ticketDenied
       const response = await json('/mobile/v1/session', { signal }, credentials.accessToken)
+      transient = transient && [408, 502, 503, 504].includes(response.status)
       if (id !== generation) return
       if (response.status === 401) { await loseAuth(); return }
       if (!response.ok) throw new Error()
@@ -204,20 +311,34 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (ticketDenied || data.authenticated !== true || !validAuthorization(data)) {
         unsupportedMain(); return
       }
-      credentials = parseMobileCredentials(JSON.stringify({ ...credentials, version: data.version, expiresAt: data.expiresAt }))
-      const saved = JSON.stringify(credentials)
-      await persist(() => store.set({ value: saved }))
+      if (credentials.target) {
+        if (data.version !== 2) { unsupportedMain(); return }
+        await syncRoute(credentials, signal)
+      } else {
+        credentials = parseMobileCredentials(JSON.stringify({ ...credentials, version: data.version, expiresAt: data.expiresAt }))
+        await save(credentials)
+      }
       if (id === generation) connected()
     } catch {
-      if (id === generation) fail(t('Could not verify the connection or save it securely. Check Main, HTTPS, and device secure storage, then retry.'))
-    } finally { if (id === generation) busy.value = false }
+      if (id !== generation) return
+      if (transient) {
+        path.value = 'offline'
+        retryTimer = setTimeout(online, retryDelay)
+        retryDelay = Math.min(30_000, retryDelay * 2)
+      }
+      fail(transient ? t('Main is unreachable. Retrying the encrypted connection automatically.') : credentials?.target ? t('Encrypted connection unavailable. Check Main and retry, or disconnect this phone.') : t('Could not verify the connection or save it securely. Check Main, HTTPS, and device secure storage, then retry.'))
+    } finally {
+      if (id === generation) { busy.value = false; retrying.value = false }
+    }
   }
-  async function pair(endpoint: string, code: string, allowLanHttp = false) {
+  async function pair(endpoint: string | PhoneTarget, code: string, allowLanHttp = false) {
     if (busy.value || disposed || !active) return
     const { id, signal } = begin()
     view.value = 'pairing'
     try {
-      origin.value = validateMainOrigin(endpoint, allowLanHttp)
+      const peerId = typeof endpoint === 'string' ? undefined : await openBridge(endpoint, signal)
+      if (id !== generation) return
+      if (typeof endpoint === 'string') origin.value = validateMainOrigin(endpoint, allowLanHttp)
       if (!/^(?:[a-f\d]+-)*[a-f\d]+$/i.test(code.trim()) || code.trim().replaceAll('-', '').length !== 24) {
         throw new Error(t('Enter the 24-character one-use pairing code generated on Main.'))
       }
@@ -229,19 +350,26 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       let next: MobileCredentials
       try {
         const data = await response.json()
-        next = parseMobileCredentials(JSON.stringify({ ...data, origin: origin.value, allowLanHttp }))
+        const grant = { version: data.version, expiresAt: data.expiresAt, accessToken: data.accessToken }
+        next = parseMobileCredentials(JSON.stringify(peerId ? { ...grant, target: endpoint, peerId } : { ...grant, origin: origin.value, allowLanHttp }))
+        next.origin = origin.value
+        if (next.target) next.appOrigin = await phoneAppOrigin(next.target)
       } catch { throw new Error(t('Main returned an invalid pairing response. Check that Main supports this mobile client, then generate a new code.')) }
       if (id !== generation) return
-      try { await persist(() => store.set({ value: JSON.stringify(next) })) }
+      try { await save(next) }
       catch {
         void json('/mobile/v1/session', { method: 'DELETE', signal: AbortSignal.timeout(5000) }, next.accessToken).catch(() => {})
         throw new Error(t('Could not save credentials in device secure storage. Nothing was saved in browser storage. Retry with a new code.'))
       }
       if (id !== generation) return
       credentials = next
-      connected()
+      if (next.target) await syncRoute(next, signal)
+      if (id === generation) connected()
     } catch (cause) {
-      if (id === generation) error.value = cause instanceof Error && !(cause instanceof TypeError) ? cause.message : t('Could not reach Main securely. Check its HTTPS address and connection, then try a new code.')
+      if (id === generation && typeof endpoint !== 'string') {
+        closeBridge()
+        error.value = bridge ? t('Encrypted pairing failed. Check Main, join the same LAN and use a new invitation.') : t('Encrypted phone invitations require the Android app with Iroh support.')
+      } else if (id === generation) error.value = cause instanceof Error && !(cause instanceof TypeError) ? cause.message : t('Could not reach Main securely. Check its HTTPS address and connection, then try a new code.')
     } finally { if (id === generation) busy.value = false }
   }
   async function load() {
@@ -268,7 +396,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     busy.value = true
     const cleared = await remove()
     let revoked = !previous
-    if (previous) {
+    if (previous?.origin) {
       try {
         const response = await request(new URL('/mobile/v1/session', previous.origin), {
           method: 'DELETE', headers: { authorization: `Bearer ${previous.accessToken}` },
@@ -278,6 +406,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       } catch { /* Local removal still disconnects this client. */ }
     }
     if (id !== generation) return
+    closeBridge()
     busy.value = false
     if (cleared) {
       view.value = 'pairing'
@@ -289,13 +418,14 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     active = value
     if (!value) {
       preserveChat.value = !!filePicker && (view.value === 'connected' || preserveChat.value)
+      if (!credentials) closeBridge()
       stop(); view.value = 'paused'
     }
     else if (credentials) void refresh()
     else void load()
   }
   return {
-    view, origin, error, resourceError, busy, preserveChat, pair, load, refresh: () => refresh(), disconnect, setActive,
+    view, origin, path, online, retrying, supportsIroh: !!bridge, error, resourceError, busy, preserveChat, pair, load, refresh: () => refresh(), disconnect, setActive,
     beginFilePicker() {
       if (!active || disposed || view.value !== 'connected') return () => {}
       const token = filePicker = Symbol('file-picker')
@@ -321,7 +451,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (!response.ok) throw new Error(t('Could not authorize this resource. Retry the connection to reload it.'))
       return response.json() as Promise<unknown>
     },
-    dispose() { disposed = true; clearPicker(); stop(); credentials = undefined },
+    dispose() { disposed = true; clearPicker(); stop(); closeBridge(); credentials = undefined },
   }
 }
 export type MobileSession = ReturnType<typeof createMobileSession>

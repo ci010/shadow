@@ -212,11 +212,12 @@ export async function startProjectHost(
   const directory = dirname(registryPath)
   const cutover = await readMainCutover(directory)
   const irohOnly = cutover !== undefined
-  const iroh = new MainIrohNetwork({ app, directory, cutover,
+  const iroh = new MainIrohNetwork({ app, directory, cutover, phones: mobileAccess,
     addresses: clientAddresses, overrides: options.iroh, owner: authorizeOwner, viewer: request => !!directUi?.authorize(request),
     guard: request => deviceNetwork ? deviceNetwork.guardDedicatedRequest(request, true) : new Response(null, { status: 404 }),
     invalidate: () => directUi?.reset('iroh'),
   })
+  mobileAccess.attachIroh(iroh)
   const mainCluster = await startup.measure('cluster', () => createMainCluster({
     acceptsConnection: () => deviceNetwork?.enabled === true || iroh.enabled,
     acceptsDevice: (request, nodeId) => (iroh.isIroh(request) || !!deviceNetwork?.enabled) && iroh.accepts(request, nodeId),

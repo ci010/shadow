@@ -3,7 +3,7 @@ export const mobileSocketFixture = `
   fixture.sockets=[];
   fixture.tickets=[];
   fixture.ticket=request=>{
-    if(request.url!=='https://main.example/api/live/ws' || request.method!=='POST' || request.body!==null ||
+    if(request.url!==(fixture.origin ?? 'https://main.example')+'/api/live/ws' || request.method!=='POST' || request.body!==null ||
       request.headers.get('authorization')!=='Bearer synthetic-native-access-token' ||
       request.redirect!=='error' || request.credentials!=='omit') throw new Error('Unexpected live ticket request');
     const proof='ticket.'+crypto.randomUUID();
@@ -13,7 +13,7 @@ export const mobileSocketFixture = `
   window.WebSocket=class extends EventTarget {
     constructor(url,protocols){
       super();
-      if(url!=='wss://main.example/api/live/ws' || protocols.length!==2 || protocols[0]!=='shadow.live.v1' ||
+      if(url!==(fixture.origin ?? 'https://main.example').replace(/^http/,'ws')+'/api/live/ws' || protocols.length!==2 || protocols[0]!=='shadow.live.v1' ||
         protocols[1]!==fixture.tickets.at(-1) || fixture.sockets.some(s=>s.proof===protocols[1])) throw new Error('Unexpected live handshake');
       this.proof=protocols[1];
       fixture.sockets.push(this);

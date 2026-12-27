@@ -17,7 +17,7 @@ import { hashTicket, redeemRelayTicket, relayAdmin, relayOrigin, type IrohTarget
 import { createDeviceController, type DeviceController } from '../../network/iroh/controller.ts'
 import { startDiscovery } from '../../network/iroh/discovery.ts'
 import {
-  configuredRelay, DATA_ALPN, insertPrivateRelay, lanHost, loadEndpointKey, localAddresses,
+  configuredRelay, DATA_ALPN, PHONE_ALPN, insertPrivateRelay, lanHost, loadEndpointKey, localAddresses,
   openDeviceEndpoint, removePrivateRelay, SHADOW_ALPN,
 } from '../../network/iroh/endpoint.ts'
 import { receivePresentation } from '../../network/iroh/enrollment.ts'
@@ -34,6 +34,7 @@ interface Settings {
   relay?: { url: string; slot: string; pending?: true }
 }
 interface Options {
+  phones?: Pick<import('./mobile-network.ts').MainMobileNetwork, 'servePhone' | 'phonePeers'>
   app: Hono
   directory: string
   addresses: GatewayClientAddressRegistry
@@ -301,6 +302,11 @@ export class MainIrohNetwork {
     this.failed = true
   }
 
+  phoneRosterChanged() {
+    // The controller owns retry/backoff, including when a listener is recovering.
+    void (this.runtime?.controller ?? this.suspended)?.reconcile().catch(() => {})
+  }
+
   private sync(active: Runtime) {
     this.lastSync = Date.now()
     // Controller status also reflects its independent backoff/retry loop.
@@ -381,7 +387,7 @@ export class MainIrohNetwork {
     signal.throwIfAborted()
     if (!settings.enabled) {
       if (relay) {
-        this.suspended = createDeviceController({ mainId: settings.id, addresses: () => [], relay })
+        this.suspended = createDeviceController({ phonePeers: this.options.phones?.phonePeers, mainId: settings.id, addresses: () => [], relay })
         this.suspended.attach(this.cluster!, true)
       } else this.failed = true
       return
@@ -419,7 +425,7 @@ export class MainIrohNetwork {
         signal.throwIfAborted()
         if (SecretKey.fromBytes(secretKey).public().toString() !== settings.id) throw new Error('Main endpoint identity changed')
         if (relay && !existing) {
-          this.suspended = createDeviceController({ mainId: settings.id, addresses, relay })
+          this.suspended = createDeviceController({ phonePeers: this.options.phones?.phonePeers, mainId: settings.id, addresses, relay })
           this.suspended.attach(this.cluster!)
         }
         this.retry(secretKey)
@@ -434,7 +440,7 @@ export class MainIrohNetwork {
       if (!addr) throw new Error('Missing Main UDP listener')
       const next = { ...settings, id: mainId, port: Number(addr.split(':')[1]) }
       await mkdir(this.options.directory, { recursive: true })
-      controller = existing ?? createDeviceController({ mainId, addresses, relay })
+      controller = existing ?? createDeviceController({ phonePeers: this.options.phones?.phonePeers, mainId, addresses, relay })
       gateway = serveGateway(this.options.app, { host: '127.0.0.1', port: 0, sharedWebSockets: true, clientAddresses: this.options.addresses })
       await gateway.ready
       this.listeners.add(gateway.addr.port)
@@ -481,7 +487,9 @@ export class MainIrohNetwork {
         const conn = await (await incoming.accept()).connect()
         try {
           if (this.runtime !== active || this.stopped) throw new Error('Device network stopped')
-          if (Buffer.from(conn.alpn()).equals(SHADOW_ALPN)) {
+          if (Buffer.from(conn.alpn()).equals(PHONE_ALPN)) {
+            await this.options.phones?.servePhone(conn)
+          } else if (Buffer.from(conn.alpn()).equals(SHADOW_ALPN)) {
             await receivePresentation(conn, active.controller, request => this.options.app.fetch(request), active.lifetime.signal)
             // Wait for the result to reach the peer before closing the handshake connection.
             const expire = setTimeout(() => conn.close(0n, new Uint8Array()), 5000).unref()

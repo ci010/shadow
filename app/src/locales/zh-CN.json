@@ -1,4 +1,11 @@
 {
+  "Main is unreachable. Retrying the encrypted connection automatically.": "无法连接 Main，正在自动重试加密连接。",
+  "For encrypted pairing, join the same LAN as Main and paste the Android invitation. Leave LAN HTTP off.": "加密配对时，请让 Android 手机与 Main 连接同一局域网，在手机上粘贴完整邀请。无需开启局域网 HTTP。",
+  "Create encrypted Android invitation": "生成 Android 加密邀请",
+  "To pair Android over Iroh, enable encrypted connections and join the same LAN. No HTTP listener is needed.": "请启用加密连接，并让 Android 手机与 Main 连接同一局域网，再通过 Iroh 配对。无需开启 HTTP 监听。",
+  "Encrypted connection unavailable. Check Main and retry, or disconnect this phone.": "加密连接不可用。请检查 Main 后重试，或断开此手机。",
+  "Encrypted pairing failed. Check Main, join the same LAN and use a new invitation.": "加密配对失败。请检查 Main，确认连接同一局域网后使用新邀请。",
+  "Encrypted phone invitations require the Android app with Iroh support.": "加密手机邀请需要支持 Iroh 的 Android 客户端。",
   "Encrypted LAN connection is on. No server required.": "已开启加密局域网连接，无需服务器。",
   "No LAN address available. Check Main’s network.": "没有可用的局域网地址，请检查 Main 的网络。",
   "Main is restoring encrypted connection settings…": "Main 正在恢复加密连接设置…",
