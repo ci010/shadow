@@ -13,7 +13,17 @@
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="status?.asr.ready && status.asr.route === 'remote'">{{ t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.asr.target, model: status.asr.model }) }}</p>
       <p v-else-if="status?.tts.ready && !status.asr.ready">{{ t('Speech output is configured, but transcription still needs setup.') }}</p>
-      <p>{{ t('Click to record; click again to transcribe. Hold microphone or Ctrl+Shift to talk.') }}</p>
+      <p>{{ instructions }}</p>
+      <div class="service" role="group" :aria-label="t('Push-to-talk shortcut')">
+        <span>{{ t('Push-to-talk shortcut') }} <kbd aria-live="polite">{{ label || t('Disabled') }}</kbd></span>
+        <button type="button" :aria-pressed="listening" @click="listening = !listening" @blur="listening = false">{{ listening ? t('Cancel') : t('Record shortcut') }}</button>
+        <template v-if="!listening">
+          <button v-if="shortcut" type="button" @click="setShortcut('')">{{ t('Disable') }}</button>
+          <button v-if="shortcut !== DEFAULT_TALK_SHORTCUT" type="button" @click="setShortcut(DEFAULT_TALK_SHORTCUT)">{{ t('Restore default') }}</button>
+        </template>
+      </div>
+      <p v-if="listening" role="status">{{ t('Press and release a shortcut, such as F8 or Ctrl+Alt+M. Esc cancels.') }}</p>
+      <p v-if="invalid" role="alert">{{ t('Unsupported or reserved shortcut. Try F8 or Ctrl+Alt+M.') }}</p>
       <label><input type="checkbox" :checked="enabled" @change="toggle" />{{ t('Send final text automatically in this Project') }}</label>
       <p>{{ enabled ? t('Busy chat or existing draft? Text stays in the composer.') : t('Review and edit the transcript before sending.') }}</p>
       <p v-if="saveFailed" role="alert">{{ t('Could not save the audio preference on this device.') }}</p>
@@ -30,7 +40,8 @@
 import { computed, ref, watch } from 'vue'
 import UiSelect from './UiSelect.vue'
 import { projectBase } from '../api-url.ts'
-import { useAudioAutoSend } from '../audio-preference.ts'
+import { useAudioAutoSend, useTalkShortcut, recordingShortcut } from '../audio-preference.ts'
+import { DEFAULT_TALK_SHORTCUT, talkChord, talkKey, validTalkShortcut } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import type { AudioStatus } from '../audio-input.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
@@ -43,6 +54,47 @@ const projectId = computed(() => props.projects.find(p => p.id === (selection.va
 const base = computed(() => projectId.value ? projectBase(props.apiBase, projectId.value) : '')
 const { enabled, save } = useAudioAutoSend(() => base.value)
 const saveFailed = ref(false)
+const { shortcut, label, instructions, save: saveShortcut } = useTalkShortcut(() => base.value)
+const listening = ref(false), invalid = ref(false)
+function setShortcut(value: string) {
+  listening.value = false
+  saveFailed.value = !saveShortcut(value)
+}
+watch(base, () => { listening.value = false }, { flush: 'sync' })
+watch(listening, (active, _, cleanup) => {
+  if (!active) return
+  recordingShortcut.value = true
+  let candidate = ''
+  const cancel = () => { listening.value = false }
+  function capture(event: KeyboardEvent) {
+    if (event.key === 'Tab') { cancel(); return }
+    event.stopImmediatePropagation()
+    if (event.isComposing || event.keyCode === 229) { cancel(); return }
+    event.preventDefault()
+    if (event.key === 'Escape') { cancel(); return }
+    if (event.repeat) return
+    if (event.type === 'keydown') {
+      const next = talkChord(event)
+      // Don't turn an unsupported chord into a modifier-only shortcut on release.
+      invalid.value = !next || (!!candidate && !candidate.split('+').every(key => next.split('+').includes(key)))
+      candidate = invalid.value ? '' : next
+    } else if (candidate.split('+').includes(talkKey(event))) {
+      if (validTalkShortcut(candidate)) setShortcut(candidate)
+      else { invalid.value = true; candidate = '' }
+    }
+  }
+  const host = window
+  host.addEventListener('keydown', capture, { capture: true })
+  host.addEventListener('keyup', capture, { capture: true })
+  host.addEventListener('blur', cancel)
+  cleanup(() => {
+    recordingShortcut.value = false
+    invalid.value = false
+    host.removeEventListener('keydown', capture, { capture: true })
+    host.removeEventListener('keyup', capture, { capture: true })
+    host.removeEventListener('blur', cancel)
+  })
+}, { flush: 'sync' })
 function toggle(event: Event) {
   const input = event.target as HTMLInputElement
   saveFailed.value = !save(input.checked)
@@ -75,6 +127,8 @@ p { margin: 6px 0; color: var(--c-text-secondary); }
 [role=alert] { color: var(--c-error); }
 button { padding: 6px 10px; border: 1px solid var(--c-border); background: var(--c-bg-card); color: var(--c-text); font: inherit; cursor: pointer; }
 button:hover { background: var(--c-bg-muted); }
+button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+kbd { margin-inline-start: 6px; padding: 2px 5px; background: var(--c-bg-muted); font: inherit; }
 input { margin: 0; accent-color: var(--c-primary); }
 details { margin-top: 22px; border-top: 1px solid var(--c-border); padding-top: 14px; }
 summary, label { cursor: pointer; }

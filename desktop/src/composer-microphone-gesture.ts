@@ -1,5 +1,7 @@
+import { storedTalkShortcut, talkChord } from './composer-shortcut.js'
+
 /** Isolated-world observer. Renderer flags/events are never evidence of consent.
- * Only the mic button and the exact, focused Ctrl+Shift chord can authorize a
+ * Only the mic button and the exact, focused configured chord can authorize a
  * single microphone-only reservation. No tracks are opened by this observer.
  */
 export function observeComposerMicrophoneGesture(
@@ -15,9 +17,15 @@ export function observeComposerMicrophoneGesture(
     if (!event.isTrusted || !available()) return
     if (event.type === 'keydown') {
       const key = event as KeyboardEvent
-      if ((key.key !== 'Control' && key.key !== 'Shift') || key.repeat || key.isComposing
-        || !key.ctrlKey || !key.shiftKey || key.altKey || key.metaKey) return
-      if (!doc.querySelector('[data-composer-microphone][data-keyboard-active="true"]:not(:disabled)')) return
+      if (key.repeat || key.defaultPrevented) return
+      const chord = talkChord(key)
+      if (!chord) return
+      const button = doc.querySelector<HTMLElement>('[data-composer-microphone][data-keyboard-active="true"]:not(:disabled)')
+      const preference = button?.dataset.talkPreference
+      if (!preference?.startsWith('shadow.audio.talkShortcut:') || button?.getAttribute('aria-keyshortcuts') !== chord) return
+      try {
+        if (storedTalkShortcut(win.localStorage.getItem(preference)) !== chord) return
+      } catch { return }
     } else {
       const pointer = event as MouseEvent
       if (pointer.button !== 0 || !(event.target instanceof (win as Window & typeof globalThis).Element)) return

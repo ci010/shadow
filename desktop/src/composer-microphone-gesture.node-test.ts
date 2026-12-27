@@ -9,10 +9,18 @@ import { MEDIA_CAPTURE_CHANNELS } from './media-capture-contract.js'
 function host() {
   let now = 100, hidden = false, focused = true, enabled = true
   const listeners = new Map<string, Set<(event: any) => void>>()
-  class Element { disabled = false; closest() { return this } }
+  class Element {
+    disabled = false
+    dataset = { talkPreference: 'shadow.audio.talkShortcut:fixture' }
+    shortcut = 'Control+Shift'
+    stored: string | null = null
+    getAttribute() { return this.shortcut }
+    closest() { return this }
+  }
   const button = new Element()
   const target = {
     Element,
+    localStorage: { getItem: () => button.stored },
     addEventListener(type: string, cb: any) { const set = listeners.get(type) ?? new Set(); set.add(cb); listeners.set(type, set) },
     removeEventListener(type: string, cb: any) { listeners.get(type)?.delete(cb) },
   }
@@ -63,4 +71,25 @@ test('unconsumed gestures expire, end on release/cancel/navigation/visibility/bl
   h.event('keydown'); h.hide(); assert.equal(h.observed.consume(), false); h.observed.dispose()
   const other = host(); other.event('keydown'); other.blur(); assert.equal(other.observed.consume(), false); other.observed.dispose()
   const last = host(); last.event('click'); last.observed.dispose(); last.event('click'); assert.equal(last.observed.consume(), false)
+})
+
+test('custom approval requires a trusted exact shortcut matching both storage and active button', () => {
+  const h = host()
+  const key = { key: 'F8', shiftKey: false, ctrlKey: false }
+  h.button.shortcut = 'F8'
+  h.event('keydown', key); assert.equal(h.observed.consume(), false)
+  h.button.stored = 'F8'
+  for (const extra of [{ isTrusted: false }, { repeat: true }, { keyCode: 229 }, { isComposing: true }, { defaultPrevented: true }, { altKey: true }, { key: 'F9' }]) {
+    h.event('keydown', { ...key, ...extra }); assert.equal(h.observed.consume(), false)
+  }
+  h.event('keydown'); assert.equal(h.observed.consume(), false)
+  h.event('keydown', key); assert.equal(h.observed.consume(), true); assert.equal(h.observed.consume(), false)
+  h.button.stored = ''
+  h.event('keydown', key); assert.equal(h.observed.consume(), false)
+  h.button.shortcut = h.button.stored = 'A'
+  h.event('keydown', { ...key, key: 'a' }); assert.equal(h.observed.consume(), false)
+  h.button.shortcut = h.button.stored = 'Control+Alt+M'
+  h.event('keydown', { key: 'm', shiftKey: false, altKey: true }); assert.equal(h.observed.consume(), true)
+  h.disable(); h.event('keydown', { key: 'm', shiftKey: false, altKey: true }); assert.equal(h.observed.consume(), false)
+  h.observed.dispose()
 })

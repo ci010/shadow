@@ -2,9 +2,10 @@
   <div class="audio-input">
     <HoverInfo :text="hint" :disabled="phase !== 'idle'" v-slot="{ triggerProps }">
       <button v-bind="triggerProps" type="button" data-composer-microphone
-        :data-keyboard-active="visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord"
+        :data-keyboard-active="!!shortcut && !recordingShortcut && visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord"
+        :data-talk-preference="preferenceKey"
         :disabled="disabled || phase === 'processing'" :aria-disabled="disabled || loading || phase === 'processing'"
-        :aria-busy="loading || phase === 'processing'" :aria-label="actionLabel" aria-keyshortcuts="Control+Shift"
+        :aria-busy="loading || phase === 'processing'" :aria-label="actionLabel" :aria-keyshortcuts="shortcut || undefined"
         @click="click" @pointerdown="pointerDown" @pointermove="pointerMove" @contextmenu.prevent>
         <span v-if="canRecord && autoSend" class="audio-auto-send i-lucide-send" aria-hidden="true" />
         <span class="audio-mic-indicator" :class="`audio-mic-${phase}`" :data-audio-phase="phase" :style="{ '--audio-level': level }" aria-hidden="true"><span class="i-lucide-mic w-5 h-5" /></span>
@@ -29,7 +30,8 @@
 </template>
 <script setup lang="ts">
 import HoverInfo from './HoverInfo.vue'
-import { useAudioAutoSend } from '../audio-preference.ts'
+import { useAudioAutoSend, useTalkShortcut, recordingShortcut } from '../audio-preference.ts'
+import { talkChord, talkKey } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
 import { computed, onMounted, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
@@ -52,11 +54,12 @@ const phase = ref<'idle' | 'acquiring' | 'recording' | 'processing'>('idle')
 const entry = computed(() => status.value ? audioEntry(status.value) : 'setup')
 const canRecord = computed(() => entry.value !== 'setup')
 const setupHint = computed(() => t('Set up transcription in App settings → Audio input.'))
+const { shortcut, instructions, key: preferenceKey } = useTalkShortcut(() => props.apiBase)
 const hint = computed(() => {
   if (loading.value) return t('Checking Project audio status…')
   if (!canRecord.value) return setupHint.value
-  if (entry.value === 'remote-ready') return t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.value?.asr.target, model: status.value?.asr.model })
-  return t('Click to record; click again to transcribe. Hold microphone or Ctrl+Shift to talk.')
+  if (entry.value === 'remote-ready') return t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.value?.asr.target, model: status.value?.asr.model }) + ' ' + instructions.value
+  return instructions.value
 })
 const actionLabel = computed(() => canRecord.value && autoSend.value ? t(phase.value === 'idle' ? 'Record and send' : 'Stop and send') : t(phase.value === 'idle' ? 'Audio input' : 'Stop and transcribe'))
 const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? 'Recording…' : 'Processing audio…'))
@@ -220,22 +223,69 @@ function pointerUp(e: PointerEvent) {
 }
 function keyDown(e: KeyboardEvent) {
   if (!active || props.visible === false || props.keyboardActive === false || typeof document === 'undefined' || !document.hasFocus() || document.hidden) return
+  if (recordingShortcut.value) return
   if (e.key === 'Escape') { cancel(); return }
-  if (e.isComposing || e.keyCode === 229) { blockedChord = true; clearTimeout(arm); arm = undefined; preparation?.cancel(); preparation = undefined; return }
-  if (e.key !== 'Control' && e.key !== 'Shift') { blockedChord = true; clearTimeout(arm); arm = undefined; preparation?.cancel(); preparation = undefined; return }
-  if (e.repeat || blockedChord || !e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey || props.disabled || phase.value !== 'idle' || arm || hold || loading.value || !canRecord.value) return
+  const binding = shortcut.value
+  if (!binding) return
+  const chord = talkChord(e)
+  if (e.defaultPrevented || !chord || !chord.split('+').every(key => binding.split('+').includes(key))) {
+    if (arm || owner === 'keyboard') cancel()
+    blockedChord = true
+    return
+  }
+  if (chord !== binding || blockedChord) return
+  if (e.repeat) {
+    if (arm || owner === 'keyboard') e.preventDefault()
+    return
+  }
+  if (props.disabled || phase.value !== 'idle' || arm || hold || loading.value || !canRecord.value) return
   if (!reserve()) return
-  arm = setTimeout(() => { arm = undefined; void start('keyboard') }, 300)
+  e.preventDefault()
+  arm = setTimeout(() => {
+    arm = undefined
+    if (!document.hasFocus() || document.hidden) { cancel(); return }
+    void start('keyboard')
+  }, 300)
 }
 function keyUp(e: KeyboardEvent) {
-  if (e.key !== 'Control' && e.key !== 'Shift') return
-  clearTimeout(arm); arm = undefined; blockedChord = false
-  preparation?.cancel(); preparation = undefined
+  blockedChord = false
+  if (!shortcut.value.split('+').includes(talkKey(e))) return
+  if (arm) { clearTimeout(arm); arm = undefined; preparation?.cancel(); preparation = undefined }
   if (owner === 'keyboard') void stop()
 }
+watch([shortcut, recordingShortcut], () => {
+  blockedChord = false
+  if (arm || owner === 'keyboard') cancel()
+}, { flush: 'sync' })
 function visibility() { if (document.hidden) cancel() }
-function attach() { active = true; window.addEventListener('keydown', keyDown); window.addEventListener('keyup', keyUp); window.addEventListener('pointerup', pointerUp); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); document.addEventListener('visibilitychange', visibility) }
-function detach() { clearTimeout(clickReset); active = false; cancel(); releaseCapability(); window.removeEventListener('keydown', keyDown); window.removeEventListener('keyup', keyUp); window.removeEventListener('pointerup', pointerUp); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); document.removeEventListener('visibilitychange', visibility) }
+// Observe conflicts and releases even if an editor or shortcut handler stops
+// propagation. Only the bubble listener may start a new hold.
+function interruptHold(e: Event) {
+  if (!arm && owner !== 'keyboard') return
+  if (e.type === 'compositionstart' || talkChord(e as KeyboardEvent) !== shortcut.value) cancel()
+}
+function attach() {
+  active = true
+  window.addEventListener('keydown', interruptHold, { capture: true })
+  window.addEventListener('compositionstart', interruptHold, { capture: true })
+  window.addEventListener('keydown', keyDown)
+  window.addEventListener('keyup', keyUp, { capture: true })
+  window.addEventListener('pointerup', pointerUp)
+  window.addEventListener('pointercancel', cancel)
+  window.addEventListener('blur', cancel)
+  document.addEventListener('visibilitychange', visibility)
+}
+function detach() {
+  clearTimeout(clickReset); active = false; cancel(); releaseCapability()
+  window.removeEventListener('keydown', interruptHold, { capture: true })
+  window.removeEventListener('compositionstart', interruptHold, { capture: true })
+  window.removeEventListener('keydown', keyDown)
+  window.removeEventListener('keyup', keyUp, { capture: true })
+  window.removeEventListener('pointerup', pointerUp)
+  window.removeEventListener('pointercancel', cancel)
+  window.removeEventListener('blur', cancel)
+  document.removeEventListener('visibilitychange', visibility)
+}
 onMounted(() => { attach(); activateCapability() }); onActivated(() => { attach(); activateCapability() }); onDeactivated(detach); onUnmounted(detach)
 watch(() => props.apiBase, () => { lastRoute = undefined; cancel(); releaseCapability(); activateCapability() })
 watch(() => [props.draftKey, props.draftRevision, props.sessionId], () => { cancel() })

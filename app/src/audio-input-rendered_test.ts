@@ -93,7 +93,7 @@ function mount(t: TestContext, filename: string, props: Record<string, unknown>,
 function environment(t: TestContext) {
   const originalWindow = globalThis.window, originalDocument = globalThis.document, originalFetch = globalThis.fetch
   const storage = new Map<string, string>()
-  const win = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => storage.get(key), setItem: (key: string, v: string) => storage.set(key, v) } }), doc = Object.assign(new EventTarget(), { hasFocus: () => true, hidden: false })
+  const win = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, v: string) => storage.set(key, v) } }), doc = Object.assign(new EventTarget(), { hasFocus: () => true, hidden: false })
   Object.assign(globalThis, { window: win, document: doc })
   let reservations = 0, releasedReservations = 0, claimedReservations = 0
   let statusReads = 0
@@ -423,4 +423,61 @@ test('a reused scratch key cannot deliver late text after the destination folder
   e.view.state.draftRevision = 2; await settle()
   late(Response.json({ text: 'previous folder' })); await settle()
   assert.equal(e.stats().transcripts, 0)
+})
+
+test('record, reject, cancel, rebind, disable and restore push-to-talk per Project without recording the binding gesture', async t => {
+  const e = environment(t); await settle()
+  e.view.state.apiBase = 'http://localhost/projects/a/'
+  const settings = mount(t, 'AudioInputSettings.vue', { apiBase: 'http://localhost', projects: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], currentProjectId: 'a' })
+  await settle()
+  const aria = () => e.view.button().props['aria-keyshortcuts']
+  const press = (key: string, extra: Record<string, unknown> = {}) => {
+    e.event('keydown', { key, ...extra }); e.event('keyup', { key })
+  }
+  assert.equal(aria(), 'Control+Shift')
+  settings.button('Record shortcut').click(); await nextTick()
+  press('a'); await nextTick(); assert.match(settings.text(), /Unsupported/)
+  press('v', { ctrlKey: true }); await nextTick(); assert.match(settings.text(), /Unsupported/)
+  press('Escape'); await nextTick(); assert.equal(aria(), 'Control+Shift')
+  settings.button('Record shortcut').click(); await nextTick()
+  e.key('keydown', 'Shift'); await e.wait(); e.key('keyup', 'Shift'); await nextTick()
+  assert.equal(e.stats().reservations, 0)
+  settings.button('Record shortcut').click(); await nextTick()
+  press('F8'); await nextTick(); assert.equal(aria(), 'F8')
+  settings.state.currentProjectId = 'b'; await nextTick(); assert.match(settings.text(), /Ctrl\+Shift/)
+  settings.state.currentProjectId = 'a'; await nextTick(); assert.match(settings.text(), /F8/)
+  press('Shift', { ctrlKey: true, shiftKey: true })
+  for (const flags of [{ repeat: true }, { ctrlKey: true }, { isComposing: true }, { keyCode: 229 }]) press('F8', flags)
+  assert.equal(e.stats().reservations, 0)
+  e.event('keydown', { key: 'F8' }); e.event('keydown', { key: 'F8', repeat: true }); await e.wait()
+  assert.equal(e.stats().starts, 1)
+  e.event('keyup', { key: 'F8' }); await settle(); assert.equal(e.stats().uploads, 1)
+  settings.button('Record shortcut').click(); await nextTick()
+  press('m', { ctrlKey: true, altKey: true }); await nextTick(); assert.equal(aria(), 'Control+Alt+M')
+  e.event('keydown', { key: 'm', ctrlKey: true, altKey: true }); await e.wait()
+  e.event('keyup', { key: 'Alt' }); await settle(); assert.equal(e.stats().uploads, 2)
+  e.event('keydown', { key: 'm', ctrlKey: true, altKey: true })
+  settings.button('Disable').click(); await nextTick(); assert.equal(aria(), undefined)
+  press('m', { ctrlKey: true, altKey: true }); await e.wait(); assert.equal(e.stats().starts, 2)
+  settings.button('Restore default').click(); await nextTick(); assert.equal(aria(), 'Control+Shift')
+})
+
+test('storage changes cancel keyboard capture but do not interrupt a pointer recording', async t => {
+  const e = environment(t); await settle()
+  const key = 'shadow.audio.talkShortcut:http://localhost/a'
+  const update = (value: string) => {
+    window.localStorage.setItem(key, value)
+    e.event('storage', { key })
+  }
+  e.key('keydown', 'Shift'); await e.wait()
+  update('Control+Alt'); await nextTick()
+  assert.equal(e.stats().cancels, 1)
+  e.key('keyup', 'Shift'); assert.equal(e.stats().uploads, 0)
+  e.event('keydown', { key: 'Alt', ctrlKey: true, altKey: true })
+  e.event('compositionstart'); await e.wait(); assert.equal(e.stats().starts, 1)
+  await e.view.button().click(); await settle()
+  update('Control+V'); await nextTick()
+  assert.equal(e.view.button().props['aria-keyshortcuts'], undefined)
+  assert.equal(e.stats().cancels, 1)
+  await e.view.button().click(); await settle(); assert.equal(e.stats().uploads, 1)
 })

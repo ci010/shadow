@@ -7,18 +7,25 @@ start and click again to stop and transcribe. Alternatively, long-press for
 40 px on the microphone and release to discard instead, including after a tap
 started recording. Press **Escape** to cancel without submitting. Hover and
 keyboard focus show a hint only; there is no per-chat setup or permission panel.
-Hold **Ctrl+Shift alone** for 300 ms to start; releasing either modifier stops only
-keyboard-owned recording. Another key during arming cancels the gesture so normal
-Ctrl+Shift shortcuts remain available. Repeats and IME composition do not arm it.
-This is a focused-window browser shortcut, not an OS-global microphone hook.
-The default shortcut is currently fixed; there is no shared customizable shortcut
-registry/settings infrastructure to integrate in this iteration.
+Hold **Ctrl+Shift** (default) for 300 ms to start; release any bound key to stop.
+Another key cancels the hold. Repeats and IME composition do not arm it. Losing
+window focus cancels recording. This is not an OS-global microphone hook.
+
+In **App settings → Audio input**, select the Project, choose **Record shortcut**,
+then press and release a combination. Use at least two modifiers (e.g. Ctrl+Alt),
+a supported modified key (e.g. Ctrl+Alt+M), or F8, F9 or F13–F24. Plain typing
+keys and common editing and navigation shortcuts are rejected. Operating systems
+and browsers may intercept additional combinations; choose another if needed.
+Press Escape or choose **Cancel** to keep the previous shortcut. **Disable**
+leaves click and long-press available; **Restore default** brings back Ctrl+Shift.
+Changes apply immediately and are stored locally per Project, like auto-send.
 
 Recording requires browser/OS microphone permission and the existing trusted
 desktop capture grant in Electron. Composer gestures reserve a microphone-only,
 65-second grant and resume WebAudio in the original event, before the 300 ms hold
 threshold; reservation never opens tracks. Electron preload observes the real
-trusted microphone-button event or focused Ctrl+Shift chord (modifier keys and
+trusted microphone-button event or exact focused shortcut matching both the active
+button and the validated local preference (modifier keys and
 touch pointerdown do not provide Chromium transient activation). The observed
 approval expires after one second and is single-use; synthetic events do not
 approve capture. The existing Main-frame, exact document/origin, grant expiry and
@@ -38,7 +45,7 @@ An intentionally permissive **rough energy gate, not VAD**, requires at least 12
 of captured audio and 40 ms of blocks at RMS >= 0.00015 (about -76.5 dBFS). It rejects
 near-digital silence, DC/stuck inputs and unusably short gestures; quiet speech-like
 signals at RMS around 0.00021 pass. The same gate applies to click, pointer hold and
-Ctrl+Shift recordings before inference/final upload. Initial PCM is buffered until the
+keyboard recordings before inference/final upload. Initial PCM is buffered until the
 gate passes; streaming may then upload to the configured local service while recording.
 These low fixed thresholds deliberately prioritize retaining quiet speech over rejecting
 noise. They are not adaptive speech classification: background noise/music can pass and
