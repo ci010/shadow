@@ -54,6 +54,26 @@ export function createLiveClient(base: string, options: {
   const waiters = new Set<Waiter>()
   const socketUrl = () => apiUrl(hostBase(base), '/api/live/ws')
   let suspended = false
+  const parkMs = 30_000
+  const parkBytes = 2 * 1024 * 1024
+  let parked: { until: number; frames: string[]; bytes: number; expiry: ReturnType<typeof setTimeout> } | undefined
+  let draining = false
+  function healthy() {
+    return socket && socketOpened && (socket.readyState === undefined || socket.readyState === 1) && socketErrorTimer === undefined
+  }
+  function abandonPark() {
+    if (!parked) return
+    resetConnection()
+    update({ phase: 'idle' })
+  }
+  function bufferFrame(data: unknown) {
+    if (!parked || !healthy() || Date.now() >= parked.until || typeof data !== 'string' ||
+        parked.frames.length >= 512 || data.length > parkBytes - parked.bytes) return abandonPark()
+    parked.bytes += new TextEncoder().encode(data).byteLength
+    if (parked.bytes > parkBytes) return abandonPark()
+    parked.frames.push(data)
+    lastFrameAt = Date.now()
+  }
   let ticketDeadline: ReturnType<typeof setTimeout> | undefined
   let ticketRequest: AbortController | undefined
   let socket: Socket | undefined
@@ -103,6 +123,8 @@ export function createLiveClient(base: string, options: {
     } catch { /* diagnostic only */ }
   }
   function stopSocket() {
+    clearTimeout(parked?.expiry)
+    parked = undefined
     clearTimeout(stabilityTimer)
     stabilityTimer = undefined
     ready = false
@@ -146,9 +168,16 @@ export function createLiveClient(base: string, options: {
     return [...unique.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, topic]) => topic)
   }
   const socketStage = () => !socketOpened ? 'open' : pending ? 'subscribe' : 'stream'
-  function heartbeat() {
+  let lastFrameAt = 0
+  const heartbeatMs = () => options.heartbeatTimeoutMs ?? readLiveTimeouts().heartbeat * 1000
+  function heartbeat(resuming = false) {
+    const now = Date.now()
+    // Switching apps (and a successful HTTP check) is not evidence that a
+    // silent WS is still alive. Resume only its remaining heartbeat budget.
+    if (!resuming) lastFrameAt = now
+    const remaining = heartbeatMs() - Math.max(0, now - lastFrameAt)
     clearTimeout(watchdog)
-    watchdog = setTimeout(() => reconnect({ transport: 'ws', stage: socketStage(), code: 'timeout' }), options.heartbeatTimeoutMs ?? readLiveTimeouts().heartbeat * 1000)
+    watchdog = setTimeout(() => reconnect({ transport: 'ws', stage: socketStage(), code: 'timeout' }), remaining)
   }
   function reconnect(failure: LiveFailure) {
     if (disposed || suspended) return
@@ -206,7 +235,7 @@ export function createLiveClient(base: string, options: {
   }
   let needsUpdate = false
   function sendSubscriptions() {
-    if (!socket || !socketOpened || pending || !needsUpdate) return
+    if (suspended || draining || !socket || !socketOpened || pending || !needsUpdate) return
     needsUpdate = false
     const selected = topics()
     const desired = new Set(selected.map(realtimeTopicKey))
@@ -227,7 +256,10 @@ export function createLiveClient(base: string, options: {
     pending = { id: ++requestId, desired, opening, capabilitiesKnown: supportsConversationOpen,
       topology: new Map([...desired].map(key => [key, topicTopology.get(key) ?? 0])),
     }
-    acknowledgementTimer = setTimeout(() => reconnect({ transport: 'ws', stage: 'subscribe', code: 'timeout' }), options.readyTimeoutMs ?? readLiveTimeouts().subscription * 1000)
+    acknowledgementTimer = setTimeout(() => {
+      if (parked) abandonPark()
+      else reconnect({ transport: 'ws', stage: 'subscribe', code: 'timeout' })
+    }, options.readyTimeoutMs ?? readLiveTimeouts().subscription * 1000)
     try {
       socket.send(JSON.stringify({ type: opening.size ? 'openConversation' : 'subscribe', id: requestId,
         ...(opening.size ? { conversations: selected.filter(topic => opening.has(realtimeTopicKey(topic))) } : {}),
@@ -259,6 +291,7 @@ export function createLiveClient(base: string, options: {
       }
       topicCursors.set(key, data.cursor)
       for (const subscriber of [...subscribers]) if (!subscriber.closed && !subscriber.blocked && subscriber.initialized && realtimeTopicKey(subscriber.topic) === key) {
+        if (suspended || disposed) return
         subscriber.observer.event(data)
       }
       return
@@ -391,6 +424,7 @@ export function createLiveClient(base: string, options: {
       }
       for (const subscriber of [...subscribers]) {
         const key = subscriptionKey(subscriber)
+        if (suspended || disposed) return
         if (subscriber.closed || !affected.has(key)) continue
         if (unavailable.has(key)) {
           if (!subscriber.blocked) initialize(subscriber, 'project-removed')
@@ -432,6 +466,7 @@ export function createLiveClient(base: string, options: {
     })
     current.addEventListener('message', event => {
       if (socket !== current || disposed) return
+      if (suspended) return bufferFrame('data' in event ? event.data : undefined)
       try {
         if (!('data' in event) || typeof event.data !== 'string') throw new Error('Invalid live frame')
         heartbeat()
@@ -443,6 +478,7 @@ export function createLiveClient(base: string, options: {
     })
     current.addEventListener('error', () => {
       if (socket !== current || socketErrorTimer !== undefined) return
+      if (suspended) return abandonPark()
       // Browsers normally deliver close after error. Keep its useful numeric
       // code, but still recover from adapters which only emit error.
       socketErrorTimer = setTimeout(() => {
@@ -451,6 +487,7 @@ export function createLiveClient(base: string, options: {
     })
     current.addEventListener('close', event => {
       if (socket !== current) return
+      if (suspended) return abandonPark()
       const code = 'code' in event ? event.code : undefined
       const closeCode = typeof code === 'number' && Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : undefined
       reconnect({ transport: 'ws', stage: socketStage(), code: 'closed', closeCode })
@@ -483,6 +520,11 @@ export function createLiveClient(base: string, options: {
     try { connectSocket(protocols) } catch { reconnect({ transport: 'ws', stage: 'open', code: 'open-failed' }) }
   }
   function changed() {
+    if (parked) {
+      if (!subscribers.size) abandonPark()
+      else needsUpdate = true
+      return
+    }
     if (disposed || suspended) return
     if (socket) {
       needsUpdate = true
@@ -499,6 +541,19 @@ export function createLiveClient(base: string, options: {
     clearTimeout(timer)
     timer = setTimeout(connect, 0)
   }
+  // A local join to an already acknowledged topic may need no wire update.
+  function initializeJoined(subscriber: Subscriber) {
+    if (disposed || suspended || subscriber.closed || subscriber.initialized || subscriber.blocked) return
+    const key = subscriptionKey(subscriber)
+    if (denial(subscriber)) return initialize(subscriber, 'project-removed')
+    if (!ready || !connectedTopics.has(key) || (pending && !pending.desired.has(key))) return
+    if (projectionTopic(subscriber.topic)) {
+      if (supportsProjections) return
+      subscriber.initialized = true
+      subscriber.observer.projectionUnavailable?.()
+    } else if (!(supportsConversationOpen && subscriber.observer.conversationSnapshot)) initialize(subscriber, 'subscription')
+    settleWaiters()
+  }
   function subscribe(topic: RealtimeTopic, observer: LiveObserver): LiveSubscription {
     if (disposed) throw new Error(t('Live updates have been disposed.'))
     if (!isRealtimeTopic(topic)) throw new Error(t('Invalid live subscription.'))
@@ -506,28 +561,10 @@ export function createLiveClient(base: string, options: {
     subscribers.add(subscriber)
     if (projectionTopic(topic)) subscriber.refreshRequested = true
     changed()
-    const key = subscriptionKey(subscriber)
-    if (denial(subscriber)) {
-      queueMicrotask(() => {
-        if (subscriber.closed || subscriber.blocked || !denial(subscriber)) return
-        try { initialize(subscriber, 'project-removed') }
-        catch { fail(new Error(t('Could not reload live state. Retry live updates.'))) }
-      })
-    } else if (!projectionTopic(topic) && !(supportsConversationOpen && observer.conversationSnapshot) && ready && connectedTopics.has(key) &&
-      (!pending || pending.desired.has(key))) {
-      queueMicrotask(() => {
-        if (subscriber.closed || subscriber.blocked || !ready || denial(subscriber)) return
-        try { initialize(subscriber, 'subscription') }
-        catch { fail(new Error(t('Could not reload live state. Retry live updates.'))) }
-      })
-    } else if (projectionTopic(topic) && !supportsProjections && ready && connectedTopics.has(key)) {
-      queueMicrotask(() => {
-        if (subscriber.closed || subscriber.initialized || !ready || denial(subscriber)) return
-        subscriber.initialized = true
-        subscriber.observer.projectionUnavailable?.()
-        settleWaiters()
-      })
-    }
+    if (!suspended && (ready || denial(subscriber))) queueMicrotask(() => {
+      try { initializeJoined(subscriber) }
+      catch { fail(new Error(t('Could not reload live state. Retry live updates.'))) }
+    })
     return {
       refreshProjection() {
         if (subscriber.closed || !supportsProjections || !ready || !projectionTopic(topic)
@@ -598,7 +635,7 @@ export function createLiveClient(base: string, options: {
     canOpenConversation: () => supportsConversationOpen && ready,
     reportPresence(projectId: string, report: PresenceReport) {
       // Fall back to HTTP for this fresh sample only. Never enqueue or replay it.
-      if (!socketPresence || !socket || !socketOpened || (socket.readyState !== undefined && socket.readyState !== 1)) return false
+      if (suspended || !socketPresence || !socket || !socketOpened || (socket.readyState !== undefined && socket.readyState !== 1)) return false
       try {
         socket.send(JSON.stringify({ type: 'presence', projectId, report }))
         return true
@@ -608,17 +645,61 @@ export function createLiveClient(base: string, options: {
       }
     },
     isLive: () => ready,
-    suspend() {
-      if (disposed || suspended) return
+    suspend(keepSocket = false) {
+      if (disposed) return
+      if (suspended) {
+        if (!keepSocket) abandonPark()
+        return
+      }
       suspended = true
-      // A write waiting for readiness belongs to the old authorization.
+      // Never carry a waiting write across the foreground boundary.
       for (const waiter of [...waiters]) waiter.reject(new DOMException(t('Live subscription closed'), 'AbortError'))
+      // Backgrounding can itself change subscriptions. A previously live
+      // socket can buffer that ack in sequence, with its deadline still armed.
+      if (keepSocket && !draining && subscribers.size && ready && healthy()) {
+        clearTimeout(timer)
+        clearTimeout(watchdog)
+        clearTimeout(stabilityTimer)
+        timer = watchdog = stabilityTimer = undefined
+        ready = false
+        parked = { until: Date.now() + parkMs, frames: [], bytes: 0, expiry: setTimeout(abandonPark, parkMs) }
+        return
+      }
       resetConnection()
       update({ phase: 'idle' })
     },
     resume() {
       if (disposed || !suspended) return
+      // Frozen WebViews may resume before an overdue timer can fire.
+      if (parked && (!healthy() || Date.now() >= parked.until || Date.now() - lastFrameAt >= heartbeatMs())) abandonPark()
       suspended = false
+      if (parked) {
+        const { frames, expiry } = parked
+        clearTimeout(expiry)
+        parked = undefined
+        const current = socket
+        draining = true
+        try {
+          markReady()
+          heartbeat(true)
+          for (const frame of frames) {
+            if (socket !== current) return
+            deliverSocket(JSON.parse(frame))
+          }
+          if (socket !== current) return
+          for (const subscriber of [...subscribers]) initializeJoined(subscriber)
+        } catch {
+          if (socket !== current) return
+          diagnose({ transport: 'ws', stage: 'stream', code: 'invalid-frame' })
+          // A partial drain is not a safe replay position. Rebuild snapshots.
+          resetConnection()
+          recovering = subscribers.size > 0
+          changed()
+          return
+        } finally { draining = false }
+        sendSubscriptions()
+        return
+      }
       recovering = subscribers.size > 0
       changed()
     },

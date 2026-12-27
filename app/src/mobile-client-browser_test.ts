@@ -41,7 +41,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
           export const registerPlugin = name => name === 'ShadowIroh' ? {
             open: async ({target,create}) => {
               const m = window.__mobile;
-              m.origin = create ? 'http://127.0.0.1:49401' : 'http://127.0.0.1:49402';
+              m.origin = create || !m.rotate ? 'http://127.0.0.1:49401' : 'http://127.0.0.1:49402';
               return {origin:m.origin,peerId:'b'.repeat(64)};
             },
             status: async () => ({path:'direct'}),
@@ -74,10 +74,14 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             if(path==='/nodes/v1/mobile/pairing') return Response.json({url:'http://192.168.1.10:3125',code:'abcd-abcd-abcd-abcd-abcd-abcd',expiresAt:new Date(Date.now()+300000).toISOString()});
             if(path==='/mobile/v1/iroh/target') return Response.json({kind:'iroh', endpointId:'a'.repeat(64), addresses:['192.168.1.2:3999']});
             if(path==='/mobile/v1/pair') return Response.json({version:2,accessToken:'synthetic-native-access-token',expiresAt:null});
+            if(path==='/mobile/v1/session' && fixture.deferCheck) await new Promise(resolve=>{fixture.verify=resolve});
             if(path==='/mobile/v1/session' && fixture.offline) throw new TypeError('offline');
             if(path==='/mobile/v1/session') return fixture.revoked ? new Response(null,{status:401}) : Response.json({version:2,authenticated:true,expiresAt:null});
             if(path==='/api/live/ws') return fixture.revoked || fixture.legacy ? new Response(null,{status:401}) : fixture.ticket(request);
-            if(path==='/api/projects') return Response.json({version:1,projects:[]});
+            if(path==='/api/projects') return Response.json({version:1,projects:[{id:'default',name:'Default',createdAt:''}]});
+            if(path.endsWith('/api/sessions')) return Response.json([]);
+            if(path.endsWith('/api/config')) return Response.json({agent:{model:'fixture',workspace:'synthetic'}});
+            if(path==='/api/inbox') return Response.json({threads:[]});
             if(path==='/projects/default/api/runtime/client-diagnostics') {
               fixture.report = await request.json();
               return Response.json({id:fixture.report.id});
@@ -171,10 +175,37 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         assert(await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-panel").scrollWidth <= document.querySelector(".mobile-preferences-panel").clientWidth'));
         await wait(win,'document.body.innerText.includes("Iroh · Direct")');
         assert(!await win.webContents.executeJavaScript('document.body.innerText.includes("LAN HTTP")'));
+        // Ordinary Iroh resume retains both the live subscription and the workbench,
+        // but neither the hidden chat nor its teleports may be used while unverified.
+        await wait(win,'!!document.querySelector(".reference-composer")');
+        await win.webContents.executeJavaScript(\`
+          const m=window.__mobile;
+          m.shell=document.querySelector('.app-shell');
+          m.root=document.querySelector('#app').firstElementChild;
+          m.editor=document.querySelector('.reference-composer');
+          m.editor.textContent='unsent mobile draft';m.editor.dispatchEvent(new Event('input',{bubbles:true}));
+          m.ticketCount=m.tickets.length;
+          m.deferCheck=true;m.state({isActive:false});m.state({isActive:true});
+        \`);
+        await wait(win,'typeof window.__mobile.verify==="function"');
+        assert(await win.webContents.executeJavaScript('window.__mobile.root.inert && getComputedStyle(window.__mobile.root).visibility==="hidden" && document.body.hasAttribute("data-mobile-chat-suspended")'));
+        assert(await win.webContents.executeJavaScript('!window.__mobile.sockets[2].closed && window.__mobile.shell.isConnected'));
+        await win.webContents.executeJavaScript('window.__mobile.deferCheck=false;window.__mobile.verify()');
+        await wait(win,'!window.__mobile.root.inert && !document.body.hasAttribute("data-mobile-chat-suspended")');
+        assert(await win.webContents.executeJavaScript('window.__mobile.shell.isConnected && window.__mobile.editor.isConnected && window.__mobile.editor.textContent==="unsent mobile draft"'));
+        assert(await win.webContents.executeJavaScript('window.__mobile.tickets.length===window.__mobile.ticketCount && !window.__mobile.sockets[2].closed'));
         await win.webContents.executeJavaScript('window.__mobile.offline=true;window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
         await wait(win,'document.body.innerText.includes("Retrying the encrypted connection automatically")');
+        assert(await win.webContents.executeJavaScript('window.__mobile.root.inert && window.__mobile.shell.isConnected && window.__mobile.sockets[2].closed'));
         await win.webContents.executeJavaScript('window.__mobile.offline=false;window.dispatchEvent(new Event("online"))');
-        await wait(win,'window.__mobile.origin.endsWith(":49402") && window.__mobile.sockets[3]?.subscribed');
+        await wait(win,'!window.__mobile.root.inert && window.__mobile.sockets[3]?.subscribed');
+        assert(await win.webContents.executeJavaScript('window.__mobile.editor.isConnected && window.__mobile.editor.textContent==="unsent mobile draft"'));
+        await win.webContents.executeJavaScript('window.__mobile.rotate=true;window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
+        await wait(win,'window.__mobile.origin.endsWith(":49402") && window.__mobile.sockets[4]?.subscribed');
+        assert(await win.webContents.executeJavaScript('!window.__mobile.shell.isConnected && window.__mobile.sockets[3].closed'));
+        await win.webContents.executeJavaScript('window.__mobile.state({isActive:false});window.__mobile.revoked=true;window.__mobile.state({isActive:true})');
+        await wait(win,'window.__mobile.stored===null && !!document.querySelector("#phone-pairing")');
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed) && !document.querySelector(".app-shell")'));
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?admin=1');
         await wait(win,'document.body.innerText.includes("Phone listener is on")');
         await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Create phone pairing code")).click()');

@@ -237,10 +237,18 @@ Pasted secrets are cleared on submission and are never placed in URLs or browser
 
 ### File picker and background safety
 
-Android's system file picker can temporarily background the app without reloading
-the document. Only during an explicit file selection, Shadow retains the original
-file input and attachment draft **in memory**, with the chat hidden and inert.
-Main requests are still aborted immediately. Returning to the app revalidates the
-secure session before showing the draft; failed validation discards it. Ordinary
-backgrounding and process termination do not guarantee draft preservation. Files
-and credentials are never persisted to browser storage to preserve a picker draft.
+On Android over Iroh, switching apps keeps the workbench, scroll position and
+unsent draft **in memory**, hidden and inert. New Main requests, presence and
+resource renewals pause. For up to 30 seconds a healthy, fully subscribed
+WebSocket can be retained with a bounded queue. No background reconnect or
+foreground service is started. Returning rechecks the pinned phone and Main
+session before showing the workbench or delivering buffered events. A lost or
+expired socket or a full queue triggers a fresh subscription after verification;
+no pending write is replayed. A temporary outage keeps the draft hidden during
+retry. Revocation, changed identity, a replaced bridge port or Android killing
+the process can discard the in-memory view.
+
+The separate HTTP(S) client still tears down the chat on ordinary backgrounding.
+During a system picker it can retain the original file input and attachment draft
+while the view is hidden, but not the socket. Files and credentials are never
+persisted to browser storage to preserve a picker draft.

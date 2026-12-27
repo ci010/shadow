@@ -1,5 +1,5 @@
 import { t } from './i18n.ts'
-import { inject, onActivated, onDeactivated, onScopeDispose, reactive, type ObjectDirective } from 'vue'
+import { inject, onActivated, onDeactivated, onScopeDispose, reactive, watch, type ObjectDirective } from 'vue'
 import { mobileSessionKey } from './mobile-client.ts'
 
 export function mobileResourcePath(value: string, origin: string): string | null {
@@ -68,17 +68,25 @@ export function useMobileResources() {
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
   }
-  onScopeDispose(pause)
-  onDeactivated(pause)
-  onActivated(() => {
-    if (active) return
+  // A retained workbench isn't deactivated by Vue when the Activity pauses.
+  // Only renew tickets when both the view and its authorization are active.
+  let mountedView = true
+  function resume() {
+    if (active || !mountedView || (session?.view && session.view.value !== 'connected')) return
     active = true
     controller = new AbortController()
     for (const [path, expires] of expiries) {
       if (expires <= Date.now() + 5000) void load(path)
       else schedule(path, expires)
     }
-  })
+  }
+  onScopeDispose(pause)
+  onDeactivated(() => { mountedView = false; pause() })
+  onActivated(() => { mountedView = true; resume() })
+  if (session?.view) watch(session.view, view => {
+    if (view === 'connected') resume()
+    else pause()
+  }, { immediate: true, flush: 'sync' })
   function schedule(path: string, expires: number) {
     if (!active) return
     const timer = setTimeout(() => {
@@ -88,10 +96,11 @@ export function useMobileResources() {
     timers.add(timer)
   }
   async function load(path: string) {
-    if (!session || !active || pending.has(path) || controller.signal.aborted) return
+    if (!session || pending.has(path)) return
+    if (!expiries.has(path)) expiries.set(path, 0)
+    if (!active || controller.signal.aborted) return
     const request = controller
     pending.add(path)
-    if (!expiries.has(path)) expiries.set(path, 0)
     try {
       const value = await session.resourceTicket(path, request.signal)
       const ticket = validateResourceTicket(value, path, session.origin.value, !!session.credentials()?.target)
@@ -102,7 +111,8 @@ export function useMobileResources() {
     } catch {
       if (!request.signal.aborted) {
         cache.set(path, '')
-        expiries.delete(path)
+        // Retry on the next verified activation, never in a render loop.
+        expiries.set(path, 0)
         session.resourceError.value = t('A file preview or download could not be authorized. Retry the connection to reload protected resources.')
       }
     } finally { if (request === controller) pending.delete(path) }

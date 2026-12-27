@@ -64,12 +64,12 @@ export async function startMobileClient() {
       matches: () => {
         const current = session.credentials()
         // During verification the loopback origin is deliberately empty.
-        // Resume the retained picker only if both the logical scope and the
-        // revalidated WS/resource port match; otherwise remount fresh clients.
+        // Retain only the same grant, logical scope and verified native port.
+        // A new port requires new WS and protected resource clients.
         return current?.accessToken === accessToken && (current.appOrigin ?? current.origin) === appOrigin &&
           (session.view.value !== 'connected' || current.origin === origin)
       },
-      suspend: () => client?.suspend(),
+      suspend: (keepSocket: boolean) => client?.suspend(keepSocket),
       resume: () => client?.resume(),
       unmount: () => app.unmount(),
     }
@@ -87,25 +87,44 @@ export async function startMobileClient() {
     chat?.unmount(); chat = undefined
     connection?.unmount(); connection = undefined
   }
-  const stopView = watch(session.view, view => {
+  function showConnection() {
+    if (connection) return
+    connection = createApp(MobileConnection, { session })
+    connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
+  }
+  const stopView = watch(session.view, (view, _, cleanup) => {
     const connected = view === 'connected'
-    // Android's document picker backgrounds the Activity. Keep its file input
-    // alive, but hide/inert the entire chat until secure resume has succeeded.
-    chatRoot.hidden = !connected
-    chatRoot.inert = !connected
-    if (!connected && session.preserveChat.value) document.body.dataset.mobileChatSuspended = ''
-    else delete document.body.dataset.mobileChatSuspended
     if (chat && (!chat.matches() || (!connected && !session.preserveChat.value))) {
       chat.unmount(); chat = undefined
-    } else if (!connected) chat?.suspend()
+    }
+    const retained = !connected && !!chat
+    const warm = retained && !!session.credentials()?.target
+    // Preserve layout (in particular the virtual list's scroll anchor), not
+    // access. Don't expose the chat or its teleports before revalidation.
+    chatRoot.hidden = !connected && !warm
+    chatRoot.inert = !connected
+    chatRoot.style.visibility = warm ? 'hidden' : ''
+    chatRoot.style.opacity = warm ? '0' : ''
+    connectionRoot.style.cssText = warm ? 'position:fixed;inset:0;overflow:auto' : ''
+    if (retained) document.body.dataset.mobileChatSuspended = ''
+    else delete document.body.dataset.mobileChatSuspended
     if (connected) {
       connection?.unmount(); connection = undefined
       if (chat) chat.resume()
       else chat = mountChat()
-    } else if (!connection) {
-      connection = createApp(MobileConnection, { session })
-      connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
+      return
     }
+    chat?.suspend(warm && (view === 'paused' || view === 'loading'))
+    if (warm && !connection) {
+      if (view === 'paused') return
+      if (view === 'loading') {
+        // Avoid flashing the pairing screen for a one-round-trip check.
+        const timer = setTimeout(showConnection, 400)
+        cleanup(() => clearTimeout(timer))
+        return
+      }
+    }
+    showConnection()
   }, { immediate: true, flush: 'sync' })
   window.addEventListener('online', session.online)
   const stop = () => { window.removeEventListener('online', session.online); stopView(); clearViews() }

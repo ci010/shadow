@@ -129,6 +129,75 @@ test('encrypted resource tickets are only exact root-relative paths at the curre
 const savedGrant = () => storage(JSON.stringify({ ...grant, target, peerId }))
 const authenticated = () => Response.json({ version: 2, authenticated: true, expiresAt: null })
 
+test('warm chat requires a fresh session but never waits for route refresh or accepts a stale check', async t => {
+  const stale = Promise.withResolvers<Response>(), verified = Promise.withResolvers<Response>()
+  const hint = Promise.withResolvers<Response>()
+  let checks = 0, requests = 0, routes = 0
+  const store = savedGrant()
+  const session = createMobileSession(store, async input => {
+    if (String(input).endsWith('/target')) return ++routes === 1 ? Response.json(target) : hint.promise
+    return [authenticated(), stale.promise, verified.promise, new Response(null, { status: 401 })][checks++]!
+  }, plugin())
+  t.after(() => session.dispose())
+  const business = createMobileFetch({ credentials: session.credentials, webviewOrigin: 'https://localhost', signal: session.signal,
+    unauthorized: session.unauthorized, fetch: async () => { requests++; return Response.json({}) } })
+  await session.load()
+  const prior = session.signal()
+  session.setActive(false)
+  assert.ok(prior.aborted && session.preserveChat.value)
+  await assert.rejects(business('/api/chat/send', { method: 'POST' }))
+  session.setActive(true); session.setActive(true)
+  await setImmediate()
+  assert.equal(checks, 2)
+  session.setActive(false); session.setActive(true)
+  await setImmediate()
+  stale.resolve(new Response(null, { status: 401 }))
+  await setImmediate()
+  assert.equal(session.view.value, 'loading')
+  assert.ok(session.signal().aborted && session.preserveChat.value)
+  await assert.rejects(business('/api/chat/send', { method: 'POST' }))
+  verified.resolve(authenticated())
+  await setImmediate()
+  assert.equal(session.view.value, 'connected')
+  assert.equal(routes, 2)
+  assert.equal(requests, 0)
+  assert.ok(!session.signal().aborted && (await store.get()).value)
+  session.setActive(false); session.setActive(true)
+  await setImmediate()
+  hint.resolve(Response.json({ ...target, addresses: ['192.168.1.3:4001'] }))
+  await setImmediate()
+  assert.equal(session.view.value, 'pairing')
+  assert.equal(session.preserveChat.value, false)
+  assert.equal((await store.get()).value, null)
+  assert.equal(requests, 0)
+})
+
+test('warm verification distinguishes a broken response stream from a malformed session body', async t => {
+  let checks = 0
+  const session = createMobileSession(savedGrant(), async input => {
+    if (String(input).endsWith('/target')) return Response.json(target)
+    if (++checks === 2) return new Response(new ReadableStream({ start(c) { c.error(new TypeError('lost network')) } }))
+    if (checks === 4) return new Response('{')
+    return authenticated()
+  }, plugin())
+  t.after(() => session.dispose())
+  await session.load()
+  session.setActive(false); session.setActive(true)
+  await setImmediate()
+  assert.equal(session.view.value, 'error')
+  assert.ok(session.preserveChat.value && session.signal().aborted)
+  session.online()
+  await setImmediate()
+  assert.equal(session.view.value, 'connected')
+  session.setActive(false); session.setActive(true)
+  await setImmediate()
+  session.online()
+  await setImmediate()
+  assert.equal(checks, 4)
+  assert.equal(session.view.value, 'error')
+  assert.equal(session.preserveChat.value, false)
+})
+
 test('cold start retries only encrypted session checks with capped backoff; online consumes one attempt', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const calls: string[] = []

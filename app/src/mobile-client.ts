@@ -131,8 +131,8 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   const error = ref('')
   const resourceError = ref('')
   const busy = ref(false)
-  // Only an explicitly opened system picker may retain an in-memory chat tree.
-  // Network authorization is still suspended and revalidated on every resume.
+  // Keep the in-memory workbench for a paired Iroh phone or an open picker.
+  // This is not authorization: every resume must validate before revealing it.
   const preserveChat = ref(false)
   let filePicker: symbol | undefined
   let credentials: MobileCredentials | undefined
@@ -254,21 +254,23 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (!signal.aborted) path.value = ['direct', 'relay', 'connecting'].includes(status.path) ? status.path : 'offline'
     } catch { if (!signal.aborted) path.value = 'offline' }
   }
-  function scheduleSync() {
+  function scheduleSync(immediate = false) {
     const session = lifetime.signal
-    routeTimer = setTimeout(async () => {
+    const sync = async () => {
       if (!credentials || session.aborted) return
       await syncRoute(credentials, AbortSignal.any([session, AbortSignal.timeout(10_000)]))
       if (!session.aborted) scheduleSync()
-    }, 20_000)
+    }
+    if (immediate) void sync()
+    else routeTimer = setTimeout(sync, 20_000)
   }
-  function connected() {
+  function connected(refreshRoute = false) {
     if (!active || disposed || !credentials) return
     lifetime = new AbortController()
     resourceError.value = ''
     preserveChat.value = false
     view.value = 'connected'
-    if (credentials.target) scheduleSync()
+    if (credentials.target) scheduleSync(refreshRoute)
     if (credentials.version === 1) expiryTimer = setTimeout(() => { void loseAuth() }, Math.min(2_147_483_647, Date.parse(credentials.expiresAt) - Date.now()))
   }
   function unsupportedMain() {
@@ -300,11 +302,17 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       // not connectivity failures. Never replay a rejected live ticket.
       transient = !!credentials.target && !ticketDenied
       const response = await json('/mobile/v1/session', { signal }, credentials.accessToken)
-      transient = transient && [408, 502, 503, 504].includes(response.status)
       if (id !== generation) return
       if (response.status === 401) { await loseAuth(); return }
-      if (!response.ok) throw new Error()
-      const data = await response.json()
+      if (!response.ok) {
+        transient = transient && [408, 502, 503, 504].includes(response.status)
+        throw new Error()
+      }
+      // A network change can interrupt the body after the 200 headers. Retry
+      // transport failures only; complete but invalid JSON is a protocol error.
+      const body = await response.text()
+      transient = false
+      const data = JSON.parse(body)
       if (id !== generation) return
       // Older Main versions can reject the new route with 401 even though
       // the grant is valid. Do not remount and loop, or rewrite secure storage.
@@ -313,6 +321,9 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       }
       if (credentials.target) {
         if (data.version !== 2) { unsupportedMain(); return }
+        // Once the pinned bridge and grant have been verified, fetching new
+        // route hints need not add another network round trip to warm resume.
+        if (preserveChat.value) { connected(true); return }
         await syncRoute(credentials, signal)
       } else {
         credentials = parseMobileCredentials(JSON.stringify({ ...credentials, version: data.version, expiresAt: data.expiresAt }))
@@ -325,8 +336,12 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
         path.value = 'offline'
         retryTimer = setTimeout(online, retryDelay)
         retryDelay = Math.min(30_000, retryDelay * 2)
-      }
-      fail(transient ? t('Main is unreachable. Retrying the encrypted connection automatically.') : credentials?.target ? t('Encrypted connection unavailable. Check Main and retry, or disconnect this phone.') : t('Could not verify the connection or save it securely. Check Main, HTTPS, and device secure storage, then retry.'))
+        // Leave a retained draft inaccessible behind the error screen. Only
+        // an authenticated retry can reveal it; never retry a picker action.
+        if (filePicker) clearPicker()
+        error.value = t('Main is unreachable. Retrying the encrypted connection automatically.')
+        view.value = 'error'
+      } else fail(credentials?.target ? t('Encrypted connection unavailable. Check Main and retry, or disconnect this phone.') : t('Could not verify the connection or save it securely. Check Main, HTTPS, and device secure storage, then retry.'))
     } finally {
       if (id === generation) { busy.value = false; retrying.value = false }
     }
@@ -417,7 +432,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     if (disposed || active === value) return
     active = value
     if (!value) {
-      preserveChat.value = !!filePicker && (view.value === 'connected' || preserveChat.value)
+      preserveChat.value = (!!credentials?.target || !!filePicker) && (view.value === 'connected' || preserveChat.value)
       if (!credentials) closeBridge()
       stop(); view.value = 'paused'
     }

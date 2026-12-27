@@ -188,6 +188,41 @@ test('cached inactive views pause resource renewal and refresh expired links on 
   assert.equal(tickets, 4)
 })
 
+test('a retained phone view pauses resource renewal until the grant is verified again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  let tickets = 0
+  const check = Promise.withResolvers<Response>()
+  const session = sessionFixture(t, async (input, init) => {
+    if (String(input).endsWith('/session')) return check.promise
+    if (String(input).endsWith('/resource-ticket')) {
+      const path = JSON.parse(String(init?.body)).path
+      // One failed preview, one expiring download. Both should renew on resume.
+      if (++tickets === 1) return new Response(null, { status: 503 })
+      return Response.json({ version: 1, url: `https://main.example${path}&ticket=renewed-${tickets}`, expiresAt: new Date(Date.now() + 60_000).toISOString() })
+    }
+    return Response.json({ version: 2, accessToken: 'synthetic-opaque-mobile-token', expiresAt: null })
+  })
+  await session.pair('https://main.example', 'abcdefabcdefabcdefabcdef')
+  const view = mount(t, './components/MessageAttachments.vue', {
+    apiBase: 'https://main.example', sessionId: 'web:chat', paths: ['photo.png'],
+  }, session)
+  await flush()
+  assert.equal(tickets, 2)
+  const finish = session.beginFilePicker()
+  session.setActive(false)
+  t.mock.timers.tick(65_000)
+  session.setActive(true)
+  await flush()
+  assert.equal(tickets, 2)
+  assert.match(session.resourceError.value, /could not be authorized/)
+  check.resolve(Response.json({ version: 2, expiresAt: null, authenticated: true }))
+  await flush()
+  finish()
+  assert.equal(session.resourceError.value, '')
+  assert.equal(tickets, 4)
+  assert.match(view.find('img').props.src, /ticket=renewed-[34]/)
+})
+
 test('native capture requests show unsupported state without microphone controls or a start action', async t => {
   t.after(mobilePolicy.installMobileCaptureRestriction())
   const view = mount(t, './components/io/IoRequestCard.vue', {
