@@ -189,14 +189,31 @@ test('closing a project lease during a read never sends stale inventory under it
   } finally { f.hub.close() }
 })
 
-test('projection snapshots use the existing bounded slow-client disconnect policy', async () => {
-  const f = fixture(() => ({ sessions: [{ sessionId: 'x'.repeat(1000) }] }), { clientBytes: 512, diagnostic: () => {} })
+test('oversized projection ACK and live update recover without retaining an undelivered delta base', async () => {
+  const diagnostics: string[] = []
+  let sessionId = 'x'.repeat(1000)
+  const f = fixture(() => ({ sessions: [{ sessionId }] }), { clientBytes: 512, diagnostic: reason => diagnostics.push(reason) })
   try {
     const socket = f.open()
     socket.subscribe(1, [summary])
-    for (let count = 0; count < 100 && socket.readyState === 1; count++) await setImmediate()
-    assert.equal(socket.readyState, 3)
-    assert.equal(socket.frames.length, 0)
+    const unavailable = [{ topic: summary, error: 'projection_unavailable' }]
+    assert.deepEqual((await socket.frame()).projections, unavailable)
+    sessionId = 'normal'
+    f.publisher.invalidateSessions()
+    assert.equal((await socket.frame()).payload.event, 'snapshot')
+    sessionId = 'z'.repeat(1000)
+    f.publisher.invalidateSessions()
+    assert.deepEqual(await socket.frame(), { type: 'topic-reset', reason: 'project-restored', cursor: f.hub.cursor, topics: [summary], unavailable: [] })
+    socket.subscribe(2, [summary], true)
+    assert.deepEqual((await socket.frame()).projections, unavailable)
+    f.publisher.invalidateSessions()
+    await setImmediate()
+    assert.equal(socket.frames.length, 0, 'do not keep requesting the same oversized snapshot')
+    sessionId = 'recovered'
+    f.publisher.invalidateSessions()
+    assert.equal((await socket.frame()).payload.event, 'snapshot')
+    assert.deepEqual(diagnostics, ['subscription-projection-oversized', 'projection-update-oversized'])
+    assert.equal(socket.readyState, 1)
   } finally { f.hub.close() }
 })
 

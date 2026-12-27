@@ -1,6 +1,7 @@
 import { audioExtensions, videoExtensions } from '../../src/shared/native-media-extensions.ts'
 import { parseAttachmentReferences } from '../../src/utils/attachment-references.ts'
 import { parseFollowUpOptions } from '../../src/utils/followup-options.ts'
+import { isHistoryImage, isHistoryImageScheme } from './history-image.ts'
 import { t } from './i18n.ts'
 import { parseMediaFromContent } from '../../src/utils/media-parse.ts'
 import { conversationFilePath } from './conversation-file-link.ts'
@@ -11,7 +12,7 @@ export type AttachmentKind = 'image' | 'video' | 'audio' | 'file'
 
 /** Map local attachment paths to the existing workdir browser; remote display paths are not roots. */
 export function attachmentFile(path: string, workdir?: SessionDetails['workdir']): OpenFile | undefined {
-  if (workdir?.kind !== 'local' || workdir.available === false || !workdir.displayPath
+  if (isHistoryImageScheme(path) || workdir?.kind !== 'local' || workdir.available === false || !workdir.displayPath
     || !path || /[\u0000-\u001f\u007f]/.test(path)) return undefined
   const root = workdir.displayPath.replace(/\\/g, '/').replace(/\/+$/, '')
   const windows = /^[a-z]:\//i.test(`${root}/`) || root.startsWith('//')
@@ -43,7 +44,7 @@ export function canvasFile(header: string | null, sessionId: string): OpenFile |
 }
 
 export function attachmentName(path: string): string {
-  if (/^data:image\//i.test(path)) return t('Image')
+  if (isHistoryImageScheme(path) || /^data:image\//i.test(path)) return t('Image')
   let name = path
   if (/^https?:\/\//i.test(path)) {
     try { name = decodeURIComponent(new URL(path).pathname) } catch { /* Keep the original name for malformed URLs. */ }
@@ -57,7 +58,7 @@ export function attachmentExtension(path: string): string {
 }
 
 export function attachmentKind(path: string): AttachmentKind {
-  if (/^data:image\//i.test(path)) return 'image'
+  if (isHistoryImage(path) || /^data:image\//i.test(path)) return 'image'
   const ext = attachmentExtension(path)
   if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff', 'tif', 'svg', 'avif', 'heic', 'heif'].includes(ext)) return 'image'
   if (ext === 'ogv' || videoExtensions.includes(`.${ext}`)) return 'video'

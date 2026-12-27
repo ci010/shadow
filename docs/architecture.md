@@ -898,8 +898,14 @@ count from the end, and offset-only or malformed numeric queries return 400.
 `shallow=true` selects the current physical segment; it is not a metadata-only
 or automatically small response. The conversation pane opts into
 `historyWindow=recent` for direct chat and shallow readonly history. The first
-read returns the latest 120 non-system messages, extending backward when needed
-so a tool call and its results stay together. The returned `historyStart` and
+read targets the latest 120 non-system messages and a 2 MiB display-history
+budget. Tool calls and results stay together, and the newest group is always
+included, even when it alone exceeds the budget. Image parts in these windows
+and `display=true` reads carry `shadow-image:<digest>:<segment>` references
+instead of inline bytes. Fetch thumbnails, previews or originals through the
+same Project's authenticated `/api/media` route with logical `sessionId`,
+`imageId`, `segment` and `variant=thumb|preview|original`. The server verifies
+history membership and folder access; a digest is not an access token. The returned `historyStart` and
 `currentPhysicalId` pin the loaded window during refresh; scrolling up moves the
 start back by 40 messages, then reads older physical segments on demand. The
 conversation pane retries a transient HTTP segment-change conflict once. A stale

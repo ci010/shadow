@@ -1,6 +1,7 @@
 import { t } from './i18n.ts'
 export interface ImagePreview {
   src: string
+  historyScope?: import('./history-image.ts').HistoryImageScope
   name: string
   downloadUrl?: string
   trigger?: HTMLElement

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { imageFromBytes, imageFromDataUrlForModel, readImage, MAX_IMAGE_BYTES } from './image-input.ts'
 import { buildMediaParts } from '../agent/message-builder.ts'
 import { MIN_OPTIMIZE_IMAGE_BYTES } from './image-optimization.ts'
+import { imageVariant } from './image-variants.ts'
 
 function chunk(type: string, data: Uint8Array): Buffer {
   const payload = Buffer.concat([Buffer.from(type), data])
@@ -32,6 +33,16 @@ function png(width = 512, height = 512, compressed = false): Buffer {
 }
 const large = png()
 const url = (bytes: Uint8Array) => imageFromBytes(bytes).part.image_url.url
+
+test('PNG thumbnails and previews respect aspect ratio and never upscale', async () => {
+  const source = png(600, 300, true)
+  for (const [variant, width] of [['thumb', 420], ['preview', 600]] as const) {
+    const output = await imageVariant(source, variant)
+    assert.ok(output)
+    const image = imageFromBytes(output, 'image/webp')
+    assert.deepEqual([image.width, image.height], [width, width / 2])
+  }
+})
 
 test('actual WASM PNG conversion is smaller lossless WebP with matching MIME and dimensions', async () => {
   const part = await imageFromDataUrlForModel(url(large))

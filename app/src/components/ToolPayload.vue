@@ -3,7 +3,8 @@
     <ToolSearchResults v-if="search" :result="search" />
     <pre v-else class="payload-source" :class="{ 'payload-code': filePath || searchResult }"><FileHighlightText v-if="fileLanguage(path) !== 'text'" ref="highlight" :source="highlightSource.code" :path="path" :active="true" :line-numbers="lineNumbers" @error="error = $event" /><template v-else>{{ highlightSource.code }}</template><span v-if="highlightSource.footer" class="payload-footer">{{ highlightSource.footer }}</span></pre>
     <figure v-for="(image, index) in images" :key="index" class="payload-image">
-      <component :is="previewImage ? 'button' : 'div'" :type="previewImage ? 'button' : undefined"
+      <HistoryImageThumbnail v-if="isHistoryImageScheme(image)" :source="image" :name="imageName(index)" @preview="openHistoryImage" />
+      <component v-else :is="previewImage ? 'button' : 'div'" :type="previewImage ? 'button' : undefined"
         :class="{ 'payload-image-trigger': previewImage }" :aria-haspopup="previewImage ? 'dialog' : undefined"
         :aria-label="previewImage ? t('View image: {name}', { name: imageName(index) }) : undefined"
         @click="previewImage?.({ src: image, name: imageName(index), trigger: $event.currentTarget as HTMLButtonElement })">
@@ -11,6 +12,7 @@
       </component>
       <figcaption>{{ t('Tool output image') }} {{ index + 1 }}</figcaption>
     </figure>
+    <ImageViewer v-if="localPreview" :image="localPreview" @close="localPreview = undefined" />
     <p v-if="imageError" class="payload-error" role="status">{{ t('An image could not be displayed.') }}</p>
     <p v-if="error" class="payload-error" role="status">{{ error }} <button type="button" class="btn btn-sm" @click="highlight?.retry()">{{ t('Retry') }}</button></p>
   </div>
@@ -19,7 +21,9 @@
 <script setup lang="ts">
 import { t } from '../i18n.ts'
 import type { ImagePreview } from '../image-viewer.ts'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
+import { isHistoryImageScheme } from '../history-image.ts'
+import HistoryImageThumbnail from './HistoryImageThumbnail.vue'
 import { toolPayloadPath } from '../tool-activity.ts'
 import { fileLanguage } from '../file-highlighting.ts'
 import { splitToolPayloadSource } from '../tool-payload-source.ts'
@@ -28,6 +32,13 @@ import FileHighlightText from './files/FileHighlightText.vue'
 import ToolSearchResults from './ToolSearchResults.vue'
 
 const props = defineProps<{ source: string; images?: string[]; filePath?: string; lineNumbers?: boolean; searchResult?: boolean; boxed?: boolean; previewImage?: (image: ImagePreview) => void }>()
+const ImageViewer = defineAsyncComponent(() => import('./ImageViewer.vue'))
+const localPreview = shallowRef<ImagePreview>()
+function openHistoryImage(image: ImagePreview) {
+  if (props.previewImage) props.previewImage(image)
+  else localPreview.value = image
+}
+watch(() => props.images, () => { localPreview.value = undefined })
 const imageName = (index: number) => t('Tool output image {value1}', { value1: index + 1 })
 const highlightSource = computed(() => splitToolPayloadSource(props.source))
 const imageError = ref(false)

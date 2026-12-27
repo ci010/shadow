@@ -32,6 +32,59 @@ async function main() {
     await window.loadURL(new URL('__composer', process.env.COMPOSER_SMOKE_URL).href)
     await wait(`window.__composerFixture?.state().activeSessionId === 'web:chat-composer-fixture' && window.__composerFixture.state().mounted && !window.__composerFixture.state().loadingHistory && !!document.querySelector('.composer-input .reference-composer')`)
     await execute(`window.__composerFixture.state().currentWorkdir={kind:'local',displayPath:'C:\\\\fixture',available:true}`)
+    if (process.env.PHOTO_ONLY === '1') {
+      await wait(`!window.__composerFixture.state().submissionBusy`)
+      await type('Photo draft')
+      await execute(`(async () => {
+        const canvas = document.createElement('canvas'); canvas.width = 2560; canvas.height = 1920;
+        const context = canvas.getContext('2d'), pixels = context.createImageData(2560,1920);
+        const data = new Uint32Array(pixels.data.buffer);
+        for (let i=0; i<data.length; ++i) data[i] = 0xff000000 | Math.imul(i, 2654435761);
+        context.putImageData(pixels,0,0);
+        const jpeg = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',.97));
+        // Synthetic EXIF orientation 6 (90 degrees clockwise).
+        const exif = new Uint8Array([255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,6,0,0,0,0,0,0,0]);
+        const file = new File([jpeg.slice(0,2),exif,jpeg.slice(2)],'photo.jpg',{type:'image/jpeg'});
+        const picker = document.querySelector('.composer-file-input'), files = new DataTransfer();
+        picker.click = () => {}; window.__composerFixture.state().openAttachmentPicker('library');
+        files.items.add(file); picker.files=files.files; picker.dispatchEvent(new Event('change',{bubbles:true}));
+        const request = window.fetch, fixture = window.__composerFixture;
+        fixture.samples=[]; fixture.postAttempts=0;
+        window.fetch = async (url,init) => {
+          if (String(url).endsWith('/chat/upload')) {
+            const upload = init.body.get('file'), image = await createImageBitmap(upload);
+            fixture.samples.push([image.width,image.height,upload.size < file.size,upload === file]); image.close();
+            if (fixture.samples.length === 1) return new Promise((_,reject) => init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
+            if (fixture.samples.length === 2) return Response.json({error:'Upload failed'},{status:503});
+            return Response.json({path:'/fixture/photo.jpg'});
+          }
+          if (String(url).endsWith('/chat/send')) { ++fixture.postAttempts; throw new Error('Unconfirmed'); }
+          return request(url,init);
+        };
+      })()`)
+      await wait(`document.querySelector('.photo-quality button')?.getAttribute('aria-pressed') === 'true'`)
+      await key()
+      await wait(`window.__composerFixture.samples.length === 1 && !!document.querySelector('.attachment-transfer [role=status]')`)
+      assert.deepEqual(await execute(`window.__composerFixture.samples[0]`), [1536,2048,true,false])
+      await execute(`document.querySelector('.attachment-transfer button').click()`)
+      await wait(`document.querySelector('.attachment-transfer button')?.textContent.includes('Retry')`)
+      assert.equal(await execute(`window.__composerFixture.state().inputText`), 'Photo draft')
+      window.setContentSize(390, 844)
+      await wait(`document.querySelector('.chat-workspace').classList.contains('mobile-chat')`)
+      assert.equal(await execute(`document.documentElement.scrollWidth > innerWidth`), false)
+      await execute(`document.querySelectorAll('.photo-quality button')[1].click()`)
+      await execute(`document.querySelector('.attachment-transfer button').click()`)
+      await wait(`document.querySelector('.composer-error')?.textContent.includes('Upload failed')`)
+      assert.deepEqual(await execute(`window.__composerFixture.samples[1]`), [1920,2560,false,true])
+      assert.equal(await execute(`window.__composerFixture.postAttempts`), 0)
+      await execute(`document.querySelector('.attachment-transfer button').click()`)
+      await wait(`document.querySelector('.composer-error')?.textContent.includes('Unconfirmed')`)
+      assert.equal(await execute(`!!document.querySelector('.attachment-transfer')`), false)
+      assert.equal(await execute(`window.__composerFixture.postAttempts`), 1)
+      assert.equal(await execute(`document.querySelectorAll('.attachment-chip').length`), 1)
+      console.log('COMPOSER_SMOKE_OK')
+      return
+    }
     if (process.env.VOICE_ONLY === '1') {
       // Exercise the real ChatTab send path at the final-transcript boundary.
       await wait(`!window.__composerFixture.state().submissionBusy`)

@@ -11,6 +11,7 @@ export function remoteImportBackground({ projectId, folder, background }: Compos
 }
 
 export interface FirstMessage {
+  quality?: import('./chat-photo.ts').PhotoQuality
   copilotBackground?: CopilotBackground
   text: string
   files: readonly File[]

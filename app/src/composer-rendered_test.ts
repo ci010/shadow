@@ -19,11 +19,13 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const voice of [true, false]) test(voice ? 'final voice transcript sends plain text only to the active session'
+for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
+  : mode === 'voice' ? 'final voice transcript sends plain text only to the active session'
   : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
+  const voice = mode === 'voice'
   const directory = resolve(root, '.test-artifacts', `composer-${randomUUID()}`)
   await mkdir(directory, { recursive: true })
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }))
@@ -198,7 +200,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
-  const env: NodeJS.ProcessEnv = { VOICE_ONLY: voice ? '1' : '0', COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
+  const env: NodeJS.ProcessEnv = { PHOTO_ONLY: mode === 'photos' ? '1' : '0', VOICE_ONLY: voice ? '1' : '0', COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }

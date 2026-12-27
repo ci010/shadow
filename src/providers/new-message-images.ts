@@ -52,10 +52,11 @@ export async function prepareNewMessageImages(messages: ChatMessage[], signal?: 
     for (const part of message.content) {
       signal?.throwIfAborted()
       if (part.type !== 'image_url' || part.displayOnly === true) { content.push(part); continue }
-      let url = part.image_url.url
-      if (/^https?:\/\//i.test(url)) url = await snapshotImage(url, signal)
-      // Validation, eligibility, conversion and safe fallback are shared for all sources.
-      const image = await imageFromDataUrlForModel(url, signal)
+      const url = part.image_url.url
+      const remote = /^https?:\/\//i.test(url)
+      // The enlarged JPEG allowance is only for new user input, never tools or remote reads.
+      const image = await imageFromDataUrlForModel(remote ? await snapshotImage(url, signal) : url,
+        signal, message.role === 'user' && !remote)
       content.push({ ...part, image_url: { ...part.image_url, url: image.image_url.url } } satisfies ImageContentPart)
     }
     prepared.push({ ...message, content })

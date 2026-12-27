@@ -18,3 +18,25 @@
 .context-chip button { flex-shrink: 0; padding: 0 3px; border: 0; background: transparent; color: var(--c-text-secondary); font-size: 17px; cursor: pointer; }
 .context-chip .attachment-preview { display: grid; place-items: center; width: auto; min-height: 0; padding: 0; cursor: zoom-in; }
 .context-chip button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+
+.composer-attachments { max-height: min(28dvh, 240px); overflow-y: auto; overscroll-behavior: contain; padding-top: 2px; }
+.photo-quality, .attachment-transfer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  flex-basis: 100%; color: var(--c-text-secondary); font-size: 13px;
+}
+.attachment-transfer { padding: 0 4px 6px; }
+.photo-quality button, .attachment-transfer button {
+  min-height: 32px; padding: 0 10px; border: 1px solid var(--c-border);
+  background: var(--c-bg-card); color: var(--c-text); cursor: pointer;
+}
+.attachment-transfer button { color: var(--c-primary); }
+.photo-quality button[aria-pressed=true] {
+  color: var(--c-primary); background: var(--c-selection-bg); border-color: var(--c-selection-border);
+}
+.photo-quality button:enabled:hover, .attachment-transfer button:enabled:hover { border-color: var(--c-primary); }
+.photo-quality button:focus-visible, .attachment-transfer button:focus-visible { outline: 2px solid var(--c-blue); }
+.photo-quality button:disabled, .attachment-transfer button:disabled { opacity: .65; cursor: default; }
+.large-image-note { color: var(--c-warn); font-size: 12px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .photo-quality button, .attachment-transfer button { min-height: 44px; }
+}

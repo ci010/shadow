@@ -438,3 +438,46 @@ test('refreshConversation can reopen a draft chat after initial openConversation
   } finally { sidebar.close(); client.dispose(); hub.close(); await server.shutdown(); await server.finished }
 })
 
+
+
+test('three phone pictures stay live on two clients; an oversized first open falls back once without losing events', { timeout: 12_000 }, async () => {
+  const { displayWindow } = await import('../../src/sessions/display-images.ts')
+  const app = new Hono()
+  app.use('*', async (c, next) => { normalizeGatewayUpgradeRequest(c); await next() })
+  const diagnostics: string[] = []
+  const hub = new RealtimeHub({ diagnostic: kind => diagnostics.push(kind) })
+  const history = [2379295, 3896007, 4055519].map(size => ({ type: 'image_url' as const,
+    image_url: { url: 'data:image/jpeg;base64,' + 'A'.repeat(Math.ceil(size / 3) * 4) } }))
+  const snapshot = displayWindow([{ role: 'user', content: history }], new URLSearchParams(), 'example-0', 0)
+  assert.ok(JSON.stringify(snapshot).length < 1024)
+  assert.equal(JSON.stringify(snapshot).match(/shadow-image:/g)?.length, 3)
+  assert.ok(JSON.stringify(history).length > 13_000_000)
+  let hugeReads = 0
+  const publisher = hub.registerProject('default', undefined, async id => {
+    if (id !== 'huge') return { data: snapshot }
+    hugeReads++
+    return { data: '文'.repeat(3_000_000) }
+  })
+  registerRealtimeRoute(app, hub, { authorize: () => true, authorizeTopic: () => true })
+  const server = serveGateway(app, { host: '127.0.0.1', port: 0 }); await server.ready
+  let sockets = 0, snapshots = 0, fallbacks = 0
+  const clients = Array.from({ length: 2 }, () => createLiveClient(`http://127.0.0.1:${server.addr.port}`, {
+    socket(url, protocols) { sockets++; return new WebSocket(url, protocols) as unknown as globalThis.WebSocket },
+  }))
+  try {
+    await Promise.all(clients.map(async client => {
+      await client.subscribe({ kind: 'projects' }, observe().observer).ready()
+      await client.subscribe(chat('photos'), { ...observe().observer, conversationSnapshot(data) {
+        assert.deepEqual(data, snapshot); snapshots++
+      } }).ready()
+    }))
+    const next = Promise.withResolvers<void>()
+    const oversized = clients[0].subscribe(chat('huge'), { ...observe().observer, conversationSnapshot() { assert.fail() },
+      conversationRefreshFailed() { fallbacks++ }, event() { next.resolve() } })
+    await oversized.ready()
+    publisher.chat('huge', { event: 'conversation_history_changed' })
+    await next.promise
+    assert.deepEqual({ sockets, snapshots, hugeReads, fallbacks }, { sockets: 2, snapshots: 2, hugeReads: 1, fallbacks: 1 })
+    assert.deepEqual(diagnostics, ['subscription-conversation-oversized'])
+  } finally { for (const client of clients) client.dispose(); hub.close(); await server.shutdown(); await server.finished }
+})

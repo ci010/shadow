@@ -3967,6 +3967,10 @@ export class SessionManager {
   /** Host-only hint for the current Project's live segments. Missing metadata,
    * retired sessions or storage errors must fall back to normal history checks. */
   async learningLogStamp(sessionId: string, segment: number): Promise<string | undefined> {
+    return this.historyLogStamp(sessionId, segment)
+  }
+
+  async historyLogStamp(sessionId: string, segment: number): Promise<string | undefined> {
     const state = this.getSessionState(sessionId)
     if (!state || state.sessionId !== sessionId || state.retirement || state.projectId !== this.deps.projectId
       || !Number.isSafeInteger(segment) || segment < 0 || segment > state.segmentIndex || this.historyConflict(sessionId)) return

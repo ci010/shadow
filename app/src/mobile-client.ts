@@ -1,5 +1,6 @@
 import { loopbackOrigin, phoneAppOrigin, phonePeer, phoneTarget, type PhonePath, type PhoneTarget, type ShadowIroh } from './mobile-iroh.ts'
 import { isLanHttpHost } from '../../src/shared/lan-http.ts'
+import { clearHistoryImages } from './history-image.ts'
 import { t } from './i18n.ts'
 import { ref, type InjectionKey } from 'vue'
 
@@ -183,6 +184,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     return result.peerId
   }
   function stop() {
+    clearHistoryImages()
     generation++
     operation?.abort()
     operation = undefined

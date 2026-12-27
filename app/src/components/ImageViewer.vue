@@ -5,12 +5,13 @@
       @pointerdown="backdropStart" @click="backdropEnd">
       <header class="image-viewer-header">
         <h2 :id="titleId" :title="image.name">{{ image.name }}</h2>
+        <button v-if="history && !original" type="button" class="viewer-control" @click="showOriginal">{{ t('View original') }}</button>
         <button v-if="!image.localFile" type="button" class="viewer-control" :disabled="status !== 'ready'" :aria-pressed="actualSize"
           :aria-label="actualSize ? t('Fit image to window') : t('View image at actual size')" @click="toggleSize">
           <span :class="actualSize ? 'i-lucide-minimize' : 'i-lucide-scan'" aria-hidden="true" />
           <span class="viewer-control-label">{{ actualSize ? t('Fit') : '100%' }}</span>
         </button>
-        <HoverInfo :text="copyLabel" v-slot="{ triggerProps }">
+        <HoverInfo v-if="canExport" :text="copyLabel" v-slot="{ triggerProps }">
           <button v-bind="triggerProps" type="button" class="viewer-control" :aria-label="copyLabel"
             :disabled="copying || (!image.localFile && status !== 'ready')" @click="copyImage">
             <span :class="copying ? 'i-lucide-loader-circle animate-spin' : copied ? 'i-lucide-check' : 'i-lucide-copy'" aria-hidden="true" />
@@ -34,7 +35,7 @@
           :source-key="image.attachmentKey" :context-key="contextKey ?? ''" :active="true" :editable="!!editable"
           @image-context="emit('image-context', $event)" @image-busy="emit('image-busy', $event)" />
         <div v-else-if="status !== 'error'" class="image-viewer-canvas">
-          <img :key="attempt" :src="resources.resolve(image.src)" :alt="image.name" :class="{ loading: status === 'loading' }" referrerpolicy="no-referrer"
+          <img v-if="imageUrl" :key="attempt" :src="imageUrl" :draggable="canExport" :alt="image.name" :class="{ loading: status === 'loading' }" referrerpolicy="no-referrer"
             @contextmenu.prevent.stop="openImageMenu($event)"
             @load="status = 'ready'" @error="status = 'error'">
         </div>
@@ -46,7 +47,7 @@
       </div>
     </dialog>
     <ImageContextMenu v-if="imageMenu" :request="imageMenu"
-      :save="downloads.download"
+      :save="saveImage"
       :saving="downloads.pending.has(imageMenu.downloadUrl || imageMenu.url)"
       :save-error="downloads.errors.get(imageMenu.downloadUrl || imageMenu.url)"
       @close="imageMenu = undefined" />
@@ -58,6 +59,8 @@ import { t } from '../i18n.ts'
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
 import { useFileDownload } from '../composables/useFileDownload.ts'
 import type { ImagePreview } from '../image-viewer.ts'
+import { historyImageEpoch, isHistoryImageScheme } from '../history-image.ts'
+import { useHistoryImage } from '../composables/useHistoryImage.ts'
 import { useMobileResources } from '../mobile-resources.ts'
 
 import HoverInfo from './HoverInfo.vue'
@@ -69,7 +72,9 @@ import type { ImageContextUpdate, ImageContextBusy } from '../image-context.ts'
 const props = defineProps<{ image: ImagePreview; contextKey?: string; editable?: boolean }>()
 const resources = useMobileResources()
 const downloads = useFileDownload()
-const downloadUrl = computed(() => resources.resolve(props.image.downloadUrl))
+const history = computed(() => isHistoryImageScheme(props.image.src))
+const originalSource = ref<string>()
+const original = computed(() => originalSource.value === props.image.src)
 const emit = defineEmits<{ close: []; 'image-context': [update: ImageContextUpdate]; 'image-busy': [update: ImageContextBusy] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeButton = ref<HTMLButtonElement>()
@@ -78,6 +83,29 @@ const titleId = useId()
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const actualSize = ref(false)
 const attempt = ref(0)
+const { url: historyUrl, failed } = useHistoryImage(() => history.value ? {
+  apiBase: props.image.historyScope?.apiBase ?? '', sessionId: props.image.historyScope?.sessionId ?? '',
+  source: props.image.src, variant: original.value ? 'original' : 'preview', attempt: attempt.value,
+} : undefined)
+const imageUrl = computed(() => history.value ? historyUrl.value : resources.resolve(props.image.src))
+const canExport = computed(() => !history.value || (original.value && status.value === 'ready'))
+const downloadUrl = computed(() => history.value
+  ? (canExport.value ? historyUrl.value : undefined) : resources.resolve(props.image.downloadUrl))
+watch(failed, value => { if (value) status.value = 'error' })
+watch(historyImageEpoch, () => { if (history.value) close() }, { flush: 'sync' })
+function showOriginal() {
+  actualSize.value = false
+  status.value = 'loading'
+  originalSource.value = props.image.src
+}
+async function saveImage(event: MouseEvent, url: string, name: string) {
+  if (!history.value) return downloads.download(event, url, name)
+  if (!canExport.value || url !== historyUrl.value) return
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+}
 const imageMenu = ref<ImageContextMenuRequest>()
 const copying = ref(false)
 const copied = ref(false)
@@ -92,7 +120,8 @@ function resetCopy() {
   copyError.value = ''
 }
 async function copyImage() {
-  const url = resources.resolve(props.image.src)
+  if (!canExport.value) return
+  const url = imageUrl.value
   if (!url || copying.value) return
   resetCopy()
   const controller = new AbortController()
@@ -113,7 +142,8 @@ onBeforeUnmount(resetCopy)
 function openImageMenu(event: MouseEvent) {
   if (copying.value) return
   resetCopy()
-  const url = resources.resolve(props.image.src)
+  if (!canExport.value) return
+  const url = imageUrl.value
   if (!url) return
   imageMenu.value = { event, url, downloadUrl: downloadUrl.value ?? undefined, name: props.image.name }
 }
@@ -153,12 +183,13 @@ async function toggleSize() {
   viewport.value?.scrollTo(0, 0)
 }
 watch(() => props.image.src, () => {
+  originalSource.value = undefined
   resetCopy()
   imageMenu.value = undefined
   downloads.reset()
   status.value = 'loading'
   actualSize.value = false
-  attempt.value++
+  if (!history.value) attempt.value++
 })
 onMounted(() => {
   trigger = props.image.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined)
@@ -185,6 +216,7 @@ onBeforeUnmount(() => { closing = true; dialog.value?.close(); restoreFocus() })
 .viewer-annotation { padding: 16px; }
 .image-viewer-canvas { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 16px; }
 .image-viewer-canvas img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.image-viewer-canvas img[draggable="false"] { -webkit-touch-callout: none; }
 .image-viewer-canvas img.loading { visibility: hidden; }
 .actual-size .image-viewer-canvas { width: max-content; height: max-content; min-width: 100%; min-height: 100%; }
 .actual-size img { max-width: none; max-height: none; }

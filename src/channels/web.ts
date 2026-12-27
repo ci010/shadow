@@ -1,6 +1,8 @@
 import { parseCopilotBackground } from '../shared/copilot-background.ts'
 import { parseInputReferences } from '../shared/input-references.ts'
-import { imageFromBytes, readImage, MAX_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
+import { validateChatImage, readImage, MAX_CHAT_IMAGE_BYTES, isImagePath } from '../utils/image-input.ts'
+import { displayMessage } from '../sessions/display-images.ts'
+import { historyImageResponse } from './history-image.ts'
 import { presenceReportSchema } from '../sessions/presence.ts'
 import { AbstractChannel, ChannelAdmissionError } from './base.ts'
 import type { ChannelCapabilities } from './capabilities.ts'
@@ -52,8 +54,8 @@ function checkedMediaStream(name: string, body: ReadableStream<Uint8Array>) {
   }))
 }
 
-function outboundPayload(msg: OutboundMessage) {
-  if (msg.sessionMessage) return { event: 'session_message', message: withoutVideoState(msg.sessionMessage), media: msg.media }
+function outboundPayload(msg: OutboundMessage, segment?: number) {
+  if (msg.sessionMessage) return { event: 'session_message', message: displayMessage(withoutVideoState(msg.sessionMessage), segment), media: msg.media }
   const receipt = msg.metadata?.commandReceipt
   if (receipt !== undefined) {
     if (!isCommandReceipt(receipt)) throw new TypeError('Invalid outbound command receipt')
@@ -185,7 +187,8 @@ export class WebChannel extends AbstractChannel {
 
     this.subscriptions.push(this.bus.on('message.outbound', this.bindCallback((msg) => {
       if (msg.channel !== 'web') return
-      opts.realtime?.chat(`web:${msg.chatId}`, outboundPayload(msg), msg.replyTo)
+      const sessionId = `web:${msg.chatId}`
+      opts.realtime?.chat(sessionId, outboundPayload(msg, msg.sessionMessage ? this.sessionManager?.getSessionState(sessionId)?.segmentIndex : undefined), msg.replyTo)
       this.pushToSync(msg)
     })))
     this.subscriptions.push(this.bus.on('session.message.appended', this.bindCallback(({ sessionId, physicalSessionId, message }) => {
@@ -193,7 +196,8 @@ export class WebChannel extends AbstractChannel {
       const first = typeof message.content === 'string' ? message.content
         : message.content?.[0]?.type === 'text' ? message.content[0].text : ''
       if (!first || !/^<event\s/.test(first)) return
-      const payload = { event: 'session_message', physicalSessionId, message: withoutVideoState(message) }
+      const segment = this.sessionManager?.getSessionState(sessionId)?.segmentIndex
+      const payload = { event: 'session_message', physicalSessionId, message: displayMessage(withoutVideoState(message), segment) }
       opts.realtime?.chat(sessionId, payload)
     })))
     this.subscriptions.push(this.bus.on('session.turn.finished', this.bindCallback(fact => {
@@ -301,9 +305,9 @@ export class WebChannel extends AbstractChannel {
           return c.json({ error: 'Audio or video exceeds 128 MiB.' }, 400)
         }
         if (!checkMedia && workdir.locality === 'remote' && file instanceof File) {
-          if (file.size > MAX_IMAGE_BYTES) return c.json({ error: 'Image exceeds 5 MiB.' }, 400)
+          if (file.size > MAX_CHAT_IMAGE_BYTES) return c.json({ error: 'Image exceeds 16 MiB.' }, 400)
           try {
-            const image = imageFromBytes(new Uint8Array(await file.arrayBuffer()))
+            const image = validateChatImage(new Uint8Array(await file.arrayBuffer()))
             imageExtension = image.mime === 'image/jpeg' ? '.jpg' : `.${image.mime.slice(6)}`
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : 'Unsupported remote media' }, 400)
@@ -592,6 +596,11 @@ export class WebChannel extends AbstractChannel {
       if (!chatId) return c.json({ error: 'chatId is required' }, 400)
 
       try {
+        const key = `${this.name}:${chatId}`
+        if (this.sessionManager?.getSessionState(key)) {
+          try { await this.sessionManager.assertHistoricalFolderAccess?.(key) }
+          catch { return c.json({ error: 'History unavailable' }, 403) }
+        }
         const result = await readConversationHistory(this.sessionManager!, this.name, chatId, new URL(c.req.url).searchParams)
         if (!result.data) return c.json({ error: result.error }, result.status)
         const { data, historyStart } = result
@@ -662,6 +671,10 @@ export class WebChannel extends AbstractChannel {
 
     // Explicit logical session IDs expose private uploads, never the session workdir.
     app.get('/api/media', async (c) => {
+      if (c.req.query('imageId') !== undefined) {
+        if (!this.sessionManager) return c.json({ error: 'Media unavailable' }, 404)
+        return historyImageResponse(this.sessionManager, this.workspace, c.req.raw, this.authorize)
+      }
       const rawPath = c.req.query('path')
       if (!rawPath) return c.json({ error: 'path is required' }, 400)
 
@@ -838,7 +851,7 @@ export class WebChannel extends AbstractChannel {
     if (!await resolveSessionMediaPath(root, 'uploads')) return null
     const resolved = await resolveSessionMediaPath(uploads, relative(uploads, candidate))
     if (!resolved) return null
-    try { await readImage(resolved); return resolved } catch { return null }
+    try { await readImage(resolved, undefined, { chatUpload: true }); return resolved } catch { return null }
   }
 
   private async validateRemoteMedia(sessionId: string, media?: string[]): Promise<void> {

@@ -22,7 +22,7 @@ export async function validateAnswerUploads(workspace: string, owner: string, me
       if (!rel || rel === '..' || rel.startsWith(`..\\`) || rel.startsWith('../') || isAbsolute(rel)
         || !(await stat(target)).isFile()) throw new TypeError('Attach files uploaded to this conversation.')
       if (isImagePath(path)) {
-        try { await readImage(target, signal) }
+        try { await readImage(target, signal, { chatUpload: true }) }
         catch (error) {
           if (!(error instanceof Error) || error.name === 'AbortError' || 'code' in error) throw error
           throw new TypeError(`Answer image: ${error.message}`)

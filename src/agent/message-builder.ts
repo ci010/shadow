@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path'
+import { basename, dirname, isAbsolute } from 'node:path'
+import { createHash } from 'node:crypto'
 import type { ChannelMessageMetadata, MessageContext } from '../bus/events.ts'
 import { inputSender, type EventInputSource, type SessionMessageInput } from '../sessions/input.ts'
 import type { ChatMessage, ContentPart } from '../providers/provider.ts'
@@ -204,7 +205,16 @@ export async function buildMediaParts(
     const resolvedSrc = isAbsolute(src)
       ? src
       : resolveAgentPath(workspace, cwd, src)
-    parts.push((await readImage(resolvedSrc, signal)).part)
+    const name = basename(resolvedSrc)
+    const chatUpload = basename(dirname(resolvedSrc)) === 'uploads' && /^web_[0-9a-f-]{36}_/.test(name)
+    const image = await readImage(resolvedSrc, signal, { chatUpload })
+    // The model copy may be reduced here or losslessly converted at admission.
+    // Pin the upload bytes, never an absolute path, for the viewer's original action.
+    if (chatUpload && (image.originalSha256 || image.mime === 'image/png')) {
+      const url = image.part.image_url.url
+      const sha256 = image.originalSha256 ?? createHash('sha256').update(url.slice(url.indexOf(',') + 1), 'base64').digest('hex')
+      parts.push({ ...image.part, originalUpload: { name, sha256 } })
+    } else parts.push(image.part)
   }
 
   return parts

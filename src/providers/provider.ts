@@ -126,6 +126,8 @@ export interface ImageContentPart {
   type: 'image_url'
   /** Local persisted display metadata, stripped before inference; never a provider wire field. */
   displayOnly?: boolean
+  /** Verified again against this session's private uploads on original download. Never sent to providers. */
+  originalUpload?: { name: string; sha256: string }
   image_url: {
     url: string
     /** Level of detail sent to the model. Defaults to 'auto'. */

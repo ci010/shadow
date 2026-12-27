@@ -15,7 +15,7 @@ import { summaryInventory, SummaryRowCache } from './summary-read-model.ts'
 import type { SessionReadThrough } from './read-through.ts'
 import { readonlyHistorySnapshot } from './history-snapshot.ts'
 import { readLogicalConversationHistory } from './conversation-history.ts'
-import { projectHistoryMessages } from '../shared/history-wire.ts'
+import { displayHistory } from './display-images.ts'
 import { projectUsagePageQuerySchema, type ProjectUsage } from '../projects/usage-contract.ts'
 import { sessionActivityReadModel } from './activity-invalidation.ts'
 import { SessionProfileService } from './profile.ts'
@@ -1248,6 +1248,8 @@ export function sessionsApiPlugin(
       // Try as logical key first
       const logical = await sessions.readSessionState(key)
       if (logical?.sessionId === key && !logical.retirement) {
+        try { await sessions.assertHistoricalFolderAccess?.(key) }
+        catch { return c.json({ error: 'history_unavailable' }, 403) }
         const result = await readLogicalConversationHistory(sessions, key, url.searchParams, { offset, pageSize, shallow })
         if (!result.data) return c.json({ error: result.error, message: 'Session segment changed during history read. Retry.' }, 409)
         const { data } = result
@@ -1276,7 +1278,7 @@ export function sessionsApiPlugin(
           total,
           offset,
           pageSize,
-          messages: projectHistoryMessages(messages, url.searchParams.get('display') === 'true'),
+          messages: displayHistory(messages, url.searchParams.get('display') === 'true' ? Number(/-(\d+)$/.exec(key)?.[1] ?? 0) : undefined),
           commandResults: await sessions.getCommandResults(key, key, log),
           decisionRecords: [],
           previousPhysicalId,

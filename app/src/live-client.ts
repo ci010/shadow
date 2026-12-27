@@ -390,13 +390,18 @@ export function createLiveClient(base: string, options: {
       markReady()
       if (status.phase !== 'live') update({ phase: 'live' })
       const receivedSnapshots = new Set<Subscriber>()
+      const oversized = new Set<string>()
       if (Array.isArray(frame.conversations) && frame.conversations.length <= opening.size) {
         for (const entry of frame.conversations as unknown[]) {
           if (!entry || typeof entry !== 'object') continue
-          const { topic, data } = entry as Record<string, unknown>
-          if (!isRealtimeTopic(topic) || data === undefined) continue
+          const { topic, data, error } = entry as Record<string, unknown>
+          if (!isRealtimeTopic(topic)) continue
           const key = realtimeTopicKey(topic)
           if (!connectedTopics.has(key) || unavailableTopics.has(key) || obsolete(key)) continue
+          if (data === undefined) {
+            if (error === 'conversation_too_large' && opening.has(key)) oversized.add(key)
+            continue
+          }
           for (const [subscriber, generation] of opening.get(key) ?? []) if (!subscriber.closed) {
             receivedSnapshots.add(subscriber)
             subscriber.blocked = false; subscriber.opened = true
@@ -443,7 +448,10 @@ export function createLiveClient(base: string, options: {
         }
         if (receivedSnapshots.has(subscriber) && subscriber.opened) subscriber.initialized = true
         else if (openingSubscriber && (subscriber.opened || subscriber.initialized ||
-          (subscriber.blocked && subscriber.observer.conversationRefreshFailed))) {
+          ((subscriber.blocked || oversized.has(key)) && subscriber.observer.conversationRefreshFailed))) {
+          // The hub kept membership; release even a first open to the HTTP reader
+          // immediately and retain its conversation-only event subscription.
+          if (oversized.has(key)) subscriber.opened = true
           // A failed refresh is not a subscription reset. Remain live and
           // let the observer recover once without reissuing this WS request.
           subscriber.blocked = false; subscriber.initialized = true

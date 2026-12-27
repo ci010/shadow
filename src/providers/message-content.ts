@@ -21,7 +21,7 @@ export function modelMessages(messages: ChatMessage[], legacyQQ = false): ChatMe
     for (const part of message.content) {
       if (part.type !== 'image_url') { content.push(part); continue }
       if (part.displayOnly === true || legacySticker) { omitted = true; continue }
-      const { displayOnly: _local, ...image } = part
+      const { displayOnly: _local, originalUpload: _source, ...image } = part
       content.push(image)
     }
     if (omitted) {

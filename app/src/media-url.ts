@@ -1,4 +1,5 @@
 import { apiUrl } from './api-url.ts'
+import { isHistoryImageScheme } from './history-image.ts'
 import { isDirectConversation } from './project-coordination.ts'
 
 export function chatIdForMediaSession(sessionId: string): string | null {
@@ -16,7 +17,7 @@ export function buildMediaUrl(
     path.startsWith('http://') || path.startsWith('https://') ||
     /^data:image\//i.test(path)
   ) return path
-  if (/^data:/i.test(path)) return null
+  if (/^data:/i.test(path) || isHistoryImageScheme(path)) return null
 
   const chatId = chatIdForMediaSession(sessionId)
   if (!sessionId || (!chatId && !sessionId.includes(':'))) return null

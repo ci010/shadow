@@ -1,4 +1,4 @@
-import { projectHistoryMessages, recentHistoryWindow } from '../shared/history-wire.ts'
+import { displayHistory, displayWindow } from './display-images.ts'
 import { physicalSessionId } from './session-identity.ts'
 import type { SessionManager } from './session-manager.ts'
 import { ConversationLogRead } from './conversation-log.ts'
@@ -33,8 +33,8 @@ export async function readConversationHistory(
   const { segmentIndex } = state
   // Do not label context read before an awaited rollover with the new segment.
   if (physicalSessionId(state) !== initialPhysicalId) return { error: 'session_segment_changed', status: 409 } as const
-  const window = recent ? recentHistoryWindow(history || [], query, initialPhysicalId) : undefined
-  const data = { chatId, systemPrompt, history: window?.messages ?? projectHistoryMessages(history || []), commandResults, decisionRecords, tools,
+  const window = recent ? displayWindow(history || [], query, initialPhysicalId, segmentIndex) : undefined
+  const data = { chatId, systemPrompt, history: window?.messages ?? displayHistory(history || []), commandResults, decisionRecords, tools,
     ...(window ? { historyStart: window.start } : {}),
     segmentIndex, currentPhysicalId: physicalSessionId(state),
     previousPhysicalId: segmentIndex > 0 ? physicalSessionId(state, segmentIndex - 1) : null,
@@ -61,14 +61,14 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
     previousPhysicalId = physicalSessionId(state ?? { sessionId: key, segmentIndex }, segmentIndex - 1)
   }
   const window = shallow && pageSize === undefined && query.get('historyWindow') === 'recent'
-    ? recentHistoryWindow(messages, query, currentPhysicalId) : undefined
+    ? displayWindow(messages, query, currentPhysicalId, segmentIndex) : undefined
   const data = {
     key,
     total,
     offset,
     pageSize,
     ...(window ? { historyStart: window.start } : {}),
-    messages: window?.messages ?? projectHistoryMessages(messages, query.get('display') === 'true'),
+    messages: window?.messages ?? displayHistory(messages, query.get('display') === 'true' ? segmentIndex : undefined),
     commandResults: await sessions.getCommandResults(key, undefined, log),
     decisionRecords: [],
     segmentIndex,

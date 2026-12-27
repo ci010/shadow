@@ -8,6 +8,7 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 import { createMobileSession, mobileSessionKey, type MobileSession } from './mobile-client.ts'
 import * as mobileResources from './mobile-resources.ts'
+import * as historyImages from './composables/useHistoryImage.ts'
 import * as mobilePolicy from './io/mobile-policy.ts'
 import * as ioBridge from './io/bridge.ts'
 
@@ -33,6 +34,7 @@ function component(path: string): Component {
   const require = createRequire(url)
   new Function('require', 'module', 'exports', outputText)(
     (id: string) => id.endsWith('/mobile-resources.ts') ? mobileResources
+      : id.endsWith('/useHistoryImage.ts') ? historyImages
       : id.endsWith('/mobile-policy.ts') ? mobilePolicy
       : id.endsWith('/io/bridge.ts') ? ioBridge
       : id.endsWith('.vue') ? { default: defineComponent({ render: () => null }) } : require(id), module, module.exports,
@@ -46,7 +48,8 @@ function mount(t: TestContext, path: string, props: Record<string, unknown>, ses
   Object.defineProperty(globalThis, 'Document', { configurable: true, value: DocumentFixture })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: new DocumentFixture() })
   const renderer = createRenderer<Element, Element>({
-    createElement: element, createText: value => element('#text', value), createComment: value => element('#comment', value),
+    querySelector: selector => selector === 'body' ? root : null,
+    createElement: tag => Object.assign(element(tag), { focus() {}, showModal() {}, close() {} }), createText: value => element('#text', value), createComment: value => element('#comment', value),
     insert(node, parent, anchor) {
       if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1)
       node.parent = parent
@@ -121,6 +124,82 @@ test('rendered connected UI always offers reconnect and disconnect with remote e
   assert.ok(view.find('button', 'Retry connection').props.onClick)
   await view.find('button', 'Disconnect').props.onClick()
   assert.equal(session.view.value, 'pairing')
+})
+
+test('history thumbnails load only in view, preview by reference and release pixels on mobile disconnect', async t => {
+  const session = sessionFixture(t)
+  await session.pair('https://main.example', 'abcdefabcdefabcdefabcdef')
+  let intersect!: (visible: boolean) => void
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: class {
+    constructor(callback: Function) { intersect = (isIntersecting: boolean) => callback([{ isIntersecting }]) }
+    observe() {}
+    disconnect() {}
+  } })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'IntersectionObserver', previous)
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver')
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('fixture', { headers: { 'Content-Type': 'image/png' } }))
+  const revoke = t.mock.method(URL, 'revokeObjectURL')
+  const scope = { apiBase: 'https://main.example/projects/p', sessionId: 'web:chat' }
+  const source = `shadow-image:${'a'.repeat(64)}:5`
+  let preview: unknown
+  const view = mount(t, './components/HistoryImageThumbnail.vue', {
+    ...scope, source, name: 'Image', onPreview: (image: unknown) => { preview = image },
+  }, session)
+  await flush()
+  assert.equal(fetch.mock.callCount(), 0)
+  intersect(true)
+  await flush()
+  const first = view.find('img').props.src
+  assert.match(first, /^blob:/)
+  assert.match(String(fetch.mock.calls[0].arguments[0]), /segment=5&variant=thumb$/)
+  view.find('button').props.onClick()
+  const { trigger, ...image } = preview as { trigger: Element }
+  assert.equal(trigger.tag, 'button')
+  assert.deepEqual(image, { src: source, historyScope: scope, name: 'Image' })
+  intersect(false)
+  await flush()
+  assert.equal(revoke.mock.calls[0].arguments[0], first)
+  intersect(true)
+  await flush()
+  assert.notEqual(view.find('img').props.src, first)
+  assert.equal(fetch.mock.callCount(), 1)
+  await session.disconnect()
+  await flush()
+  assert.equal(view.nodes().some(node => node.tag === 'img'), false)
+  assert.equal(revoke.mock.callCount(), 2)
+})
+
+test('history viewer loads preview first and exports only the explicitly requested original', async t => {
+  const session = sessionFixture(t)
+  await session.pair('https://main.example', 'abcdefabcdefabcdefabcdef')
+  const variants: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    variants.push(new URL(url).searchParams.get('variant')!)
+    return new Response('fixture', { headers: { 'Content-Type': 'image/png' } })
+  })
+  const historyScope = { apiBase: 'https://main.example/projects/p', sessionId: 'web:chat' }
+  const view = mount(t, './components/ImageViewer.vue', {
+    image: { src: 'shadow-image:' + 'b'.repeat(64) + ':1', name: 'Image', historyScope, trigger: element('button') },
+  }, session)
+  await flush()
+  const preview = view.find('img').props.src
+  assert.match(preview, /^blob:/)
+  view.find('img').props.onLoad()
+  await flush()
+  assert.deepEqual(variants, ['preview'])
+  assert.equal(view.nodes().some(node => node.tag === 'a'), false)
+  view.find('button', 'View original').props.onClick()
+  await flush()
+  const original = view.find('img').props.src
+  assert.match(original, /^blob:/)
+  assert.notEqual(original, preview)
+  view.find('img').props.onLoad()
+  await flush()
+  assert.deepEqual(variants, ['preview', 'original'])
+  assert.equal(view.find('a').props.href, original)
 })
 
 test('rendered protected attachment src/href become exact scoped tickets, never bearer queries', async t => {

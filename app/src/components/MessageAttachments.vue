@@ -1,7 +1,9 @@
 <template>
   <div v-if="paths.length" class="message-attachments" :aria-label="t('Attachments')">
     <div v-for="item in items" :key="item.path" class="message-attachment" :class="`attachment-${item.kind}`">
-      <button v-if="item.kind === 'image' && item.url && !failed.has(item.path)" type="button" class="attachment-image-link"
+      <HistoryImageThumbnail v-if="isHistoryImage(item.path)" :source="item.path" :name="item.name"
+        :api-base="apiBase" :session-id="sessionId" @preview="emit('preview', $event)" />
+      <button v-else-if="item.kind === 'image' && item.url && !failed.has(item.path)" type="button" class="attachment-image-link"
         aria-haspopup="dialog" :aria-label="t('View image: {name}', { name: item.name })"
         draggable="true"
         @dragstart="startImageDrag($event, item)" @dragend="endImageDrag"
@@ -12,7 +14,7 @@
       <MediaPlayer v-else-if="(item.kind === 'video' || item.kind === 'audio') && item.url && !failed.has(item.path)"
         :kind="item.kind" :src="item.url" :label="item.name" preload="none"
         :mobile-source="resources.native ? item.path : undefined" @error="failed.add(item.path)" />
-      <div v-if="item.kind !== 'image' || !item.url || failed.has(item.path)" class="attachment-details">
+      <div v-if="!isHistoryImage(item.path) && (item.kind !== 'image' || !item.url || failed.has(item.path))" class="attachment-details">
         <component :is="item.url ? 'button' : 'div'" class="attachment-main" :class="{ 'attachment-open': item.url }"
           :type="item.url ? 'button' : undefined" :aria-label="item.url ? t('Preview {name}', { name: item.name }) : undefined"
           :aria-busy="opening === item.path" @click="openAttachment(item)">
@@ -34,7 +36,7 @@
       <HoverInfo v-if="item.kind === 'image' && item.url && !failed.has(item.path) && canReveal(item)" :text="t('Show in file explorer')" v-slot="{ triggerProps }">
         <button v-bind="triggerProps" class="attachment-download attachment-reveal" type="button" :aria-label="t('Show in file explorer')" :disabled="revealState.pending.has(item.path)" :aria-busy="revealState.pending.has(item.path)" @click="reveal(item)"><span :class="revealState.pending.has(item.path) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-folder-open'" aria-hidden="true" /></button>
       </HoverInfo>
-      <p v-if="!item.url" class="attachment-error" role="status">{{ t('Attachment unavailable in this conversation.') }}</p>
+      <p v-if="!item.url && !isHistoryImage(item.path)" class="attachment-error" role="status">{{ t('Attachment unavailable in this conversation.') }}</p>
       <p v-else-if="failed.has(item.path)" class="attachment-error" role="status">{{ t('Preview unavailable. Download the file to open it on your device.') }}</p>
       <p v-if="item.downloadUrl && downloads.errors.has(item.downloadUrl)" class="attachment-error" role="alert">{{ downloads.errors.get(item.downloadUrl) }}</p>
     </div>
@@ -50,6 +52,8 @@
 
 <script setup lang="ts">
 import { t } from '../i18n.ts'
+import { isHistoryImage } from '../history-image.ts'
+import HistoryImageThumbnail from './HistoryImageThumbnail.vue'
 import HoverInfo from './HoverInfo.vue'
 import ImageContextMenu, { type ImageContextMenuRequest } from './ImageContextMenu.vue'
 import MediaPlayer from './MediaPlayer.vue'

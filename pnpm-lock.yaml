@@ -130,6 +130,9 @@ importers:
       '@hono/node-ws':
         specifier: ^1.3.1
         version: 1.3.1(@hono/node-server@1.19.17(hono@4.13.5))(hono@4.13.5)
+      '@jsquash/jpeg':
+        specifier: 1.6.0
+        version: 1.6.0
       '@jsquash/png':
         specifier: 3.1.1
         version: 3.1.1
@@ -169,6 +172,9 @@ importers:
       node-html-markdown:
         specifier: ^1.3.0
         version: 1.3.0
+      omggif:
+        specifier: 1.0.10
+        version: 1.0.10
       undici:
         specifier: ^7.29.0
         version: 7.29.0
@@ -924,6 +930,9 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha1-2xXWeByTHzolGj2sOVAcmKYIL9A=}
+
+  '@jsquash/jpeg@1.6.0':
+    resolution: {integrity: sha512-zwN46Awh1VM6gXlIcALwb5WzqK5H2e6+Awcs1QP8AvS8ohsK/sbE4esvmH4jhlhW7+CgiUUww66vg0aTnlSIMA==}
 
   '@jsquash/png@3.1.1':
     resolution: {integrity: sha1-JrFUw18pfKjR0x5+yyPvJEe5qYY=}
@@ -3578,6 +3587,9 @@ packages:
   ofetch@1.5.1:
     resolution: {integrity: sha1-XEPMVuAzmLJzAUlXBgNEJUUFxcc=}
 
+  omggif@1.0.10:
+    resolution: {integrity: sha512-LMJTtvgc/nugXj0Vcrrs68Mn2D1r0zf630VNtqtpI1FEO7e+O9FP4gqs9AcnBaSEeoHIPm28u6qgPR0oyEpGSw==}
+
   on-finished@2.4.1:
     resolution: {integrity: sha1-WMjEQRblSEWtV/FKsQsDUzGErD8=}
     engines: {node: '>= 0.8'}
@@ -5086,6 +5098,8 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@jsquash/jpeg@1.6.0': {}
 
   '@jsquash/png@3.1.1': {}
 
@@ -7840,6 +7854,8 @@ snapshots:
       destr: 2.0.5
       node-fetch-native: 1.6.7
       ufo: 1.6.4
+
+  omggif@1.0.10: {}
 
   on-finished@2.4.1:
     dependencies:

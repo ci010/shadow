@@ -16,7 +16,7 @@ export const backendEntries = [
 // Copy these packages intact: adjacent WASM/compiler/native assets and the Chrome
 // adapter child entry (with its bundled dependencies and license notices) are not
 // discoverable as ordinary imports in the backend graph.
-export const backendExternals = ['@jsquash/png', '@jsquash/webp', '@number0/iroh', 'typescript', 'esbuild', 'chrome-devtools-mcp']
+export const backendExternals = ['@jsquash/jpeg', '@jsquash/png', '@jsquash/webp', '@number0/iroh', 'typescript', 'esbuild', 'chrome-devtools-mcp']
 
 // Like esbuild, the N-API loader resolves a platform-specific optional dependency
 // relative to itself, not the repository. Prepared bundles are host-native.

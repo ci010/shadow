@@ -946,7 +946,7 @@ watch(() => props.apiBase, () => {
   clearComposeDraft()
 }, { flush: 'sync' })
 watch(() => props.visible && keyboardActive.value, active => { if (!active) cancelHandoff() }, { flush: 'sync' })
-async function routeFirstMessage(target: ComposeTarget) {
+async function routeFirstMessage(target: ComposeTarget, quality?: import('../chat-photo.ts').PhotoQuality) {
   mobileCompose?.retainSource()
   const { projectId } = target
   let { folder } = target
@@ -1019,7 +1019,7 @@ async function routeFirstMessage(target: ComposeTarget) {
       if (!await instance.prepareFirstMessage(signal, settings)) throw new Error(t('Project models are unavailable. Retry models or update this project’s model settings.'))
     } finally { cancelOnNavigation() }
     if (signal.aborted || route.fullPath !== path || !targetExists() || !destinationFocused() || selected.value !== resource || resource.sessionId
-      || instance !== instances.get(resource.key) || !instance.submitFirstMessage({ text, files, folderId: folder?.id, settings, copilotBackground })) {
+      || instance !== instances.get(resource.key) || !instance.submitFirstMessage({ text, files, folderId: folder?.id, settings, copilotBackground, quality })) {
       throw new Error(t('The owning conversation draft is unavailable.'))
     }
     clearComposeDraft()

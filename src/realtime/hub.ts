@@ -1,4 +1,5 @@
 import type { GenerationEvent, GenerationPreview } from '../shared/generation-preview.ts'
+import { subscriptionFrame } from './ack-frame.ts'
 import { affectsSessionSummary } from '../shared/session-invalidation.ts'
 import { projectionBaseline, projectionKinds, projectionPayload, type ProjectionReader, type ProjectionTopic } from './projections.ts'
 import { presenceReportSchema, type PresenceReport } from '../sessions/presence.ts'
@@ -59,6 +60,12 @@ interface JournalEntry { sequence: number; projectId?: string; key: string; fram
 
 const inventoryKinds: readonly ProjectionTopic['kind'][] = ['nodes', 'folder-devices', 'io-runs']
 const slowSubscriptionMs = 2000
+
+// Existing per-topic resnapshot path; never reset unrelated subscriptions.
+function resnapshot(topic: RealtimeTopic, cursor: string): Buffer {
+  return Buffer.from(JSON.stringify({ type: 'topic-reset', cursor, topics: [topic],
+    reason: 'project-restored', unavailable: [] } satisfies RealtimeTopicReset))
+}
 
 // No topic keys or samples of reader output. Queue = delay from Promise.all
 // batch launch to reader dispatch (including earlier synchronous readers).
@@ -146,7 +153,9 @@ export class RealtimeHub {
   private closed = false
   // Fixed reason vocabulary only; never retain peer-controlled identifiers/errors.
   private readonly socketDiagnostics = new Map<string, number>()
-  private diagnoseSocket(reason: 'projection-update-failed' | 'subscription-failed' | 'socket-error' | 'subscription-conversation-failed' | 'subscription-projection-failed' | 'subscription-slow-conversation' | 'subscription-slow-projection' | 'projection-batch-unstable', timing?: ProjectionTiming): void {
+  private diagnoseSocket(reason: 'projection-update-failed' | 'subscription-failed' | 'socket-error' | 'subscription-conversation-failed' | 'subscription-projection-failed' | 'subscription-slow-conversation' | 'subscription-slow-projection' | 'projection-batch-unstable'
+    | 'subscription-conversation-oversized' | 'subscription-projection-oversized' | 'projection-update-oversized'
+    | 'generation-oversized' | 'publication-oversized' | 'control-frame-oversized', timing?: ProjectionTiming): void {
     const now = Date.now()
     const previous = this.socketDiagnostics.get(reason)
     // Hub-wide suppression also bounds logging across a reconnect storm.
@@ -294,7 +303,11 @@ export class RealtimeHub {
   // Advance the transport cursor for deduplication, not the mutation fence or
   // journal: reconnects reconcile ephemeral state after ordinary history replay.
   private generationFrame(topic: RealtimeTopic, payload: GenerationEvent) {
-    return this.frame({ type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload })
+    const event = { type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload } as const
+    const frame = this.frame(event)
+    if (frame.byteLength <= this.options.clientBytes) return frame
+    this.diagnoseSocket('generation-oversized')
+    return this.frame({ ...event, payload: { event: 'generation', kind: 'reset' } })
   }
 
   private syncGeneration(client: Client, topic: RealtimeTopic) {
@@ -355,8 +368,24 @@ export class RealtimeHub {
     if (!isRealtimeTopic(topic)) throw new TypeError('Invalid realtime publication topic')
     const pushes = this.markProjections(topic, payload)
     const event: EventEnvelope = { type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload, ...(requestId ? { requestId } : {}) }
-    const frame = this.frame(event)
+    let frame = this.frame(event)
     const key = realtimeTopicKey(topic)
+    if (frame.byteLength > this.options.clientBytes) {
+      this.diagnoseSocket('publication-oversized')
+      if (topic.kind === 'logs' || topic.kind === 'spans') {
+        // There is no partial telemetry row on the wire. Force an HTTP read
+        // for live observers and expire only this tail across the skipped row.
+        const tail = this.projects.get(topic.projectId)?.tails.get(topic.kind)
+        if (tail) tail.startedAt = this.sequence
+        const reset = resnapshot(topic, event.cursor)
+        for (const client of this.clients) if (client.keys.has(key)) client.send(reset)
+        return
+      }
+      // Replace before journaling. Live and replay see the same cursor, bytes
+      // and original audience, even for ordinary (non-conversation) chats.
+      frame = this.frame({ type: 'event', cursor: event.cursor, topic, payload: topic.kind === 'chat'
+        ? { event: 'conversation_history_changed' } : { event: 'invalidate' } })
+    }
     const conversationOnly = !!payload && typeof payload === 'object' && 'event' in payload && (payload.event === 'conversation_summary' || payload.event === 'conversation_history_changed')
     this.journal.push({ sequence: this.sequence, projectId: topic.projectId, key, frame, conversationOnly })
     this.journalBytes += frame.byteLength
@@ -536,8 +565,14 @@ export class RealtimeHub {
           if (previous?.revision === next.revision) continue
           const payload = projectionPayload(topic, next.data, previous, next.revision)
           // Private viewer projection: never put inventory in the shared journal.
-          send(JSON.stringify({ type: 'event', cursor: `${this.epoch}:${++this.sequence}`, topic, payload }))
-          projected.set(key, next)
+          const cursor = `${this.epoch}:${++this.sequence}`
+          const frame = this.frame({ type: 'event', cursor, topic, payload })
+          if (frame.byteLength > this.options.clientBytes) {
+            this.diagnoseSocket('projection-update-oversized')
+            // Request a snapshot once. Its ACK can signal HTTP fallback; do
+            // not generate deltas against an undelivered revision or loop.
+            if (projected.delete(key)) send(resnapshot(topic, cursor))
+          } else if (send(frame)) projected.set(key, next)
         }
       } catch (error) {
         // Closing a lease already reset its topics. A late reader from that
@@ -561,7 +596,14 @@ export class RealtimeHub {
 
     const send = (frame: string | Buffer) => {
       if (ended || socket.readyState !== socket.OPEN) return false
-      if (socket.bufferedAmount + Buffer.byteLength(frame) > this.options.clientBytes) {
+      const bytes = Buffer.byteLength(frame)
+      if (bytes > this.options.clientBytes) {
+        // Even membership/reset metadata cannot fit a pathological limit.
+        this.diagnoseSocket('control-frame-oversized')
+        client.close(new Error('Realtime control frame exceeds byte limit'))
+        return false
+      }
+      if (socket.bufferedAmount + bytes > this.options.clientBytes) {
         this.options.diagnostic('slow-client-disconnected')
         client.close(new Error('Realtime client exceeded bounded queue'))
         return false
@@ -846,12 +888,26 @@ export class RealtimeHub {
           } else entry.data = { ...data, generation: read(topic.sessionId) ?? null }
         }
         ack.cursor = this.cursor
-        if (!send(JSON.stringify(ack))) return
+        const reconcile = new Set(ack.added.map(({ topic }) => realtimeTopicKey(topic)))
+        // Replay above may already occupy the outbound queue. Trim optional
+        // bodies to the remaining budget; send still enforces the hard cap.
+        const remaining = Math.max(0, this.options.clientBytes - socket.bufferedAmount)
+        const frame = subscriptionFrame(ack, remaining, (kind, topic) => {
+          this.diagnoseSocket(`subscription-${kind}-oversized`)
+          const key = realtimeTopicKey(topic)
+          if (kind === 'projection') projected.delete(key)
+          else {
+            // Keep the conversation subscription live for HTTP recovery, but
+            // reconcile its ephemeral preview as for any failed open.
+            opening.delete(key)
+            reconcile.add(key)
+          }
+        })
+        if (!send(frame)) return
         if (restored.length && !send(JSON.stringify({ type: 'topic-reset', reason: 'project-restored',
           cursor: this.cursor, topics: restored, unavailable: [] }))) return
         // Include failed opens even on previously added topics: a capability
         // discovery ACK can precede observer initialization.
-        const reconcile = new Set(ack.added.map(({ topic }) => realtimeTopicKey(topic)))
         for (const { topic, error } of ack.conversations ?? []) if (error) reconcile.add(realtimeTopicKey(topic))
         for (const key of reconcile) {
           const topic = desired.get(key)?.topic

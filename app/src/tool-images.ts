@@ -1,3 +1,4 @@
+import { isHistoryImage } from './history-image.ts'
 import { isRecord } from './folders-sidebar.ts'
 
 const imageDataPrefix = /^data:image\/(?:png|jpeg|gif|webp);base64,/i
@@ -27,7 +28,7 @@ export function toolImages(content: unknown): string[] {
   const images: string[] = []
   for (const part of content) {
     if (isRecord(part) && part.type === 'image_url' && isRecord(part.image_url)
-      && typeof part.image_url.url === 'string' && isImageDataUrl(part.image_url.url)) {
+      && typeof part.image_url.url === 'string' && (isHistoryImage(part.image_url.url) || isImageDataUrl(part.image_url.url))) {
       images.push(part.image_url.url)
     }
   }

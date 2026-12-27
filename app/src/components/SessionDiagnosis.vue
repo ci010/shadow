@@ -205,7 +205,8 @@ import { t, formatDateTime } from '../i18n.ts'
 import { enumLabel } from '../display-labels.ts'
 import { apiUrl } from '../api-url.ts'
 import { fetchDiagnosisExport } from '../diagnosis-export.ts'
-import { computed, inject, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
+import { historyImageScopeKey } from '../history-image.ts'
+import { computed, inject, nextTick, provide, onUnmounted, reactive, ref, watch } from 'vue'
 import HoverInfo from './HoverInfo.vue'
 import TraceEventDetails from './TraceEventDetails.vue'
 import SystemPromptCard from './SystemPromptCard.vue'
@@ -242,6 +243,7 @@ const inspectedPrompt = computed(() => inspectedContext.value?.systemPrompt ?? '
 const inspectedSections = computed(() => inspectedContext.value?.sections)
 const inspectedSource = computed(() => inspectedContext.value?.source)
 const inspectedSummary = computed(() => inspectedContext.value?.compactionSummary ?? props.compactionSummary)
+provide(historyImageScopeKey, computed(() => ({ apiBase: props.apiBase, sessionId: props.sessionId })))
 const contextTarget = computed(() => props.active && wantsContext.value && !props.physicalId && props.sessionId
   ? { apiBase: props.apiBase, sessionId: props.sessionId, projectId: props.projectId } : null)
 watch([contextTarget, () => props.working], async ([target], [previous]) => {

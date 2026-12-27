@@ -203,6 +203,34 @@ Otherwise the system audio picker is used. Attachments stay in the draft until
 sent; recording does not invoke transcription. Native permission changes require
 a rebuilt app.
 
+### Image delivery (matching Main, desktop and Android builds)
+
+For a photo attachment, **Standard** may resize large camera JPEGs before
+upload (2048 px long edge, JPEG quality 0.86, only if smaller). **Original**
+skips that step. Standard is not a metadata scrubber: unsupported images,
+small photos, likely screenshots and unsuccessful conversions can be sent
+unchanged. Choose Original for fine details or archival use. The viewer can
+only retrieve the version actually uploaded. Upload progress counts completed
+files, not bytes. Cancelling an upload keeps the draft; retry is an explicit
+send/queue action, never automatic replay of an unconfirmed chat submission.
+
+The bundled client and desktop display history use session- and segment-scoped
+image references. A visible bubble requests a thumbnail (up to 420 px); opening
+it requests a preview (up to 1280 px) and **View original** loads the available
+full image. Animated originals may have still previews. Derived images are
+best-effort; unsupported conversions can return the stored image instead.
+The cache is bounded in memory, not part of the encrypted offline text copy.
+Original uploads are checked against their recorded digest when different from
+the model copy. Older messages have only their saved image, which may already
+have been optimized. Removing a private upload can make its original unavailable.
+
+On paired Android and Iroh Child connections, these authorized `/api/media`
+requests use the same encrypted transport as chat. No additional listener or
+HTTP downgrade is needed. A phone JPEG can be up to 16 MiB and 48 million
+pixels; JPEGs exceeding the ordinary model input limit require a smaller
+model copy. PNG, GIF and WebP inputs retain the 5 MiB / 25 million pixel limit.
+This does not increase individual provider limits or change previous model history.
+
 Future camera/file/location execution capabilities would require
 a separate native Child implementation and protocol/lifecycle work.
 

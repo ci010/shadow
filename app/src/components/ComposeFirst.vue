@@ -18,6 +18,7 @@ import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import type { ImagePreview } from '../image-viewer.ts'
 import DraftHeading from './DraftHeading.vue'
 import ComposerAttachments from './ComposerAttachments.vue'
+import type { PhotoQuality } from '../chat-photo.ts'
 import ComposerMedia from './ComposerMedia.vue'
 import { configurePicker, type MediaPicker } from '../composer-media.ts'
 import MessageComposer from './MessageComposer.vue'
@@ -33,8 +34,10 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   imported: [projectId: string]; openChat: [projectId: string, sessionId: string]
-  'update:modelValue': [value: string]; 'update:files': [value: File[]]; submit: [target: ComposeTarget]
+  'update:modelValue': [value: string]; 'update:files': [value: File[]]; submit: [target: ComposeTarget, quality: PhotoQuality]
 }>()
+const quality = ref<PhotoQuality>('standard')
+watch(() => props.files.length, count => { if (!count) quality.value = 'standard' })
 const surface = ref<HTMLElement>()
 const menu = ref<HTMLElement>()
 const composer = ref<InstanceType<typeof MessageComposer>>()
@@ -170,7 +173,7 @@ function submit() {
   if (!ready.value) return
   if (!resolved.value) return pickProject()
   target.value = resolved.value
-  emit('submit', resolved.value)
+  emit('submit', resolved.value, quality.value)
 }
 function choose(id: string) {
   if (!props.active || props.busy || !results.value.some(p => p.id === id)) return
@@ -178,7 +181,7 @@ function choose(id: string) {
   target.value = destination
   edit()
   // Parent v-model updates arrive on the next render. Use this exact selection.
-  if (ready.value) emit('submit', destination)
+  if (ready.value) emit('submit', destination, quality.value)
 }
 
 function selectProject(projectId?: string) {
@@ -312,7 +315,7 @@ function editorKeydown(event: KeyboardEvent) {
         @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
         <input ref="upload" class="composer-file-input" type="file" multiple tabindex="-1" :disabled="busy" :aria-label="t('Attach files')"
           @change="picked" @cancel="closePicker" />
-        <ComposerAttachments :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
+        <ComposerAttachments v-model:quality="quality" :attachments="attachments" :busy="busy" @preview="preview = $event" @remove="remove" />
         <MessageComposer ref="composer" :model-value="modelValue" :disabled="busy"
           :aria-expanded="!!references?.open"
           :aria-controls="references?.open ? references.listId : undefined" :aria-activedescendant="references?.activeId"

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { hasInjectionContext, inject, markRaw, onScopeDispose, type InjectionKey } from 'vue'
 import { hostBase } from '../api-url.ts'
+import { clearHistoryImages } from '../history-image.ts'
 import { createLiveClient, type LiveClient, type LiveStatus } from '../live-client.ts'
 
 type LiveFailure = Parameters<NonNullable<NonNullable<Parameters<typeof createLiveClient>[1]>['diagnostic']>>[0]
@@ -90,6 +91,7 @@ export function createLiveClientPool(createClient = createLiveClient) {
     dispose() {
       if (disposed) return
       disposed = true
+      clearHistoryImages()
       const failures: unknown[] = []
       observers.clear()
       hostObservers.clear()

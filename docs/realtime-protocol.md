@@ -416,7 +416,14 @@ Project/Bot switch; a newer snapshot does not silently rebase an unsaved form.
 
 ## Resource and lifecycle limits
 
-Each connection has an 8 MiB byte-counted stream queue. A slow client is
+Each connection has an 8 MiB byte-counted stream queue. An open ACK is sized
+against the remaining queue after replay. If needed, individual conversations
+return `conversation_too_large` and projections `projection_unavailable`;
+clients keep membership and read the affected data over authorized HTTP.
+Oversized chat publications use a small history invalidation before journaling,
+not an oversized replay. Display history uses image references rather than data
+URLs (see [image delivery](mobile.md#image-delivery-matching-main-desktop-and-android-builds)).
+A slow client is
 disconnected with a `slow-client-disconnected` diagnostic instead of growing
 memory indefinitely. The next connection replays or resets normally. Heartbeats
 run every 15 seconds. Socket closure and host shutdown release

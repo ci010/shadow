@@ -4,6 +4,7 @@ import { t } from './i18n.ts'
 import type { ImageSource } from './image-context.ts'
 import { apiUrl } from './api-url.ts'
 import { createUuid } from './uuid.ts'
+import { standardPhoto, standardPhotoCandidate, type PhotoQuality } from './chat-photo.ts'
 
 export interface PendingChatAttachment {
   key: string
@@ -303,14 +304,38 @@ export async function uploadChatAttachments(
   signal: AbortSignal,
   request: typeof fetch = fetch,
   parentSessionId?: string,
+  options: { quality?: PhotoQuality; progress?: (completed: number) => void } = {},
 ): Promise<UploadedChatAttachment[]> {
   if (attachments.length === 0) return []
   const batch = new AbortController()
-  const combined = AbortSignal.any([signal, batch.signal, AbortSignal.timeout(60_000)])
-  combined.throwIfAborted()
+  const combined = AbortSignal.any([signal, batch.signal])
+  const results: UploadedChatAttachment[] = []
+  let next = 0, completed = 0
+  // Decode only one photo at a time, overlapping the previous upload.
+  let decoding = Promise.resolve()
+  async function worker() {
+    while (next < attachments.length) {
+      combined.throwIfAborted()
+      const index = next++
+      const attachment = attachments[index]!
+      let file = attachment.file
+      if (options.quality !== 'original' && !attachment.sourceKey && standardPhotoCandidate(file)) {
+        decoding = decoding.then(async () => {
+          combined.throwIfAborted()
+          file = await standardPhoto(file, combined)
+        })
+        await decoding
+      }
+      combined.throwIfAborted()
+      const attempt = AbortSignal.any([combined, AbortSignal.timeout(60_000)])
+      results[index] = await uploadOneChatAttachment(apiBase, chatId, { ...attachment, file }, attempt, request, parentSessionId)
+      attempt.throwIfAborted()
+      options.progress?.(++completed)
+    }
+  }
   try {
-    return await Promise.all(attachments.map(attachment =>
-      uploadOneChatAttachment(apiBase, chatId, attachment, combined, request, parentSessionId)))
+    await Promise.all([worker(), worker()])
+    return results
   } catch (error) {
     batch.abort()
     throw error

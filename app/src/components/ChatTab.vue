@@ -424,7 +424,14 @@
             :active="paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
             @complete="completeSessionReference" />
           <input ref="attachmentInput" class="composer-file-input" type="file" :accept="remoteConversation ? remoteChatAccept : undefined" multiple @change="handleAttachmentInput" @cancel="closeAttachmentPicker">
-          <ComposerAttachments :attachments="pendingAttachments" :busy="submissionBusy" allow-insert
+          <div v-if="uploadProgress" class="attachment-transfer">
+            <span role="status">{{ t('Uploaded {done} of {total}', uploadProgress) }}</span>
+            <button type="button" @click="cancelUpload">{{ t('Cancel upload') }}</button>
+          </div>
+          <div v-else-if="uploadRetry && !submissionBusy" class="attachment-transfer">
+            <button type="button" :disabled="!canSend" @click="uploadRetry.run()">{{ uploadRetry.queue ? t('Retry upload and queue') : t('Retry upload and send') }}</button>
+          </div>
+          <ComposerAttachments v-model:quality="photoQuality" :attachments="pendingAttachments" :busy="submissionBusy" allow-insert
             @preview="openImagePreview" @insert="insertImageReference" @remove="removePendingAttachment" />
           <div v-if="!inlineAsk && selectedWorkflowReference" class="composer-context" role="status" :aria-label="t('Current selection')">
             <span class="context-chip">
@@ -623,6 +630,8 @@ import MessageAttachments from './MessageAttachments.vue'
 import ImageViewer from './ImageViewer.vue'
 import { imagePreviewFromEvent, imagePreviewMarkup, type ImagePreview } from '../image-viewer.ts'
 import { messageAttachments } from '../message-attachments.ts'
+import { historyImageScopeKey, isHistoryImage } from '../history-image.ts'
+import type { PhotoQuality } from '../chat-photo.ts'
 import {
   activeFollowUpOptions,
   followUpOptions,
@@ -925,6 +934,17 @@ const pendingAttachments = computed({
     }
   },
 })
+const messageQuality = ref<PhotoQuality>('standard')
+const photoQuality = computed({
+  get: () => inlineAsk.value ? inlineDraft.value?.composers[inlineTarget.value]?.quality ?? 'standard' : messageQuality.value,
+  set: (quality: PhotoQuality) => {
+    if (!inlineAsk.value) messageQuality.value = quality
+    else {
+      const target = inlineDraft.value?.composers[inlineTarget.value]
+      if (target) target.quality = quality
+    }
+  },
+})
 const composerImages = computed(() => pendingAttachments.value.filter(item => item.kind === 'image').map(item => ({
   key: item.key, label: item.file.name, reference: imageAttachmentReference(item), previewUrl: item.previewUrl,
 })))
@@ -970,6 +990,7 @@ const { activeSessionId, selectedMode, requestSession, selectSession, inspectExe
   mounted: () => mounted,
   newDraft: () => createNewWebChat(undefined, false),
 })
+provide(historyImageScopeKey, computed(() => ({ apiBase: props.apiBase, sessionId: activeSessionId.value || '' })))
 // A local scratch ID is client-generated. Main confirms persistence through
 // admission (including a retry) or session discovery. Folder and remote
 // preparation already create a session, so their 404s are real deletions.
@@ -1079,7 +1100,7 @@ const activeAsk = shallowRef<AskRequest | null>(null)
 const inlineConfirmation = shallowRef<InlineAskConfirmation | null>(null)
 const inlineDraft = ref<{
   requestId: string; focused?: number; answers: (InlineAskAnswer | undefined)[];
-  composers: { text: string; attachments: PendingChatAttachment[] }[];
+  composers: { text: string; attachments: PendingChatAttachment[]; quality?: PhotoQuality }[];
 }>()
 const previousPhysicalId = ref<string | null>(null)
 const viewingPhysicalId = ref<string | null>(null)
@@ -2675,6 +2696,7 @@ function selectExecutionLocation(target: ExecutionLocation | undefined): void {
 }
 
 function clearPendingAttachments(): void {
+  messageQuality.value = 'standard'
   revokeChatAttachmentPreviews(messageAttachmentsDraft.value)
   messageAttachmentsDraft.value = []
   imageEditsBusy.value.clear()
@@ -3138,7 +3160,7 @@ function canReplaceSidebarTab(forDiscussion = false): boolean {
 }
 /** Transfer once into the selected empty composer. From this point the normal
  * send path owns uploads, first-session allocation, retry and unsent recovery. */
-function submitFirstMessage({ text, files, folderId, settings, copilotBackground }: import('../compose-first.ts').FirstMessage): boolean {
+function submitFirstMessage({ text, files, folderId, settings, copilotBackground, quality }: import('../compose-first.ts').FirstMessage): boolean {
   if (copilotBackground && (copilotBackground.projectId !== (props.projectId || liveProjectId(props.apiBase))
     || copilotBackground.folderId !== folderId || copilotBackground.nodeId !== draftRemote.value?.nodeId
     || copilotBackground.workdirId !== draftRemote.value?.workdirId || text.trimStart().startsWith('/'))) return false
@@ -3167,6 +3189,7 @@ function submitFirstMessage({ text, files, folderId, settings, copilotBackground
   modelOverride.value = settings.model || ''
   inputText.value = text
   pendingAttachments.value = attachments
+  messageQuality.value = quality ?? 'standard'
   void sendMessage(undefined, { composeFirst: true, copilotBackground })
   return true
 }
@@ -3753,6 +3776,47 @@ function submitStagedInlineAnswers(requestId: string | undefined) {
   void postInlineAnswers(request, draft.answers)
 }
 
+const uploadProgress = ref<{ done: number; total: number }>()
+const uploadRetry = shallowRef<{ queue?: boolean; run: () => Promise<void> }>()
+let currentUpload: AbortController | undefined
+function cancelUpload() { currentUpload?.abort() }
+watch(submittingMessage, busy => { if (busy) uploadRetry.value = undefined }, { flush: 'sync' })
+watch([inlineDraftKey, pendingAttachments, () => activeAsk.value?.id], () => { uploadRetry.value = undefined }, { flush: 'sync' })
+
+// The retry action exists only for the upload phase. Never replay a POST
+// whose admission is unknown, including an unconfirmed answer submission.
+async function uploadDraft(chatId: string, attachments: PendingChatAttachment[], signal: AbortSignal,
+  opts?: Parameters<typeof sendMessage>[1], overrideContent?: string) {
+  uploadRetry.value = undefined
+  if (!attachments.length) return []
+  const transfer = new AbortController()
+  const draftKey = inlineDraftKey.value
+  currentUpload = transfer
+  uploadProgress.value = { done: 0, total: attachments.length }
+  try {
+    const results = await uploadChatAttachments(props.apiBase, chatId, attachments,
+      AbortSignal.any([signal, transfer.signal]), fetch, opts?.parentSessionId, {
+        quality: photoQuality.value,
+        progress(done) {
+          if (currentUpload === transfer && uploadProgress.value) uploadProgress.value.done = done
+        },
+      })
+    transfer.signal.throwIfAborted()
+    return results
+  } catch (error) {
+    if (!signal.aborted && currentUpload === transfer && draftKey === inlineDraftKey.value && overrideContent === undefined) {
+      uploadRetry.value = { queue: opts?.queue, run: () => sendMessage(undefined, opts) }
+    }
+    if (transfer.signal.aborted) throw new Error(t('Upload cancelled. Draft kept.'))
+    throw error
+  } finally {
+    if (currentUpload === transfer) {
+      currentUpload = undefined
+      uploadProgress.value = undefined
+    }
+  }
+}
+
 async function stageInlineCustomAnswer(): Promise<void> {
   const request = inlineAsk.value
   const draft = activeInlineDraft(request?.id)
@@ -3783,7 +3847,7 @@ async function stageInlineCustomAnswer(): Promise<void> {
   try {
     if (attachments.length) inlineAttachmentUpload = controller
     const uploaded = attachments.length
-      ? await uploadChatAttachments(props.apiBase, request.sessionId.replace('web:', ''), attachments, controller.signal) : []
+      ? await uploadDraft(request.sessionId.replace('web:', ''), attachments, controller.signal) : []
     if (inlineAttachmentUpload === controller) inlineAttachmentUpload = undefined
     if (!stillCurrent()) return
     // Media is structured; don't expose the transport's attachment markup as the human answer.
@@ -3821,7 +3885,7 @@ async function sendQuestionAnswer(question: AskRequest, text: string, attachment
   const admitted = composerDraft.clearSubmitting()
   if (chatInput.value) chatInput.value.style.height = 'auto'
   try {
-    const uploaded = await uploadChatAttachments(props.apiBase, sessionId.replace('web:', ''), attachments, controller.signal)
+    const uploaded = await uploadDraft(sessionId.replace('web:', ''), attachments, controller.signal)
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
     const content = composeImageReferenceMessage(text, uploaded) || 'See attached files.'
     if (content.length > MAX_YIELD_CUSTOM_TEXT_LENGTH) throw new Error(t('Your answer and image references exceed {MAX_YIELD_CUSTOM_TEXT_LENGTH} characters. Shorten the answer and retry.', { MAX_YIELD_CUSTOM_TEXT_LENGTH: MAX_YIELD_CUSTOM_TEXT_LENGTH }))
@@ -3922,6 +3986,7 @@ function applyStreamPayload(payload: StreamPayload, state: StreamState): boolean
     messages.value.push({
       role: 'assistant', event: 'tool_result', content: payload.content ?? '',
       media: payload.media?.flatMap(path => {
+        if (isHistoryImage(path)) return [path]
         const url = mobileResources.resolve(buildMediaUrl(props.apiBase, activeSessionId.value, path))
         return url ? [url] : []
       }),
@@ -4152,8 +4217,8 @@ async function sendMessage(overrideContent?: string, opts?: {
     scrollToBottom()
 
     const chatId = sessionId.replace('web:', '')
-    const uploadedAttachments = retry ? [] : await uploadChatAttachments(props.apiBase, chatId, attachments, controller.signal, fetch, opts?.parentSessionId)
-    const uploadedMedia = retry ? [...(opts?.retryMedia ?? [])] : uploadedAttachments.map(attachment => attachment.path)
+    const uploadedAttachments = retry ? [] : await uploadDraft(chatId, attachments, controller.signal, opts, overrideContent)
+    const uploadedMedia = retry ? (opts?.retryMedia ?? []).filter(path => !isHistoryImage(path)) : uploadedAttachments.map(attachment => attachment.path)
     const messageContent = composeImageReferenceMessage(content, uploadedAttachments)
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
     connectEventStream(chatId)

@@ -4,6 +4,11 @@ import { Worker } from 'node:worker_threads'
 export const MIN_OPTIMIZE_IMAGE_BYTES = 8 * 1024
 export const IMAGE_OPTIMIZATION_TIMEOUT_MS = 10_000
 let pending: Promise<unknown> = Promise.resolve()
+let queuedBytes = 0
+let queued = 0
+interface CodecRequest {
+  width: number; height: number; mime: string; variant: 'thumb' | 'preview' | 'model' | 'lossless'; exif?: Uint8Array
+}
 
 /** Best-effort model-copy optimization; never mutate the attachment or block the event loop. */
 export async function optimizePngForModel(
@@ -13,12 +18,20 @@ export async function optimizePngForModel(
   if (bytes.length < MIN_OPTIMIZE_IMAGE_BYTES) return
   // Don't reduce high-bit-depth images, flatten APNG, or discard non-standard gamma.
   if (bytes[24] !== 8 || hasUnsupportedChunks(bytes)) return
-  // Serialize codec work instead of skipping eligible images when another
-  // session/tool is busy. A queued cancellation never starts another worker.
+  return runImageCodec(bytes, { width, height, mime: 'image/png', variant: 'lossless' }, signal)
+}
+
+/** All variants share one worker slot. Bound both retained input and outstanding jobs. */
+export async function runImageCodec(bytes: Uint8Array, request: CodecRequest, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  signal?.throwIfAborted()
+  const retained = bytes.buffer.byteLength
+  if (queued >= 24 || queuedBytes + retained > 96 * 1024 * 1024) return
+  queued++
+  queuedBytes += retained
   const result = pending.then(() => {
     signal?.throwIfAborted()
-    return convertPng(bytes, width, height, signal)
-  })
+    return convert(bytes, request, signal)
+  }).finally(() => { queued--; queuedBytes -= retained })
   pending = result.then(() => undefined, () => undefined)
   if (!signal) return result
   return new Promise((resolve, reject) => {
@@ -30,13 +43,14 @@ export async function optimizePngForModel(
   })
 }
 
-async function convertPng(bytes: Uint8Array, width: number, height: number, signal?: AbortSignal) {
+async function convert(bytes: Uint8Array, request: CodecRequest, signal?: AbortSignal) {
   return await new Promise<Uint8Array | undefined>((resolve, reject) => {
     let worker: Worker
     try {
+      const copy = Uint8Array.from(bytes)
       worker = new Worker(new URL('./image-codec-worker.js', import.meta.url), {
-        execArgv: [],
-        workerData: { bytes: Uint8Array.from(bytes), width, height },
+        execArgv: [], transferList: [copy.buffer],
+        workerData: { ...request, bytes: copy, exif: request.exif && Uint8Array.from(request.exif) },
         resourceLimits: { maxOldGenerationSizeMb: 128 },
       })
     } catch { resolve(undefined); return }
@@ -56,7 +70,7 @@ async function convertPng(bytes: Uint8Array, width: number, height: number, sign
     const timer = setTimeout(() => finish(), IMAGE_OPTIMIZATION_TIMEOUT_MS)
     signal?.addEventListener('abort', onAbort, { once: true })
     worker.once('message', (result: unknown) => {
-      finish(result instanceof Uint8Array && result.length < bytes.length ? result : undefined)
+      finish(result instanceof Uint8Array && (request.variant !== 'lossless' || result.length < bytes.length) ? result : undefined)
     })
     worker.once('error', () => finish())
     worker.once('exit', () => finish())

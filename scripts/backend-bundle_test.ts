@@ -153,6 +153,10 @@ test('relocated Vite backend preserves CLI, assets, WASM and isolated script ent
     execFileSync(process.execPath, [join(target, 'dist/src/a2a/mcp-cli.js'), '--help'], { cwd: root, stdio: 'pipe' })
     execFileSync(process.execPath, ['--import', pathToFileURL(join(target, 'dist/src/execution/network/proxy-preload.js')).href,
       '-e', ''], { cwd: root, stdio: 'pipe', env: { ...process.env, SHADOW_APP_NETWORK_PROXY: '', NODE_OPTIONS: '' } })
+    for (const asset of ['jpeg/codec/dec/mozjpeg_dec.wasm', 'webp/codec/dec/webp_dec.wasm']) {
+      const bytes = await readFile(join(target, 'dist/node_modules/@jsquash', asset))
+      assert.ok(WebAssembly.validate(bytes), `Missing or invalid bundled ${asset}`)
+    }
     const worker = new Worker(pathToFileURL(join(target, 'dist/src/utils/image-codec-worker.js')), {
       execArgv: [], workerData: { bytes: Uint8Array.from(png()), width: 1, height: 1 },
     })
