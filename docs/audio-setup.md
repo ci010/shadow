@@ -1,13 +1,12 @@
 # Conventional audio setup
 
-The composer **Audio input** (microphone icon) reads current Project audio status
-on mount and Project/draft changes, not conversation history or browser storage.
-With local ASR configured, clicking the microphone starts immediately; clicking
-again stops and transcribes. Long-press for 300 ms, then release (including outside
-the button) to stop and transcribe. The microphone sits immediately left of Send. Hover never captures audio; moving
-onto its popup keeps it open. Escape or focus leaving dismisses it. Touch devices
-have an explicit settings control. The popup is suppressed during gesture arming,
-capture and processing; timers are cleared on navigation/deactivation/unmount.
+The composer **Audio input** (microphone icon immediately left of Send) uses the
+visible Project’s audio status. With local or remote ASR configured, click to
+start and click again to stop and transcribe. Alternatively, long-press for
+300 ms, then release (including outside the button). On touch, slide up at least
+40 px on the microphone and release to discard instead, including after a tap
+started recording. Press **Escape** to cancel without submitting. Hover and
+keyboard focus show a hint only; there is no per-chat setup or permission panel.
 Hold **Ctrl+Shift alone** for 300 ms to start; releasing either modifier stops only
 keyboard-owned recording. Another key during arming cancels the gesture so normal
 Ctrl+Shift shortcuts remain available. Repeats and IME composition do not arm it.
@@ -27,9 +26,10 @@ navigation checks remain enforced. Short holds, conflicting keys, cancellation,
 hidden panes and unmount release reservations, including late IPC acknowledgements.
 Older desktop hosts retain the strict Start route, not a permission bypass.
 The microphone has a muted acquisition state,
-the same restrained theme-accent breathing as the composer and a processing spinner. Recording/processing labels are
-screen-reader-only; reduced-motion preference disables breathing. Stop and Cancel
-remain accessible. Empty or Unicode punctuation/whitespace-only ASR results
+the same restrained theme-accent breathing as the composer and a processing spinner. A status strip above
+the composer shows acquisition, elapsed recording time, the remote destination
+when applicable, and processing without shifting the buttons. Reduced-motion
+preference disables breathing and spinning. Empty or Unicode punctuation/whitespace-only ASR results
 show a no-speech retry notice and leave the existing draft unchanged, without sending.
 Capture now prefers a same-origin bundled AudioWorklet (no inline/blob worklet URL),
 with a muted ScriptProcessor fallback for hosts without usable worklets. Real DC-removed
@@ -56,13 +56,13 @@ with an unavailable-streaming notice). Other streaming errors never silently fal
 For existing logical sessions with local ASR the [stage-1 transport](audio-streaming-backend.md) creates
 an authenticated local stream, subscribes with fetch/SSE, waits for `ready`, and uploads
 sequential bounded PCM chunks. SenseVoice fixed three-second windows yield accumulated
-**provisional snapshots**, not token-real-time text. The popup preview is visibly distinct
+**provisional snapshots**, not token-real-time text. The status strip preview is visibly distinct
 from the draft; partials never mutate it. Stopping runs whole-clip offline correction,
 discards the preview and appends only final recognized text to the **current** draft.
 Manual edits made during capture/processing are preserved. Final text does not overwrite
 or insert the provisional wording. Sending is manual by default. Cancellation,
 stream errors or stale revisions never insert partials. No duplex, TTS queue, acoustic
-endpointing or barge-in is provided by this stage. **Cancel**, Escape, window blur, hidden
+endpointing or barge-in is provided by this stage. Escape, window blur, hidden
 page, changing Project/draft, deactivation and unmount discard capture and abort
 requests, including pending microphone acquisition.
 Recordings are limited to 60 seconds (the limit cancels, rather than auto-uploading).
@@ -72,21 +72,23 @@ bounded WAV from memory. There is no silent fallback in either direction.
 
 ### External transcription and direct send
 
-**Change audio setup** opens host setup instructions without starting capture or a
-conversation turn. After configuring the service on Main, choose **Refresh audio
-status**. TTS-only configurations still need ASR. Ready means configured, not that
-inference was tested. Review the displayed origin and model, then check **Allow
-this service for this chat**. Even a loopback service may forward audio to a third
-party. Changing the destination requires a new review. Clients send recordings to
-Main, never directly to the external service. Only after recording stops, Main
-checks the reviewed route snapshot and submits one WAV. There are no external
-provisional results. A stale or missing snapshot cannot trigger an external upload.
+Open **App settings → Audio input** and select the Project. Review the service
+and expand **Change audio setup** for host-side setup commands. After configuring
+the service on Main, choose **Refresh audio status**. TTS-only configurations
+still need ASR. Ready means configured, not that inference was tested.
 
-For local or external ASR, the microphone popup offers **Send final text automatically
-in this chat**. A send glyph marks this mode. Both choices are in-memory and reset
-when switching Project, draft or session. By default only the text is inserted.
-With direct send enabled the final transcript goes through the normal user-message
-path, without an agent tool call or audio attachment. A busy chat, staged content
+Remote ASR shows the destination and model. Even a loopback service may forward
+audio to a third party. Clients send recordings to Main, never directly to the
+external service. Only after recording stops, Main checks the route snapshot
+captured at the start and submits one WAV. External services (including WeType)
+do not receive repeated preview uploads or provide provisional results. A live
+route change cancels capture; a stale or missing token cannot authorize forwarding.
+
+By default the final text is inserted for editing before sending. **Send final
+text automatically in this Project** is a device-local preference scoped to the
+Main URL and Project. It applies to local and external ASR across conversations
+in that Project. A send glyph marks this mode. With direct send enabled the final
+transcript goes through the normal user-message path, without an agent tool call or audio attachment. A busy chat, staged content
 (including files or context), slash command or blocked send leaves text for review.
 Capture remains disabled for remote workdirs, pending questions and read-only
 conversations. A client connecting to Main from another device is not itself a
@@ -217,7 +219,8 @@ HTTP responses. They exercise verification/extraction, registration,
 route selection, idempotent config and failure behavior, **not** real model inference.
 The Electron `final voice transcript` case in `app/src/composer-rendered_test.ts`
 uses synthetic PCM and a loopback ASR stub. It exercises the microphone controls,
-Project HTTP routes, multipart upload, one final text-only chat submission and
+Project HTTP routes, one multipart upload per recording, editable preview, the Project preference,
+one final text-only chat submission and
 staged-content guards. It stops at the chat request boundary; no real microphone,
 third-party ASR service or LLM is used.
 

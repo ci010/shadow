@@ -57,7 +57,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
-          && !['ChatTab', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
+          && !['ChatTab', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
         if (id !== '\0composer-fixture') return
@@ -66,6 +66,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
           import { createRouter, createMemoryHistory } from 'vue-router';
           import { provideMobileChrome } from '/src/composables/useMobileChrome.ts';
           import { provideModelSelection } from '/src/model-selection.ts';
+          import AudioInputSettings from '/src/components/AudioInputSettings.vue';
           import ChatTab from '/src/components/ChatTab.vue';
           import YieldQuestion from '/src/components/YieldQuestion.vue';
           const sessionId = 'web:chat-composer-fixture';
@@ -73,10 +74,11 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
           const channelIds = [qqId, 'bot:fixture:bot:discord:fixture', 'bot:fixture:bot:feishu:fixture', 'discord:legacy', 'feishu:legacy'];
           const selectedSession = ref(sessionId);
           const view = ref();
-          const dedicated = ref(false);
+          const dedicated = ref(false), audioSettings = ref(false);
           const fixture = {sent:[], answers:[], uploads:[], patches:[], configs:{}, question:null, reject:false, rejectSettings:false, sequence:0,
             get config() {return this.configs[selectedSession.value] ??= {};},
             state:() => view.value.$.setupState,
+            audioSettings:visible => {audioSettings.value=visible;},
             showDedicated:() => {dedicated.value=true;},
             showQQ:() => {fixture.question=null; selectedSession.value=qqId;},
             showChannel:id => {fixture.question=null; selectedSession.value=id;},
@@ -145,7 +147,9 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             provideModelSelection({current:ref('gpt-project@fixture'),defaultReasoning:ref({reasoningEffort:'medium'}),
               options:ref(['gpt-agent@fixture','gpt-override@fixture']),disabled:ref(false),loading:ref(false),error:ref(''),
               select:async()=>{throw new Error('Conversation controls must not change project defaults');}});
-            return () => dedicated.value
+            return () => audioSettings.value
+              ? h(AudioInputSettings,{apiBase:location.origin,projects:[{id:'fixture',name:'Fixture'}]})
+              : dedicated.value
               ? h(YieldQuestion,{sessionId,apiBase:location.origin + '/projects/fixture',active:true,stage:'waiting',canAnswer:true})
               : h(ChatTab,{key:selectedSession.value,ref:view,managed:true,projectId:'fixture',sessionId:selectedSession.value,apiBase:location.origin + '/projects/fixture'});
           }});
@@ -190,5 +194,5 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
   const [code] = await once(child, 'close')
   assert.equal(code, 0, output)
   assert.match(output, /COMPOSER_SMOKE_OK/)
-  if (voice) assert.equal(transcriptions, 1)
+  if (voice) assert.equal(transcriptions, 2, 'one request each for preview and direct send')
 })

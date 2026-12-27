@@ -27,13 +27,14 @@
         <WebSearchSettings v-if="section === 'web-search'" :api-base="apiBase" />
         <ProxySettings v-if="section === 'proxy'" :api-base="apiBase" />
         <LiveConnectionSettings v-if="section === 'live-connection'" />
+        <AudioInputSettings v-if="active && section === 'audio'" :api-base="apiBase" :projects="projects ?? []" :current-project-id="currentProjectId" />
         <SoundSettings v-if="section === 'sounds'" />
         <section v-if="section === 'language'" aria-labelledby="language-settings-title">
           <h2 id="language-settings-title">{{ t('Language') }}</h2>
           <p>{{ t('Choose the language used by this app. Your choice is saved on this device and does not change agent responses.') }}</p>
           <LanguageSelector />
         </section>
-        <ProvidersView v-if="available" v-show="section === 'providers'" v-bind="props" embedded :active="active && section === 'providers'"
+        <ProvidersView v-if="available" v-show="section === 'providers'" v-bind="{ apiBase, status, error, checking, available }" embedded :active="active && section === 'providers'"
           @configured="$emit('configured')" @retry="$emit('retry')" @close="$emit('close')" />
       </div>
     </div>
@@ -55,11 +56,12 @@ import CompactionSettingsForm from './CompactionSettingsForm.vue'
 import WebSearchSettings from './WebSearchSettings.vue'
 import ProxySettings from './ProxySettings.vue'
 import LiveConnectionSettings from './LiveConnectionSettings.vue'
+import AudioInputSettings from './AudioInputSettings.vue'
 import SoundSettings from './SoundSettings.vue'
 import LanguageSelector from './LanguageSelector.vue'
 import { t } from '../i18n.ts'
 
-const props = withDefaults(defineProps<{ apiBase: string; status: ProviderSetupStatus | null; error: string; checking: boolean; available: boolean; editorSection?: string; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ apiBase: string; projects?: { id: string; name: string }[]; currentProjectId?: string; status: ProviderSetupStatus | null; error: string; checking: boolean; available: boolean; editorSection?: string; active?: boolean }>(), { active: true })
 defineEmits<{ configured: []; retry: []; close: [] }>()
 const route = useRoute()
 const context = useInstallationContext()
@@ -69,11 +71,12 @@ const sections = computed(() => [
   { id: 'models', get label() { return t('Models') }, icon: 'i-lucide-sliders-horizontal' },
   { id: 'web-search', get label() { return t('Web search') }, icon: 'i-lucide-search' },
   { id: 'proxy', get label() { return t('Proxy') }, icon: 'i-lucide-waypoints' },
+  { id: 'audio', get label() { return t('Audio input') }, icon: 'i-lucide-mic' },
   { id: 'sounds', get label() { return t('Sounds') }, icon: 'i-lucide-volume-2' },
   { id: 'language', get label() { return t('Language') }, icon: 'i-lucide-languages' },
   { id: 'live-connection', get label() { return t('Live connection') }, icon: 'i-lucide-radio' },
 ].filter(item => {
-  if (item.id === 'live-connection') return true
+  if (item.id === 'live-connection' || item.id === 'audio') return true
   if (item.id === 'nodes') return context.value.mode !== 'client'
   if (item.id === 'sounds' || item.id === 'language') return props.available || context.value.mode === 'child'
   return props.available

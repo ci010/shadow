@@ -32,9 +32,8 @@
   .composer-controls :deep(.model-label) { min-width: 0; max-width: 160px; }
   .composer-controls :deep(.model-account) { display: none; }
   .composer-submit { flex: 0 0 auto; }
-  .composer-hint, .composer-submit :deep(.audio-input > span[role="status"]) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+  .composer-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
   .composer-submit :deep(.audio-input) { min-width: 0; }
-  .composer-submit :deep(.audio-input > span[role="alert"]) { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 700px) {
   .chat-composer { width: calc(100% - 24px); margin-bottom: 12px; }

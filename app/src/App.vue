@@ -62,8 +62,8 @@
             v-bind="{ apiBase: contentBase, projectId: viewRoute.params.projectId, hostApiBase: resolvedBase, projectsToggleTarget, visible: workspaceRoutes.includes(String(route.name)) }"
             @update:log-count="logCount = $event"
           >
-            <template #app-settings="{ section, active, close }">
-              <SettingsView v-bind="providerViewProps" :editor-section="section" :active="active"
+            <template #app-settings="{ section, active, close, projects, currentProjectId }">
+              <SettingsView v-bind="providerViewProps" :projects="projects" :current-project-id="currentProjectId" :editor-section="section" :active="active"
                 @configured="providerConfigured" @retry="refreshProvider(true)" @close="close" />
             </template>
           </component>

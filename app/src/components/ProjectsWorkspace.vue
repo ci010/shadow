@@ -132,7 +132,7 @@
       <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
-        <slot name="app-settings" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
+        <slot name="app-settings" :projects="projects" :current-project-id="selectedProjectId" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
           :close="() => editorGroups.close(document.id)" />
       </div>
     </EditorViewHost>

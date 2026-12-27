@@ -399,7 +399,7 @@
           <div v-if="canResend" class="resend-bar">
             <button class="resend-btn" :disabled="!!providerNotice" @click="resendLastMessage()"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Resend last message') }}</button>
           </div>
-          <div class="composer-box" :class="{ 'attachment-drop-target': attachmentDropTarget, 'composer-dual-actions': requestBusy && showComposerSend, 'composer-answering': answeringQuestion }"
+          <div ref="composerBox" class="composer-box" :class="{ 'attachment-drop-target': attachmentDropTarget, 'composer-dual-actions': requestBusy && showComposerSend, 'composer-answering': answeringQuestion }"
             @dragover="handleAttachmentDragOver" @dragleave="handleAttachmentDragLeave" @drop="handleAttachmentDrop">
           <p v-if="answeringQuestion" :id="domId('reply-context')" class="composer-reply-context">
             <span class="i-lucide-message-circle-reply w-4 h-4" aria-hidden="true" />
@@ -542,7 +542,7 @@
             >
               <span class="i-lucide-square w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <AudioSetupButton :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
+            <AudioSetupButton :feedback-target="composerBox" :session-id="activeSessionId || undefined" :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId" :api-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @transcript="acceptTranscript" :disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution" />
             <button
               v-if="showComposerSend && (!inlineAsk || inlineTarget >= 0)"
               class="composer-send"
@@ -1013,6 +1013,7 @@ const scratchComposerKey = computed(() => composerDraftKey(props.apiBase, props.
 const composerKey = computed(() => activeSessionId.value
   ? composerDraftKey(props.apiBase, props.projectId ?? '', activeSessionId.value) : scratchComposerKey.value)
 // Replacing a scratch draft or switching its folder may reuse the same composer storage key.
+const composerBox = ref<HTMLElement>()
 const audioDraftRevision = ref(0)
 watch([draft, () => props.draftRevision], () => { if (!activeSessionId.value) audioDraftRevision.value++ }, { flush: 'sync' })
 const composerDraft = useComposerDraft(composerKey, () => window.localStorage)
