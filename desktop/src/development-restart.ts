@@ -6,6 +6,12 @@ export function isDevelopmentRestartMessage(value: unknown): boolean {
     && (value as Record<string, unknown>).type === DEVELOPMENT_RESTART_MESSAGE.type
 }
 
+export function isDevelopmentBackendRestartMessage(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && Object.keys(value).length === 1 && Object.hasOwn(value, 'type')
+    && (value as Record<string, unknown>).type === 'shadow:dev-restart-backend'
+}
+
 /** Only the pnpm dev supervisor can restart the main process safely. */
 export function createDevelopmentRestart(
   packaged: boolean,

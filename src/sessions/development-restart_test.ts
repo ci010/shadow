@@ -18,16 +18,22 @@ class RestartSession extends BaseSession {
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
-  for (const failPersistence of [false, true]) {
-    test(`${Store.name}: restart waits for persisted outbound receipt; persistence failure=${failPersistence}`, async () => withTempWorkspace(async home => {
+  for (const target of ['app', 'backend']) for (const failPersistence of [false, true]) {
+    test(`${Store.name}: ${target} restart waits for persisted outbound receipt; persistence failure=${failPersistence}`, async () => withTempWorkspace(async home => {
       const store = new Store(join(home, '.sessions'))
       await store.init()
       try {
         const events: string[] = []
         const timers: Array<() => void> = []
         const restart = new DevelopmentRestartTool({
-          env: { SHADOW_DEV_RESTART_TOOL: '1', SHADOW_DESKTOP_DEV_IPC: '1' },
-          parentPort: { postMessage(message) { assert.deepEqual(message, { type: 'shadow:dev-restart' }); events.push('ipc') } },
+          env: { SHADOW_DEV_RESTART_TOOL: '1', SHADOW_DESKTOP_DEV_IPC: '1', SHADOW_DEV_BACKEND_RESTART_TOOL: '1' },
+          parentPort: {
+            on() {},
+            postMessage(message) {
+              assert.deepEqual(message, { type: target === 'backend' ? 'shadow:dev-restart-backend' : 'shadow:dev-restart' })
+              events.push('ipc')
+            },
+          },
         }, (callback, delay) => { assert.equal(delay, 1500); events.push('delay'); timers.push(callback) })
         const catalog = new ImportTool(new Map(), home)
         registerDevelopmentRestart(catalog, { env: { SHADOW_DEV_RESTART_TOOL: '1', SHADOW_DESKTOP_DEV_IPC: '1' }, parentPort: { postMessage() {} } }, restart)
@@ -46,14 +52,14 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         bus.on('message.outbound', message => { if (message.event === 'tool_result') events.push('outbound') })
         let inference = 0
         const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture'], async chat() {
-          return ++inference === 1 ? { content: null, toolCalls: [{ id: 'restart', name: 'invoke_tool', arguments: { name: 'development_restart', args: {} } }] }
+          return ++inference === 1 ? { content: null, toolCalls: [{ id: 'restart', name: 'invoke_tool', arguments: { name: 'development_restart', args: target === 'backend' ? { target } : {} } }] }
             : { content: 'Receipt received', toolCalls: [] }
         } }
         const sessionId = 'web:restart'
         const session = new RestartSession(home, sessionId, { sessionId, segmentIndex: 0, mode: 'session' },
           [{ role: 'user', content: 'Restart development fixture' }], provider, sessionTools, bus, store)
         const context: ExecutionContext = { sessionId, physicalSessionId: session.physicalSessionId, channel: 'web', chatId: 'fixture',
-          senderId: 'fixture', messageId: 'fixture', admin: true, tools: sessionTools, signal: new AbortController().signal }
+          senderId: 'fixture', messageId: 'fixture', inputSource: 'user', admin: true, tools: sessionTools, signal: new AbortController().signal }
         if (failPersistence) {
           await assert.rejects(session.run(context), /session message persistence failure/)
           assert.deepEqual(events, [])

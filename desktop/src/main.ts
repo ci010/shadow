@@ -330,6 +330,28 @@ async function start(): Promise<void> {
   })
   const restart = createDevelopmentRestart(app.isPackaged, process, () => app.quit(),
     error => console.error('[desktop] Development restart request failed:', error))
+  const devNode = process.env.SHADOW_DESKTOP_DEV_NODE
+  const devPnpm = process.env.npm_execpath
+  const backendRestart = restart && process.env.NODE_ENV !== 'production' && devNode && devPnpm
+    ? new DevelopmentBackendRestart(
+      stage => buildDevelopmentBackend(join(app.getAppPath(), '..'), stage, devNode, devPnpm),
+      async (entry, activate) => {
+        let replaced = false
+        const result = await startup.start(() => coordinator.restartRuntime(async () => {
+          await runtimeHost.replaceDevelopmentBuild(entry)
+          activate()
+          replaced = true
+        }))
+        // Re-bootstrap the existing window with the new authorization and live socket.
+        // On startup failure, bootstrap instead displays the normal recovery screen.
+        if (replaced) mainWindow?.webContents.reload()
+        if (!result.ok) throw new Error(`Development backend restart failed: ${result.code}`)
+      },
+      error => {
+        console.error('[desktop] Development backend restart failed:', error)
+        dialog.showErrorBox('无法重启开发后端', '请查看运行 pnpm dev 的终端了解失败原因。')
+      },
+    ) : undefined
   const runtimeHost = createProductionRuntimeHost({
     executablePath: process.execPath,
     appPath: app.getAppPath(),
@@ -347,7 +369,10 @@ async function start(): Promise<void> {
       ? { type: 'shadow:runtime-ready', apiBase: activityAuthorization.apiBase }
       : { type: 'shadow:runtime-stopped' })
     void publication.setAuthorization(activityAuthorization)
-  }, createUtilityProcessSpawn((entry, args, options) => utilityProcess.fork(entry, args, options), undefined, restart))
+  }, createUtilityProcessSpawn(
+    (entry, args, options) => utilityProcess.fork(entry, args, options), undefined, restart,
+    backendRestart ? () => backendRestart.request() : undefined,
+  ))
   const bootstrapPaths = {
     executablePath: process.execPath, appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath, userDataPath: roleUserDataPath, packaged: app.isPackaged,
@@ -381,28 +406,6 @@ async function start(): Promise<void> {
     else if (state.mode !== 'main') throw new Error('Managed Main profile contains a different role; existing configuration was not changed')
   }
   const startup = new RuntimeStartup(() => coordinator.ensureRuntime(), () => runtimeHost.status)
-  const devNode = process.env.SHADOW_DESKTOP_DEV_NODE
-  const devPnpm = process.env.npm_execpath
-  const backendRestart = restart && process.env.NODE_ENV !== 'production' && devNode && devPnpm
-    ? new DevelopmentBackendRestart(
-      stage => buildDevelopmentBackend(join(app.getAppPath(), '..'), stage, devNode, devPnpm),
-      async (entry, activate) => {
-        let replaced = false
-        const result = await startup.start(() => coordinator.restartRuntime(async () => {
-          await runtimeHost.replaceDevelopmentBuild(entry)
-          activate()
-          replaced = true
-        }))
-        // Re-bootstrap the existing window with the new authorization and live socket.
-        // On startup failure, bootstrap instead displays the normal recovery screen.
-        if (replaced) mainWindow?.webContents.reload()
-        if (!result.ok) throw new Error(`Development backend restart failed: ${result.code}`)
-      },
-      error => {
-        console.error('[desktop] Development backend restart failed:', error)
-        dialog.showErrorBox('无法重启开发后端', '请查看运行 pnpm dev 的终端了解失败原因。')
-      },
-    ) : undefined
   const stop = async () => {
     try {
       await microApps?.shutdown()

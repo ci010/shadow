@@ -125,3 +125,59 @@ test('only a dev supervisor callback arms restart; inherited production markers 
     }
   }
 })
+
+const backendRequest = { type: 'shadow:dev-restart-backend' }
+
+test('backend restart needs both callbacks and dev IPC; inherited flags cannot enable it', () => {
+  for (const missing of ['app', 'backend', 'ipc', 'production', 'none']) {
+    const child = Object.assign(new EventEmitter(), { pid: 123, stdout: null, stderr: null, kill: () => true })
+    let requested = 0
+    const spawn = createUtilityProcessSpawn((_entry, _args, options) => {
+      const env = options.env as NodeJS.ProcessEnv
+      assert.equal(env.SHADOW_DEV_BACKEND_RESTART_TOOL, missing === 'none' ? '1' : undefined)
+      return child
+    }, undefined,
+      missing === 'app' ? undefined : () => assert.fail('unexpected app restart'),
+      missing === 'backend' ? undefined : async () => { requested++ },
+    )
+    const sidecar = spawn('unused', ['backend.js'], { env: {
+      SHADOW_DESKTOP_DEV_IPC: missing === 'ipc' ? '0' : '1', SHADOW_DEV_BACKEND_RESTART_TOOL: '1',
+      NODE_ENV: missing === 'production' ? 'production' : 'development',
+    } })
+    for (const malformed of [backendRequest.type, [backendRequest], { ...backendRequest, extra: true },
+      Object.assign(Object.create(backendRequest), { extra: true })]) child.emit('message', malformed)
+    assert.equal(requested, 0)
+    const forwarded: unknown[] = []
+    sidecar.on?.('message', message => forwarded.push(message))
+    child.emit('message', backendRequest)
+    child.emit('message', { type: 'control' })
+    assert.deepEqual(forwarded, [{ type: 'control' }])
+    assert.equal(requested, missing === 'none' ? 1 : 0)
+  }
+})
+
+test('backend restart settles on the requesting child only while alive, including failed attempts', async () => {
+  const replies: unknown[] = []
+  const child = Object.assign(new EventEmitter(), {
+    pid: 123, stdout: null, stderr: null, kill: () => true,
+    postMessage: (message: unknown) => replies.push(message),
+  })
+  let failed = true
+  const spawn = createUtilityProcessSpawn(() => child, undefined, () => assert.fail(), async () => {
+    if (failed) throw new Error('build failed')
+  })
+  spawn('unused', ['backend.js'], { env: { SHADOW_DESKTOP_DEV_IPC: '1' } })
+  child.emit('message', backendRequest)
+  assert.deepEqual(replies, [])
+  await Promise.resolve()
+  const settled = { type: 'shadow:dev-restart-backend-settled' }
+  assert.deepEqual(replies, [settled])
+  failed = false
+  child.emit('message', backendRequest)
+  await Promise.resolve()
+  assert.deepEqual(replies, [settled, settled])
+  child.emit('message', backendRequest)
+  child.emit('exit', 0)
+  await Promise.resolve()
+  assert.equal(replies.length, 2)
+})

@@ -1,4 +1,4 @@
-import { isDevelopmentRestartMessage } from '../development-restart.js'
+import { isDevelopmentBackendRestartMessage, isDevelopmentRestartMessage } from '../development-restart.js'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import type { ForkOptions } from 'electron'
@@ -22,6 +22,7 @@ export function createUtilityProcessSpawn(
   fork: UtilityFork,
   forceKill: (pid: number) => boolean = pid => process.kill(pid, 'SIGKILL'),
   developmentRestart?: () => void,
+  developmentBackendRestart?: () => Promise<void> | undefined,
 ): SidecarSpawn {
   return (_executablePath, args, options) => {
     // Electron utility processes ignore Node preload execArgv. Use an explicit
@@ -45,19 +46,36 @@ export function createUtilityProcessSpawn(
     delete env.SHADOW_DEV_RESTART_TOOL
     const restart = env.SHADOW_DESKTOP_DEV_IPC === '1' && env.NODE_ENV !== 'production' ? developmentRestart : undefined
     if (restart) env.SHADOW_DEV_RESTART_TOOL = '1'
+    delete env.SHADOW_DEV_BACKEND_RESTART_TOOL
+    const restartBackend = restart && developmentBackendRestart
+    if (restartBackend) env.SHADOW_DEV_BACKEND_RESTART_TOOL = '1'
     const child = fork(preloads.length ? fileURLToPath(new URL('./utility-profile-bootstrap.js', import.meta.url)) : entry,
       preloads.length ? [JSON.stringify(preloads), entry, ...argv] : argv, {
       env,
       stdio: 'pipe',
       serviceName: 'Shadow Backend',
     })
-    if (restart) child.on('message', message => {
-      if (isDevelopmentRestartMessage(message)) restart()
-    })
     const events = new EventEmitter()
-    child.on('message', value => events.emit('message', value))
+    let exited = false
+    const notifySettled = () => {
+      // A failed build leaves the requesting backend alive and able to retry.
+      if (exited) return
+      try { child.postMessage?.({ type: 'shadow:dev-restart-backend-settled' }) }
+      catch { /* The utility IPC channel can close before exit is emitted. */ }
+    }
+    child.on('message', message => {
+      if (isDevelopmentBackendRestartMessage(message)) {
+        if (!exited && restartBackend) void restartBackend()?.then(notifySettled, notifySettled)
+        return
+      }
+      if (restart && isDevelopmentRestartMessage(message)) restart()
+      events.emit('message', message)
+    })
     child.once('error', () => events.emit('error', new Error('Backend utility process failed')))
-    child.once('exit', code => events.emit('exit', code, null))
+    child.once('exit', code => {
+      exited = true
+      events.emit('exit', code, null)
+    })
     return Object.assign(events, {
       ...(child.postMessage ? { send: (value: object, callback: (error: Error | null) => void) => {
         try { child.postMessage!(value); callback(null); return true }

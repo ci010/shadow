@@ -63,16 +63,23 @@ backend without running its TypeScript checker. Run `pnpm typecheck` explicitly
 for workspace-wide checks. Electron shell build checks and production/release
 checks are unchanged.
 
-The same supervised development restart is available to local admin sessions as
-an on-demand dynamic tool: `invoke_tool({ name: 'development_restart', args: {} })`.
+Local admin sessions can request either tray action through an on-demand dynamic tool:
+
+- Prefer `invoke_tool({ name: 'development_restart', args: { target: 'backend' } })`
+  for backend-only changes. This keeps Electron running but reloads the page after
+  replacement. An unavailable backend restart never falls back to an app restart.
+- Use `invoke_tool({ name: 'development_restart', args: { target: 'app' } })`
+  for desktop shell changes. Legacy `args: {}` also restarts the whole app.
+
 It is absent from the production/headless tool catalog and requires the live
 Electron utility-process bridge, not just `NODE_ENV=development`. The host first
 persists the tool receipt and publishes its outbound event, then waits 1.5 seconds
 before invoking the tray's existing restart callback. This is a transport flush
 window, not a client/network delivery acknowledgement; disconnected clients can
 read the durable receipt after reconnecting. Scripts, remote workdirs, recovered
-calls and non-admin sessions cannot request it. The whole app restarts, interrupting
-other active sessions; do not use it as a per-session reset.
+calls and non-admin sessions cannot request it. The receipt is not confirmation
+of startup. Both actions can interrupt other sessions. If a staged backend build
+fails, the original backend can accept a new request after the attempt settles.
 
 Browser session checks automatically retry temporary HTTP 503 responses while
 the backend starts, within a single 15-second timeout. The app stays gated until

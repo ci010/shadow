@@ -10,8 +10,13 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 
 function fixture() {
   const sent: unknown[] = [], callbacks: Array<() => void> = [], timers: Array<() => void> = [], errors: unknown[] = []
+  const listeners: Array<(event: { data?: unknown }) => void> = []
   const runtime = { env: { SHADOW_DEV_RESTART_TOOL: '1', SHADOW_DESKTOP_DEV_IPC: '1' } as NodeJS.ProcessEnv,
-    parentPort: { postMessage(message: unknown) { sent.push(message) } } }
+    parentPort: {
+      postMessage(message: unknown) { sent.push(message) },
+      on(_event: 'message', listener: (event: { data?: unknown }) => void) { listeners.push(listener) },
+      emit(data: unknown) { listeners.forEach(listener => listener({ data })) },
+    } }
   const tool = new DevelopmentRestartTool(runtime, (callback, delay) => { assert.equal(delay, 1500); timers.push(callback) }, error => errors.push(error))
   const context: ExecutionContext = { sessionId: 'web:fixture', physicalSessionId: 'fixture', channel: 'web', chatId: 'fixture',
     senderId: 'fixture', messageId: 'fixture', inputSource: 'user', tools: new SessionTools(new Tools(process.cwd()), process.cwd()), admin: true, toolCallName: 'invoke_tool', signal: new AbortController().signal,
@@ -99,3 +104,35 @@ test('dev catalog is lazily invocable, production catalog is absent even on exac
     assert.equal(f.sent.length, 0)
   }
 }))
+
+test('invalid or unavailable backend requests never fall back to app restart', async () => {
+  const f = fixture()
+  for (const args of [{ target: null }, { target: 'other' }, { target: 'app', extra: true }, { target: 'backend' }]) {
+    assert.match(await f.tool.execute(args, f.context), /^Error:/)
+  }
+  assert.equal(f.callbacks.length, 0)
+  f.runtime.env.SHADOW_DEV_BACKEND_RESTART_TOOL = '1'
+  await f.tool.execute({ target: 'backend' }, f.context)
+  f.callbacks[0]()
+  delete f.runtime.env.SHADOW_DEV_BACKEND_RESTART_TOOL
+  f.timers[0]()
+  assert.deepEqual(f.sent, [])
+  assert.match(await f.tool.execute({ target: 'app' }, f.context), /Development restart requested/)
+})
+
+test('backend-only IPC follows publication, excludes app restart and allows retry after staged build failure', async () => {
+  const f = fixture()
+  f.runtime.env.SHADOW_DEV_BACKEND_RESTART_TOOL = '1'
+  const args = { target: 'backend' }
+  assert.match(await f.tool.execute(args, f.context), /Backend restart requested/)
+  assert.equal(f.timers.length, 0)
+  f.callbacks[0]()
+  assert.deepEqual(f.sent, [])
+  f.timers[0]()
+  assert.deepEqual(f.sent, [{ type: 'shadow:dev-restart-backend' }])
+  const settled = { type: 'shadow:dev-restart-backend-settled' }
+  f.runtime.parentPort.emit({ ...settled, extra: true })
+  assert.match(await f.tool.execute({}, f.context), /already pending/)
+  f.runtime.parentPort.emit(settled)
+  assert.match(await f.tool.execute(args, f.context), /Backend restart requested/)
+})
