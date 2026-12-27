@@ -63,7 +63,10 @@ function detail(folder: FolderRecord) {
           @click="emit('select', selected?.id === folder.id ? undefined : folder)">
           <span :class="folder.kind === 'remote' ? 'i-lucide-monitor' : 'i-lucide-folder'" aria-hidden="true" />
           <span class="workspace-name">{{ folder.name }}</span>
-          <span class="workspace-detail">{{ detail(folder) }}</span>
+          <span class="workspace-detail">
+            <span v-if="folder.kind === 'remote'" class="workspace-node">{{ folder.workdir.nodeId }}</span>
+            <span class="workspace-path">{{ folder.path }}</span>
+          </span>
           <span v-if="selected?.id === folder.id" class="i-lucide-check" aria-hidden="true" />
         </button>
       </HoverInfo>
@@ -84,6 +87,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .workspace-row [aria-hidden] { flex: none; font-size: 16px; }
 .workspace-name { max-width: 42%; color: var(--c-text); font-size: 13px; font-weight: 500; }
 .workspace-detail { flex: 1; }
+.workspace-node::after { content: ' · '; }
 .unavailable, .selection, .workspace-name, .workspace-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-row[aria-pressed="true"] { background: var(--c-selection-bg); color: var(--c-primary); }
 .workspace-row[aria-pressed="true"] .workspace-name { color: inherit; }
@@ -94,8 +98,13 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   .workspace-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px; row-gap: 0; }
   .workspace-row > :first-child { grid-column: 1; grid-row: 1 / 3; }
   .workspace-name { grid-column: 2; grid-row: 1; max-width: none; }
-  .workspace-detail { grid-column: 2; grid-row: 2; }
-  .workspace-row > .i-lucide-check { grid-column: 3; grid-row: 1 / 3; }
+  .workspace-detail { display: contents; }
+  .workspace-node, .workspace-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .workspace-path { grid-column: 2 / -2; grid-row: 2; }
+  .workspace-row:has(.workspace-node) { grid-template-columns: 16px minmax(0, 1fr) 26% 16px; }
+  .workspace-node { grid-column: 3; grid-row: 1; text-align: end; }
+  .workspace-node::after { content: none; }
+  .workspace-row > .i-lucide-check { grid-column: -2; grid-row: 1 / 3; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   button, .workspace-heading, .workspace-row { min-height: 44px; }
@@ -104,4 +113,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   .compose-workspaces { width: calc(100% - 24px); }
 }
 .mobile-chat .compose-workspaces { width: calc(100% - max(8px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px))) - max(8px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))); }
+.mobile-chat .workspace-list { min-height: 0; scrollbar-width: thin; }
+.mobile-chat .workspace-heading > :not(.selection) { flex: none; }
+.mobile-chat .workspace-heading > :first-child { font-size: 13px; font-weight: 500; }
+.mobile-chat .workspace-row { padding-block: 7px; }
+.mobile-chat .workspace-name { font-size: 14px; }
 </style>

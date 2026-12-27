@@ -386,11 +386,32 @@ function editorKeydown(event: KeyboardEvent) {
 .destination-menu small, .destination-menu p { margin-block: 0; color: var(--c-text-secondary); font-size: 12px; }
 .destination-menu [role=alert] { color: var(--c-error); }
 .composer-control:focus-visible, .destination-menu :focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }
-/* Unlike chat's single mobile popover, this toolbar keeps import and model controls inline. */
-.compose-first.mobile-chat :deep(.composer-controls) { flex: 1 1 auto; max-width: none; flex-wrap: wrap; }
+/* Measure the pane, not the layout viewport: the keyboard can shrink only the visual viewport. */
+.compose-first.mobile-chat {
+  container: draft-pane / size;
+  padding: 8px 0 max(8px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  scrollbar-gutter: auto;
+  scrollbar-width: thin;
+}
+.mobile-chat .workspace-slot { flex-basis: 320px; }
+.mobile-chat .workspace-slot:has(.compose-workspaces) { min-height: 152px; }
+.mobile-chat .chat-composer { margin-bottom: 4px; }
+.mobile-chat .import-background { flex-wrap: wrap; overflow-wrap: anywhere; }
+@container draft-pane (max-height: 520px) {
+  .compose-heading:not(:has(.audio-feedback, .effort-meter)) .draft-heading { display: none; }
+  .workspace-slot { flex-basis: 100%; }
+}
 @container chat-composer (max-width: 560px) {
-  .compose-first :deep(.composer-controls) { flex-wrap: wrap; }
+  .compose-first:not(.mobile-chat) :deep(.composer-controls) { flex-wrap: wrap; }
   .import-label { display: none; }
+  .mobile-chat :deep(.composer-control:has(.model-label)) { display: grid; grid-template-columns: minmax(0, 1fr) 14px; gap: 0 4px; text-align: start; }
+  .mobile-chat :deep(.model-effort) { grid-column: 1; display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-chat :deep(.model-effort [aria-hidden]) { display: none; }
+  .mobile-chat :deep(.model-chevron) { grid-area: 1 / 2 / 3 / 3; }
+}
+/* Keep both voice buttons available even when there isn't room for a readable model name. */
+@container chat-composer (max-width: 335px) {
+  .mobile-chat :deep(.composer-toolbar:has(.dictation-button)) { flex-direction: column; align-items: stretch; gap: 2px; }
 }
 .import-label { margin-left: 5px; font-size: 12px; white-space: nowrap }
 @media (max-width: 900px) { .import-label { display: none } }

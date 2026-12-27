@@ -62,7 +62,7 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
-          && !['ChatTab', 'ComposeFirst', 'ComposeProjects', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
+          && !['ChatTab', 'ComposeFirst', 'ComposeProjects', 'ComposeModelSelector', 'ComposeWorkspaces', 'DraftHeading', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
         if (id !== '\0composer-fixture') return
@@ -109,6 +109,11 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
               return nativeFetch(input,init);
             }
             if (url.pathname.endsWith('/audio/status')) return json({asr:{ready:true,route:'local'},tts:{ready:false,route:'local'}})
+            if (url.pathname.endsWith('/folders')) return json({folders:Array.from({length:12},(_,i)=>({
+              name:i?'Repository '+i:'Shadow',id:'repo-'+i,createdAt:'2026-01-01',path:'/synthetic/workspaces/'+(i?'repo-'+i:'shadow'),
+              ...(i?{}:{kind:'remote',identity:{version:1,rootId:'a'.repeat(64),ancestorIds:[]},
+                workdir:{version:2,nodeId:'12345678-1234-1234-1234-123456789abc',workdirId:'remote'}}),
+            }))});
             if (url.pathname.endsWith('/summary')) return json({nodes:[],sessions:[
               {sessionId,mode:'session',segmentIndex:0,label:'Composer fixture'},
               ...channelIds.map(id=>({sessionId:id,mode:'session',segmentIndex:0,label:'Channel fixture',inferenceOverrides:fixture.configs[id] ?? {},
@@ -156,7 +161,8 @@ for (const voice of [true, false]) test(voice ? 'final voice transcript sends pl
               select:async()=>{throw new Error('Conversation controls must not change project defaults');}});
             return () => first.value
               ? h(ComposeFirst,{ref:view,apiBase:location.origin,active:true,busy:false,error:'',currentProjectId:'fixture',
-                  projects:[{id:'fixture',name:'Fixture'},{id:'other',name:'Other'}],settings:{},
+                  projects:[{id:'fixture',name:'Default'},...Array.from({length:7},(_,i)=>({id:'other'+i,name:'Project '+i}))],
+                  settings:{model:'gpt-5.4@fixture',reasoningEffort:'high'},
                   modelValue:text.value,'onUpdate:modelValue':v=>text.value=v,files:files.value,'onUpdate:files':v=>files.value=v,
                   target:target.value,'onUpdate:target':v=>target.value=v,onSubmit:v=>fixture.firstMessages.push([v.projectId,text.value])})
               : audioSettings.value

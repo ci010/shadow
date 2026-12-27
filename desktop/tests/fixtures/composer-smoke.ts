@@ -23,10 +23,10 @@ async function main() {
     await delay(20)
   }
   const key = (extra = '') => execute(`(() => {const input=document.querySelector('.composer-input .reference-composer');const event=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,${extra}});input.dispatchEvent(event);return event.defaultPrevented;})()`)
-  const screenshot = async (name: string) => {
+  const screenshot = async (name: string, bounds?: Electron.Rectangle) => {
     if (!process.env.COMPOSER_SCREENSHOTS) return
     await delay(60)
-    await writeFile(join(process.env.COMPOSER_SCREENSHOTS, name + '.png'), (await window.webContents.capturePage()).toPNG())
+    await writeFile(join(process.env.COMPOSER_SCREENSHOTS, name + '.png'), (await window.webContents.capturePage(bounds)).toPNG())
   }
   try {
     await window.loadURL(new URL('__composer', process.env.COMPOSER_SMOKE_URL).href)
@@ -142,6 +142,34 @@ async function main() {
       // Deselecting the project must cancel, even though the audio fallback is unchanged.
       await clickControl('.project-card[data-project-id=fixture]')
       await wait(`!!document.querySelector('.audio-mic-idle')`)
+      await type('')
+      window.setContentSize(400, 800)
+      await wait(`!!document.querySelector('.project-choice button')`)
+      await execute(`document.querySelector('.project-choice button').click()`)
+      await wait(`document.querySelectorAll('.ui-select-option').length === 9`)
+      await execute(`document.querySelectorAll('.ui-select-option')[1].click()`)
+      await wait(`document.querySelector('.project-choice .ui-select-label')?.textContent==='Default' && !!document.querySelector('.workspace-node')`)
+      await screenshot('draft-400')
+      for (const width of [400, 320]) {
+        // Simulate a keyboard that shrinks the pane without changing layout viewport height.
+        window.setContentSize(width, 800)
+        await execute(`document.querySelector('#app').style.height='450px'`)
+        await wait(`innerWidth===${width} && document.querySelector('.compose-first').clientHeight===450`)
+        await screenshot('draft-keyboard-' + width, { x: 0, y: 0, width, height: 450 })
+        assert.ok(await execute(`(() => {
+          const pane=document.querySelector('.compose-first'), list=pane.querySelector('.workspace-list')
+          const buttons=[...pane.querySelectorAll('.composer-toolbar button')]
+          const path=list.querySelector('.workspace-path')
+          return pane.clientWidth===pane.scrollWidth && pane.clientHeight===pane.scrollHeight
+            && list.clientHeight>=108 && list.scrollHeight>list.clientHeight && path.scrollWidth<=path.clientWidth
+            && buttons.length===6 && buttons.every(b=>b.clientWidth>=44 && b.clientHeight>=44)
+            && pane.querySelector('.model-label').clientWidth>=60
+        })()`), 'mobile draft controls and workspace paths fit at ' + width)
+      }
+      await execute(`document.querySelector('#app').style.height=''`)
+      window.setContentSize(1100, 844)
+      await wait(`!!document.querySelector('.project-card[aria-pressed=true]')`)
+      await screenshot('draft-desktop')
       console.log('COMPOSER_SMOKE_OK')
       return
     }

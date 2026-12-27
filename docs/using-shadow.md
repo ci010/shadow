@@ -321,6 +321,7 @@ session storage and its ancestors cannot be selected as Project folders.
 the same in-app browser (Main only), and existing destinations are never replaced.
 A folder's **+** starts a conversation in that folder. A new draft does not create a session until its first message is
 sent. Drag files or images onto the new chat composer to attach them to the draft without sending it.
+On mobile, use the **Project** dropdown above the new chat composer to select or clear the destination without sending. Optional workspaces scroll below the composer. When the keyboard leaves little room, the greeting makes way for the draft and workspace list.
 Selecting the Project name expands or collapses its sidebar group without leaving the current view.
 Knowledge and project settings remain available
 from the sidebar. Opening another conversation from the sidebar (or session quick-open)

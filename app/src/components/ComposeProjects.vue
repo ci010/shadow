@@ -3,7 +3,11 @@ import { ref, watchPostEffect } from 'vue'
 import { scrollEditorTabs } from '../editor-tab-scroll.ts'
 import { t } from '../i18n.ts'
 import type { ProjectRecord } from '../projects.ts'
+import { useMobileChrome } from '../composables/useMobileChrome.ts'
 import HoverInfo from './HoverInfo.vue'
+import UiSelect from './UiSelect.vue'
+
+const mobile = useMobileChrome()
 
 const props = defineProps<{ projects: ProjectRecord[]; selectedId?: string; busy: boolean }>()
 const emit = defineEmits<{ select: [projectId: string | undefined] }>()
@@ -37,7 +41,15 @@ function move(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="projects.length" ref="strip" class="compose-projects" :class="{ wide: projects.length >= 3 }" role="group" :aria-label="t('Choose a project')"
+  <div v-if="projects.length && mobile?.enabled.value" class="compose-projects compact">
+    <span>{{ t('Project') }}</span>
+    <UiSelect class="project-choice" :class="{ selected: selectedId }" :disabled="busy" :aria-label="t('Choose a project')"
+      :model-value="selectedId ?? ''" @update:model-value="emit('select', $event || undefined)">
+      <option value="">{{ selectedId ? t('Clear') : t('Choose a project') }}</option>
+      <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+    </UiSelect>
+  </div>
+  <div v-else-if="projects.length" ref="strip" class="compose-projects" :class="{ wide: projects.length >= 3 }" role="group" :aria-label="t('Choose a project')"
     @wheel="scrollEditorTabs($event, $event.currentTarget as HTMLElement)" @keydown="move">
     <HoverInfo v-for="project in projects" :key="project.id" v-slot="{ triggerProps }" :text="`${project.name} · ${project.id}`">
       <button v-bind="triggerProps" type="button" class="project-card" :data-project-id="project.id"
@@ -70,4 +82,8 @@ function move(event: KeyboardEvent) {
   .compose-projects { width: calc(100% - 24px); }
 }
 .mobile-chat .compose-projects { width: calc(100% - max(8px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px))) - max(8px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))); }
+.compose-projects.compact { align-items: center; gap: 12px; overflow: visible; font-size: 13px; color: var(--c-text-secondary); }
+.compact .project-choice { flex: 1; padding: 0; border-color: var(--c-border); font-size: 14px; font-weight: 500; }
+.project-choice :deep(.ui-select-trigger) { min-height: 42px; padding-inline: 12px; }
+.compact .project-choice.selected { border-color: var(--c-selection-border); background: var(--c-selection-bg); color: var(--c-primary); }
 </style>
