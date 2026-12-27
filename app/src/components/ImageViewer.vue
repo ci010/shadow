@@ -201,7 +201,18 @@ onBeforeUnmount(() => { closing = true; dialog.value?.close(); restoreFocus() })
 </script>
 
 <style scoped>
-.image-viewer { width: min(1200px, calc(100vw - 32px)); height: min(900px, calc(100dvh - 32px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--c-border); border-radius: var(--radius-overlay); background: var(--c-bg-card); color: var(--c-text); box-shadow: 0 16px 48px var(--c-shadow); }
+.image-viewer {
+  --viewer-gap: 16px;
+  --viewer-top: max(var(--viewer-gap), var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  --viewer-right: max(var(--viewer-gap), var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+  --viewer-bottom: max(var(--viewer-gap), var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  --viewer-left: max(var(--viewer-gap), var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
+  inset: var(--viewer-top) var(--viewer-right) var(--viewer-bottom) var(--viewer-left);
+  margin: auto;
+  width: min(1200px, calc(100vw - var(--viewer-left) - var(--viewer-right)));
+  height: min(900px, calc(100dvh - var(--viewer-top) - var(--viewer-bottom)));
+  max-width: none; max-height: none; padding: 0; border: 1px solid var(--c-border); border-radius: var(--radius-overlay); background: var(--c-bg-card); color: var(--c-text); box-shadow: 0 16px 48px var(--c-shadow);
+}
 .image-viewer[open] { display: flex; flex-direction: column; }
 .image-viewer::backdrop { background: rgb(0 0 0 / 65%); }
 .image-viewer-header { display: flex; align-items: center; gap: 4px; flex-shrink: 0; min-height: 52px; padding: 4px 8px 4px 16px; border-bottom: 1px solid var(--c-border); }
@@ -223,7 +234,7 @@ onBeforeUnmount(() => { closing = true; dialog.value?.close(); restoreFocus() })
 .image-viewer-status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 24px; text-align: center; color: var(--c-text-secondary); font-size: 14px; }
 .image-viewer-status p { margin: 0; }
 @media (max-width: 700px) {
-  .image-viewer { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+  .image-viewer { --viewer-gap: 8px; }
   .image-viewer-header { padding-left: 12px; }
   .viewer-control-label { display: none; }
   .image-viewer-canvas { padding: 8px; }
