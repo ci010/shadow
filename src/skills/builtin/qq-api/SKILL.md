@@ -62,10 +62,13 @@ Normal model replies use host output, not ctx.send. Scheduled BOT wakes are sile
 normal assistant text/tool chatter is not delivered; only approved explicit send
 can deliver. A wake is admission, not proof of completed processing or delivery.
 QQ group/C2C ordinary passive replies need a locally observed source message,
-within the host's conservative five-minute window and remaining per-source quota
-(group: five wire messages; C2C: four, shared by text/media sends).
-Restart may lose that source; platform expiry, rate, permission and quota failures
-remain possible. Explicit BOT send uses proactive delivery rather than inventing
+within the 60-minute window and remaining per-source quota (group: five wire
+messages; C2C: four, shared by text/media sends). For Personal final answers the
+host can switch unsent parts to proactive delivery when the window or quota runs
+out. Check the host delivery diagnostic before claiming an earlier answer or its
+attachments were sent. A confirmed POST is not a read receipt. Restart may lose
+the source; platform expiry, rate, permission and quota failures remain possible.
+Explicit BOT send uses proactive delivery rather than inventing
 a source reply ID; QQ recipient push preferences/platform quotas still apply.
 Native incoming quotes are decoded from supplied data or a bounded local accepted
 message cache. A cache miss is not permission to fetch arbitrary old messages.

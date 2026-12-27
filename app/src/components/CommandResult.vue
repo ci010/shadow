@@ -4,7 +4,8 @@
       <code>{{ receipt.command }}</code>
       <MessageTimestamp :timestamp="receipt.timestamp" />
     </header>
-    <p class="command-caption">{{ delivery ? t('QQ delivery issue') : receipt.failed ? t('Command error') : t('Command result') }} {{ t('· Not sent to AI') }}</p>
+    <p v-if="delivery" class="command-caption">{{ t('QQ delivery issue') }}</p>
+    <p v-else class="command-caption">{{ receipt.failed ? t('Command error') : t('Command result') }} {{ t('· Not sent to AI') }}</p>
     <div class="command-output" tabindex="0" role="region" :aria-label="delivery ? t('QQ delivery issue') : t('Command output')">
       <template v-if="delivery">{{ delivery }}</template>
       <slot v-else />

@@ -12,6 +12,7 @@ import { unavailableCapabilities, type ChannelCapabilities } from './capabilitie
 import { YieldError } from '../sessions/input-request.ts'
 import { channelAddressFromSessionId, channelSessionId, type ChannelAddress, type OutboundMessage } from '../bus/events.ts'
 import type { Bus, BusTopics } from '../bus/bus.ts'
+import { registerQQDispatcher, settleQQDelivery } from '../bus/qq-delivery.ts'
 import { isQQDeliveryKind } from '../slash-commands/receipt.ts'
 import type { Config } from '../config/schema.ts'
 import type { Hono } from 'hono'
@@ -988,7 +989,8 @@ export class ChannelManager {
 
     // Start outbound dispatcher
     this.dispatchController = new AbortController()
-    this.dispatchTask = this.dispatchOutbound(this.dispatchController.signal)
+    const unregister = this.projectId ? registerQQDispatcher(this.bus, this.projectId) : undefined
+    this.dispatchTask = this.dispatchOutbound(this.dispatchController.signal).finally(unregister)
 
     // Start each channel
     const localStarts: Promise<void>[] = []
@@ -1163,7 +1165,9 @@ export class ChannelManager {
         if (this.options && msg.channel !== 'virtual') {
           try {
             await this.deliver(msg)
+            settleQQDelivery(msg)
           } catch (error) {
+            settleQQDelivery(msg, error instanceof QQDeliveryError ? error : undefined)
             const safeDeliveryError = error instanceof QQDeliveryError || error instanceof WeixinDeliveryError
             const reason = safeDeliveryError ? error.message : 'source_bot_unavailable'
             console.error(safeDeliveryError

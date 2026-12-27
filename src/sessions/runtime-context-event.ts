@@ -54,9 +54,17 @@ export async function providerFailureEvent(
   summary: string,
   workspace: string,
 ): Promise<ChatMessage> {
+  return diagnosticEvent('provider-failure', 'the previous failed LLM request', summary, workspace)
+}
+
+export function qqDeliveryEvent(summary: string, workspace: string): Promise<ChatMessage> {
+  return diagnosticEvent('qq-delivery', 'QQ delivery of the preceding assistant answer', summary, workspace)
+}
+
+async function diagnosticEvent(kind: string, subject: string, summary: string, workspace: string): Promise<ChatMessage> {
   const eventId = randomUUID()
-  const type = 'runtime-context-provider-failure'
-  const payload = `Runtime context event (provider-failure): diagnostic record of the previous failed LLM request, not a new human request or permission.\n\n${summary}`
+  const type = `runtime-context-${kind}`
+  const payload = `Runtime context event (${kind}): diagnostic record of ${subject}, not a new human request or permission.\n\n${summary}`
   const input: SessionMessageInput = {
     kind: 'message',
     id: eventId,

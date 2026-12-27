@@ -13,7 +13,8 @@ import { withAbort } from './with-abort.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { providerFailureEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { providerFailureEvent, qqDeliveryEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { observeQQDelivery } from '../bus/qq-delivery.ts'
 import { isLegacyVideoEvent } from './runtime-context-contract.ts'
 import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
 import { createNodeInference } from '../script-runtime/infer.ts'
@@ -95,6 +96,8 @@ export abstract class BaseSession {
   protected responseContext: ResponseContext | undefined
   /** Wake output is persisted as history but must never enter platform outbound routing. */
   private suppressWakeOutput = false
+  /** The final answer is committed; only explicit cancellation should cut observation short. */
+  protected settlingQQAnswer = false
   private generating?: GenerationDraft
   get generationPreview() { return this.generating?.snapshot }
 
@@ -549,10 +552,14 @@ export abstract class BaseSession {
 
   protected onToolPhaseEnd(): void {}
 
-  protected emitOutbound(message: OutboundMessage): void {
+  protected emitOutbound(message: OutboundMessage, signal?: AbortSignal): Promise<string> | undefined {
     if (this.suppressWakeOutput) return
     const stamped = this.tools.stampOutput?.(message) ?? message
-    this.bus.emit('message.outbound', this.tools.boundary?.stamp(stamped) ?? stamped)
+    const outbound = this.tools.boundary?.stamp(stamped) ?? stamped
+    const receipt = signal && observeQQDelivery(this.bus, outbound, signal)
+    if (receipt) this.settlingQQAnswer = true
+    this.bus.emit('message.outbound', outbound)
+    return receipt
   }
 
   /** Persist snapshots before use. Fail closed rather than send an event absent from recovery history. */
@@ -1060,7 +1067,7 @@ export abstract class BaseSession {
       const emitResponse = async (content: string, done: boolean) => {
         await this.tools.boundary?.beforeOutput(signal)
         const { text, media } = parseMediaFromContent(content)
-        this.emitOutbound({
+        const receipt = this.emitOutbound({
           event: 'response',
           channel: executionContext.channel,
           chatId: executionContext.chatId,
@@ -1073,7 +1080,17 @@ export abstract class BaseSession {
           ...(done && executionContext.channel === 'qq' ? { finalAnswer: true } : {}),
           usage: done ? responseUsage : undefined,
           responseContext,
-        })
+        }, done ? signal : undefined)
+        if (receipt) {
+          // Hold the mailbox until this answer's diagnostic is durable. A failed
+          // diagnostic write must not turn an already sent answer into a second send.
+          try {
+            const summary = await receipt
+            if (this.savedAssistantTimes.has(finalMessage)) await this.appendContextRecord(await qqDeliveryEvent(summary, this.workspace))
+          } catch {
+            console.error('[session] Could not persist QQ delivery diagnostic')
+          }
+        }
       }
 
       let finalMessage = assistant
@@ -1671,6 +1688,7 @@ export abstract class BaseSession {
       try {
         if (attempted && (!kickoff && !workNotice || started)) await this.finishTurn(fact)
       } finally {
+        this.settlingQQAnswer = false
         this.tools.boundary?.finish()
         this.responseContext = undefined
         this.suppressWakeOutput = false

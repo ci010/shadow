@@ -515,48 +515,43 @@ and [C2C push-enabled event](https://bot.q.qq.com/wiki/develop/api-v2/autogen/ev
 Shadow does not require observing that event after startup: the send endpoint
 checks the user's current preference, including when it was enabled earlier.
 
-For a **Personal BOT private C2C final text answer** that is already late when
-its first send starts, Shadow selects active push once instead of issuing an
-expired passive request. This requires the original accepted source, an active
-Personal execution lease, no previous send reservation for that source and the
-recipient's QQ active push permission. Shadow keeps up to 500 expired sources
-separate from live allowances for this purpose; eligibility ends one hour after
-passive expiry, or sooner on eviction or bot replacement. This does not renew
-`msg_id`. Groups, service bots, attachments, questions and errors do not use
-this exception. No fallback follows a failed passive request, quota exhaustion,
-platform rejection or an ambiguous network result. Shadow never borrows another
-message or automatically retries a push. QQ delivery failures retain their sanitized
-kind, outcome and available HTTP/platform codes in backend logs and the
-`channel.delivery.failed` event, rather than being labeled as a disconnected Bot.
-Saved assistant output is not a platform delivery receipt. For a failed final
-QQ response the original Shadow conversation also shows a persistent,
-localized delivery warning. This display-only record is not a new model input,
-does not retransmit the answer and omits raw errors, platform IDs and content.
-If delivery is uncertain, check QQ before asking for another copy.
+For each accepted incoming message, Shadow uses the **60-minute** passive
+reply window documented by the [GROUP](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)
+and [C2C](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
+endpoints. Text, Markdown, questions and attachments share the same allowance:
+**5 GROUP** (without assuming special admin privileges) or **4 C2C** messages.
+The deadline starts at the gateway timestamp, never later than local admission.
+Gateway clock lead up to 10 seconds is tolerated. Invalid, further-ahead or
+pre-restart timestamps cannot mint a new window. The separate C2C streaming
+endpoint is not implemented.
 
-For each accepted incoming message ID, Shadow conservatively allows up to
-**5 GROUP** or **4 C2C** passive replies within **5 minutes** of the
-gateway timestamp. These are local, documentation-derived safeguards, **not
-live-runtime-verified platform guarantees**. Text, Markdown, decisions, and
-attachments share the same allowance. The separate C2C streaming endpoint is
-not implemented.
+For **Personal BOT final answers** in either chat type, Shadow serializes the
+batch and selects the route before each message POST, after any upload. It
+uses passive delivery first, reserving each sequence before I/O. On expiry,
+exhaustion, or with 30 seconds or less left for a media message, the unsent
+parts use active push in the same conversation. If QQ explicitly rejects a
+passive POST for expiry or reply count (304103, 40034005 or 40034128), only
+that part gets a new active request, using the same uploaded file information
+if applicable. Subsequent parts stay active. Accepted text and earlier files
+are never repeated. No active push is retried. Permission, rate, duplicate,
+invalid-source, upload and ambiguous network failures stop the batch.
 
-Replies are serialized and their `msg_seq` values reserved before I/O.
-Unknown, expired, exhausted, or unaccepted sources fail delivery visibly.
-A question answered later does not extend the originating message's window;
-the conversation can complete in Shadow while QQ delivery fails. Attempts
-are not refunded after a platform rejection or unknown send outcome, and
-Shadow will not blindly retry a source that may have partly delivered.
-Tracking is in memory and clears when the bot stops or is replaced.
-A gateway clock up to 10 seconds ahead is tolerated, with the deadline
-capped at five minutes from local admission. Missing, invalid, further-ahead,
-or pre-restart timestamps cannot mint a new reply window.
+Switching requires a live Personal execution lease and the original accepted
+source. Questions, errors and service BOTs do not switch. A new message never
+lends its ID to an older answer. Only one final batch can claim a source;
+tracking is in memory, retains up to 500 expired sources separately for up to
+one additional hour, and clears on bot replacement or stop.
 
-See the platform's [GROUP endpoint](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)
-and [C2C endpoint](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
-for current upstream rules. The C2C overview and `msg_id` description have
-historically stated different windows; do not infer a longer safe deadline
-from the overview alone.
+For a scoped GROUP/C2C final answer the original AI session records a sanitized
+QQ delivery diagnostic before the next queued turn. It distinguishes confirmed,
+partial, rejected and uncertain delivery, with separate text and attachment
+counts. Only a message receipt counts, not a file upload or a saved answer.
+Observation ends on cancellation or after five minutes; an outstanding request
+may still finish. This diagnostic does not start a turn or authorize a resend.
+Failures also emit `channel.delivery.failed` and show a separate localized
+warning in the original Shadow chat. Neither record includes raw errors, message
+content or platform IDs. A QQ API confirmation is not proof of reading. If
+delivery is uncertain, check QQ before requesting another copy.
 
 ## Bot setup from Web Chat
 

@@ -1,4 +1,5 @@
 import { physicalSessionId } from './session-identity.ts'
+import { isQQDeliveryEvent } from './runtime-context-contract.ts'
 import type { ChatMessage } from '../providers/provider.ts'
 import { parseSessionRecovery, type SessionState, type SessionStore } from './session-store.ts'
 import { continuedUserInvolvement, parseResponseContext } from './response-context.ts'
@@ -44,6 +45,8 @@ export async function readRecoverySource(store: SessionStore, state: SessionStat
   if (stats && store.readRecoveryTail) stats.tailReads++
   const tail = await store.readRecoveryTail?.(physicalId, row => {
     if (!row || (automationReplyTo && row.automation_reference === automationReplyTo)) return false
+    // An answer receipt is not new work, even if shutdown interrupted finishTurn.
+    if (isQQDeliveryEvent(row)) return false
     const role = String(row.role)
     if (role !== 'user' && role !== 'assistant' && role !== 'tool') return false
     // A final assistant settles the session without consulting the audience.
@@ -73,6 +76,7 @@ export async function applyRecovery(
     if (!['user', 'assistant', 'tool'].includes(String(record.role))) continue
     // A source-only chat has no human request to resume or execute.
     if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue
+    if (isQQDeliveryEvent(record)) continue
     lastRole = String(record.role)
     if (lastRole === 'user') {
       if (record.name !== '__work_realignment__') {

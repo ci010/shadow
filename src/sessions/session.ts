@@ -326,8 +326,9 @@ export class Session extends BaseSession {
       return
     }
 
-    // If no turn is active, push straight to inbox.
-    if (!this.turn) {
+    // A published QQ answer is no longer steerable. Keep even interactive
+    // follow-ups FIFO behind its receipt, without aborting the dispatch wait.
+    if (!this.turn || this.settlingQQAnswer) {
       this.pushEvent({ type: 'message', msg, llm })
       return
     }

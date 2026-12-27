@@ -28,7 +28,8 @@ import { RingSet } from '../utils/ring-set.ts'
 import { errMsg } from '../utils/truncate.ts'
 import { AbstractChannel, ChannelAdmissionError } from './base.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
-import { QQDeliveryError, QQPassiveReplies, qqResponseError } from './qq-replies.ts'
+import { confirmQQPart } from '../bus/qq-delivery.ts'
+import { QQDeliveryError, QQPassiveReplies, qqBodyError, qqResponseError, type QQPostPart } from './qq-replies.ts'
 import {
   decodeQQGatewayPayload, qqAttachmentSources, qqInboundDiagnostics, qqIncomingContent,
   qqMessageIndices, QQReferences, type QQGatewayPayload,
@@ -341,97 +342,84 @@ export class QQChannel extends AbstractChannel {
       throw new QQDeliveryError('invalid_source', 'rejected')
     }
 
-    const isV2 = target.kind === 'group' || target.kind === 'c2c'
-    const passiveMsgId = isV2 ? msg.replyTo : msg.replyTo ?? this._lastMsgId.get(msg.chatId)
-    const deliver = async (next?: () => number) => {
-      let firstMessageId: string | null = null
-      if (msg.content.trim()) {
-        firstMessageId = await this.sendText(
-          target,
-          msg.content,
-          passiveMsgId,
-          next,
-        )
-      }
-
-      if (msg.media && msg.media.length > 0) {
-        for (const mediaPath of msg.media) {
-          const id = await this.sendMedia(target, msg.chatId, mediaPath, passiveMsgId, next).catch(error => {
-            if (isV2) throw error
-            console.warn('[qq] Failed to send guild media')
-            return null
-          })
-          firstMessageId ??= id
-        }
-      }
-      return firstMessageId
-    }
-    if (isV2) {
+    if (target.kind === 'group' || target.kind === 'c2c') {
       const count = Number(!!msg.content.trim()) + (msg.media?.length ?? 0)
       if (!count) return null
-      // Session handoffs have no QQ source: GROUP and C2C both support proactive
-      // notifications. QQ enforces the recipient's push preference and quotas.
-      if (passiveMsgId === undefined) return deliver()
-      // Only a leased Personal direct answer can start as a late notification.
-      // Never re-route a failed API request, prompt, group reply or partial batch.
-      const lateResult = target.kind === 'c2c' && msg.event === 'response' && msg.done && msg.finalAnswer
-        && !msg.inferenceError && !msg.media?.length && hasPersonalOutputLease(msg)
-        ? async () => {
-          assertPersonalOutput(msg)
-          console.info('[qq] Sending delayed Personal C2C answer as active notification')
-          return this.sendText(target, msg.content, undefined)
-        } : undefined
-      return this.passiveReplies.send(msg.chatId, passiveMsgId, count, deliver, lateResult)
+      const deliver = (post: QQPostPart) => this.sendV2(target, msg, post)
+      // Session handoffs already use active push. Only live Personal final
+      // answers may switch a sourced reply to that route, in the same chat.
+      if (msg.replyTo === undefined) return deliver(post => post())
+      const assertFinal = msg.event === 'response' && msg.done && msg.finalAnswer
+        && !msg.inferenceError && hasPersonalOutputLease(msg) ? () => assertPersonalOutput(msg) : undefined
+      return this.passiveReplies.send(msg.chatId, msg.replyTo, count, deliver, assertFinal)
     }
+
     // Retain legacy guild failure/fallback behavior.
-    try { return await deliver() } catch {
+    const passiveMsgId = msg.replyTo ?? this._lastMsgId.get(msg.chatId)
+    try {
+      let firstId = msg.content.trim() ? await this.sendGuildText(target, msg.content, passiveMsgId) : null
+      for (const mediaPath of msg.media ?? []) {
+        const id = await this.sendGuildMedia(target, msg.chatId, mediaPath, passiveMsgId).catch(() => {
+          console.warn('[qq] Failed to send guild media')
+          return null
+        })
+        firstId ??= id
+      }
+      return firstId
+    } catch {
       console.error('[qq] Error sending guild message')
       return null
     }
   }
 
-  private async sendText(
-    target: QQTarget,
-    content: string,
-    passiveMsgId: string | undefined,
-    next?: () => number,
+  private async sendV2(
+    target: Extract<QQTarget, { kind: 'group' | 'c2c' }>, msg: OutboundMessage, postPart: QQPostPart,
   ): Promise<string | null> {
-    const headers = await this.authHeaders()
-    const path = target.kind === 'group'
-      ? `/v2/groups/${target.id}/messages`
-      : target.kind === 'c2c'
-      ? `/v2/users/${target.id}/messages`
-      : target.kind === 'channel'
-      ? `/channels/${target.id}/messages`
-      : `/dms/${target.id}/messages`
-    const isV2 = target.kind === 'group' || target.kind === 'c2c'
-
-    // V2 sends exactly one format; only guilds retain their legacy fallback.
-    if (this.markdown) {
-      const mdBody: Record<string, unknown> = { markdown: { content } }
-      if (isV2) {
-        mdBody.msg_type = MSG_TYPE_MARKDOWN
-        if (next) mdBody.msg_seq = next()
-      }
-      if (passiveMsgId) mdBody.msg_id = passiveMsgId
-
+    const path = target.kind === 'group' ? `/v2/groups/${target.id}/messages` : `/v2/users/${target.id}/messages`
+    let firstId: string | null = null
+    const send = async (body: Record<string, unknown>) => {
+      const headers = await this.authHeaders()
+      const id = await postPart(seq => this.postMessage(path, headers, seq === undefined
+        ? body : { ...body, msg_id: msg.replyTo, msg_seq: seq }), body.msg_type === MSG_TYPE_MEDIA)
+      confirmQQPart(msg)
+      firstId ??= id
+    }
+    if (msg.content.trim()) {
+      await send(this.markdown ? { msg_type: MSG_TYPE_MARKDOWN, markdown: { content: msg.content } }
+        : { msg_type: MSG_TYPE_TEXT, content: msg.content })
+    }
+    for (const mediaPath of msg.media ?? []) {
+      let fileInfo: string
       try {
-        return await this.postMessage(path, headers, mdBody)
+        const { filename, data, ext } = await readMediaFile(this.workspace, this.logicalSessionId(msg.chatId), mediaPath)
+        const uploaded = await this.uploadNamedMedia(target, await this.authHeaders(), filename, data, mediaFileType(ext))
+        if (typeof uploaded.file_info !== 'string' || !uploaded.file_info) throw new Error('Missing QQ file_info')
+        fileInfo = uploaded.file_info
       } catch (error) {
-        // No documented safe V2 formatting-only rejection is allowlisted.
-        // Never turn a quota, permission or ambiguous failure into a second send.
-        if (isV2 || (error instanceof QQDeliveryError && error.status === undefined)) throw error
+        // Even an uncertain upload cannot have posted this attachment to chat.
+        if (error instanceof QQDeliveryError && error.outcome === 'rejected') throw error
+        throw new QQDeliveryError('attachment', 'rejected')
+      }
+      await send({ msg_type: MSG_TYPE_MEDIA, media: { file_info: fileInfo } })
+    }
+    return firstId
+  }
+
+  private async sendGuildText(
+    target: QQTarget, content: string, passiveMsgId: string | undefined,
+  ): Promise<string> {
+    const headers = await this.authHeaders()
+    const path = target.kind === 'channel' ? `/channels/${target.id}/messages` : `/dms/${target.id}/messages`
+    const reply = passiveMsgId ? { msg_id: passiveMsgId } : {}
+    if (this.markdown) {
+      try {
+        return await this.postMessage(path, headers, { markdown: { content }, ...reply })
+      } catch (error) {
+        if (error instanceof QQDeliveryError && error.status === undefined) throw error
         console.warn('[qq] Guild Markdown send rejected, falling back to plain text')
       }
     }
-
-    const body: Record<string, unknown> = { content }
-    if (isV2) {
-      body.msg_type = MSG_TYPE_TEXT
-      if (next) body.msg_seq = next()
-    }
-    if (passiveMsgId) body.msg_id = passiveMsgId
-    return this.postMessage(path, headers, body)
+    return this.postMessage(path, headers, { content, ...reply })
   }
 
   private async postMessage(
@@ -458,56 +446,18 @@ export class QQChannel extends AbstractChannel {
       throw await qqResponseError(res)
     }
     const data: unknown = await res.json().catch(() => undefined)
-    if (!data || typeof data !== 'object' || !('id' in data) || typeof data.id !== 'string' || !data.id) {
-      throw new QQDeliveryError('unknown', 'unknown', res.status)
+    if (!data || typeof data !== 'object' || !('id' in data) || typeof data.id !== 'string' || !data.id.trim()
+      || ('err_code' in data && data.err_code !== 0 && data.err_code !== '0')
+      || ('code' in data && data.code !== 0 && data.code !== '0')) {
+      throw qqBodyError(res.status, data)
     }
     return data.id
   }
 
-  /**
-   * Send a media attachment.
-   *
-   * Group / C2C: upload rich media to obtain a `file_info`, then send a
-   * media message (msg_type 7). Guild channels: send via multipart form.
-   */
-  private async sendMedia(
-    target: QQTarget,
-    chatId: string,
-    mediaPath: string,
-    passiveMsgId: string | undefined,
-    next?: () => number,
+  private async sendGuildMedia(
+    target: QQTarget, chatId: string, mediaPath: string, passiveMsgId: string | undefined,
   ): Promise<string | null> {
-    const { filename, data, ext } = await readMediaFile(
-      this.workspace,
-      this.logicalSessionId(chatId),
-      mediaPath,
-    )
-
-    if (target.kind === 'group' || target.kind === 'c2c') {
-      const fileType = mediaFileType(ext)
-      const headers = await this.authHeaders()
-      const uploaded = await this.uploadNamedMedia(
-        target,
-        headers,
-        filename,
-        data,
-        fileType,
-      )
-      if (typeof uploaded.file_info !== 'string' || !uploaded.file_info) {
-        throw new Error('QQ media upload response missing file_info')
-      }
-
-      const sendPath = target.kind === 'group'
-        ? `/v2/groups/${target.id}/messages`
-        : `/v2/users/${target.id}/messages`
-      const body: Record<string, unknown> = {
-        msg_type: MSG_TYPE_MEDIA,
-        media: { file_info: uploaded.file_info },
-      }
-      if (next) body.msg_seq = next()
-      if (passiveMsgId) body.msg_id = passiveMsgId
-      return this.postMessage(sendPath, headers, body)
-    }
+    const { filename, data } = await readMediaFile(this.workspace, this.logicalSessionId(chatId), mediaPath)
 
     // Guild channel / direct message: multipart upload
     const token = await this.getAccessToken()
@@ -958,14 +908,14 @@ export class QQChannel extends AbstractChannel {
     const { content, media, displayMetadata } = await this.downloadAttachments(data, chatId, ((data.content as string) ?? '').trim())
     if (!content && !media) return
 
+    const silent = triggerMode === 'mention' && !mentionsBot
     await this.passiveReplies.admit(chatId, msgId, data.timestamp, () => this.handleIncoming(senderId, chatId, content, msgId, {
       platformMessageId: msgId,
       isGroup: true,
       ...(typeof data.group_name === 'string' ? { chatName: data.group_name } : {}),
       ...(typeof author?.username === 'string' ? { senderName: author.username } : {}),
-      displayMetadata,
-      silent: triggerMode === 'mention' && !mentionsBot,
-    }, media))
+      displayMetadata, silent,
+    }, media), silent)
     this.rememberIncoming(chatId, data, content, media, displayMetadata)
     })
   }

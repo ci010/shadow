@@ -5,7 +5,8 @@ export const qqDeliveryMessages = {
   quota: 'The reply limit for this QQ message was reached.',
   duplicate: 'QQ rejected a duplicate reply.',
   rate: 'QQ rate-limited this reply.',
-  permission: 'QQ denied permission to send this reply.',
+  permission: 'QQ denied delivery. Check whether this chat allows proactive messages from the bot.',
+  attachment: 'QQ attachment preparation failed. This and subsequent attachments were not sent.',
   unknown: 'QQ delivery could not be confirmed. Check QQ before retrying.',
 } as const
 

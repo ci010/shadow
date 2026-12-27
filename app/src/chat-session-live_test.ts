@@ -488,15 +488,15 @@ test('admin uses the ordinary writable chat and live-discovered topics navigate 
   assert.equal(f.requests.some(request => /chat-admin$/.test(request.path)), false)
 })
 
-test('legacy host video events stay in raw history but not in chat snapshots or live rows', async t => {
+for (const kind of ['native-video', 'qq-delivery']) test(`host ${kind} events stay in raw history but not in chat snapshots or live rows`, async t => {
   const f = fixture(t, false, true)
   const state = f.mount('a').state()
-  const tag = '<event type="runtime-context-native-video" source="runtime-context" event-id="12345678-1234-4123-8123-123456789abc" />'
+  const tag = `<event type="runtime-context-${kind}" source="runtime-context" event-id="12345678-1234-4123-8123-123456789abc" />`
   const parts = (text: string) => [{ type: 'text', text }, { type: 'text', text: 'video receipt' }]
   const legacy = { role: 'user', name: 'runtime-context', content: parts(tag) }
   const visible = [
     { ...legacy, name: 'human' }, { ...legacy, content: `${tag}quoted` },
-    ...[`${tag}quoted`, tag.replace('native-video', 'provider-failure'), tag.replace('12345678', 'bad'),
+    ...[`${tag}quoted`, tag.replace(kind, 'provider-failure'), tag.replace('12345678', 'bad'),
       tag.replace('source="runtime-context"', 'source="other"')].map(text => ({ ...legacy, content: parts(text) })),
     { role: 'user', content: parts('<sender id="human" />').concat(parts(tag)) },
   ]
