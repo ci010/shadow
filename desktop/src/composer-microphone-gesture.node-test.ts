@@ -11,7 +11,7 @@ function host() {
   const listeners = new Map<string, Set<(event: any) => void>>()
   class Element {
     disabled = false
-    dataset = { talkPreference: 'shadow.audio.talkShortcut:fixture' }
+    dataset = { talkMouse: '', talkPreference: 'shadow.audio.talkShortcut:fixture' }
     shortcut = 'Control+Shift'
     stored: string | null = null
     getAttribute() { return this.shortcut }
@@ -92,4 +92,29 @@ test('custom approval requires a trusted exact shortcut matching both storage an
   h.event('keydown', { key: 'm', shiftKey: false, altKey: true }); assert.equal(h.observed.consume(), true)
   h.disable(); h.event('keydown', { key: 'm', shiftKey: false, altKey: true }); assert.equal(h.observed.consume(), false)
   h.observed.dispose()
+})
+
+test('only trusted bound side presses in an active composer approve one bounded microphone request', async () => {
+  for (const button of [3, 4]) {
+    const h = host()
+    const down = (extra = {}) => h.event('mousedown', { button, ...extra })
+    h.button.stored = `Mouse${button + 1}`
+    down(); assert.equal(h.observed.consume(), false)
+    h.button.dataset.talkMouse = h.button.stored
+    for (const extra of [{ isTrusted: false }, { defaultPrevented: true }, { button: 7 - button }, { button: 0 }, { button: 2 }]) {
+      down(extra); assert.equal(h.observed.consume(), false)
+    }
+    h.event('pointerdown', { button }); assert.equal(h.observed.consume(), false)
+    down(); h.event('mouseup', { button }); assert.equal(h.observed.consume(), false)
+    down(); h.time(1100); assert.equal(h.observed.consume(), false)
+    const api = createMediaCaptureApi({ invoke: async () => ({ expiresAt: 66100 }) }, () => false, h.observed.consume)
+    down(); await api.armComposerMicrophone!(mic)
+    await assert.rejects(api.armComposerMicrophone!(mic), /trusted composer gesture/)
+    down(); h.button.stored = ''; assert.equal(h.observed.consume(), false)
+    down(); assert.equal(h.observed.consume(), false)
+    h.button.stored = h.button.dataset.talkMouse
+    down(); h.disable(); assert.equal(h.observed.consume(), false)
+    down(); assert.equal(h.observed.consume(), false)
+    h.observed.dispose()
+  }
 })

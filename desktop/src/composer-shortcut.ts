@@ -1,10 +1,19 @@
 /** Pure shortcut policy shared by the renderer and the isolated preload.
- * Persist canonical aria-keyshortcuts names, not arbitrary event predicates. */
+ * Keyboard bindings use aria-keyshortcuts names. Mouse bindings never go in ARIA key metadata. */
+export function sideShortcut(button: number) {
+  return button === 3 ? 'Mouse4' : button === 4 ? 'Mouse5' : ''
+}
+
+export function isSideShortcut(value: string): value is 'Mouse4' | 'Mouse5' {
+  return value === 'Mouse4' || value === 'Mouse5'
+}
+
 export const DEFAULT_TALK_SHORTCUT = 'Control+Shift'
 const modifiers = ['Control', 'Alt', 'Shift', 'Meta']
 const functionKey = /^F(?:8|9|1[3-9]|2[0-4])$/
 
 export function validTalkShortcut(value: string): boolean {
+  if (isSideShortcut(value)) return true
   if (!value || value.startsWith('+')) return false
   const parts = value.split('+')
   const primary = modifiers.includes(parts.at(-1)!) ? undefined : parts.pop()!

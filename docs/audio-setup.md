@@ -12,7 +12,19 @@ Another key cancels the hold. Repeats and IME composition do not arm it. Losing
 window focus cancels recording. This is not an OS-global microphone hook.
 
 In **App settings → Audio input**, select the Project, choose **Record shortcut**,
-then press and release a combination. Use at least two modifiers (e.g. Ctrl+Alt),
+then press and release a mouse side button (**Mouse 4** or **Mouse 5**, DOM
+button 3 or 4) or a keyboard combination. Recording the binding does not start
+the microphone. In a focused window with an active chat, hold the bound side
+button for 300 ms and release it to transcribe. Escape, switching chats or
+losing focus cancels the hold. Shadow cancels the mouse press, release and
+auxiliary click during binding and for the bound button in chat, leaving the
+other button alone. Some browsers, mouse drivers and OS navigation commands
+intercept Back/Forward before the page can cancel it or never deliver mouse
+events. Electron does not map `app-command` to history navigation in Shadow.
+If the button still navigates or cannot be recorded, check the mouse software
+or choose a keyboard shortcut instead.
+
+For keyboard shortcuts use at least two modifiers (e.g. Ctrl+Alt),
 a supported modified key (e.g. Ctrl+Alt+M), or F8, F9 or F13–F24. Plain typing
 keys and common editing and navigation shortcuts are rejected. Operating systems
 and browsers may intercept additional combinations; choose another if needed.

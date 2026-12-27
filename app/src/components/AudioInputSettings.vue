@@ -22,7 +22,7 @@
           <button v-if="shortcut !== DEFAULT_TALK_SHORTCUT" type="button" @click="setShortcut(DEFAULT_TALK_SHORTCUT)">{{ t('Restore default') }}</button>
         </template>
       </div>
-      <p v-if="listening" role="status">{{ t('Press and release a shortcut, such as F8 or Ctrl+Alt+M. Esc cancels.') }}</p>
+      <p v-if="listening" role="status">{{ t('Press and release Mouse 4 or Mouse 5, or a keyboard shortcut such as F8 or Ctrl+Alt+M. Esc cancels.') }}</p>
       <p v-if="invalid" role="alert">{{ t('Unsupported or reserved shortcut. Try F8 or Ctrl+Alt+M.') }}</p>
       <label><input type="checkbox" :checked="enabled" @change="toggle" />{{ t('Send final text automatically in this Project') }}</label>
       <p>{{ enabled ? t('Busy chat or existing draft? Text stays in the composer.') : t('Review and edit the transcript before sending.') }}</p>
@@ -40,7 +40,7 @@
 import { computed, ref, watch } from 'vue'
 import UiSelect from './UiSelect.vue'
 import { projectBase } from '../api-url.ts'
-import { useAudioAutoSend, useTalkShortcut, recordingShortcut } from '../audio-preference.ts'
+import { useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
 import { DEFAULT_TALK_SHORTCUT, talkChord, talkKey, validTalkShortcut } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import type { AudioStatus } from '../audio-input.ts'
@@ -60,6 +60,13 @@ function setShortcut(value: string) {
   listening.value = false
   saveFailed.value = !saveShortcut(value)
 }
+let sideCandidate = ''
+useSideHold(() => listening.value, binding => {
+  sideCandidate = binding
+  invalid.value = false
+}, binding => {
+  if (listening.value && sideCandidate === binding) setShortcut(binding)
+}, () => { listening.value = false })
 watch(base, () => { listening.value = false }, { flush: 'sync' })
 watch(listening, (active, _, cleanup) => {
   if (!active) return
@@ -72,7 +79,7 @@ watch(listening, (active, _, cleanup) => {
     if (event.isComposing || event.keyCode === 229) { cancel(); return }
     event.preventDefault()
     if (event.key === 'Escape') { cancel(); return }
-    if (event.repeat) return
+    if (event.repeat || sideCandidate) return
     if (event.type === 'keydown') {
       const next = talkChord(event)
       // Don't turn an unsupported chord into a modifier-only shortcut on release.
@@ -88,6 +95,7 @@ watch(listening, (active, _, cleanup) => {
   host.addEventListener('keyup', capture, { capture: true })
   host.addEventListener('blur', cancel)
   cleanup(() => {
+    sideCandidate = ''
     recordingShortcut.value = false
     invalid.value = false
     host.removeEventListener('keydown', capture, { capture: true })

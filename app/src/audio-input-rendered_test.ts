@@ -113,7 +113,7 @@ function environment(t: TestContext) {
     '../audio-input': { ...actual, prepareMicrophone: () => { reservations++; return { cancel() { releasedReservations++ } } }, recordMicrophone: (_signal: unknown, _options: unknown, prepared: unknown) => { if (prepared) claimedReservations++; starts++; return pending ? new Promise(resolve => { resolveCapture = resolve }) : Promise.resolve(recording()) } },
   })
   t.after(() => Object.assign(globalThis, { window: originalWindow, document: originalDocument, fetch: originalFetch }))
-  function event(type: string, values: Record<string, unknown> = {}) { const e = new Event(type); Object.assign(e, values); win.dispatchEvent(e) }
+  function event(type: string, values: Record<string, unknown> = {}) { const e = new Event(type, { cancelable: true }); Object.assign(e, values); win.dispatchEvent(e); return e.defaultPrevented }
   function key(type: string, key: string, values: Record<string, unknown> = {}) { event(type, { key, ctrlKey: true, shiftKey: true, ...values }) }
   const wait = async () => { await new Promise(resolve => setTimeout(resolve, 330)); await settle() }
   async function waitForStatusReads(count: number) {
@@ -480,4 +480,48 @@ test('storage changes cancel keyboard capture but do not interrupt a pointer rec
   assert.equal(e.view.button().props['aria-keyshortcuts'], undefined)
   assert.equal(e.stats().cancels, 1)
   await e.view.button().click(); await settle(); assert.equal(e.stats().uploads, 1)
+})
+
+
+test('side buttons bind on release without recording; only the active binding owns navigation and capture', async t => {
+  const e = environment(t); await settle()
+  e.view.state.apiBase = 'http://localhost/projects/a/'
+  const settings = mount(t, 'AudioInputSettings.vue', { apiBase: 'http://localhost', projects: [{ id: 'a', name: 'A' }], currentProjectId: 'a' })
+  await settle()
+  const key = 'shadow.audio.talkShortcut:http://localhost/projects/a'
+  const mouse = (type: string, button: number) => e.event(type, { button })
+  for (const button of [3, 4, 4]) {
+    settings.button('Record shortcut').click(); await nextTick()
+    assert.equal(e.view.button().props['data-keyboard-active'], false)
+    assert.equal(mouse('mousedown', button), true); await e.wait()
+    assert.equal(mouse('mouseup', button), true); await nextTick()
+    assert.equal(mouse('auxclick', button), true)
+    assert.equal(window.localStorage.getItem(key), `Mouse${button + 1}`)
+    assert.equal(e.view.button().props['data-talk-mouse'], `Mouse${button + 1}`)
+    assert.equal(e.view.button().props['aria-keyshortcuts'], undefined)
+    assert.match(String(e.view.button().props['aria-label']), new RegExp(`Mouse ${button + 1}`))
+  }
+  settings.button('Record shortcut').click(); await nextTick()
+  mouse('mousedown', 3); e.event('keydown', { key: 'Escape' }); mouse('mouseup', 3); await nextTick()
+  assert.equal(window.localStorage.getItem(key), 'Mouse5')
+  for (const button of [0, 1, 2, 3]) {
+    for (const type of ['mousedown', 'mouseup', 'auxclick']) assert.equal(mouse(type, button), false)
+  }
+  e.doc.hasFocus = () => false; assert.equal(mouse('mousedown', 4), false); e.doc.hasFocus = () => true
+  e.view.state.keyboardActive = false; await nextTick(); assert.equal(mouse('mousedown', 4), false)
+  e.view.state.keyboardActive = true; await nextTick(); assert.equal(e.stats().reservations, 0)
+  mouse('mousedown', 4); mouse('mouseup', 4); assert.equal(e.stats().releasedReservations, 1)
+  assert.equal(mouse('mousedown', 4), true); await e.wait(); assert.equal(e.stats().starts, 1)
+  assert.equal(mouse('mouseup', 3), false); assert.equal(e.stats().stops, 0)
+  assert.equal(mouse('mouseup', 4), true); await settle(); assert.equal(e.stats().uploads, 1)
+  for (const interrupt of ['Escape', 'blur', 'switch']) {
+    mouse('mousedown', 4); await e.wait()
+    if (interrupt === 'switch') e.view.state.draftKey = 'other'
+    else if (interrupt === 'Escape') e.event('keydown', { key: 'Escape' })
+    else e.event('blur')
+    await nextTick(); mouse('mouseup', 4)
+  }
+  assert.equal(e.stats().cancels, 3); assert.equal(e.stats().uploads, 1)
+  settings.button('Disable').click(); await nextTick(); assert.equal(mouse('mousedown', 4), false)
+  settings.button('Restore default').click(); await nextTick(); assert.equal(e.view.button().props['aria-keyshortcuts'], 'Control+Shift')
 })

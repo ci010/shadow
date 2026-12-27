@@ -5,7 +5,9 @@
         :data-keyboard-active="!!shortcut && !recordingShortcut && visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord"
         :data-talk-preference="preferenceKey"
         :disabled="disabled || phase === 'processing'" :aria-disabled="disabled || loading || phase === 'processing'"
-        :aria-busy="loading || phase === 'processing'" :aria-label="actionLabel" :aria-keyshortcuts="shortcut || undefined"
+        :aria-busy="loading || phase === 'processing'" :aria-label="mouse && phase === 'idle' ? `${actionLabel}. ${hint}` : actionLabel"
+        :aria-keyshortcuts="mouse ? undefined : shortcut || undefined"
+        :data-talk-mouse="mouse"
         @click="click" @pointerdown="pointerDown" @pointermove="pointerMove" @contextmenu.prevent>
         <span v-if="canRecord && autoSend" class="audio-auto-send i-lucide-send" aria-hidden="true" />
         <span class="audio-mic-indicator" :class="`audio-mic-${phase}`" :data-audio-phase="phase" :style="{ '--audio-level': level }" aria-hidden="true"><span class="i-lucide-mic w-5 h-5" /></span>
@@ -30,7 +32,7 @@
 </template>
 <script setup lang="ts">
 import HoverInfo from './HoverInfo.vue'
-import { useAudioAutoSend, useTalkShortcut, recordingShortcut } from '../audio-preference.ts'
+import { useAudioAutoSend, useTalkShortcut, useSideHold, recordingShortcut } from '../audio-preference.ts'
 import { talkChord, talkKey } from '../../../desktop/src/composer-shortcut.ts'
 import { audioStatusResource } from '../audio-status-resource.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
@@ -54,7 +56,7 @@ const phase = ref<'idle' | 'acquiring' | 'recording' | 'processing'>('idle')
 const entry = computed(() => status.value ? audioEntry(status.value) : 'setup')
 const canRecord = computed(() => entry.value !== 'setup')
 const setupHint = computed(() => t('Set up transcription in App settings → Audio input.'))
-const { shortcut, instructions, key: preferenceKey } = useTalkShortcut(() => props.apiBase)
+const { shortcut, mouse, instructions, key: preferenceKey } = useTalkShortcut(() => props.apiBase)
 const hint = computed(() => {
   if (loading.value) return t('Checking Project audio status…')
   if (!canRecord.value) return setupHint.value
@@ -82,7 +84,7 @@ let capture: Awaited<ReturnType<typeof recordMicrophone>> | undefined
 let generation = 0, controller: AbortController | undefined, limit: ReturnType<typeof setTimeout> | undefined
 let arm: ReturnType<typeof setTimeout> | undefined, hold: ReturnType<typeof setTimeout> | undefined
 let preparation: MicrophonePreparation | undefined
-let owner: 'click' | 'pointer' | 'keyboard' | undefined, pendingStop = false, suppressClick = false, active = true, blockedChord = false
+let owner: 'click' | 'pointer' | 'keyboard' | 'side' | undefined, pendingStop = false, suppressClick = false, active = true, blockedChord = false
 let pointerId: number | undefined, clickReset: ReturnType<typeof setTimeout> | undefined
 function cancel() {
   touchY = undefined; swipeCancel.value = false
@@ -221,12 +223,30 @@ function pointerUp(e: PointerEvent) {
   // has no click, so do not swallow the user's next independent activation.
   clearTimeout(clickReset); clickReset = setTimeout(() => { clickReset = undefined; suppressClick = false }, 0)
 }
+function armShortcut(kind: 'keyboard' | 'side') {
+  arm = setTimeout(() => {
+    arm = undefined
+    if (!document.hasFocus() || document.hidden) { cancel(); return }
+    void start(kind)
+  }, 300)
+}
+useSideHold(binding => active && props.visible && props.keyboardActive && !recordingShortcut.value && mouse.value === binding,
+  () => {
+    if (props.disabled || phase.value !== 'idle' || arm || hold || loading.value || !canRecord.value || !reserve()) return
+    armShortcut('side')
+  },
+  binding => {
+    if (binding !== mouse.value) return
+    if (arm) cancel()
+    else if (owner === 'side') void stop()
+  },
+  () => { if (owner === 'side' || (mouse.value && arm)) cancel() })
 function keyDown(e: KeyboardEvent) {
   if (!active || props.visible === false || props.keyboardActive === false || typeof document === 'undefined' || !document.hasFocus() || document.hidden) return
   if (recordingShortcut.value) return
   if (e.key === 'Escape') { cancel(); return }
   const binding = shortcut.value
-  if (!binding) return
+  if (!binding || mouse.value) return
   const chord = talkChord(e)
   if (e.defaultPrevented || !chord || !chord.split('+').every(key => binding.split('+').includes(key))) {
     if (arm || owner === 'keyboard') cancel()
@@ -241,11 +261,7 @@ function keyDown(e: KeyboardEvent) {
   if (props.disabled || phase.value !== 'idle' || arm || hold || loading.value || !canRecord.value) return
   if (!reserve()) return
   e.preventDefault()
-  arm = setTimeout(() => {
-    arm = undefined
-    if (!document.hasFocus() || document.hidden) { cancel(); return }
-    void start('keyboard')
-  }, 300)
+  armShortcut('keyboard')
 }
 function keyUp(e: KeyboardEvent) {
   blockedChord = false
@@ -255,12 +271,16 @@ function keyUp(e: KeyboardEvent) {
 }
 watch([shortcut, recordingShortcut], () => {
   blockedChord = false
-  if (arm || owner === 'keyboard') cancel()
+  if (arm || owner === 'keyboard' || owner === 'side') cancel()
 }, { flush: 'sync' })
 function visibility() { if (document.hidden) cancel() }
 // Observe conflicts and releases even if an editor or shortcut handler stops
 // propagation. Only the bubble listener may start a new hold.
 function interruptHold(e: Event) {
+  if (mouse.value) {
+    if ((arm || owner === 'side') && (e as KeyboardEvent).key === 'Escape') cancel()
+    return
+  }
   if (!arm && owner !== 'keyboard') return
   if (e.type === 'compositionstart' || talkChord(e as KeyboardEvent) !== shortcut.value) cancel()
 }
@@ -298,7 +318,7 @@ watch(status, value => {
 }, { flush: 'sync' })
 watch(() => props.disabled, value => { if (value) cancel() })
 watch(() => props.visible, value => { if (!value) { cancel(); releaseCapability() } else activateCapability() })
-watch(() => props.keyboardActive, value => { if (value === false && (owner === 'keyboard' || arm)) cancel() })
+watch(() => props.keyboardActive, value => { if (value === false && (owner === 'keyboard' || owner === 'side' || arm)) cancel() })
 </script>
 <style scoped>
 .audio-input { display: flex; align-items: center; gap: 4px; position: relative; font-size: 12px; }
