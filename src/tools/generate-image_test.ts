@@ -154,3 +154,83 @@ test('copilot image responses sanitize failures and never retry', async () => {
       /Charges may have occurred/.test(error.message) && !error.message.includes('copilot-secret'))
   assert.equal(calls, 1)
 })
+
+const idleMs = 15 * 60_000
+const flushReads = () => new Promise<void>(resolve => setImmediate(resolve))
+const sanitizedFailure = (reason: string) => (error: unknown) => {
+  assert.ok(error instanceof ToolOutcomeUnknownError)
+  assert.match(error.message, new RegExp(`\\b${reason}\\b`))
+  assert.match(error.message, /Charges may have occurred/)
+  assert.doesNotMatch(error.message, /fixture-secret|private-prompt|remote-payload/)
+  return true
+}
+
+test('image request times out after exactly 15 minutes without headers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let request!: AbortSignal
+  const result = generateOpenRouterImage('fixture-secret', args.model, 'private-prompt', new AbortController().signal,
+    (_url, init) => new Promise<Response>((_, reject) => {
+      request = init!.signal!
+      request.addEventListener('abort', () => reject(new Error('remote-payload')), { once: true })
+    }))
+  const failure = assert.rejects(result, sanitizedFailure('idle_timeout'))
+  await flushReads()
+  t.mock.timers.tick(idleMs - 1)
+  assert.equal(request.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(request.aborted, true)
+  await failure
+})
+
+test('headers and nonempty chunks each restart the image idle timer beyond 15 minutes total', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({ start(controller) { body = controller } })
+  const result = generateCopilotImage('https://api.githubcopilot.com', 'fixture-secret', DEFAULT_COPILOT_IMAGE_MODEL,
+    args.prompt, new AbortController().signal, () => new Promise<Response>(resolve => {
+      setTimeout(() => resolve(new Response(stream)), idleMs - 1)
+    }))
+  await flushReads()
+  t.mock.timers.tick(idleMs - 1)
+  await flushReads()
+  for (const chunk of ['{"data":[', `{"b64_json":"${png}"}]}`]) {
+    t.mock.timers.tick(idleMs - 1)
+    body.enqueue(new TextEncoder().encode(chunk))
+    await flushReads()
+  }
+  body.close()
+  assert.equal((await result).image_url.url, `data:image/png;base64,${png}`)
+})
+
+test('image response errors distinguish invalid JSON, base64 and size without leaking payloads', async () => {
+  for (const [reason, reply] of [
+    ['invalid_json', new Response('remote-payload')],
+    ['invalid_base64', Response.json({ data: [{ b64_json: 'remote-payload!' }] })],
+    ['response_too_large', new Response('remote-payload', { headers: { 'content-length': '8388608' } })],
+  ] as const) {
+    await assert.rejects(generateOpenRouterImage('fixture-secret', args.model, 'private-prompt',
+      new AbortController().signal, async () => reply), sanitizedFailure(reason))
+  }
+})
+
+test('a stalled HTTP 200 body times out even if it sends empty chunks', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const log = t.mock.method(console, 'info', () => {})
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({ start(controller) { body = controller } })
+  const result = generateCopilotImage('https://api.githubcopilot.com', 'fixture-secret', DEFAULT_COPILOT_IMAGE_MODEL,
+    'private-prompt', new AbortController().signal, async () => new Response(stream))
+  const failure = assert.rejects(result, sanitizedFailure('idle_timeout'))
+  await flushReads()
+  body.enqueue(new TextEncoder().encode('remote-payload'))
+  await flushReads()
+  t.mock.timers.tick(idleMs - 1)
+  body.enqueue(new Uint8Array())
+  await flushReads()
+  t.mock.timers.tick(1)
+  await failure
+  const summary = log.mock.calls.map(call => call.arguments.join(' ')).join('\n')
+  assert.match(summary, /idle_timeout/)
+  assert.match(summary, /"responseBytes":14/)
+  assert.doesNotMatch(summary, /fixture-secret|private-prompt|remote-payload/)
+})

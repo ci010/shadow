@@ -110,9 +110,14 @@ result (maximum 5 MiB and 25 million pixels). The image is stored in conversatio
 history and can be passed to the chat model through the normal tool-result path;
 no workspace file is created. Custom provider endpoints, reference
 images, SVG, URL-only outputs, and chat-completions image modalities are not
-supported. The OpenRouter request times out after 120 seconds and never retries
-an ambiguous failure automatically: check for charges before approving another
-attempt.
+supported. For both OpenRouter and GitHub Copilot, the image request has no fixed
+total deadline. Shadow cancels after 15 minutes without progress, counting from
+request start, response headers or the last nonempty response chunk. A provider
+that generates silently can still hit this limit. User cancellation remains active.
+`[image-generation]` logs report provider, HTTP status when available, header and
+total elapsed milliseconds, received bytes, stage and outcome without the prompt,
+credentials or image content. Ambiguous failures are never retried automatically:
+check for charges before approving another attempt.
 
 ## Copilot isolation
 
