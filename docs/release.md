@@ -1,5 +1,22 @@
 # Desktop release verification
 
+## Desktop update notifications
+
+Before building, bump `desktop/package.json` to the intended stable `X.Y.Z`.
+Publish a public GitHub Release in `ci010/shadow` tagged `vX.Y.Z` or `X.Y.Z`.
+Attach the unrenamed `Shadow-X.Y.Z-` artifacts with suffix `win-x64.exe`,
+`mac-arm64.zip`, `mac-x64.zip` or `linux-x64.tar.gz`. CI artifacts alone do
+not publish a release. The client picks the highest newer stable version with
+an uploaded matching asset among the 30 most recent releases. Drafts and
+prereleases are ignored. Only builds containing this checker can prompt.
+
+Packaged interactive desktop launches check asynchronously after window load;
+the tray also offers **检查更新**. Managed deployments, release IPC smoke runs
+and development skip checks. Automatic failures are silent. On confirmation
+the default browser downloads the matching package from GitHub; quit from the
+tray before installing or replacing the app manually. This is not unattended
+installation: macOS builds are ad-hoc signed and Linux ships a tarball.
+
 ## Install a local Windows build
 
 On Windows x64, run from the repository root:

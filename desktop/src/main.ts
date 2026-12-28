@@ -1,3 +1,4 @@
+import { createDesktopUpdates } from './desktop-updates.js'
 import { installPresence } from './presence.js'
 import { existsSync, mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -529,7 +530,21 @@ async function start(): Promise<void> {
     return window
   }
   mainTray = new Tray(createTrayImage(desktopTrayIconPath(app.isPackaged), nativeImage))
+  const updates = app.isPackaged && !managedDeployment && process.env.SHADOW_DESKTOP_RELEASE_IPC !== '1'
+    ? createDesktopUpdates({
+      current: app.getVersion(), platform: process.platform, arch: process.arch,
+      fetch: (url, options) => session.defaultSession.fetch(url, options),
+      visible: () => !!mainWindow?.isVisible() && !mainWindow.isMinimized(),
+      prompt: async options => {
+        const result = mainWindow?.isVisible()
+          ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options)
+        return result.response
+      },
+      open: url => shell.openExternal(url),
+    }) : undefined
+  if (updates) app.once('before-quit', updates.dispose)
   const disposeTray = installTrayMenu(mainTray, Menu, {
+    ...(updates ? { checkUpdates: () => { void updates.check(true) } } : {}),
     show: showMainWindow,
     release: () => mainWindow?.destroy(),
     openDevTools: () => mainWindow?.webContents.openDevTools({ mode: 'detach' }),
@@ -548,6 +563,7 @@ async function start(): Promise<void> {
     if (!initialWindow.window.isDestroyed()) throw error
   })
   if (initialApp) requestTaskApp(initialApp)
+  else void updates?.check()
   for (const identity of pendingTaskApps.splice(0)) requestTaskApp(identity)
   if (app.isPackaged && process.env.SHADOW_DESKTOP_RELEASE_IPC === '1' && process.connected) {
     const manifest: unknown = JSON.parse(await readFile(join(process.resourcesPath, 'release-manifest.v1.json'), 'utf8'))

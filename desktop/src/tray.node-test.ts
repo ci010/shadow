@@ -4,10 +4,11 @@ import test from 'node:test'
 import type { Menu, MenuItemConstructorOptions } from 'electron'
 import { installTrayMenu } from './tray.js'
 
-function fixture(development = false, backend = false, developmentGate = development) {
+function fixture(development = false, backend = false, developmentGate = development, updates = false) {
   const calls: string[] = []
   let windowOpen = true
   const actions = {
+    ...(updates ? { checkUpdates: () => calls.push('updates') } : {}),
     show() {
       if (!windowOpen) { windowOpen = true; calls.push('create-window') }
       calls.push('show')
@@ -81,4 +82,11 @@ test('development backend and full restart call distinct callbacks', () => {
   click(3); click(4); dispose(); click(3); click(4)
   assert.deepEqual(calls, ['restart-backend', 'restart', 'destroy-tray'])
   assert.equal(fixture(false, true, false).template.some(item => item.label?.includes('（开发）')), false)
+})
+
+test('update action is optional and disabled after disposal', () => {
+  const { template, click, calls, dispose } = fixture(false, false, false, true)
+  assert.equal(template[3]?.label, '检查更新')
+  click(3); dispose(); click(3)
+  assert.deepEqual(calls, ['updates', 'destroy-tray'])
 })

@@ -23,6 +23,7 @@ interface TrayActions {
   show(): void
   release(): void
   openDevTools(): void
+  checkUpdates?(): void
 }
 
 export function installTrayMenu(
@@ -50,6 +51,7 @@ export function installTrayMenu(
     },
     ...(development && restartBackend ? [{ label: '重启后端（开发）', click: () => { if (!disposed) restartBackend() } }] : []),
     ...(restart ? [{ label: '重启 Shadow（开发）', click: () => { if (!disposed) restart() } }] : []),
+    ...(actions.checkUpdates ? [{ label: '检查更新', click: () => { if (!disposed) actions.checkUpdates?.() } }] : []),
     { type: 'separator' },
     { label: '退出', click: () => { if (!disposed) quit() } },
   ]))
