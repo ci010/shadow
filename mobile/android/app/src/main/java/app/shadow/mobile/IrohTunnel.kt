@@ -3,6 +3,9 @@ package app.shadow.mobile
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
+import android.util.Log
+import kotlinx.coroutines.channels.Channel
 import computer.iroh.*
 import java.io.InputStream
 import java.net.InetAddress
@@ -17,7 +20,7 @@ private val phoneAlpn = "shadow/phone/1".toByteArray()
 private const val CHUNK = 32 * 1024
 
 internal class IrohTunnel private constructor(
-    private val endpoint: Endpoint,
+    private var endpoint: Endpoint,
     private val network: ConnectivityManager,
     @Volatile private var target: IrohTarget
 ) {
@@ -33,32 +36,39 @@ internal class IrohTunnel private constructor(
     @Volatile private var connection: Connection? = null
     private var watcher: WatchHandle? = null
     private var lastDiscovery = -2_000L
+    private val recovery = IrohRecovery()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val inspect = Channel<Unit>(Channel.CONFLATED)
+    @Volatile var health = RelayHealth.NONE
+        private set
+    @Volatile var rebuilds = 0
+        private set
     private val changes = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = changed()
-        override fun onLost(network: Network) = changed()
-        private fun changed() {
-            scope.launch { runCatching { endpoint.networkChange() } }
-        }
+        override fun onAvailable(network: Network) = recheck()
+        override fun onLost(network: Network) = recheck()
     }
 
+    fun recheck() { wake.trySend(Unit) }
+
     companion object {
+        private suspend fun bind(relay: String?, key: () -> ByteArray): Endpoint = EndpointBuilder().use { builder ->
+            builder.applyMinimal()
+            builder.alpns(emptyList())
+            builder.minRelayProtocolVersion(RelayProtocolVersion.V3)
+            RelayMap.empty().use { map ->
+                relay?.let { map.insert(RelayConfig(it, 7842u)) }
+                RelayMode.custom(map).use { builder.relayMode(it) }
+            }
+            val seed = key()
+            try { builder.secretKey(seed) } finally { seed.fill(0) }
+            builder.bind()
+        }
+
         suspend fun start(context: Context, target: IrohTarget, create: Boolean): IrohTunnel {
             IrohAndroid.installAndroidContext(context)
             // Parse the pinned key before creating a persistent identity.
             EndpointId.fromString(target.id).close()
-            val endpoint = EndpointBuilder().use { builder ->
-                builder.applyMinimal()
-                builder.alpns(emptyList())
-                builder.minRelayProtocolVersion(RelayProtocolVersion.V3)
-                // An empty custom map also allows insertRelay on a LAN-only endpoint.
-                RelayMap.empty().use { map ->
-                    target.relay?.let { map.insert(RelayConfig(it, 7842u)) }
-                    RelayMode.custom(map).use { builder.relayMode(it) }
-                }
-                val seed = IrohIdentity.load(context, create)
-                try { builder.secretKey(seed) } finally { seed.fill(0) }
-                builder.bind()
-            }
+            val endpoint = bind(target.relay) { IrohIdentity.load(context, create) }
             val tunnel = try {
                 IrohTunnel(endpoint, checkNotNull(context.getSystemService(ConnectivityManager::class.java)), target)
             } catch (e: Throwable) {
@@ -68,7 +78,8 @@ internal class IrohTunnel private constructor(
             try {
                 tunnel.network.registerDefaultNetworkCallback(tunnel.changes)
                 tunnel.scope.launch { tunnel.accept() }
-                tunnel.scope.launch { tunnel.retryDeniedRelay() }
+                tunnel.scope.launch { tunnel.forwardChanges() }
+                tunnel.scope.launch { tunnel.monitor() }
                 return tunnel
             } catch (e: Throwable) {
                 tunnel.stop()
@@ -97,25 +108,88 @@ internal class IrohTunnel private constructor(
         installedRelay = url
     }
 
-    // The first phone registration can precede Main's roster sync. Only restart a
-    // terminal denial; leave transient disconnects to Iroh's own reconnect loop.
-    private suspend fun retryDeniedRelay() {
-        var wait = 5000L
-        while (scope.isActive) {
-            delay(wait)
-            val retry = runCatching {
-                relayLock.withLock {
-                    val relay = target.relay ?: return@withLock false
-                    val denied = endpoint.homeRelayStatus().any {
-                        !it.isConnected && it.authDeniedReason != null
-                    }
-                    if (installedRelay == relay && !denied) return@withLock false
-                    installRelay(relay, reset = true)
-                    true
-                }
-            }.getOrDefault(true)
-            wait = if (retry) minOf(wait * 2, 60_000L) else 5000L
+    private fun home(): RelayHealth {
+        val relay = target.relay ?: return RelayHealth.NONE
+        if (installedRelay != relay) return RelayHealth.MISSING
+        val status = endpoint.homeRelayStatus().firstOrNull { it.url == relay } ?: return RelayHealth.STARTING
+        return relayHealth(status.isConnected, status.authDeniedReason != null, status.isProtocolIncompatible, status.lastError)
+    }
+
+    private fun traffic(): Pair<Long, Long>? = connection?.takeIf { it.closeReason() == null }?.stats()?.let {
+        it.udpTxDatagrams to it.udpRxDatagrams
+    }
+
+    // Do not queue networkChange behind an in-flight 15-second connection attempt.
+    private suspend fun forwardChanges() {
+        for (event in wake) {
+            recovery.linkChanged()
+            try {
+                relayLock.withLock { withTimeoutOrNull(3_000) { endpoint.networkChange() } }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.w("ShadowIroh", "network change failed")
+            }
+            inspect.trySend(Unit)
         }
+    }
+
+    private suspend fun monitor() {
+        while (scope.isActive) {
+            val changed = withTimeoutOrNull(5_000) { inspect.receive() } != null
+            try {
+                dial.withLock {
+                    relayLock.withLock {
+                        if (changed) lastDiscovery = -2_000L
+                        val state = home()
+                        if (health != state) {
+                            health = state
+                            Log.i("ShadowIroh", "home=$state")
+                        }
+                        val before = traffic()
+                        when (recovery.check(SystemClock.elapsedRealtime(), state, network.activeNetwork != null, before)) {
+                            Repair.WAIT -> Unit
+                            Repair.REINSTALL -> installRelay(target.relay, reset = true)
+                            Repair.REBIND -> rebuild(before?.second)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.w("ShadowIroh", "transport check failed")
+            }
+        }
+    }
+
+    // Both locks held, in dial -> relay order. Keep the loopback server, WebView
+    // origin and durable identity. Bind without a relay so two live endpoints
+    // never compete for the same registration. Never replay an existing stream.
+    private suspend fun rebuild(previousRx: Long?) {
+        val old = endpoint
+        val next = bind(null) { old.secretKey().use { it.toBytes() } }
+        try {
+            currentCoroutineContext().ensureActive()
+            check(next.id().use { it.toBytes().toHexString() } == peerId)
+            if (traffic()?.second?.let { it != previousRx } == true) return
+            watcher?.close()
+            watcher = null
+            connection?.use { runCatching { it.close(0, byteArrayOf()) } }
+            connection = null
+            endpoint = next
+            installedRelay = null
+            lastDiscovery = -2_000L
+            rebuilds++
+            shutdown(old)
+            currentCoroutineContext().ensureActive()
+            installRelay(target.relay)
+            Log.i("ShadowIroh", "transport rebuilt")
+        } finally {
+            if (endpoint !== next) shutdown(next)
+        }
+    }
+
+    private suspend fun shutdown(ep: Endpoint) = withContext(NonCancellable) {
+        ep.use { runCatching { withTimeout(3_000) { it.shutdown() } } }
+        Unit
     }
 
     // Without a relay, enforce private IPv4 even on migration. With a private
@@ -151,10 +225,17 @@ internal class IrohTunnel private constructor(
                 } else null
                 currentCoroutineContext().ensureActive()
                 val routes = (listOfNotNull(found) + hint.addresses).distinct()
-                val connected = EndpointId.fromString(hint.id).use { id ->
-                    EndpointAddr(id, hint.relay, routes).use { addr ->
-                        endpoint.connect(addr, phoneAlpn)
+                val connected = try {
+                    EndpointId.fromString(hint.id).use { id ->
+                        EndpointAddr(id, hint.relay, routes).use { addr ->
+                            endpoint.connect(addr, phoneAlpn)
+                        }
                     }
+                } catch (e: Exception) {
+                    // Include the 15s stream deadline, not requests merely queued
+                    // behind this dial. No payload has been forwarded yet.
+                    if (scope.isActive) recovery.dialFailed(SystemClock.elapsedRealtime())
+                    throw e
                 }
                 if (!connected.remoteId().use { it.toBytes().toHexString() == hint.id } ||
                     !connected.alpn().contentEquals(phoneAlpn)) {
@@ -167,17 +248,26 @@ internal class IrohTunnel private constructor(
                         runCatching { enforcePath(connected, paths) }
                     }
                 })
-                connected.also { connection = it }
+                connection = connected
+                val stats = connected.stats()
+                recovery.connected(stats.udpTxDatagrams, stats.udpRxDatagrams)
+                connected
             }
         }
-        while (active.closeReason() == null) {
-            when (enforcePath(active, active.paths())) {
-                "connecting" -> delay(25)
-                "offline" -> break
-                else -> return active.openBi()
+        try {
+            while (active.closeReason() == null) {
+                when (enforcePath(active, active.paths())) {
+                    "connecting" -> delay(25)
+                    "offline" -> break
+                    else -> return active.openBi()
+                }
             }
+            error("No permitted path")
+        } catch (e: Exception) {
+            // A stuck path or openBi can time out without emitting datagrams.
+            if (scope.isActive && connection === active) recovery.dialFailed(SystemClock.elapsedRealtime())
+            throw e
         }
-        error("No permitted path")
     }
 
     private suspend fun accept() {
@@ -278,6 +368,6 @@ internal class IrohTunnel private constructor(
         job.join()
         watcher?.close()
         connection?.use { runCatching { it.close(0, byteArrayOf()) } }
-        endpoint.use { runCatching { withTimeout(3000) { it.shutdown() } } }
+        shutdown(endpoint)
     }
 }

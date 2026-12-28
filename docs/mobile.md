@@ -26,6 +26,17 @@ On LAN, look for **Direct** in the phone connection details or the Main phone li
 
 For remote use configure a [private Iroh relay](iroh.md#optional-self-hosted-relay) on Main. The phone uses only that private relay, not a default public service. Leave the paired app open while it can still reach Main: authenticated hints refresh on connection, resume and approximately every 20 seconds in the foreground. A phone already out of reach cannot learn a new relay until it reconnects. The private relay roster includes paired phone endpoint IDs, not workbench grants. Remote revocation can lag local revocation during a relay management outage. With a working private relay, an authenticated connection can still optimize to a direct network path. Check **Relay** on a network without direct connectivity to confirm forwarding. LAN testing alone is not proof of cellular reachability.
 
+Android forwards default-network changes and foreground resumes to Iroh, even
+while a dial is pending. An unavailable relay alone never tears down a healthy
+direct connection. With an active network, the phone can rebuild its transport
+after 30 seconds of repeated failed dials or stream opens, or sustained sends
+without replies. It keeps the same loopback origin and Keystore identity, closes
+the stale endpoint before attaching the configured relay, and leaves retrying
+requests to the client. It does not replay chat messages. Repeated rebuilds back
+off up to two minutes. The native `ShadowIroh.status()` includes a coarse
+`relayHealth` code and a per-tunnel `transportRebuilds` count; these are separate
+from the selected connection path. No session token or raw dial error is logged.
+
 ## Separate HTTP(S) mobile endpoint (iOS and compatible Android clients)
 
 ### Trusted LAN: use the desktop app (no environment variables)

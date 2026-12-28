@@ -244,9 +244,11 @@ and a signed artifact do not prove release readiness or background execution.
 
 ## Artwork
 
-Native icons reuse `app/public/pwa/icon-512.png`, resized into committed native
-resources (iOS flattened to an opaque 1024px icon). Splash resources use the same
-artwork on an opaque background. These are build inputs, not a separate mobile UI.
+Regenerate the Android launcher PNGs from `app/src/assets/shadow-logo.png` with
+`node scripts/android-icons.ts`. The adaptive layer fills the launcher mask;
+legacy and round PNGs have their own silhouettes. Verify with
+`node --test scripts/android-icons_test.ts`. The iOS icon and splash resources
+use the PWA artwork on opaque backgrounds. These are build inputs, not a separate mobile UI.
 Revisit high-resolution publisher artwork before store submission.
 
 ## Explicit trusted-LAN HTTP (unencrypted)

@@ -66,7 +66,11 @@ class ShadowIrohPlugin : Plugin() {
     fun status(call: PluginCall) = submit(call) {
         JSObject().apply {
             put("path", tunnel?.path() ?: "offline")
-            tunnel?.let { put("peerId", it.peerId) }
+            tunnel?.let {
+                put("peerId", it.peerId)
+                put("relayHealth", it.health.name)
+                put("transportRebuilds", it.rebuilds)
+            }
         }
     }
 
@@ -186,6 +190,7 @@ class ShadowIrohPlugin : Plugin() {
     override fun handleOnResume() {
         super.handleOnResume()
         resumed = true
+        tunnel?.recheck()
         if (granted && pending != null) startGranted()
     }
     override fun handleOnPause() {
