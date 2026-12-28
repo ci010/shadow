@@ -511,3 +511,77 @@ test('permanent credentials still clear on 401 and disconnect revokes the bearer
     if (revoke) assert.ok(methods.includes('DELETE'))
   }
 })
+
+for (const result of ['ok', 'denied', 'wrong-file', 'offline'] as const) {
+  test(`scoped download uses no bearer and retries at most once on 401: ${result}`, async () => {
+    const calls: Request[] = []
+    const path = '/projects/default/api/media?path=image+1.png&download=1'
+    let renewals = 0
+    const request = createMobileFetch({
+      credentials: credential, signal: () => new AbortController().signal, webviewOrigin: 'https://localhost',
+      unauthorized() { assert.fail('a resource cannot revoke a pairing') },
+      fetch: async input => {
+        calls.push(input as Request)
+        return new Response(null, { status: calls.length === 2 && result === 'ok' ? 200 : 401 })
+      },
+      async resourceTicket(resource) {
+        renewals++
+        assert.equal(resource, path)
+        if (result === 'offline') throw new TypeError('network')
+        return { version: 1, url: credential().origin + (result === 'wrong-file' ? '/api/media?path=other' : path) + '&ticket=new',
+          expiresAt: new Date(Date.now() + 50_000).toISOString() }
+      },
+    })
+    const url = credential().origin + path + '&ticket=old'
+    const response = await request(url, { headers: { authorization: 'Bearer placeholder', range: 'bytes=10-' } })
+    assert.equal(response.status, result === 'ok' ? 200 : 401)
+    assert.equal(renewals, 1)
+    assert.equal(calls.length, result === 'offline' || result === 'wrong-file' ? 1 : 2)
+    for (const [i, call] of calls.entries()) {
+      assert.equal(call.url, i ? url.replace('ticket=old', 'ticket=new') : url)
+      assert.equal(call.headers.has('authorization'), false)
+      assert.equal(call.headers.get('range'), 'bytes=10-')
+      assert.equal(call.credentials, 'omit')
+      assert.equal(call.redirect, 'error')
+    }
+    await assert.rejects(request(url, { method: 'POST' }))
+    await assert.rejects(request(url + '&ticket=duplicate'))
+    await assert.rejects(request('/api/projects?ticket=invalid'))
+    assert.equal(renewals, 1)
+  })
+}
+
+for (const outcome of ['valid', 'revoked', 'offline', 'stale'] as const) {
+  test(`business and ticket issuer 401s share one session check: ${outcome}`, async t => {
+    const grant = { ...credential(), version: 2, expiresAt: null }
+    const saved = storage(JSON.stringify(grant))
+    const pending = Promise.withResolvers<Response>()
+    let verifications = 0
+    const session = createMobileSession(saved.store, async (url, init) => {
+      if (String(url).endsWith('/resource-ticket')) return new Response(null, { status: 401 })
+      assert.equal(String(url), grant.origin + '/mobile/v1/session')
+      assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${grant.accessToken}`)
+      if (++verifications === 2) return pending.promise
+      return Response.json({ ...grant, authenticated: true })
+    })
+    t.after(() => session.dispose())
+    await session.load()
+    const lifetime = session.signal()
+    const request = createMobileFetch({
+      credentials: session.credentials, signal: session.signal, webviewOrigin: 'https://localhost',
+      unauthorized: session.unauthorized, fetch: async () => new Response(null, { status: 401 }),
+    })
+    const denied = request('/api/projects')
+    const mint = assert.rejects(session.resourceTicket('/api/media?path=x', lifetime))
+    await flush()
+    assert.equal(verifications, 2)
+    assert.equal(saved.writes.includes(null), false)
+    if (outcome === 'stale') { session.setActive(false); session.setActive(true); await flush() }
+    if (outcome === 'offline') pending.reject(new TypeError('Network'))
+    else pending.resolve(new Response(null, { status: outcome === 'valid' ? 200 : 401 }))
+    await Promise.all([denied, mint])
+    assert.equal(session.view.value, outcome === 'revoked' ? 'pairing' : 'connected')
+    assert.equal(saved.get() === null, outcome === 'revoked')
+    if (outcome === 'valid' || outcome === 'offline') assert.equal(session.signal(), lifetime)
+  })
+}

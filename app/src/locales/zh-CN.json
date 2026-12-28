@@ -1004,6 +1004,7 @@
   "Access to this file or folder was denied by the owning node.": "所属节点拒绝访问此文件或文件夹。",
   "Access to this workdir was revoked. Select an available folder capability.": "此工作目录的访问权限已撤销。请选择可用的文件夹能力。",
   "Access was denied. Reconnect and try again.": "访问被拒绝。请重新连接后重试。",
+  "File access was denied. Please retry the download.": "文件访问被拒绝，请重试下载。",
   "Action": "操作",
   "Action:": "操作：",
   "Active": "活跃",

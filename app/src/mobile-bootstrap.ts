@@ -10,6 +10,7 @@ import { createInstallationContextProvider } from './composables/useInstallation
 import { createMobileClientContext } from './installation-context.ts'
 import { createMobileSession, createMobileFetch, mobileBootTarget, mobileSessionKey, type CredentialStore } from './mobile-client.ts'
 import { keepAliveMs } from './mobile-keepalive.ts'
+import { androidDownloadKey, type AndroidDownload } from './mobile-download.ts'
 import { installMobileResidency, stopMobileResidency } from './mobile-residency.ts'
 import { createMobileOffline, mobileOfflineKey, type OfflineBridge } from './mobile-offline.ts'
 import { createLiveClient } from './live-client.ts'
@@ -43,6 +44,7 @@ export async function startMobileClient() {
   const adapter = createMobileFetch({
     fetch: originalFetch.bind(globalThis), credentials: session.credentials,
     webviewOrigin: `${location.protocol}//${location.host}`, signal: session.signal, unauthorized: session.unauthorized,
+    resourceTicket: session.resourceTicket,
   })
   globalThis.fetch = adapter
   const removeGuard = router.beforeEach(to => to.name === 'nodes' ? { name: 'chat', params: { projectId: 'default' } } : true)
@@ -67,6 +69,9 @@ export async function startMobileClient() {
     })
     const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(appOrigin)))
     app.provide(liveTransportKey, pool)
+    if (Capacitor.isPluginAvailable?.('ShadowDownload')) {
+      app.provide(androidDownloadKey, registerPlugin<AndroidDownload>('ShadowDownload'))
+    }
     if (offline && session.credentials()?.target) app.provide(mobileOfflineKey, offline)
     app.onUnmount(() => pool.dispose())
     app.use(i18n).provide(mobileSessionKey, session).mount(chatRoot)

@@ -975,6 +975,7 @@
   "Access to this file or folder was denied by the owning node.": "Access to this file or folder was denied by the owning node.",
   "Access to this workdir was revoked. Select an available folder capability.": "Access to this workdir was revoked. Select an available folder capability.",
   "Access was denied. Reconnect and try again.": "Access was denied. Reconnect and try again.",
+  "File access was denied. Please retry the download.": "File access was denied. Please retry the download.",
   "Action": "Action",
   "Action:": "Action:",
   "Active": "Active",

@@ -104,16 +104,17 @@ test('no fallback or bearer to a stored port, unexpected native origin, replaced
   }
 })
 
-test('a revoked encrypted route clears the grant and closes the native listener', async () => {
+for (const revoked of [false, true]) test(`a denied encrypted route clears the grant only on confirmed revocation: ${revoked}`, async t => {
   const store = storage(JSON.stringify({ ...grant, target, peerId }))
-  let closed = false
-  const session = createMobileSession(store, async input => String(input).endsWith('/target') ? new Response(null, { status: 401 })
-    : Response.json({ ...grant, authenticated: true }), plugin({ async close() { closed = true } }))
+  let closed = false, checks = 0
+  const session = createMobileSession(store, async input => String(input).endsWith('/target') || (++checks > 1 && revoked)
+    ? new Response(null, { status: 401 }) : Response.json({ ...grant, authenticated: true }), plugin({ async close() { closed = true } }))
+  t.after(() => session.dispose())
   await session.load()
-  assert.equal(session.view.value, 'pairing')
-  assert.equal((await store.get()).value, null)
-  assert.ok(closed)
-  session.dispose()
+  assert.equal(checks, 2)
+  assert.equal(session.view.value, revoked ? 'pairing' : 'connected')
+  assert.equal((await store.get()).value === null, revoked)
+  assert.equal(closed, revoked)
 })
 
 test('encrypted resource tickets are only exact root-relative paths at the current loopback origin', () => {

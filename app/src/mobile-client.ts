@@ -1,6 +1,7 @@
 import { loopbackOrigin, phoneAppOrigin, phonePeer, phoneTarget, type PhonePath, type PhoneTarget, type ShadowIroh } from './mobile-iroh.ts'
 import { isLanHttpHost } from '../../src/shared/lan-http.ts'
 import { clearHistoryImages } from './history-image.ts'
+import { mobileResourcePath, validateResourceTicket } from './mobile-ticket.ts'
 import { t } from './i18n.ts'
 import { ref, type InjectionKey } from 'vue'
 
@@ -74,6 +75,7 @@ export function createMobileFetch(options: {
   webviewOrigin: string
   signal: () => AbortSignal
   unauthorized: (reason?: LiveTicketFailure) => void | Promise<void>
+  resourceTicket?: (path: string, signal: AbortSignal) => Promise<unknown>
 }): typeof fetch {
   return async (input, init) => {
     const original = input instanceof Request ? input.url : String(input)
@@ -85,6 +87,10 @@ export function createMobileFetch(options: {
     const ticket = url.pathname === '/api/live/ws'
     if (ticket && ((!local && !remote) || url.search || url.hash || url.username || url.password)) {
       throw new Error(t('This operation is not available to the mobile client.'))
+    }
+    if (url.protocol === 'blob:' && url.origin === webview.origin) {
+      // Local viewer exports are not Main APIs. Never forward credentials.
+      return options.fetch(url, { signal: init?.signal, credentials: 'omit', redirect: 'error' })
     }
     if (!local && !remote) {
       // Tool-returned URLs are not Main APIs and never inherit Main authorization.
@@ -104,8 +110,37 @@ export function createMobileFetch(options: {
     const request = new Request(input instanceof Request ? input : target, init)
     if (ticket && request.body) throw new Error(t('This operation is not available to the mobile client.'))
     const headers = new Headers(request.headers)
-    headers.set('authorization', `Bearer ${credentials.accessToken}`)
     const signal = AbortSignal.any([request.signal, options.signal()])
+    if (target.searchParams.has('ticket')) {
+      // Scoped reads and bearer authentication are mutually exclusive on Main.
+      // Never upgrade a rejected ticket to the broader session credential.
+      const path = mobileResourcePath(target.href, credentials.origin)
+      if (!path || !['GET', 'HEAD'].includes(request.method) || target.searchParams.getAll('ticket').length !== 1
+        || !target.searchParams.get('ticket') || url.username || url.password || url.hash) {
+        throw new Error(t('This operation is not available to the mobile client.'))
+      }
+      headers.delete('authorization')
+      const read = (href: string) => options.fetch(new Request(href, {
+        method: request.method, headers, signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      }))
+      const first = await read(target.href)
+      signal.throwIfAborted()
+      if (first.status !== 401 || !options.resourceTicket) return first
+      let renewed: string
+      try {
+        const result = await options.resourceTicket(path, signal)
+        signal.throwIfAborted()
+        renewed = validateResourceTicket(result, path, credentials.origin, !!credentials.target).url
+      } catch {
+        signal.throwIfAborted()
+        return first
+      }
+      void first.body?.cancel().catch(() => {})
+      const second = await read(renewed)
+      signal.throwIfAborted()
+      return second
+    }
+    headers.set('authorization', `Bearer ${credentials.accessToken}`)
     // Chromium requires HTTP/2 for ReadableStream uploads, even JSON bodies
     // rewrapped through Request. Buffer before forwarding to LAN HTTP/1.1.
     const body = request.body ? await request.blob() : undefined
@@ -230,6 +265,27 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     if (token) headers.set('authorization', `Bearer ${token}`)
     return request(new URL(path, origin.value), { ...init, headers, credentials: 'omit', redirect: 'error', cache: 'no-store' })
   }
+  // A business route can reject one resource while the pairing is still valid.
+  // Probe once per active generation, without tearing down the chat on a transient
+  // failure. Only Main's session endpoint can confirm a remote revocation.
+  let verification: { id: number; promise: Promise<void> } | undefined
+  function verifyDenial() {
+    const current = credentials
+    const id = generation
+    if (!current || !active || disposed) return
+    if (verification?.id === id) return verification.promise
+    const owner = lifetime.signal.aborted ? operation?.signal : lifetime.signal
+    if (!owner || owner.aborted) return
+    const signal = AbortSignal.any([owner, AbortSignal.timeout(10_000)])
+    const promise = json('/mobile/v1/session', { method: 'GET', signal }, current.accessToken).then(async result => {
+      void result.body?.cancel().catch(() => {})
+      if (result.status === 401 && !signal.aborted && id === generation && current === credentials) await loseAuth()
+    }, () => { /* Offline or timeout is not proof of revocation. */ }).finally(() => {
+      if (verification?.id === id) verification = undefined
+    })
+    verification = { id, promise }
+    return promise
+  }
   // Route discovery is best effort. Never replace a pin with a different Main,
   // and never let a late background response resurrect a removed grant.
   async function syncRoute(current: MobileCredentials, signal: AbortSignal) {
@@ -238,7 +294,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     try {
       const response = await json('/mobile/v1/iroh/target', { signal }, current.accessToken)
       signal.throwIfAborted()
-      if (response.status === 401) { await loseAuth(); return }
+      if (response.status === 401) { await verifyDenial(); return }
       if (response.ok) {
         const target: unknown = await response.json()
         signal.throwIfAborted()
@@ -480,7 +536,8 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (!credentials || lifetime.signal.aborted) return
       if (reason === 'ticket-denied') return refresh(true)
       if (reason === 'ticket-unsupported') { stop(); unsupportedMain(); return }
-      return loseAuth()
+      if (credentials.version === 1 && Date.parse(credentials.expiresAt) <= Date.now()) return loseAuth()
+      return verifyDenial()
     },
     async resourceTicket(path: string, signal: AbortSignal) {
       if (!credentials || lifetime.signal.aborted) throw new Error(t('Connect to Main to open this resource.'))
@@ -490,7 +547,11 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
         signal: AbortSignal.any([signal, authorization, AbortSignal.timeout(15_000)]),
       }, credentials.accessToken)
       authorization.throwIfAborted()
-      if (response.status === 401) { await loseAuth(); throw new Error(t('Pair again to open this resource.')) }
+      signal.throwIfAborted()
+      if (response.status === 401) {
+        await verifyDenial()
+        authorization.throwIfAborted()
+      }
       if (!response.ok) throw new Error(t('Could not authorize this resource. Retry the connection to reload it.'))
       return response.json() as Promise<unknown>
     },

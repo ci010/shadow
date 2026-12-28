@@ -101,6 +101,8 @@ function showOriginal() {
 async function saveImage(event: MouseEvent, url: string, name: string) {
   if (!history.value) return downloads.download(event, url, name)
   if (!canExport.value || url !== historyUrl.value) return
+  await downloads.download(event, url, name)
+  if (event.defaultPrevented) return
   const link = document.createElement('a')
   link.href = url
   link.download = name

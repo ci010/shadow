@@ -187,6 +187,14 @@ These tickets authorize only GET/HEAD (including range reads), not API mutations
 or other resources, and expire with the parent session. The general API token
 never appears in a URL. Responses are not cacheable.
 
+A ticketed fetch never includes the pairing bearer. On a 401 the app can
+request a new ticket for the same file and retry the read once. A denied
+business request or ticket issuance checks `/mobile/v1/session` separately;
+only confirmed revocation or expiry clears the pairing, not a failed download.
+On Android 10 and later downloads go to the system Downloads collection.
+Android 7–9 opens the system Save As picker after the transfer. No broad
+storage permission is needed. Keep the app open until the transfer completes.
+
 The phone is not an always-online execution node. Main continues accepted work
 while the app is backgrounded or offline; foreground re-entry checks the
 session and reconnects live updates against committed history. Notification

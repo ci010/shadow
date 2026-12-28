@@ -1,9 +1,11 @@
 import { t } from '../i18n.ts'
-import { onScopeDispose, reactive } from 'vue'
+import { inject, onScopeDispose, reactive } from 'vue'
+import { androidDownloadKey, saveAndroidDownload } from '../mobile-download.ts'
 import { mobileResourcePath } from '../mobile-resources.ts'
 
 /** Fetch protected files in the renderer so downloads retain its request authorization. */
 export function useFileDownload() {
+  const android = inject(androidDownloadKey, null)
   const pending = reactive(new Set<string>())
   const errors = reactive(new Map<string, string>())
   const requests = new Map<string, AbortController>()
@@ -27,7 +29,8 @@ export function useFileDownload() {
     if (!value || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const url = new URL(value, window.location.href)
     // External attachments keep normal link behavior; fetching them may require unsupported CORS.
-    if (!mobileResourcePath(url.href, url.origin)) return
+    const localBlob = android && url.protocol === 'blob:' && url.origin === window.location.origin
+    if (!localBlob && !mobileResourcePath(url.href, url.origin)) return
     event.preventDefault()
     if (pending.has(value)) return
     const controller = new AbortController()
@@ -38,9 +41,13 @@ export function useFileDownload() {
       const response = await fetch(url.href, { signal: controller.signal, credentials: 'same-origin', referrerPolicy: 'no-referrer' })
       if (!response.ok) {
         const reason = response.status === 401 || response.status === 403
-          ? t('Access was denied. Reconnect and try again.')
+          ? (url.searchParams.has('ticket') ? t('File access was denied. Please retry the download.') : t('Access was denied. Reconnect and try again.'))
           : response.status === 404 ? t('The file is missing or outside the folders accessible to this conversation.') : t('Please try again.')
         throw new Error(t('Download failed ({status}). {reason}', { status: response.status, reason: reason }))
+      }
+      if (android) {
+        await saveAndroidDownload(android, response, name, controller.signal)
+        return
       }
       const blob = await response.blob()
       if (controller.signal.aborted) return
