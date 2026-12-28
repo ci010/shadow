@@ -136,15 +136,15 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
       if (conn.remoteId().toString() !== target.endpointId || !Buffer.from(conn.alpn()).equals(DATA_ALPN)) {
         throw new Error('Unexpected Iroh Main connection')
       }
-      if (supervised && binding && !target.relayUrl) {
+      if (supervised && binding) {
         const ep = endpoint
-        // An authenticated refresh may have replaced stale port hints since
-        // the first dial. This LAN-only check never adopts or writes a route.
+        // Keep listening for Main port changes after a relay is configured.
+        // Only LAN-only connections need the speculative restart probe.
         lanWatch = new AbortController()
-        void watchListener(conn, signal => dialDevice(ep, binding.target, DATA_ALPN, signal),
-          AbortSignal.any([stopped, lanWatch.signal]), () => {
-            if (connection === conn) onTargetChange?.()
-          }).catch(() => { /* Connection closed, or an older Main. */ })
+        if (target.relayUrl) lanWatch.abort()
+        void watchListener(conn, signal => dialDevice(ep, binding.target, DATA_ALPN, signal), stopped, () => {
+          if (connection === conn) onTargetChange?.()
+        }, lanWatch.signal).catch(() => { /* Connection closed, or an older Main. */ })
       }
       connection = conn
       return conn
@@ -209,7 +209,7 @@ export async function openChildBridge(child: ChildIdentity, signal: AbortSignal,
         return refresh
       }
       // Don't lose the edge if a request sampled the old route just before
-      // Main published its relay. Only one notification is read per connection.
+      // Main published its relay or replaced its UDP listener.
       onTargetChange = () => { if (refresh) void refresh.then(poll); else void poll() }
       // A previous epoch's aborted fetch must settle before polling again.
       timer = setInterval(poll, 60_000).unref()

@@ -4,8 +4,8 @@ import type { Connection } from '@number0/iroh'
 import { DATA_ALPN } from './endpoint.ts'
 
 // One opaque marker per listener, never persisted or used as a credential.
-// The first reliable uni stream carries the listener marker. The optional
-// second one requests a fresh authorized target read, never a URL or token.
+// The first reliable uni stream carries the listener marker. Later notices
+// request a fresh authorized target read, never a URL or token.
 // Older peers ignore these streams; the HTTP bridge only uses bi streams.
 const targetChanged = Buffer.from('shadow/refresh-target/1')
 const prefix = Buffer.from('shadow/listener/1:')
@@ -23,8 +23,13 @@ export function notifyTargetChange(conn: Connection) {
 }
 
 async function receiveTargetChange(conn: Connection, signal: AbortSignal, refresh: () => void) {
-  const data = await (await conn.acceptUni()).readToEnd(targetChanged.length)
-  if (!signal.aborted && Buffer.from(data).equals(targetChanged)) refresh()
+  while (!signal.aborted) {
+    const data = await (await conn.acceptUni()).readToEnd(targetChanged.length)
+    if (signal.aborted || !Buffer.from(data).equals(targetChanged)) return
+    refresh()
+    // Even a pinned Main cannot turn this hint into unbounded HTTP work.
+    await timers.setTimeout(1000, undefined, { signal, ref: false })
+  }
 }
 
 async function readMarker(conn: Connection) {
@@ -36,14 +41,17 @@ async function readMarker(conn: Connection) {
  * >30s. Silence alone is NOT a reason to interrupt jobs. Confirm a different
  * listener on a second pinned connection before retiring a silent LAN link. */
 export async function watchListener(conn: Connection, dial: (signal: AbortSignal) => Promise<Connection>,
-  lifetime: AbortSignal, refresh?: () => void) {
+  lifetime: AbortSignal, refresh?: () => void, stopProbing?: AbortSignal) {
   const marker = await readMarker(conn)
   if (!marker || lifetime.aborted || conn.closeReason() !== null) return
   const stop = new AbortController()
-  const signal = AbortSignal.any([lifetime, stop.signal])
+  const connected = AbortSignal.any([lifetime, stop.signal])
   const finish = () => stop.abort()
   void conn.closed().then(finish, finish)
-  if (refresh) void receiveTargetChange(conn, signal, refresh).catch(() => { /* Closed or unavailable. */ })
+  if (refresh) void receiveTargetChange(conn, connected, refresh).catch(() => { /* Closed or unavailable. */ })
+  // Private relay availability disables speculative LAN dials, not hints.
+  const signal = stopProbing ? AbortSignal.any([connected, stopProbing]) : connected
+  if (signal.aborted) return
   let last = conn.stats(), quiet = 0, sent = 0, attempts = 0
   while (!signal.aborted) {
     await timers.setTimeout(2000, undefined, { signal, ref: false })

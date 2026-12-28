@@ -57,7 +57,11 @@ interface Runtime {
   checking?: Promise<void>
   rosterConfirmed?: boolean
   relayRetry?: { due: number; delay: number }
+  outage?: { due: number; delay: number }
   relayObserved?: { code: string; at: number }
+  // Established streams keep their original UDP endpoint until they finish.
+  serving: Map<Endpoint, number>
+  detachRetryAt?: number
   linkLost?: boolean
   changing?: boolean
   changeRetry?: { due: number; delay: number }
@@ -65,10 +69,36 @@ interface Runtime {
 
 // Home registration is not roster sync, and neither describes a phone's
 // selected path. Only fixed reason codes may leave the native status object.
-function relayConnection(active: Runtime | undefined, relay: Settings['relay']) {
+function homeStatus(ep: Endpoint, url: string) {
+  return ep.homeRelayStatus().find(s => URL.parse(s.url)?.origin === url) ?? null
+}
+
+function dialFailure(error?: string) {
+  if (!error) return undefined
+  if (/dns|resolv|lookup/i.test(error)) return 'dns'
+  if (/tls|certificate|issuer/i.test(error)) return 'tls'
+  if (/timed? ?out|deadline/i.test(error)) return 'timeout'
+  if (/reset|closed|broken pipe|eof/i.test(error)) return 'closed'
+  if (/unreachable|no route|refused/i.test(error)) return 'unreachable'
+  return 'other'
+}
+
+async function awaitHome(ep: Endpoint, url: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const cancelled = Promise.withResolvers<never>()
+  const stop = () => cancelled.reject(signal.reason)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await Promise.race([ep.online(), cancelled.promise])
+    signal.throwIfAborted()
+    if (!homeStatus(ep, url)?.isConnected) throw new Error('Relay not connected')
+  } finally { signal.removeEventListener('abort', stop) }
+}
+
+function relayConnection(active: Runtime | undefined, relay: Settings['relay'],
+  status = active?.relayBound && relay ? homeStatus(active.endpoint, relay.url) : undefined) {
   if (!relay || !active) return 'disabled'
   if (!active.relayBound || configuredRelay(active.endpoint) !== relay.url) return 'unbound'
-  const status = active.endpoint.homeRelayStatus().find(s => URL.parse(s.url)?.origin === relay.url)
   if (!status) return 'unselected'
   if (status.isConnected) return 'online'
   if (status.isProtocolIncompatible) return 'incompatible'
@@ -248,7 +278,7 @@ export class MainIrohNetwork {
 
   private refresh() {
     const active = this.runtime
-    if (this.stopped || this.refreshing || !this.settings?.enabled || this.invalid) return
+    if (this.stopped || this.refreshing || this.recovering || !this.settings?.enabled || this.invalid) return
     if (active?.relayBound && Date.now() - this.lastSync > 120_000 && !active.checking) this.sync(active)
     const settings = this.settings
     const recovery = this.recovery
@@ -346,16 +376,37 @@ export class MainIrohNetwork {
     const settings = this.settings
     if (this.stopped || this.runtime !== active || !active.relayBound || !settings?.relay || active.checking) return
     const { url, slot, pending } = settings.relay
-    const connection = relayConnection(active, settings.relay)
+    const retryDetach = active.detachRetryAt && Date.now() >= active.detachRetryAt
+    if (retryDetach) active.detachRetryAt = undefined
+    for (const ep of active.serving.keys()) {
+      if (ep === active.endpoint || ep.isClosed()) continue
+      if (retryDetach && configuredRelay(ep)) await this.detachDraining(active, ep, url)
+      // Iroh 1.7 can finish a redial even after removeRelay cleared the
+      // home status. An established second registration steals inbound
+      // traffic for the same ID. Only then force the old streams to redial.
+      const stats = ep.stats()
+      if (stats['socket:relay_conns_success']?.value > stats['socket:relay_conns_closed']?.value) {
+        console.warn('[iroh] retired endpoint registered again; closing duplicate')
+        await ep.close()
+      }
+    }
+    if (this.stopped) return
+    const status = homeStatus(active.endpoint, url)
+    const connection = relayConnection(active, settings.relay, status)
     const roster = active.controller.rosterReady ? 'ready' : active.controller.status
     if (roster === 'ready') active.rosterConfirmed = true
-    const code = `${connection}/${roster}/${!!pending}`
+    const failure = connection === 'disconnected' ? dialFailure(status?.lastError) : undefined
+    const code = `${connection}/${roster}/${!!pending}/${failure ?? ''}`
     const now = Date.now()
     const previous = active.relayObserved
     if (previous?.code !== code && (!previous || connection === 'online' || now - previous.at >= 15_000)) {
       active.relayObserved = { code, at: now }
-      console.info('[iroh] ' + JSON.stringify({ phase: 'relay', connection, roster, published: !pending }))
+      console.info('[iroh] ' + JSON.stringify({ phase: 'relay', connection, roster, published: !pending, failure }))
     }
+    // Retry cycles alternate between connecting and disconnected. Do not let
+    // either transition reset the deadline; a policy failure is not a stall.
+    const stalled = connection === 'connecting' || connection === 'disconnected' || connection === 'unselected'
+    if (!stalled || roster !== 'ready') active.outage = undefined
     if (connection === 'online') {
       active.relayRetry = undefined
       if (pending && active.controller.rosterReady) {
@@ -364,10 +415,18 @@ export class MainIrohNetwork {
       }
       return
     }
-    // A selected home (including a refused one) already has a native retry
-    // loop. Only repair the roster on denial. Removing it would disrupt live
-    // paths without correcting the policy. Never advance a conflicted roster.
+    // Give the native retry loop a full minute. A fresh endpoint doubles as
+    // the reachability probe: require real admission, not just TCP or Auth.
     if (!active.controller.rosterReady || active.controller.status !== 'idle') return
+    if (stalled) {
+      const outage = active.outage ??= { due: now + 60_000, delay: 30_000 }
+      if (now >= outage.due && !active.changing) {
+        outage.due = now + outage.delay
+        outage.delay = Math.min(120_000, outage.delay * 2)
+        await this.replaceStalledEndpoint(active, settings, url)
+        return
+      }
+    }
     if (connection !== 'denied' && connection !== 'unselected' && connection !== 'unbound') return
     const retry = active.relayRetry ??= { due: now + (connection === 'unselected' ? 5_000 : 0), delay: 10_000 }
     if (now < retry.due) return
@@ -376,6 +435,71 @@ export class MainIrohNetwork {
     if (connection === 'denied') this.sync(active)
     else if (connection === 'unbound') await insertPrivateRelay(active.endpoint, url)
     else await refreshPrivateRelay(active.endpoint, url)
+  }
+
+  // Keep the gateway, approval controller, journal and live LAN streams. Only
+  // replace the native listener after its pinned home is actually connected.
+  private async replaceStalledEndpoint(active: Runtime, settings: Settings, url: string) {
+    const old = active.endpoint
+    const attempt = this.recovering = new AbortController()
+    const signal = AbortSignal.any([attempt.signal, this.activationSignal()])
+    let next: Endpoint | undefined
+    let stopDiscovery: (() => void) | undefined
+    try {
+      next = await openDeviceEndpoint({ secretKey: old.secretKey().toBytes(), accept: true, port: 0,
+        host: active.lanBound ? active.host : this.options.overrides?.host, relayUrl: url, signal })
+      if (next.id().toString() !== settings.id) throw new Error('Main endpoint identity changed')
+      await awaitHome(next, url, signal)
+      const current = relayConnection(active, settings.relay)
+      if (current !== 'connecting' && current !== 'disconnected' && current !== 'unselected') return
+      if (!active.controller.rosterReady || active.controller.status !== 'idle' || old.isClosed()) return
+      const addr = next.boundSockets().find(a => /^\d+\./.test(a))
+      if (!addr) throw new Error('Missing Main UDP listener')
+      signal.throwIfAborted()
+      await this.save({ ...settings, port: Number(addr.split(':')[1]) })
+      // Disable/shutdown may race the fsync. The settings lane still belongs
+      // to us: restore the original port before releasing it to the writer.
+      try {
+        signal.throwIfAborted()
+        if (!active.controller.rosterReady || !homeStatus(next, url)?.isConnected) throw new Error('Relay no longer ready')
+        stopDiscovery = startDiscovery(next)
+      } catch (error) {
+        await this.save(settings)
+        throw error
+      }
+      active.stopDiscovery()
+      active.stopDiscovery = stopDiscovery
+      active.endpoint = next
+      next = undefined
+      stopDiscovery = undefined
+      active.outage = active.relayRetry = undefined
+      this.startAccepting(active)
+      for (const conn of this.peers.keys()) notifyTargetChange(conn)
+      console.info('[iroh] ' + JSON.stringify({ phase: 'relay-recovery', result: 'replaced' }))
+      // Withdraw the old home. Only existing streams keep the old socket
+      // alive, and the last one closes it in accept().
+      if (active.serving.has(old)) await this.detachDraining(active, old, url)
+      else await old.close().catch(() => console.warn('[iroh] retired endpoint close failed'))
+    } catch {
+      if (!attempt.signal.aborted && !this.stopped) {
+        const failure = next && !next.isClosed() ? dialFailure(homeStatus(next, url)?.lastError) : undefined
+        console.info('[iroh] ' + JSON.stringify({ phase: 'relay-recovery', result: 'failed',
+          failure: failure ?? (signal.aborted ? 'timeout' : 'other') }))
+      }
+    } finally {
+      this.recovering = undefined
+      stopDiscovery?.()
+      await next?.close()
+    }
+  }
+
+  private async detachDraining(active: Runtime, ep: Endpoint, url: string) {
+    try { await removePrivateRelay(ep, url) }
+    catch {
+      // A failed detach must not close a healthy direct device session.
+      active.detachRetryAt = Date.now() + 30_000
+      console.warn('[iroh] retired relay detach deferred')
+    }
   }
 
   private async addRelay(active: Runtime, settings: Settings, relay: NonNullable<Settings['relay']>) {
@@ -490,21 +614,14 @@ export class MainIrohNetwork {
       // new controller, submit a roster or publish a listener after cancellation.
       this.lifetime.signal.throwIfAborted()
       this.recovering?.signal.throwIfAborted()
-      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: attemptedHost, relayBound, lanBound }
+      const active: Runtime = { endpoint: ep, gateway, lifetime, controller, stopDiscovery, host: attemptedHost, relayBound, lanBound, serving: new Map() }
       if (!existing) controller.attach(this.cluster!)
       this.suspended = undefined
       this.runtime = active
       this.stableAt = Date.now() + 60_000
       this.failed = false
       if (relayBound) this.sync(active)
-      void this.accept(active).catch(() => {
-        if (this.runtime === active) void this.serial(async () => {
-          if (this.runtime !== active || this.stopped) return
-          // Keep observing inventory and ticket rejection during a transport outage.
-          this.retry(ep.secretKey().toBytes())
-          await this.stop(true)
-        }).catch(() => {})
-      })
+      this.startAccepting(active)
     } catch (error) {
       lifetime.abort()
       stopDiscovery?.()
@@ -514,14 +631,26 @@ export class MainIrohNetwork {
     }
   }
 
-  private async accept(active: Runtime) {
+  private startAccepting(active: Runtime) {
     const ep = active.endpoint
+    void this.accept(active, ep).catch(() => {
+      if (this.runtime === active && active.endpoint === ep) void this.serial(async () => {
+        if (this.runtime !== active || active.endpoint !== ep || this.stopped) return
+        // Keep observing inventory and ticket rejection during a transport outage.
+        this.retry(ep.secretKey().toBytes())
+        await this.stop(true)
+      }).catch(() => {})
+    })
+  }
+
+  private async accept(active: Runtime, ep: Endpoint) {
     const marker = listenerMarker()
     while (!active.lifetime.signal.aborted) {
       const incoming = await ep.acceptNext()
       if (!incoming) break
-      if (this.runtime !== active || this.pending >= 32) { await incoming.refuse(); continue }
+      if (this.runtime !== active || ep !== active.endpoint || this.pending >= 32) { await incoming.refuse(); continue }
       this.pending++
+      active.serving.set(ep, (active.serving.get(ep) ?? 0) + 1)
       void (async () => {
         const conn = await (await incoming.accept()).connect()
         try {
@@ -544,9 +673,17 @@ export class MainIrohNetwork {
             finally { this.peers.delete(conn) }
           }
         } finally { conn.close(0n, new Uint8Array()) }
-      })().catch(() => { /* Peer cancellation or refusal must not stop the accept loop. */ }).finally(() => { this.pending-- })
+      })().catch(() => { /* Peer cancellation or refusal must not stop the accept loop. */ }).finally(() => {
+        this.pending--
+        const remaining = active.serving.get(ep)! - 1
+        if (remaining) active.serving.set(ep, remaining)
+        else {
+          active.serving.delete(ep)
+          if (ep !== active.endpoint && !ep.isClosed() && !active.lifetime.signal.aborted) void ep.close().catch(() => {})
+        }
+      })
     }
-    if (this.runtime === active) throw new Error('Iroh listener ended')
+    if (this.runtime === active && ep === active.endpoint) throw new Error('Iroh listener ended')
   }
 
   private async bridgeSocket(active: Runtime, connection: Connection) {
@@ -579,7 +716,9 @@ export class MainIrohNetwork {
     for (const { socket } of this.sockets.values()) socket.destroy()
     this.sockets.clear()
     this.peers.clear()
-    try { await Promise.all([this.suspended ? undefined : active.controller.close(), active.endpoint.close(), active.gateway.shutdown()]) }
+    const endpoints = new Set([active.endpoint, ...active.serving.keys()])
+    try { await Promise.all([this.suspended ? undefined : active.controller.close(), active.gateway.shutdown(),
+      ...Array.from(endpoints, ep => ep.close())]) }
     finally { this.listeners.delete(port) }
   }
 
@@ -597,14 +736,7 @@ export class MainIrohNetwork {
     try {
       await redeemRelayTicket(url, ticket, key, signal)
       ep = await openDeviceEndpoint({ accept: false, secretKey: key.toBytes(), relayUrl: url, signal })
-      const cancelled = Promise.withResolvers<never>()
-      const stop = () => cancelled.reject(signal.reason)
-      signal.addEventListener('abort', stop, { once: true })
-      try {
-        signal.throwIfAborted()
-        await Promise.race([ep.online(), cancelled.promise])
-        if (!ep.homeRelayStatus().some(s => s.isConnected && new URL(s.url).origin === url)) throw new Error('Relay not connected')
-      } finally { signal.removeEventListener('abort', stop) }
+      await awaitHome(ep, url, signal)
     } finally {
       await Promise.all([ep?.close(), admin.cancel(hashTicket(ticket), this.lifetime.signal)])
     }

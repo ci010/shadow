@@ -59,10 +59,25 @@ fixed `[iroh]` codes rather than URLs, peer IDs or raw errors. If no home relay
 has been selected for two consecutive five-second checks with a healthy roster,
 Main reasserts the same map entry to trigger a fresh network report. An explicit
 admission denial requests fresh roster reconciliation instead. Retries back off
-to two minutes. Ordinary dial failures are retried natively by Iroh; do not
-remove a live relay to force a reconnect. These repairs do not replace the
-listener, grant access to new peers, or erase a published route. An incompatible
+to two minutes. Iroh retries ordinary dial failures natively. An incompatible
 protocol or a roster conflict needs operator attention.
+
+After a minute without a connected home (including repeated transitions between
+`connecting` and `disconnected`), Main can try a fresh native endpoint on an
+unused UDP port. This requires a healthy roster and uses the **same** identity,
+bind policy and private relay. Main verifies registration on the configured
+origin before committing the new port. A failed attempt leaves the original
+listener in place; retries are spaced by 30, 60 and then 120 seconds. No new
+approval, ticket, key-store read or public fallback is involved. The gateway and
+controller stay in place. Main withdraws the old home and lets existing direct
+connections finish on the old socket; new connections use the replacement.
+Iroh 1.7 can complete an outstanding relay dial even after the home is removed.
+If the old endpoint registers again, Main closes the duplicate to restore
+inbound forwarding. Peers still using that socket must then reconnect.
+Connected Children receive a refresh hint even if a relay is already configured.
+As with an ordinary port change, offline peers need a reachable route or LAN
+discovery. Logs distinguish `relay-recovery` attempts and coarse failure classes
+(e.g. `dns`, `tls`, `timeout`); they do not expose the native error string.
 
 ### Adding the first relay to a live Iroh LAN
 

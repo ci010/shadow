@@ -205,6 +205,9 @@ test('a live Child learns the first private relay without redialing, even during
     inserted.resolve(this)
   })
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const replaced = Promise.withResolvers<void>()
+  const replacement = await openLoopbackEndpointForTest({ secretKey: main.secretKey().toBytes(), accept: true })
+  t.after(() => replacement.close())
   let reads = 0
   const backend = createServer(async (req, res) => {
     if (req.url !== '/nodes/v1/iroh/target') { res.end('original workspace'); return }
@@ -221,8 +224,8 @@ test('a live Child learns the first private relay without redialing, even during
     const file = join(dataDir, 'iroh-target.v1.json')
     const initial = { version: 1, nodeId: 'child', peerId, target }
     await writeFile(file, JSON.stringify(initial))
-    const bridge = await openChildBridge({ dataDir, keyStore, localNodeId: 'child', mainEndpoint: `iroh://${endpointId}` },
-      t.signal, { supervised: true })
+    const identity = { dataDir, keyStore, localNodeId: 'child', mainEndpoint: `iroh://${endpointId}` }
+    const bridge = await openChildBridge(identity, t.signal, { supervised: true })
     const serving = (async () => {
       const incoming = await main.acceptNext()
       assert(incoming)
@@ -230,6 +233,7 @@ test('a live Child learns the first private relay without redialing, even during
       assert.equal(conn.remoteId().toString(), peerId)
       await announceListener(conn, listenerMarker())
       void started.promise.then(() => { notifyTargetChange(conn); release.resolve() })
+      void replaced.promise.then(() => notifyTargetChange(conn))
       await serveApproved(conn, async () => {
         const socket = createConnection({ host: '127.0.0.1', port: address.port, allowHalfOpen: true })
         await once(socket, 'connect')
@@ -247,7 +251,32 @@ test('a live Child learns the first private relay without redialing, even during
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...initial, target: { ...target, relayUrl } })
       assert.equal(await (await fetch(bridge.apiBase, { signal: t.signal })).text(), 'original workspace')
       assert.equal(reads, 2)
+      // A second notice on the same live connection updates the port even
+      // though the LAN restart probe stopped after the first relay arrived.
+      target.addresses = localAddresses(replacement)
+      replaced.resolve()
+      const { setTimeout: delay } = await import('node:timers/promises')
+      while (JSON.parse(await readFile(file, 'utf8')).target.addresses[0] !== target.addresses[0]) {
+        await delay(10, undefined, { signal: t.signal })
+      }
+      assert.equal(reads, 3)
       assert.equal(insert.mock.callCount(), 1)
+      assert.equal(await (await fetch(bridge.apiBase, { signal: t.signal })).text(), 'original workspace')
+      // Start from the saved route, not QUIC's possibly still live cached connection.
+      await bridge.close()
+      await serving
+      const { EndpointBuilder, RelayMode } = await import('@number0/iroh')
+      const mode = EndpointBuilder.prototype.relayMode
+      t.mock.method(EndpointBuilder.prototype, 'relayMode', function (this: InstanceType<typeof EndpointBuilder>) {
+        return mode.call(this, RelayMode.disabled())
+      })
+      const restarted = await openChildBridge(identity, t.signal, { supervised: true })
+      try {
+        const [conn] = await Promise.all([replacement.acceptNext().then(async incoming => (await incoming!.accept()).connect()),
+          restarted.connect()])
+        assert.equal(conn.remoteId().toString(), peerId)
+        conn.close(0n, Buffer.alloc(0))
+      } finally { await restarted.close() }
     } finally { release.resolve(); await bridge.close(); await serving }
   })
 })

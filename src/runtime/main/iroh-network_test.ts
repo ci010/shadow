@@ -7,7 +7,8 @@ import { ConfigSchema } from '../../config/schema.ts'
 import { FolderRegistry } from '../../folders/registry.ts'
 import { startProjectHost } from './host.ts'
 import { readFile, writeFile } from 'node:fs/promises'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
+import { DATA_ALPN, openLoopbackEndpointForTest } from '../../network/iroh/endpoint.ts'
 import { Hono } from 'hono'
 import { createMainCluster } from '../../cluster/main-cluster.ts'
 import { InMemoryRegistrySnapshotAdapter } from '../../cluster/persistence.ts'
@@ -537,7 +538,7 @@ for (const outcome of ['restore', 'failure', 'shutdown'] as const) {
 }
 
 
-test('published relay recovers after an offline restore without replacing the listener or losing the pinned hint', { timeout: 15_000 }, async t => {
+async function restoredRelay(t: TestContext) {
   const { root } = await folderFixture(t)
   const keys = store()
   const first = await start(root, keys)
@@ -560,13 +561,11 @@ test('published relay recovers after an offline restore without replacing the li
     return Response.json({ ok: !conflict }, { status: conflict ? 409 : 200 })
   })
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
-  await using live = await start(root, keys)
+  const live = await start(root, keys)
   const { network } = live
   const active = network['runtime']!
   await active.checking
   const saved = await readFile(file, 'utf8')
-  const restored = revisions.slice()
-  const next = restored.at(-1)! + 1
   const logs = t.mock.method(console, 'info', () => {})
   const url = relay.url + '/'
   const status = t.mock.method(active.endpoint, 'homeRelayStatus', () => [] as object[])
@@ -578,6 +577,15 @@ test('published relay recovers after an offline restore without replacing the li
     await network['operation']
     await active.checking
   }
+  return { ...live, active, saved, file, relay, url, logs, status, insert, remove, reads, tick, revisions,
+    conflict: () => { conflict = true } }
+}
+
+test('published relay recovers after an offline restore without replacing the listener or losing the pinned hint', { timeout: 15_000 }, async t => {
+  await using live = await restoredRelay(t)
+  const { network, active, saved, file, relay, url, logs, status, insert, remove, reads, tick, revisions } = live
+  const restored = revisions.slice()
+  const next = restored.at(-1)! + 1
   assert.equal(network.state().relayConnection, 'unselected')
   assert.equal(network.state().relayRoster, 'ready')
   assert.equal(network.state().relayPublished, true)
@@ -615,7 +623,7 @@ test('published relay recovers after an offline restore without replacing the li
   assert.equal(network.state().relayRoster, 'syncing')
   assert.equal(network.state().relayState, 'online', 'routine roster refresh does not mask live data transport')
   await active.checking
-  conflict = true
+  live.conflict()
   status.mock.mockImplementation(() => [{ url, isConnected: false, authDeniedReason: 'private-reason' }])
   await tick()
   await tick(30_000)
@@ -657,4 +665,137 @@ test('cold relay setup does not advertise a temporary probe as Main registration
   await live.network['operation']
   assert.equal(live.network.state().relayState, 'online')
   assert.equal(live.network.target()?.relayUrl, url)
+})
+
+
+for (const duplicate of [false, true]) test(`stalled home recovery keeps a direct Child until ${duplicate ? 'duplicate registration' : 'normal close'}`, { timeout: 15_000 }, async t => {
+  await using live = await restoredRelay(t)
+  const { active, network, status, url, tick, logs } = live
+  const { Endpoint, SecretKey } = await import('@number0/iroh')
+  const old = active.endpoint
+  const before = network.target()!
+  const child = await openLoopbackEndpointForTest({ secretKey: SecretKey.generate().toBytes(), accept: false })
+  t.after(() => child.close())
+  const node = { nodeId: 'lan', state: 'approved', irohEndpointId: child.id().toString() }
+  const registry = network['cluster']!.registry
+  t.mock.method(registry, 'listNodes', () => [node])
+  t.mock.method(registry, 'getApprovedNodes', () => [node])
+  const conn = await child.connect(old.addr(), DATA_ALPN)
+  const notice = async () => Buffer.from(await (await conn.acceptUni()).readToEnd(128)).toString()
+  assert.match(await notice(), /^shadow\/listener\/1:/)
+  const ready = [{ url, isConnected: true }]
+  status.mock.mockImplementation(() => ready)
+  await tick()
+  const online = t.mock.method(Endpoint.prototype, 'online', async () => {})
+  const candidate = t.mock.method(Endpoint.prototype, 'homeRelayStatus', () => [{ url: 'https://other.invalid/', isConnected: true }])
+  status.mock.mockImplementation(() => [{ url, isConnected: false, lastError: 'DNS private-error' }])
+  await tick(15_000)
+  for (let i = 0; i < 11; i++) {
+    status.mock.mockImplementation(() => [{ url, isConnected: false, lastError: i % 2 ? 'DNS private-error' : undefined }])
+    await tick()
+  }
+  assert.equal(online.mock.callCount(), 0)
+  await tick()
+  assert.equal(online.mock.callCount(), 1)
+  assert.equal((online.mock.calls[0].this as InstanceType<typeof Endpoint>).isClosed(), true)
+  assert.deepEqual(network.target(), before, 'wrong home must not replace Main')
+  assert.equal(await readFile(live.file, 'utf8'), live.saved)
+  await tick(25_000)
+  assert.equal(online.mock.callCount(), 1)
+  candidate.mock.mockImplementation(() => ready)
+  live.remove.mock.mockImplementationOnce(async () => { throw new Error('temporary detach failure') })
+  await tick()
+  assert.equal(online.mock.callCount(), 2)
+  assert.equal(network['runtime'], active)
+  assert.notEqual(active.endpoint, old)
+  assert.equal(network.state().relayState, 'online')
+  assert.equal(network.target()?.endpointId, before.endpointId)
+  assert.equal(network.target()?.relayUrl, before.relayUrl)
+  assert.notDeepEqual(network.target()?.addresses, before.addresses)
+  const port = Number(network.target()?.addresses[0].split(':')[1])
+  assert.deepEqual(JSON.parse(await readFile(live.file, 'utf8')), { ...JSON.parse(live.saved), port })
+  assert.equal(live.reads.mock.callCount(), 0)
+  assert.equal(live.invalidated(), 0)
+  assert.equal(live.remove.mock.callCount(), 1)
+  assert.equal(old.isClosed(), false)
+  assert.equal(await notice(), 'shadow/refresh-target/1')
+  await tick(35_000)
+  await tick()
+  assert.equal(live.remove.mock.callCount(), 2)
+  assert.equal(conn.closeReason(), null)
+  if (duplicate) {
+    // The retired endpoint can have no home yet still win a new registration.
+    status.mock.mockImplementation(() => [])
+    const stats = old.stats()
+    assert.equal(stats['socket:relay_conns_success'].value, 0)
+    assert.equal(stats['socket:relay_conns_closed'].value, 0)
+    t.mock.method(old, 'stats', () => stats)
+    stats['socket:relay_conns_success'].value = stats['socket:relay_conns_closed'].value = 1
+    await tick()
+    assert.equal(old.isClosed(), false, 'historical registration is not a conflict')
+    stats['socket:relay_conns_success'].value++
+    await tick()
+    assert.equal(old.isClosed(), true)
+    await conn.closed()
+  } else conn.close(0n, Buffer.alloc(0))
+  while (!old.isClosed()) await delay(10, undefined, { signal: t.signal })
+  await network['operation']
+  assert.equal(network.enabled, true, 'retired accept loop cannot take down the replacement')
+  const reconnected = await child.connect(active.endpoint.addr(), DATA_ALPN)
+  assert.match(Buffer.from(await (await reconnected.acceptUni()).readToEnd(128)).toString(), /^shadow\/listener\/1:/)
+  reconnected.close(0n, Buffer.alloc(0))
+  const output = logs.mock.calls.map(c => c.arguments.join(' ')).join('\n')
+  assert.match(output, /"failure":"dns"/)
+  assert.doesNotMatch(output, /private-|relay\.invalid|https:|synthetic/)
+})
+
+test('owner disable cancels a stalled native admission and no late candidate can publish', { timeout: 10_000 }, async t => {
+  await using live = await restoredRelay(t)
+  const { network, active, status, url, tick } = live
+  const { Endpoint } = await import('@number0/iroh')
+  const old = active.endpoint
+  const entered = Promise.withResolvers<InstanceType<typeof Endpoint>>()
+  t.mock.method(Endpoint.prototype, 'online', function (this: InstanceType<typeof Endpoint>) {
+    entered.resolve(this)
+    return new Promise<void>(() => {})
+  })
+  status.mock.mockImplementation(() => [{ url, isConnected: false }])
+  await tick()
+  const retry = tick(60_000)
+  const candidate = await entered.promise
+  assert.equal(network['runtime']?.endpoint, old)
+  const response = await live.put({ enabled: false })
+  await retry
+  assert.equal(response.status, 200)
+  assert.equal(candidate.isClosed(), true)
+  assert.equal(old.isClosed(), true)
+  assert.equal(network.state().state, 'disabled')
+  assert.equal(JSON.parse(await readFile(live.file, 'utf8')).port, JSON.parse(live.saved).port)
+})
+
+test('disabling while the replacement port is being saved rolls back the hint before publication', { timeout: 10_000 }, async t => {
+  await using live = await restoredRelay(t)
+  const { network, active, status, url, tick } = live
+  const { Endpoint } = await import('@number0/iroh')
+  const old = active.endpoint
+  status.mock.mockImplementation(() => [{ url, isConnected: false }])
+  t.mock.method(Endpoint.prototype, 'online', async () => {})
+  t.mock.method(Endpoint.prototype, 'homeRelayStatus', () => [{ url, isConnected: true }])
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const save = network['save'].bind(network)
+  t.mock.method(network, 'save' as never, async (settings: Parameters<typeof save>[0]) => {
+    await save(settings)
+    entered.resolve()
+    await release.promise
+  }, { times: 1 })
+  await tick()
+  const retry = tick(60_000)
+  await entered.promise
+  const cancelled = once(network['recovering']!.signal, 'abort', { signal: t.signal })
+  const disabling = live.put({ enabled: false })
+  try { await cancelled } finally { release.resolve() }
+  await retry
+  assert.equal((await disabling).status, 200)
+  assert.equal(active.endpoint, old)
+  assert.equal(JSON.parse(await readFile(live.file, 'utf8')).port, JSON.parse(live.saved).port)
 })
