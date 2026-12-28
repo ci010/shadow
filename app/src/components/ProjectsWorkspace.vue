@@ -134,7 +134,7 @@
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
       <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
       <AttentionPage v-else-if="document.id === appEditorId('attention')" :key="apiBase" :api-base="apiBase" :projects="projects"
-        :active="appEditorActive && editorGroups.visible(document.id)" :catalog-error="!!catalog?.state.error" :follow-up="followUp" @open="openAttentionItem" @retry="refresh" />
+        :active="appEditorActive && editorGroups.visible(document.id)" :catalog-error="!!catalog?.state.error" :follow-up="followUp" :start-draft="startAttentionDraft" @open="openAttentionItem" @retry="refresh" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
         <slot name="app-settings" :projects="projects" :current-project-id="selectedProjectId" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
@@ -971,6 +971,44 @@ function cancelHandoff() {
   handoff?.abort()
   handoff = undefined
   composingSend.value = false
+}
+// Attention only stages text. Never route through routeFirstMessage or inherit
+// the last active project's composer, folder, attachments or imported context.
+let stagingDraft = false
+async function startAttentionDraft(projectId: string, text: string): Promise<boolean> {
+  const source = appEditorId('attention'), base = props.apiBase
+  const available = () => props.visible && keyboardActive.value && props.apiBase === base
+    && !!editorGroups.side(source) && !composingSend.value && !catalog?.state.error
+    && (!projectId || projects.value.some(p => p.id === projectId))
+    && (!mobileOffline || !projectId || (mobileOffline.ready.value && !!mobileDirectory?.has(projectId)))
+  const compatible = () => {
+    const target = composeTarget.value
+    if (target?.folder || target?.background || composeFiles.value.length) return false
+    if (target?.projectId === projectId) return true
+    return !composeText.value && !Object.keys(composeSettings.value).length
+  }
+  if (stagingDraft || !text.trim() || appTab.value !== 'attention' || !editorGroups.focused(source)
+    || !available() || !compatible()) return false
+  stagingDraft = true
+  let cancelled = false
+  const stop = watch(available, valid => { if (!valid) cancelled = true }, { flush: 'sync' })
+  try {
+    if (await router.push(composeLocation)) return false
+    await nextTick()
+    const owns = () => !cancelled && available() && composeActive.value && !!composeView && compatible()
+    if (!owns()) return false
+    // An explicit empty ID keeps this unaddressed even with a singleton catalog
+    // and prevents mobile draft storage from falling back to the active project.
+    if (composeTarget.value?.projectId !== projectId) {
+      composeTarget.value = { projectId }
+      await nextTick() // Mobile restores the destination's own text/files on target change.
+    }
+    if (!owns() || composeTarget.value?.projectId !== projectId) return false
+    composeText.value = composeText.value ? `${composeText.value}\n\n${text}` : text
+    composeError.value = ''
+    return true
+  } catch { return false }
+  finally { stop(); stagingDraft = false }
 }
 function openCompose() {
   if (!props.visible || !keyboardActive.value) return

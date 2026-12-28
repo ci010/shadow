@@ -8,7 +8,7 @@ import { OrganizationConflict } from './organization-controller.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { attentionMemberLimit, attentionSchema, type AttentionSnapshot } from './attention.ts'
 import type { ProjectFocusSnapshot } from './focus-contract.ts'
-import { sourceIdentity } from './presentation-contract.ts'
+import { homeChatTargets, sourceIdentity } from './presentation-contract.ts'
 import { OrganizationOutputError } from './organization-output.ts'
 import { z } from 'zod'
 import type { GatewayPlugin } from '../gateway/types.ts'
@@ -175,9 +175,15 @@ function projectBrief(sessions: SessionManager, projectId: string): AttentionBri
         const time = times.get(key)
         return time && (!latest || time > latest) ? time : latest
       }, null)
+      // Only a change in a referenced ordinal's destination is semantic. Keep
+      // legacy versions and recency ordering for cards without a Home passage.
+      // Staleness hides the passage but isn't itself a new revision.
+      const targets = card.homeMarkdown ? homeChatTargets(card.homeMarkdown, members) : undefined
+      const evidence = [...citations, ...card.stateSources.map(source => `state:${sourceIdentity(source)}`)]
+      if (targets) evidence.push(`home:${JSON.stringify([card.homeMarkdown, targets])}`)
       items.push(briefItem({ id: `topic:${card.id}`, kind: 'topic', title: card.title, markdown: card.markdown,
-        state: card.state, at, sessionIds: members.sort(recent), group: group.category, stale },
-      [...citations, ...card.stateSources.map(source => `state:${sourceIdentity(source)}`)]))
+        ...(!stale && targets ? { homeMarkdown: card.homeMarkdown } : {}),
+        state: card.state, at, sessionIds: targets ? members : members.sort(recent), group: group.category, stale }, evidence))
     }
   }
   const priority = (item: BriefItem) => item.kind === 'request' ? 0 : item.state === 'blocked' ? 1 : 2
@@ -264,6 +270,11 @@ export async function projectWorkOverview(sessions: SessionManager, github: Reco
       workKeys: effect.stamps.map(stamp => stamp.key),
     })),
   })
+  // Home passages belong only to the freshness- and access-checked briefing.
+  // overview is a parsed copy, not the persisted organizer snapshot.
+  for (const group of overview.focus?.result.groups ?? []) {
+    for (const card of group.cards ?? []) delete card.homeMarkdown
+  }
   return { ...overview, focus: visibleProjectFocus(overview) }
 }
 

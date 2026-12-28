@@ -12,6 +12,7 @@ const briefItemSchema = z.object({
   kind: z.enum(['request', 'topic', 'work']),
   title: z.string().min(1).max(160),
   markdown: z.string().min(1).max(12_004),
+  homeMarkdown: z.string().trim().min(1).max(4000).optional(),
   state: z.string().min(1).max(40),
   at: z.string().datetime().nullable(),
   version: z.string().min(1).max(64),
@@ -23,6 +24,7 @@ const briefItemSchema = z.object({
 }).strict().refine(item => item.id.startsWith(`${item.kind}:`) && item.id.length > item.kind.length + 1
   && new Set(item.sessionIds).size === item.sessionIds.length
   && (item.kind === 'work' ? item.workKey === item.id : item.sessionIds.length > 0)
+  && (!item.homeMarkdown || (item.kind === 'topic' && !item.stale))
   && (!item.previews || (item.kind === 'request' && item.sessionIds.length === 1))
   && (item.kind !== 'request' || item.state === 'waiting'))
 

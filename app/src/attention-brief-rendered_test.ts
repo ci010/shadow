@@ -48,9 +48,14 @@ const fixture = `
     settings:'/settings/:section?',usage:'/usage'
   }).map(([name,path])=>({name,path,component:{render:()=>null}}))})
   const app=createResourceApp({render:()=>h(Workspace,{apiBase:location.origin,visible:true})})
+  const listeners=new Set()
+  window.invalidateHome=()=>{for(const observer of listeners)observer.event({payload:{event:'invalidate',changes:['metadata']}})}
   useLiveTransportStore(app.config.globalProperties.$pinia).pool={
     onDispose:()=>()=>{},observeHost:(_base,callback)=>{callback({phase:'live'});return()=>{}},
-    client:()=>({subscribe:()=>({close(){},ready:async()=>{}})})
+    client:()=>({subscribe:(topic,observer)=>{
+      if(topic.kind==='sessions' && topic.projectId==='a')listeners.add(observer)
+      return {close(){listeners.delete(observer)},ready:async()=>{}}
+    }})
   }
   const fetchOriginal = window.fetch.bind(window)
   window.fetch=async (...args)=>{
@@ -66,7 +71,7 @@ const fixture = `
       const first=(await response.json()).items[0]
       const articles=projectId==='a'?[
         ['多图发送失败，怎么重试？','三张图片中有一张上传失败。建议保留已上传的两张、原顺序和配文，只重传失败的那一张。第二次上传仍然失败，要保留整条草稿，还是允许跳过这张图？','blocked'],
-        ['关闭按钮不再被遮挡','预览页已调整顶部安全距离，等你在手机上确认效果。','completed'],
+        ['横屏时，关闭按钮还会被挡住吗？','预览页已调整顶部安全距离，等你在手机上确认效果。','reported_complete'],
         ['别忘了弱网测试','断网再恢复，确认重试不会发出两份。','in_progress'],
         ['按住说话，松开发送','桌面快捷键已经接通，手机端还需要验证误触。','in_progress']
       ]:[
@@ -75,7 +80,9 @@ const fixture = `
         ['给照片配上手写地名','试印时对照两种纸张，看看细小的笔画能否保留。','in_progress']
       ]
       return Response.json({projectId,partial:false,items:articles.map(([title,markdown,state],index)=>({
-        ...first,id:'topic:story'+index,title,markdown,state,group:projectId==='a'?['移动端','图片预览','弱网测试','语音输入'][index]:'摄影手记',
+        ...first,id:'topic:story'+index,title,markdown,state,
+        ...(projectId==='a' && index===1 && !window.hidePassage ? {homeMarkdown:'在 @chat[1] 中，助手报告已调整顶部安全距离。还没有你的真机反馈。\\n\\n::steps[打开预览|转到横屏|检查关闭按钮]\\n::note[试试在横屏下关闭图片，看看按钮是否容易点到。]'} : {}),
+        group:projectId==='a'?['移动端','图片预览','弱网测试','语音输入'][index]:'摄影手记',
         ...(projectId==='a' && (index===0 || index===2) ? {kind:'work', id:'work:00000000-0000-0000-0000-00000000000'+index,workKey:'work:00000000-0000-0000-0000-00000000000'+index,sessionIds:index===0?[...first.sessionIds,'web:chat-weak']:['web:chat-weak']} : {})
       }))})
     }
@@ -243,21 +250,26 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       const count='document.querySelectorAll(".attention-page .brief-item").length'
       await wait(count+'>=3')
       await capture('desktop')
-      const addresses='localStorage.getItem("shadow:attention-layout:1:"+location.origin)'
-      const saved=await run(addresses)
-      assert.ok(saved && !saved.includes('弱网环境'), 'store positions, not chat excerpts')
+      const leadTitle=await run('visible(".brief-title").textContent')
+      assert.deepEqual((await run('Array.from(document.querySelectorAll(".chapter"),e=>e.dataset.project)')).sort(),['a','b'])
+      assert.equal(await run('document.querySelectorAll(".prose button[data-chat]").length'),1)
+      assert.equal(await run('visible(".prose button").innerText'), '移动端图片上传笔记')
+      assert.equal(await run('document.querySelectorAll(".step").length'),3)
+      assert.ok(await run('!!visible(".margin .note")'))
       await run('visible(".navigation .jump").click();frames()')
       await wait('visible(".brief-item.located")')
-      await run('visible(".tools .home").click();frames()')
-      const transform='document.querySelector(".attention-stage .vue-flow__transformationpane").style.transform'
-      const home=await run(transform)
+      await run('visible(".reader").scrollTop=0;frames()')
       await run('document.documentElement.classList.remove("dark");frames()')
       await capture('light')
-      const clickLead=async n=>{
-        const [x,y]=await run('(()=>{const r=visible(".brief-item.lead .brief-title").getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()')
-        for(let clickCount=1;clickCount<=n;clickCount++) for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,button:'left',x,y,clickCount})
-      }
-      await clickLead(1)
+      await run('visible(".brief-item.lead .actions button.primary").click();frames()')
+      await wait('visible(".inline-form textarea") && !panel()')
+      await capture('inline')
+      await run('window.scratch=visible(".inline-form textarea");scratch.value="Stay put";scratch.dispatchEvent(new Event("input",{bubbles:true}));window.hidePassage=true;invalidateHome()')
+      await wait('!visible(".prose button[data-chat]") && visible(".inline-form textarea")?.value==="Stay put"')
+      await run('window.hidePassage=false;invalidateHome()')
+      await wait('!!visible(".prose button[data-chat]")')
+      await run('visible(".inline-form .form-actions button[type=button]").click();frames()')
+      await run('visible(".brief-item.lead .brief-title").click()')
       await wait('panel() && visible(".brief-item.selected")')
       assert.equal(await run('getComputedStyle(visible(".brief-title")).borderRadius'), '0px')
       await run('frames()')
@@ -268,26 +280,20 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       await run('visible(".inspector-expand").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))')
       await wait('panel() && !visible(".attention-inspector.fullscreen")')
       await run('visible(".inspector-close").click();frames()')
-      assert.equal(await run(transform),home)
-      await clickLead(2)
+      await run('visible(".brief-item.lead .actions button:not(.primary)").click()')
       await wait('visible(".attention-inspector.fullscreen")')
       await run('visible(".inspector-close").click();frames()')
-      await run('visible(".tools .plus").click();frames()')
-      await wait(transform+'!=='+JSON.stringify(home))
-      const zoomed=await run(transform)
       await run('visible(".brief-controls button[aria-label=搜索关注事项]").click();frames()')
       await run('window.enterQuery=value=>{const el=visible(".attention-page input[type=search]");el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}))};enterQuery("手写地名");frames()')
       await wait(count+'===1 && visible(".brief-title").innerText.includes("手写地名")')
       await run('enterQuery("顶部安全距离");frames()')
       await wait(count+'===1 && visible(".brief-title").innerText.includes("关闭按钮")')
       await run('visible(".brief-controls button[aria-label=搜索关注事项]").click();frames()')
-      assert.equal(await run(transform),zoomed)
-      assert.equal(await run(addresses),saved,'filtering does not rewrite overview addresses')
-      await run('visible(".attention-stage").dispatchEvent(new WheelEvent("wheel",{deltaX:80,deltaY:20,bubbles:true,cancelable:true}));frames()')
-      assert.notEqual(await run(transform),zoomed,'wheel pans')
-      await run('visible(".tools .fit").click();frames()')
-      await wait(count+'===7')
-      await run('visible(".tools .home").click();frames()')
+      await wait('document.querySelectorAll(".chapter").length===2')
+      assert.equal(await run('visible(".brief-title").textContent'),leadTitle,'filtering must not change the lead')
+      await run('visible(".reader").scrollTop=140;frames()')
+      assert.ok(await run('visible(".reader").scrollTop>0'))
+      await run('visible(".reader").scrollTop=0;frames()')
       win.setContentSize(390,844)
       await wait('innerWidth===390 && visible(".brief-title")')
       await run('frames()')
@@ -299,16 +305,26 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       await run('visible(".inspector-close").click();frames()')
       await run('visible(".brief-controls button[aria-label=搜索关注事项]").click()')
       await wait('visible(".attention-page input[type=search]")')
-      await run('const field=visible(".attention-page input[type=search]");field.value="手写地名";field.dispatchEvent(new Event("input",{bubbles:true}))')
+      await run('enterQuery("手写地名");frames()')
       await wait(count+'===1 && visible(".brief-title").innerText.includes("手写地名")')
       await run('visible(".brief-title").click();frames()')
       assert.equal(await run('panel().clientWidth >= 380'),true)
       await run('visible(".inspector-close").click();frames()')
-      await run('window.changeBrief="pictures";enterQuery("选择关注界面");visible(".brief-controls button.btn").click()')
+      await run('window.changeBrief="pictures";enterQuery("选择关注界面");invalidateHome()')
       await wait('document.querySelectorAll(".previews img").length===2 && Array.from(document.querySelectorAll(".previews img")).every(img=>img.naturalWidth)')
       await run('visible(".brief-title").click();frames()')
       assert.equal(await run('!!panel().querySelector(".follow-form")'), false)
       assert.equal(await run('panel().querySelector(".brief-open").textContent.trim()'), '回到对话答复')
+      await run('visible(".inspector-close").click();frames()')
+      await run('window.homeTarget=id=>{const el=visible(".mast select");el.value=id;el.dispatchEvent(new Event("change",{bubbles:true}))};homeTarget("a");frames()')
+      await run('window.idea=visible(".mast input");idea.value="Private draft A";idea.dispatchEvent(new Event("input",{bubbles:true}));frames()')
+      await run('homeTarget("b");frames()')
+      assert.equal(await run('idea.value'),'')
+      await run('homeTarget("a");frames()')
+      assert.equal(await run('idea.value'),'Private draft A')
+      await run('visible(".mast button[type=submit]").click();frames()')
+      await wait('visible(".compose-first .reference-composer")?.textContent.includes("Private draft A")')
+      assert.equal(await run('location.href.includes("Private")'),false)
       win.close()
       console.log('ATTENTION_BRIEF_OK')
       app.quit()

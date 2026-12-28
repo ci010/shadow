@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseHomeMarkdown } from '../shared/home-markdown.ts'
 
 /** Display evidence only. Never instructions, acceptance, or execution ownership. */
 export const presentationSourceSchema = z.object({
@@ -11,9 +12,24 @@ export const presentationCardSchema = z.object({
   id: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(160),
   state: z.enum(['planned', 'in_progress', 'completed', 'reported_complete', 'deferred', 'abandoned', 'unknown']),
   markdown: z.string().trim().min(1).max(4000),
+  homeMarkdown: z.string().trim().min(1).max(4000).optional(),
   sources: z.array(presentationReferenceSchema).min(1).max(12),
   stateSources: z.array(presentationReferenceSchema).min(1).max(12),
 }).strict()
+/** Only ordinal references into the card itself; never resolve model-provided
+ * destinations. Malformed optional prose can fall back to canonical markdown.
+ * This checks the display convention, not semantic truth or HTML safety. */
+export function homeChatTargets(text: string, sessionIds: readonly string[]): string[] | undefined {
+  if (/web:chat-|:\/\/|www\.|(?:javascript|mailto|data):|\]\s*\(|<\/?[a-z][^>]*>/i.test(text)) return
+  const targets: string[] = []
+  for (const match of text.matchAll(/@chat\[([^\]\n]*)\]/g)) {
+    const target = sessionIds[Number(match[1]) - 1]
+    if (!/^[1-9]\d*$/.test(match[1]) || !target) return
+    targets.push(target)
+  }
+  if (!parseHomeMarkdown(text)) return
+  return targets
+}
 export type PresentationSource = z.infer<typeof presentationSourceSchema>
 export const sourceIdentity = (source: z.infer<typeof presentationReferenceSchema>) => JSON.stringify([source.sessionId, source.physicalId, source.id])
 

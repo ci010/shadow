@@ -38,6 +38,14 @@ export function entriesFor(project: Pick<ProjectRecord, 'name' | 'id'>, brief: A
       return chat ? [{ id, title: chat.label }] : []
     })
     if (item.kind !== 'work' && item.kind !== 'automation' && !destinations.length) return
+    // The session projection may be ahead of the debounced briefing. Don't
+    // show prose for missing sources or let a newer human turn wait on it.
+    if (item.kind === 'topic' && item.homeMarkdown) {
+      if (destinations.length !== item.sessionIds.length) return
+      if (item.stale || destinations.some(({ id }) => (chats.get(id)?.lastUserMessageAt ?? '') > (item.at ?? ''))) {
+        item = { ...item, stale: true, homeMarkdown: undefined }
+      }
+    }
     for (const { id } of destinations) {
       // A newer citation from another member cannot cover a stale chat.
       if (item.kind === 'topic' && item.stale) continue
@@ -68,11 +76,10 @@ export type Section = typeof sections[number]
 export function sectionFor(item: Entry, pref: Choice, now: number): Section {
   if (item.kind === 'request') return 'needs'
   if ((pref.until ?? 0) > now) return 'later'
-  if (item.state === 'blocked') return 'needs'
   if (pref.seen === item.version) return 'earlier'
   const age = now - Date.parse(item.at ?? '')
   if (item.kind === 'automation' || (pref.seen && pref.seen !== item.version)) return 'updates'
-  if (pref.following) return 'current'
+  if (pref.following || item.state === 'blocked') return 'current'
   if (item.kind === 'chat' || item.stale || item.state === 'in_progress' || item.state === 'planned' || item.state === 'pending') {
     return item.kind === 'work' || age < 7 * DAY ? 'current' : 'earlier'
   }

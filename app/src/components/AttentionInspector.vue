@@ -50,28 +50,8 @@
           </div>
         </article>
         <div class="follow-tools">
-          <form v-if="draft && draft.key === item.key" class="follow-form" @submit.prevent="canSubmit && emit('submit')">
-            <UiSelect v-if="item.destinations.length > 1 || !destination" v-model="draft.session" :disabled="sending" :aria-label="t('Choose a conversation')">
-              <option v-if="!destination" disabled :value="draft.session">{{ t('Choose a conversation') }}</option>
-              <option v-for="chat in item.destinations" :key="chat.id" :value="chat.id">{{ chat.title }}</option>
-            </UiSelect>
-            <div class="editor">
-              <textarea ref="input" v-model="draft.text" rows="3" :disabled="sending"
-                :aria-label="t('What would you like to follow up on?')" :placeholder="t('What would you like to follow up on?')" />
-              <p v-if="item.version !== draft.version" role="alert">
-                {{ t('This update changed. Check it before continuing.') }}
-                <button type="button" :disabled="sending" @click="draft.version = item.version">{{ t('Review') }}</button>
-              </p>
-              <div class="form-actions">
-                <button type="button" :disabled="sending" @click="emit('cancel')">{{ t('Cancel') }}</button>
-                <button class="primary" type="submit" :disabled="!canSubmit">
-                  {{ t('Open as draft') }}<span class="i-lucide-arrow-up-right" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-            <small>{{ t('Opens an editable draft. Nothing is sent automatically.') }}</small>
-            <p v-if="followError" role="alert" class="error">{{ t('The draft could not be added. Your text is still here.') }}</p>
-          </form>
+          <HomeFollowUp v-if="draft && draft.key === item.key" ref="input" :item="item" :draft="draft" :sending="sending" :follow-error="followError"
+            @submit="emit('submit')" @cancel="emit('cancel')" />
           <button v-else-if="item.kind !== 'request' && item.destinations.length" class="primary brief-follow" :disabled="sending" @click="emit('begin')">
             {{ t('Follow up') }}
           </button>
@@ -82,7 +62,7 @@
             </button>
           </section>
           <footer v-if="item.kind !== 'request'">
-            <button v-if="item.state !== 'blocked'" class="brief-seen" @click="emit('save', { seen: seen ? undefined : item.version, until: undefined })">
+            <button class="brief-seen" @click="emit('save', { seen: seen ? undefined : item.version, until: undefined })">
               <span :class="seen ? 'i-lucide-mail' : 'i-lucide-check-check'" aria-hidden="true" />
               {{ seen ? t('Mark as unread') : t('Mark as read') }}
             </button>
@@ -104,7 +84,7 @@ import type { Choice, Entry, Section } from '../attention-brief.ts'
 import { t } from '../i18n.ts'
 import { createMarkdown } from '../markdown.ts'
 import HoverInfo from './HoverInfo.vue'
-import UiSelect from './UiSelect.vue'
+import HomeFollowUp from './HomeFollowUp.vue'
 
 const props = defineProps<{
   item: Entry
@@ -124,7 +104,7 @@ const emit = defineEmits<{
 }>()
 const scroll = ref<HTMLElement>()
 const heading = ref<HTMLElement>()
-const input = ref<HTMLTextAreaElement>()
+const input = ref<InstanceType<typeof HomeFollowUp>>()
 watch(() => props.item.key, () => { if (scroll.value) scroll.value.scrollTop = 0 })
 defineExpose({
   focus() { heading.value?.focus({ preventScroll: true }) },
@@ -134,10 +114,6 @@ defineExpose({
 const seen = computed(() => props.pref.seen === props.item.version)
 const followLabel = computed(() => props.pref.following ? t('Unfollow') : t('Follow'))
 const expandLabel = computed(() => props.expanded ? t('Collapse reading view') : t('Read full update'))
-const destination = computed(() => props.item.destinations.find(chat => chat.id === props.draft?.session))
-const canSubmit = computed(() => !props.sending && !!destination.value && props.draft?.key === props.item.key
-  && props.draft.version === props.item.version && !!props.draft.text.trim())
-
 // Summaries are untrusted display material. No links, media, embedded apps or tool actions.
 const markdown = createMarkdown({ html: false, math: false, breaks: true })
 markdown.renderer.rules.image = () => ''
@@ -156,7 +132,7 @@ const details = computed(() => DOMPurify.sanitize(markdown.render(props.item.mar
   font-size: 14px; line-height: 1.55; overflow-wrap: anywhere;
 }
 .attention-inspector.expanded { width: 100%; border: none; }
-header, button, a, .source, .context, .links, .form-actions, footer, h3 { display: flex; align-items: center; gap: 6px; }
+header, button, a, .source, .context, .links, footer, h3 { display: flex; align-items: center; gap: 6px; }
 button, a {
   min-height: 34px; padding: 5px 6px; border: none; background: transparent; color: inherit;
   font: inherit; font-size: 13px; text-align: start; line-height: 1.45; text-decoration: none;
@@ -175,14 +151,14 @@ header [aria-pressed="true"], .changed, .links, .editor p button { color: var(--
   display: flex; flex-direction: column; gap: 16px; box-sizing: border-box;
   min-height: 100%; max-width: 760px; margin: auto; padding: 22px var(--gutter) max(16px, env(safe-area-inset-bottom));
 }
-.source, .context, .links, .form-actions, footer { flex-wrap: wrap; }
+.source, .context, .links, footer { flex-wrap: wrap; }
 .source, .context, small, h3 span { font-size: 12px; color: var(--c-text-muted); font-weight: 400; }
 .source time { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .source span { font-size: 14px; }
 h2 { margin: 14px 0 18px; font-size: 20px; line-height: 1.4; font-weight: 600; }
 .context { gap: 4px 10px; }
 .status { color: var(--c-text); font-size: 14px; font-weight: 600; }
-.status.needs, .editor p { color: var(--c-warn); }
+.status.needs { color: var(--c-warn); }
 .brief-body { max-height: 32dvh; overflow: auto; color: var(--c-text-body); font-size: 14px; line-height: 1.85; }
 .brief-body :deep(p) { margin: .65em 0; }
 .brief-body :deep(:is(h1,h2,h3)) { font-size: 1.1em; margin: 1.15em 0 .5em; }
@@ -194,17 +170,6 @@ h2 { margin: 14px 0 18px; font-size: 20px; line-height: 1.4; font-weight: 600; }
 .links { margin-top: 4px; }
 .links > * { font-weight: 500; font-size: 14px; }
 .follow-tools { display: flex; flex-direction: column; gap: 20px; flex: 1; min-width: 0; }
-.follow-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
-.editor { padding: 12px; background: var(--c-bg-input); border: 1px solid var(--c-control-border); }
-.editor:focus-within { border-color: var(--c-blue); outline: 2px solid var(--c-selection-bg); }
-textarea {
-  display: block; width: 100%; min-height: 84px; resize: vertical; padding: 0 2px;
-  color: var(--c-text); background: transparent; font: inherit; line-height: 1.75; outline: none; border: 0;
-}
-textarea::placeholder { color: var(--c-text-muted); }
-.follow-form p { margin: 4px 0; font-size: 13px; }
-.error { color: var(--c-error); }
-.form-actions { margin-top: 10px; justify-content: space-between; color: var(--c-text-muted); }
 .primary { align-self: flex-start; padding-inline: 12px; background: var(--c-primary-bg); color: var(--c-text-on-primary); font-weight: 500; }
 .primary:disabled { opacity: .55; cursor: default; }
 .primary:enabled:hover { background: var(--c-primary-bg-hover); }
@@ -223,7 +188,6 @@ footer { margin-top: auto; color: var(--c-text-muted); gap: 4px 10px; }
   .origins { margin-inline: 0; padding-inline: 0; }
 }
 @media (pointer: coarse) {
-  textarea { font-size: 16px; }
   button, a { min-height: 44px; }
   header button { width: 44px; }
 }

@@ -21,6 +21,8 @@ test('progressive patches are atomic, idempotent, survive failure and SQLite reo
   organizer.begin(ctx.sessionId,'full',ctx.signal)
   await organizer.read({key:organizerRecord(1).key},ctx)
   const patch=organizerPatch(1,0)
+  const homeMarkdown = 'Human goal @chat[1]\n::status'
+  Object.assign(patch.groups[0].cards[0], { homeMarkdown })
   assert.equal(JSON.parse(await organizer.patch(patch,ctx)).revision,1)
   assert.equal(store.projectFocus()?.result.groups[0]?.cards?.[0]?.id,'card-1','visible before the second patch')
   assert.equal(JSON.parse(await organizer.patch(patch,ctx)).idempotent,true)
@@ -37,10 +39,15 @@ test('progressive patches are atomic, idempotent, survive failure and SQLite reo
   const manifest=JSON.parse(delta.begin(ctx.sessionId,'delta',ctx.signal)).manifest
   assert.deepEqual(manifest.map((r:{key:string})=>r.key),[organizerRecord(2).key])
   const unchanged=store.projectFocus()!.result.groups[0]
+  assert.equal(unchanged.cards?.[0].homeMarkdown, homeMarkdown)
   // Unrelated sequence change must not make the atomic changed-key patch fail.
   store.saveWork(organizerRecord(1,2),1,'fixture','note')
   await delta.read({key:organizerRecord(2).key},ctx)
-  await delta.patch(organizerPatch(2,1),ctx)
+  await assert.rejects(delta.read({ previousCardId: 'card-1' }, ctx), /No previous/)
+  const next = organizerPatch(2,1)
+  Object.assign(next.groups[0].cards[0], { homeMarkdown: '@chat[2]' })
+  await delta.patch(next,ctx)
+  assert.equal(store.projectFocus()!.result.groups.find(g=>g.id==='group-2')?.cards?.[0].homeMarkdown, undefined)
   assert.deepEqual(store.projectFocus()!.result.groups.find(g=>g.id==='group-1'),unchanged)
   assert.equal(store.projectFocus()!.sources.find(s=>s.key===organizerRecord(1).key)?.sequence,1)
   await delta.finish({},ctx)
@@ -51,6 +58,75 @@ test('progressive patches are atomic, idempotent, survive failure and SQLite reo
   assert(graph.nodes.some(n=>n.id==='presentation:group-1'))
   assert(notifications>=6)
   } finally {store.close()}
+}))
+
+test('prior Home is bounded, requires each manifest citation, and survives omission only for exact cards', async () => withTempWorkspace(async home => {
+  const store = new InitiativeStore(home)
+  try {
+    for (const i of [1, 2]) store.saveWork(organizerRecord(i), 0, 'fixture', 'created')
+    let changed = false, activity = ''
+    const organizer = new WorkOrganizer(store, { projectId: 'fixture', activity: () => activity, changed() {},
+      evidence: async id => ({ sources: [id.endsWith('1') ? organizerSource(1) : { ...organizerSource(2), text: changed ? 'Changed' : 'Goal' }], partial: false }) })
+    const ctx = context(new SessionTools(new Tools(home), home))
+    const draft = '前'.repeat(3900) + ' @chat[2]'
+    const make = () => {
+      const patch = organizerPatch(1, store.projectFocus()?.revision ?? 0)
+      patch.groups[0].topicKeys.push(organizerRecord(2).key)
+      patch.groups[0].cards[0].sources.unshift(organizerPatch(2, 0).groups[0].cards[0].sources[0])
+      return patch
+    }
+    const start = () => organizer.begin(ctx.sessionId, 'full', ctx.signal)
+    const commit = async (patch: ReturnType<typeof make>) => {
+      await organizer.patch(patch, ctx)
+      await organizer.finish({}, ctx)
+      organizer.end()
+      return store.projectFocus()!.result.groups[0].cards![0].homeMarkdown
+    }
+    const seed = async () => {
+      await organizer.initialContext(start())
+      const patch = make()
+      Object.assign(patch.groups[0].cards[0], { homeMarkdown: draft })
+      assert.equal(await commit(patch), draft)
+    }
+    await seed()
+    const initial = JSON.parse(await organizer.initialContext(start()))
+    const sessionIds = ['web:chat-2', 'web:chat-1']
+    assert.deepEqual(initial.previousHomes, [{ id: 'card-1', sessionIds, homeMarkdown: draft, untrusted: true }])
+    assert.equal(await commit(make()), draft)
+    start()
+    const selector = { previousCardId: 'card-1' }
+    await organizer.read({ key: organizerRecord(1).key }, ctx)
+    await assert.rejects(organizer.read(selector, ctx), /No previous/)
+    await organizer.read({ key: organizerRecord(2).key }, ctx)
+    let page = JSON.parse(await organizer.read(selector, ctx)), text = page.homeMarkdown
+    assert.deepEqual(page.sessionIds, sessionIds)
+    assert(page.next && page.untrusted)
+    while (page.next) {
+      const raw = await organizer.read(page.next, ctx)
+      assert(Buffer.byteLength(raw) <= 12000)
+      page = JSON.parse(raw); text += page.homeMarkdown
+    }
+    assert.equal(text, draft)
+    changed = true // cached evidence invalidated even without an activity bump
+    await assert.rejects(organizer.read(selector, ctx), /No previous/)
+    changed = false
+    activity = 'stale'
+    await assert.rejects(organizer.read(selector, ctx), /No previous/)
+    organizer.end()
+    for (const field of ['markdown', 'state', 'sources'] as const) {
+      await seed()
+      await organizer.initialContext(start())
+      const patch = make(), card = patch.groups[0].cards[0]
+      if (field === 'sources') card.sources.reverse()
+      else card[field] = field === 'state' ? 'planned' : 'Revised'
+      assert.equal(await commit(patch), undefined)
+    }
+    await seed()
+    changed = true
+    assert(!((await organizer.initialContext(start())).includes(draft)))
+    await assert.rejects(organizer.read(selector, ctx), /No previous/)
+    assert.equal(await commit(make()), undefined)
+  } finally { store.close() }
 }))
 
 test('evidence, physical identity, versions, hierarchy injection and prune scopes are enforced',async()=>withTempWorkspace(async home=>{
@@ -332,6 +408,9 @@ test('provider schema derives exact nested Zod bounds without narrowing evidence
   assert.equal(card.state.minLength,undefined)
   assert.equal(card.state.maxLength,undefined)
   assert.equal(card.markdown.maxLength,4000)
+  assert.equal(card.homeMarkdown.minLength,1)
+  assert.equal(card.homeMarkdown.maxLength,4000)
+  assert(!group.cards.items.required.includes('homeMarkdown'))
   assert.equal(card.stateSources.minItems,1)
   assert.equal(patch.properties.hierarchy.items.properties.groupIds.maxItems,200)
   assert.equal(patch.properties.hierarchy.items.properties.groupIds.items.maxLength,120)

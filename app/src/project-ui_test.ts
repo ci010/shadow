@@ -612,6 +612,59 @@ test('agent Knowledge entry opens the definition and only resolves context when 
   assert.equal(route.query.channel, 'web', 'Inspection does not change the workspace route')
 })
 
+test('Attention stages only in the focused global composer, preserving draft ownership across navigation', async t => {
+  const route = reactive({ name: 'attention', fullPath: '/attention', params: {}, query: {} as Record<string, string> })
+  const props = reactive({ apiBase: 'http://fixture', visible: true })
+  const pushes: unknown[] = []
+  const navigate = async (location: { name: string; query?: Record<string, string> }) => {
+    pushes.push(location)
+    Object.assign(route, { name: location.name, query: location.query ?? {}, fullPath: `/${location.name}` })
+    await nextTick()
+  }
+  const state = mountScript(t, 'ProjectsWorkspace.vue', props, undefined, {
+    vue: { ...Vue, onMounted: () => {} },
+    '../composables/useInbox.ts': { useInbox: () => ({}) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ push: navigate, replace: navigate }) },
+    '../composables/useInstallationContext.ts': { useInstallationContext: () => ref({ mode: 'main' }) },
+    '../projects.ts': {
+      ...projectsModule,
+      createProjectsClient: () => ({ list: async () => [{ id: 'a', name: 'A', createdAt: '' }] }),
+    },
+  })
+  await state().refresh()
+  state().setComposeView({ focus() {} })
+  const stage = state().startAttentionDraft
+  assert.equal(await stage('b', 'invalid'), false)
+  assert.equal(await stage('a', '  '), false)
+  assert.deepEqual(pushes, [])
+  assert.equal(await stage('', ' first '), true)
+  assert.deepEqual(pushes, [{ name: 'projects', query: { compose: '1' } }])
+  assert.deepEqual(state().composeTarget, { projectId: '' }, 'even a lone project is not an explicit choice')
+  assert.equal(await stage('', 'hidden'), false)
+  await navigate({ name: 'attention' })
+  assert.equal(await stage('a', 'other owner'), false)
+  assert.equal(state().composeText, ' first ')
+  state().composeText = ''
+  assert.equal(await stage('a', 'one'), true)
+  assert.deepEqual(state().composeTarget, { projectId: 'a' })
+  await navigate({ name: 'attention' })
+  state().composeFiles = [new File(['x'], 'x.txt')]
+  assert.equal(await stage('a', 'attachment'), false)
+  state().composeFiles = []
+  assert.equal(await stage('a', 'two'), true)
+  assert.equal(state().composeText, 'one\n\ntwo')
+  await navigate({ name: 'attention' })
+  state().projects = [...state().projects, { id: 'b', name: 'B', createdAt: '' }]
+  assert.equal(await stage('b', 'wrong project'), false)
+  assert.equal(await stage('', 'not addressed'), false)
+  assert.deepEqual(state().composeTarget, { projectId: 'a' })
+  const leaving = stage('a', 'late')
+  props.visible = false
+  assert.equal(await leaving, false)
+  assert.equal(state().composeText, 'one\n\ntwo')
+  assert.equal(state().resources.length, 0)
+})
+
 test('automation overview creates no draft and run navigation retains project-qualified conversation resources', async t => {
   const route = reactive({
     name: 'chat', fullPath: '/projects/a/chat?automation=daily',

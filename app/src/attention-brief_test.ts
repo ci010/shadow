@@ -46,3 +46,14 @@ test('review state is versioned, local to host and project, and cannot dismiss a
   assert.notEqual(preferenceKey('https://example.net', 'p'), preferenceKey('https://example.org', 'p'))
   assert.throws(() => parseChoices('[["topic:a",{"text":"must not persist"}]]'))
 })
+
+test('a newer session projection suppresses a stale Home passage before the next briefing', () => {
+  const item = { ...topic, homeMarkdown: 'Authored @chat[1]' }
+  assert.equal(entriesFor(project, brief(item), [chat], now)[0].homeMarkdown, item.homeMarkdown)
+  const next = entriesFor(project, brief(item), [{ ...chat, lastUserMessageAt: new Date(now).toISOString() }], now)
+  assert.equal(next[0].homeMarkdown, undefined)
+  assert.equal(next[0].stale, true)
+  assert.equal(next[1].kind, 'chat')
+  const missing = { ...item, sessionIds: [chat.sessionId, 'gone'] }
+  assert.deepEqual(entriesFor(project, brief(missing), [chat], now).map(row => row.kind), ['chat'])
+})

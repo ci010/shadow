@@ -94,6 +94,43 @@ test('briefing uses fine cards, cited timestamps and exact sequence freshness, n
   assert.deepEqual(await read(), { projectId: 'one', items: [], partial: true })
 })
 
+test('Home uses only fresh readable card citations, in first occurrence order with semantic versions', async () => {
+  const { a, b, data, read } = fixture()
+  const card = data.focus!.result.groups[0].cards![0]
+  a.completed = true
+  data.focus!.sources[0].sequence = sessionTopicSequence(a)
+  card.sources.unshift(card.sources[0])
+  const legacy = (await read()).items[0]
+  card.homeMarkdown = 'Change @chat[2]\n::note[Context]\n::steps[One|Two]\n::status'
+  const item = (await read()).items[0]
+  assert.equal(item.homeMarkdown, card.homeMarkdown)
+  assert.equal(item.markdown, legacy.markdown)
+  assert.equal(item.id, legacy.id)
+  assert.notEqual(item.version, legacy.version)
+  assert.deepEqual(item.sessionIds, [a.sessionId, b.sessionId])
+  card.sources.reverse()
+  assert.notEqual((await read()).items[0].version, item.version)
+  card.sources.reverse()
+  card.homeMarkdown += '\nMore'
+  assert.notEqual((await read()).items[0].version, item.version)
+  for (const invalid of ['@chat[0]', '@chat[3]', 'https://example.org', 'web:chat-other', '::status[done]', '::steps[one]',
+    `::note[${'a'.repeat(241)}]`, `::steps[one|${'b'.repeat(81)}]`, '::status\n'.repeat(5)]) {
+    card.homeMarkdown = invalid
+    assert.deepEqual((await read()).items[0], legacy)
+  }
+  card.homeMarkdown = `::note[${'a'.repeat(240)}]\n::steps[one|${'b'.repeat(80)}]\n::status\n::note[x]`
+  assert.equal((await read()).items[0].homeMarkdown, card.homeMarkdown)
+  card.homeMarkdown = item.homeMarkdown
+  data.denied.add(b.sessionId)
+  assert.deepEqual((await read()).items, [])
+  data.denied.clear()
+  b.lastUserMessageAt = now
+  const stale = (await read()).items[0]
+  assert.equal(stale.stale, true)
+  assert.equal(stale.homeMarkdown, undefined)
+  assert.equal(stale.version, item.version)
+})
+
 test('briefing suppresses unreadable or deleted sources and does not invent Work associations or duplicate Work as a card', async () => {
   const { a, b, data, states, read } = fixture()
   data.denied.add(a.sessionId)
