@@ -1,4 +1,5 @@
 import type { InjectionKey } from 'vue'
+import type { DownloadSink } from './download-transfer.ts'
 
 export interface AndroidDownload {
   begin(options: { name: string; mime: string }): Promise<{ id: string }>
@@ -8,19 +9,12 @@ export interface AndroidDownload {
 }
 export const androidDownloadKey: InjectionKey<AndroidDownload> = Symbol('android-download')
 
-// Android WebView cannot hand a renderer-local blob: URL to DownloadManager.
-// Keep authorization in the WebView. Only bytes cross the native bridge.
-export async function saveAndroidDownload(bridge: AndroidDownload, response: Response, name: string, signal: AbortSignal) {
+// WebView retains authorization. Only bytes cross the native bridge.
+export async function androidSink(bridge: AndroidDownload, name: string, mime: string, signal: AbortSignal): Promise<DownloadSink> {
   signal.throwIfAborted()
-  const mime = response.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream'
   const { id } = await bridge.begin({ name: name.split(/[\\/]/).pop() || 'download', mime })
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-  try {
-    signal.throwIfAborted()
-    reader = response.body?.getReader()
-    while (reader) {
-      const { done, value } = await reader.read()
-      if (done) break
+  return {
+    async append(value) {
       for (let i = 0; i < value.length; i += 192 * 1024) {
         signal.throwIfAborted()
         const chunk = value.subarray(i, i + 192 * 1024)
@@ -28,12 +22,8 @@ export async function saveAndroidDownload(bridge: AndroidDownload, response: Res
         for (let j = 0; j < chunk.length; j += 8192) binary += String.fromCharCode(...chunk.subarray(j, j + 8192))
         await bridge.append({ id, data: btoa(binary) })
       }
-    }
-    signal.throwIfAborted()
-    await bridge.finish({ id })
-  } catch (error) {
-    void reader?.cancel().catch(() => {})
-    await bridge.cancel({ id }).catch(() => {})
-    throw error
-  } finally { reader?.releaseLock() }
+    },
+    async finish() { await bridge.finish({ id }); return 'saved' },
+    cancel: () => bridge.cancel({ id }),
+  }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test, { type TestContext } from 'node:test'
-import { createRenderer, defineComponent, h, KeepAlive, nextTick, ref, type Component } from 'vue'
+import { createRenderer, defineComponent, h, KeepAlive, nextTick, reactive, ref, type Component } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 import { createMobileSession, mobileSessionKey, type MobileSession } from './mobile-client.ts'
@@ -37,6 +37,7 @@ function component(path: string): Component {
       : id.endsWith('/useHistoryImage.ts') ? historyImages
       : id.endsWith('/mobile-policy.ts') ? mobilePolicy
       : id.endsWith('/io/bridge.ts') ? ioBridge
+      : id.endsWith('/HoverInfo.vue') ? { default: defineComponent({ inheritAttrs: false, setup: (_, { slots }) => () => slots.default?.({ triggerProps: {} }) }) }
       : id.endsWith('.vue') ? { default: defineComponent({ render: () => null }) } : require(id), module, module.exports,
   )
   return module.exports.default
@@ -227,6 +228,36 @@ test('rendered protected attachment src/href become exact scoped tickets, never 
   for (const node of view.nodes()) for (const attr of ['src', 'href']) {
     if (node.props[attr]) assert.doesNotMatch(node.props[attr], /synthetic-opaque-mobile-token|accessToken|Bearer/)
   }
+})
+
+test('download status shows measured progress, safe actions and distinct browser and native outcomes', async t => {
+  const job = reactive<import('./download-transfer.ts').DownloadJob>({
+    id: 'fixture', name: 'archive.zip', received: 1024, speed: 2048, status: 'downloading', startedAt: 0, canReveal: false,
+  })
+  const view = mount(t, './components/DownloadStatus.vue', { job })
+  assert.equal(view.find('progress').props.value, undefined)
+  assert.match(view.text(), /2\.0 KB\/s/)
+  assert.ok(view.find('button', 'Cancel'))
+  job.total = 4096
+  await nextTick()
+  assert.equal(view.find('progress').props.value, 0.25)
+  assert.match(view.text(), /25%/)
+  assert.match(view.text(), /0:02 remaining/)
+  job.status = 'saving'
+  await nextTick()
+  assert.doesNotMatch(view.text(), /Cancel/)
+  job.status = 'failed'
+  await nextTick()
+  assert.ok(view.find('button', 'Retry'))
+  job.status = 'handed-off'
+  await nextTick()
+  assert.match(view.text(), /Sent to browser/)
+  assert.doesNotMatch(view.text(), /Saved/)
+  job.status = 'saved'
+  job.canReveal = true
+  await nextTick()
+  assert.match(view.text(), /Saved/)
+  assert.equal(view.find('button').props['aria-label'], 'Show in file explorer')
 })
 
 test('resource failures show actionable connection feedback and do not expose bare protected URLs', async t => {

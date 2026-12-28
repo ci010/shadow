@@ -266,7 +266,7 @@ test('mobile audio preflight allows the ASR snapshot but does not grant transcri
 
 test('mobile conditional reads permit validators but preserve origin, header and actual authorization checks', async () => {
   const f = fixture()
-  const headers = { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'If-None-Match, Authorization' }
+  const headers = { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'If-None-Match, Authorization, Range, If-Range' }
   const preflight = await f.client('/api/private', undefined, { method: 'OPTIONS', headers })
   assert.equal(preflight.status, 204)
   assert.equal(preflight.headers.get('Access-Control-Max-Age'), '600')

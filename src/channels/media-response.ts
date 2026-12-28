@@ -1,5 +1,6 @@
 import { COPY_CHUNK, COPY_READ } from '../execution/filesystem-copy.ts'
 import { executeRemoteFilesystemText, type RemoteFilesystemTarget } from '../execution/remote-filesystem-client.ts'
+import { downloadVersion } from '../execution/filesystem/download-version.ts'
 import { byteRange } from '../execution/filesystem/byte-range.ts'
 import { open } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
@@ -41,7 +42,7 @@ function disposition(path: string, download: boolean): string {
   return `${download ? 'attachment' : 'inline'}; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
-function mediaPlan(path: string, request: Request, download: boolean, size: number) {
+function mediaPlan(path: string, request: Request, download: boolean, size: number, etag?: string) {
   const headers = new Headers({
     'Content-Type': mimeTypes[extname(path).toLowerCase()] ?? 'application/octet-stream',
     'Content-Disposition': disposition(path, download),
@@ -49,8 +50,10 @@ function mediaPlan(path: string, request: Request, download: boolean, size: numb
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
   })
-  // Range only applies to GET. Without validators, If-Range requests use the full representation.
-  const range = request.method === 'GET' && !request.headers.has('If-Range')
+  if (download) headers.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, ETag, Content-Encoding, Content-Disposition')
+  if (etag) headers.set('ETag', etag)
+  const ifRange = request.headers.get('If-Range')
+  const range = request.method === 'GET' && (ifRange === null || ifRange === etag)
     ? byteRange(request.headers.get('Range'), size) : undefined
   if (range === 'unsatisfiable') {
     headers.set('Content-Range', `bytes */${size}`)
@@ -81,14 +84,20 @@ export async function mediaFileResponse(
   }
   let streaming = false
   try {
-    const info = await file.stat()
+    const info = await file.stat({ bigint: true })
     if (!info.isFile()) return new Response(null, { status: 404 })
     request.signal.throwIfAborted()
-    const plan = mediaPlan(path, request, download, info.size)
+    const size = Number(info.size)
+    const version = download ? await downloadVersion(file, info, request.signal) : undefined
+    const plan = mediaPlan(path, request, download, size, version?.etag)
     if (plan.response) return plan.response
     const { range, status, headers } = plan
+    if (version?.snapshot) {
+      const bytes = version.snapshot.subarray(range?.start ?? 0, range ? range.end + 1 : size)
+      return new Response(bytes, { status, headers })
+    }
     const stream = file.createReadStream({
-      start: range?.start ?? 0, end: range?.end ?? info.size - 1,
+      start: range?.start ?? 0, end: range?.end ?? size - 1,
       signal: request.signal, autoClose: true,
     })
     const body = Readable.toWeb(stream, {

@@ -2,6 +2,7 @@ import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { filePreviewLimit, type LocalFileEntry, type LocalFileOperation } from './contracts.ts'
+import { downloadVersion } from './download-version.ts'
 import { byteRange } from './byte-range.ts'
 import { decodeTextPreview, type TextEncoding } from './text-encoding.ts'
 
@@ -13,7 +14,7 @@ export class FileReadError extends Error {
 
 export type LocalFilesResult =
   | { operation: 'files'; base: string; path: string; entries: LocalFileEntry[] }
-  | { operation: 'raw'; target: string; size: number; range?: { start: number; end: number }; stream: ReadableStream<Uint8Array> | null }
+  | { operation: 'raw'; target: string; size: number; etag?: string; range?: { start: number; end: number }; stream: ReadableStream<Uint8Array> | null }
   | { operation: 'preview'; target: string; preview: {
     path: string; size: number; truncated: boolean
   } & ReturnType<typeof decodeTextPreview> }
@@ -45,7 +46,8 @@ export async function localFiles(
   signal: AbortSignal,
   maxBytes = filePreviewLimit(undefined),
   encoding: TextEncoding = 'auto',
-  rangeForTarget?: (canonicalTarget: string) => string | null,
+  rangeForTarget?: (canonicalTarget: string, etag?: string) => string | null,
+  download = false,
 ): Promise<LocalFilesResult> {
   signal.throwIfAborted()
   base = await realpath(base)
@@ -76,26 +78,34 @@ export async function localFiles(
   const file = await open(target, 'r')
   let streaming = false
   try {
-    const info = await file.stat()
+    const info = await file.stat({ bigint: true })
     if (!info.isFile()) throw new FileReadError('not_a_file')
     signal.throwIfAborted()
+    const size = Number(info.size)
     if (operation === 'raw') {
-      const range = byteRange(rangeForTarget?.(target) ?? null, info.size)
-      if (range === 'unsatisfiable') return { operation, target, size: info.size, stream: null }
-      const stream = file.createReadStream({ signal, autoClose: true, ...range })
-      const result = { operation, target, size: info.size, range,
+      const version = download ? await downloadVersion(file, info, signal) : undefined
+      const etag = version?.etag
+      const range = byteRange(rangeForTarget?.(target, etag) ?? null, size)
+      if (range === 'unsatisfiable') return { operation, target, size, etag, stream: null }
+      if (version?.snapshot) {
+        const bytes = version.snapshot.subarray(range?.start ?? 0, range ? range.end + 1 : size)
+        const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(bytes); controller.close() } })
+        return { operation, target, size, range, etag, stream }
+      }
+      const stream = file.createReadStream({ signal, autoClose: true, start: 0, end: size ? size - 1 : undefined, ...range })
+      const result = { operation, target, size, range, etag,
         stream: Readable.toWeb(stream, {
           strategy: { highWaterMark: 64 * 1024, size: chunk => chunk.byteLength },
         }) as ReadableStream<Uint8Array> }
       streaming = true
       return result
     }
-    const buffer = Buffer.alloc(Math.min(info.size, maxBytes))
+    const buffer = Buffer.alloc(Math.min(size, maxBytes))
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     signal.throwIfAborted()
     const slice = buffer.subarray(0, bytesRead)
-    return { operation, target, preview: { path, size: info.size,
-      truncated: info.size > bytesRead, ...decodeTextPreview(slice, encoding, info.size > bytesRead) } }
+    return { operation, target, preview: { path, size,
+      truncated: size > bytesRead, ...decodeTextPreview(slice, encoding, size > bytesRead) } }
   } finally {
     if (!streaming) await file.close()
   }

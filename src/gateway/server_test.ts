@@ -179,7 +179,7 @@ test('gateway handles allowed preflight without wildcard', async () => {
   )
   assertEquals(
     response.headers.get('Access-Control-Allow-Headers'),
-    'Content-Type, Authorization, If-None-Match, Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
+    'Content-Type, Authorization, If-None-Match, Range, If-Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
   )
 })
 
@@ -200,7 +200,7 @@ test('gateway preflight permits the credential header without validating it', as
   assertEquals(response.status, 204)
   assertEquals(
     response.headers.get('Access-Control-Allow-Headers'),
-    'Content-Type, Authorization, If-None-Match, Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
+    'Content-Type, Authorization, If-None-Match, Range, If-Range, X-Shadow-Viewer-Binding, X-Shadow-Preview-Base, X-Shadow-ASR-Route, X-Shadow-Import-Project',
   )
 })
 
@@ -335,7 +335,7 @@ test('organize failures before Project routing carry sanitized gateway diagnosti
 
 test('conditional GET CORS exposes validators and preflight caching never grants authorization', async () => {
   const app = createApp(['http://localhost:5273'], 'secret')
-  const headers = { Origin: 'http://localhost:5273', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'If-None-Match, Authorization' }
+  const headers = { Origin: 'http://localhost:5273', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'If-None-Match, Authorization, Range, If-Range' }
   const preflight = await app.request('/api/ping', { method: 'OPTIONS', headers })
   assertEquals(preflight.status, 204)
   assertEquals(preflight.headers.get('Access-Control-Max-Age'), '600')

@@ -3270,15 +3270,29 @@ still reject traversal and symlink escapes; unrelated sessions, other Projects,
 and remote/unavailable workdirs do not gain filesystem access. Explicit `sessionId`
 media requests remain limited to that session's private uploads.
 
-Protected attachment downloads use renderer `fetch` followed by a temporary Blob
-URL so desktop request authorization stays attached. Failed HTTP responses show
-an inline error instead of navigating away or saving an error body. Download state
-prevents duplicate requests; requests and object URLs are cleaned up on disposal.
-Files are buffered only when Download is clicked; audio/video previews retain
-their range-capable streaming URLs, and external links keep native link behavior.
-The File Preview toolbar uses the same authenticated Blob flow for its Download
-action (including an icon, pending state, and inline failure feedback), rather
-than navigating directly to the protected raw-file endpoint.
+Protected attachment, image and File Preview downloads share an in-memory manager
+per Vue application. Navigating between views or unmounting a virtualized message
+keeps transfers alive; unmounting the app cancels them. The header and attachment
+cards share progress, cancellation, retry and completion state. The manager runs
+three transfers at a time, deduplicates active resource URLs (including renewed
+mobile tickets), and retains up to 50 finished entries. External links retain
+native behavior. There is no persistence across reload or application exit.
+
+The renderer keeps request authorization. Electron writes binary chunks through
+trusted main-frame IPC to temporary files under the OS Downloads directory,
+publishing without replacing existing files; reveal uses an opaque completed ID.
+Android retains its native byte bridge. Supporting desktop browsers can stream
+to a user-selected file; the fallback buffers a Blob and reports browser handoff,
+not a confirmed disk save. Neither web path guarantees survival of closing the tab.
+
+Explicit local media and raw downloads (`download=1`) support byte ranges with
+If-Range when a version is available. Small files use a content snapshot; large
+files rely on open-file identity and high-resolution change metadata, not an
+immutable snapshot. On network interruptions the client retries up to twice,
+appending only on matching ETag, offset and full length. A full response replaces
+the partial; missing validators (including remote Child streams) mean restart.
+Local `[download]` debug timings include first byte, elapsed and sink write time,
+byte count and retries, never URLs, credentials or filenames.
 
 Relative Markdown file links in conversation messages open a document tab in the
 existing File Preview, resolved against that conversation's workdir rather than

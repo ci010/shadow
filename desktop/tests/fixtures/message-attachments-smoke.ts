@@ -83,7 +83,7 @@ async function main() {
       await execute(`document.querySelector('.tool-activity-summary').click()`)
       await wait(`document.querySelector('.tool-group').open && !!document.querySelector('.tool-call-header')`)
       await execute(`document.querySelector('.tool-call-header').click()`)
-      const toolImage = `document.querySelector('.tool-result button[aria-haspopup="dialog"]')`
+      const toolImage = `document.querySelector('.tool-file-read button[aria-haspopup="dialog"]')`
       await wait(`${toolImage}?.querySelector('img')?.naturalWidth === 1`)
       assert.equal(await execute(`${toolImage}.getAttribute('aria-label')`), 'View image: Tool output image 1')
       for (const keyCode of [undefined, 'Enter', 'Space']) {
@@ -111,7 +111,7 @@ async function main() {
     assert.equal(await execute(`document.querySelector('video').preload`), 'none')
     assert.equal(await execute(`fetch('/fixture-count').then(r => r.text())`), '0', 'Video bytes must not be fetched until playback')
     assert.equal(await execute(`document.querySelector('video').autoplay`), false)
-    assert.equal(await execute(`document.querySelector('video').controls && document.querySelector('video').playsInline`), true)
+    assert.equal(await execute(`!!document.querySelector('.media-controls button[aria-label="Play"]') && document.querySelector('video').playsInline`), true)
     await execute(`(async () => {
       const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
       const ctx = canvas.getContext('2d');
@@ -150,7 +150,9 @@ async function main() {
       item.setSavePath(join(process.cwd(), 'download.zip'))
       item.once('done', (_event, state) => download.resolve(state))
     })
+    assert.equal(await execute(`!!document.querySelector('.downloads-trigger')`), false)
     await execute(`document.querySelector('[aria-label="Download logs.zip"]').click()`)
+    await wait(`document.querySelector('.downloads-overlay.toast')?.textContent.includes('Sent to browser')`)
     assert.equal(await completeDownload(download.promise), 'completed')
     assert.equal(await readFile(join(process.cwd(), 'download.zip'), 'utf8'), 'synthetic archive bytes')
     const originalUrl = window.webContents.getURL()
@@ -166,7 +168,15 @@ async function main() {
     await execute(`document.querySelector('[aria-label^="Download uploads"], [aria-label^="Download long-filename-"]').click()`)
     await wait(`document.querySelector('.message-attachments [role="alert"]')?.textContent.includes('404')`)
     assert.equal(window.webContents.getURL(), originalUrl, 'Failed downloads leave the conversation open')
-    assert.equal(await execute(`document.querySelector('[aria-label^="Download long-filename-"]').getAttribute('aria-busy')`), 'false')
+    assert.equal(await execute(`document.querySelector('.message-attachments .download-status.failed button')?.textContent`), 'Retry')
+    await execute(`document.querySelector('.downloads-trigger').click()`)
+    await wait(`document.querySelector('.downloads-overlay.panel .download-status.failed [role="alert"]')?.textContent.includes('404')`)
+    await execute(`document.querySelector('.downloads-overlay.panel .download-status.failed button').click()`)
+    await wait(`document.querySelector('.message-attachments .download-status.failed [role="alert"]')?.textContent.includes('404')`)
+    await execute(`document.querySelector('.downloads-overlay.panel header > button').click()`)
+    await wait(`document.querySelector('.downloads-overlay.panel')?.textContent.includes('No downloads yet')`)
+    await execute(`document.querySelector('.downloads-overlay.panel [aria-label="Close"]').click()`)
+    await wait(`!document.querySelector('.downloads-trigger')`)
     let popups = 0
     window.webContents.setWindowOpenHandler(() => { popups++; return { action: 'deny' } })
     await openPhoto()
@@ -289,7 +299,7 @@ async function main() {
     await execute(`document.querySelector('[aria-label="Close image viewer"]').click()`)
     await wait(`!document.querySelector('.image-viewer')`)
     await execute(`document.querySelector('video').dispatchEvent(new Event('error'))`)
-    await wait(`document.querySelector('[role="status"]')?.textContent.includes('Download')`)
+    await wait(`document.querySelector('.message-attachments [role="status"]')?.textContent.includes('Download')`)
     assert.equal(await execute(`!!document.querySelector('[aria-label="Download clip.webm"]')`), true)
     assert.equal(await execute(`document.body.innerText.includes('[file:')`), false)
     console.log('MEDIA_SMOKE_OK')

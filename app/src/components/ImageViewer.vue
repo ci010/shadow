@@ -188,7 +188,6 @@ watch(() => props.image.src, () => {
   originalSource.value = undefined
   resetCopy()
   imageMenu.value = undefined
-  downloads.reset()
   status.value = 'loading'
   actualSize.value = false
   if (!history.value) attempt.value++

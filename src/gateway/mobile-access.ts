@@ -15,7 +15,7 @@ const CODE_TTL = 5 * 60_000
 const TICKET_TTL = 60_000
 const NATIVE_ORIGINS = new Set(['capacitor://localhost', 'https://localhost'])
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']
-const HEADERS = ['authorization', 'content-type', 'range', 'if-none-match', 'x-shadow-asr-route']
+const HEADERS = ['authorization', 'content-type', 'range', 'if-range', 'if-none-match', 'x-shadow-asr-route']
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 

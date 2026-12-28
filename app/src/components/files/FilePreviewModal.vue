@@ -535,7 +535,6 @@ watch(() => [props.apiBase, props.sessionId, props.folderId, props.sessionWorksp
   editorOpen.value = false
   editorChoice.value = 'default'
   releaseArchive()
-  downloads.reset()
   encoding.value = 'auto'
   offline.value = false
   loaded.value = false

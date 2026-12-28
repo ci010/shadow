@@ -55,7 +55,25 @@ test('media file responses support single byte ranges, HEAD, empty files and saf
     assert.equal(download.headers.get('X-Content-Type-Options'), 'nosniff')
     assert.equal(download.headers.get('Accept-Ranges'), 'bytes')
     assert.equal(download.headers.get('Access-Control-Allow-Origin'), null)
+    const etag = download.headers.get('etag')!
+    assert.match(etag, /^"[\w-]+"$/)
     await download.body!.cancel()
+    const resume = (validator: string) => serve({ Range: 'bytes=7-', 'If-Range': validator }, 'GET', true)
+    const partial = await resume(etag)
+    assert.equal(partial.status, 206)
+    assert.equal(partial.headers.get('etag'), etag)
+    assert.equal(partial.headers.get('Access-Control-Expose-Headers'), 'Content-Range, Accept-Ranges, ETag, Content-Encoding, Content-Disposition')
+    assert.equal(head.headers.get('Access-Control-Expose-Headers'), null)
+    assert.equal(partial.headers.get('content-range'), 'bytes 7-9/10')
+    assert.equal(await partial.text(), '789')
+    const weak = await resume(`W/${etag}`)
+    assert.equal(weak.status, 200)
+    assert.equal(await weak.text(), '0123456789')
+    await writeFile(path, 'abcdefghij')
+    const replaced = await resume(etag)
+    assert.equal(replaced.status, 200)
+    assert.notEqual(replaced.headers.get('etag'), etag)
+    assert.equal(await replaced.text(), 'abcdefghij')
     await writeFile(path, '')
     const empty = await serve()
     assert.equal(empty.headers.get('Content-Length'), '0')
@@ -96,6 +114,15 @@ test('large media streams close on cancellation and request abort without buffer
   await file.truncate(128 * 1024 * 1024)
   await file.close()
   try {
+    const head = await mediaFileResponse(path, new Request('http://localhost', { method: 'HEAD' }), true)
+    const etag = head.headers.get('etag')
+    if (etag) {
+      const headers = { Range: 'bytes=-4', 'If-Range': etag }
+      const response = await mediaFileResponse(path, new Request('http://localhost', { headers }), true)
+      assert.equal(response.status, 206)
+      assert.equal(response.headers.get('etag'), etag)
+      assert.equal((await response.arrayBuffer()).byteLength, 4)
+    }
     for (const abort of [false, true]) {
       const controller = new AbortController()
       const request = new Request('http://localhost', { signal: controller.signal })

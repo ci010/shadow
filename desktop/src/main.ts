@@ -76,6 +76,7 @@ import { buildDevelopmentBackend, DevelopmentBackendRestart } from './developmen
 import { installBackgroundWindow } from './background-window.js'
 import { installFolderDirectoryPicker } from './folder-directories.js'
 import { installFileExplorer } from './file-explorer.js'
+import { installDownloads } from './downloads.js'
 import { installChatContextPickers } from './chat-context.js'
 import { installDocumentTabShortcuts } from './document-tabs.js'
 import { installMediaPermissions } from './media-permissions.js'
@@ -254,6 +255,7 @@ export function createMainWindow(target: RendererTarget, showOnReady = true, run
   removeNativeMenus(Menu, window)
   installWindowControls(ipcMain, window)
   installFileExplorer(ipcMain, window, target, path => shell.showItemInFolder(path))
+  installDownloads(ipcMain, window, target, app.getPath('downloads'), path => shell.showItemInFolder(path))
   installStartupDiagnostics(ipcMain, window, () => {
     const path = startupLogPath(runtimeUserDataPath)
     if (!existsSync(path)) throw new Error('Startup log is not available')

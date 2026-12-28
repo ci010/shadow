@@ -181,6 +181,17 @@ describe('folder file browsing', () => {
       assert.equal(text.status, 200)
       assert.equal(text.headers.get('accept-ranges'), null)
       assert.equal(await text.text(), bytes)
+      const url = `${base}/raw?path=clip.txt&download=1`
+      const full = await app.request(url)
+      assert.equal(await full.text(), bytes)
+      const etag = full.headers.get('etag')!
+      assert.match(etag, /^"[\w-]+"$/)
+      const resumed = await app.request(url, { headers: { ...headers, 'If-Range': etag } })
+      assert.equal(resumed.status, 206)
+      assert.equal(resumed.headers.get('accept-ranges'), 'bytes')
+      assert.equal(resumed.headers.get('content-range'), 'bytes 0-1/10')
+      assert.equal(resumed.headers.get('etag'), etag)
+      assert.equal(await resumed.text(), '01')
       const conditional = await app.request(`${base}/raw?path=clip.mp4`, { headers: { ...headers, 'If-Range': '"old"' } })
       assert.equal(conditional.status, 200)
       assert.equal(await conditional.text(), bytes)

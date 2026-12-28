@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { saveAndroidDownload, type AndroidDownload } from './mobile-download.ts'
+import { androidSink, type AndroidDownload } from './mobile-download.ts'
+import { transfer, type DownloadJob } from './download-transfer.ts'
+
+function saveAndroidDownload(bridge: AndroidDownload, response: Response, name: string, signal: AbortSignal) {
+  const job: DownloadJob = { id: 'android', name, status: 'queued', received: 0, speed: 0, startedAt: Date.now(), canReveal: false }
+  return transfer(job, signal, async () => response, mime => androidSink(bridge, name, mime, signal))
+}
 
 function sink() {
   const bytes: Buffer[] = []

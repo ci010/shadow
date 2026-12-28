@@ -1,6 +1,9 @@
 <template>
   <DesktopFrame :mobile="mobile.enabled.value" :style="mobile.enabled.value ? { '--mobile-viewport-height': `${mobile.viewportHeight.value}px` } : undefined">
-    <template #mobile-header><MobileChrome :title="mobilePageTitle" /></template>
+    <template #mobile-header>
+      <MobileChrome :title="mobilePageTitle" />
+      <DownloadsPopover mobile />
+    </template>
     <template #navigation>
       <Teleport :to="mobile.navigationTarget.value || 'body'" :disabled="!mobile.enabled.value || !mobile.navigationTarget.value">
         <nav class="tab-nav" :class="{ 'mobile-app-nav': mobile.enabled.value }"
@@ -14,6 +17,7 @@
       </Teleport>
     </template>
     <template #actions>
+      <DownloadsPopover v-if="!mobile.enabled.value" />
       <Teleport :to="mobile.actionsTarget.value || 'body'" :disabled="!mobile.enabled.value || !mobile.actionsTarget.value">
           <MobileConnection v-if="mobileSession" :session="mobileSession" connected />
           <HoverInfo v-if="diagnosticProject" :text="t('Connection diagnostics')" v-slot="{ triggerProps }">
@@ -100,6 +104,7 @@ import MobileChrome from './components/MobileChrome.vue'
 import { provideMobileChrome } from './composables/useMobileChrome.ts'
 import SettingsView from './components/SettingsView.vue'
 import ConnectionStatus from './components/ConnectionStatus.vue'
+import DownloadsPopover from './components/DownloadsPopover.vue'
 import HoverInfo from './components/HoverInfo.vue'
 import { useClientDiagnostics } from './composables/useClientDiagnostics.ts'
 import IoHost from './components/io/IoHost.vue'

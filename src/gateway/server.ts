@@ -61,7 +61,7 @@ export interface GatewayRouteOptions {
 }
 
 const CORS_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const
-const CORS_HEADERS = ['Content-Type', 'Authorization', 'If-None-Match', 'Range', GLTF_CAPTURE_HEADER, HTML_PREVIEW_BASE_HEADER, 'X-Shadow-ASR-Route', 'X-Shadow-Import-Project'] as const
+const CORS_HEADERS = ['Content-Type', 'Authorization', 'If-None-Match', 'Range', 'If-Range', GLTF_CAPTURE_HEADER, HTML_PREVIEW_BASE_HEADER, 'X-Shadow-ASR-Route', 'X-Shadow-Import-Project'] as const
 
 // Bound HTTP request targets and headers (including WebSocket handshakes).
 // Live subscription payloads are separately bounded WebSocket messages.

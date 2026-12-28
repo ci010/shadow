@@ -37,7 +37,10 @@ for (const mode of ['copy', 'tool', 'media']) test(mode === 'copy'
     getSessionState: (id: string) => id === sessionId ? { sessionId }
       : id === 'web:chat-child' ? { sessionId: id, workspaceRoot: 'web:owner' } : null,
   } as unknown as SessionManager
-  const channel = new WebChannel(new Bus(), { workspace: directory, sessionManager })
+  const channel = new WebChannel(new Bus(), {
+    workspace: directory, sessionManager,
+    authorize: request => request.headers.get('cookie') === 'fixture-auth=allowed',
+  })
   const api = new Hono()
   let videoRequests = 0
   api.use('/api/media', async (c, next) => {
@@ -55,7 +58,7 @@ for (const mode of ['copy', 'tool', 'media']) test(mode === 'copy'
   await writeFile(output, '<html>Generated review report</html>')
   const server = await createServer({
     configFile: false, root: resolve(root, 'app'), logLevel: 'error', cacheDir: resolve(directory, 'vite-cache'),
-    optimizeDeps: mode !== 'media' ? { noDiscovery: true, include: [] } : undefined,
+    optimizeDeps: { noDiscovery: true, include: [] },
     plugins: [vue(), UnoCSS({ configFile: resolve(root, 'app', 'unocss.config.ts') }), {
       name: 'synthetic-attachments',
       resolveId: id => id === '/media-fixture.ts' ? '\0media-fixture' : id === 'virtual:shadow-pdf-assets' ? '\0fixture-pdf-assets' : undefined,
@@ -67,6 +70,9 @@ for (const mode of ['copy', 'tool', 'media']) test(mode === 'copy'
           import DOMPurify from 'dompurify';
           import { marked } from 'marked';
           import Attachments from '/src/components/MessageAttachments.vue';
+          import DownloadsPopover from '/src/components/DownloadsPopover.vue';
+          // This fixture exercises the browser handoff, not the system save dialog.
+          Object.defineProperty(window, 'showSaveFilePicker', {value: undefined});
           import ImageViewer from '/src/components/ImageViewer.vue';
           ${toolImage ? `import ToolActivityGroup from '/src/components/ToolActivityGroup.vue';
           import { groupToolActivity } from '/src/tool-activity.ts';
@@ -90,6 +96,7 @@ for (const mode of ['copy', 'tool', 'media']) test(mode === 'copy'
             markdown:text => markdown.value = imagePreviewMarkup(DOMPurify.sanitize(marked.parse(text)))};
           createApp({ render: () => h('main', {style:'max-width:540px;padding:16px;margin:0 auto;box-sizing:border-box'}, [
             h('p', body.text),
+            ${mode === 'media' ? 'h(DownloadsPopover),' : ''}
             h(Attachments, { apiBase: location.origin, sessionId: ${JSON.stringify(sessionId)}, paths: ${mode === 'copy' ? '[document.createElement("canvas").toDataURL()]' : 'body.paths'}, onPreview:openImage }),
             h(Attachments, { apiBase: location.origin, sessionId: ${JSON.stringify(sessionId)},
               paths: ['uploads/' + 'long-filename-'.repeat(14) + '.zip'] }),

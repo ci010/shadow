@@ -27,18 +27,21 @@
         <HoverInfo v-if="canReveal(item)" :text="t('Show in file explorer')" v-slot="{ triggerProps }">
         <button v-bind="triggerProps" class="attachment-download attachment-reveal" type="button" :aria-label="t('Show in file explorer')" :disabled="revealState.pending.has(item.path)" :aria-busy="revealState.pending.has(item.path)" @click="reveal(item)"><span :class="revealState.pending.has(item.path) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-folder-open'" aria-hidden="true" /></button>
       </HoverInfo>
-        <a v-if="item.downloadUrl" class="attachment-download" :href="item.downloadUrl" :download="item.name" :aria-label="t('Download {name}', { name: item.name })" :title="t('Download {name}', { name: item.name })" referrerpolicy="no-referrer"
-          :aria-busy="downloads.pending.has(item.downloadUrl)" :aria-disabled="downloads.pending.has(item.downloadUrl)"
-          @click="downloads.download($event, item.downloadUrl, item.name)">
-          <span :class="downloads.pending.has(item.downloadUrl) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-download'" aria-hidden="true" /><span>{{ downloads.pending.has(item.downloadUrl) ? t('Downloading...') : t('Download') }}</span>
-        </a>
+        <HoverInfo v-if="item.downloadUrl && (!item.job || item.job.status === 'saved' || item.job.status === 'handed-off')"
+          :text="t('Download {name}', { name: item.name })" v-slot="{ triggerProps }">
+          <a v-bind="triggerProps" class="attachment-download" :href="item.downloadUrl" :download="item.name" :aria-label="t('Download {name}', { name: item.name })" referrerpolicy="no-referrer"
+            @click="downloads.download($event, item.downloadUrl, item.name)">
+            <span class="i-lucide-download" aria-hidden="true" /><span>{{ t('Download') }}</span>
+          </a>
+        </HoverInfo>
       </div>
       <HoverInfo v-if="item.kind === 'image' && item.url && !failed.has(item.path) && canReveal(item)" :text="t('Show in file explorer')" v-slot="{ triggerProps }">
         <button v-bind="triggerProps" class="attachment-download attachment-reveal" type="button" :aria-label="t('Show in file explorer')" :disabled="revealState.pending.has(item.path)" :aria-busy="revealState.pending.has(item.path)" @click="reveal(item)"><span :class="revealState.pending.has(item.path) ? 'i-lucide-loader-circle animate-spin' : 'i-lucide-folder-open'" aria-hidden="true" /></button>
       </HoverInfo>
       <p v-if="!item.url && !isHistoryImage(item.path)" class="attachment-error" role="status">{{ t('Attachment unavailable in this conversation.') }}</p>
       <p v-else-if="failed.has(item.path)" class="attachment-error" role="status">{{ t('Preview unavailable. Download the file to open it on your device.') }}</p>
-      <p v-if="item.downloadUrl && downloads.errors.has(item.downloadUrl)" class="attachment-error" role="alert">{{ downloads.errors.get(item.downloadUrl) }}</p>
+      <DownloadStatus v-if="item.job" :key="item.job.id" :job="item.job" inline />
+      <p v-else-if="item.downloadUrl && downloads.errors.has(item.downloadUrl)" class="attachment-error" role="alert">{{ downloads.errors.get(item.downloadUrl) }}</p>
     </div>
     <p v-if="revealState.error" class="attachment-error" role="alert">{{ t('Could not show this path in file explorer. It may have moved or been deleted.') }}</p>
     <FilePreviewModal v-if="preview" :api-base="apiBase" :session-id="sessionId" :entry="preview.entry" dir="" :attachment-url="preview.url" @close="preview = undefined" />
@@ -55,6 +58,7 @@ import { t } from '../i18n.ts'
 import { isHistoryImage } from '../history-image.ts'
 import HistoryImageThumbnail from './HistoryImageThumbnail.vue'
 import HoverInfo from './HoverInfo.vue'
+import DownloadStatus from './DownloadStatus.vue'
 import ImageContextMenu, { type ImageContextMenuRequest } from './ImageContextMenu.vue'
 import MediaPlayer from './MediaPlayer.vue'
 import FilePreviewModal from './files/FilePreviewModal.vue'
@@ -75,12 +79,15 @@ const emit = defineEmits<{ preview: [image: ImagePreview]; open: [file: OpenFile
 const failed = reactive(new Set<string>())
 const resources = useMobileResources()
 const downloads = useFileDownload()
-watch(() => JSON.stringify([props.apiBase, props.sessionId, props.paths]), () => { downloads.reset(); failed.clear() })
-const items = computed(() => props.paths.map(path => ({
-  path, name: attachmentName(path), kind: attachmentKind(path), extension: attachmentExtension(path),
-  url: resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path)),
-  downloadUrl: resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path, true)),
-})))
+watch(() => JSON.stringify([props.apiBase, props.sessionId, props.paths]), () => failed.clear())
+const items = computed(() => props.paths.map(path => {
+  const url = resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path))
+  const downloadUrl = resources.resolve(buildMediaUrl(props.apiBase, props.sessionId, path, true))
+  return {
+    path, name: attachmentName(path), kind: attachmentKind(path), extension: attachmentExtension(path),
+    url, downloadUrl, job: downloadUrl ? downloads.job(downloadUrl) : undefined,
+  }
+}))
 const preview = ref<{ url: string; entry: FileEntry }>()
 const imageMenu = ref<ImageContextMenuRequest>()
 let releaseImageDrag: (() => void) | undefined

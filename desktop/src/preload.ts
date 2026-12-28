@@ -20,6 +20,7 @@ import { MICRO_APP_CHANNELS, parseMicroAppIdentity, type MicroAppIdentity } from
 import { createPasteClipboardFilesApi } from './clipboard-files-contract.js'
 import { createTaskNotificationsApi } from './task-notifications-contract.js'
 import { createFileExplorerApi } from './file-explorer-contract.js'
+import { createDownloadsApi } from './downloads-contract.js'
 
 const disposeDocumentTabs = receiveDocumentTabShortcuts(ipcRenderer, (direction) => {
   window.dispatchEvent(new CustomEvent(DOCUMENT_TAB_CHANNEL, { detail: direction }))
@@ -85,3 +86,4 @@ const api: ShadowDesktopApi = Object.freeze({
 })
 
 contextBridge.exposeInMainWorld('shadowDesktop', api)
+contextBridge.exposeInMainWorld('shadowDownloads', createDownloadsApi(ipcRenderer))

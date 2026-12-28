@@ -50,11 +50,13 @@ export async function serveLocalFiles(
 ): Promise<Response> {
   const encoding = operation === 'preview' ? c.req.query('encoding') ?? 'auto' : 'auto'
   if (!isTextEncoding(encoding)) return c.json({ error: 'invalid_text_encoding' }, 400)
+  const download = operation === 'raw' && c.req.query('download') === '1'
+  const ifRange = c.req.header('If-Range')
   try {
     const result = await localFiles(base, operation, path, c.req.raw.signal, maxBytes, encoding,
-      c.req.method === 'GET' && !c.req.raw.headers.has('If-Range')
-        ? target => seekable(mime(target)) ? c.req.header('Range') ?? null : null
-        : undefined)
+      (target, etag) => c.req.method === 'GET' && (download || seekable(mime(target))) &&
+        (ifRange === undefined || ifRange === etag) ? c.req.header('Range') ?? null : null,
+      download)
     if (result.operation === 'files') {
       return c.json({ ...identity, path: result.path,
         workdir: { kind: 'local', displayPath: result.base, ...(scope ? { scope } : {}) }, entries: result.entries })
@@ -62,23 +64,28 @@ export async function serveLocalFiles(
     if (result.operation === 'raw') {
       const contentType = mime(result.target)
       const { range, size, stream } = result
+      const exposed = download ? ['Content-Range', 'Accept-Ranges', 'ETag', 'Content-Encoding'] : []
+      if (contentType.startsWith('image/')) exposed.push('X-Shadow-Source-Path')
       const status = !stream ? 416 : range ? 206 : 200
       const length = !stream ? 0 : range ? range.end - range.start + 1 : size
       try {
-        return new Response(stream, {
+        const head = c.req.method === 'HEAD'
+        if (head) await stream?.cancel()
+        return new Response(head ? null : stream, {
           status,
           headers: {
             'Content-Type': contentType,
             'Content-Length': String(length),
-            ...(seekable(contentType) ? { 'Accept-Ranges': 'bytes' } : {}),
+            ...(download || seekable(contentType) ? { 'Accept-Ranges': 'bytes' } : {}),
+            ...(result.etag ? { ETag: result.etag } : {}),
             ...(!stream ? { 'Content-Range': `bytes */${size}` }
               : range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
             'Cache-Control': 'no-cache',
             'Access-Control-Allow-Origin': '*',
             ...(contentType.startsWith('image/') ? {
               'X-Shadow-Source-Path': encodeURIComponent(result.target),
-              'Access-Control-Expose-Headers': 'X-Shadow-Source-Path',
             } : {}),
+            ...(exposed.length ? { 'Access-Control-Expose-Headers': exposed.join(', ') } : {}),
           },
         })
       } catch (error) {
