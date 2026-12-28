@@ -45,6 +45,14 @@ export async function insertPrivateRelay(ep: Endpoint, origin: string) {
   state.relay = origin
 }
 
+/** Re-run native home selection on the *same* map entry. Iroh 1.7 schedules
+ * a fresh network report on insert, without a remove/insert gap or a UDP
+ * rebind. A configured but unselected relay has no active dial loop yet. */
+export async function refreshPrivateRelay(ep: Endpoint, origin: string) {
+  if (configuredRelay(ep) !== origin || ep.isClosed()) throw new Error('Relay binding changed')
+  await ep.insertRelay({ url: new URL(origin).href, quicPort: 7842 })
+}
+
 export async function removePrivateRelay(ep: Endpoint, origin: string) {
   const state = configured.get(ep)
   if (!state?.relay || state.relay !== origin) return

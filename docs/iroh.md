@@ -27,6 +27,27 @@ Follow [deployment and maintenance](../deploy/iroh-relay/README.md). Use one rel
 
 In Main's encrypted connection settings, enter the private relay origin and its **admin** token, not the relay's callback secret. You can enable directly with a relay. Main checks the management API and a real, temporary native relay admission before installing a new credential in the protected store. If the check fails, verify the URL, TLS chain, ports, callback, clocks and token. The minimal SDK preset has no n0 relay or public discovery fallback. If a configured relay is unavailable, a new invitation may be LAN-only; check its label.
 
+### Relay status and recovery
+
+Main's authorized `GET /nodes/v1/iroh` separates the configured relay's
+`relayConnection` (native home selection/handshake), `relayRoster` (authorization
+sync), and `relayPublished` (the route can be advertised). `relayState: online`
+requires a matching connected home relay, a confirmed roster and publication.
+`listening` alone only describes the local listener. The 8443 control requests
+use the Node HTTP stack; their proxy route and success are not evidence of a
+443 native relay handshake. A TCP socket alone is not proof of registration or
+phone traffic either. See the phone's selected path for direct vs relayed use.
+
+On startup and thereafter Main samples the native state, logging changes with
+fixed `[iroh]` codes rather than URLs, peer IDs or raw errors. If no home relay
+has been selected for two consecutive five-second checks with a healthy roster,
+Main reasserts the same map entry to trigger a fresh network report. An explicit
+admission denial requests fresh roster reconciliation instead. Retries back off
+to two minutes. Ordinary dial failures are retried natively by Iroh; do not
+remove a live relay to force a reconnect. These repairs do not replace the
+listener, grant access to new peers, or erase a published route. An incompatible
+protocol or a roster conflict needs operator attention.
+
 ### Adding the first relay to a live Iroh LAN
 
 Start Main and Child with a build that uses an empty custom relay map for LAN mode. This keeps the native relay transport available without contacting any relay. Older processes that started with relay transport disabled must be restarted on the updated build before hot-add, even if the relay settings UI is already visible.

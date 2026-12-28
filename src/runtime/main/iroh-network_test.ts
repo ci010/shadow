@@ -159,8 +159,10 @@ test('first relay is staged on the live LAN listener and announced only after ro
   status.mock.mockImplementationOnce(() => [{ url: relayUrl, isConnected: false, authDeniedReason: 'not yet admitted' }])
   network['refresh']()
   await network['operation']
-  assert.equal(remove.mock.callCount(), 2)
-  assert.equal(insert.mock.callCount(), 3)
+  await active.checking
+  assert.deepEqual(revisions, [1, 2, 3], 'denial repairs the roster without removing the live map entry')
+  assert.equal(remove.mock.callCount(), 1)
+  assert.equal(insert.mock.callCount(), 2)
   assert.deepEqual(network.target(), lan)
   const offer = await instance.app.request('/pair/v2/offers', { method: 'POST', headers: { authorization: 'Bearer synthetic' } })
   assert.deepEqual(parseIrohInvitation((await offer.json()).invitation).transport, lan)
@@ -175,7 +177,7 @@ test('first relay is staged on the live LAN listener and announced only after ro
   assert.equal((await put(request)).status, 503)
   assert.equal((await put(request)).status, 200)
   assert.equal(closed.mock.callCount(), 2)
-  assert.equal(insert.mock.callCount(), 3)
+  assert.equal(insert.mock.callCount(), 2)
   online = false
   network['refresh']()
   await network['operation']
@@ -532,3 +534,126 @@ for (const outcome of ['restore', 'failure', 'shutdown'] as const) {
     }
   })
 }
+
+
+test('published relay recovers after an offline restore without replacing the listener or losing the pinned hint', { timeout: 15_000 }, async t => {
+  const { root } = await folderFixture(t)
+  const keys = store()
+  const first = await start(root, keys)
+  try { assert.equal((await first.put({ enabled: true })).status, 200) } finally { await first.close() }
+  const file = join(root, 'iroh-network.v1.json')
+  const settings = JSON.parse(await readFile(file, 'utf8'))
+  const relay = { url: 'https://relay.invalid', slot: `iroh-admin-${crypto.randomUUID()}` }
+  await keys.save(relay.slot, Buffer.from('synthetic'.repeat(5)))
+  await writeFile(file, JSON.stringify({ ...settings, relay }))
+  const { EndpointBuilder, RelayMode } = await import('@number0/iroh')
+  const mode = EndpointBuilder.prototype.relayMode
+  t.mock.method(EndpointBuilder.prototype, 'relayMode', function (this: InstanceType<typeof EndpointBuilder>) {
+    return mode.call(this, RelayMode.disabled())
+  })
+  let conflict = false
+  const revisions: number[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.ok(url.endsWith('/sync'))
+    revisions.push(JSON.parse(String(init.body)).revision)
+    return Response.json({ ok: !conflict }, { status: conflict ? 409 : 200 })
+  })
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
+  await using live = await start(root, keys)
+  const { network } = live
+  const active = network['runtime']!
+  await active.checking
+  const saved = await readFile(file, 'utf8')
+  const restored = revisions.slice()
+  const next = restored.at(-1)! + 1
+  const logs = t.mock.method(console, 'info', () => {})
+  const url = relay.url + '/'
+  const status = t.mock.method(active.endpoint, 'homeRelayStatus', () => [] as object[])
+  const insert = t.mock.method(active.endpoint, 'insertRelay', async () => {})
+  const remove = t.mock.method(active.endpoint, 'removeRelay', async () => true)
+  const reads = t.mock.method(keys, 'load')
+  async function tick(ms = 5000) {
+    t.mock.timers.tick(ms)
+    await network['operation']
+    await active.checking
+  }
+  assert.equal(network.state().relayConnection, 'unselected')
+  assert.equal(network.state().relayRoster, 'ready')
+  assert.equal(network.state().relayPublished, true)
+  await tick()
+  assert.equal(insert.mock.callCount(), 0)
+  insert.mock.mockImplementationOnce(async () => { throw new Error('report unavailable') })
+  await tick()
+  assert.equal(insert.mock.callCount(), 1)
+  await tick()
+  assert.equal(insert.mock.callCount(), 1, 'bounded backoff')
+  await tick()
+  assert.equal(insert.mock.callCount(), 2)
+  assert.deepEqual(insert.mock.calls[1].arguments, [{ url, quicPort: 7842 }])
+  status.mock.mockImplementation(() => [{ url, isConnected: true }])
+  await tick()
+  assert.equal(network.state().relayState, 'online')
+  status.mock.mockImplementation(() => [{ url, isConnected: false, lastError: 'private-error' }])
+  await tick(20_000)
+  assert.equal(network.state().relayConnection, 'disconnected')
+  assert.equal(network.state().relayState, 'connecting')
+  status.mock.mockImplementation(() => [{ url, isConnected: false, isProtocolIncompatible: true }])
+  await tick(15_000)
+  assert.equal(network.state().relayState, 'error')
+  assert.deepEqual(revisions, restored, 'ordinary failures are handled by Iroh, not by rewriting the roster')
+  status.mock.mockImplementation(() => [{ url, isConnected: false, authDeniedReason: 'private-reason' }])
+  await tick()
+  assert.equal(network.state().relayConnection, 'denied')
+  assert.deepEqual(revisions, [...restored, next])
+  await tick()
+  assert.deepEqual(revisions, [...restored, next])
+  status.mock.mockImplementation(() => [{ url, isConnected: true }])
+  await tick()
+  assert.equal(network.state().relayState, 'online')
+  network['sync'](active)
+  assert.equal(network.state().relayRoster, 'syncing')
+  assert.equal(network.state().relayState, 'online', 'routine roster refresh does not mask live data transport')
+  await active.checking
+  conflict = true
+  status.mock.mockImplementation(() => [{ url, isConnected: false, authDeniedReason: 'private-reason' }])
+  await tick()
+  await tick(30_000)
+  assert.equal(network.state().relayRoster, 'conflict')
+  assert.deepEqual(revisions, [...restored, next, next + 1, next + 2])
+  assert.equal(insert.mock.callCount(), 2)
+  assert.equal(remove.mock.callCount(), 0)
+  assert.equal(reads.mock.callCount(), 0)
+  assert.equal(network['runtime'], active)
+  assert.equal(live.invalidated(), 0)
+  assert.equal(network.target()?.relayUrl, relay.url)
+  assert.equal(await readFile(file, 'utf8'), saved)
+  assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /private-|relay\.invalid|https:|synthetic/)
+  assert.doesNotMatch(JSON.stringify(network.state()), /private-/)
+})
+
+
+test('cold relay setup does not advertise a temporary probe as Main registration', async t => {
+  const { root } = await folderFixture(t)
+  await using live = await start(root, store())
+  const { EndpointBuilder, RelayMode, Endpoint } = await import('@number0/iroh')
+  const mode = EndpointBuilder.prototype.relayMode
+  t.mock.method(EndpointBuilder.prototype, 'relayMode', function (this: InstanceType<typeof EndpointBuilder>) {
+    return mode.call(this, RelayMode.disabled())
+  })
+  const url = 'https://cold.invalid'
+  const ready = [{ url: url + '/', isConnected: true }]
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => ({ homeRelayStatus: () => ready,
+    online: async () => {}, close: async () => {} }), { times: 1 })
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const status = t.mock.method(Endpoint.prototype, 'homeRelayStatus', () => [{ url: 'https://other.invalid', isConnected: true }])
+  const result = await live.put({ enabled: true, relayUrl: url, adminToken: 'synthetic'.repeat(5) })
+  assert.equal(result.status, 200)
+  assert.equal(live.network.state().relayConnection, 'unselected')
+  assert.equal(live.network.state().relayPublished, false)
+  assert.equal(live.network.target()?.relayUrl, undefined)
+  status.mock.mockImplementation(() => ready)
+  live.network['refresh']()
+  await live.network['operation']
+  assert.equal(live.network.state().relayState, 'online')
+  assert.equal(live.network.target()?.relayUrl, url)
+})
