@@ -27,15 +27,31 @@ Follow [deployment and maintenance](../deploy/iroh-relay/README.md). Use one rel
 
 In Main's encrypted connection settings, enter the private relay origin and its **admin** token, not the relay's callback secret. You can enable directly with a relay. Main checks the management API and a real, temporary native relay admission before installing a new credential in the protected store. If the check fails, verify the URL, TLS chain, ports, callback, clocks and token. The minimal SDK preset has no n0 relay or public discovery fallback. If a configured relay is unavailable, a new invitation may be LAN-only; check its label.
 
+### Device transport and application proxies
+
+The device network is independent of the backend's application HTTP proxy.
+Native Iroh handles direct QUIC, discovery and relay data. Main and Child use
+an explicit direct HTTPS connection for **Relay Auth only**: checks, admission
+tickets, redemption/receipt, cancellation and roster synchronization on the
+configured relay host's TCP 8443. This includes initial setup and recovery,
+not just an exception after a failed proxy attempt. System HTTP proxy settings,
+HTTP(S)_PROXY and application proxy re-detection do not select this route.
+There is no proxy retry, redirect or TLS verification exception. Ordinary fetches
+(even to the same host) keep the application policy. No OS proxy settings change.
+
+Use a relay only if this direct communication is permitted and reachable on
+both networks. OS routing, VPNs, TUN interfaces, DNS and firewalls still apply.
+A proxy with IPv6 egress does not provide native IPv6 connectivity to an IPv4-only
+Child. A paired Child on the same IPv4 LAN can still use the pinned direct path.
+
 ### Relay status and recovery
 
 Main's authorized `GET /nodes/v1/iroh` separates the configured relay's
 `relayConnection` (native home selection/handshake), `relayRoster` (authorization
 sync), and `relayPublished` (the route can be advertised). `relayState: online`
 requires a matching connected home relay, a confirmed roster and publication.
-`listening` alone only describes the local listener. The 8443 control requests
-use the Node HTTP stack; their proxy route and success are not evidence of a
-native relay handshake on 443 or 9443. A TCP socket alone is not proof of registration or
+`listening` alone only describes the local listener. A successful direct HTTPS
+control request on 8443 is not evidence of a native relay handshake on 443 or 9443. A TCP socket alone is not proof of registration or
 phone traffic either. See the phone's selected path for direct vs relayed use.
 
 On startup and thereafter Main samples the native state, logging changes with

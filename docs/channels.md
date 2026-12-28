@@ -278,8 +278,10 @@ Message Content intent can limit returned text. Name caches never authorize
 stale permissions. Attachment downloads accept supported official HTTPS
 attachment URLs without sending Bot authorization to the CDN.
 
-Main backend startup initializes a process-wide proxy for native Node `fetch`
-and Undici requests; Discord Gateway WebSocket uses the same dispatcher.
+Main backend startup initializes the application proxy as the default dispatcher
+for native Node `fetch` and Undici requests; Discord Gateway WebSocket uses the
+same dispatcher. [Iroh device transport and Relay Auth](iroh.md#device-transport-and-application-proxies)
+use a separate direct route, not an application-level proxy fallback.
 `HTTP_PROXY`/`HTTPS_PROXY` and `NO_PROXY` take precedence over Windows system
 proxy settings. Static routes retain Windows bypass rules; automatic/PAC routes
 are resolved per destination by native WinHTTP, without changing OS settings or
@@ -294,8 +296,9 @@ proxy credentials and automatic credential logon for PAC downloads are not used.
 If the Windows PAC address points to localhost, its proxy/PAC application must
 be running for outbound requests; Main can be locally ready while that service
 is unavailable.
-Proxy discovery failure does not prevent local Main startup: external requests are blocked,
-loopback remains direct, and Settings can show the detection failure and retry detection.
+Proxy discovery failure does not prevent local Main startup: external requests using
+the application dispatcher are blocked, loopback remains direct, and Settings can
+show the detection failure and retry detection.
 Explicitly disabling the app proxy policy still permits direct traffic.
 
 On macOS, standard proxy environment variables take precedence over the effective

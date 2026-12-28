@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { SecretKey } from '@number0/iroh'
+import { Agent } from 'undici'
 import type { PinPairingOfferV1 } from '../../cluster/pin-pairing.ts'
 import { isClusterIdentifier } from '../../cluster/contracts.ts'
 import { privateRelayUrl } from '../../shared/iroh-relay.ts'
@@ -98,14 +99,32 @@ export class RelayRevisionConflict extends Error {
   constructor() { super('Relay snapshot conflict: check the Main journal and relay backup before retrying') }
 }
 
-async function post(origin: string, action: string, data: object, signal: AbortSignal, send: RelayFetch, token?: string) {
+type RelayAction = 'check' | 'tickets' | 'sync' | 'cancel' | 'redeem' | 'receipt'
+
+// Device control traffic is direct from the first attempt, just like the native
+// relay connection. Scope this policy to fixed Auth routes, not a hostname-wide
+// proxy exception. The optional transport is for isolated protocol fixtures.
+async function post(origin: string, action: RelayAction, data: object, signal: AbortSignal, send: RelayFetch | undefined, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   const url = new URL(relayOrigin(origin))
   url.port = '8443'
   url.pathname = `/v1/${action}`
-  const response = await send(url.href, { method: 'POST', headers, body: JSON.stringify(data), redirect: 'error',
-    credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
+  signal.throwIfAborted()
+  const init = { method: 'POST', headers, body: JSON.stringify(data), redirect: 'error',
+    credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) } satisfies RequestInit
+  if (send) return verifyReply(action, await send(url.href, init))
+
+  // No shared pool across unrelated owners or changes of relay. Await the
+  // bounded body read (or its cancellation) before releasing the dispatcher.
+  const dispatcher = new Agent({ connect: { rejectUnauthorized: true } })
+  try {
+    const response = await fetch(url.href, { ...init, dispatcher } as RequestInit)
+    await verifyReply(action, response)
+  } finally { await dispatcher.destroy() }
+}
+
+async function verifyReply(action: RelayAction, response: Response) {
   const reader = response.body?.getReader()
   try {
     if (response.status === 409 && action === 'sync') throw new RelayRevisionConflict()
@@ -126,7 +145,7 @@ async function post(origin: string, action: string, data: object, signal: AbortS
 }
 
 /** Only Main constructs this capability. No admin material enters encoded invitations. */
-export function relayAdmin(address: string, token: string, send: RelayFetch = fetch) {
+export function relayAdmin(address: string, token: string, send?: RelayFetch) {
   const origin = relayOrigin(address)
   if (!/^[\x21-\x7e]{32,1024}$/.test(token)) throw new Error('Invalid Relay Auth administrator credential')
   const reserve = (ticket: string, expiresAt: number, signal: AbortSignal) =>
@@ -145,7 +164,7 @@ export function relayAdmin(address: string, token: string, send: RelayFetch = fe
 }
 
 /** Child can prove its network identity before binding to a relay. This grants no Shadow permissions. */
-export async function redeemInvitation(text: string, key: SecretKey, signal: AbortSignal, send: RelayFetch = fetch) {
+export async function redeemInvitation(text: string, key: SecretKey, signal: AbortSignal, send?: RelayFetch) {
   const invitation = parseIrohInvitation(text)
   const { admissionTicket: ticket, relayUrl, endpointId: mainId } = invitation.transport
   const endpointId = key.public().toString()
@@ -165,7 +184,7 @@ export async function redeemInvitation(text: string, key: SecretKey, signal: Abo
   return invitation
 }
 
-export async function redeemRelayTicket(relayUrl: string, ticket: string, key: SecretKey, signal: AbortSignal, send: RelayFetch = fetch) {
+export async function redeemRelayTicket(relayUrl: string, ticket: string, key: SecretKey, signal: AbortSignal, send?: RelayFetch) {
   const endpointId = key.public().toString()
   const bytes = Buffer.from(`shadow-relay-admit-v1\n${ticket}\n${endpointId}`)
   const signature = Buffer.from(key.sign(bytes).toBytes()).toString('base64url')
