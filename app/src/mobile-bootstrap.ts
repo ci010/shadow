@@ -5,6 +5,7 @@ import { defineComponent, h, watch, type App as VueApp } from 'vue'
 import { createResourceApp as createApp } from './stores/app.ts'
 import MainApp from './App.vue'
 import MobileConnection from './MobileConnection.vue'
+import { mobileUpdatesKey, type ShadowUpdates } from './mobile-updates.ts'
 import router from './router.ts'
 import { createInstallationContextProvider } from './composables/useInstallationContext.ts'
 import { createMobileClientContext } from './installation-context.ts'
@@ -38,6 +39,7 @@ export async function startMobileClient() {
   const restoreCapture = installMobileCaptureRestriction()
   const bridge = Capacitor.isPluginAvailable?.('ShadowIroh') ? registerPlugin<ShadowIroh>('ShadowIroh') : undefined
   const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis), bridge)
+  const updates = Capacitor.isPluginAvailable?.('ShadowUpdates') ? registerPlugin<ShadowUpdates>('ShadowUpdates') : undefined
   const stopResidency = installMobileResidency(session, bridge)
   const offline = bridge && Capacitor.isPluginAvailable?.('ShadowOffline')
     ? createMobileOffline(session, registerPlugin<OfflineBridge>('ShadowOffline')) : undefined
@@ -69,6 +71,7 @@ export async function startMobileClient() {
     })
     const app = createApp(MainApp).use(router).use(createInstallationContextProvider(createMobileClientContext(appOrigin)))
     app.provide(liveTransportKey, pool)
+    if (updates) app.provide(mobileUpdatesKey, updates)
     if (Capacitor.isPluginAvailable?.('ShadowDownload')) {
       app.provide(androidDownloadKey, registerPlugin<AndroidDownload>('ShadowDownload'))
     }
@@ -109,6 +112,7 @@ export async function startMobileClient() {
     if (connection) return
     connection = createApp(MobileConnection, { session })
     if (offline) connection.provide(mobileOfflineKey, offline)
+    if (updates) connection.provide(mobileUpdatesKey, updates)
     connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
   }
   const stopView = watch(session.view, view => {

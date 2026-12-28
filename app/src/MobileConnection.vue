@@ -19,6 +19,7 @@
           <button @click="session.refresh()">{{ t('Retry connection') }}</button>
           <button @click="session.disconnect()">{{ t('Disconnect') }}</button>
         </div>
+        <MobileUpdates />
       </div>
     </details>
   </section>
@@ -55,6 +56,7 @@
           <button :disabled="session.busy.value && !session.retrying.value" @click="session.disconnect()">{{ t('Disconnect / change Main') }}</button>
         </div>
       </template>
+      <MobileUpdates v-if="session.view.value === 'pairing' || session.view.value === 'error'" />
     </section>
   </main>
 </template>
@@ -64,6 +66,7 @@ import { t } from './i18n.ts'
 import { inject, ref, watch } from 'vue'
 import { clearClientDiagnostics } from './client-diagnostics.ts'
 import MobileKeepAlive from './MobileKeepAlive.vue'
+import MobileUpdates from './MobileUpdates.vue'
 import MobileOfflineReader from './MobileOfflineReader.vue'
 import { mobileOfflineKey } from './mobile-offline.ts'
 import { phonePathLabel } from './mobile-iroh.ts'

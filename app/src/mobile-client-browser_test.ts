@@ -37,7 +37,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
       },
       load(id) {
         if (id === '\0capacitor-core-fixture') return `
-          export const Capacitor = {isNativePlatform: () => window.__mobile.native, isPluginAvailable: name => name === "ShadowIroh"};
+          export const Capacitor = {isNativePlatform: () => window.__mobile.native, isPluginAvailable: name => name === "ShadowIroh" || (name === "ShadowUpdates" && location.search.includes('updates'))};
           export const registerPlugin = name => name === 'ShadowIroh' ? {
             open: async ({target,create}) => {
               const m = window.__mobile;
@@ -56,6 +56,10 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             addListener: async (name,handler) => { window.__mobile.stopped=handler;return {remove:async()=>{}} },
             close: async () => { window.__mobile.origin=undefined },
             update: async ({target}) => { window.__mobile.route=target },
+          } : name === 'ShadowUpdates' ? {
+            status: async () => ({version:'1.2.3',automatic:!!window.__mobile.automatic}),
+            setAutomatic: async ({enabled}) => { window.__mobile.automatic=enabled },
+            check: async () => { window.__mobile.checked=true },
           } : ({
             get: async () => ({value:window.__mobile.stored}),
             set: async ({value}) => {window.__mobile.stored=value},
@@ -131,6 +135,11 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?native=1');
         await wait(win,'window.__mobile?.ready');
         await wait(win,'!!document.querySelector("#phone-pairing")');
+        assert(await win.webContents.executeJavaScript('!document.querySelector(".mobile-updates")'));
+        await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?native=1&updates');
+        await wait(win,'window.__mobile?.ready && document.querySelector(".mobile-updates")?.innerText.includes("Version 1.2.3")');
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-updates input").click();document.querySelector(".mobile-updates button").click()');
+        await wait(win,'window.__mobile.automatic && window.__mobile.checked');
         assert(await win.webContents.executeJavaScript('window.__mobile.capabilities.filter(c=>["camera","microphone","screen"].includes(c.id)).every(c=>!c.available&&c.reason.includes("not supported"))'));
         assert(await win.webContents.executeJavaScript('window.__mobile.capabilities.filter(c=>["file","form"].includes(c.id)).every(c=>c.available)'));
         const sizes=await win.webContents.executeJavaScript('({overflow:document.documentElement.scrollWidth>innerWidth,inputs:[...document.querySelectorAll("input,textarea")].map(n=>n.getBoundingClientRect().height),button:document.querySelector("form button").getBoundingClientRect().height})');
@@ -184,6 +193,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-toggle").click();document.querySelector(".mobile-connection summary").click()');
         assert(await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-panel").scrollWidth <= document.querySelector(".mobile-preferences-panel").clientWidth'));
         await wait(win,'document.body.innerText.includes("Iroh · Direct")');
+        await wait(win,'document.querySelector(".mobile-connection .mobile-updates input")?.checked');
         assert(!await win.webContents.executeJavaScript('document.body.innerText.includes("LAN HTTP")'));
         assert.deepEqual(await win.webContents.executeJavaScript('Array.from(document.querySelector("#mobile-keepalive").options,o=>Number(o.value))'),[0,30000,60000,300000,900000,1800000,3600000,7200000,-1]);
         assert.equal(await win.webContents.executeJavaScript('document.querySelector("#mobile-keepalive").value'), '1800000');

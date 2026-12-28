@@ -42,8 +42,12 @@ android {
             }
         }
     }
+    // Only sideloaded APKs may request package installation. Keep the store AAB separate.
+    buildFeatures { buildConfig = true }
     buildTypes {
+        debug { buildConfigField 'boolean', 'SIDELOAD_UPDATES', 'true' }
         release {
+            buildConfigField 'boolean', 'SIDELOAD_UPDATES', 'false'
             if (hasSigning) {
                 signingConfig signingConfigs.release
             }
@@ -57,7 +61,18 @@ android {
             matchingFallbacks = ['release']
             debuggable false
             signingConfig signingConfigs.debug
+            buildConfigField 'boolean', 'SIDELOAD_UPDATES', 'true'
         }
+        direct {
+            initWith release
+            matchingFallbacks = ['release']
+            buildConfigField 'boolean', 'SIDELOAD_UPDATES', 'true'
+        }
+    }
+    sourceSets {
+        direct.manifest.srcFile 'src/sideload/AndroidManifest.xml'
+        internal.manifest.srcFile 'src/sideload/AndroidManifest.xml'
+        debug.manifest.srcFile 'src/sideload/AndroidManifest.xml'
     }
 }
 

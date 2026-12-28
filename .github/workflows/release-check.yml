@@ -34,7 +34,7 @@ on:
         options: [desktop, mobile, all]
         default: all
       signed_android:
-        description: Build signed Android AAB using mobile-release environment secrets
+        description: Build signed Android AAB and GitHub APK using mobile-release environment secrets
         type: boolean
         default: false
       signed_ios:

@@ -193,11 +193,33 @@ Android environment secrets:
 * `SHADOW_ANDROID_STORE_PASSWORD`, `SHADOW_ANDROID_KEY_ALIAS`,
   `SHADOW_ANDROID_KEY_PASSWORD`: its credentials.
 
-The signed artifact is `android-signed-release-aab`. For local signing set the
+The signed artifacts are `android-signed-release-aab` (store) and
+`android-signed-direct-apk` (GitHub distribution). For local signing set the
 three credential environment variables and `SHADOW_ANDROID_KEYSTORE_PATH` to an
 absolute path, then run `:app:bundleRelease`. All four signing variables must be
 present together. `SHADOW_BUILD_NUMBER` overrides Android's development
 `versionCode` (default 3); CI uses the workflow run number.
+
+### Android in-app updates (sideloaded APKs)
+
+Use `:app:assembleDirect` with the signing inputs above for a publisher-signed
+APK. Increment `versionName` in `android/app/build.gradle` (stable `X.Y.Z`)
+and use a strictly increasing `SHADOW_BUILD_NUMBER`. Extract the signed APK
+from the Actions artifact and attach **`Shadow-X.Y.Z-android.apk`** to a public
+non-prerelease `vX.Y.Z` or `X.Y.Z` in `ci010/shadow`. The workflow does not
+publish automatically. Keep the application ID and signing certificate fixed.
+A locally debug-signed internal install cannot upgrade to a differently signed
+publisher build; do not uninstall without accounting for loss of local data.
+
+Direct, internal and debug APKs check the 30 most recent GitHub releases once
+on activity startup by default. Use the phone connection settings to toggle
+this or check manually. The native prompt shows the newest matching version,
+size and release notes. Only after confirmation does Shadow download into
+private cache and check the GitHub SHA-256 digest, size, package, version name,
+increasing version code and installed signing certificates. Allow installation
+from Shadow if Android asks, then confirm in the system installer. A cancelled
+or interrupted download must be restarted. Store `release` builds do not
+register this bridge or request package installation permission.
 
 iOS environment secrets:
 

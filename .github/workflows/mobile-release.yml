@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       signed_android:
-        description: Build signed Android AAB using mobile-release environment secrets
+        description: Build signed Android AAB and GitHub APK using mobile-release environment secrets
         type: boolean
         default: false
       signed_ios:
@@ -52,7 +52,7 @@ jobs:
         run: xvfb-run --auto-servernum pnpm test:mobile
       - name: Compile unsigned validation APK and device-test APK, run lint
         working-directory: mobile/android
-        run: bash gradlew --no-daemon --build-cache :app:assembleRelease :app:assembleDebugAndroidTest :app:lintRelease
+        run: bash gradlew --no-daemon --build-cache :app:assembleRelease :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintRelease :app:lintDirect
       - uses: actions/upload-artifact@v4
         with:
           name: android-unsigned-validation-apk
@@ -128,7 +128,7 @@ jobs:
         with:
           target: mobile
       - run: pnpm mobile:sync
-      - name: Sign Android App Bundle
+      - name: Sign Android App Bundle and direct distribution APK
         env:
           SHADOW_ANDROID_KEYSTORE_BASE64: ${{ secrets.SHADOW_ANDROID_KEYSTORE_BASE64 }}
           SHADOW_ANDROID_STORE_PASSWORD: ${{ secrets.SHADOW_ANDROID_STORE_PASSWORD }}
@@ -146,8 +146,21 @@ jobs:
           printf '%s' "$SHADOW_ANDROID_KEYSTORE_BASE64" | base64 --decode > mobile/.signing/release.jks
           export SHADOW_ANDROID_KEYSTORE_PATH="$GITHUB_WORKSPACE/mobile/.signing/release.jks"
           cd mobile/android
-          bash gradlew --no-daemon :app:bundleRelease
+          bash gradlew --no-daemon :app:bundleRelease :app:assembleDirect
           jarsigner -verify app/build/outputs/bundle/release/app-release.aab
+          apk=app/build/outputs/apk/direct/app-direct.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify "$apk"
+          version=$("$tools/aapt" dump badging "$apk" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          cp "$apk" "app/build/outputs/apk/direct/Shadow-$version-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-signed-direct-apk
+          path: mobile/android/app/build/outputs/apk/direct/Shadow-*-android.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
           name: android-signed-release-aab

@@ -1,0 +1,15 @@
+<resources>
+    <string name="update_title">Shadow %1$s is available</string>
+    <string name="update_details">Installed: %1$s · Download: %2$.1f MiB</string>
+    <string name="update_current">No update available.</string>
+    <string name="update_later">Later</string>
+    <string name="update_download">Download update</string>
+    <string name="update_downloading">Downloading Shadow…</string>
+    <string name="update_percent">Downloading Shadow · %1$d%%</string>
+    <string name="update_permission">To continue, allow Shadow to install apps from this source. Android will ask you to confirm installation.</string>
+    <string name="update_settings">Open settings</string>
+    <string name="update_signer">The signing key differs from your installed copy. Use an update signed by the same publisher. Uninstalling may erase your data.</string>
+    <string name="update_check_error">Could not check for updates. Please try again later.</string>
+    <string name="update_error">Could not download, verify or open this update. Your installed app has not changed.</string>
+    <string name="update_checking">Checking for updates…</string>
+</resources>
