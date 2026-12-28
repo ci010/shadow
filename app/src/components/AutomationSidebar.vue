@@ -14,10 +14,10 @@
         <kbd v-if="!rail" class="navigation-shortcut">Ctrl+J</kbd>
       </RouterLink>
     </template></HoverInfo>
-    <HoverInfo :text="t('Board')"><template #default="{ triggerProps }">
+    <HoverInfo :text="t('Project tools')"><template #default="{ triggerProps }">
       <RouterLink v-bind="triggerProps" aria-keyshortcuts="Control+B" class="automation-entry" active-class="selected" :class="{ 'is-rail': rail }"
-        :to="{ name: 'project-board', params: { projectId } }" :aria-label="t('Board')">
-        <span class="i-lucide-columns-3 automation-icon" aria-hidden="true" /><span v-if="!rail">{{ t('Board') }}</span>
+        :to="{ name: 'project-board', params: { projectId } }" :aria-label="t('Project tools')">
+        <span class="i-lucide-panels-top-left automation-icon" aria-hidden="true" /><span v-if="!rail">{{ t('Project tools') }}</span>
         <kbd v-if="!rail" class="navigation-shortcut">Ctrl+B</kbd>
       </RouterLink>
     </template></HoverInfo>

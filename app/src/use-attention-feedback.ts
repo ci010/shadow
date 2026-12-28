@@ -8,32 +8,20 @@ type Scope = { apiBase: string; projects: { id: string }[]; selectedProjectId: s
 /** Kept independent of the catalog, server-side preferences and model inputs. */
 export function useAttentionFeedback(props: Scope, now: () => number) {
   const stores = shallowReactive(new Map<string, LocalFeedback>())
-  const panel = ref(''), prompt = ref('')
-  const prompted = new Set<Source>()
+  const panel = ref('')
   const activePanel = computed(() => stores.get(panel.value))
   const error = computed(() => [...stores.values()].some(store => store.failed))
   const token = (item: Recommendation) => `${item.source}:${item.key}`
   function openPanel() {
     if (panel.value) { panel.value = ''; return }
-    prompt.value = ''
     panel.value = (stores.has(props.selectedProjectId) ? props.selectedProjectId : props.projects[0]?.id) ?? ''
     activePanel.value?.refresh()
-  }
-  function suggest(item: Recommendation) {
-    // At most once per entry point per sidebar mount, never interrupt the chat.
-    if (panel.value || prompted.has(item.source)) return
-    prompted.add(item.source)
-    prompt.value = token(item)
-  }
-  function show(item: Recommendation) {
-    return panel.value ? panel.value === item.projectId : prompt.value === token(item)
   }
   let pending: { item: Recommendation; session: string; at: number } | undefined
   function reset() { pending = undefined; stopJourney() }
   function navigate(item: Recommendation | undefined, session: string) {
     if (item?.projectId === props.selectedProjectId && session === props.selectedSessionId) return
     reset()
-    prompt.value = ''
     if (item && item.sessionIds.includes(session)) {
       pending = { item, session, at: Date.now() }
     }
@@ -41,10 +29,8 @@ export function useAttentionFeedback(props: Scope, now: () => number) {
   watch(() => [props.selectedProjectId, props.selectedSessionId] as const, ([project, session]) => {
     const intent = pending
     reset()
-    prompt.value = ''
     if (!intent || intent.item.projectId !== project || intent.session !== session || Date.now() - intent.at > 5000) return
     const { item } = intent
-    if (item.source === 'recent') suggest(item)
     const store = stores.get(project)
     if (!store?.data.enabled) return
     store.record(item.source, 'opened', item.key)
@@ -96,5 +82,5 @@ export function useAttentionFeedback(props: Scope, now: () => number) {
     visibility()
   }
   const exposure: ObjectDirective<HTMLElement, Recommendation | undefined> = { mounted: observe, updated: observe, beforeUnmount: release }
-  return { stores, panel, activePanel, prompt, show, suggest, exposure, navigate, reset, openPanel, error }
+  return { stores, panel, activePanel, exposure, navigate, reset, openPanel, error }
 }

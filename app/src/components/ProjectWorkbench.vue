@@ -1,31 +1,30 @@
 <template>
   <section ref="rootElement" class="project-workbench" :class="{ compact: !wide, 'has-panel': !!panel }"
-    :style="{ '--coordination-panel-width': `${panelWidth}px` }" :aria-label="t('Project workbench')">
+    :style="{ '--coordination-panel-width': `${panelWidth}px` }" :aria-label="t('Project tools')">
     <header class="workbench-heading">
-      <h1 class="project-identity">{{ t('Board') }}</h1>
+      <h1 class="project-identity">{{ t('Project tools') }}</h1>
       <div v-show="!appsVisible" class="workbench-controls">
-        <button type="button" :aria-expanded="diagnosticsOpen" @click="diagnosticsOpen = !diagnosticsOpen">{{ t('Agent diagnostics') }}</button>
-        <button v-if="view === 'completed'" type="button" @click="view = 'board'">{{ t('Back') }}</button>
-        <button v-if="completionUnread.length" type="button" class="completion-entry" @click="view = 'completed'; unreadOnly = true; panel = ''">{{ t('Newly completed: {count}', { count: completionUnread.length }) }}</button>
-        <span v-if="view === 'board'" class="work-count">{{ filtered.length }} {{ t('of') }} {{ data?.items.length ?? 0 }} {{ t('items') }}</span>
+        <button type="button" :aria-expanded="diagnosticsOpen" @click="toggleDiagnostics">{{ t('Agent diagnostics') }}</button>
+        <button type="button" :class="{ 'completion-entry': completionUnread.length }" @click="toggleHistory">
+          {{ historyOpen ? t('Back') : completionUnread.length ? t('Newly completed: {count}', { count: completionUnread.length }) : t('Completed work') }}
+        </button>
         <button type="button" class="work-refresh" :disabled="loading" @click="refresh">{{ loading ? t('Refreshing…') : t('Refresh') }}</button>
       </div>
       <div class="workbench-integrations">
-        <button type="button" :aria-pressed="appsVisible" @click="toggleApps">{{ appsVisible ? t('Back to work') : t('Apps') }}</button>
+        <button type="button" :aria-pressed="appsVisible" @click="toggleApps">{{ appsVisible ? t('Back') : t('Apps') }}</button>
         <button type="button" :aria-expanded="!appsVisible && panel === 'github'" @click="toggleGitHub">GitHub</button>
       </div>
     </header>
     <QuickActions :api-base="apiBase" :project-id="projectId" :active="visible" :can-write="true" pinned-only />
     <ProjectMicroApps v-if="appsVisible" :api-base="apiBase" :active="visible" :can-write="true" @compose="discussApp" />
     <div v-show="!appsVisible" class="workbench-body">
-      <main v-show="wide || !panel" class="workbench-main">
-        <form class="work-filters" :aria-label="t('Filter work')" @submit.prevent>
-          <label class="work-search">{{ t('Search') }}<input v-model="filter.query" type="search" :placeholder="t('Find work…')" /></label>
-          <label>{{ t('Work') }}<UiSelect v-model="filter.root"><option value="">{{ t('All work') }}</option><option v-for="item in initiatives" :key="item.key" :value="item.key">{{ item.title }}</option></UiSelect></label>
-          <label>{{ t('Assigned to') }}<UiSelect v-model="filter.assignee"><option value="">{{ t('Any session') }}</option><option value="unassigned">{{ t('Unassigned') }}</option>
-            <option v-for="session in assignedSessions" :key="session.sessionId" :value="session.sessionId">{{ session.title }}</option>
-          </UiSelect></label>
-        </form>
+      <main ref="mainElement" v-show="wide || !panel" class="workbench-main">
+        <div class="work-filters">
+          <label class="work-search">{{ historyOpen ? t('Completed work') : t('Follow-up notes') }}
+            <input v-model="query" type="search" :placeholder="t('Search follow-up notes')" />
+          </label>
+          <button type="button" @click="newWork">{{ t('New follow-up') }}</button>
+        </div>
         <p v-if="completionError" class="workbench-error" role="alert">{{ t('Could not load or save completion read state.') }} <button @click="refreshCompletions">{{ t('Retry') }}</button></p>
         <nav v-if="diagnosticsOpen" class="project-diagnostic-links" :aria-label="t('Diagnostics')">
           <RouterLink :to="{ name: 'spans', params: { projectId } }">{{ t('Spans') }}</RouterLink>
@@ -34,9 +33,9 @@
         <p v-if="error" class="workbench-error" role="alert">{{ error }} {{ t('Showing the last loaded state, if available.') }} <button @click="refresh">{{ t('Retry') }}</button></p>
         <div v-if="!data && loading" class="workbench-empty" role="status">{{ t('Loading Project work…') }}</div>
         <template v-if="data">
-          <details v-if="data.requests.some(request => request.recipient !== 'parent' && request.recipient !== 'caller')" class="work-attention" :open="true">
-            <summary>{{ t('Needs your attention') }} · {{ data.requests.filter(request => request.recipient !== 'parent' && request.recipient !== 'caller').length }}</summary>
-            <button v-for="request in data.requests.filter(request => request.recipient !== 'parent' && request.recipient !== 'caller')" :key="request.id" type="button" @click="focusRequest(request)">
+          <details v-if="requests.length" class="work-attention" open>
+            <summary>{{ t('Needs your attention') }} · {{ requests.length }}</summary>
+            <button v-for="request in requests" :key="request.id" type="button" @click="focusRequest(request)">
               <span>{{ request.kind === 'decision' ? t('Decision') : t('Question') }} · {{ sessionTitle(request.sessionId) }}</span>
               <strong>{{ request.question }}</strong><span>{{ t('Open request →') }}</span>
             </button>
@@ -50,17 +49,22 @@
               <span>{{ t('Outcome unknown') }}</span><strong>{{ effect.tool }} · {{ sessionTitle(effect.sessionId) }}</strong><span>{{ t('Inspect note →') }}</span>
             </button>
           </details>
-          <WorkCompletionList v-if="view === 'completed'" :items="completedMatches" :completions="completionItems" v-model:unread-only="unreadOnly"
+          <WorkCompletionList v-if="historyOpen" :items="filtered" :completions="completionItems" v-model:unread-only="unreadOnly"
             :unread-count="completionUnread.length" :busy="completionBusy" :api-base="apiBase" @select="selectWork" @read-all="markCompletionsRead(completionUnread)" />
-          <div v-else-if="!data.items.length" class="workbench-empty">
-            <span class="i-lucide-workflow empty-work-icon" aria-hidden="true" />
-            <h2>{{ t('No work items yet') }}</h2><p>{{ t('Conversations can stay conversations. Ask in any conversation to organize work when there is an outcome to track.') }}</p>
-            <button @click="newWork()">{{ t('Start a conversation') }}</button>
+          <p v-else-if="!filtered.length" class="workbench-empty" role="status">
+            {{ query.trim() ? t('No matching notes') : t('No follow-up notes yet') }}
+          </p>
+          <div v-else class="follow-up-notes">
+            <div v-for="item in filtered.slice(0, limit)" :key="item.key" class="note-entry">
+              <button type="button" class="note-row" :aria-current="panel === 'work' && selected === item.key" @click="selectWork(item.key)">
+                <span>{{ item.title }}</span><span>{{ workStatus(item) }}</span>
+              </button>
+              <a v-for="link in item.github" :key="link.url" class="work-github" :href="link.url" target="_blank" rel="noopener noreferrer">
+                {{ link.repository }}#{{ link.number }} · {{ enumLabel(link.state) }}<template v-if="link.ci"> · CI {{ enumLabel(link.ci) }} · {{ enumLabel(link.review) }}</template>
+              </a>
+            </div>
+            <button v-if="limit < filtered.length" type="button" @click="showMore">{{ t('Show more') }}</button>
           </div>
-          <div v-else-if="!filtered.length" class="workbench-empty"><h2>{{ t('No matching work') }}</h2><p>{{ t('Try another Work, session or search.') }}</p><button @click="clearFilters">{{ t('Clear filters') }}</button></div>
-          <WorkBoard v-else-if="view === 'board'" :items="filtered" :all="data.items" :selected="selected"
-            :session-title="sessionTitle" :session-exists="sessionExists" @select="selectWork" @session="openSession" />
-
         </template>
       </main>
       <aside v-show="panel" :id="panelId" class="coordination-panel" :aria-label="panel === 'github' ? t('GitHub integration') : t('Work details')">
@@ -92,11 +96,11 @@
   </section>
 </template>
 <script setup lang="ts">
-import UiSelect from './UiSelect.vue'
 import HoverInfo from './HoverInfo.vue'
 import QuickActions from './QuickActions.vue'
 import { t } from '../i18n.ts'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { enumLabel } from '../display-labels.ts'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
 import { useLiveClientPool } from '../composables/useLiveClient.ts'
@@ -104,9 +108,7 @@ import { createLiveResourceRefresh } from '../live-resource-refresh.ts'
 import type { ProjectLiveLease } from '../project-live-state.ts'
 import WorkCompletionList from './WorkCompletionList.vue'
 import { useWorkCompletions } from '../composables/useWorkCompletions.ts'
-import { filterWork, workNeedingReassessment, workRoots } from '../project-work.ts'
-import WorkBoard from './WorkBoard.vue'
-
+import { filterWork, workNeedingReassessment, workStatus } from '../project-work.ts'
 
 import type { ProjectWorkOverview } from '../../../src/projects/work-overview.ts'
 import WorkAlignment from './WorkAlignment.vue'
@@ -124,7 +126,7 @@ const lastSnapshot = shallowRef<ProjectWorkOverview>()
 const data = computed(() => lease.value?.work.state.value ?? lastSnapshot.value)
 const error = computed(() => lease.value?.work.state.error)
 const loading = computed(() => lease.value?.work.state.loading)
-const view = ref<'board' | 'completed'>('board'), panel = ref<'work' | 'github' | ''>('')
+const historyOpen = ref(false), panel = ref<'work' | 'github' | ''>('')
 
 const selected = ref(''), wide = ref(false), appsVisible = ref(false)
 const unreadOnly = ref(false)
@@ -145,6 +147,12 @@ watch([viewedDetail, completionItems, completionBusy], () => {
 watch(() => [props.apiBase, props.projectId, props.visible, selected.value, panel.value, appsVisible.value],  () => { viewedDetail.value = undefined })
 
 const diagnosticsOpen = ref(false)
+function toggleDiagnostics() {
+  if (!wide.value && panel.value) {
+    panel.value = ''
+    diagnosticsOpen.value = true
+  } else diagnosticsOpen.value = !diagnosticsOpen.value
+}
 function toggleApps() {
   appsVisible.value = !appsVisible.value
   if (!appsVisible.value && route.query.microApp) {
@@ -165,30 +173,32 @@ const panelId = `coordination-${useId()}`
 const containerWidth = ref(0), preferredPanelWidth = ref(400)
 const resizeBounds = computed(() => sidebarWidthBounds(containerWidth.value, 320, containerWidth.value))
 const panelWidth = computed(() => clampSidebarWidth(preferredPanelWidth.value, resizeBounds.value))
-const filter = reactive({ query: '', root: '', assignee: '', terminal: false })
-const completedMatches = computed(() => filterWork(data.value?.items ?? [], { ...filter, terminal: true }).filter(item => item.status === 'done'))
-const filtered = computed(() => filterWork(data.value?.items ?? [], { ...filter, terminal: true }))
+const pageSize = 30
+const limit = ref(pageSize), query = ref('')
+watch(query, () => { limit.value = pageSize })
+const filtered = computed(() => filterWork(data.value?.items ?? [], { query: query.value, root: '', assignee: '', terminal: true }))
+const requests = computed(() => data.value?.requests.filter(request => request.recipient !== 'parent' && request.recipient !== 'caller') ?? [])
 const selectedItem = computed(() => data.value?.items.find(item => item.key === selected.value))
 const reviews = computed(() => data.value ? workNeedingReassessment(data.value) : [])
 const unknownEffects = computed(() => data.value?.effects.filter(effect => effect.status === 'unknown') ?? [])
-const initiatives = computed(() => {
-  const items = data.value?.items ?? [], roots = workRoots(items)
-  const keys = new Set(items.filter(item => item.parentKey).map(item => roots.get(item.key)))
-  return items.filter(item => keys.has(item.key))
-})
-const assignedSessions = computed(() => {
-  const overview = data.value
-  if (!overview) return []
-  const keys = new Set(overview.items.flatMap(item => item.assignee ? [item.assignee] : []))
-  return [...keys].map(sessionId => ({ sessionId,
-    title: overview.sessions.find(session => session.sessionId === sessionId)?.title ?? t('{sessionId} (unavailable)', { sessionId: sessionId }) }))
-})
 const rootElement = ref<HTMLElement>(), panelHeading = ref<HTMLElement>()
+const mainElement = ref<HTMLElement>()
+watch([historyOpen, diagnosticsOpen], () => mainElement.value?.scrollTo(0, 0), { flush: 'post' })
+async function showMore() {
+  const firstNew = limit.value
+  limit.value += pageSize
+  await nextTick()
+  mainElement.value?.querySelectorAll<HTMLButtonElement>('.note-row')[firstNew]?.focus()
+}
 let observer: ResizeObserver | undefined
 const sessionTitle = (id: string | null) => data.value?.sessions.find(session => session.sessionId === id)?.title ?? id ?? t('Unassigned')
-const sessionExists = (id: string | null) => !!id && !!data.value?.sessions.some(session => session.sessionId === id)
 function refresh() { if (props.visible) { void lease.value?.work.refresh(); void refreshCompletions() } }
-function clearFilters() { Object.assign(filter, { query: '', root: '', assignee: '', terminal: false }) }
+function toggleHistory() {
+  historyOpen.value = !historyOpen.value
+  unreadOnly.value = completionUnread.value.length > 0
+  query.value = ''
+  panel.value = ''
+}
 async function selectWork(key: string) {
   await router.replace({ name: 'project-board',
     params: { projectId: props.projectId }, query: { ...(route.params.projectId === props.projectId ? route.query : {}), work: key } })
@@ -204,6 +214,10 @@ function openSession(id: string) {
   emit('navigate', id)
 }
 async function closePanel() {
+  if (panel.value === 'work' && route.name === 'project-board' && route.params.projectId === props.projectId && route.query.work) {
+    const { work: _work, ...query } = route.query
+    await router.replace({ query })
+  }
   panel.value = ''
   await nextTick(); rootElement.value?.querySelector<HTMLButtonElement>('.work-refresh')?.focus()
 }
@@ -214,15 +228,15 @@ async function discussSelected() {
   emit('compose', workReference(props.projectId, selected.value, selectedItem.value?.title) + '\n')
 }
 async function focusRequest(request: ProjectWorkOverview['requests'][number]) {
-  view.value = 'board'
-  clearFilters()
+  historyOpen.value = false
+  query.value = ''
   panel.value = ''
   openSession(request.sessionId)
 }
 async function newWork() {
   panel.value = ''
   await nextTick()
-  emit('compose', 'Help me organize a new work item:\n')
+  emit('compose', t('Help me track this in a follow-up note:') + '\n')
 }
 // Controller checks change /api/work status, not session inventory or activity.
 // Subscribe only while this panel owns a work snapshot; never refresh graph/stages.
@@ -239,7 +253,7 @@ watch(() => [props.apiBase, props.projectId, props.visible] as const, ([apiBase,
   if (visible) lease.value = live.acquireProject(apiBase, projectId, undefined, true)
 }, { immediate: true })
 watch(() => [route.query.work, props.visible] as const, ([key]) => {
-  if (route.params.projectId === props.projectId && route.name === 'project-board' && props.visible && typeof key === 'string' && key !== selected.value) {
+  if (route.params.projectId === props.projectId && route.name === 'project-board' && props.visible && typeof key === 'string' && (key !== selected.value || panel.value !== 'work')) {
     selected.value = key; panel.value = 'work'
   }
 }, { immediate: true })
@@ -261,34 +275,38 @@ onUnmounted(() => { lease.value?.release(); observer?.disconnect() })
 .project-identity { margin: 0; min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; line-height: 34px; }
 .workbench-controls { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .workbench-integrations { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-button:where(:not(.ui-select)), input, .ui-select { font: inherit; font-size: 12px; }
-button:where(:not(.ui-select)) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 5px 9px; border: 1px solid var(--c-border); border-radius: var(--radius-control); color: var(--c-text); background: var(--c-bg-card); cursor: pointer; }
-button:where(:not(.ui-select)):hover:not(:disabled) { background: var(--c-bg-muted); }
-button:where(:not(.ui-select)):disabled { opacity: .6; cursor: default; }
-button:where(:not(.ui-select)):focus-visible, input:focus-visible, .ui-select:is(:focus-visible, :has(:focus-visible)), summary:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
-button:where(:not(.ui-select)) > span[class^=i-], h2 > span[class^=i-] { width: 15px; height: 15px; flex-shrink: 0; }
+button, input { font: inherit; font-size: 12px; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 5px 9px; border: 1px solid var(--c-border); border-radius: var(--radius-control); color: var(--c-text); background: var(--c-bg-card); cursor: pointer; }
+button:hover:not(:disabled) { background: var(--c-bg-muted); }
+button:disabled { opacity: .6; cursor: default; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+button > span[class^=i-], h2 > span[class^=i-] { width: 15px; height: 15px; flex-shrink: 0; }
 .workbench-body { position:relative; display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .has-panel:not(.compact) .workbench-body { grid-template-columns: minmax(0, 1fr) var(--coordination-panel-width); }
-.workbench-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.workbench-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
 [aria-pressed=true] { background: var(--c-selection-bg); border-color: var(--c-selection-border); color: var(--c-primary); }
-.work-count { white-space: nowrap; font-size: 12px; color: var(--c-text-secondary); }
-.work-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; padding: 4px 16px 14px; border-bottom: 1px solid var(--c-border-soft); }
+.work-filters { flex-shrink: 0; display: flex; align-items: end; flex-wrap: wrap; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--c-border-soft); }
 .work-filters label { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 100px; font-size: 12px; color: var(--c-text-secondary); }
-.work-filters input:not([type=checkbox]), .work-filters .ui-select { width: 100%; min-width: 0; min-height: 34px; padding: 5px 7px; border: 1px solid var(--c-control-border); border-radius: var(--radius-control); background: var(--c-bg-input); color: var(--c-text); }
-.completion-entry { color: var(--c-info) !important; }
+.work-filters input { width: 100%; min-width: 0; min-height: 34px; padding: 5px 7px; border: 1px solid var(--c-control-border); border-radius: var(--radius-control); background: var(--c-bg-input); color: var(--c-text); }
+.completion-entry { color: var(--c-info); }
 .workbench-error { padding: 10px 16px; margin: 0; color: var(--c-error); font-size: 12px; }
 .work-diagnostics { flex-shrink: 0; padding: 8px 16px; font-size: 12px; color: var(--c-text-secondary); max-height: 180px; overflow: auto; border-bottom: 1px solid var(--c-border-soft); }
 .work-diagnostics summary { cursor: pointer; }
 .work-diagnostics button { margin: 4px; }
 .work-attention { flex-shrink: 0; max-height: 200px; overflow-y: auto; padding: 10px 16px; border-bottom: 1px solid var(--c-border); background: var(--c-warn-bg); }
 .work-attention summary { font-size: 13px; font-weight: 600; cursor: pointer; color: var(--c-warn); }
-.work-attention button:where(:not(.ui-select)) { display: flex; width: 100%; justify-content: start; text-align: left; flex-wrap: wrap; border: 0; border-top: 1px solid var(--c-border-soft); background: transparent; margin-top: 6px; padding: 7px 0; }
+.work-attention button { display: flex; width: 100%; justify-content: start; text-align: left; flex-wrap: wrap; border: 0; border-top: 1px solid var(--c-border-soft); background: transparent; margin-top: 6px; padding: 7px 0; }
 .work-attention strong { flex: 1; min-width: 120px; font-weight: 500; overflow-wrap: anywhere; }
-.work-attention button:where(:not(.ui-select)) > span { color: var(--c-text-secondary); }
-.workbench-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 200px; padding: 24px; text-align: center; }
-.workbench-empty h2 { margin: 0; font-size: 16px; }
-.workbench-empty p { max-width: 48ch; margin: 0; font-size: 13px; line-height: 1.6; color: var(--c-text-secondary); }
-.empty-work-icon { width: 28px; height: 28px; color: var(--c-text-muted); }
+.work-attention button > span { color: var(--c-text-secondary); }
+.workbench-empty { margin: 16px; font-size: 13px; color: var(--c-text-secondary); }
+.follow-up-notes { padding: 0 16px 12px; }
+.note-entry { border-bottom: 1px solid var(--c-border-soft); }
+.work-github { display: block; padding: 0 4px 8px; color: var(--c-primary); font-size: 12px; overflow-wrap: anywhere; }
+.note-row { width: 100%; justify-content: space-between; gap: 12px; padding: 8px 4px; background: transparent; border: 0; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+.note-row span:last-child { flex-shrink: 0; color: var(--c-text-secondary); font-size: 12px; }
+.note-row[aria-current=true] { color: var(--c-primary); background: var(--c-selection-bg); }
+.follow-up-notes button:not(.note-row) { margin-top: 8px; }
+.workbench-main :deep(.completion-history) { flex: none; }
 .coordination-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--c-border); background: var(--c-bg); }
 .coordination-panel-heading { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--c-border-soft); }
 .coordination-panel-heading .discuss-work { color: var(--c-text-on-primary); background: var(--c-primary-bg); border-color: var(--c-primary-bg); }
@@ -296,7 +314,7 @@ button:where(:not(.ui-select)) > span[class^=i-], h2 > span[class^=i-] { width: 
 .coordination-panel-heading h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 600; }
 .project-work-detail { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; }
 .detail-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-block: 12px; margin: 0; font-size: 12px; color: var(--c-text-secondary); }
-.detail-links button:where(:not(.ui-select)) { border: 0; color: var(--c-primary); text-align: left; overflow-wrap: anywhere; min-width: 0; }
+.detail-links button { border: 0; color: var(--c-primary); text-align: left; overflow-wrap: anywhere; min-width: 0; }
 .compact .workbench-heading { padding: 12px; }
 .compact .workbench-heading h1 { font-size: 16px; }
 .compact .coordination-panel { border-left: 0; }
@@ -305,5 +323,5 @@ button:where(:not(.ui-select)) > span[class^=i-], h2 > span[class^=i-] { width: 
   .workbench-controls { order: 3; flex-basis: 100%; }
   .project-identity { flex: 1; max-width: none; }
 }
-@media (pointer: coarse), (max-width: 700px) { button:where(:not(.ui-select)), .work-filters input:not([type=checkbox]), .work-filters .ui-select { min-height: 44px; } }
+@media (pointer: coarse), (max-width: 700px) { button, .work-filters input { min-height: 44px; } .work-filters input { font-size: 16px; } }
 </style>

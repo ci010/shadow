@@ -12,23 +12,24 @@ test('workbench has one integrated header and no persistent toolbar or tagline',
   const compiled = compileTemplate({ source: template, filename: 'ProjectWorkbench.vue', id: 'header-test' })
   assert.deepEqual(compiled.errors, [])
   const header = template.slice(template.indexOf('<header'), template.indexOf('</header>'))
-  for (const control of ["t('Board')", 'diagnosticsOpen', 'filtered.length', 'refresh', 'toggleApps', "panel === 'github'"]) {
+  for (const control of ["t('Project tools')", 'diagnosticsOpen', 'toggleHistory', 'refresh', 'toggleApps', "panel === 'github'"]) {
     assert.ok(header.includes(control), `Header retains ${control}`)
   }
   assert.ok(!template.includes('workbench-toolbar'))
   assert.ok(!template.includes('Goals, current work and decisions in context'))
   assert.match(header, /v-show="!appsVisible" class="workbench-controls"/)
   assert.match(header, /:disabled="loading"/)
-  assert.ok(!header.includes(':aria-pressed="view === \'board\'"'))
+  assert.doesNotMatch(template, /WorkBoard|UiSelect|Assigned to|work-count/)
+  assert.match(template, /@click="newWork"/)
+  assert.match(template, /@click="selectWork\(item.key\)"/)
 })
 
-test('header groups wrap on small screens without hiding controls or board counts', () => {
+test('header groups wrap on small screens without hiding controls', () => {
   assert.match(styles, /\.workbench-heading \{[^}]*flex-wrap: wrap/)
   assert.match(styles, /\.workbench-controls \{[^}]*flex-wrap: wrap[^}]*min-width: 0/)
   assert.match(styles, /\.workbench-integrations \{[^}]*margin-left: auto/)
   assert.match(styles, /@media \(max-width: 700px\) \{[^]*?\.workbench-controls \{ order: 3; flex-basis: 100%; \}/)
   assert.match(styles, /\.project-identity \{[^}]*text-overflow: ellipsis/)
-  assert.ok(!/\.work-count\s*\{[^}]*display:\s*none/.test(styles))
   assert.match(styles, /@media \(pointer: coarse\), \(max-width: 700px\)[^]*min-height: 44px/)
   assert.match(styles, /:focus-visible[^]*outline: 2px solid/)
 })

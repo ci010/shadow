@@ -3035,10 +3035,41 @@ function appendInputReference(item: LabeledInputReference): AttachReferenceResul
   if (result === 'added' || result === 'duplicate') void nextTick(focusConversation)
   return result
 }
-async function appendDraft(text: string) {
+function appendDraftText(text: string) {
   inputText.value = inputText.value ? `${inputText.value}\n\n${text}` : text
+}
+async function appendDraft(text: string) {
+  appendDraftText(text)
   await nextTick()
   focusConversation()
+}
+function appendFollowUp(sessionId: string, text: string): boolean {
+  // Selected props can lag a route change; never queue an insert for a later render.
+  const input = chatInput.value
+  if (!sessionId || !text.trim() || disposed || !mounted || !props.managed || props.embedded
+    || !props.selectedOwner || !paneActive.value || !conversationFocused.value || !composerVisible.value
+    || route.name !== 'chat' || route.params.projectId !== props.projectId || route.params.sessionId !== sessionId || route.query.automation
+    || props.sessionId !== sessionId || activeSessionId.value !== sessionId || activeSession.value?.sessionId !== sessionId
+    || !ordinaryConversation.value || activeSession.value.automation || !sessionReadable.value || !canQuoteSelection.value
+    || loadingHistory.value || composerError.value || sessionsError.value || stageError.value || diagnosisOpen.value
+    || inlineAsk.value || sessionStage.value === 'waiting' || awaitingCall.value || composerComposing.value
+    || !input?.getClientRects().length || input.disabled || input.readOnly || composerDraft.error.value) return false
+
+  // A cached pane must not replace a newer draft written in another window.
+  if (mobileOffline && (!mobileOffline.ready.value || !mobileTitle())) return false
+  try {
+    const saved = mobileOffline ? mobileOffline.draft(mobileProject(), sessionId) : window.localStorage.getItem(composerKey.value)
+    if ((saved ?? '') !== inputText.value) return false
+  } catch { return false }
+
+  const generation = sessionSelectionGeneration
+  const path = route.fullPath
+  appendDraftText(text)
+  void nextTick(() => {
+    if (!disposed && generation === sessionSelectionGeneration && path === route.fullPath && props.selectedOwner
+      && paneActive.value && conversationFocused.value && composerVisible.value && chatInput.value === input) focusConversation()
+  })
+  return true
 }
 // The persisted composer key alone is not a lease: returning to the same
 // session or replacing a scratch draft must not revive an old marked frame.
@@ -3200,7 +3231,7 @@ function submitFirstMessage({ text, files, folderId, settings, copilotBackground
   return true
 }
 
-defineExpose({ submitFirstMessage, canReplaceSidebarTab, isReusableEmptyDraft, hasLiveWork, hasInFlightRequest, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
+defineExpose({ submitFirstMessage, canReplaceSidebarTab, isReusableEmptyDraft, hasLiveWork, hasInFlightRequest, restoreSession, focusConversation, requestSession, activeSessionId, allSessions, appendDraft, appendFollowUp, appendInputReference, quoteSelection, handleImageContext, handleImageBusy })
 
 // ── History ───────────────────────────────────────────────────────────────────
 

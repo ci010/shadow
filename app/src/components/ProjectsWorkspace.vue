@@ -30,6 +30,9 @@
           <button v-if="!sidebarPinned && !mobileIntegrated" ref="closeButton" class="project-add" :aria-label="t('Close projects')" @click="closeSidebar()"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button>
         </div>
         <NewConversationRow global shortcut @select="openCompose" />
+        <button type="button" class="attention-entry" :aria-current="appTab === 'attention' ? 'page' : undefined" @click="openAttention">
+          <span class="i-lucide-scan-eye w-4 h-4" aria-hidden="true" />{{ t('Attention') }}
+        </button>
       </header>
       <p v-if="loading" class="project-note" role="status">{{ t('Loading projects...') }}</p>
       <div v-if="error" class="project-note project-error" role="alert"><p>{{ error }}</p><button class="btn btn-sm" @click="refresh">{{ t('Retry catalog') }}</button></div>
@@ -130,6 +133,8 @@
         :current-project-id="selectedProjectId" @imported="refreshImports" @open-chat="selectSession"
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
       <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
+      <AttentionPage v-else-if="document.id === appEditorId('attention')" :key="apiBase" :api-base="apiBase" :projects="projects"
+        :active="appEditorActive && editorGroups.visible(document.id)" :catalog-error="!!catalog?.state.error" :follow-up="followUp" @open="openAttentionItem" @retry="refresh" />
       <ProjectUsage v-else-if="document.id === appEditorId('usage')" :api-base="apiBase" :active="appEditorActive && editorGroups.visible(document.id)" />
       <div v-else class="app-settings-document">
         <slot name="app-settings" :projects="projects" :current-project-id="selectedProjectId" :section="appSettingsSection" :active="appEditorActive && editorGroups.visible(document.id)"
@@ -165,6 +170,7 @@ import { closePreviousSidebarConversation } from '../sidebar-conversation-tabs.t
 import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescriptor, type EditorSide } from '../editor-groups.ts'
 import { automationChatLocation } from '../automations.ts'
 import AttentionSidebar from './AttentionSidebar.vue'
+import AttentionPage from './AttentionPage.vue'
 import { ChatPinsKey } from '../sidebar-attention.ts'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import { projectTopTabGroups } from '../project-top-tabs.ts'
@@ -176,7 +182,7 @@ import InboxChat from './InboxChat.vue'
 import TreeRow from './TreeRow.vue'
 import { AutomationRepliesKey } from '../automation-reply.ts'
 import { createAutomationReplies } from '../automation-reply-client.ts'
-import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, watch, watchPostEffect, type ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectGroup from './ProjectGroup.vue'
 import { mobileOfflineKey } from '../mobile-offline.ts'
@@ -282,7 +288,7 @@ const route = useRoute()
 const router = useRouter()
 const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
-const appTabs = ['usage', 'settings', 'compose', 'inbox'] as const
+const appTabs = ['attention', 'usage', 'settings', 'compose', 'inbox'] as const
 const inboxExpanded = ref(true)
 const inboxId = computed(() => route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
 const { threads, unread, detail, listError, detailError, retry: retryInbox } = useInbox(
@@ -298,7 +304,7 @@ const composeLocation = { name: 'projects', query: { compose: '1' } }
 const appTab = computed<AppTab | undefined>(() => {
   if (inboxId.value) return 'inbox'
   if (route.name === 'projects' && route.query.compose === '1') return 'compose'
-  return route.name === 'usage' || route.name === 'settings' ? route.name : undefined
+  return route.name === 'attention' || route.name === 'usage' || route.name === 'settings' ? route.name : undefined
 })
 const appEditorActive = computed(() => props.visible && !!appTab.value)
 const appDocuments = shallowRef<EditorDescriptor[]>([])
@@ -325,8 +331,8 @@ function syncAppDocument() {
   const id = appEditorId(tab)
   const descriptor = appDocuments.value.find(item => item.id === id) ?? {
     id, projectId: APP_EDITOR_SCOPE, owner: APP_EDITOR_SCOPE, closable: true,
-    get label() { return tab === 'inbox' ? t('Inbox') : tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
-    icon: tab === 'inbox' ? 'i-lucide-inbox' : tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
+    get label() { return tab === 'attention' ? t('Attention') : tab === 'inbox' ? t('Inbox') : tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
+    icon: tab === 'attention' ? 'i-lucide-scan-eye' : tab === 'inbox' ? 'i-lucide-inbox' : tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
     select: () => { if (!appTab.value) openAppRoute(tab) },
     close: () => {
       appDocuments.value = appDocuments.value.filter(item => item.id !== id)
@@ -497,6 +503,43 @@ const sidebarOpen = computed({
 })
 const sessionSearchOpen = ref(false)
 function openSessionSearch() { sessionSearchOpen.value = true }
+function openAttention() {
+  closeSidebar(false)
+  openAppRoute('attention')
+}
+// Only the selected original chat receives the user's draft. No text in URLs,
+// fallback conversations, background sends or automated approvals.
+async function followUp(projectId: string, sessionId: string, text: string): Promise<boolean> {
+  const origin = route.fullPath, base = props.apiBase, doc = appEditorId('attention')
+  const available = () => props.visible && props.apiBase === base && !catalog?.state.error
+    && projects.value.some(p => p.id === projectId) && !!editorGroups.side(doc)
+  if (!available() || !editorGroups.focused(doc) || appTab.value !== 'attention' || !sessionId || !text.trim()) return false
+  const location = projectChatLocation({ projectId, sessionId })
+  const path = router.resolve(location).fullPath
+  if (await router.push(location)) return false
+  await nextTick()
+  const resource = selected.value
+  const owns = () => available() && route.fullPath === path && resource && selected.value === resource
+    && resource.projectId === projectId && resource.sessionId === sessionId && !resource.inspection
+  if (!resource || !owns()) return false
+  // The first activation can still be loading history. Observe readiness rather
+  // than retaining a command that could fire on a future visit to this tab.
+  const applied = await new Promise<boolean>(resolve => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true; stop(); clearTimeout(timeout); resolve(ok)
+    }
+    const timeout = setTimeout(() => finish(false), 5000)
+    const stop = watchPostEffect(() => {
+      if (settled) return
+      if (!owns()) return finish(false)
+      if (editorGroups.focused(`${resource.key}:`) && instances.get(resource.key)?.appendFollowUp(sessionId, text)) finish(true)
+    })
+  })
+  if (!applied && owns() && editorGroups.focused(`${resource.key}:`)) await router.replace(origin)
+  return applied
+}
 function openAttentionItem(projectId: string, sessionId: string, automationId?: string) {
   if (!automationId) return selectSession(projectId, sessionId)
   closeSidebar()
@@ -1281,6 +1324,10 @@ onUnmounted(() => {
 .projects-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex-shrink: 0; row-gap: var(--sidebar-heading-gap); padding: var(--sidebar-gutter) var(--sidebar-gutter) var(--sidebar-section-gap); }
 .projects-heading-actions:not(:empty) { margin-left: var(--sidebar-gutter); }
 .projects-heading .global-new-row { grid-column: 1 / -1; }
+.attention-entry { grid-column: 1 / -1; display: flex; min-height: 38px; align-items: center; gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-gutter); color: var(--c-text); background: transparent; text-align: left; border-radius: var(--radius-control); font-size: 14px; font-weight: 500; }
+.attention-entry:hover { background: var(--c-bg-muted); }
+.attention-entry[aria-current] { color: var(--c-primary); background: var(--c-selection-bg); }
+@media (pointer: coarse) { .attention-entry { min-height: 44px; } }
 @container session-search (max-width: 190px) { .session-search-trigger kbd { display: none; } }
 .project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(2 * var(--sidebar-gutter)) calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
 .project-section-heading h1 { display: flex; align-items: center; gap: var(--sidebar-icon-gap); margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }

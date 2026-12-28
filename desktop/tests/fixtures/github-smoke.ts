@@ -58,7 +58,7 @@ async function main() {
   }
   try {
     await window.loadURL(new URL('__github', process.env.GITHUB_SMOKE_URL).href)
-    await wait('document.querySelectorAll(".work-board .work-item-card").length === 1')
+    await wait('document.querySelectorAll(".follow-up-notes .note-row").length === 1')
     assert.equal((await stats()).reads, 0, 'Hidden GitHub panel does not load')
     await click('GitHub')
     await wait('document.querySelector(".project-github").textContent.includes("No linked GitHub resources")')
@@ -80,7 +80,7 @@ async function main() {
     assert.equal(await execute(`${button('Confirm and create Work')}.disabled`), true)
     await click('Use this reviewed source')
     await click('Confirm and create Work')
-    await wait('document.querySelectorAll(".work-board .work-item-card").length === 2')
+    await wait('document.querySelectorAll(".follow-up-notes .note-row").length === 2')
     await wait('document.querySelector(".work-github")')
     await expand('Prepare a GitHub write')
     await fill('Exact text to publish', 'Owner-approved progress update only.')

@@ -205,6 +205,7 @@ test('ordinary and formerly managed sessions receive the same optional notebook 
   const ctx = { ...makeContext(general, false), promptVersion: 'v2' as const, offeredTools: new Set(['read', 'work', 'subagent']) }
   const ordinary = (await provider.getPromptSection({ ...ctx, workRequired: false }))!
   assert.match(ordinary, /Work is not a prerequisite for ordinary requests/)
+  assert.match(ordinary, /v:works\/index.*follow-up note/)
   assert.doesNotMatch(ordinary, /### Work alignment|Adopt bound Work before effects/)
   assert.match(ordinary, /### Shared work notes/)
   assert.match(ordinary, /v:skills\/orchestration/)

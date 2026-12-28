@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseSessionSummary } from './session-summary-snapshot.ts'
-import { attentionChatRow, automationShortcuts, isAttentionChat, projectUnreadCount, rankAttention, resumeChats } from './sidebar-attention.ts'
+import { attentionChatRow, automationShortcuts, isAttentionChat, projectUnreadCount, localFocus, rankAttention, resumeChats } from './sidebar-attention.ts'
 import type { SidebarSession } from './folders-sidebar.ts'
 
 const time = (day: number, hour = 12) => Date.UTC(2026, 0, day, hour)
@@ -13,6 +13,24 @@ const project = (directions: ReturnType<typeof group>[], projectId = 'p') => ({
   projectId, directions, eligible: new Set(directions.flatMap(d => d.members.map(m => m.sessionId))),
 })
 const key = (id: string) => JSON.stringify(['p', id])
+
+test('local pins use live project members only; even empty legacy groups can be unpinned', () => {
+  const chats = new Map([['p', new Map([['live', { label: 'Chat' }]])]])
+  const saved = { name: 'Saved', ids: ['removed', 'live', 'live'] }
+  const items = localFocus(chats, new Map([
+    [key('group'), { pinned: true, saved }],
+    [key('legacy'), { pinned: true, title: 'Alias' }],
+    [key('empty'), { pinned: true, saved: { name: 'Empty', ids: ['removed'] } }],
+    [key('chat:removed'), { pinned: true }],
+    [key('chat:live'), { pinned: true, hidden: true }],
+    [key('rename-only'), { title: 'Not pinned' }],
+    [JSON.stringify(['other', 'group']), { pinned: true, saved }],
+  ]))
+  assert.deepEqual(items.map(item => [item.title, item.sessionIds, item.hidden]), [
+    ['Saved', ['live'], false], ['Alias', [], false], ['Empty', [], false], ['Chat', ['live'], true],
+  ])
+  assert.deepEqual(saved.ids, ['removed', 'live', 'live'])
+})
 
 test('only eligible human evidence as of now counts, even for explicit preferences', () => {
   const p = project([

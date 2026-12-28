@@ -1,10 +1,7 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { z } from 'zod'
-import { attentionSchema } from '../../src/projects/attention.ts'
 import { projectBase } from './api-url.ts'
-import { createSnapshot, type ProjectLiveState } from './project-live-state.ts'
-import { projectJson } from './projects.ts'
-import { affectsSessionResource } from './session-invalidation.ts'
+import type { ProjectLiveState } from './project-live-state.ts'
 import { attentionChatRow, automationShortcuts, isAttentionChat } from './sidebar-attention.ts'
 import { activeSubagentsByOwner } from './subagent-executions.ts'
 import { sessionListMetadata } from './session-list-metadata.ts'
@@ -14,7 +11,7 @@ import type { ProjectionPool } from './live-projection.ts'
 
 /** Share the navigation lease, never request the Work board or conversation histories. */
 export function readAttention(owner: ProjectLiveState, base: string, projectId: string,
-  catalog: ReturnType<typeof createCatalogResources>, pool: ProjectionPool, request = fetch) {
+  catalog: ReturnType<typeof createCatalogResources>, pool: ProjectionPool) {
   const scope = projectBase(base, projectId)
   // Same project-scoped, reference-counted projections as FoldersSidebar.
   const folders = catalog.folders(scope, projectId, pool)
@@ -22,18 +19,11 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
   function metadata(session: SidebarSession, now: number) {
     return sessionListMetadata(session, folders.state.value.value ?? [], nodes.state.value.value?.nodes ?? [], now)
   }
-  const snapshot = createSnapshot(async signal => attentionSchema.parse(
-    await projectJson(scope, '/api/work/attention', { signal }, request)), 250)
   const removed = ref(false)
-  let active = false
   const lease = owner.acquireProject(base, projectId, {
-    event: event => {
-      if (active && affectsSessionResource(event.payload, undefined, 'work')) snapshot.invalidate()
-    },
     reset: reason => {
       if (reason === 'project-removed') removed.value = true
       else if (reason === 'project-restored') removed.value = false
-      else if (active && reason !== 'subscription') snapshot.reset()
     },
   })
   const rows = computed(() => removed.value || lease.sessions.state.error ? [] : lease.sessions.state.value ?? [])
@@ -47,19 +37,10 @@ export function readAttention(owner: ProjectLiveState, base: string, projectId: 
     const stages = activity.value?.stages
     return [...chats.value.values()].filter(row => stages?.[row.sessionId] === 'waiting' && !row.waitingForCall)
   })
-  const beforeRefresh = ref(0)
-  const stop = watch(() => chats.value.size > 0, available => {
-    active = available
-    beforeRefresh.value = snapshot.state.revision
-    if (available) snapshot.reset()
-    else snapshot.pause()
-  }, { immediate: true, flush: 'sync' })
-  const input = computed(() => ({ projectId, eligible: new Set(chats.value.keys()),
-    directions: snapshot.state.error || snapshot.state.revision <= beforeRefresh.value ? [] : snapshot.state.value?.directions ?? [] }))
   const stages = computed<Record<string, string>>(() => lease.activity.state.value?.stages ?? {})
   const executions = computed(() => activeSubagentsByOwner(lease.sessions.state.value ?? [], stages.value))
-  return { input, chats, automations, waiting, stages, executions, metadata,
-    dispose() { stop(); snapshot.dispose(); lease.release(); folders.release(); nodes.release() } }
+  return { chats, automations, waiting, stages, executions, metadata,
+    dispose() { lease.release(); folders.release(); nodes.release() } }
 }
 
 const preference = z.object({

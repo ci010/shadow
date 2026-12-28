@@ -7,11 +7,7 @@
     </section>
     <section v-for="group in sections" :key="group.kind" :class="group.kind">
       <h2>
-        <button v-if="group.kind === 'suggestions'" class="suggestion-toggle" type="button" :aria-expanded="suggesting" @click="suggesting = !suggesting">
-          <span :class="suggesting ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" aria-hidden="true" />
-          {{ t('Suggested focus') }} · {{ suggestions.length }}
-        </button>
-        <template v-else-if="group.kind === 'recent'"><span class="i-lucide-history w-4 h-4" aria-hidden="true" />{{ t('Pick up a conversation') }}</template>
+        <template v-if="group.kind === 'recent'"><span class="i-lucide-history w-4 h-4" aria-hidden="true" />{{ t('Pick up a conversation') }}</template>
         <template v-else><span class="i-lucide-pin w-4 h-4" aria-hidden="true" />{{ t('In focus') }}
           <button v-if="hidden.length" type="button" :aria-expanded="reveal" @click="reveal = !reveal">{{ t('Hidden ({count})', { count: hidden.length }) }}</button>
         </template>
@@ -41,8 +37,8 @@
               <FocusEditButton v-else :name="item.title" :expanded="editing === item.key" @click="edit(item)" />
             </template>
           </FolderSessionList>
-          <TreeRow v-else :label="item.title" :title="`${names.get(item.projectId)} · ${item.title}\n${item.purpose}`"
-            :expanded="expanded(item)" :ariaLabel="`${names.get(item.projectId)} · ${item.title}`" @select="toggleGroup(item)">
+          <TreeRow v-else :label="item.title" :title="`${names.get(item.projectId)} · ${item.title}`"
+            :expanded="item.sessionIds.length ? expanded(item) : undefined" :ariaLabel="`${names.get(item.projectId)} · ${item.title}`" @select="toggleGroup(item)">
             <template v-if="item.pinned" #icon><span class="i-lucide-pin" /></template>
             <template #meta><span class="project-name">{{ names.get(item.projectId) }}</span></template>
             <template #actions>
@@ -65,8 +61,8 @@
             {{ showAll.has(item.key) ? t('Show fewer conversations') : t('Show all {count} conversations', { count: item.sessionIds.length }) }}
           </button>
         </template>
-        <AttentionRating v-if="!('jobId' in item) && isRatedRow(item) && show(item)" :source="item.source" :name="item.title"
-          :value="stores.get(item.projectId)?.vote(item.source, item.key)" :dismissible="!panel" @dismiss="prompt = ''"
+        <AttentionRating v-if="!('jobId' in item) && isRatedRow(item) && panel === item.projectId" :source="item.source" :name="item.title"
+          :value="stores.get(item.projectId)?.vote(item.source, item.key)" :dismissible="false"
           @rate="stores.get(item.projectId)?.rate(item.source, item.key, $event)" />
       </template>
       <template v-if="group.kind === 'pins' && reveal">
@@ -90,7 +86,7 @@
 import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
 import { hostBase, sessionKey } from '../api-url.ts'
 import { readAttention, attentionPreferences, type AttentionPreference } from '../attention-reader.ts'
-import { localFocus, rankAttention, resumeChats, type AttentionDirection } from '../sidebar-attention.ts'
+import { localFocus, resumeChats, type AttentionDirection } from '../sidebar-attention.ts'
 import { unreadReplies } from '../reply-reads.ts'
 import { useCatalogVisibility } from '../resources/catalog-visibility.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
@@ -119,10 +115,10 @@ const names = computed(() => new Map(props.projects.map(p => [p.id, p.name])))
 const readers = shallowReactive(new Map<string, ReturnType<typeof readAttention>>())
 const enabled = useCatalogVisibility(() => true)
 const now = ref(Date.now())
-const { stores, panel, activePanel, prompt, show, suggest, exposure: vExposure, navigate, reset, openPanel, error: feedbackError } = useAttentionFeedback(props, () => now.value)
+const { stores, panel, activePanel, exposure: vExposure, navigate, reset, openPanel, error: feedbackError } = useAttentionFeedback(props, () => now.value)
 const hasFeedback = computed(() => !!panel.value || feedbackError.value || [...stores.values()].some(s => s.data.enabled || Object.keys(s.data.days).length > 0))
 function isRatedRow(item: AttentionDirection): item is Recommendation {
-  return 'source' in item && (item.source === 'recent' || item.source === 'suggestions')
+  return 'source' in item && item.source === 'recent'
 }
 function recommendation(item: AttentionDirection) { return isRatedRow(item) ? item : undefined }
 function select(item: AttentionDirection, session: string) {
@@ -130,10 +126,8 @@ function select(item: AttentionDirection, session: string) {
   emit('select', item.projectId, session)
 }
 function toggleGroup(item: AttentionDirection) {
-  const open = !expanded(item)
-  disclosure.set(item.key, open)
-  if (open && isRatedRow(item)) suggest(item)
-  else prompt.value = ''
+  if (!item.sessionIds.length) return edit(item)
+  disclosure.set(item.key, !expanded(item))
 }
 const storageKey = `shadow:attention:v1:${hostBase(props.apiBase)}` // component keyed by host
 const failed = ref(false)
@@ -155,7 +149,7 @@ const local = computed(() => localFocus(chats.value, preferences))
 const pins = computed(() => local.value.filter(item => item.pinned && !item.hidden))
 const recent = computed(() => {
   const omit = new Set(waiting.value.map(({ project, chat }) => sessionKey({ projectId: project.id, sessionId: chat.sessionId })))
-  // Only a direct pin replaces its shortcut. Collapsed groups and suggestions
+  // Only a direct pin replaces its shortcut. Collapsed groups
   // must never absorb the user's most recent chat or reduce the four slots.
   for (const item of pins.value) if (item.id.startsWith('chat:')) omit.add(sessionKey({ projectId: item.projectId, sessionId: item.sessionIds[0]! }))
   const rows = [...chats.value].flatMap(([projectId, entries]) => [...entries.values()].flatMap(chat => {
@@ -180,23 +174,12 @@ function directChat(projectId: string, sessionId: string, title: string): Attent
   const id = `chat:${sessionId}`
   return { key: JSON.stringify([projectId, id]), id, projectId, sessionIds: [sessionId], title, purpose: '', pinned: false, hidden: false }
 }
-const ranked = computed(() => rankAttention([...readers.values()].map(reader => {
-  const input = reader.input.value
-  return { ...input, directions: input.directions.filter(d => !preferences.get(JSON.stringify([input.projectId, d.id]))?.saved) }
-}), preferences, Math.max(now.value, Date.now())))
-// Legacy pins stored only a direction ID. Capture their first resolvable membership.
-watch(ranked, items => {
-  for (const item of items) if (item.pinned && !preferences.get(item.key)?.saved) change(item, { pinned: true }, true)
-})
-const suggestions = computed(() => ranked.value.filter(item => !item.pinned && !item.hidden).map(item => ({ ...item, source: 'suggestions' as const })))
-const feedbackSection = computed(() => recent.value.length ? 'recent' : suggestions.value.length ? 'suggestions' : 'pins')
-const hidden = computed(() => [...local.value, ...ranked.value].filter(item => item.hidden))
-const suggesting = ref(false)
+const feedbackSection = computed(() => recent.value.length ? 'recent' : 'pins')
+const hidden = computed(() => local.value.filter(item => item.hidden))
 const sections = computed(() => [
   { kind: 'pins', items: pins.value },
   { kind: 'recent', items: recent.value },
-  { kind: 'suggestions', items: suggesting.value ? suggestions.value : [] },
-].filter(group => group.kind === 'suggestions' ? suggestions.value.length : group.items.length || (group.kind === 'pins' && hidden.value.length)))
+].filter(group => group.items.length || (group.kind === 'pins' && hidden.value.length)))
 const reveal = ref(false)
 const editing = ref('')
 const draft = ref('')
@@ -220,7 +203,7 @@ function conversationRows(projectId: string, ids: string[], title?: string) {
 }
 function isCurrent(project: string, id: string) { return project === props.selectedProjectId && id === props.selectedSessionId }
 function expanded(item: AttentionDirection) {
-  if (item.id.startsWith('chat:')) return false
+  if (!item.sessionIds.length || item.id.startsWith('chat:')) return false
   return disclosure.get(item.key) ?? item.sessionIds.some(id => isCurrent(item.projectId, id))
 }
 function children(item: AttentionDirection) {
@@ -248,16 +231,14 @@ function togglePin(projectId: string, sessionId: string) {
   if (chat) change(directChat(projectId, sessionId, chat.label), { pinned: !current, hidden: false })
 }
 defineExpose({ pinned, togglePin })
-function change(item: AttentionDirection, patch: AttentionPreference, migration = false) {
+function change(item: AttentionDirection, patch: AttentionPreference) {
   if (editing.value === item.key) editing.value = ''
   const pref = { ...preferences.get(item.key), ...patch }
-  if (patch.pinned && !item.id.startsWith('chat:')) pref.saved = { name: item.title, ids: [...item.sessionIds] }
   if (patch.pinned === false) delete pref.saved
   if (!pref.pinned && !pref.hidden && !pref.title) preferences.delete(item.key)
   else preferences.set(item.key, pref)
   try { localStorage.setItem(storageKey, JSON.stringify([...preferences])); failed.value = false }
   catch { failed.value = true; return }
-  if (migration) return
   const store = stores.get(item.projectId)
   if (patch.pinned !== undefined) store?.correct(patch.pinned ? 'pin' : 'unpin')
   else if (patch.hidden !== undefined) store?.correct(patch.hidden ? 'hide' : 'restore')
@@ -272,8 +253,6 @@ h2 { margin: 0 0 var(--sidebar-heading-gap); display: flex; align-items: center;
 h2 button, .feedback-control { margin-left: auto; }
 .feedback-toggle { display: grid; place-items: center; min-width: var(--sidebar-action-size); }
 .feedback-toggle[aria-expanded=true] { background: var(--c-selection-bg); color: var(--c-primary); }
-.suggestion-toggle { margin: 0; display: flex; align-items: center; gap: 6px; padding-left: 0; width: 100%; }
-.suggestion-toggle span { width: 12px; height: 12px; }
 button { color: var(--c-text-secondary); font: inherit; font-size: 12px; min-height: var(--sidebar-action-size); border: none; background: transparent; padding: 0 6px; cursor: pointer; }
 button:hover { color: var(--c-text); background: var(--c-bg-muted); }
 button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: -2px; }

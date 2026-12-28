@@ -308,6 +308,34 @@ async function main() {
     await paste(pastedText)
     await wait(`!!document.querySelector('.composer-attachments .attachment-chip')`)
     assert.equal(await execute(`document.querySelector('.reference-composer').textContent`), 'Queue this exact text')
+    if (process.env.FOLLOW_UP_ONLY === '1') {
+      const followUp = `window.__composerFixture.followUp('web:chat-composer-fixture','Review this')`
+      assert.equal(await execute(`window.__composerFixture.followUp('web:chat-other','Wrong target')`), false)
+      assert.equal(await execute(`{const state=window.__composerFixture.state(); state.loadingHistory=true; try { ${followUp} } finally { state.loadingHistory=false }}`), false)
+      const route = '/chat/fixture/web:chat-composer-fixture'
+      for (const path of [route.replace('fixture', 'other'), route + '?automation=job', route + '-other']) {
+        await execute(`window.__composerFixture.navigate('${path}')`)
+        assert.equal(await execute(followUp), false, path)
+      }
+      await execute(`window.__composerFixture.navigate('${route}')`)
+      await execute(`localStorage.setItem(window.__composerFixture.state().composerKey,'Edited elsewhere')`)
+      assert.equal(await execute(followUp), false)
+      assert.equal(await execute(`localStorage.getItem(window.__composerFixture.state().composerKey)`), 'Edited elsewhere')
+      await execute(`localStorage.setItem(window.__composerFixture.state().composerKey,'Queue this exact text')`)
+      await execute(`document.activeElement.blur()`)
+      assert.equal(await execute(followUp), true)
+      await wait(`document.activeElement === document.querySelector('.composer-input .reference-composer')`)
+      const expectedDraft = 'Queue this exact text\n\nReview this'
+      assert.equal(await execute(`window.__composerFixture.state().inputText`), expectedDraft)
+      assert.equal(await execute(`localStorage.getItem(window.__composerFixture.state().composerKey)`), expectedDraft)
+      assert.equal(await execute(`document.querySelectorAll('.composer-attachments .attachment-chip').length`), 1)
+      await execute(`window.__composerFixture.ask('input')`)
+      assert.equal(await execute(followUp), false, 'must not become a pending answer')
+      assert.equal(await execute(`window.__composerFixture.sent.length`), 0)
+      assert.equal(await execute(`window.__composerFixture.uploads.length`), 0)
+      console.log('COMPOSER_SMOKE_OK')
+      return
+    }
     assert.equal(await execute(`window.__composerFixture.uploads.length`), 0, 'pasting does not upload before send')
     await execute(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Control',ctrlKey:true,bubbles:true}))`)
     await wait(`!!document.querySelector('button[aria-label="Add to queue"] .i-lucide-list-plus')`)

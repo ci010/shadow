@@ -92,6 +92,7 @@ function score(evidence: Evidence[], today: number) {
   return strength * (FADE_DAYS - (today - latest))
 }
 
+/** Historical baseline for scripts/attention-replay.ts, not sidebar navigation. */
 export function rankAttention(
   projects: { projectId: string; directions: AttentionSnapshot['directions']; eligible: ReadonlySet<string> }[],
   preferences: ReadonlyMap<string, { pinned?: boolean; hidden?: boolean; title?: string }>,
@@ -208,8 +209,9 @@ export function localFocus(
     const direct = id.startsWith('chat:')
     const members = direct ? [id.slice(5)] : pref.saved?.ids ?? []
     const sessionIds = [...new Set(members.filter(sessionId => live.has(sessionId)))]
-    if (!sessionIds.length) continue
-    const title = pref.title?.trim() || (!direct && pref.saved?.name) || live.get(sessionIds[0]!)!.label
+    // ID-only legacy pins and groups with no remaining chats still need an unpin action.
+    if (!sessionIds.length && (direct || !pref.pinned)) continue
+    const title = pref.title?.trim() || (direct ? live.get(sessionIds[0]!)!.label : pref.saved?.name || id)
     result.push({ key, projectId, id, title, sessionIds, purpose: '', pinned: !!pref.pinned, hidden: !!pref.hidden })
   }
   return result

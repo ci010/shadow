@@ -159,7 +159,13 @@ async function prepareFirstMessage(signal: AbortSignal, settings?: ConversationS
   return !signal.aborted && mounted && props.visible && props.selectedOwner && !loading.value && !error.value
 }
 
-defineExpose({ prepareFirstMessage,
+function appendFollowUp(sessionId: string, text: string): boolean {
+  if (!mounted || !props.visible || !props.selectedOwner || boundBase !== props.apiBase
+    || props.inspection || props.automationRun || !sessionId || sessionId !== props.sessionId) return false
+  return workspace.value?.appendFollowUp(sessionId, text) ?? false
+}
+
+defineExpose({ prepareFirstMessage, appendFollowUp,
   submitFirstMessage: (message: import('../compose-first.ts').FirstMessage) => workspace.value?.submitFirstMessage(message) ?? false,
   canReplaceSidebarTab: () => workspace.value?.canReplaceSidebarTab() ?? false, isReusableEmptyDraft: () => workspace.value?.isReusableEmptyDraft() ?? false, hasLiveWork: () => workspace.value?.hasLiveWork() ?? false, hasInFlightRequest: () => workspace.value?.hasInFlightRequest() ?? false, appendInputReference: (item: LabeledInputReference): AttachReferenceResult => workspace.value?.appendInputReference(item) ?? 'unavailable', focusConversation: () => workspace.value?.focusConversation(), appendDraft: (text: string) => workspace.value?.appendDraft(text), requestSession: (id: string) => workspace.value?.requestSession(id) })
 </script>

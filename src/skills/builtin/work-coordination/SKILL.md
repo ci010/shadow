@@ -17,6 +17,17 @@ an optional shared notebook useful. It holds current shared facts, not a chat
 transcript. Ordinary requests and individual delegated tasks do not require a
 Work record.
 
+## Keep a follow-up note, not a second task list
+
+For tracking across days or sessions, check `v:works/index` for the same
+outcome first (`overview` is a guide, not the index). Prefer one evolving
+Markdown summary over a trail of standalone status files. Keep the goal
+stable; update what changed, evidence, limitations and the next useful step
+when they change. A single owner is enough. Use separate assignments only
+when a real handoff or dependency calls for them. Leave requested files and
+repository documentation where they belong. Do not create notes just to fill
+Attention, mirror automatic topics or turn a suggestion into a commitment.
+
 ## Choose the smallest interaction
 
 - To learn what another session has done, read its relevant `v:sessions` history,

@@ -12,7 +12,7 @@ import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
-test('isolated Work board keeps read receipts explicit and completed history accessible', { timeout: 90000,
+test('isolated project tools keep read receipts explicit and completed history accessible', { timeout: 90000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display.' : false,
 }, async t => {
   const directory = resolve(root, '.test-artifacts', `work-completions-${randomUUID()}`)
@@ -49,7 +49,7 @@ test('isolated Work board keeps read receipts explicit and completed history acc
         const router=createRouter({history:createMemoryHistory(),routes:[{path:'/projects/:projectId/dashboard',name:'project-dashboard',component:{render:()=>null}},{path:'/projects/:projectId/board',name:'project-board',component:{render:()=>null}}]});
         await router.push('/projects/test/board');await router.isReady();
         window.fixture=reactive({visible:true});window.router=router;
-        const app=createApp({render:()=>h(ProjectWorkbench,{apiBase:location.origin,projectId:'test',visible:window.fixture.visible})});
+        const app=createApp({render:()=>h(ProjectWorkbench,{apiBase:location.origin,projectId:'test',visible:window.fixture.visible,onCompose:text=>window.draft=text})});
         app.use(router);useProjectResourceStore(app.config.globalProperties.$pinia).owner.acquireProject=()=>({work:{state,refresh:async()=>{}},release(){}});
         app.provide(Symbol.for('shadow.live-client-pool'),{client:()=>({subscribe:()=>({ready:async()=>{},close(){}})})});app.mount('#app');`,
       configureServer(server) { server.middlewares.use((request,response,next)=>{
@@ -69,85 +69,46 @@ test('isolated Work board keeps read receipts explicit and completed history acc
       const wait=async fn=>{for(let i=0;i<200;i++){if(await run(fn))return;await new Promise(r=>setTimeout(r,50));}throw new Error('Timed out: '+fn.toString()+' BODY '+await run(()=>document.body.innerText.slice(0,2000)));};
       await wait(()=>!!document.querySelector('.completion-entry'));
       assert.deepEqual(await run(()=>window.writes),[]);
-      const transparentCanvas=selector=>win.webContents.executeJavaScript('('+((selector)=>{let el=document.querySelector(selector);if(!el)return false;while(el&&el!==document.body){const style=getComputedStyle(el);if(style.backgroundColor!=='rgba(0, 0, 0, 0)'||style.backgroundImage!=='none')return false;el=el.parentElement}return getComputedStyle(document.body).backgroundImage.includes('radial-gradient')}).toString()+')('+JSON.stringify(selector)+')');
-      await wait(()=>!!document.querySelector('.work-board'));
-      await wait(()=>document.querySelector('.work-board').textContent.includes('Finished outcome'));
-      assert.equal(await run(()=>[...document.querySelectorAll('.work-column h3')].some(el=>el.textContent.includes('Done'))),true);
-      assert.deepEqual(await run(()=>window.writes),[],'Rendering done cards is not reading their details');
-      await capture('active-board-1250-en');
+      await wait(()=>document.querySelector('.follow-up-notes')?.textContent.includes('Finished outcome'));
+      assert.equal(await run(()=>document.querySelector('.note-row span:last-child').textContent),'Done');
+      assert.deepEqual(await run(()=>window.writes),[],'Listing notes is not reading their details');
+      await run(()=>document.querySelector('.work-filters button').click());
+      await wait(()=>window.draft?.includes('organize a new work item'));
       await run(()=>{
         window.originalItems=window.state.value.items;
         const base=window.originalItems[0];
-        window.state.value.items=[{...base,key:'work:44444444-4444-4444-8444-999999999999',title:'Completed parent group'},...Array.from({length:3000},(_,i)=>({...base,key:'work:44444444-4444-4444-8444-'+String(i).padStart(12,'0'),parentKey:'work:44444444-4444-4444-8444-999999999999',title:'Measured card '+i,
-          blockedReason:i%3===0?'Variable height blocker with a long wrapping explanation. '.repeat(2+i%8):null,
-          dependencies:i%2?['work:44444444-4444-4444-8444-999999999998']:[]}))];
+        window.state.value.items=Array.from({length:3000},(_,i)=>({...base,key:'work:44444444-4444-4444-8444-'+String(i).padStart(12,'0'),title:'Note '+i}));
       });
-      await wait(()=>document.querySelector('[data-status="done"] h3').textContent.includes('3001'));
-      await new Promise(r=>setTimeout(r,200));
-      assert.ok(await run(()=>document.querySelectorAll('.work-item-card').length)<30,'3001 cards mount only a measured viewport');
-      assert.match(await run(()=>document.querySelector('[data-status="done"]').textContent),/Completed parent group/);
-      const noOverlap=()=>{const rows=[...document.querySelectorAll('[data-status="done"] .lane-row')].map(el=>el.getBoundingClientRect()).sort((a,b)=>a.top-b.top);return rows.every((rect,i)=>!i||rect.top>=rows[i-1].bottom-1)};
-      assert.equal(await run(noOverlap),true);
-      await run(()=>{document.querySelector('[data-status="done"] .work-lane').scrollTop=180000});
-      await new Promise(r=>setTimeout(r,350));
-      assert.ok(await run(()=>[...document.querySelectorAll('[data-status="done"] .work-item-card')].some(el=>Number(el.dataset.workKey.split('-').at(-1))>500)));
-      assert.equal(await run(noOverlap),true);
-      console.log('VIRTUAL_BOARD_DOM '+JSON.stringify(await run(()=>({items:window.state.value.items.length,mounted:document.querySelectorAll('.work-item-card').length,heights:[...document.querySelectorAll('[data-status="done"] .lane-row')].map(el=>el.getBoundingClientRect().height)}))));
-      await run(()=>{const lane=document.querySelector('[data-status="done"] .work-lane');lane.focus();lane.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));});
-      await wait(()=>document.activeElement?.textContent==='Measured card 2999');
-      await new Promise(r=>setTimeout(r,250));
-      assert.equal(await run(noOverlap),true);
-      assert.ok(await run(()=>document.querySelectorAll('.work-item-card').length)<30);
-      await capture('virtual-board-end-1250-light');
-      await run(()=>document.activeElement.click());
+      await wait(()=>document.querySelectorAll('.note-row').length===30);
+      await run(()=>document.querySelector('.follow-up-notes > button:last-child').click());
+      await wait(()=>document.querySelectorAll('.note-row').length===60);
+      assert.equal(await run(()=>document.activeElement===document.querySelectorAll('.note-row')[30]),true);
+      await run(()=>{const input=document.querySelector('.work-search input');input.value='note 2999';input.dispatchEvent(new Event('input',{bubbles:true}));});
+      await wait(()=>document.querySelectorAll('.note-row').length===1);
+      assert.equal(await run(()=>document.querySelector('.note-row span').textContent),'Note 2999');
+      await run(()=>document.querySelector('.note-row').click());
       await wait(()=>window.requestPaths.some(path=>path.endsWith('/api/work/work%3A44444444-4444-4444-8444-000000002999')));
-      assert.deepEqual(await run(()=>window.writes),[]);
-      await run(()=>[...document.querySelectorAll('button')].find(el=>el.getAttribute('aria-label')==='Close coordination panel').click());
-      await wait(()=>!!document.querySelector('[data-status="done"] .work-lane'));
-      await run(()=>{const lane=document.querySelector('[data-status="done"] .work-lane');lane.focus();lane.dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true,cancelable:true}));});
-      await wait(()=>document.activeElement?.textContent==='Completed parent group');
-      await run(()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true})));
-      await wait(()=>document.activeElement?.textContent==='Measured card 0');
-      await run(()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true})));
-      await wait(()=>document.activeElement?.textContent==='Measured card 1');
-      await run(()=>document.activeElement.click());
-      await wait(()=>!!document.querySelector('.alignment-heading'));
-      assert.deepEqual(await run(()=>window.writes),[],'Unrelated or stale detail must not acknowledge the original completion');
-      await run(()=>[...document.querySelectorAll('button')].find(el=>el.getAttribute('aria-label')==='Close coordination panel').click());
-      await run(()=>{const input=document.querySelector('.work-search input');input.value='Measured card 2999';input.dispatchEvent(new Event('input',{bubbles:true}));});
-      await wait(()=>document.querySelectorAll('.work-item-card').length===1);
-      assert.equal(await run(()=>document.querySelector('.work-title').textContent),'Measured card 2999');
-      await run(()=>{window.state.value.items.at(-1).status='blocked'});
-      await wait(()=>!!document.querySelector('[data-status="blocked"] .work-item-card')&&!document.querySelector('[data-status="done"] .work-item-card'));
+      assert.equal(await run(()=>window.router.currentRoute.value.query.work), 'work:44444444-4444-4444-8444-000000002999');
+      assert.deepEqual(await run(()=>window.writes),[],'Unrelated detail must not acknowledge the original completion');
+      await run(()=>document.querySelector('.discuss-work').click());
+      await wait(()=>window.draft?.includes('000000002999'));
+      await run(()=>document.querySelector('[aria-label="Close coordination panel"]').click());
       await run(()=>{const input=document.querySelector('.work-search input');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));});
-      await wait(()=>document.querySelectorAll('.work-item-card').length>1);
+      await wait(()=>document.querySelectorAll('.note-row').length===30);
       for(const width of [1250,390]){
         win.setSize(width,950);
-        await new Promise(r=>setTimeout(r,200));
-        if(width===390){
-          await wait(()=>!!document.querySelector('.lane-picker'));
-          await run(()=>document.querySelector('.lane-picker [role="combobox"]').click());
-          await wait(()=>!!document.querySelector('[role="option"]'));
-          await run(()=>[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('Done')).click());
-          await wait(()=>!!document.querySelector('[data-status="done"]'));
-          assert.equal(await run(()=>document.querySelectorAll('.work-column').length),1);
-        }
         for(const dark of [false,true]){
           await win.webContents.executeJavaScript('document.documentElement.classList.toggle("dark",'+dark+')');
           await new Promise(r=>setTimeout(r,200));
           assert.equal(await run(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true);
-          assert.equal(await run(()=>{const lane=document.querySelector('[data-status="done"] .work-lane');return lane.clientHeight>100&&lane.scrollHeight>lane.clientHeight}),true);
-          assert.equal(await run(noOverlap),true);
-          assert.equal(await transparentCanvas('[data-status="done"] .work-lane'),true,'Board lanes expose the existing body dots');
-          assert.notEqual(await run(()=>getComputedStyle(document.querySelector('.work-item-card')).backgroundColor),'rgba(0, 0, 0, 0)','Cards retain readable surfaces in both themes');
+          assert.equal(await run(()=>{const main=document.querySelector('.workbench-main');return main.clientHeight>100&&main.scrollHeight>main.clientHeight&&main.scrollWidth<=main.clientWidth}),true);
           assert.notEqual(await run(()=>getComputedStyle(document.querySelector('.work-search input')).backgroundColor),'rgba(0, 0, 0, 0)');
-          assert.ok(await run(()=>document.querySelectorAll('.work-item-card').length)<35);
-          await capture('virtual-board-'+width+'-'+(dark?'dark':'light'));
+          await capture('project-tools-'+width+'-'+(dark?'dark':'light'));
         }
       }
       win.setSize(1250,950);
       await run(()=>{document.documentElement.classList.remove('dark');window.state.value.items=window.originalItems;});
-      await wait(()=>document.querySelector('.work-board').textContent.includes('Finished outcome'));
+      await wait(()=>document.querySelector('.follow-up-notes').textContent.includes('Finished outcome'));
       await run(()=>document.querySelector('.completion-entry').click());
       await wait(()=>!!document.querySelector('.completion-history article'));
       assert.match(await run(()=>document.querySelector('.completion-history').textContent),/Actual measured result/);
@@ -184,6 +145,11 @@ test('isolated Work board keeps read receipts explicit and completed history acc
       await run(()=>{window.fixture.visible=true});
       await wait(()=>window.writes.length===3);
       await run(()=>[...document.querySelectorAll('button')].find(el=>el.getAttribute('aria-label')==='Close coordination panel').click());
+      await run(()=>[...document.querySelectorAll('.workbench-controls button')].find(el=>el.textContent.trim()==='Back').click());
+      await wait(()=>!!document.querySelector('.follow-up-notes')&&!document.querySelector('.completion-entry'));
+      await run(()=>[...document.querySelectorAll('.workbench-controls button')].find(el=>el.textContent.trim()==='Completed work').click());
+      await wait(()=>!!document.querySelector('.completion-history article'));
+      assert.equal(await run(()=>window.writes.length),3,'History is accessible without unread work or new receipts');
       for(const width of [1250,390]){win.setSize(width,950);for(const locale of ['en','zh-CN']){
         await win.webContents.executeJavaScript('window.setLocale('+JSON.stringify(locale)+')');await run(()=>document.documentElement.classList.toggle('dark'));
         await new Promise(r=>setTimeout(r,150));assert.equal(await run(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true);
@@ -197,5 +163,4 @@ test('isolated Work board keeps read receipts explicit and completed history acc
   let output='';child.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk});child.stderr.setEncoding('utf8').on('data',chunk=>{output+=chunk})
   const timer=setTimeout(()=>child.kill(),80000);t.after(()=>{clearTimeout(timer);if(child.exitCode===null)child.kill()})
   const [code]=await once(child,'close');assert.equal(code,0,output);assert.match(output,/WORK_COMPLETIONS_OK/)
-  t.diagnostic(output.match(/VIRTUAL_BOARD_DOM .*/)?.[0] ?? 'No virtual board metrics')
 })

@@ -100,15 +100,17 @@ test('project settings and Knowledge click through history and observed groups w
     }
     await run('window.fixture.router.push({name:"project-board",params:{projectId:"b"}})');
     await wait(visible('.work-filters'));
-    const startWork='[...document.querySelectorAll(".workbench-empty button")].find(e=>e.textContent==="Start a conversation")';
+    await wait(visible('p.workbench-empty'));
+    const startWork='[...document.querySelectorAll(".work-filters button")].find(e=>e.textContent==="New follow-up")';
     await wait(startWork);await run(startWork+'.click()');
     await wait('window.fixture.router.currentRoute.value.name==="chat"');
     await wait(visible('.reference-composer'));
-    await wait('('+visible('.reference-composer')+').textContent.includes("Help me organize a new work item:")');
+    await wait('('+visible('.reference-composer')+').textContent.includes("Help me track this in a follow-up note:")');
     assert.equal((await route()).params.projectId,'b');
     await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"}})');
     await wait(visible('.work-filters'));
-    await wait(visible('.workbench-empty button'));
+    await wait(visible('p.workbench-empty'));
+    await wait(visible('.work-filters button'));
     win.setSize(390,844);await delay(200);
     await wait(visible('.work-filters'));
     assert.equal(await run('document.documentElement.scrollWidth <= window.innerWidth'),true);
@@ -121,8 +123,8 @@ test('project settings and Knowledge click through history and observed groups w
   t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close'); assert.equal(code, 0, log); assert.match(log, /OBSERVATION_NAVIGATION_OK/)
   assert.equal(requests.some(request => /coordinator|orchestrator/.test(request.path)), false, 'Project navigation never accesses a dedicated session')
-  for (const id of ['a', 'b']) assert.ok(requests.some(request => request.path === `/projects/${id}/api/work`), `Board reads ${id} work`)
-  assert.ok(requests.every(request => !request.path.includes('/api/project/usage')), 'Board does not request usage')
+  for (const id of ['a', 'b']) assert.ok(requests.some(request => request.path === `/projects/${id}/api/work`), `Project tools reads ${id} work: ${JSON.stringify(requests.filter(r=>r.path.includes("work")))}`)
+  assert.ok(requests.every(request => !request.path.includes('/api/project/usage')), 'Project tools do not request usage')
   assert.deepEqual(requests.filter(request => request.method !== 'GET'), [], 'Navigation must never prepare/send/run or create an execution')
   assert.equal(requests.some(request => /\/sessions\/.*observed-group/.test(decodeURIComponent(request.path))), false, 'Observed group IDs are never local sessions')
   for (const projectId of ['a', 'b']) assert.ok(requests.some(request => request.path === `/projects/${projectId}/api/knowledge`), `Knowledge uses ${projectId}'s project scope`)

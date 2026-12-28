@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-test('Board is a project-isolated document in the shared workbench', {
+test('Project tools is a project-isolated document in the shared workbench', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? 'Electron requires a display server.' : false,
 }, async t => {
@@ -67,12 +67,12 @@ test('Board is a project-isolated document in the shared workbench', {
   const url = server.resolvedUrls?.local[0]; assert(url)
   const script = `const assert=require('node:assert/strict');const {app,BrowserWindow}=require('electron');const {setTimeout:delay}=require('node:timers/promises');app.setPath('userData',require('node:path').join(process.cwd(),'profile'));
 (async()=>{await app.whenReady();const win=new BrowserWindow({show:false,width:1280,height:850,webPreferences:{sandbox:true,backgroundThrottling:false}});
-const run=s=>win.webContents.executeJavaScript(s);const visible=s=>'[...document.querySelectorAll('+JSON.stringify(s)+')].find(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height)';
+const run=s=>win.webContents.executeJavaScript(s).catch(error=>{throw new Error('Renderer failed: '+s,{cause:error})});const visible=s=>'[...document.querySelectorAll('+JSON.stringify(s)+')].find(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height)';
 const wait=async s=>{for(let i=0;i<240;i++){if(await run('Boolean('+s+')'))return;await delay(50)}throw new Error('Timeout '+s+' '+await run('document.body.innerText'))};
 const tab=label=>'[...document.querySelectorAll(".editor-tab button[role=tab]")].find(e=>e.textContent.trim()==='+JSON.stringify(label)+' && e.getBoundingClientRect().width)';
 const labels=()=>run('[...document.querySelectorAll(".editor-tab [role=tab]")].filter(e=>e.getBoundingClientRect().width).map(e=>e.textContent.trim())');
 const clickTab=async label=>{await wait(tab(label));await run(tab(label)+'.click()')};
-const openBoard=async id=>{await run('document.querySelector('+JSON.stringify('[data-project-id="'+id+'"] [aria-label="Board"]')+').click()');await wait('window.fixture.router.currentRoute.value.name==="project-board" && window.fixture.router.currentRoute.value.params.projectId==='+JSON.stringify(id));await wait(visible('.work-search input'));await wait(visible('.workbench-empty h2'))};
+const openProjectTools=async id=>{await run('document.querySelector('+JSON.stringify('[data-project-id="'+id+'"] [aria-label="Project tools"]')+').click()');await wait('window.fixture.router.currentRoute.value.name==="project-board" && window.fixture.router.currentRoute.value.params.projectId==='+JSON.stringify(id));await wait(visible('.work-search input'));await wait(visible('p.workbench-empty'))};
 await win.loadURL(${JSON.stringify(url)});await wait(visible('.workflow-manager'));
 assert.deepEqual(await labels(),['Workflows']);
 const disclosure='document.querySelector('+JSON.stringify('[data-project-id="a"] .project-toggle')+')';
@@ -89,33 +89,35 @@ for(const expanded of ['false','true']){
   assert.equal(await run('window.fixture.router.currentRoute.value.fullPath'),beforeToggle);
   assert.equal(await run('!!'+visible('.workflow-manager')),true);
 }
-await openBoard('a');await wait(tab('Board'));assert.equal(await run('!!'+tab('Board')),true);assert.equal(await run('!!'+visible('.reference-composer')),false);assert.equal(await run('!!'+visible('.work-view-switch')),false);
-assert.equal(await run('('+tab('Board')+').closest(".editor-tabs")===('+tab('Workflows')+').closest(".editor-tabs")'),true);
+await openProjectTools('a');await wait(tab('Project tools'));assert.equal(await run('!!'+tab('Project tools')),true);assert.equal(await run('!!'+visible('.reference-composer')),false);assert.equal(await run('!!'+visible('.work-board')),false);
+assert.equal(await run('('+tab('Project tools')+').closest(".editor-tabs")===('+tab('Workflows')+').closest(".editor-tabs")'),true);
 await run('window.fixture.boardElement=('+visible('.project-workbench')+');('+visible('.work-search input')+').value="retained filter";('+visible('.work-search input')+').dispatchEvent(new Event("input",{bubbles:true}))');
-await clickTab('Workflows');await wait(visible('.workflow-manager'));await clickTab('Board');await wait(visible('.work-search input'));
+await clickTab('Workflows');await wait(visible('.workflow-manager'));await clickTab('Project tools');await wait(visible('.work-search input'));
 assert.equal(await run('('+visible('.work-search input')+').value'),'retained filter');assert.equal(await run('window.fixture.boardElement===('+visible('.project-workbench')+')'),true);
-await openBoard('b');assert.deepEqual(await labels(),['Board']);assert.equal(await run('('+visible('.work-search input')+').value'),'');await openBoard('a');assert.equal(await run('('+visible('.work-search input')+').value'),'retained filter');
+await openProjectTools('b');assert.deepEqual(await labels(),['Project tools']);assert.equal(await run('('+visible('.work-search input')+').value'),'');await openProjectTools('a');assert.equal(await run('('+visible('.work-search input')+').value'),'retained filter');
 win.setSize(390,844);await delay(200);assert.equal(await run('document.documentElement.scrollWidth<=window.innerWidth'),true);
-await run('('+visible('.editor-tab.selected button[aria-label="Close Board"]')+').click()');await wait('window.fixture.router.currentRoute.value.name!=="project-board"');
-await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"},query:{work:"topic:legacy"}})');await wait(visible('.coordination-panel'));assert.equal(await run('!!'+visible('.work-view-switch')),false);
-await win.loadURL(${JSON.stringify(url)}+'?fixtureRoute='+encodeURIComponent('/projects/a/board'));await wait(visible('.work-search input'));await wait(tab('Board'));assert.equal(await run('window.fixture.router.currentRoute.value.params.sessionId'),undefined);
+await run('('+visible('.editor-tab.selected button[aria-label="Close Project tools"]')+').click()');await wait('window.fixture.router.currentRoute.value.name!=="project-board"');
+await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"},query:{work:"topic:legacy"}})');await wait(visible('.coordination-panel'));assert.equal(await run('!!'+visible('.work-board')),false);
+await run('('+visible('.coordination-panel-heading button[aria-label="Close coordination panel"]')+').click()');
+await wait('!window.fixture.router.currentRoute.value.query.work && !('+visible('.coordination-panel')+')');
+await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"},query:{work:"topic:legacy"}})');await wait(visible('.coordination-panel'));
+await win.loadURL(${JSON.stringify(url)}+'?fixtureRoute='+encodeURIComponent('/projects/a/board'));await wait(visible('.work-search input'));await wait(tab('Project tools'));assert.equal(await run('window.fixture.router.currentRoute.value.params.sessionId'),undefined);
 await run('window.fixture.router.push({name:"project-board",params:{projectId:"a"},query:{microApp:"fixture-app"}})');
 await wait(visible('.micro-apps'));assert.equal(await run('!!'+visible('.work-search input')),false);
 await run('('+visible('.workbench-integrations button[aria-pressed="true"]')+').click()');
 await wait(visible('.work-search input'));assert.equal(await run('window.fixture.router.currentRoute.value.query.microApp'),undefined);
 await run('('+visible('.workbench-integrations button[aria-expanded]')+').click()');await wait(visible('.coordination-panel'));assert.equal(await run('('+visible('.coordination-panel')+').querySelector("h2").textContent'),'GitHub');
-assert.deepEqual(await labels(),['Board']);
+assert.deepEqual(await labels(),['Project tools']);
 await run('document.querySelector('+JSON.stringify('[data-project-id="a"] [aria-label="Knowledge"]')+').click()');await wait(tab('Knowledge'));
-assert.deepEqual(await labels(),['Board','Knowledge']);
+assert.deepEqual(await labels(),['Project tools','Knowledge']);
 await win.loadURL(${JSON.stringify(url)}+'?fixtureRoute='+encodeURIComponent('/projects/a/chat?panel=knowledge'));await wait(tab('Knowledge'));
 assert.deepEqual(await labels(),['Knowledge']);
-await run('document.querySelector('+JSON.stringify('[data-project-id="a"] .folders-header [aria-haspopup="menu"]')+').click()');
-await wait(visible('.folder-menu [role="menuitem"]'));
-await run('[...document.querySelectorAll(".folder-menu button")].find(el=>el.textContent.trim()==="Start from scratch").click()');
+await openProjectTools('a');
+await run('('+visible('.work-filters button')+').click()');
 await wait(visible('.reference-composer'));
-assert.equal((await labels()).length,2,'explicit new conversation adds one tab');
+assert.equal((await labels()).length,3,'explicit follow-up adds one tab beside Knowledge and Project tools');
 await clickTab('Knowledge');await wait(visible('.knowledge-document'));
-assert.equal((await labels()).length,2,'returning to Knowledge keeps the existing conversation');
+assert.equal((await labels()).length,3,'returning to Knowledge keeps the existing conversation');
 await win.close();console.log('WORKFLOW_WORKBENCH_OK');app.quit();})().catch(error=>{console.error(error);app.exit(1)});`
   const entry = resolve(directory, 'main.cjs')
   await build({ stdin: { contents: script, resolveDir: directory, sourcefile: 'fixture-run.cjs' }, outfile: entry, bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
@@ -126,5 +128,5 @@ await win.close();console.log('WORKFLOW_WORKBENCH_OK');app.quit();})().catch(err
   t.after(() => { clearTimeout(timer); if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close'); assert.equal(code, 0, output); assert.match(output, /WORKFLOW_WORKBENCH_OK/)
   assert.deepEqual(requests.filter(request => request.method !== 'GET'), [], 'Opening tabs/deep links never prepares, sends or runs a session')
-  for (const id of ['a', 'b']) assert(requests.some(request => request.path === `/projects/${id}/api/work`), `Board reads are scoped to ${id}: ${JSON.stringify(requests)}`)
+  for (const id of ['a', 'b']) assert(requests.some(request => request.path === `/projects/${id}/api/work`), `Project tools reads are scoped to ${id}: ${JSON.stringify(requests)}`)
 })

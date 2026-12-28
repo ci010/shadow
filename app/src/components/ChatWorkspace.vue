@@ -47,6 +47,7 @@ defineExpose({ canReplaceSidebarTab: () => primary.value?.canReplaceSidebarTab()
     else emit('navigate', id)
   },
   submitFirstMessage: (message: import('../compose-first.ts').FirstMessage) => primary.value?.submitFirstMessage(message) ?? false,
+  appendFollowUp: (sessionId: string, text: string) => primary.value?.appendFollowUp(sessionId, text) ?? false,
   appendDraft: (text: string) => {
     primary.value?.appendDraft(text)
   },

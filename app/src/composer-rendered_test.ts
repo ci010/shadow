@@ -19,7 +19,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
+for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === 'follow-up' ? 'selected project follow-up appends safely without sending'
+  : mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
   : mode === 'voice' ? 'final voice transcript sends plain text only to the active session'
   : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
   timeout: 90_000,
@@ -64,7 +65,7 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
-          && !['ChatTab', 'ComposeFirst', 'ComposeProjects', 'ComposeModelSelector', 'ComposeWorkspaces', 'DraftHeading', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
+          && !['ProjectConversation', 'ChatWorkspace', 'ChatTab', 'ComposeFirst', 'ComposeProjects', 'ComposeModelSelector', 'ComposeWorkspaces', 'DraftHeading', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
         if (id !== '\0composer-fixture') return
@@ -76,6 +77,7 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
           import AudioInputSettings from '/src/components/AudioInputSettings.vue';
           import ComposeFirst from '/src/components/ComposeFirst.vue';
           import ChatTab from '/src/components/ChatTab.vue';
+          import ProjectConversation from '/src/components/ProjectConversation.vue';
           import YieldQuestion from '/src/components/YieldQuestion.vue';
           const sessionId = 'web:chat-composer-fixture';
           const qqId = 'bot:fixture:bot:qq:group%3Afixture';
@@ -86,7 +88,9 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
           const first = ref(false), text = ref(''), target = ref(), files = ref([]);
           const fixture = {firstMessages:[], showFirst() {first.value=true;}, sent:[], answers:[], uploads:[], patches:[], configs:{}, question:null, reject:false, rejectSettings:false, sequence:0,
             get config() {return this.configs[selectedSession.value] ??= {};},
-            state:() => view.value.$.setupState,
+            state:() => ${mode === 'follow-up'} ? view.value.$.setupState.workspace.$.setupState.primary.$.setupState : view.value.$.setupState,
+            followUp:(id,text) => view.value.appendFollowUp(id,text),
+            navigate:target => router.replace(target),
             audioSettings:visible => {audioSettings.value=visible;},
             showDedicated:() => {dedicated.value=true;},
             showQQ:() => {fixture.question=null; selectedSession.value=qqId;},
@@ -151,7 +155,11 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
               const body=JSON.parse(init.body); fixture.sent.push(body);
               return json({chatId:body.chatId,requestId:'turn-' + fixture.sent.length});
             }
-            if (url.pathname.endsWith('/chat/session')) return json({history:[],decisionRecords:[],commandResults:[],systemPrompt:'',tools:[]});
+            if (url.pathname.endsWith('/chat/session')) {
+              const history={history:[],decisionRecords:[],commandResults:[],systemPrompt:'',tools:[]};
+              return json(${mode === 'follow-up'} ? {revision:'a'.repeat(64),data:{...history,chatId:url.searchParams.get('chatId'),
+                currentPhysicalId:'fixture-0',previousPhysicalId:null,segmentIndex:0}} : history);
+            }
             return json({sessionId,segmentIndex:0,messages:[],decisionRecords:[],commandResults:[],workdir:{kind:'local',displayPath:'C:\\\\fixture',available:true}});
           };
           const router=createRouter({history:createMemoryHistory(),routes:[{path:'/chat/:projectId/:sessionId?',name:'chat',component:{render:() => null}}]});
@@ -171,6 +179,8 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
               ? h(AudioInputSettings,{apiBase:location.origin,projects:[{id:'fixture',name:'Fixture'}]})
               : dedicated.value
               ? h(YieldQuestion,{sessionId,apiBase:location.origin + '/projects/fixture',active:true,stage:'waiting',canAnswer:true})
+              : ${mode === 'follow-up'}
+              ? h(ProjectConversation,{ref:view,visible:true,selectedOwner:true,keyboardActive:true,projectName:'Fixture',projectId:'fixture',sessionId,apiBase:location.origin + '/projects/fixture'})
               : h(ChatTab,{key:selectedSession.value,ref:view,managed:true,projectId:'fixture',sessionId:selectedSession.value,apiBase:location.origin + '/projects/fixture'});
           }});
           app.provide(Symbol.for('shadow.live-client-pool'),{observeHost:(_base, callback) => { callback({phase:'live'}); return () => {}; },client:() => ({subscribe:() => ({ready:async()=>{},close(){}})}),dispose(){}});
@@ -200,7 +210,7 @@ for (const mode of ['voice', 'photos', 'composer']) test(mode === 'photos' ? 're
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
-  const env: NodeJS.ProcessEnv = { PHOTO_ONLY: mode === 'photos' ? '1' : '0', VOICE_ONLY: voice ? '1' : '0', COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
+  const env: NodeJS.ProcessEnv = { FOLLOW_UP_ONLY: mode === 'follow-up' ? '1' : '0', PHOTO_ONLY: mode === 'photos' ? '1' : '0', VOICE_ONLY: voice ? '1' : '0', COMPOSER_SMOKE_URL: server.resolvedUrls!.local[0], COMPOSER_SCREENSHOTS: process.env.COMPOSER_SCREENSHOTS }
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'ComSpec', 'PATHEXT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
   }

@@ -39,8 +39,8 @@ export const projectTabKey = (tab: ProjectTab) => `\0project:${tab}`
 export const projectTabFromKey = (key: string): ProjectTab | undefined =>
   key === projectTabKey('board') ? 'board' : key === projectTabKey('workflows') ? 'workflows'
     : key === projectTabKey('settings') || key === '\0project:agents' ? 'settings' : undefined
-export const projectTabLabel = (tab: ProjectTab) => tab === 'board' ? t('Board') : tab === 'workflows' ? t('Workflows') : t('Project settings')
-export const projectTabIcon = (tab: ProjectTab) => tab === 'board' ? 'i-lucide-columns-3' : tab === 'workflows' ? 'i-lucide-workflow' : 'i-lucide-settings-2'
+export const projectTabLabel = (tab: ProjectTab) => tab === 'board' ? t('Project tools') : tab === 'workflows' ? t('Workflows') : t('Project settings')
+export const projectTabIcon = (tab: ProjectTab) => tab === 'board' ? 'i-lucide-panels-top-left' : tab === 'workflows' ? 'i-lucide-workflow' : 'i-lucide-settings-2'
 
 export function documentTabKeys(state: FileTabs): string[] {
   return ['', ...(state.knowledge ? [KNOWLEDGE_TAB_KEY] : []),

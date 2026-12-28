@@ -19,7 +19,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
   await mkdir(base, { recursive: true })
   const dir = await mkdtemp(resolve(base, 'attention-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
-  let unavailable = false
+  const workRequests: string[] = []
   const chatTime = Date.now() - 2000
   const runs = ['older', 'newer'].map((runId, index) => {
     const at = new Date(chatTime + (index ? 1000 : -1000)).toISOString()
@@ -72,7 +72,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       configureServer(server) { server.middlewares.use((req, res, next) => {
         const path = new URL(req.url!, 'http://fixture').pathname
         if (path === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><div id="app" style="width:220px"></div><script type="module" src="/fixture.ts"></script>'); return }
-        if (path === '/disable') { unavailable = true; res.end('OK'); return }
+        if (path.includes('/api/work/')) workRequests.push(path)
         if (!path.startsWith('/projects/')) return next()
         const a = path.startsWith('/projects/a/')
         const at = new Date(chatTime).toISOString()
@@ -89,9 +89,6 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
           { sessionId: 'web:chat-extra', title: 'More ' + (a ? 'A' : 'B'), lastUserMessageAt: at },
         ] }))
         else if (path.endsWith('/sessions/stages')) res.end(JSON.stringify({ activity: { 'web:chat-two': { stage: 'waiting', waitingForCall: !a } } }))
-        else if (path.endsWith('/work/attention') && unavailable) { res.statusCode = 503; res.end('{}') }
-        else if (path.endsWith('/work/attention')) res.end(JSON.stringify({ directions: a ? [{ id: 'ux', title: 'Improve design', purpose: 'Discussion',
-          members: [{ sessionId: 'web:chat-one', at, days: 2 }] }] : [] }))
         else { res.statusCode = 404; res.end('{}') }
       }) },
     }] })
@@ -105,7 +102,7 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       const wait=async s=>{for(let i=0;i<250;i++){if(await run('Boolean('+s+')'))return;await new Promise(r=>setTimeout(r,50))}throw Error(s+' '+await run('document.body.innerText'))};
       const click=async s=>{const q='document.querySelector('+JSON.stringify(s)+')';await wait(q);await run(q+'.click()')};
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
-      await wait('document.querySelector(".suggestion-toggle") && document.querySelectorAll(".recent .tree-select").length===5 && document.body.textContent.includes("Blocked")');
+      await wait('document.querySelectorAll(".recent .tree-select").length===5 && document.body.textContent.includes("Blocked")');
       const shortcut='.recent .automation-shortcut';
       await wait('document.querySelector(".recent .automation-shortcut .reply-count")?.textContent==="2"');
       assert.equal(await run('document.querySelectorAll(".automation-shortcut").length'),1);
@@ -176,27 +173,26 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await click('.recent [aria-label="Beta · Resume test"]');assert.deepEqual(await run('window.selected'),['b','web:chat-one']);
       const feedback=()=>run('Object.keys(localStorage).filter(k=>k.startsWith("shadow:attention-feedback:")&&!k.endsWith(":opt-in")).map(k=>({...JSON.parse(localStorage[k]),enabled:localStorage[k+":opt-in"]==="yes"}))');
       assert.deepEqual(await feedback(),[]);
-      await click('.suggestion-toggle');
-      await click('.suggestions .tree-select');
-      await click('.suggestions .rating [aria-label="This grouping fits"]');
-      await wait('document.querySelector(".suggestions .rating [aria-pressed=true]")');
-      assert.equal((await feedback())[0].enabled,false);
-      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,1);
-      assert.equal(await run('document.querySelector(".suggestions .rating [aria-pressed=true] span").offsetWidth'),15);
-      await click('.suggestions .rating [aria-label="This grouping needs work"]');
-      await wait('document.querySelector(".suggestions .rating [aria-pressed=true] .i-lucide-thumbs-down")');
-      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.up,0);
-      assert.equal(Object.values((await feedback())[0].days)[0].suggestions.down,1);
+      assert.equal(await run('document.querySelector(".rating, .suggestions")'),null);
       await click('.feedback-toggle');
       assert.equal(await run('document.querySelector(".attention").scrollWidth<=220'),true);
       assert.equal(await run('document.querySelectorAll(".recent .rating").length'),2,'no appended current chat or other Project');
+      await click('.recent .rating [aria-label="Helpful shortcut"]');
+      await wait('document.querySelector(".recent .rating [aria-pressed=true]")');
+      assert.equal((await feedback())[0].enabled,false);
+      assert.equal(Object.values((await feedback())[0].days)[0].recent.up,1);
+      assert.equal(await run('document.querySelector(".recent .rating [aria-pressed=true] span").offsetWidth'),15);
+      await click('.recent .rating [aria-label="Unhelpful shortcut"]');
+      await wait('document.querySelector(".recent .rating [aria-pressed=true] .i-lucide-thumbs-down")');
+      assert.equal(Object.values((await feedback())[0].days)[0].recent.up,0);
+      assert.equal(Object.values((await feedback())[0].days)[0].recent.down,1);
       await click('.feedback input[type=checkbox]');
-      await wait('document.querySelector(".feedback").textContent.includes("Shown 1")');
+      await wait('document.querySelector(".feedback").textContent.match(/Shown [1-9]/)');
       assert.equal((await feedback())[0].enabled,true);
       await click('.feedback-toggle');
       await click('.recent .tree-select[aria-label^="Alpha · More A"]');
       await run('window.move("web:chat-extra")');
-      await wait('document.querySelector(".recent .rating")');
+      assert.equal(await run('document.querySelector(".recent .rating")'),null,'navigation does not ask for a rating');
       await click('.recent .tree-select[aria-label^="Alpha · More A"]');
       await run('window.send();window.send()');
       await click('.feedback-toggle');
@@ -206,19 +202,22 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       await wait('document.querySelector(".feedback").textContent.includes("Feedback cleared")');
       assert.deepEqual(await feedback(),[]);
       await click('.feedback-toggle');
-      await click('.suggestions .tree-select');
-      await click('.suggestions .edit');await click('form button:nth-child(3)');
+      const storage='"shadow:attention:v1:"+location.origin';
+      const group=[JSON.stringify(['a','ux']),{pinned:true,saved:{name:'Improve design',ids:['web:chat-one','web:chat-removed']}}];
+      await run('localStorage.setItem('+storage+','+JSON.stringify(JSON.stringify([group]))+')');
+      await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
+      await wait('document.querySelector(".pins")?.textContent.includes("Improve design") && document.querySelectorAll(".recent .tree-select").length===5');
+      await click('.pins .edit');await click('form button:nth-child(3)');
       await click('.pins h2 button');await click('[aria-label^=Restore]');
-      await click('.suggestions .edit');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
-      await click('form button[type=submit]');await click('.suggestions .edit');await click('form button:nth-child(2)');
+      await click('.pins .edit');await run('const input=document.querySelector("form input");input.value="Better UX";input.dispatchEvent(new Event("input"))');
+      await click('form button[type=submit]');
       await wait('document.querySelector(".pins")?.textContent.includes("Better UX")');
       assert.deepEqual(await recent(),original,'grouping must not take away recent shortcuts');
       assert.equal(await run('document.querySelectorAll(".pins h2 .i-lucide-pin, .recent h2 .i-lucide-history").length'),2);
       assert.equal(await run('document.querySelectorAll(".recent .session-project-label .project-mark[aria-hidden=true]").length'),original.length);
       await click('[aria-label="Pin chat: Old chat"]');await click('[aria-label="Pin chat: Resume test"]');
-      await run('fetch("/disable").then(r=>r.text())');
       await win.loadURL(${JSON.stringify(server.resolvedUrls!.local[0])});
-      await wait('document.querySelectorAll(".pins .tree-select").length===3 && performance.getEntriesByType("resource").filter(e=>e.name.endsWith("/work/attention")).length===2');
+      await wait('document.querySelectorAll(".pins .tree-select").length===3');
       assert.equal(await run('document.querySelector(".suggestion-toggle")===null'),true);
       await click('.pins [aria-label="Alpha · Old chat"]');assert.deepEqual(await run('window.selected'),['a','web:chat-legacy']);
       await click('.pins [aria-label="Alpha · Better UX"]');await wait('document.querySelector(".pins").textContent.includes("Design study")');
@@ -229,6 +228,9 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
       assert.deepEqual((await details('.pins')).find(r=>r[0]==='Design study').slice(1,3),['Alpha','shadow']);
       await click('.project-fixture [aria-label="Unpin chat: legacy"]');
       await wait('!document.querySelector(".pins").textContent.includes("Old chat")');
+      await click('.pins .edit');await click('form button:nth-child(2)');
+      await wait('!document.querySelector(".pins").textContent.includes("Better UX")');
+      assert.ok(await run('document.querySelector(".pins").textContent.includes("Resume test")'));
       await click('.project-fixture [aria-label="Delete conversation archive"]');
       assert.equal(await run('window.deleted'),'web:chat-archive');
       console.log('ATTENTION_OK');app.exit(0);
@@ -240,4 +242,5 @@ test('attention navigation, scoped edits and cold start in a real renderer', {
   t.after(() => { if (child.exitCode === null) child.kill() })
   const [code] = await once(child, 'close')
   assert.equal(code, 0, log); assert.match(log, /ATTENTION_OK/)
+  assert.deepEqual(workRequests, [], 'sidebar never reads the Work board or attention endpoint')
 })

@@ -13,6 +13,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/projects/:projectId/workflows', name: 'project-workflows', component: ProjectsWorkspace },
   { path: '/projects/:projectId/board', name: 'project-board', component: ProjectsWorkspace },
   { path: '/projects/:projectId/dashboard', redirect: to => ({ name: 'project-board', params: to.params, query: to.query, hash: to.hash }) },
+  { path: '/attention', name: 'attention', component: ProjectsWorkspace },
   { path: '/usage', name: 'usage', component: ProjectsWorkspace },
   { path: '/projects', name: 'projects', component: ProjectsWorkspace },
   { path: '/knowledge', redirect: '/projects/default/knowledge' },

@@ -1,6 +1,9 @@
 import { createSnapshotResponder } from '../shared/snapshot-server.ts'
 import { keyedWork } from '../shared/snapshot-wire.ts'
-import { isLightweightTopic, sessionTopicTitle, sessionTopicFocus, sessionTopicSequence } from '../sessions/lightweight-topic.ts'
+import { isLightweightTopic, sessionTopicTitle, legacySessionTopicSequence, sessionTopicSequence } from '../sessions/lightweight-topic.ts'
+import { isPresentationTopic } from '../sessions/presentation-evidence.ts'
+import type { SessionState } from '../sessions/session-store.ts'
+import { attentionBriefSchema, briefItemLimit, briefSourceLimit, type AttentionBrief, type BriefItem } from './attention-brief.ts'
 import { OrganizationConflict } from './organization-controller.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { attentionMemberLimit, attentionSchema, type AttentionSnapshot } from './attention.ts'
@@ -8,7 +11,6 @@ import type { ProjectFocusSnapshot } from './focus-contract.ts'
 import { sourceIdentity } from './presentation-contract.ts'
 import { OrganizationOutputError } from './organization-output.ts'
 import { z } from 'zod'
-import { physicalSessionId } from '../sessions/session-identity.ts'
 import type { GatewayPlugin } from '../gateway/types.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { workKeySchema } from '../initiatives/work-key.ts'
@@ -23,11 +25,8 @@ function projectAttention(focus: ProjectFocusSnapshot | undefined, linked: Reado
   if (!focus?.evidence?.length) return { directions: [] }
   const times = new Map<string, string>()
   for (const source of focus.evidence) {
-    if (source.kind !== 'human' || !source.at || !evidenceTime.safeParse(source.at).success) continue
-    const ms = Date.parse(source.at)
-    if (!Number.isFinite(ms)) continue
-    const at = new Date(ms).toISOString()
-    if (at.length === 24) times.set(sourceIdentity(source), at)
+    const at = source.kind === 'human' && isoTime(source.at)
+    if (at) times.set(sourceIdentity(source), at)
   }
 
   // The store validates unique group ownership and bounded acyclic parent chains.
@@ -84,6 +83,104 @@ function projectAttention(focus: ProjectFocusSnapshot | undefined, linked: Reado
     if (!remaining) break
   }
   return attentionSchema.parse({ directions })
+}
+
+function isoTime(value?: string): string | null {
+  if (!value || !evidenceTime.safeParse(value).success) return null
+  const ms = Date.parse(value)
+  const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : ''
+  return iso.length === 24 ? iso : null
+}
+
+function briefItem(item: Omit<BriefItem, 'version'>, evidence?: string[]): BriefItem {
+  // Reordering sources, refreshing a timestamp or regrouping an unchanged card
+  // is not new content. Exact citations can change even if prose is unchanged.
+  const semantic = [item.id, item.title, item.markdown, item.state, [...item.sessionIds].sort(), evidence?.sort()]
+  const version = createHash('sha256').update(JSON.stringify(semantic)).digest('hex').slice(0, 24)
+  return { ...item, version }
+}
+
+function projectBrief(sessions: SessionManager, projectId: string): AttentionBrief {
+  const store = sessions.alignment!.store
+  const focus = store.projectFocus()
+  const items: BriefItem[] = []
+  let partial = !!(focus?.historyPartial || focus?.omittedCount || (focus?.organization && focus.organization.status !== 'completed'))
+  const states = new Map<string, SessionState>()
+  // Only live metadata. Never resolve an old citation by opening an archive,
+  // enumerating logs, or following a physical/session alias to another chat.
+  for (const { sessionId } of sessions.listSessions()) {
+    const state = sessions.getSessionState(sessionId)
+    if (!state || state.sessionId !== sessionId || !isPresentationTopic(state, projectId)) continue
+    if (sessionId.length > 600) { partial = true; continue }
+    try { sessions.assertFolderAccess(sessionId) } catch { partial = true; continue }
+    states.set(sessionId, state)
+    const request = sessions.inputs.get(sessionId)
+    if (request?.recipient.kind !== 'user' || request.recipient.sessionId !== sessionId || request.sessionId !== sessionId
+      || (request.deadline && Date.parse(request.deadline) <= Date.now())) continue
+    const title = sessionTopicTitle(state).trim() || sessionId
+    items.push(briefItem({ id: `request:${request.id}`, kind: 'request', title: title.slice(0, 160),
+      markdown: request.questions?.map(q => q.content).join('\n\n') ?? request.question,
+      at: isoTime(request.createdAt), sessionIds: [sessionId], state: 'waiting' }))
+  }
+
+  // Keep every possible standalone citation in the batched link lookup, even
+  // when older than the recent chats used to discover additional Work links.
+  const sequences = new Map(focus?.sources.map(source => [source.key, source.sequence]))
+  const recent = (a: string, b: string) => {
+    const left = states.get(a)!, right = states.get(b)!
+    return Number(!!left.completed) - Number(!!right.completed)
+      || (right.lastUserMessageAt ?? '').localeCompare(left.lastUserMessageAt ?? '') || a.localeCompare(b)
+  }
+  const ids = [...states.keys()].sort((a, b) => Number(sequences.has(`session:${b}`)) - Number(sequences.has(`session:${a}`)) || recent(a, b))
+  if (ids.length > attentionMemberLimit) partial = true
+  const links = store.topicWorkLinks(ids.slice(0, attentionMemberLimit))
+  const byWork = new Map<string, string[]>()
+  for (const [id, keys] of links) for (const key of keys) {
+    const members = byWork.get(key) ?? []
+    members.push(id)
+    byWork.set(key, members)
+  }
+  for (const record of store.workRecords()) {
+    if (record.status === 'cancelled') continue
+    const related = [record.assignee, record.manager, record.observation?.sessionId, ...(byWork.get(record.key) ?? [])]
+    const members = [...new Set(related.filter((id): id is string => !!id && states.has(id)))].sort(recent)
+    if (members.length > briefSourceLimit) partial = true
+    const body = record.summary || record.definition
+    items.push(briefItem({ id: record.key, kind: 'work', workKey: record.key, title: record.title,
+      markdown: record.blockedReason ? `${record.blockedReason}\n\n${body}` : body,
+      state: record.status, at: isoTime(record.changedAt), sessionIds: members.slice(0, briefSourceLimit) }))
+  }
+
+  const staleSources = new Set<string>()
+  for (const [key, saved] of sequences) {
+    if (!key.startsWith('session:')) continue
+    const state = states.get(key.slice(8))
+    if (state && saved !== sessionTopicSequence(state) && saved !== legacySessionTopicSequence(state)) staleSources.add(state.sessionId)
+  }
+  const times = new Map(focus?.evidence?.map(source => [sourceIdentity(source), isoTime(source.at)]))
+  for (const group of focus?.result.groups ?? []) {
+    if (!group.cards) { partial = true; continue }
+    for (const card of group.cards) {
+      if (card.state === 'deferred' || card.state === 'abandoned') continue
+      const members = [...new Set(card.sources.map(source => source.sessionId))]
+      // Markdown cannot be redacted per citation. Never serve a shared card if
+      // any cited chat has disappeared or is no longer readable in this Project.
+      if (members.some(id => !states.has(id))) { partial = true; continue }
+      if (members.some(id => !group.topicKeys.includes(`session:${id}`) || links.get(id)?.size)) continue
+      const stale = members.some(id => staleSources.has(id))
+      const citations = card.sources.map(sourceIdentity)
+      const at = citations.reduce<string | null>((latest, key) => {
+        const time = times.get(key)
+        return time && (!latest || time > latest) ? time : latest
+      }, null)
+      items.push(briefItem({ id: `topic:${card.id}`, kind: 'topic', title: card.title, markdown: card.markdown,
+        state: card.state, at, sessionIds: members.sort(recent), group: group.category, stale },
+      [...citations, ...card.stateSources.map(source => `state:${sourceIdentity(source)}`)]))
+    }
+  }
+  const priority = (item: BriefItem) => item.kind === 'request' ? 0 : item.state === 'blocked' ? 1 : 2
+  items.sort((a, b) => priority(a) - priority(b) || (b.at ?? '').localeCompare(a.at ?? '') || a.id.localeCompare(b.id))
+  return attentionBriefSchema.parse({ projectId, items: items.slice(0, briefItemLimit), partial: partial || items.length > briefItemLimit })
 }
 
 export const humanWorkActionSchema = z.object({
@@ -206,6 +303,10 @@ export function projectWorkPlugin(sessions: SessionManager, authorize: (request:
     app.get('/api/work', async c => {
       const value = await projectWorkOverview(sessions, github(), organization?.())
       return c.json(c.req.query('transport') === 'snapshot-v1' ? respond(keyedWork(projectWorkLiveOverviewSchema.parse(value)), c.req.query('since')) : value)
+    })
+    app.get('/api/work/briefing', c => {
+      if (!sessions.projectId) return c.json({ error: 'work_unavailable' }, 501)
+      return c.json(projectBrief(sessions, sessions.projectId))
     })
     app.get('/api/work/attention', c => {
       const store = sessions.alignment!.store

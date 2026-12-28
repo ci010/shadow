@@ -64,8 +64,11 @@ confirmation of the outcome, citing only that confirmation in stateSources.
 For a user takeover cite the goal, the assistant report and the later human
 confirmation in sources; never use an earlier request as confirmation.
 Do not invent verification fields. unknown is valid if evidence is missing or
-ambiguous. Markdown explains why/what/how and material tradeoffs,
-not worker identifiers, retries or routine checks. Labels are display interpretations,
+ambiguous. Write the Markdown for someone returning to this subject. Lead with
+what changed or the latest concrete outcome, then what remains open and why it
+matters. Keep useful tradeoffs; omit worker identifiers, retries and routine checks.
+Do not invent urgency, reminders or obligations. Preserve an unchanged card's
+wording and ID rather than making it look new. Labels are display interpretations,
 not goals, acceptance, authority or causal links. Use broad coherent purposes and
 useful subgroups, at most four levels; retain uncertainty without speculative cards.
 Prefer a small number of coherent macro root themes (roughly 3–5 is a soft target,
