@@ -18,6 +18,7 @@ interface Dependencies {
   getState(id: string): SessionState | null | undefined
   resolveAgentName?(state: SessionState): string | undefined
   assertAccess(id: string): void
+  validateOptionImages?(state: SessionState, paths: readonly string[], signal: AbortSignal): Promise<void>
   timeout(id: string): number | null
   changed(id: string): void
   write(record: InputRecord): Promise<void>
@@ -97,7 +98,18 @@ export class InputRequests {
     } else {
       this.assertInlineRound(state, context)
       const parsed = inlineInputQuestionsSchema.safeParse(question.questions)
-      if (!parsed.success) throw new YieldError('invalid_request', 'Supply one to three non-empty questions with exactly two distinct non-empty options each (up to 4000 characters).')
+      if (!parsed.success) throw new YieldError('invalid_request', 'Supply 1–3 questions with two distinct text options, or 2–6 distinct uploads/ images and matching unique option labels.')
+      const images = parsed.data.flatMap(item => item.images ?? [])
+      if (images.length) {
+        if (!this.deps.validateOptionImages) throw new YieldError('invalid_request', 'Image choices are not available here.')
+        await this.deps.validateOptionImages(state, images, context.signal)
+        context.signal.throwIfAborted()
+        this.deps.assertAccess(sessionId)
+        const current = this.deps.getState(sessionId)
+        if (this.stopped || current !== state) throw new YieldError('unavailable', 'Input session changed while checking images.')
+        this.assertInlineRound(current, context)
+        if (this.get(sessionId, true)) throw new YieldError('conflict', 'This session already has a pending question.')
+      }
       questions = parsed.data
       text = questions[0].content
     }

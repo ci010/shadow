@@ -1,5 +1,5 @@
 <template>
-  <div class="ask-round" :class="{ 'ask-list': multiple }">
+  <div class="ask-round" :class="{ 'ask-list': multiple, 'ask-visual': imageOptions.some(Boolean) }">
     <header v-if="multiple" class="ask-header ask-caption">
       <span v-if="editable" role="status">{{ t('{answered} of {total} answers ready', { answered: answeredCount, total: round.questions.length }) }}</span>
       <span v-else>{{ round.receipt ? t('Recorded response') : inputStatusLabel(round.status) }}</span>
@@ -9,9 +9,27 @@
       :data-request-id="round.requestId" :data-ask-index="index" :aria-label="questionLabel(index)">
       <span v-if="multiple" class="ask-number" aria-hidden="true">{{ index + 1 }}</span>
       <MarkdownContent class="ask-question prose selectable-text" :text="question.content" :render-content="renderContent" />
+      <div v-if="imageOptions[index]" class="ask-image-options" role="group" :aria-label="questionLabel(index)"
+        :class="{ 'ask-image-wide': [3, 5, 6].includes(question.options.length) }">
+        <div v-for="{ option, src, name, selected, pending } in imageOptions[index]" :key="option" class="ask-image-option" :class="{ 'is-selected': selected }">
+          <button v-if="src && !failed.has(src)" :key="src" type="button" class="ask-image-preview" aria-haspopup="dialog"
+            :aria-label="t('View image: {name}', { name: option })"
+            @click="emit('preview', { src, name, trigger: $event.currentTarget as HTMLButtonElement })">
+            <img :src="src" :alt="option" loading="lazy" referrerpolicy="no-referrer" @error="failed.add(src)">
+          </button>
+          <span v-else class="ask-image-placeholder" :class="{ 'ask-image-error': !pending }" role="status">
+            {{ pending ? t('Loading…') : t('Image unavailable') }}
+          </span>
+          <button v-if="editable" type="button" class="ask-option ask-image-choose" :disabled="busy"
+            :aria-pressed="multiple ? selected : undefined" @click="emit('choose', index, option)">
+            {{ selected ? t('Selected: {option}', { option }) : t('Choose {option}', { option }) }}
+          </button>
+          <span v-else class="ask-image-label">{{ selected ? t('Selected: {option}', { option }) : option }}</span>
+        </div>
+      </div>
       <template v-if="editable">
         <div class="ask-options" role="group" :aria-label="questionLabel(index)">
-          <button v-for="option in question.options" :key="option" type="button" class="ask-option reveal-border" :disabled="busy"
+          <button v-for="option in question.images ? [] : question.options" :key="option" type="button" class="ask-option reveal-border" :disabled="busy"
             :aria-pressed="multiple ? optionSelected(index, option) : undefined" @click="emit('choose', index, option)">
             <span v-if="multiple" :class="optionSelected(index, option) ? 'i-lucide-circle-dot' : 'i-lucide-circle'" aria-hidden="true" />
             <span>{{ option }}</span>
@@ -49,7 +67,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, reactive, watch } from 'vue'
+import { mobileSessionKey } from '../mobile-client.ts'
+import { inlineOptionImageSchema } from '../../../src/sessions/input-request.ts'
+import { apiUrl } from '../api-url.ts'
+import { useMobileResources } from '../mobile-resources.ts'
+import { attachmentName } from '../message-attachments.ts'
 import { t } from '../i18n.ts'
 import { inputStatusLabel } from '../input-history.ts'
 import type { InlineAskRound } from '../inline-ask-history.ts'
@@ -72,9 +95,25 @@ const answeredCount = computed(() => props.drafts.filter(Boolean).length)
 const questionLabel = (index: number) => multiple.value
   ? t('Question {number} of {total}', { number: index + 1, total: props.round.questions.length }) : t('Question')
 function optionSelected(index: number, option: string) {
-  const draft = props.drafts[index]
-  return draft && 'option' in draft ? draft.option === option : false
+  const answer = props.editable ? props.drafts[index] : props.round.receipt?.answers[index]
+  return answer && 'option' in answer ? answer.option === option : false
 }
+const mobile = inject(mobileSessionKey, null)
+const resources = useMobileResources()
+const failed = reactive(new Set<string>())
+watch(() => [props.apiBase, props.sessionId, props.round.requestId], () => failed.clear())
+const imageOptions = computed(() => props.round.questions.map((question, index) => {
+  if (!question.images) return
+  return question.options.map((option, position) => {
+    const path = inlineOptionImageSchema.safeParse(question.images?.[position]).data
+    // Choice images belong to this session, never to a chat or workdir fallback.
+    const src = path && props.sessionId
+      ? resources.resolve(apiUrl(props.apiBase, '/api/media', { sessionId: props.sessionId, path }).toString())
+      : undefined
+    const pending = !src && !!path && !!props.sessionId && !!mobile && !mobile.resourceError.value
+    return { option, src, pending, name: path ? attachmentName(path) : option, selected: optionSelected(index, option) }
+  })
+}))
 function answerText(answer: InlineAskAnswer) { return 'option' in answer ? answer.option : answer.text }
 function answerMedia(answer: InlineAskAnswer) { return 'text' in answer ? answer.media ?? [] : [] }
 </script>
@@ -126,11 +165,51 @@ function answerMedia(answer: InlineAskAnswer) { return 'text' in answer ? answer
 .ask-answer p { margin-block: .25rem; }
 .ask-footer { margin-block-start: .3rem; }
 
-.ask-list {
+.ask-list, .ask-visual {
   container-type: inline-size;
   width: min(var(--ai-surface-width, 100%), var(--conversation-max-width));
-  padding: 0;
 }
+.ask-list { padding: 0; }
+.ask-image-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem .5rem;
+  margin-block: .75rem .5rem;
+}
+.ask-list .ask-image-options { grid-column: 2; }
+@container (min-width: 36rem) {
+  .ask-image-wide { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.ask-image-option { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+.ask-image-preview, .ask-image-placeholder {
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: clamp(120px, 22dvh, 260px);
+  padding: 0;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-soft);
+}
+.ask-image-preview { position: relative; cursor: zoom-in; }
+.ask-image-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.ask-image-preview:hover { border-color: var(--c-border-hover); }
+.ask-image-placeholder { display: grid; place-items: center; text-align: center; color: var(--c-text-secondary); }
+.ask-image-options .ask-image-option .ask-image-choose, .ask-image-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: .35rem;
+  font-size: .8rem;
+}
+.ask-image-option .ask-image-choose, .ask-image-options + .ask-options .ask-option-ghost { min-height: 44px; }
+.ask-visual .ask-image-options + .ask-options { display: flex; margin-block-start: 0; }
+.ask-image-option.is-selected :is(.ask-image-label, .ask-image-choose, .ask-image-preview) {
+  color: var(--c-primary);
+  background: var(--c-selection-bg);
+  border-color: var(--c-selection-border);
+}
+.ask-image-option button:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
 .ask-header, .ask-list .ask-submit { padding: .55rem 1rem; margin: 0; }
 .ask-header { font-variant-numeric: tabular-nums; }
 .ask-list .ask-card, .ask-list .ask-submit { border-block-start: 1px solid var(--c-border); }

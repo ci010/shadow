@@ -73,10 +73,22 @@ also fail closed rather than authorizing on timeout.
 In a direct Web conversation, the root `general` agent gathers questions before
 interrupting the user. It asks together about independent issues the user can
 answer now, then asks a later round only when an answer or newly discovered
-blocker calls for it. A single question uses `ask({content, options})`; a round
-uses `ask({questions: [{content, options}, ...]})` with one to three questions.
-Each question has two suggested choices and can also be answered in the chat
-composer. Multiple questions appear in one numbered list with a shared answer
+blocker calls for it. Use `ask({questions: [{content, options}, ...]})` for one to three questions.
+A text question has two suggested choices. A visual question pairs two to six
+unique labels with the same number of images in order, for example:
+
+```json
+{"questions":[{"content":"Which layout?","options":["Canvas","Reader","Studio"],"images":["uploads/mock/a.png","uploads/mock/b.png","uploads/mock/c.png"]}]}
+```
+
+Save each candidate under the current session's `SHADOW_SESSION_DATA_DIR/uploads/`
+with a fresh name (PNG, JPEG, GIF or WebP, up to 5 MiB and 25 MP each). Refer to
+it with a forward-slash `uploads/` path, not a workspace path, URL or base64.
+Existing private media access applies on Main and Child clients. LayerFS media
+is not supported. A thumbnail opens a preview; a separate choice button answers
+with the exact label, not a copy of the image. History references those files;
+removing or replacing them affects previews, not the recorded label.
+The chat composer still accepts a custom answer. Multiple questions appear in one numbered list with a shared answer
 count. The composer targets the first unanswered question unless the user picks
 **Custom** on another row. Answers are staged until the user submits the complete
 round.

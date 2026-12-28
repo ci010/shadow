@@ -12,12 +12,14 @@ const parameters = {
       type: 'array',
       minItems: 1,
       maxItems: 3,
-      description: 'Inline clarification round of 1–3 questions (direct Web general conversations only). Each item has content and two distinct suggested options; the UI also provides a custom-response entry.',
+      description: 'Inline clarification round of 1–3 questions (direct Web general conversations only). Each item has two text options, or 2–6 labeled image choices. Users can also type a custom response.',
       items: {
         type: 'object',
         properties: {
           content: { type: 'string' },
-          options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2, uniqueItems: true },
+          options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6, uniqueItems: true, description: 'Exactly two text choices unless images are supplied; then one unique label for each image, in order.' },
+          images: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6, uniqueItems: true,
+            description: 'Optional visual choices: existing PNG/JPEG/WebP/GIF files under this session’s SHADOW_SESSION_DATA_DIR/uploads. Use fresh relative paths like uploads/design/a.png, not URLs, absolute paths or base64. The selected label is returned.' },
         },
         required: ['content', 'options'],
         additionalProperties: false,
@@ -36,7 +38,7 @@ export class AskTool implements Tool<ToolResult> {
   readonly readonly = false
   readonly supportsLayerFSWorkdir = true
   readonly supportsRemoteWorkdir = true
-  readonly description = 'Ask for user or parent input, then wait. Supply either questions (1–3 inline clarification items with two suggested options each, for direct Web general conversations) or question (plain text input). Roots ask humans; children ask their stored parent. Use reply for pending requests; messages do not answer them.'
+  readonly description = 'Ask for user or parent input, then wait. Supply either questions (1–3 inline questions with two text options or 2–6 image choices, for direct Web general conversations) or question (plain text input). Roots ask humans; children ask their stored parent. Use reply for pending requests; messages do not answer them.'
   readonly parameters: ToolParameters = parameters
 
   constructor(private readonly inputs: Pick<InputRequests, 'get' | 'ask'>) {}

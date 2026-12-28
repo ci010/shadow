@@ -197,6 +197,8 @@ test('general root direct guideline stays within its character budget', async ()
     offeredTools: new Set(['read', 'search', 'write', 'exec', 'invoke_tool', 'work', 'subagent', 'message', 'ask', 'reply', 'task', 'cancel', 'sql']),
   })).replace(/\r\n/g, '\n')
   assert(prompt.length <= 12600, `guideline grew to ${prompt.length} characters`)
+  assert.match(prompt, /2–6 .*uploads\//)
+  assert.doesNotMatch(prompt, /ask\(kind=decision\)/)
 })
 
 test('ordinary and formerly managed sessions receive the same optional notebook guidance', async () => {

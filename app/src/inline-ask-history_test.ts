@@ -76,3 +76,15 @@ test('validates exact ordered options, enforces a complete round, and targets ex
   assert.equal(inlineAnswerTarget([undefined, answers[1]], 1), 1)
   assert.equal(inlineAnswerTarget(answers), -1)
 })
+
+test('mixed text and picture questions restore labels without treating a typed answer as a selection', () => {
+  const visual = { content: 'Layout?', options: ['A', 'B', 'C'], images: ['uploads/a.jpg', 'uploads/b.jpg', 'uploads/c.jpg'] }
+  const questions = [visual, second]
+  const answers = [{ text: 'A' }, { option: 'CSV' }]
+  const messages = [call('a', { questions }), result('a', { ...receipt, answers })]
+  const round = inlineAskRounds(messages, null).entries.get(0)!
+  assert.deepEqual(round.questions, questions)
+  assert.deepEqual(round.receipt?.answers, answers)
+  assert.equal(validateInlineAnswers(questions, [{ option: 'uploads/a.jpg' }, { option: 'CSV' }]), undefined)
+  assert.equal(parseInlineAskCall({ questions: [{ ...visual, images: ['uploads/a.jpg', 'https://example.org/b.jpg', 'uploads/c.jpg'] }] }), undefined)
+})

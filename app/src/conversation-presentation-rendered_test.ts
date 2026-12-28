@@ -48,7 +48,8 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
   const start = template.indexOf('<div v-for="{ msg, idx } in presentationRows"')
   const end = template.indexOf('<IoRequestCard v-for="run in ioAfter.get(-1)"')
   assert(start >= 0 && end > start)
-  const skeleton = template.match(/<ConversationSkeleton[\s\S]*?\/>/)?.[0]
+  // This isolated history fixture omits the preceding mobile saved-preview branch.
+  const skeleton = template.match(/<ConversationSkeleton[\s\S]*?\/>/)?.[0].replace('v-else-if=', 'v-if=')
   assert.ok(skeleton, 'Use the actual loading condition and activity binding')
   const continuityStart = template.search(/<details\b[^>]*?v-if="[^"]*unlinkedExecutions\.length"/)
   assert(continuityStart >= 0 && continuityStart < start)
@@ -269,7 +270,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
             const timestamp = '2026-10-12T10:00:00Z';
             const call = { role:'assistant', event:'tool_call', content:'', toolCallId:'round-call', timestamp,
               toolCall:{ name:'ask', arguments:single ? first : {questions} } };
-            const answers = [{option:'First source'}, {text:'<img src=x onerror=alert(1)> User-written answer'}];
+            const answers = [{option:questions[0].options[0]}, {text:'<img src=x onerror=alert(1)> User-written answer'}];
             state.messages = phase === 'unlinked' ? [] : [call];
             state.loadingHistory = false; state.executionFixtures = {}; state.navigation = [];
             state.inlineAsk = phase === 'history' ? null : { kind:'input', id, question:questions[0].content, questions, deadline:null,
@@ -321,7 +322,7 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
                   mode:meta.type === 'exec-complete' || meta.attrs['source-session-id'] === 'web:owner' ? 'session' : 'task',
                   label:meta.attrs['source-label'] || sessions[0].label,
                 }) : undefined,
-                eventSourceSession:meta => meta.attrs['source-session-id'], clearSelection(){}, openImagePreview(){}, refreshDecisionRecords(){}, sessionMessageTitle, sessionMessageSourceLabel, allSessions:sessions,
+                eventSourceSession:meta => meta.attrs['source-session-id'], clearSelection(){}, openImagePreview(image){ state.navigation.push({preview:image.src}) }, refreshDecisionRecords(){}, sessionMessageTitle, sessionMessageSourceLabel, allSessions:sessions,
                 viewPreviousSegment(){ state.viewingPhysicalId = state.previousPhysicalId },
                 goBackToCurrentSegment(){ state.viewingPhysicalId = null },
                 viewNextSegment(){ state.viewingPhysicalId = null },
@@ -331,6 +332,15 @@ async function renderConversation(t: TestContext, scenario: 'presentation' | 're
       },
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
+          if (request.url?.startsWith('/api/media?')) {
+            const params = new URL(request.url, 'http://fixture').searchParams
+            if (params.get('sessionId') !== 'web:owner' || params.has('chatId') || !/^uploads\/[abcd]\.png$/.test(params.get('path') ?? '')) {
+              response.statusCode = 404; response.end(); return
+            }
+            response.setHeader('Content-Type', 'image/png')
+            response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=', 'base64'))
+            return
+          }
           const details = request.url?.match(/^\/api\/sessions\/([^/]+)\/details(?:\?|$)/)
           if (details) {
             response.setHeader('Content-Type', 'application/json')
@@ -493,6 +503,32 @@ app.whenReady().then(async () => {
   assert.equal(await page('document.querySelectorAll(".ask-card button, .ask-card img").length'), 0)
   assert.equal(await page('document.querySelectorAll(".ask-card .ask-answer").length'), 2)
   assert.match(await page('document.querySelectorAll(".ask-answer")[1].textContent'), /User-written answer/)
+  const visual = [{content:'**这四种关注界面，你更喜欢哪一种？**', options:['A 自由画布','B 阅读手记','C 沉浸焦点','D 设计工作台'], images:['uploads/a.png','uploads/b.png','uploads/c.png','uploads/d.png']}]
+  await page('window.__showInlineAsk("linked", false, '+JSON.stringify(visual)+')')
+  await frame()
+  const loaded = 'Promise.all(Array.from(document.querySelectorAll(".ask-image-preview img"), img => img.decode().then(()=>img.naturalWidth>0)))'
+  assert.deepEqual(await page(loaded), [true,true,true,true])
+  assert.equal(await page('document.documentElement.scrollWidth <= innerWidth'), true)
+  await screenshot('inline-ask-images-mobile')
+  await page('document.querySelectorAll(".ask-image-preview")[2].click()')
+  const preview = new URL(await page('window.__conversationFixture.navigation.at(-1).preview'))
+  assert.equal(preview.searchParams.get('sessionId'), 'web:owner')
+  assert.equal(preview.searchParams.get('path'), 'uploads/c.png')
+  assert.equal(await page('window.__conversationFixture.navigation.length'), 1)
+  await page('document.querySelector(".ask-card button[aria-controls]").click()')
+  assert.equal(await page('window.__conversationFixture.navigation.at(-1).custom'), true)
+  win.setContentSize(1110, 800)
+  await page('window.__conversationFixture.mobileLayout=false; document.documentElement.classList.remove("dark")')
+  await frame()
+  assert.ok(await page('document.querySelectorAll(".ask-image-choose")[3].getBoundingClientRect().bottom <= document.querySelector(".chat-composer").getBoundingClientRect().top'))
+  await screenshot('inline-ask-images-desktop')
+  await page('document.querySelectorAll(".ask-image-choose")[3].click()')
+  assert.equal(await page('window.__conversationFixture.navigation.at(-1).option'), visual[0].options[3])
+  await page('window.__showInlineAsk("history", false, '+JSON.stringify(visual)+')')
+  await frame()
+  assert.equal(await page('document.querySelectorAll(".ask-image-choose").length'), 0)
+  assert.equal(await page('document.querySelectorAll(".ask-image-option.is-selected").length'), 1)
+  assert.match(await page('document.querySelector(".ask-image-option.is-selected").textContent'), /自由画布/)
   assert.equal(await page('document.querySelectorAll(".tool-activity-group").length'), 0)
   console.log('CONVERSATION_SMOKE_OK')
   app.exit(0)

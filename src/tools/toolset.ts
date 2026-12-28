@@ -1,7 +1,7 @@
 import type { SessionPromptContext } from '../agent/context/builder.ts'
 import { allowedSubagentModes, executionModeAllowsTool, type ExecutionMode } from '../sessions/execution-mode.ts'
 import { isDelegationToolAllowed, isToolAllowed } from '../utils/tool-allow.ts'
-import { channelSupportsAsk } from './ask-policy.ts'
+import { channelSupportsAsk, supportsInlineAskRound } from './ask-policy.ts'
 import type { ToolParameters } from './tool.ts'
 import type { VirtualFs } from '../vfs/virtual-fs.ts'
 import type { NodeInventoryResponse } from '../cluster/node-inventory.ts'
@@ -56,6 +56,7 @@ export interface ToolSetRenderContext {
   readonly channel: string
   readonly sessionId: string
   readonly channelPlatform?: string
+  readonly inlineAsk?: boolean
   readonly parentSessionId?: string
   readonly execNodeOnly?: boolean
   readonly offeredTools?: ReadonlySet<string>
@@ -311,12 +312,14 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     id: 'interaction',
     description: 'Structured user questions/decisions and pending request replies',
     tools: ['ask', 'reply'],
-    instruction: ({ mode, channel, sessionId, channelPlatform, offers }) => {
+    instruction: ({ mode, channel, sessionId, channelPlatform, inlineAsk, offers }) => {
       if (mode === 'call') return ''
       const supported = channelSupportsAsk(channel, sessionId) && channelSupportsAsk(channelPlatform)
       const parts: string[] = []
       if (!supported) {
         parts.push('## Questions in chat\n\nThe ask tool is unavailable in QQ and Discord conversations. Protected changes still require the dedicated owner approval flow in Shadow.')
+      } else if (inlineAsk && offers('ask')) {
+        parts.push('## Requests\n\nResolve routine choices yourself. On direct user turns, use `ask({questions:[{content,options}]})` for clarification. For a visual choice, add images: 2–6 session uploads/ paths in the same order as the option labels. Otherwise offer two text choices. Users may write their own answer. Use `ask({question})` for plain text. Explain material tradeoffs. Input, including an image choice, is not permission for protected actions. Never infer consent from silence.')
       } else if (offers('ask')) {
         parts.push(
           '## Requests\n\n' +
@@ -594,6 +597,8 @@ export function toolSetRenderContext(ctx: SessionPromptContext): ToolSetRenderCo
     channel: ctx.channel,
     sessionId: ctx.sessionId,
     channelPlatform: ctx.channelAddress?.platform,
+    inlineAsk: !ctx.isGroup && !ctx.channelAddress && supportsInlineAskRound({ agentName: ctx.agent.name, mode,
+      channel: ctx.channel, sessionId: ctx.sessionId, parentSessionId: ctx.parentSessionId }),
     parentSessionId: ctx.parentSessionId,
     execNodeOnly: ctx.execNodeOnly,
     offeredTools: ctx.offeredTools,

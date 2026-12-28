@@ -9,6 +9,7 @@ import { stampPersonalOutput } from '../bots/personal-output.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
 import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type ChannelSource, type PassiveChannelMessage } from '../channels/passive-contract.ts'
 import { localFolderWorkdirRef } from './locality.ts'
+import { validateOptionImages } from './input-option-images.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { parseSessionFocus, parseSessionFollowUp, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
 import { isOwnerSession } from './owner-policy.ts'
@@ -744,6 +745,8 @@ export class SessionManager {
       presence: (id, user) => this.presenceFor(id, user),
       currentContext: context => this.alignment?.currentContext(context) === true,
       getState: id => this.getSessionState(id),
+      validateOptionImages: (state, paths, signal) => validateOptionImages(
+        resolveSessionLocations(this.deps.workspace, state, LOCAL_NODE_ID, this.deps.workdirLookup), paths, signal),
       resolveAgentName: state => this.deps.agentTypes.resolve(state.agentType ?? 'general')?.name,
       assertAccess: id => {
         if (this.stopped || this.deleting.has(id)) throw new YieldError('unavailable', 'Input session is unavailable.')

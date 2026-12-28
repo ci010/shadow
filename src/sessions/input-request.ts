@@ -5,10 +5,20 @@ import { answerMediaSchema } from './answer-media.ts'
 const id = z.string().min(1).max(1024)
 export const inputTextSchema = z.string().trim().min(1).max(4000)
 const inlineOptionSchema = z.string().min(1).max(4000).refine(option => option.trim().length > 0)
+// Candidate pictures are references to this session's private uploads, not
+// arbitrary model-provided URLs, device paths or media supplied by the user in an answer.
+export const inlineOptionImageSchema = z.string().max(512).refine(path => {
+  const parts = path.split('/')
+  return parts[0] === 'uploads' && parts.length > 1 && parts.every(part =>
+    !!part && !/[. ]$/.test(part) && !/[\x00-\x1f\x7f\\:*?"<>|#%]/.test(part)) && /\.(?:png|jpe?g|webp|gif)$/i.test(path)
+})
 export const inlineInputQuestionsSchema = z.array(z.object({
   content: inputTextSchema,
-  options: z.tuple([inlineOptionSchema, inlineOptionSchema]).refine(([a, b]) => a.trim() !== b.trim()),
-}).strict()).min(1).max(3)
+  options: z.array(inlineOptionSchema).min(2).max(6),
+  images: z.array(inlineOptionImageSchema).min(2).max(6).optional(),
+}).strict().refine(({ options, images }) => options.length === (images?.length ?? 2)
+  && new Set(options.map(option => option.trim())).size === options.length
+  && (!images || new Set(images).size === images.length))).min(1).max(3)
 const inlineInputAnswerSchema = z.union([
   z.object({ option: inlineOptionSchema }).strict(),
   z.object({ text: inputTextSchema, media: answerMediaSchema.optional() }).strict(),
