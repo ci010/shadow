@@ -33,7 +33,7 @@ function fixture(projectId = 'one') {
   const app = new Hono()
   const a = chat('a', projectId), b = chat('b', projectId)
   const states = new Map([a, b].map(s => [s.sessionId, s]))
-  const data = { focus: snapshot(a, b) as ProjectFocusSnapshot | undefined, records: [] as ReturnType<typeof work>[],
+  const data = { focus: snapshot(a, b) as ProjectFocusSnapshot | undefined, images: undefined as string[] | undefined, records: [] as ReturnType<typeof work>[],
     deadline: null as string | null, denied: new Set<string>(), links: new Map<string, Set<string>>(), requests: new Map<string, string>(), reads: 0 }
   // No history, model, full overview, or other Project access available.
   const sessions = { projectId, alignment: { store: {
@@ -42,6 +42,7 @@ function fixture(projectId = 'one') {
   } }, listSessions: () => [...states.values()], getSessionState: (id: string) => states.get(id),
   assertFolderAccess(id: string) { if (data.denied.has(id)) throw new Error('private') },
   inputs: { get: (sessionId: string) => data.requests.has(sessionId) ? { id: `ask-${sessionId}`, sessionId,
+    questions: data.images ? [{content:'Pick a design',images:data.images}] : undefined,
     recipient: { sessionId, kind: data.requests.get(sessionId) }, createdAt: old, deadline: data.deadline, question: 'Please decide', origin: { toolCallId: 'private' } } : null },
   } as unknown as SessionManager
   projectWorkPlugin(sessions, req => req.headers.get('authorization') === headers.authorization)(app)
@@ -136,4 +137,19 @@ test('only published user requests are projected; requests, blockers and recent 
   assert.equal(items[1].id, key(501)); assert.equal(items[2].id, key(502))
   data.requests.clear()
   assert.equal((await read()).items[0].id, key(501))
+})
+
+test('only a pending user question may carry up to three private preview references', async () => {
+  const { data, a, read } = fixture()
+  data.requests.set(a.sessionId, 'user')
+  data.images = ['uploads/a.png','uploads/b.png','uploads/c.png','uploads/d.png']
+  const result = await read()
+  assert.deepEqual(result.items[0].previews, data.images.slice(0,3))
+  assert.equal(result.items[0].markdown, 'Pick a design')
+  assert.equal(result.items[1].previews, undefined)
+  const malformed = (patch: object) => attentionBriefSchema.safeParse({ ...result, items: [{ ...result.items[0], ...patch }] }).success
+  assert.equal(malformed({ previews: ['uploads/a.png', 'https://example.org/b.png'] }), false)
+  assert.equal(malformed({ id: 'topic:untrusted', kind: 'topic' }), false)
+  data.denied.add(a.sessionId)
+  assert.equal((await read()).items.length, 0)
 })

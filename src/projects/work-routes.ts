@@ -118,7 +118,9 @@ function projectBrief(sessions: SessionManager, projectId: string): AttentionBri
     if (request?.recipient.kind !== 'user' || request.recipient.sessionId !== sessionId || request.sessionId !== sessionId
       || (request.deadline && Date.parse(request.deadline) <= Date.now())) continue
     const title = sessionTopicTitle(state).trim() || sessionId
+    const previews = request.questions?.find(q => q.images)?.images?.slice(0, 3)
     items.push(briefItem({ id: `request:${request.id}`, kind: 'request', title: title.slice(0, 160),
+      ...(previews ? { previews } : {}),
       markdown: request.questions?.map(q => q.content).join('\n\n') ?? request.question,
       at: isoTime(request.createdAt), sessionIds: [sessionId], state: 'waiting' }))
   }

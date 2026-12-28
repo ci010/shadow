@@ -1,19 +1,12 @@
 <template>
-  <main ref="paper" class="attention-page" :aria-label="t('Attention')">
-    <div class="brief-paper">
-      <header class="brief-header">
-        <div class="masthead"><div class="brief-date">{{ date }}</div><h1>{{ t('Attention brief') }}</h1></div>
-        <BriefLandscape class="landscape" />
-      </header>
+  <main class="attention-page" :aria-label="t('Attention canvas')" @keydown.esc="escape">
+    <div class="brief-paper" :class="{ inspecting: !!current }" :inert="!!current && (expanded || narrow)">
       <div class="brief-toolbar">
-        <button v-if="reading" class="quiet return" @click="leaveStory"><span class="i-lucide-arrow-left" aria-hidden="true" />{{ t('Back to brief') }}</button>
-        <nav v-show="!reading" :aria-label="t('Brief sections')">
-          <button v-for="tab in tabs" :key="tab.id" :aria-current="section === tab.id ? 'page' : undefined" @click="section = tab.id">
-            {{ tab.label }} <span v-if="tab.id" class="count">{{ tab.count }}</span>
-          </button>
-        </nav>
-        <UiSelect v-if="!reading" class="section-menu" v-model="section" :aria-label="t('Brief sections')">
-          <option v-for="tab in tabs" :key="tab.id" :value="tab.id">{{ tab.label }}{{ tab.id ? ' · ' + tab.count : '' }}</option>
+        <h1>{{ t('Attention canvas') }}</h1>
+        <span class="brief-date">{{ date }}</span>
+        <UiSelect class="section-menu" v-model="section" :aria-label="t('Filter items')">
+          <option value="">{{ t('Overview') }}</option>
+          <option v-for="{ kind, items } in groups" :key="kind" :value="kind">{{ labels[kind] }} · {{ items.length }}</option>
         </UiSelect>
         <div class="brief-controls">
           <UiSelect v-if="projects.length > 1" class="project-menu" v-model="filter" :aria-label="t('Project')">
@@ -34,91 +27,46 @@
         </div>
       </div>
       <input v-if="searching" ref="searchBox" v-model="query" type="search" :placeholder="t('Search updates')" :aria-label="t('Search updates')" @keydown.esc.prevent="toggleSearch" />
+      <div v-if="catalogError || failed.length || saveError || layoutError || detached.length || (followError && !current)" class="notices">
       <p v-if="catalogError" role="alert" class="problem">{{ t('Could not load projects.') }} <button class="quiet" @click="emit('retry')">{{ t('Retry') }}</button></p>
       <p v-for="p in failed" :key="p.id" role="alert" class="problem">{{ p.name }} · {{ t('Could not load updates.') }}
         <button class="quiet" @click="readers.get(p.id)?.refresh()">{{ t('Retry') }}</button>
       </p>
       <p v-if="saveError" role="alert" class="problem">{{ t('Preferences could not be saved on this device.') }}</p>
-      <p v-if="followError" role="alert" class="problem">{{ t('The draft could not be added. Your text is still here.') }}</p>
+      <p v-if="followError && !current" role="alert" class="problem">{{ t('The draft could not be added. Your text is still here.') }}</p>
       <div v-for="lost in detached" :key="lost.key" class="follow-form detached-draft">
         <label>{{ lost.project }} · {{ t('This item is no longer listed. Copy your draft before closing.') }}
           <textarea readonly rows="3" :value="lost.text" />
         </label>
         <button type="button" class="quiet" :disabled="sending" @click="drafts.delete(lost.key)">{{ t('Discard draft') }}</button>
       </div>
-      <p v-if="!stories.length && !detached.length && !failed.length && !catalogError" class="blank" role="status">{{ loading ? t('Loading...') : query || onlyFollowing ? t('No matching items') : groups.length ? t('Nothing new right now. You can revisit earlier items.') : t('Your recent conversations and follow-up notes will appear here.') }}</p>
-      <div v-if="stories.length" class="spread" :class="{ single: stories.length === 1 }">
-        <div v-for="(column, side) in columns" :key="side" :class="side === 0 ? 'feature' : 'dispatches'">
-          <article v-for="{item, kind, index} in column" :key="item.key" :data-entry="item.key" class="brief-item" :data-project-id="item.projectId" :class="[kind, {lead: index === 0, expanded: opened === item.key}]">
-            <div class="brief-meta">
-              <span v-if="index" class="ordinal" aria-hidden="true">{{ String(page * pageSize + index + 1).padStart(2, '0') }}</span>
-              <span v-else class="kicker">{{ labels[kind] }}</span>
-              <span class="origin">{{ item.project }}</span>
-              <span v-if="item.kind === 'work' || item.group" class="subject">{{ item.kind === 'work' ? t('Follow-up note') : item.group }}</span>
-              <time v-if="item.at" :datetime="item.at">{{ time(item.at) }}</time>
-            </div>
-            <h2><button type="button" class="brief-title" :aria-expanded="opened === item.key" @click="toggle(item)">
-              <span>{{ item.title }}</span><span :class="opened === item.key ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" aria-hidden="true" />
-            </button></h2>
-            <div v-if="opened === item.key" class="brief-body" v-html="details(item.markdown)" />
-            <p v-else-if="item.markdown" class="brief-preview">{{ preview(item.markdown) }}</p>
-            <div class="context">
-              <span class="status"><template v-if="pref(item).seen && pref(item).priorState && pref(item).priorState !== item.state">{{ status(item, pref(item).priorState) }} → </template>{{ status(item) }}</span>
-              <span v-if="item.stale">{{ t('More recent activity in chat') }}</span>
-              <span v-if="pref(item).seen && !seen(item)" class="changed">{{ t('Updated since review') }}</span>
-              <span v-if="seen(item)">{{ t('Seen') }}</span>
-            </div>
-            <div v-if="index === 0 || opened === item.key || item.kind === 'request'" class="brief-actions">
-              <button v-if="index === 0 && opened !== item.key && item.markdown" class="quiet read-on" @click="toggle(item)">{{ t('Read more') }} <span class="i-lucide-arrow-down" aria-hidden="true" /></button>
-              <button v-if="item.kind === 'automation' || item.destinations.length" type="button" class="quiet brief-open" @click="open(item)">
-                {{ item.kind === 'request' ? t('Answer in chat') : t('Open conversation') }}<span class="i-lucide-arrow-up-right" aria-hidden="true" />
-              </button>
-              <RouterLink v-if="item.workKey" class="quiet" :to="{name:'project-board',params:{projectId:item.projectId},query:{work:item.workKey}}">{{ t('Open note') }}</RouterLink>
-              <template v-if="item.kind !== 'request'">
-                <button v-if="item.destinations.length" class="quiet brief-follow" :aria-expanded="draft?.key === item.key" @click="begin(item)">{{ t('Follow up') }}</button>
-                <button v-if="opened === item.key && item.kind !== 'automation'" class="quiet" :aria-pressed="!!pref(item).following" @click="save(item, { following: !pref(item).following })">
-                  <span :class="pref(item).following ? 'i-lucide-bookmark-check' : 'i-lucide-bookmark'" aria-hidden="true" />{{ pref(item).following ? t('Following') : t('Follow') }}
-                </button>
-                <button v-if="opened === item.key && item.state !== 'blocked'" class="quiet brief-seen" @click="save(item, { seen: seen(item) ? undefined : item.version, until: undefined })">{{ seen(item) ? t('Mark as unread') : t('Mark as read') }}</button>
-                <button v-if="opened === item.key || kind === 'later'" class="quiet" @click="defer(item)">{{ kind === 'later' ? t('Show now') : t('Remind me tomorrow') }}</button>
-              </template>
-            </div>
-            <div v-if="opened === item.key && item.destinations.length > 1" class="origins">
-              <button v-for="chat in item.destinations" :key="chat.id" class="quiet" @click="open(item, chat.id)">{{ chat.title }} ↗</button>
-            </div>
-            <form v-if="opened === item.key && draft && draft.key === item.key" class="follow-form" @submit.prevent="submit(item)">
-              <UiSelect v-if="item.destinations.length > 1 || !item.destinations.some(d => d.id === draft?.session)" :disabled="sending" v-model="draft.session" :aria-label="t('Choose a conversation')">
-                <option v-if="!item.destinations.some(d => d.id === draft?.session)" disabled :value="draft.session">{{ t('Choose a conversation') }}</option>
-                <option v-for="chat in item.destinations" :key="chat.id" :value="chat.id">{{ chat.title }}</option>
-              </UiSelect>
-              <textarea v-model="draft.text" rows="3" :disabled="sending" :aria-label="t('What would you like to follow up on?')" :placeholder="t('What would you like to follow up on?')" />
-              <p v-if="item.version !== draft.version" role="alert">{{ t('This update changed. Check it before continuing.') }}
-                <button type="button" class="quiet" :disabled="sending" @click="opened = item.key; draft.version = item.version">{{ t('Review') }}</button>
-              </p>
-              <div class="form-actions">
-                <small>{{ t('Opens an editable draft. Nothing is sent automatically.') }}</small>
-                <button type="button" class="quiet" :disabled="sending" @click="closeDraft">{{ t('Cancel') }}</button>
-                <button type="submit" class="btn btn-primary" :disabled="sending || !draft.text.trim() || item.version !== draft.version || !item.destinations.some(d => d.id === draft?.session)">{{ t('Continue in chat') }}</button>
-              </div>
-            </form>
-          </article>
-        </div>
+      <p v-if="layoutError" class="problem" role="alert">{{ t('Canvas positions could not be saved.') }}</p>
       </div>
-      <footer v-if="pages > 1 && !reading" class="folio">
-        <button class="quiet previous" :disabled="page === 0" @click="turn(-1)"><span class="i-lucide-arrow-left" aria-hidden="true" /> {{ t('Previous page') }}</button>
-        <span aria-live="polite">{{ page + 1 }} / {{ pages }}</span>
-        <button class="quiet next" :disabled="page + 1 >= pages" @click="turn(1)">{{ t('Next page') }} <span class="i-lucide-arrow-right" aria-hidden="true" /></button>
-      </footer>
-      <p v-if="partial" class="coverage">{{ t('Some older or unavailable items are omitted.') }}</p>
+      <div class="canvas-shell">
+        <AttentionCanvas ref="canvas" :api-base="apiBase" :islands="islands" :selected="current?.item.key ?? ''" :anchor="anchor"
+          :active="enabled" :scope="scope" :highlight="highlight" :busy="loading" :prefs="prefs" :drafts="drafts" :label="status"
+          @select="inspect" @clear="close" @expand="item => inspect(item, true)" @step="step" />
+        <p v-if="!rows.length && !detached.length && !failed.length && !catalogError" class="blank" role="status">{{ loading ? t('Loading...') : scope ? t('No matching items') : groups.length ? t('Nothing new right now. You can revisit earlier items.') : t('Your recent conversations and follow-up notes will appear here.') }}</p>
+        <div v-if="!current && (rows.length || pendingDrafts.length || scope)" class="navigation">
+          <button v-if="pendingDrafts.length" class="draft-jump" @click="resumeDraft">{{ t('Draft') }} · {{ pendingDrafts.length }}</button>
+          <button v-if="changes.length" class="jump" @click="jump"><span class="i-lucide-scan-eye" aria-hidden="true" />{{ t('Jump to update') }} · {{ changes.length }}</button>
+          <button v-if="scope" @click="clearFilters">{{ t('Clear filters') }}</button>
+          <button v-else-if="rows.length" @click="resetLayout"><span class="i-lucide-layout-grid" aria-hidden="true" />{{ t('Restore layout') }}</button>
+        </div>
+        <p v-if="partial && !current" class="coverage">{{ t('Some older or unavailable items are omitted.') }}</p>
+      </div>
     </div>
+    <AttentionInspector v-if="current" ref="inspector" :key="current.item.key" :item="current.item" :kind="current.kind" :pref="pref(current.item)"
+      :draft="draft" :expanded="expanded" :sending="sending" :follow-error="followError" :status="status(current.item)"
+      :prior-status="pref(current.item).priorState ? status(current.item, pref(current.item).priorState) : undefined"
+      :at="current.item.at ? time(current.item.at) : ''" :class="{ fullscreen: expanded }"
+      @close="close" @expand="expand" @open="target => open(current!.item, target)" @save="patch => save(current!.item, patch)"
+      @defer="defer(current.item)" @submit="submit(current.item)" @cancel="closeDraft" @begin="begin(current.item)" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
-import { RouterLink } from 'vue-router'
-import DOMPurify from 'dompurify'
-import { createMarkdown } from '../markdown.ts'
+import { computed, nextTick, onScopeDispose, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { formatDateTime, t } from '../i18n.ts'
 import { createSnapshot } from '../project-live-state.ts'
 import { useProjectLiveState } from '../composables/useProjectLiveState.ts'
@@ -130,7 +78,9 @@ import { entriesFor, entryKey, groupEntries, loadBrief, parseChoices, preference
 import type { ProjectRecord } from '../projects.ts'
 import UiSelect from './UiSelect.vue'
 import HoverInfo from './HoverInfo.vue'
-import BriefLandscape from './BriefLandscape.vue'
+import AttentionCanvas from './AttentionCanvas.vue'
+import AttentionInspector from './AttentionInspector.vue'
+import { arrange, encodePlaces, layoutKey, parsePlaces } from '../attention-canvas.ts'
 
 const props = defineProps<{ apiBase: string; projects: ProjectRecord[]; active: boolean; catalogError?: boolean; followUp: FollowUp }>()
 const emit = defineEmits<{ retry: []; open: [projectId: string, sessionId: string, automationId?: string] }>()
@@ -144,7 +94,7 @@ const selected = computed(() => props.projects.filter(p => !filter.value || p.id
 const date = computed(() => formatDateTime(now.value, { month: 'long', day: 'numeric', weekday: 'long' }))
 function time(at: string) { return formatDateTime(at, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }
 const labels = computed(() => ({ needs: t('Needs a response'), updates: t('Recent updates'), current: t('In motion'), earlier: t('Earlier and reviewed'), later: t('Snoozed') }))
-const paper = ref<HTMLElement>(), searchBox = ref<HTMLInputElement>()
+const searchBox = ref<HTMLInputElement>()
 const searching = ref(false)
 function toggleSearch() {
   searching.value = !searching.value
@@ -152,24 +102,23 @@ function toggleSearch() {
   else query.value = ''
 }
 const section = ref<Section | ''>('')
-const start = ref(0), pageSize = ref(5)
-watch(paper, (element, _, cleanup) => {
-  if (!element) return
-  const resize = new ResizeObserver(([entry]) => {
-    if (entry?.contentRect.width) pageSize.value = entry.contentRect.width < 720 ? 3 : 5
-  })
-  resize.observe(element)
-  cleanup(() => resize.disconnect())
+const narrow = ref(false)
+const canvas = ref<InstanceType<typeof AttentionCanvas>>()
+const inspector = ref<InstanceType<typeof AttentionInspector>>()
+const expanded = ref(false)
+watch(canvas, (instance, _, cleanup) => {
+  if (!instance) return
+  const ro = new ResizeObserver(([entry]) => { if (entry?.contentRect.width) narrow.value = entry.contentRect.width < 740 })
+  ro.observe(instance.$el)
+  cleanup(() => ro.disconnect())
 })
 const prefs = reactive(new Map<string, Choice>())
 const saveError = ref(false)
 const pref = (item: Entry): Choice => prefs.get(item.key) ?? {}
-const seen = (item: Entry) => pref(item).seen === item.version
 const opened = ref('')
 const sending = ref(false), followError = ref(false)
 const drafts = reactive(new Map<string, { key: string; projectId: string; session: string; text: string; version: string }>())
-const editing = ref('')
-const draft = computed(() => drafts.get(editing.value))
+const draft = computed(() => drafts.get(opened.value))
 function openReader(id: string) {
   const base = props.apiBase
   const snapshot = createSnapshot(signal => loadBrief(base, id, signal), 350)
@@ -214,12 +163,12 @@ watch([enabled, () => props.projects.map(p => p.id)], ([active, ids], _, cleanup
   cleanup(() => clearInterval(timer))
 }, { immediate: true })
 onScopeDispose(() => { for (const reader of readers.values()) reader.dispose() })
-const entries = computed(() => selected.value.flatMap(p => {
+const entries = computed(() => props.projects.flatMap(p => {
   const reader = readers.get(p.id), value = reader?.snapshot.state.value
   if (!reader || reader.failed.value || !value) return []
   return entriesFor(p, value, reader.sessions.value ?? [], now.value, key => {
     const choice = prefs.get(key)
-    return drafts.has(key) || !!choice?.following || !!choice?.seen || (choice?.until ?? 0) > now.value
+    return !!drafts.get(key)?.text || !!choice?.following || !!choice?.seen || (choice?.until ?? 0) > now.value
   })
 }))
 // A topic can be replaced, split or aged out. Never guess a new destination
@@ -236,49 +185,111 @@ const detached = computed(() => {
 })
 const groups = computed(() => {
   const term = query.value.trim().toLocaleLowerCase()
-  const list = entries.value.filter(item => (!onlyFollowing.value || pref(item).following)
+  const list = entries.value.filter(item => (!filter.value || item.projectId === filter.value) && (!onlyFollowing.value || pref(item).following)
     && (!term || [item.title, item.markdown, item.project, item.group].some(value => value?.toLocaleLowerCase().includes(term))))
   const ranked = groupEntries(list, prefs, now.value)
   return sections.flatMap(kind => { const items = ranked.get(kind)!; return items.length ? [{ kind, items }] : [] })
 })
-const tabs = computed(() => [
-  { id: '' as const, label: t('Overview'), count: 0 },
-  ...groups.value.map(({ kind, items }) => ({ id: kind, label: labels.value[kind], count: items.length })),
-])
-const edition = computed(() => {
-  const all = onlyFollowing.value || !!query.value.trim()
-  const included = groups.value.filter(({ kind }) => section.value ? kind === section.value : all || (kind !== 'earlier' && kind !== 'later'))
-  // Give each active section space on page one, preserving the order within it.
-  const rows = included.map(({ kind, items }) => items.map(item => ({ item, kind })))
-  return [...rows.flatMap(group => group.slice(0, 1)), ...rows.flatMap(group => group.slice(1))]
+const scope = computed(() => filter.value || section.value || query.value.trim() || onlyFollowing.value
+  ? JSON.stringify([filter.value, section.value, query.value.trim(), onlyFollowing.value]) : '')
+const rows = computed(() => groups.value.filter(({kind}) => section.value ? kind === section.value :
+  query.value.trim() || onlyFollowing.value || (kind !== 'earlier' && kind !== 'later'))
+  .flatMap(({kind, items}) => items.map(item => ({item, kind}))))
+const current = computed(() => opened.value ? rows.value.find(row => row.item.key === opened.value) : undefined)
+const changes = computed(() => rows.value.filter(({ item, kind }) => kind === 'needs' || kind === 'updates' || item.stale))
+const cursor = ref(''), highlight = ref('')
+const anchor = computed(() => rows.value.find(row => row.item.key === cursor.value)?.item.key ?? rows.value[0]?.item.key)
+const layoutError = ref(false), key = layoutKey(props.apiBase)
+const places = shallowRef(parsePlaces(null))
+let saved = ''
+try { saved = localStorage.getItem(key) ?? ''; places.value = parsePlaces(saved || null) } catch { layoutError.value = true }
+const pendingDrafts = computed(() => entries.value.filter(item => drafts.get(item.key)?.text))
+function resumeDraft() {
+  const list = pendingDrafts.value
+  const row = list[(list.findIndex(r => r.key === cursor.value) + 1) % list.length]
+  if (!row) return
+  clearFilters()
+  void nextTick(() => {
+    const kind = groups.value.find(group => group.items.some(i => i.key === row.key))?.kind
+    if (kind === 'earlier' || kind === 'later') section.value = kind
+    void nextTick(() => inspect(row))
+  })
+}
+const layout = computed(() => {
+  if (scope.value) return arrange(rows.value, parsePlaces(null))
+  const unavailable = new Set(props.projects.filter(p => {
+    const r = readers.get(p.id)
+    return !r?.sessions.value || r.failed.value || !r.snapshot.state.value
+  }).map(p => p.id))
+  const visible = new Set(rows.value.map(r => r.item.key))
+  const reserve = new Set(entries.value.filter(i => !visible.has(i.key)).map(i => i.key))
+  if (unavailable.size) for (const key of places.value.cards.keys()) {
+    if (unavailable.has(JSON.parse(key)[0])) reserve.add(key)
+  }
+  return arrange(rows.value, places.value, reserve)
 })
-const pages = computed(() => Math.ceil(edition.value.length / pageSize.value))
-const page = computed(() => Math.max(0, Math.min(pages.value - 1, Math.floor(start.value / pageSize.value))))
-const reading = computed(() => opened.value ? edition.value.find(row => row.item.key === opened.value) : undefined)
-const stories = computed(() => {
-  if (reading.value) return [{ ...reading.value, index: 0 }]
-  const offset = page.value * pageSize.value
-  return edition.value.slice(offset, offset + pageSize.value).map((row, index) => ({ ...row, index }))
-})
-const columns = computed(() => {
-  const split = stories.value.length >= 4 ? 2 : 1
-  return [stories.value.slice(0, split), stories.value.slice(split)].filter(column => column.length)
-})
-watch([filter, onlyFollowing, query], () => { opened.value = ''; section.value = ''; start.value = 0 })
-watch(section, () => { opened.value = ''; start.value = 0 })
+const islands = computed(() => layout.value.islands)
+// A temporary search, an inactive tab, or a failed Project must not discard a
+// position. Preserve unavailable Projects until their next complete snapshot.
+watch([layout, enabled, scope, loading], ([value, active, filtered, busy]) => {
+  if (!active || filtered || busy || !value.islands.length) return
+  const next = value.places
+  const encoded = encodePlaces(next)
+  if (saved === encoded) return
+  saved = encoded
+  places.value = next
+  try { localStorage.setItem(key, saved) } catch { layoutError.value = true }
+}, {flush:'post'})
+function resetLayout() {
+  places.value = parsePlaces(null); saved = ''; cursor.value = ''; highlight.value = ''
+  void nextTick(() => canvas.value?.home())
+}
+function clearFilters() { filter.value = ''; section.value = ''; query.value = ''; onlyFollowing.value = false; searching.value = false }
+watch([filter, onlyFollowing, query], () => { section.value = '' })
+watch(scope, () => { cursor.value = ''; highlight.value = ''; close() })
 watch(groups, groups => {
-  if (!enabled.value || loading.value) return
-  if (section.value && !groups.some(group => group.kind === section.value)) section.value = ''
+  if (enabled.value && !loading.value && section.value && !groups.some(group => group.kind === section.value)) section.value = ''
 })
-function turn(delta: number) {
-  start.value = (page.value + delta) * pageSize.value
-  opened.value = ''
-  paper.value?.scrollTo({ top: 0 })
+function jump() {
+  const list = changes.value
+  const row = list[(list.findIndex(row => row.item.key === cursor.value) + 1) % list.length]
+  if (row) { highlight.value = cursor.value = row.item.key; canvas.value?.focusItem(cursor.value) }
+}
+function step(delta: number) {
+  const list = rows.value
+  const index = list.findIndex(r => r.item.key === (current.value?.item.key ?? anchor.value))
+  const row = list[(index + delta + list.length) % list.length]
+  if (row) inspect(row.item)
+}
+function close() {
+  highlight.value = ''
+  const previous = opened.value
+  opened.value = ''; expanded.value = false; followError.value = false
+  if (previous && !drafts.get(previous)?.text) drafts.delete(previous)
+  if (previous) void nextTick(() => canvas.value?.restoreFocus(previous))
+}
+function expand() { expanded.value = !expanded.value; void nextTick(() => inspector.value?.focus()) }
+function escape(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !enabled.value) return
+  if (current.value) { if (expanded.value) expand(); else close() }
+  else if (searching.value) toggleSearch()
+  else return
+  event.preventDefault(); event.stopPropagation()
+}
+function inspect(item: Entry, full = false) {
+  if (sending.value || !enabled.value || !rows.value.some(row => row.item.key === item.key)) return
+  if (opened.value && opened.value !== item.key && !draft.value?.text) drafts.delete(opened.value)
+  highlight.value = ''
+  opened.value = cursor.value = item.key
+  expanded.value = full; followError.value = false
+  if (item.kind !== 'request' && item.destinations.length && !drafts.has(item.key)) begin(item, false)
+  void nextTick(() => inspector.value?.focus())
 }
 function save(item: Entry, patch: Choice) {
   const value = { ...pref(item), ...patch }
   if ('seen' in patch) value.priorState = patch.seen ? item.state : undefined
   prefs.set(item.key, value)
+  if (!rows.value.some(row => row.item.key === item.key)) close()
   try {
     const key = preferenceKey(props.apiBase, item.projectId)
     const records = parseChoices(localStorage.getItem(key))
@@ -291,38 +302,15 @@ function defer(item: Entry) {
   const tomorrow = new Date(); tomorrow.setHours(24, 0, 0, 0)
   save(item, { until: (pref(item).until ?? 0) > now.value ? undefined : tomorrow.getTime(), seen: undefined })
 }
-function leaveStory() {
-  const key = opened.value
-  const index = edition.value.findIndex(row => row.item.key === key)
-  if (index >= 0) start.value = index
-  opened.value = ''
-  void nextTick(() => {
-    const article = [...paper.value?.querySelectorAll<HTMLElement>('.brief-item') ?? []].find(el => el.dataset.entry === key)
-    article?.querySelector<HTMLButtonElement>('.brief-title')?.focus()
-  })
-}
-function toggle(item: Entry) {
-  if (opened.value === item.key) return leaveStory()
-  opened.value = item.key
-  paper.value?.scrollTo({ top: 0 })
-  void nextTick(() => paper.value?.querySelector<HTMLButtonElement>('.expanded .brief-title')?.focus({ preventScroll: true }))
-}
 function open(item: Entry, target = item.destinations[0]?.id ?? item.sessionIds[0]) {
   if (!enabled.value || !entries.value.some(e => e.key === item.key && e.version === item.version && e.sessionIds.includes(target))) return
   emit('open', item.projectId, target, item.jobId)
 }
-function closeDraft() { drafts.delete(editing.value); editing.value = ''; followError.value = false }
-function begin(item: Entry) {
-  if (sending.value) return
-  if (editing.value === item.key && opened.value === item.key) { editing.value = ''; return }
-  const saved = drafts.get(item.key)
-  const session = saved ? saved.session : item.destinations[0]?.id
-  if (!session) return
-  if (opened.value !== item.key) toggle(item)
-  editing.value = item.key
-  followError.value = false
-  if (!saved) drafts.set(item.key, { key: item.key, projectId: item.projectId, text: '', session, version: item.version })
-  void nextTick(() => paper.value?.querySelector<HTMLTextAreaElement>('form.follow-form textarea')?.focus())
+function closeDraft() { drafts.delete(opened.value); followError.value = false }
+function begin(item: Entry, focus = true) {
+  if (sending.value || !item.destinations[0] || item.kind === 'request') return
+  if (!drafts.has(item.key)) drafts.set(item.key, { key:item.key, projectId:item.projectId, text:'', session:item.destinations[0].id, version:item.version })
+  if (focus) void nextTick(() => inspector.value?.focusDraft())
 }
 async function submit(item: Entry) {
   const input = draft.value
@@ -351,122 +339,65 @@ function status(item: Entry, state = item.state) {
   if (state === 'planned' || state === 'pending') return t('Planned')
   return state === 'in_progress' ? t('In progress') : t('Unknown')
 }
-const markdown = createMarkdown({ html: false, math: false, breaks: true })
-// Summaries are untrusted display material. No links, media, embedded apps or tool actions.
-markdown.renderer.rules.image = () => ''
-function details(body: string) {
-  return DOMPurify.sanitize(markdown.render(body), { ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'ul', 'ol', 'li', 'code', 'pre', 'blockquote', 'h1', 'h2', 'h3', 'del'], ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false })
-}
-function preview(body: string) {
-  const text = DOMPurify.sanitize(markdown.render(body), { RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['p', 'br', 'li', 'h1', 'h2', 'h3'] })
-  for (const node of text.querySelectorAll('p,br,li,h1,h2,h3')) node.after(' ')
-  return text.textContent?.replace(/\s+/g, ' ').trim()
-}
 </script>
 
 <style scoped>
-.attention-page { flex: 1; width: 100%; min-width: 0; height: 100%; min-height: 0; overflow: auto; container: brief / inline-size; background: var(--c-bg-card); color: var(--c-text); }
-.brief-paper { width: min(100%, 1160px); margin-inline: auto; padding: 20px clamp(28px, 5cqi, 64px) max(24px, env(safe-area-inset-bottom)); box-sizing: border-box; overflow-wrap: anywhere; }
-h1, h2, p { margin: 0; }
-button, a { font: inherit; color: inherit; background: none; cursor: pointer; border: 0; padding: 0; text-align: start; }
-button:disabled { opacity: .45; cursor: default; }
-button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
-.brief-header, .brief-toolbar, nav, .brief-controls, .brief-meta, .brief-title, .context, .brief-actions, .origins, .form-actions, .quiet, .folio { display: flex; align-items: center; min-width: 0; }
-.brief-header { align-items: flex-end; justify-content: space-between; border-bottom: 2px solid var(--c-text); }
-.landscape { width: 54%; max-width: 550px; }
-.masthead { padding-block: 10px 16px; }
-.brief-date { font-size: 13px; font-weight: 500; color: var(--c-text-secondary); margin-bottom: 5px; }
-h1 { font-weight: 650; font-size: clamp(28px, 3.6cqi, 38px); line-height: 1.2; letter-spacing: -.035em; }
-.brief-toolbar { justify-content: space-between; gap: 12px; min-height: 48px; border-bottom: 1px solid var(--c-border); font-size: 13px; }
-nav { gap: clamp(12px, 1.7cqi, 20px); flex-wrap: wrap; row-gap: 0; }
-nav button { padding: 12px 0; color: var(--c-text-secondary); white-space: nowrap; }
-nav button[aria-current] { color: var(--c-text); font-weight: 600; box-shadow: inset 0 -2px var(--c-primary); }
-.count { font-size: 11px; margin-left: 2px; font-variant-numeric: tabular-nums; }
-.brief-toolbar .ui-select { background: none; padding: 0 5px; border: 0; font-size: 13px; min-width: 0; color: var(--c-text); }
-.brief-toolbar .section-menu { display: none; }
-.brief-controls { flex: none; color: var(--c-text-secondary); gap: 2px; }
-.project-menu { max-width: 14cqi; margin-right: 6px; }
-.brief-controls button { display: grid; place-items: center; width: 34px; height: 34px; min-height: 0; font-size: 16px; }
-.brief-controls button:hover, .quiet:hover, .brief-toolbar .ui-select:hover { background: var(--c-bg-muted); }
-.brief-controls button[aria-pressed=true], .brief-controls button[aria-expanded=true] { background: var(--c-selection-bg); color: var(--c-primary); }
-input { width: 100%; padding: 12px; background: var(--c-bg-input); border: 1px solid var(--c-border); color: var(--c-text); margin-top: 12px; font-size: 15px; }
-.spread { --gutter: clamp(21px, 3.1cqi, 36px); display: grid; grid-template-columns: minmax(0, 1.56fr) minmax(0, 1fr); margin: clamp(22px, 3cqi, 36px) 0; }
-.spread.single { display: block; max-width: 68ch; margin-inline: auto; }
-.feature:not(:only-child) { padding-right: var(--gutter); }
-.dispatches { border-left: 1px solid var(--c-border); padding-left: var(--gutter); }
-.brief-item + .brief-item { border-top: 1px solid var(--c-border); margin-top: 18px; padding-top: 18px; }
-.feature .brief-item + .brief-item { margin-top: 24px; padding-top: 22px; }
-.brief-meta, .context, small, .coverage, .folio { font-size: 12px; line-height: 1.5; color: var(--c-text-secondary); }
-.brief-meta { gap: 9px; }
-.origin, .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.origin { color: var(--c-text-body); font-weight: 500; }
-.subject { padding-left: 8px; border-left: 1px solid var(--c-border); }
-time { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.kicker, .ordinal { color: var(--c-primary); font-weight: 600; flex-shrink: 0; }
-.kicker { display: flex; align-items: center; gap: 8px; }
-.kicker::before { content: ''; width: 21px; height: 3px; background: currentColor; }
-.ordinal, .folio > span { font: 500 13px/1.3 var(--font-mono); }
-.brief-title { width: 100%; justify-content: space-between; gap: 8px; margin-block: 6px; font-weight: 600; font-size: 18px; line-height: 1.42; letter-spacing: -.012em; }
-.feature .brief-title { font-size: 21px; }
-.lead .brief-title { font-size: clamp(26px, 3.1cqi, 34px); margin-block: 12px 14px; line-height: 1.31; letter-spacing: -.025em; text-wrap: balance; }
-.expanded .brief-title { text-wrap: pretty; }
-.brief-title > :last-child { color: var(--c-text-secondary); flex-shrink: 0; font-size: 14px; }
-.brief-title:hover, nav button:hover, .changed, .quiet[aria-pressed=true] { color: var(--c-primary); }
-.brief-preview, .brief-body { color: var(--c-text-body); font-size: 14px; line-height: 1.65; max-width: 65ch; }
-.brief-preview, .brief-item:not(.expanded) .brief-title > :first-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.lead:not(.expanded) .brief-title > :first-child { -webkit-line-clamp: 3; }
-.lead .brief-preview, .brief-body { font-size: 16px; line-height: 1.8; -webkit-line-clamp: 6; }
-.brief-body :deep(p) { margin-block: .5em; }
-.brief-body :deep(:is(h1,h2,h3)) { font-size: 1.05em; }
-.brief-body :deep(pre) { white-space: pre-wrap; }
-.brief-body :deep(:is(ul,ol)) { padding-left: 1.5em; }
-.context { flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; }
-.needs :is(.status, .kicker, .ordinal) { color: var(--c-warn); font-weight: 600; }
-.brief-actions, .form-actions, .origins { flex-wrap: wrap; gap: 2px 5px; }
-.quiet { color: var(--c-text-secondary); text-decoration: none; font-size: 13px; line-height: 1.45; padding: 5px 7px; min-height: 32px; gap: 5px; }
-.brief-actions, .origins { margin: 7px 0 0 -7px; }
-.brief-open, .brief-follow, .next { color: var(--c-primary); font-weight: 500; }
-.read-on { color: var(--c-text); }
-.folio { justify-content: space-between; border-top: 1px solid var(--c-text); padding-top: 9px; }
-.follow-form { margin-block: 12px 6px; display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
-textarea { resize: vertical; width: 100%; box-sizing: border-box; min-height: 75px; padding: 12px; font: inherit; font-size: 14px; color: var(--c-text); background: var(--c-bg-input); border: 1px solid var(--c-control-border, var(--c-border)); }
-.form-actions { justify-content: flex-end; }
-.form-actions small { flex: 1 1 190px; }
-.form-actions .btn-primary { font-size: 13px; padding: 7px 10px; color: var(--c-text-on-primary); background: var(--c-primary); }
-.problem, .blank, .coverage { margin-top: 16px; }
-.problem, .follow-form p { font-size: 13px; color: var(--c-error); }
-.problem .quiet { display: inline-flex; }
-.blank { color: var(--c-text-secondary); }
-@container brief (max-width: 960px) {
-  nav { display: none; }
-  .brief-toolbar .section-menu { display: inline-flex; max-width: 33%; font-weight: 600; }
-  .project-menu { max-width: 26cqi; }
+.attention-page { flex:1; height:100%; width:100%; min-width:0; min-height:0; overflow:hidden; position:relative; container:attention / inline-size; background:var(--c-bg-card); color:var(--c-text); }
+.brief-paper { display:flex; flex-direction:column; min-height:0; height:100%; }
+.canvas-shell { flex:1; min-height:0; min-width:0; position:relative; isolation:isolate; }
+.attention-page > .attention-inspector { position:absolute; top:0; right:0; z-index:9; border-left:1px solid var(--c-border); box-shadow:-4px 0 16px var(--c-shadow-softer); }
+.attention-page > .attention-inspector.fullscreen { width:100%; border-left:none; }
+.brief-toolbar, .brief-controls, .navigation, button { display:flex; align-items:center; gap:8px; min-width:0; }
+.brief-toolbar { min-height:53px; padding:0 16px 0 21px; gap:14px; border-bottom:1px solid var(--c-border); }
+h1 { font-size:16px; font-weight:600; white-space:nowrap; margin:0; }
+.inspecting .brief-toolbar { margin-right:340px; }
+.inspecting .brief-date { display:none; }
+.inspecting .brief-controls { flex-shrink:0; }
+.inspecting .notices, .inspecting > input { margin-right:340px; }
+.brief-date { font-size:13px; white-space:nowrap; color:var(--c-text-secondary); }
+.section-menu { margin-left:auto; max-width:24%; }
+.project-menu { max-width:18cqi; }
+.brief-toolbar .ui-select { border:0; min-width:0; padding:0 6px; background:none; color:var(--c-text); font-size:13px; }
+.brief-toolbar .ui-select:hover, button:hover { background:var(--c-bg-muted); }
+.brief-controls { gap:2px; }
+.brief-controls button { display:grid; place-items:center; font-size:17px; width:34px; height:34px; min-height:0; padding:0; border:0; }
+button { font:inherit; cursor:pointer; color:var(--c-text-secondary); padding:5px 9px; border:none; background:transparent; border-radius:0; }
+button[aria-pressed=true], button[aria-expanded=true] { background:var(--c-selection-bg); color:var(--c-primary); }
+button:focus-visible, input:focus-visible { outline:2px solid var(--c-primary); outline-offset:-2px; }
+button:disabled { cursor:default; opacity:.6; }
+input { background:var(--c-bg-input); border:none; color:var(--c-text); font:inherit; font-size:15px; border-bottom:1px solid var(--c-border); padding:10px 20px; }
+.notices { max-height:32%; overflow:auto; flex:none; padding:6px 20px; font-size:13px; line-height:1.6; border-bottom:1px solid var(--c-border); overflow-wrap:anywhere; }
+.notices p, .blank, .coverage { margin:0; }
+.problem { color:var(--c-error); }
+.notices button { display:inline-flex; color:var(--c-primary); }
+.detached-draft textarea { display:block; width:100%; background:var(--c-bg-input); color:var(--c-text); font:inherit; border:1px solid var(--c-border); }
+.blank { position:absolute; top:40%; left:10%; width:80%; text-align:center; color:var(--c-text-secondary); font-size:14px; pointer-events:none; }
+.navigation { position:absolute; bottom:27px; left:18px; font-size:13px; gap:6px; }
+.navigation button { background:var(--c-bg-card); border:1px solid var(--c-border); min-height:36px; }
+.navigation button:hover { background:var(--c-bg-muted); }
+.jump { color:var(--c-primary); }
+.coverage { position:absolute; bottom:4px; right:12px; max-width:95%; color:var(--c-text-secondary); font-size:12px; background:var(--c-bg-soft); pointer-events:none; }
+@container attention (width < 1160px) {
+  .inspecting h1 { display:none; }
+  .inspecting .section-menu { margin-left:0; max-width:34%; }
+  .inspecting .brief-toolbar { justify-content:space-between; }
+  .navigation { top:5px; left:10px; bottom:auto; font-size:12px; }
+  .navigation button { min-height:32px; }
+  .navigation { max-width:calc(100% - 20px); flex-wrap:wrap; gap:3px; }
+  .coverage { top:3px; right:8px; bottom:auto; max-width:37%; text-align:right; }
 }
-@container brief (width < 720px) {
-  .brief-paper { padding: 12px 18px max(10px, env(safe-area-inset-bottom)); }
-  .masthead { padding-block: 6px 10px; }
-  h1 { font-size: 24px; }
-  .brief-date { font-size: 12px; }
-  .landscape { width: 48%; }
-  .brief-toolbar { gap: 4px; }
-  .brief-controls { flex: 0 1 auto; gap: 0; }
-  .project-menu { margin-right: 0; max-width: 29cqi; }
-  .return { flex-shrink: 0; padding-inline: 0; }
-  .brief-controls button { width: 44px; height: 44px; }
-  .spread { display: block; margin-block: 14px; }
-  .brief-actions { margin-top: 2px; }
-  .context { margin-top: 5px; }
-  .folio { padding-top: 3px; }
-  .feature:not(:only-child) { padding-right: 0; }
-  .dispatches { border: none; padding: 0; }
-  .dispatches .brief-item { border-top: 1px solid var(--c-border); padding-top: 10px; margin-top: 10px; }
-  .lead .brief-title { font-size: 23px; margin-block: 7px; }
-  .lead .brief-preview { font-size: 15px; line-height: 1.68; -webkit-line-clamp: 4; }
-  .brief-preview { -webkit-line-clamp: 1; }
-  .brief-title, .quiet, .form-actions .btn-primary { min-height: 44px; }
-  .brief-title { margin: 0; }
-  textarea, input { font-size: 16px; }
-  .brief-meta { gap: 6px; }
+@container attention (width < 740px) {
+  .attention-page > .attention-inspector { width:100%; border-left:0; }
+  h1, .brief-date { display:none; }
+  .inspecting .brief-toolbar, .inspecting .notices, .inspecting > input { margin-right:0; }
+  .brief-toolbar { gap:2px; justify-content:space-between; padding-inline:8px; }
+  .section-menu { max-width:35%; margin-left:0; }
+  .project-menu { max-width:30cqi; }
+  .brief-controls { gap:0; }
+  .brief-controls button, .navigation button, .notices button { min-height:44px; }
+  .brief-controls button { width:44px; }
+  input { font-size:16px; }
+  .coverage { left:12px; right:auto; top:55px; max-width:90%; text-align:left; }
 }
-@media (pointer: coarse) { button, .quiet, .brief-controls button { min-width: 44px; min-height: 44px; } }
+@media (pointer:coarse) { .brief-controls button { min-height:44px; width:44px; } }
 </style>

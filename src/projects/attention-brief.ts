@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { inlineOptionImageSchema } from '../sessions/input-request.ts'
 import { workKeySchema } from '../initiatives/work-key.ts'
 
 export const briefItemLimit = 200
@@ -18,9 +19,11 @@ const briefItemSchema = z.object({
   workKey: workKeySchema.optional(),
   group: z.string().min(1).max(120).optional(),
   stale: z.boolean().optional(),
+  previews: z.array(inlineOptionImageSchema).min(2).max(3).optional(),
 }).strict().refine(item => item.id.startsWith(`${item.kind}:`) && item.id.length > item.kind.length + 1
   && new Set(item.sessionIds).size === item.sessionIds.length
   && (item.kind === 'work' ? item.workKey === item.id : item.sessionIds.length > 0)
+  && (!item.previews || (item.kind === 'request' && item.sessionIds.length === 1))
   && (item.kind !== 'request' || item.state === 'waiting'))
 
 export const attentionBriefSchema = z.object({

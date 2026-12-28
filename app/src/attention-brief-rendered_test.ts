@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const sessionId = 'web:chat-shared'
 const at = new Date().toISOString()
-const projects = ['a', 'b', 'c'].map(id => ({ id, name: `Project ${id.toUpperCase()}`, createdAt: at }))
+const projects = ['a', 'b', 'c'].map(id => ({ id, name: ({a:'Shadow', b:'旅行手记', c:'Studio'})[id] ?? id, createdAt: at }))
 
 // Project C returns a structurally valid brief for a different project.
 function brief(id: string) {
@@ -55,22 +55,28 @@ const fixture = `
   const fetchOriginal = window.fetch.bind(window)
   window.fetch=async (...args)=>{
     const response=await fetchOriginal(...args)
+    if(window.changeBrief==='pictures' && response.url.endsWith('/api/work/briefing')){
+      const projectId=response.url.split('/projects/')[1].split('/')[0]
+      const items=projectId==='a'?[{...(await response.json()).items[0], id:'request:choice',kind:'request',state:'waiting',title:'选择关注界面',markdown:'哪一种更适合你？',previews:['uploads/a.png','uploads/b.png']}]:[]
+      return Response.json({projectId,items,partial:false})
+    }
     if(window.changeBrief==='edition' && response.url.endsWith('/api/work/briefing')){
       const projectId = response.url.split('/projects/')[1].split('/')[0]
       if(projectId==='c')return Response.json({projectId,items:[],partial:false})
       const first=(await response.json()).items[0]
       const articles=projectId==='a'?[
-        ['海边的旧仓库，如何变成一座图书馆？','改造方案保留了原来的木屋架和南侧高窗。午后的阳光从屋顶落到阅览桌上，靠海的一侧留给儿童阅读区。新的平面图里，入口到书架之间的台阶已经改成缓坡。下一次现场踏勘，需要确认轮椅能否在转角处顺利通过。','completed'],
-        ['为周末的读书会留一扇门','闭馆后，社区可以从东侧小门进入活动室，不必开放整个阅览区。','in_progress'],
-        ['雨天的屋顶会有多响？','两种隔音材料的样品已经送到，等下一场雨再比较。','in_progress'],
-        ['样书清单和借阅规则','第一批书单以海洋和沿岸生活为主题。','in_progress']
+        ['多图发送失败，怎么重试？','三张图片中有一张上传失败。建议保留已上传的两张、原顺序和配文，只重传失败的那一张。第二次上传仍然失败，要保留整条草稿，还是允许跳过这张图？','blocked'],
+        ['关闭按钮不再被遮挡','预览页已调整顶部安全距离，等你在手机上确认效果。','completed'],
+        ['别忘了弱网测试','断网再恢复，确认重试不会发出两份。','in_progress'],
+        ['按住说话，松开发送','桌面快捷键已经接通，手机端还需要验证误触。','in_progress']
       ]:[
         ['第一卷胶片里的冬日海岸','从清晨的码头到傍晚的鱼市，选出了六张照片作为开篇。','reported_complete'],
         ['声音地图：记录潮水退去的时刻','码头和防波堤的两段录音已经标注了潮位，仍缺少夜间的样本。','in_progress'],
         ['给照片配上手写地名','试印时对照两种纸张，看看细小的笔画能否保留。','in_progress']
       ]
       return Response.json({projectId,partial:false,items:articles.map(([title,markdown,state],index)=>({
-        ...first,id:'topic:story'+index,title,markdown,state,group:projectId==='a'?'社区图书馆':'摄影手记'
+        ...first,id:'topic:story'+index,title,markdown,state,group:projectId==='a'?['移动端','图片预览','弱网测试','语音输入'][index]:'摄影手记',
+        ...(projectId==='a' && (index===0 || index===2) ? {kind:'work', id:'work:00000000-0000-0000-0000-00000000000'+index,workKey:'work:00000000-0000-0000-0000-00000000000'+index,sessionIds:index===0?[...first.sessionIds,'web:chat-weak']:['web:chat-weak']} : {})
       }))})
     }
     if(!window.changeBrief || !response.url.endsWith('/projects/b/api/work/briefing'))return response
@@ -87,10 +93,9 @@ const fixture = `
   app.mount('#app')
   window.visible=selector=>Array.from(document.querySelectorAll(selector)).find(el=>el.checkVisibility())
   window.card=id=>visible('.attention-page article.brief-item[data-project-id="'+id+'"]')
-  window.seenControl=id=>{
-    const button=card(id)?.querySelector('.brief-seen')
-    return button ? JSON.stringify([button.disabled,button.ariaPressed,button.textContent.trim(),button.className,button.ariaLabel]) : null
-  }
+  window.panel=()=>visible('.attention-inspector')
+  window.seenControl=()=>panel()?.querySelector('.brief-seen')?.textContent.trim()
+  window.frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))
 `
 
 test('Attention aggregates scoped briefs and returns to the owning conversation without sending', {
@@ -128,8 +133,17 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
           const history = [{ role: 'assistant', timestamp: at, content: `Original conversation ${id}` }]
           if (path === '/api/projects') return json({ projects })
           if (path.endsWith('/api/work/briefing')) return json(brief(id))
+          if (path.endsWith('/api/media')) {
+            assert.equal(id, 'a')
+            assert.equal(url.searchParams.get('sessionId'), sessionId)
+            assert.ok(!url.searchParams.has('chatId'))
+            res.setHeader('Content-Type','image/png')
+            res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=', 'base64'))
+            return
+          }
           if (path.endsWith('/api/sessions/summary')) return json({ nodes: [], sessions: id === 'c' ? [] : [
-            { projectId: id, sessionId, title: `Chat ${id}`, mode: 'session', lastActivityAt: at, lastUserMessageAt: at },
+            { projectId: id, sessionId, title: id === 'a' ? '移动端图片上传笔记' : '相册排版', mode: 'session', lastActivityAt: at, lastUserMessageAt: at },
+            ...(id === 'a' ? [{projectId:id,sessionId:'web:chat-weak',title:'弱网环境下的附件测试',mode:'session',lastActivityAt:at}] : []),
           ] })
           if (path.endsWith('/api/chat/session')) return json({
             revision: id.repeat(64), historyRevision: id.repeat(64),
@@ -182,31 +196,30 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       await wait('routes.at(-1)[0]==="attention" && card("a") && card("b")')
       for(const id of ['a','b'])assert.equal(await run('card("'+id+'").querySelector(".brief-title").textContent.includes("Release '+id+'")'),true)
       await run('card("a").querySelector(".brief-title").click()')
-      await wait('card("a").innerText.includes("Progress a") && seenControl("a")')
-      const before=await run('[seenControl("a"),seenControl("b")]')
+      await wait('panel()?.innerText.includes("Progress a") && seenControl()')
+      const before=await run('seenControl()')
       await capture('detail')
-      await run('card("a").querySelector(".brief-seen").click()')
-      await wait('seenControl("a")!=='+JSON.stringify(before[0]))
-      assert.equal(await run('seenControl("b")'),before[1],'marking A read also changed B')
+      await run('panel().querySelector(".brief-seen").click()')
+      await wait('!panel() && card("b")')
       assert.equal(await run('card("b").innerText.includes("Progress a")'),false)
       await run('card("b").querySelector(".brief-title").click()')
-      await wait('card("b").innerText.includes("Progress b") && card("b").querySelector(".brief-open")')
-      assert.equal(await run('seenControl("b")'),before[0],'B should still offer the same unread action as A originally did')
+      await wait('panel()?.innerText.includes("Progress b") && panel().querySelector(".brief-open")')
+      assert.equal(await run('seenControl()'),before,'marking A read must not mark B read')
       win.setContentSize(390,844)
-      await wait('innerWidth===390 && card("b")')
-      await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+      await wait('innerWidth===390 && panel()')
+      await run('frames()')
       await capture('narrow-detail')
       assert.equal(await run('visible(".attention-page").textContent.includes("Wrong project") || !!card("c")'),false)
-      assert.equal(await run('[document.documentElement,visible(".attention-page"),card("b")].every(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth+1)'),true,'mobile overflow')
-      await run('window.routes.length=0;card("b").querySelector(".brief-open").click()')
+      assert.equal(await run('[document.documentElement,visible(".attention-page"),panel()].every(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth+1)'),true,'mobile overflow')
+      await run('window.routes.length=0;panel().querySelector(".brief-open").click()')
       await wait('routes.at(-1)?.[0]==="chat" && document.body.innerText.includes("Original conversation b")')
       assert.deepEqual(await run('routes.at(-1)'),['chat','b',${JSON.stringify(sessionId)}])
       assert.equal(await run('routes.some(([name,id])=>name==="chat" && id!=="b") || document.body.innerText.includes("Original conversation a")'),false)
       win.setContentSize(1280,850)
       await wait('visible("button.attention-entry")')
       await run('visible("button.attention-entry").click()')
-      await wait('card("b") && card("b").querySelector(".brief-follow")')
-      await run('card("b").querySelector(".brief-follow").click()')
+      await wait('card("b")')
+      await run('card("b").querySelector(".brief-title").click()')
       await wait('visible(".follow-form textarea")')
       await run('const box=visible(".follow-form textarea");box.value="Verify beta on my phone";box.dispatchEvent(new Event("input",{bubbles:true}))')
       await run('window.changeBrief="removed";visible(".follow-form button[type=submit]").click()')
@@ -214,9 +227,9 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       assert.equal(await run('routes.at(-1)[0]'),'attention')
       await run('window.changeBrief="updated";visible(".brief-controls button.btn").click()')
       await wait('visible(".follow-form p[role=alert]") && card("b").innerText.includes("Changed release")')
-      await run('card("b").querySelector(".brief-follow").click()')
+      await run('panel().querySelector(".inspector-close").click()')
       await wait('!visible(".follow-form textarea")')
-      await run('card("b").querySelector(".brief-follow").click()')
+      await run('card("b").querySelector(".brief-title").click()')
       await wait('visible(".follow-form button[type=submit]")?.disabled && visible(".follow-form textarea").value==="Verify beta on my phone"')
       await run('visible(".follow-form p[role=alert] button").click()')
       await wait('!visible(".follow-form button[type=submit]").disabled')
@@ -225,32 +238,77 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       assert.deepEqual(await run('routes.at(-1)'),['chat','b',${JSON.stringify(sessionId)}])
       assert.equal(await run('location.href.includes("Verify")'),false)
       await run('window.chinese();window.changeBrief="edition";visible("button.attention-entry").click()')
-      await wait('card("a") && card("a").innerText.includes("图书馆") && visible(".folio .next") && !visible(".brief-controls button.btn").disabled')
+      await wait('card("a") && !visible(".brief-controls button.btn").disabled && !panel()')
+      await run('frames()')
       const count='document.querySelectorAll(".attention-page .brief-item").length'
-      await wait(count+'===5')
-      assert.equal(await run('visible(".dispatches").getBoundingClientRect().left >= visible(".feature").getBoundingClientRect().right-1'),true)
+      await wait(count+'>=3')
       await capture('desktop')
-      await run('document.documentElement.classList.remove("dark");new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+      const addresses='localStorage.getItem("shadow:attention-layout:1:"+location.origin)'
+      const saved=await run(addresses)
+      assert.ok(saved && !saved.includes('弱网环境'), 'store positions, not chat excerpts')
+      await run('visible(".navigation .jump").click();frames()')
+      await wait('visible(".brief-item.located")')
+      await run('visible(".tools .home").click();frames()')
+      const transform='document.querySelector(".attention-stage .vue-flow__transformationpane").style.transform'
+      const home=await run(transform)
+      await run('document.documentElement.classList.remove("dark");frames()')
       await capture('light')
-      await run('visible(".folio .next").click()')
-      await wait(count+'===2 && visible(".folio .next").disabled')
-      const chosen=await run('visible(".dispatches .brief-title").textContent')
-      await run('visible(".dispatches .brief-title").click()')
-      await wait(count+'===1 && visible(".spread.single .expanded .brief-body") && visible(".return")')
-      assert.equal(await run('visible(".brief-title").textContent'),chosen)
-      await run('visible(".return").click()')
-      await wait(count+'===2 && visible(".folio .next").disabled')
-      assert.equal(await run('document.activeElement.textContent'),chosen)
-      await run('visible(".folio .previous").click()')
-      await wait(count+'===5')
+      const clickLead=async n=>{
+        const [x,y]=await run('(()=>{const r=visible(".brief-item.lead .brief-title").getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()')
+        for(let clickCount=1;clickCount<=n;clickCount++) for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,button:'left',x,y,clickCount})
+      }
+      await clickLead(1)
+      await wait('panel() && visible(".brief-item.selected")')
+      assert.equal(await run('getComputedStyle(visible(".brief-title")).borderRadius'), '0px')
+      await run('frames()')
+      await run('window.compose=visible(".follow-form textarea");compose.value="保留草稿。先试一下网络恢复后，只重传失败的那一张。";compose.dispatchEvent(new Event("input",{bubbles:true}));compose.focus();frames()')
+      await capture('inspector')
+      await run('visible(".inspector-expand").click()')
+      await wait('visible(".attention-inspector.fullscreen")')
+      await run('visible(".inspector-expand").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))')
+      await wait('panel() && !visible(".attention-inspector.fullscreen")')
+      await run('visible(".inspector-close").click();frames()')
+      assert.equal(await run(transform),home)
+      await clickLead(2)
+      await wait('visible(".attention-inspector.fullscreen")')
+      await run('visible(".inspector-close").click();frames()')
+      await run('visible(".tools .plus").click();frames()')
+      await wait(transform+'!=='+JSON.stringify(home))
+      const zoomed=await run(transform)
+      await run('visible(".brief-controls button[aria-label=搜索关注事项]").click();frames()')
+      await run('window.enterQuery=value=>{const el=visible(".attention-page input[type=search]");el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}))};enterQuery("手写地名");frames()')
+      await wait(count+'===1 && visible(".brief-title").innerText.includes("手写地名")')
+      await run('enterQuery("顶部安全距离");frames()')
+      await wait(count+'===1 && visible(".brief-title").innerText.includes("关闭按钮")')
+      await run('visible(".brief-controls button[aria-label=搜索关注事项]").click();frames()')
+      assert.equal(await run(transform),zoomed)
+      assert.equal(await run(addresses),saved,'filtering does not rewrite overview addresses')
+      await run('visible(".attention-stage").dispatchEvent(new WheelEvent("wheel",{deltaX:80,deltaY:20,bubbles:true,cancelable:true}));frames()')
+      assert.notEqual(await run(transform),zoomed,'wheel pans')
+      await run('visible(".tools .fit").click();frames()')
+      await wait(count+'===7')
+      await run('visible(".tools .home").click();frames()')
       win.setContentSize(390,844)
-      await wait('innerWidth===390 && '+count+'===3')
+      await wait('innerWidth===390 && visible(".brief-title")')
+      await run('frames()')
       assert.equal(await run('visible(".attention-page").scrollWidth<=visible(".attention-page").clientWidth+1'),true)
       await capture('mobile')
+      await run('visible(".draft-jump").click();frames()')
+      await wait('visible(".follow-form textarea")?.value.startsWith("保留草稿")')
+      await capture('mobile-inspector')
+      await run('visible(".inspector-close").click();frames()')
       await run('visible(".brief-controls button[aria-label=搜索关注事项]").click()')
       await wait('visible(".attention-page input[type=search]")')
       await run('const field=visible(".attention-page input[type=search]");field.value="手写地名";field.dispatchEvent(new Event("input",{bubbles:true}))')
       await wait(count+'===1 && visible(".brief-title").innerText.includes("手写地名")')
+      await run('visible(".brief-title").click();frames()')
+      assert.equal(await run('panel().clientWidth >= 380'),true)
+      await run('visible(".inspector-close").click();frames()')
+      await run('window.changeBrief="pictures";enterQuery("选择关注界面");visible(".brief-controls button.btn").click()')
+      await wait('document.querySelectorAll(".previews img").length===2 && Array.from(document.querySelectorAll(".previews img")).every(img=>img.naturalWidth)')
+      await run('visible(".brief-title").click();frames()')
+      assert.equal(await run('!!panel().querySelector(".follow-form")'), false)
+      assert.equal(await run('panel().querySelector(".brief-open").textContent.trim()'), '回到对话答复')
       win.close()
       console.log('ATTENTION_BRIEF_OK')
       app.quit()
