@@ -1,4 +1,5 @@
 import { isLanHttpHost } from '../../src/shared/lan-http.ts'
+import { privateRelayUrl } from '../../src/shared/iroh-relay.ts'
 import { t } from './i18n.ts'
 
 export interface PhoneTarget { kind: 'iroh'; endpointId: string; addresses: string[]; relayUrl?: string }
@@ -30,22 +31,13 @@ function lanAddress(value: unknown) {
   const host = match[1]!
   return isLanHttpHost(host) && !/(?:^|\.)0\d/.test(host) && (!host.startsWith('127.') || host === '127.0.0.1')
 }
-function privateRelay(value: unknown) {
-  if (typeof value !== 'string') return false
-  try {
-    const url = new URL(value)
-    if (!/^[a-z0-9.-]{1,253}$/.test(url.hostname) || url.hostname.endsWith('.')) return false
-    return url.protocol === 'https:' && !url.port && (value === url.origin || value === url.origin + '/') &&
-      !/(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net|n0\.computer|iroh\.computer)\.?$/.test(url.hostname)
-  } catch { return false }
-}
 export function phoneTarget(value: unknown): value is PhoneTarget {
   const target = value as Partial<PhoneTarget> | null
   return !!target && target.kind === 'iroh' && phonePeer(target.endpointId) &&
     Object.keys(target).every(key => ['kind', 'endpointId', 'addresses', 'relayUrl'].includes(key)) &&
     Array.isArray(target.addresses) && target.addresses.length <= 8 && target.addresses.every(lanAddress) &&
     new Set(target.addresses).size === target.addresses.length &&
-    (Object.hasOwn(target, 'relayUrl') ? privateRelay(target.relayUrl) : target.addresses.length > 0)
+    (Object.hasOwn(target, 'relayUrl') ? !!privateRelayUrl(target.relayUrl, { phone: true }) : target.addresses.length > 0)
 }
 export function encryptedPairing(value: unknown): value is IrohPairing {
   const data = value as Partial<IrohPairing> | null

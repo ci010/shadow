@@ -49,9 +49,9 @@ function envelope(transport: object) {
 }
 
 test('encrypted invitations expose the Main identity, not the admission ticket', () => {
-  for (const transport of [lan, remote, { ...lan, ...remote }]) {
+  for (const transport of [lan, remote, { ...lan, ...remote }, { ...remote, relayUrl: remote.relayUrl + ':9443' }]) {
     assert.deepEqual(decodeChildInvitation(envelope(transport), now), {
-      ...invitation, version: 2, endpoint: `iroh://${lan.endpointId}`, relayUrl: 'relayUrl' in transport ? remote.relayUrl : undefined,
+      ...invitation, version: 2, endpoint: `iroh://${lan.endpointId}`, relayUrl: 'relayUrl' in transport ? transport.relayUrl : undefined,
     })
   }
   assert.throws(() => decodeChildInvitation(envelope(lan), Date.parse(invitation.expiresAt)), /expired/)
@@ -62,6 +62,7 @@ test('encrypted invitations reject invalid targets, relay credentials, malformed
     { ...lan, addresses: [] }, { ...lan, addresses: ['8.8.8.8:80'] }, { ...lan, addresses: ['10.0.0.1:65536'] },
     { ...lan, endpointId: lan.endpointId.toUpperCase() }, { ...lan, adminToken: 'secret' }, { ...lan, relayUrl: remote.relayUrl },
     { ...lan, admissionTicket: remote.admissionTicket }, { ...remote, admissionTicket: 'secret' },
+    ...[':8443', ':9444', ':9443/path', ':9443?x', ':09443'].map(suffix => ({ ...remote, relayUrl: remote.relayUrl + suffix })),
     { ...remote, relayUrl: 'https://user:secret@relay.example.com' }, { ...remote, relayUrl: 'http://relay.example.com' },
   ]) assert.throws(() => decodeChildInvitation(envelope(transport), now), /Invalid Child invitation/)
   assert.throws(() => decodeChildInvitation(envelope(lan) + '=', now), /Invalid Child invitation/)

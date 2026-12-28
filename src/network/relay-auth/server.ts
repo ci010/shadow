@@ -107,6 +107,17 @@ export function createRelayAuth(options: Options) {
   return { publicHandler, internalHandler, close: store.close }
 }
 
+/** A native IPv6 relay shares the host with Auth. Its callback stays on
+ * loopback, unlike Compose where it must cross the private container network. */
+export function relayListeners(host = '127.0.0.1') {
+  if (host !== '127.0.0.1' && host !== '0.0.0.0' && host !== '::' && host !== '::1') throw new Error('Invalid bind address')
+  const ipv6 = host === '::' || host === '::1'
+  return {
+    external: { host, port: 8443, ...(ipv6 && { ipv6Only: true }) },
+    internal: { host: ipv6 ? '127.0.0.1' : host, port: 8787 },
+  }
+}
+
 function start() {
   process.umask(0o077)
   const env = (key: string) => {
@@ -119,8 +130,7 @@ function start() {
     if (value.length < 32) throw new Error('Short relay credential')
     return value
   }
-  const host = process.env.SHADOW_RELAY_BIND ?? '127.0.0.1'
-  if (host !== '127.0.0.1' && host !== '0.0.0.0') throw new Error('Invalid bind address')
+  const listeners = relayListeners(process.env.SHADOW_RELAY_BIND)
   const auth = createRelayAuth({
     dbPath: env('DB'), adminToken: token('ADMIN_FILE'), callbackToken: token('CALLBACK_FILE'),
   })
@@ -138,8 +148,8 @@ function start() {
     server.setTimeout(10_000)
     server.on('error', fail)
   }
-  external.listen(8443, host)
-  internal.listen(8787, host)
+  external.listen(listeners.external)
+  internal.listen(listeners.internal)
   function shutdown() {
     external.close()
     internal.close()

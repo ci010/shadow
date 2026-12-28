@@ -9,7 +9,7 @@ let stage = 'arguments'
 async function check(args: string[]) {
   const local = args.length === 1 && args[0] === '--local'
   if (!local && (args.length !== 2 || !process.env.SHADOW_RELAY_ADMIN_FILE || args[0] !== '--relay')) {
-    console.error('Use --local, or --relay https://relay.example.org with SHADOW_RELAY_ADMIN_FILE set.')
+    console.error('Use --local, or --relay https://relay.example.org (optional :9443) with SHADOW_RELAY_ADMIN_FILE set.')
     process.exitCode = 2
     return
   }

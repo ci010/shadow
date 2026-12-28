@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { SecretKey } from '@number0/iroh'
 import type { PinPairingOfferV1 } from '../../cluster/pin-pairing.ts'
 import { isClusterIdentifier } from '../../cluster/contracts.ts'
-import { officialRelay, privateAddress } from './endpoint.ts'
+import { privateRelayUrl } from '../../shared/iroh-relay.ts'
+import { privateAddress } from './endpoint.ts'
 
 const prefix = 'shadow-child:v2:'
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
@@ -49,10 +50,8 @@ export function encodeInvitation(offer: PinPairingOfferV1, transport: IrohInvita
 /** The management service always uses the relay host's separate HTTPS port.
  * Never take an admin destination from a Child request or an invitation. */
 export function relayOrigin(address: string): string {
-  const url = new URL(address)
-  if (url.protocol !== 'https:' || officialRelay(url) || url.port || (address !== url.origin && address !== url.origin + '/')) {
-    throw new Error('Expected a canonical https://relay-host origin on port 443')
-  }
+  const url = privateRelayUrl(address)
+  if (!url) throw new Error('Expected a canonical private HTTPS relay origin on port 443 or 9443')
   return url.origin
 }
 

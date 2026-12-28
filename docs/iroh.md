@@ -23,7 +23,7 @@ Main restores its optional encrypted listener concurrently with Project startup.
 
 ## Optional self-hosted relay
 
-Follow [deployment and maintenance](../deploy/iroh-relay/README.md). Use one relay roster per Main, a dedicated HTTPS origin on TCP 443, Auth HTTPS on the same host's TCP 8443, QAD on UDP 7842, and a certificate chain trusted by **both** Node and the native Iroh client. A private test CA trusted by Node via `NODE_EXTRA_CA_CERTS` may still produce `UnknownCA` in the native binding. Do not disable certificate verification. Never expose Main's application gateway or the internal Auth callback to the Internet.
+Follow [deployment and maintenance](../deploy/iroh-relay/README.md). Use one relay roster per Main, a dedicated HTTPS origin on TCP 443 (`https://relay.example.org`, omit `:443`) or explicitly configured TCP 9443 (`https://relay.example.org:9443`), and no other relay port. In both cases Auth uses HTTPS on the same host’s TCP 8443 and QAD uses UDP 7842. Use a certificate chain trusted by **both** Node and the native Iroh client. A private test CA trusted by Node via `NODE_EXTRA_CA_CERTS` may still produce `UnknownCA` in the native binding. Do not disable certificate verification. Never expose Main's application gateway or the internal Auth callback to the Internet.
 
 In Main's encrypted connection settings, enter the private relay origin and its **admin** token, not the relay's callback secret. You can enable directly with a relay. Main checks the management API and a real, temporary native relay admission before installing a new credential in the protected store. If the check fails, verify the URL, TLS chain, ports, callback, clocks and token. The minimal SDK preset has no n0 relay or public discovery fallback. If a configured relay is unavailable, a new invitation may be LAN-only; check its label.
 
@@ -35,7 +35,7 @@ sync), and `relayPublished` (the route can be advertised). `relayState: online`
 requires a matching connected home relay, a confirmed roster and publication.
 `listening` alone only describes the local listener. The 8443 control requests
 use the Node HTTP stack; their proxy route and success are not evidence of a
-443 native relay handshake. A TCP socket alone is not proof of registration or
+native relay handshake on 443 or 9443. A TCP socket alone is not proof of registration or
 phone traffic either. See the phone's selected path for direct vs relayed use.
 
 On startup and thereafter Main samples the native state, logging changes with
@@ -64,6 +64,8 @@ Operator probe, from a trusted machine with `SHADOW_RELAY_ADMIN_FILE` set to the
 
 ```sh
 node --import tsx scripts/iroh-check.ts --relay https://relay.example.org
+# Or, for a relay published on TCP 9443:
+node --import tsx scripts/iroh-check.ts --relay https://relay.example.org:9443
 ```
 
 It uses two temporary admissions without replacing the permanent roster, dials by ID and relay URL, exchanges a nonce and cancels the tickets. A final direct path is possible even here. Verify between two networks before depending on remote access; this is not a cross-NAT certification.

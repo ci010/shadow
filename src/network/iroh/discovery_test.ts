@@ -31,6 +31,33 @@ test('LAN invitations carry no ticket, do not fetch, and cannot smuggle public d
   }
 })
 
+test('IPv4 Child can still dial pinned Main when IPv6-only relay Auth is unreachable', { timeout: 6000 }, async t => {
+  const main = await openDeviceEndpoint(options(true))
+  t.after(() => main.close())
+  const direct = { ...target, endpointId: main.id().toString(), addresses: localAddresses(main) }
+  const remote = { ...direct, relayUrl: 'https://[2001:db8::1]:9443', admissionTicket: 'a'.repeat(43) }
+  const text = encodeInvitation(offer(), remote)
+  const key = SecretKey.generate()
+  const offline = async (url: string): Promise<Response> => {
+    assert.equal(new URL(url).origin, 'https://[2001:db8::1]:8443')
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('no IPv6 route'), { code: 'ENETUNREACH' }) })
+  }
+  const { transport } = await redeemInvitation(text, key, t.signal, offline)
+  assert.deepEqual(transport, direct)
+  await assert.rejects(redeemInvitation(text, key, t.signal, async () => new Response(null, { status: 403 })), /403/)
+  await assert.rejects(redeemInvitation(encodeInvitation(offer(), { ...remote, addresses: [] }), key, t.signal, offline), /fetch failed/)
+  const child = await openDeviceEndpoint({ ...options(false), secretKey: key.toBytes(), relayUrl: transport.relayUrl })
+  t.after(() => child.close())
+  const [outgoing, incoming] = await Promise.all([dialDevice(child, parseIrohTarget(transport), DATA_ALPN, t.signal), (async () => {
+    const next = await main.acceptNext()
+    assert.ok(next)
+    return (await next.accept()).connect()
+  })()])
+  assert.ok(outgoing.remoteId().equals(main.id()))
+  assert.ok(incoming.remoteId().equals(key.public()))
+  outgoing.close(0n, Buffer.alloc(0))
+})
+
 test('known endpoint discovery recovers a stale port and negotiates data ALPN', { timeout: 6000 }, async t => {
   const main = await openDeviceEndpoint(options(true))
   t.after(() => main.close())

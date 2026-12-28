@@ -28,7 +28,11 @@ class IrohPolicyTest {
 
     @Test fun onlyPrivateHttpsOrigins() {
         assertEquals("https://relay.example/", IrohTarget.privateRelay("https://relay.example"))
-        for (url in listOf("http://relay.example", "https://relay.example:443", "https://a@relay.example",
+        assertEquals("https://relay.example:9443/", IrohTarget.privateRelay("https://relay.example:9443"))
+        assertEquals("https://relay.example:9443/", IrohTarget.privateRelay("https://relay.example:9443/"))
+        for (url in listOf("https://relay.example:8443", "https://relay.example:7842", "https://relay.example:9444",
+            "https://relay.example:09443", "https://relay.example:9443/path", "https://x.iroh.network:9443",
+            "https://user@relay.example:9443", "http://relay.example", "https://relay.example:443", "https://a@relay.example",
             "https://relay.example/path", "https://relay.example?x", "https://relay.example#x",
             "https://relay.iroh.network", "https://iroh.link", "https://x.number0.net.", "https://iroh.com")) {
             assertTrue(url, runCatching { IrohTarget.privateRelay(url) }.isFailure)

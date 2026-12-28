@@ -39,11 +39,23 @@ test('endpoint keys are independent, persistent, and never repaired silently', a
 
 test('production endpoint rejects absent or invalid relay rather than falling back', async () => {
   const options = { secretKey: randomBytes(32), accept: false }
-  for (const relayUrl of ['', 'http://127.0.0.1', 'https://user@127.0.0.1', 'https://127.0.0.1/path']) {
+  for (const relayUrl of ['', 'http://127.0.0.1', 'https://user@127.0.0.1', 'https://127.0.0.1/path',
+    'https://127.0.0.1:8443', 'https://127.0.0.1:9444', 'https://127.0.0.1:9443/?x']) {
     await assert.rejects(openPrivateEndpoint({ ...options, relayUrl }), /HTTPS relay origin/)
   }
   await assert.rejects(openPrivateEndpoint({ ...options, relayUrl: 'https://127.0.0.1', signal: AbortSignal.abort() }),
     { name: 'AbortError' })
+})
+
+test('cold relay binding keeps the selected HTTPS port and QAD on UDP 7842', async t => {
+  const mode = t.mock.method(EndpointBuilder.prototype, 'relayMode')
+  const stop = new Error('skip external bind')
+  t.mock.method(EndpointBuilder.prototype, 'bind', async () => { throw stop })
+  for (const relayUrl of ['https://relay.test', 'https://relay.test:9443']) {
+    await assert.rejects(openPrivateEndpoint({ secretKey: randomBytes(32), accept: false, relayUrl }), stop)
+    const map = mode.mock.calls.at(-1)!.arguments[0].relayMap()
+    assert.deepEqual(map.get(relayUrl), { url: relayUrl + '/', quicPort: 7842 })
+  }
 })
 
 test('LAN listeners and dialers start with an empty, hot-addable relay map', async t => {

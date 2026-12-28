@@ -52,7 +52,8 @@ test('Iroh is opt-in, rejects delegated writes and invalid origins, persists ide
   assert.equal((await first.put({ enabled: true }, 'ShadowDevice test')).status, 401)
   assert.equal((await first.app.request(`${route}/target`, { headers: { authorization: 'ShadowDevice test' } })).status, 401)
   for (const value of [{}, { enabled: true, url: 'x' }, { enabled: true, relayUrl: 'https://relay.invalid' },
-    ...['http://example.com', 'https://relay.iroh.network', 'https://user:pwd@relay.invalid', 'https://example.com/api']
+    ...['http://example.com', 'https://relay.iroh.network', 'https://user:pwd@relay.invalid', 'https://example.com/api',
+      'https://relay.invalid:8443', 'https://relay.invalid:9444', 'https://relay.invalid:9443#']
       .map(relayUrl => ({ enabled: true, adminToken: 'z'.repeat(40), relayUrl }))]) {
     const res = await first.put(value)
     assert.equal(res.status, 400)
@@ -543,7 +544,7 @@ test('published relay recovers after an offline restore without replacing the li
   try { assert.equal((await first.put({ enabled: true })).status, 200) } finally { await first.close() }
   const file = join(root, 'iroh-network.v1.json')
   const settings = JSON.parse(await readFile(file, 'utf8'))
-  const relay = { url: 'https://relay.invalid', slot: `iroh-admin-${crypto.randomUUID()}` }
+  const relay = { url: 'https://relay.invalid:9443', slot: `iroh-admin-${crypto.randomUUID()}` }
   await keys.save(relay.slot, Buffer.from('synthetic'.repeat(5)))
   await writeFile(file, JSON.stringify({ ...settings, relay }))
   const { EndpointBuilder, RelayMode } = await import('@number0/iroh')

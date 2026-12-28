@@ -34,7 +34,9 @@ async function pair(main: Endpoint, child: Endpoint) {
 }
 
 test('Relay origin and invitation parser never accept credentials, alternate protocols or account fields', () => {
-  for (const bad of ['https://u@relay.test', 'https://relay.test/path', 'http://relay.test', 'https://relay.test:8443', 'https://relay.test?secret']) {
+  for (const bad of ['https://u@relay.test', 'https://relay.test/path', 'http://relay.test', 'https://relay.test:8443', 'https://relay.test?secret',
+    'https://relay.test:9444', 'https://relay.test:7842', 'https://relay.test:09443', 'https://bad..test:9443',
+    'https://relay.test:9443#', 'https://relay.test:9443/.', 'https://u@relay.test:9443', 'https://x.n0.computer:9443']) {
     assert.throws(() => relayOrigin(bad))
   }
   const fields = { version: 2, offerId: 'test', expiresAt: new Date(Date.now() + 5000).toISOString(), pin: '123456',
@@ -73,7 +75,7 @@ test('one invitation: real QUIC presentation, approval after timeout and restart
   const signal = t.signal
   await withTempWorkspace(async root => {
     const start = async () => {
-      const admin = relayAdmin('https://relay.test', adminToken, send)
+      const admin = relayAdmin('https://relay.test:9443/', adminToken, send)
       const controller = new RelayController(join(root, 'journal.sqlite'), main.id().toString(), admin)
       const adapter = new AtomicFileRegistrySnapshotAdapter(join(root, 'registry.json'))
       const cluster = await createMainCluster({ snapshotAdapter: adapter,
@@ -94,7 +96,9 @@ test('one invitation: real QUIC presentation, approval after timeout and restart
         const response = await host.app.request('/pair/v2/offers', { method: 'POST' })
         assert.equal(response.status, 201)
         const { invitation } = await response.json()
-        assert.equal(JSON.stringify(parseIrohInvitation(invitation)).includes(adminToken), false)
+        const decoded = parseIrohInvitation(invitation)
+        assert.equal(decoded.transport.relayUrl, 'https://relay.test:9443')
+        assert.equal(JSON.stringify(decoded).includes(adminToken), false)
         return invitation as string
       }
       const stale = await invite()

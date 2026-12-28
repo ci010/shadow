@@ -383,6 +383,15 @@ test('Child cutover keeps legacy bytes and folders, requires the bridge, never t
   await assert.rejects(child.readConfig(), /cutover/)
   await writeFile(marker, JSON.stringify(c))
   assert.deepEqual(await child.readConfig(), { ...config, mainEndpoint: irohEndpoint, allowInsecureLocalTransport: false })
+  for (const relayUrl of ['https://relay.example:8443', 'https://relay.example:9444', 'https://relay.iroh.network:9443',
+    'https://user@relay.example:9443', 'https://relay.example:9443/path']) {
+    await writeFile(binding, JSON.stringify({ version: 1, nodeId: auth.nodeId, peerId, target: { ...target, relayUrl } }))
+    await assert.rejects(child.readConfig(), /cutover/)
+  }
+  for (const relayUrl of ['https://relay.example', 'https://relay.example:9443', 'https://[2001:db8::1]:9443']) {
+    await writeFile(binding, JSON.stringify({ version: 1, nodeId: auth.nodeId, peerId, target: { ...target, relayUrl } }))
+    assert.equal((await child.readConfig()).mainEndpoint, irohEndpoint)
+  }
   const info = await child.info()
   assert.equal(info.endpointPinned, true)
   assert.equal(info.endpoint, irohEndpoint)

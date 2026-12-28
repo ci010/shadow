@@ -20,12 +20,16 @@ function plugin(options: Partial<ShadowIroh> = {}): ShadowIroh {
 }
 
 test('encrypted phone clipboard accepts space or newline and rejects secrets, foreign targets and expired codes without echo', () => {
+  const alt = { ...invite, target: { ...target, relayUrl: 'https://relay.example:9443' } }
+  assert.deepEqual(parsePhonePairing(formatPhonePairing(alt)), alt)
   const text = formatPhonePairing(invite)
   assert.equal(text, `Shadow-Phone/2\n${JSON.stringify(invite)}`)
   assert.deepEqual(parsePhonePairing(text), invite)
   assert.deepEqual(parsePhonePairing(text.replace('\n', ' '), true), invite)
   for (const invalid of [{ ...invite, expiresAt: new Date(0).toISOString() }, { ...invite, url: origin }, { ...invite, code: 'secret' },
     ...[{ addresses: ['8.8.8.8:123'] }, { endpointId: 'secret' }, { addresses: [] }, { relayUrl: 'https://secret@relay.example' },
+      { relayUrl: 'https://[2001:db8::1]:9443' }, { relayUrl: 'https://relay.example:8443' }, { relayUrl: 'https://relay.example:9444' },
+      { relayUrl: 'https://relay.example:9443/path' }, { relayUrl: 'https://relay.iroh.network:9443' },
       { relayUrl: 'https://relay.iroh.network' }, { admissionTicket: 'secret' }].map(extra => ({ ...invite, target: { ...target, ...extra } }))]) {
     assert.throws(() => parsePhonePairing(`Shadow-Phone/2 ${JSON.stringify(invalid)}`, true), e => !String(e).includes(code) && !String(e).includes('secret'))
   }

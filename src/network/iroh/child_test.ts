@@ -195,7 +195,7 @@ test('a live Child learns the first private relay without redialing, even during
   t.after(() => main.close())
   const endpointId = main.id().toString()
   const target = { kind: 'iroh', endpointId, addresses: localAddresses(main) }
-  const relayUrl = 'https://relay.invalid'
+  const relayUrl = 'https://relay.invalid:9443'
   const keys = new Map<string, Uint8Array>()
   const keyStore = { providerId: 'test', async load(k: string) { return keys.get(k) ?? null },
     async save(k: string, v: Uint8Array) { keys.set(k, v) } }

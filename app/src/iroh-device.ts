@@ -1,4 +1,5 @@
 import { isLocalDeviceAddress, parseDeviceInvitation } from './components/device-administration.ts'
+import { privateRelayUrl } from '../../src/shared/iroh-relay.ts'
 import { t } from './i18n.ts'
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -6,11 +7,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const endpoint = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
 
 export function relayOrigin(address: unknown): string | undefined {
-  if (typeof address !== 'string') return
-  try {
-    const url = new URL(address)
-    if (url.protocol === 'https:' && !url.port && (address === url.origin || address === url.origin + '/')) return url.origin
-  } catch { /* Invalid or incomplete URL. */ }
+  return privateRelayUrl(address)?.origin
 }
 
 // Match the backend's IPv4 LAN targets, not the broader legacy VPN exception.

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import type { Endpoint } from '@number0/iroh'
+import { privateRelayUrl } from '../../shared/iroh-relay.ts'
 import type { ProtectedDeviceKeyStore } from '../../cluster/device-credentials.ts'
 
 export const SHADOW_ALPN = new TextEncoder().encode('shadow/device/1')
@@ -24,10 +25,6 @@ export function lanHost() {
   return (interfaces.find(i => /^(en|eth|wl|wi-fi|以太网|无线局域网)/i.test(i.name)) ?? interfaces[0])?.address
 }
 
-export function officialRelay(url: URL) {
-  return /(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net)\.?$/.test(url.hostname)
-}
-
 const configured = new WeakMap<Endpoint, { relay?: string; host?: string }>()
 export function configuredRelay(ep: Endpoint) { return configured.get(ep)?.relay }
 
@@ -35,8 +32,8 @@ export function configuredRelay(ep: Endpoint) { return configured.get(ep)?.relay
  * direct connections stay in place. Callers serialize changes per endpoint. */
 export async function insertPrivateRelay(ep: Endpoint, origin: string) {
   const state = configured.get(ep)
-  const url = URL.parse(origin)
-  if (!state || ep.isClosed() || !url || url.protocol !== 'https:' || url.origin !== origin || url.port || officialRelay(url)) {
+  const url = privateRelayUrl(origin)
+  if (!state || ep.isClosed() || !url || url.origin !== origin) {
     throw new TypeError('Expected an open endpoint and a private HTTPS relay origin')
   }
   if (state.relay === origin) return
@@ -126,9 +123,8 @@ export async function openDeviceEndpoint(options: EndpointOptions & { relayUrl?:
 
 export async function openPrivateEndpoint(options: EndpointOptions & { relayUrl: string }): Promise<Endpoint> {
   options.signal?.throwIfAborted()
-  const url = URL.parse(options.relayUrl)
-  if (!url || url.protocol !== 'https:' || officialRelay(url) || url.port === '0' ||
-    (options.relayUrl !== url.origin && options.relayUrl !== url.origin + '/')) {
+  const url = privateRelayUrl(options.relayUrl)
+  if (!url) {
     throw new TypeError('Expected a private HTTPS relay origin')
   }
   return bind(options, url)

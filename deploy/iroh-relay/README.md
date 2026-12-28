@@ -9,6 +9,15 @@
 - Relay 要求 `iroh-relay-v3`；客户端地址必须与签名绑定的公网 URL `https://relay.example.org/` 一致，不使用容器端口。Auth 基址是 `https://relay.example.org:8443/`。metrics 已关闭，HTTP 探测仅在容器回环上监听。
 - Relay 仅在 Compose 网络内向 `http://auth:8787/internal/check` 发送带独立 Bearer 和 `X-Iroh-Endpoint-Id` 的 POST。8787 不发布；不要把不受信任的容器接入该网络，也不要把此路径代理到外部。只有 HTTP 200 且正文恰为 `true` 才放行。Auth 尚未就绪或失联时，新接入会失败，待恢复后重试。
 
+## 同机 IPv6 部署（保留 443）
+
+以下为独立于默认 Compose 的原生部署约束，不要将默认的 `443:4443` 映射直接用于已有 443 服务的主机。
+
+- 使用公信证书和仅有 AAAA 的域名时，先核实 Main、手机所在的外网及确需中继的 Child 都有可用 IPv6 路由。无 IPv6 的设备仍可在 IPv4 局域网中直连，但不能指望纯 IPv6 中继提供公网回退。先更新 Main、桌面 Child 和 Android（Build 10 或更新）。
+- 原生 Relay 使用 `https_bind_addr = "[::]:9443"`、`quic_bind_addr = "[::]:7842"`、`relay_urls = ["https://relay.example.org:9443/"]`，在 Main 中填写 `https://relay.example.org:9443`。数据入口端口属于握手身份，不能仅做端口转发而在地址中省略。防火墙只允许所需的 IPv6 TCP 9443、8443 和 UDP 7842；不替换其他服务的 443 规则。
+- 同机 Auth 设置 `SHADOW_RELAY_BIND=::`，仅管理入口监听 IPv6 8443，回调固定在 `127.0.0.1:8787`。Relay 的 `[access.http]` 使用 `url = "http://127.0.0.1:8787/internal/check"`，另设专用回调令牌，切勿暴露 8787。`::1` 供本机隔离测试。Compose 中的 `0.0.0.0` 为容器内部通信保留，不应用于同机原生部署。
+- 低内存主机先设置独立服务和内存上限，验证证书续期和服务重载方案。仅在真实身份准入与中继回传验证通过后切换，切换时让设备保持局域网可达。旧的中继入口不会和新的入口同时启用。
+
 ## 首次启动
 
 以下在受信主机的 root shell 中执行。把路径、域名换成实际值；`RELAY_HOME` 必须是仓库外**新建**的专用绝对路径。后续管理命令都需保留或重新导出这两个变量。

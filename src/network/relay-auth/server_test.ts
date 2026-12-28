@@ -6,7 +6,30 @@ import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { createRelayAuth } from './server.ts'
+import { createRelayAuth, relayListeners } from './server.ts'
+
+test('native IPv6 management never exposes the internal callback or listens on IPv4', async t => {
+  for (const host of ['::', '::1']) {
+    assert.deepEqual(relayListeners(host), { external: { host, port: 8443, ipv6Only: true }, internal: { host: '127.0.0.1', port: 8787 } })
+  }
+  assert.equal(relayListeners().internal.host, '127.0.0.1')
+  assert.equal(relayListeners('0.0.0.0').internal.host, '0.0.0.0')
+  assert.throws(() => relayListeners('::ffff:0.0.0.0'), /Invalid bind/)
+  const auth = createRelayAuth({ dbPath: ':memory:', adminToken: 'test-admin', callbackToken: 'test-callback' })
+  const { external } = relayListeners('::1')
+  const server = createServer(auth.publicHandler)
+  t.after(() => { server.close(); auth.close() })
+  server.listen({ ...external, port: 0 })
+  try { await once(server, 'listening') } catch (error) {
+    if (['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes((error as NodeJS.ErrnoException).code ?? '')) return t.skip('No IPv6 loopback')
+    throw error
+  }
+  const base = `http://[::1]:${(server.address() as AddressInfo).port}`
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer test-admin' }
+  const post = (path: string) => fetch(base + path, { method: 'POST', headers, body: '{}' })
+  assert.equal((await post('/v1/check')).status, 200)
+  assert.equal((await post('/internal/check')).status, 404)
+})
 
 const adminToken = 'fixture-admin'
 const callbackToken = 'fixture-callback'

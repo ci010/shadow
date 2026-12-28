@@ -121,8 +121,11 @@ function validRoute(target: Record<string, unknown>) {
   if (target.relayUrl === undefined) return addresses.length > 0
   if (typeof target.relayUrl !== 'string') return false
   const url = new URL(target.relayUrl)
-  return url.protocol === 'https:' && !url.port && !/(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net)\.?$/.test(url.hostname)
-    && (target.relayUrl === url.origin || target.relayUrl === url.origin + '/')
+  // Mirror src/shared/iroh-relay.ts in the standalone desktop build.
+  return url.protocol === 'https:' && (!url.port || url.port === '9443') && url.hostname.length <= 253 &&
+    (url.hostname.startsWith('[') || url.hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) &&
+    !/(^|\.)(iroh\.network|iroh\.link|iroh\.com|number0\.net|n0\.computer|iroh\.computer)$/.test(url.hostname) &&
+    (target.relayUrl === url.origin || target.relayUrl === url.origin + '/')
 }
 
 async function effectiveConfig(config: ChildConfig, endpoint: string): Promise<ChildConfig> {

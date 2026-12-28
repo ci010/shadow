@@ -23,7 +23,6 @@ import { readMainCutover } from '../src/cluster/iroh-cutover.ts'
 
 const host = '127.0.0.1'
 const origin = 'http://127.0.0.1:5273'
-const relayUrl = 'https://relay.invalid'
 async function freePort() {
   const server = createServer().listen(0, host)
   await once(server, 'listening')
@@ -56,6 +55,7 @@ class TestDesktop extends EventEmitter {
 for (const migration of ['explicit', 'prepared'] as const)
 test(`approved HTTP workspace survives ${migration} Iroh migration and first relay addition on the same live socket`,
   { timeout: 45_000 }, t => withTempWorkspace(async root => {
+    const relayUrl = migration === 'prepared' ? 'https://relay.invalid:9443' : 'https://relay.invalid'
     const mainKeys = memoryStore(), keyStore = memoryStore()
     const dataDir = join(root, 'child'), folder = join(root, 'folder'), workspace = join(root, 'home')
     const configPath = join(root, 'main.json'), bootstrap = join(root, 'child.json')
@@ -69,7 +69,7 @@ test(`approved HTTP workspace survives ${migration} Iroh migration and first rel
     const rosters: string[][] = []
     t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
-      if (url.origin === relayUrl + ':8443') {
+      if (url.origin === 'https://relay.invalid:8443') {
         if (url.pathname === '/v1/sync') rosters.push(JSON.parse(String(init?.body)).endpoints)
         return Response.json({ ok: true })
       }

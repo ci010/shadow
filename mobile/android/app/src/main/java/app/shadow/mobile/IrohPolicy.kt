@@ -43,9 +43,14 @@ internal data class IrohTarget(val id: String, val addresses: List<String>, val 
         }
 
         internal fun privateRelay(value: String): String {
-            val host = requireNotNull(URI(value).host)
-            require(host.matches(Regex("[a-z0-9.-]{1,253}")) && !host.endsWith('.'))
-            val origin = "https://$host"
+            val uri = URI(value)
+            val host = requireNotNull(uri.host)
+            require(host.length <= 253 && host.split('.').all { it.matches(Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")) })
+            val origin = when (uri.port) {
+                -1 -> "https://$host"
+                9443 -> "https://$host:9443"
+                else -> throw IllegalArgumentException("Invalid relay port")
+            }
             require(value == origin || value == "$origin/")
             require(listOf("iroh.network", "iroh.link", "iroh.com", "number0.net", "n0.computer", "iroh.computer")
                 .none { host == it || host.endsWith(".$it") })
