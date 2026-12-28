@@ -5294,6 +5294,11 @@
   "Provider {name} disabled.": "已禁用提供商 {name}。",
   "Provider {name} enabled.": "已启用提供商 {name}。",
   "Could not update provider state. Retry.": "无法更新提供商状态，请重试。",
+  "Attention brief": "关注简报",
+  "Back to brief": "返回简报",
+  "Brief sections": "简报栏目",
+  "Read more": "阅读全文",
+  "Nothing new right now. You can revisit earlier items.": "暂时没有新的进展，可以回顾之前的内容。",
   "Mention trigger": "仅 {'@'}提及触发",
   "Any message trigger": "任意消息触发"
 }

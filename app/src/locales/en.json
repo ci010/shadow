@@ -5294,6 +5294,11 @@
   "Provider {name} disabled.": "Provider {name} disabled.",
   "Provider {name} enabled.": "Provider {name} enabled.",
   "Could not update provider state. Retry.": "Could not update provider state. Retry.",
+  "Attention brief": "Attention brief",
+  "Back to brief": "Back to brief",
+  "Brief sections": "Brief sections",
+  "Read more": "Read more",
+  "Nothing new right now. You can revisit earlier items.": "Nothing new right now. You can revisit earlier items.",
   "Mention trigger": "{'@'}mention only",
   "Any message trigger": "Any message"
 }

@@ -40,6 +40,7 @@ const fixture = `
   import '/src/styles.css'
   import 'virtual:uno.css'
   setLocalePreference('en')
+  window.chinese=()=>setLocalePreference('zh-CN')
   const router=createRouter({history:createMemoryHistory(),routes:Object.entries({
     projects:'/projects',attention:'/attention',chat:'/projects/:projectId/chat/:sessionId?',
     'project-board':'/projects/:projectId/board','project-workflows':'/projects/:projectId/workflows',
@@ -54,6 +55,24 @@ const fixture = `
   const fetchOriginal = window.fetch.bind(window)
   window.fetch=async (...args)=>{
     const response=await fetchOriginal(...args)
+    if(window.changeBrief==='edition' && response.url.endsWith('/api/work/briefing')){
+      const projectId = response.url.split('/projects/')[1].split('/')[0]
+      if(projectId==='c')return Response.json({projectId,items:[],partial:false})
+      const first=(await response.json()).items[0]
+      const articles=projectId==='a'?[
+        ['海边的旧仓库，如何变成一座图书馆？','改造方案保留了原来的木屋架和南侧高窗。午后的阳光从屋顶落到阅览桌上，靠海的一侧留给儿童阅读区。新的平面图里，入口到书架之间的台阶已经改成缓坡。下一次现场踏勘，需要确认轮椅能否在转角处顺利通过。','completed'],
+        ['为周末的读书会留一扇门','闭馆后，社区可以从东侧小门进入活动室，不必开放整个阅览区。','in_progress'],
+        ['雨天的屋顶会有多响？','两种隔音材料的样品已经送到，等下一场雨再比较。','in_progress'],
+        ['样书清单和借阅规则','第一批书单以海洋和沿岸生活为主题。','in_progress']
+      ]:[
+        ['第一卷胶片里的冬日海岸','从清晨的码头到傍晚的鱼市，选出了六张照片作为开篇。','reported_complete'],
+        ['声音地图：记录潮水退去的时刻','码头和防波堤的两段录音已经标注了潮位，仍缺少夜间的样本。','in_progress'],
+        ['给照片配上手写地名','试印时对照两种纸张，看看细小的笔画能否保留。','in_progress']
+      ]
+      return Response.json({projectId,partial:false,items:articles.map(([title,markdown,state],index)=>({
+        ...first,id:'topic:story'+index,title,markdown,state,group:projectId==='a'?'社区图书馆':'摄影手记'
+      }))})
+    }
     if(!window.changeBrief || !response.url.endsWith('/projects/b/api/work/briefing'))return response
     const value=await response.json()
     if(window.changeBrief==='removed')value.items=[]
@@ -165,7 +184,7 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       await run('card("a").querySelector(".brief-title").click()')
       await wait('card("a").innerText.includes("Progress a") && seenControl("a")')
       const before=await run('[seenControl("a"),seenControl("b")]')
-      await capture('desktop')
+      await capture('detail')
       await run('card("a").querySelector(".brief-seen").click()')
       await wait('seenControl("a")!=='+JSON.stringify(before[0]))
       assert.equal(await run('seenControl("b")'),before[1],'marking A read also changed B')
@@ -176,7 +195,7 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       win.setContentSize(390,844)
       await wait('innerWidth===390 && card("b")')
       await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
-      await capture('mobile')
+      await capture('narrow-detail')
       assert.equal(await run('visible(".attention-page").textContent.includes("Wrong project") || !!card("c")'),false)
       assert.equal(await run('[document.documentElement,visible(".attention-page"),card("b")].every(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth+1)'),true,'mobile overflow')
       await run('window.routes.length=0;card("b").querySelector(".brief-open").click()')
@@ -205,6 +224,33 @@ test('Attention aggregates scoped briefs and returns to the owning conversation 
       await wait('visible(".composer-input .reference-composer")?.textContent.includes("Verify beta on my phone")')
       assert.deepEqual(await run('routes.at(-1)'),['chat','b',${JSON.stringify(sessionId)}])
       assert.equal(await run('location.href.includes("Verify")'),false)
+      await run('window.chinese();window.changeBrief="edition";visible("button.attention-entry").click()')
+      await wait('card("a") && card("a").innerText.includes("图书馆") && visible(".folio .next") && !visible(".brief-controls button.btn").disabled')
+      const count='document.querySelectorAll(".attention-page .brief-item").length'
+      await wait(count+'===5')
+      assert.equal(await run('visible(".dispatches").getBoundingClientRect().left >= visible(".feature").getBoundingClientRect().right-1'),true)
+      await capture('desktop')
+      await run('document.documentElement.classList.remove("dark");new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+      await capture('light')
+      await run('visible(".folio .next").click()')
+      await wait(count+'===2 && visible(".folio .next").disabled')
+      const chosen=await run('visible(".dispatches .brief-title").textContent')
+      await run('visible(".dispatches .brief-title").click()')
+      await wait(count+'===1 && visible(".spread.single .expanded .brief-body") && visible(".return")')
+      assert.equal(await run('visible(".brief-title").textContent'),chosen)
+      await run('visible(".return").click()')
+      await wait(count+'===2 && visible(".folio .next").disabled')
+      assert.equal(await run('document.activeElement.textContent'),chosen)
+      await run('visible(".folio .previous").click()')
+      await wait(count+'===5')
+      win.setContentSize(390,844)
+      await wait('innerWidth===390 && '+count+'===3')
+      assert.equal(await run('visible(".attention-page").scrollWidth<=visible(".attention-page").clientWidth+1'),true)
+      await capture('mobile')
+      await run('visible(".brief-controls button[aria-label=搜索关注事项]").click()')
+      await wait('visible(".attention-page input[type=search]")')
+      await run('const field=visible(".attention-page input[type=search]");field.value="手写地名";field.dispatchEvent(new Event("input",{bubbles:true}))')
+      await wait(count+'===1 && visible(".brief-title").innerText.includes("手写地名")')
       win.close()
       console.log('ATTENTION_BRIEF_OK')
       app.quit()
