@@ -77,17 +77,10 @@ test('desktop release gates explicitly prepare the pinned official CLI without a
   assert.doesNotMatch(source, /fetch\.mjs|build\.mjs|msvc-dev-cmd/)
 })
 
-test('daily builds reuse native release gates and skip only previously successful commits', async () => {
-  const daily = await yaml('../.github/workflows/daily-build.yml')
+test('release builds are not scheduled and keep native checks enabled by default', async () => {
   const release = await yaml('../.github/workflows/release-check.yml')
-  assert.equal(daily.on.schedule[0].cron, '17 19 * * *')
-  assert.equal(daily.permissions.actions, 'read')
-  assert.equal(daily.permissions.contents, 'read')
-  assert.equal(daily.concurrency['cancel-in-progress'], false)
-  assert.match(daily.jobs.changes.if, /github.event.repository.default_branch/)
-  assert.equal(daily.jobs.desktop.uses, './.github/workflows/release-check.yml')
-  assert.equal(daily.jobs.desktop.if, "needs.changes.outputs.build == 'true'")
-  assert.deepEqual(daily.jobs.desktop.with, { target: 'desktop', skip_linux: true, skip_tests: true })
+  assert.equal(release.on.schedule, undefined)
+  await assert.rejects(readFile(new URL('../.github/workflows/daily-build.yml', import.meta.url)), { code: 'ENOENT' })
   assert.equal(release.on.workflow_call.inputs.skip_tests.default, false)
   assert.equal(release.on.workflow_dispatch.inputs.skip_tests, undefined)
   for (const id of ['windows-release', 'portable-release']) {
@@ -105,25 +98,6 @@ test('daily builds reuse native release gates and skip only previously successfu
   assert.deepEqual(lists[0].map((entry: { arch: string }) => entry.arch), ['arm64', 'x64'])
   assert(lists[0].every((entry: { platform: string }) => entry.platform === 'darwin'))
   assert.equal(lists[1].length, 3, 'Existing release checks retain Linux')
-  const script = daily.jobs.changes.steps[0].with.script
-  const execute = new (Object.getPrototypeOf(async () => {}).constructor)('github', 'context', 'core', script)
-  for (const [runs, expected] of [
-    [[], 'true'],
-    [[{ head_sha: 'old' }], 'true'],
-    [[{ head_sha: 'current' }], 'false'],
-  ] as const) {
-    let output: string | undefined
-    const summary = { addHeading() { return this }, addRaw() { return this }, async write() {} }
-    await execute({ rest: { actions: { async listWorkflowRuns(args: Record<string, unknown>) {
-      assert.equal(args.status, 'success', 'Failed builds must be retried')
-      assert.equal(args.workflow_id, 'daily-build.yml')
-      assert.equal(args.branch, 'session')
-      return { data: { workflow_runs: runs } }
-    } } } }, { repo: { owner: 'example', repo: 'shadow' }, sha: 'current', payload: { repository: { default_branch: 'session' } } }, {
-      setOutput(key: string, value: string) { assert.equal(key, 'build'); output = value }, summary,
-    })
-    assert.equal(output, expected)
-  }
 })
 
 test('aria2 uses pinned release downloads without build dependencies', async () => {

@@ -630,30 +630,13 @@ Question identity/pause changes still notify even when the visible stage stays
 recovery and post-write reconciliation remain active; hidden pages cancel reads
 without discarding a draft answer.
 
-## Daily desktop builds
+## On-demand release builds
 
-`.github/workflows/daily-build.yml` checks the repository's default branch every
-day at 19:17 UTC (03:17 China Standard Time the following day). GitHub schedules
-can be delayed; the workflow must exist on the default branch to run. It can
-also be started manually with **Actions → Shadow daily build → Run workflow**
-on the default branch.
-
-The workflow compares the current commit with the last successful daily run.
-No previous success or a changed commit triggers a build; unchanged commits skip
-packaging. Failed builds do not advance the successful baseline and are retried
-on the next scheduled/manual run. This is commit-based, not a 24-hour timestamp
-filter, so changes are not lost when a scheduled run is delayed or missed.
-
-Daily builds reuse shared typechecking, compilation and native packaging for
-Windows x64, macOS arm64 and macOS x64. They skip native release tests, recovery
-regressions and packaged-application tests. A successful daily build means the
-packages were built and uploaded, not runtime-tested. Normal release checks
-retain all tests and Linux/mobile coverage. Download the
-`shadow-windows-x64`, `shadow-macos-arm64` and `shadow-macos-x64` artifacts from
-the daily run; installers are retained for 14 days. These are unsigned development
-builds (macOS uses ad-hoc signing, without notarization), not published GitHub
-Releases or automatic updates. Windows SmartScreen/macOS Gatekeeper may warn.
-The workflow only needs the built-in read-only `GITHUB_TOKEN`, no new secrets.
+Open **Actions → Shadow release build → Run workflow**, select a branch and
+choose `desktop`, `mobile` or `all` (default). Download the resulting artifacts
+from the workflow run. This builds packages; it does not publish a GitHub Release.
+There is no daily schedule. Pull requests touching relevant paths still run
+release checks.
 
 ## Development cross-Project diagnostics
 
