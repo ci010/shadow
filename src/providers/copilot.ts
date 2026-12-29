@@ -59,6 +59,36 @@ interface CopilotModelInfo {
   }
 }
 
+interface CopilotImageModel {
+  id: string
+  generate: boolean
+  edit: boolean
+  maxPromptTokens?: number
+}
+
+// Disk caches contain chat models only; absence there says nothing about image access.
+const imageCatalogs = new WeakMap<CopilotAuthenticator, {
+  revision: number
+  models: readonly CopilotImageModel[]
+}>()
+
+/** Last successful /models snapshot for this sign-in; undefined until discovered. */
+export function copilotImageModels(auth: CopilotAuthenticator): readonly CopilotImageModel[] | undefined {
+  const catalog = imageCatalogs.get(auth)
+  return catalog && catalog.revision === auth.getRevision() ? catalog.models : undefined
+}
+
+function imageModelInfo(model: CopilotModelInfo): CopilotImageModel {
+  const endpoints = stringList(model.supported_endpoints) ? model.supported_endpoints : []
+  const limit = model.capabilities?.limits?.max_prompt_tokens
+  return Object.freeze({
+    id: model.id,
+    generate: endpoints.includes('/v1/images/generations') || endpoints.includes('/images/generations'),
+    edit: endpoints.includes('/v1/images/edits') || endpoints.includes('/images/edits'),
+    ...(limit !== undefined && Number.isSafeInteger(limit) && limit > 0 ? { maxPromptTokens: limit } : {}),
+  })
+}
+
 /** Persisted shape of the on-disk Copilot model cache. */
 interface ModelsCache {
   models: ModelInfo[]
@@ -703,11 +733,14 @@ export class CopilotProvider implements LLMProvider {
       const data = json.data ?? []
       // Keep routing capabilities even for models no longer shown in the picker.
       const byId = new Map<string, ModelInfo>()
+      const images = new Map<string, CopilotImageModel>()
       for (const m of data) {
-        if (
-          !m || typeof m.id !== 'string' || !m.id ||
-          (m.capabilities?.type ?? 'chat') !== 'chat'
-        ) continue
+        if (!m || typeof m.id !== 'string' || !m.id) continue
+        if (m.capabilities?.type === 'image') {
+          if (!images.has(m.id)) images.set(m.id, imageModelInfo(m))
+          continue
+        }
+        if ((m.capabilities?.type ?? 'chat') !== 'chat') continue
         if ((m.supported_endpoints !== undefined && !stringList(m.supported_endpoints)) ||
           (m.capabilities?.supports?.reasoning_effort !== undefined &&
             !stringList(m.capabilities.supports.reasoning_effort))) {
@@ -729,6 +762,8 @@ export class CopilotProvider implements LLMProvider {
       const infos = Array.from(byId.values()).sort((a, b) =>
         a.id.localeCompare(b.id)
       )
+      // An image-only catalog is authoritative for images even when chat needs its fallback.
+      imageCatalogs.set(this.auth, { revision, models: Object.freeze([...images.values()]) })
       if (infos.length === 0) return this.cachedModels()
       this._modelsCache = infos
       this._modelsCacheTime = Date.now()

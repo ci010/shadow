@@ -88,29 +88,38 @@ reopen the conversation to request the catalog again after connectivity recovers
 
 ### Generate an image in chat
 
-In a private Shadow Web conversation, ask the agent to generate an image. The
-bundled [`image-generation` skill](../src/skills/builtin/image-generation/SKILL.md)
-(`v:skills/image-generation`) explains the on-demand `generate_image` tool, which
-is called through `invoke_tool` rather than exposed on every turn. It uses the
-saved `openrouter` connection by default; name another saved OpenRouter connection
-in your request if needed. The image model
-is independent of the composer’s chat model: the tool defaults to
-`bytedance-seed/seedream-4.5` and accepts a different OpenRouter image model ID.
+In local private Shadow Web owner messages, ask for a new image, a change to a
+particular image, or more draws from the same inputs. The bundled
+[`image-generation` skill](../src/skills/builtin/image-generation/SKILL.md)
+explains `generate_image` and `image_session` (on demand via `invoke_tool`).
+Each draw can incur a charge. These tools are not available to automated turns,
+recovery, delegated agents, bot chats, remote workdirs or LayerFS.
 
-Before every request, Shadow asks the authenticated owner to approve sending the
-exact prompt to OpenRouter, showing the connection and model. This may incur a
-charge. Declining, cancelling, or letting the confirmation expire sends nothing.
-The backend enforces confirmation; it does not try to infer intent from chat text.
-Only new owner turns in local private Web sessions are supported, not bot chats,
-delegated agents, automations, or remote and LayerFS workdirs.
+An explicit connection overrides the branch binding. For a new image, prefer
+the current supported chat account; disambiguate when necessary. The image
+model is separate. GitHub Copilot defaults to `gpt-image-2.5-flare`. Its
+`/models` image entries inform available operations without appearing as chat
+models. Text generation uses `/images/generations`; single-source editing uses
+multipart `model`, `prompt`, `image` at `/v1/images/edits`. Combined prompts
+are conservatively bounded in UTF-8 bytes by the advertised token ceiling
+(default/local maximum 32,000). OpenRouter defaults to `bytedance-seed/seedream-4.5`
+with its official Images endpoint, text only, up to 2,000 characters. No fallback
+redraw or alternate provider is attempted on failure.
 
-This version uses OpenRouter’s [dedicated Images endpoint](https://openrouter.ai/docs/api/api-reference/images/generate-an-image)
-for text-to-image only. It displays one inline raster image in the chat tool
-result (maximum 5 MiB and 25 million pixels). The image is stored in conversation
-history and can be passed to the chat model through the normal tool-result path;
-no workspace file is created. Custom provider endpoints, reference
-images, SVG, URL-only outputs, and chat-completions image modalities are not
-supported. For both OpenRouter and GitHub Copilot, the image request has no fixed
+- The real logical Session Data Dir contains `image-sessions.json` (atomic
+  metadata, prompts, selections, usage when available and generation lineage)
+  and `uploads/tool-images/<sha256>.<format>` (immutable snapshots). These are
+  conversation data, not a permanent export. Chat history still includes inline
+  results. Use the returned file paths directly, not a virtual image filesystem.
+- Edits accept this conversation's PNG, JPEG or WebP uploads and snapshots
+  (5 MiB and 25 million pixels maximum). Select a generation or use its ID as
+  the source to keep parent links. Selection restores its instructions. A reroll
+  uses the original inputs, not the last result. `count` of 1–4 dispatches that
+  many separate requests in sequence, stopping on failure. Inspect the session
+  for prior successes. Replayed calls are not new draws; a fresh user message
+  can request the same inputs even after an uncertain outcome.
+
+For both OpenRouter and GitHub Copilot, the image request has no fixed
 total deadline. Shadow cancels after 15 minutes without progress, counting from
 request start, response headers or the last nonempty response chunk. A provider
 that generates silently can still hit this limit. User cancellation remains active.

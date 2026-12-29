@@ -177,3 +177,41 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   }
 }
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: only a new direct Web owner input can repeat an uncertain image generation`, async () => {
+    await withTempWorkspace(async workspace => {
+      const store = new Store(join(workspace, 'sessions')); await store.init()
+      try {
+        const dispatched: (string | undefined)[] = []
+        const tools = new Tools(workspace); tools.register(new InvokeTool())
+        const overlay = new SessionTools(tools, workspace)
+        overlay.registerDynamic({ name: 'generate_image', description: '', parameters: { type: 'object', properties: {} },
+          async execute(_args, context) {
+            dispatched.push(context.imageInputId)
+            throw new ToolOutcomeUnknownError('fixture image outcome unknown')
+          } })
+        const statuses: string[] = []
+        let step = 0
+        const provider: LLMProvider = { name: 'fixture', listModels: () => [], async chat(messages) {
+          const index = step++
+          if (index % 3 === 0) return { content: null, toolCalls: [{ id: `lazy-${index}`, name: 'invoke_tool', arguments: { name: 'generate_image', args: {} } }] }
+          statuses.push(JSON.parse(String(messages.findLast(message => message.role === 'tool')!.content)).status)
+          if (index % 3 === 1) return { content: null, toolCalls: [{ id: `direct-${index}`, name: 'generate_image', arguments: {} }] }
+          return { content: 'Acknowledged uncertainty', toolCalls: [] }
+        } }
+        const sessionId = 'web:error-fixture'
+        const session = new ErrorSession(workspace, sessionId, { sessionId, segmentIndex: 0, mode: 'session' }, [], provider, overlay, new Bus(), store)
+        assert.ok(input.kind === 'message' && input.source.kind === 'user')
+        const owner = { ...input, id: 'first', source: { kind: 'user' as const, sender: { ...input.source.sender, admin: true } } }
+        for (const next of [owner, { ...owner, kind: 'control' as const, id: 'retry', command: { type: 'retry' as const } },
+          { ...owner, kind: 'control' as const, id: 'continue', command: { type: 'resume' as const, recoveryId: 'fixture' } },
+          input, { ...owner, id: 'second' }]) {
+          assert.equal((await session.run(next))?.status, 'completed')
+          assert.deepEqual(statuses.splice(0), [next.id === 'first' || next.id === 'second' ? 'outcome_unknown' : 'replay_blocked', 'replay_blocked'])
+        }
+        assert.deepEqual(dispatched, ['first', 'second'])
+      } finally { store.close?.() }
+    })
+  })
+}

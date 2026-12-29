@@ -38,3 +38,19 @@ test('only versioned uncertainty tool results restore the duplicate guard; legac
   ])], [])
   assert.deepEqual([...uncertainInvocations([{ role: 'tool', content: receipt }, { role: 'tool', content: blocked }])], [[key, call.id]])
 })
+
+test('only generate_image gets a per-input key; fresh owner input supersedes legacy uncertainty', () => {
+  const args = { prompt: 'fixture' }
+  const direct = { id: 'direct', name: 'generate_image', arguments: args }
+  const lazy = { id: 'lazy', name: 'invoke_tool', arguments: { name: direct.name, args } }
+  const legacy = toolInvocationKey(direct, context)
+  const first = { ...context, imageInputId: 'first' }
+  const scoped = toolInvocationKey(direct, first)
+  assert.equal(toolInvocationKey(lazy, first), scoped)
+  assert.notEqual(toolInvocationKey(lazy, { ...first, imageInputId: 'second' }), scoped)
+  assert.equal(toolInvocationKey(lazy, { ...first, recoveringToolCall: true }), legacy)
+  assert.equal(toolInvocationKey(call, first), toolInvocationKey(call, context))
+  const unresolved = uncertainInvocations([{ role: 'tool', content: toolUncertaintyResult(legacy, direct.id, 'missing') }])
+  assert.equal(unresolved.get(toolInvocationKey(lazy, context)), direct.id)
+  assert.equal(unresolved.has(scoped), false)
+})

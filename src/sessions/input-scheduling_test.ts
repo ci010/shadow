@@ -319,6 +319,31 @@ for (const storage of ['jsonl', 'sqlite'] as const) test(`${storage} failed disp
   await reject('failed-next', at)
 })
 
+test('a newly persisted Web owner steer refreshes image admission for the next inference', async () => {
+  const f = await fixture({ state: { sessionId: 'web:owner', mode: 'session' } })
+  const gate = Promise.withResolvers<string>()
+  const seen: (string | undefined)[] = []
+  f.tools.register({ name: 'fixture_image_stamp', description: '', parameters: { type: 'object', properties: {} },
+    async execute(_args, context) { seen.push(context.imageInputId); return gate.promise } })
+  const send = (id: string) => f.session.dispatch({ ...input(id, 'steering'), source: { kind: 'user', sender: {
+    channel: 'web', chatId: 'owner', senderId: 'owner', admin: true, messageId: id,
+  } } }, llm)
+  try {
+    send('first')
+    await waitFor(() => f.calls.length === 1)
+    f.calls[0].resolve({ content: '', toolCalls: [{ id: 'a', name: 'fixture_image_stamp', arguments: {} }] })
+    await waitFor(() => seen.length === 1)
+    send('second')
+    gate.resolve('ok')
+    await waitFor(() => f.calls.length === 2)
+    f.calls[1].resolve({ content: '', toolCalls: [{ id: 'b', name: 'fixture_image_stamp', arguments: {} }] })
+    await waitFor(() => f.calls.length === 3)
+    f.calls[2].resolve(done())
+    await waitFor(() => f.facts.length === 1)
+    assert.deepEqual(seen, ['first', 'second'])
+  } finally { gate.resolve('ok'); await f.close() }
+})
+
 test('queued web messages neither interrupt nor steer the current turn and run FIFO afterwards', async () => {
   const f = await fixture()
   try {

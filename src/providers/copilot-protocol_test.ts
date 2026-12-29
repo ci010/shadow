@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import { CopilotAuthenticatorV2, CopilotProviderV2 } from './copilot-v2.ts'
-import { copilotModelEndpoint } from './copilot.ts'
+import { copilotImageModels, copilotModelEndpoint } from './copilot.ts'
 import { AggregatedProvider } from './aggregated.ts'
 import { ProviderHttpError, type ChatMessage, type ModelInfo } from './provider.ts'
 import { providerPlugin } from './routes.ts'
@@ -83,6 +83,54 @@ function fixture(t: TestContext, metadata: unknown = { data: [astra, dual] }, ca
     reply: (value: Response) => { postResponse = value },
   }
 }
+
+const image = {
+  id: 'synthetic-image', model_picker_enabled: false,
+  capabilities: { type: 'image', limits: { max_prompt_tokens: 32000 } },
+  supported_endpoints: ['/v1/images/generations', '/v1/images/edits'],
+}
+
+test('Copilot image metadata is separate from chat, scoped to the sign-in and refreshed with /models', async t => {
+  const f = fixture(t, { data: [dual, image, image] })
+  assert.equal(copilotImageModels(f.auth), undefined)
+  assert.deepEqual(await f.provider.listModels(), [dual.id])
+  assert.deepEqual(f.auth.readModelsCache()?.models.map(m => m.id), [dual.id])
+  const expected = [{ id: image.id, generate: true, edit: true, maxPromptTokens: 32000 }]
+  assert.deepEqual(copilotImageModels(f.auth), expected)
+  f.metadata({ data: [dual] })
+  await f.provider.listModels()
+  assert.equal(f.reads(), 1)
+  assert.deepEqual(copilotImageModels(f.auth), expected)
+  await new CopilotProviderV2(f.auth).listModels()
+  assert.deepEqual(copilotImageModels(f.auth), [])
+  const other = fixture(t, { data: [image] })
+  assert.equal(copilotImageModels(other.auth), undefined)
+  assert.deepEqual(await other.provider.listModels(), [])
+  assert.deepEqual(copilotImageModels(other.auth), expected)
+  assert.deepEqual(copilotImageModels(f.auth), [])
+  other.auth.signOut()
+  assert.equal(copilotImageModels(other.auth), undefined)
+})
+
+test('Copilot chat-only disk fallback cannot establish image support or overwrite a live snapshot', async t => {
+  const offline = new Response(null, { status: 503 })
+  const f = fixture(t, offline, [{ id: dual.id }])
+  assert.deepEqual(await f.provider.listModels(), [dual.id])
+  assert.equal(copilotImageModels(f.auth), undefined)
+  f.metadata({ data: [
+    { ...image, supported_endpoints: ['/images/edits'] },
+    { id: 'generate', capabilities: { type: 'image', limits: { max_prompt_tokens: -1 } }, supported_endpoints: ['/v1/images/generations'] },
+  ] })
+  assert.deepEqual(await f.provider.listModels(), [dual.id])
+  const expected = [
+    { id: image.id, generate: false, edit: true, maxPromptTokens: 32000 },
+    { id: 'generate', generate: true, edit: false },
+  ]
+  assert.deepEqual(copilotImageModels(f.auth), expected)
+  f.metadata(offline)
+  await f.provider.listModels()
+  assert.deepEqual(copilotImageModels(f.auth), expected)
+})
 
 for (const model of [astra.id, dual.id]) test(`${model}: persisted runtime events preserve the complete prior wire prefix and cache reports`, async t => {
   const f = fixture(t)

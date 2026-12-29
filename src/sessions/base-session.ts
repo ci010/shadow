@@ -61,7 +61,7 @@ import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { ReadTool } from '../tools/read.ts'
 import { pendingToolCalls } from './recovery.ts'
-import { isToolUncertaintyResult, toolInvocationKey, toolUncertaintyResult, uncertainInvocations } from './tool-uncertainty.ts'
+import { isToolUncertaintyResult, toolInvocationKey, toolInvocationKeys, toolUncertaintyResult, uncertainInvocations } from './tool-uncertainty.ts'
 import type { PromptCaptureStore } from './prompt-capture.ts'
 import { IMAGE_SNAPSHOT_HEADER, saveToolImages } from './tool-images.ts'
 import { normalizeAssistantMediaContent } from './media-archive.ts'
@@ -329,6 +329,7 @@ export abstract class BaseSession {
   }
 
   private readonly ownerInputs = new WeakSet<ChatMessage>()
+  private lastSavedOwnerInputId?: string
   private directInputs = new WeakMap<ChatMessage, NonNullable<StoredMessage['direct_input']>>()
   private recordedChannelMessages = new WeakMap<ChatMessage, string>()
   // A no-tool message can still be rejected by the turn loop after persistence.
@@ -432,7 +433,9 @@ export abstract class BaseSession {
         if (admitted) this.pendingWebUploads.push({ message, ...admitted })
         const notification = guarded.get(inputs[index]!)
         if (notification) this.persistedWorkNotifications.set(...notification)
-        this.onUserMessageWrite(message, true, this.ownerInputs.has(inputs[index]!) ? stored[index]!.direct_input?.id : undefined)
+        const ownerId = this.ownerInputs.has(inputs[index]!) ? stored[index]!.direct_input?.id : undefined
+        if (ownerId) this.lastSavedOwnerInputId = ownerId
+        this.onUserMessageWrite(message, true, ownerId)
         if (!recorded[index]) this.bus.emit('session.message.appended', {
           sessionId: this.id, physicalSessionId: this.physicalSessionId, message,
         })
@@ -731,7 +734,7 @@ export abstract class BaseSession {
           throw new Error(`Saved tool call ${call.id} has invalid arguments`)
         }
         return { id: call.id, name: call.function.name, arguments: args as Record<string, unknown> }
-      }), { ...executionContext, recoveringToolCall: true }, llm, signal, transientResults)
+      }), { ...executionContext, imageInputId: undefined, recoveringToolCall: true }, llm, signal, transientResults)
     }
 
     await this.ensureWorkingContext()
@@ -779,7 +782,14 @@ export abstract class BaseSession {
       signal.throwIfAborted()
 
       // Hook: drain pending messages (e.g. steer queue in Session).
+      const priorOwner = this.lastSavedOwnerInputId
       await this.drainPendingMessages(llm)
+      // Only a freshly persisted owner steer may start a new image intent. Never
+      // borrow a stamp from the previous turn or elevate event/automation turns.
+      if (executionContext.inputSource === 'user' && (this.state.mode ?? 'session') === 'session' &&
+        !this.state.channelBoundary && this.lastSavedOwnerInputId !== priorOwner) {
+        executionContext = { ...executionContext, imageInputId: this.lastSavedOwnerInputId }
+      }
       const responseContext = this.responseContext
         ? { ...this.responseContext, responseId: `${turnId}:${i}` } : undefined
       const workGuard = this.tools.getWorkGuard()
@@ -1326,7 +1336,7 @@ export abstract class BaseSession {
             recordFileChange: file_change => this.store.appendRawEvents(fileChangePhysicalId, [{ file_change }]),
             readFileChange: (id, signal) => readSessionFileChange(this.store, this.state, id, signal),
           }
-          const invocation = toolInvocationKey(tc, context)
+          const { invocation, unscopedInvocation } = toolInvocationKeys(tc, context)
           const original = uncertain.get(invocation)
           let result: ToolResult
           if (!native && (executionName === 'video.view' || executionName === 'video.metadata')) {
@@ -1334,7 +1344,7 @@ export abstract class BaseSession {
           } else if (selfCheck && !selfCheckToolAllowed(executionName, tc.arguments)) {
             result = 'Not executed: the self-check may only read/write v:sessions/self.json or ask the user. Schedule any follow-up instead.'
           } else if (original !== undefined) {
-            result = toolUncertaintyResult(invocation, original, 'An identical invocation has an unresolved outcome; it was not dispatched again.', true)
+            result = toolUncertaintyResult(invocation, original, 'An identical invocation has an unresolved outcome; it was not dispatched again.', true, unscopedInvocation)
           } else {
             try {
               result = await activeSpan('agent.tool',
@@ -1363,7 +1373,7 @@ export abstract class BaseSession {
               if (signal.aborted || !(error instanceof ToolOutcomeUnknownError)) throw error
               publishedCallbacks.delete(tc.id)
               uncertain.set(invocation, tc.id)
-              result = toolUncertaintyResult(invocation, tc.id, errMsg(error))
+              result = toolUncertaintyResult(invocation, tc.id, errMsg(error), false, unscopedInvocation)
             }
           }
           if (this.state.mode !== 'call') {
@@ -1515,6 +1525,7 @@ export abstract class BaseSession {
       const messageWorkdir = cwd ?? locations.sessionDataDir
       await mkdir(locations.sessionDataDir, { recursive: true })
 
+      let imageInputId: string | undefined
       if (kickoff) {
         if (input.kind !== 'message' || this.state.recovery || pendingToolCalls(this.messages).length) {
           throw new Error('Automatic kickoff cannot supersede interrupted history')
@@ -1580,6 +1591,9 @@ export abstract class BaseSession {
           if (signal.aborted) await this.persistMessages(llm, message)
           else await this.appendMessages(llm, message)
         }
+        if ((this.state.mode ?? 'session') === 'session' && !this.state.channelBoundary && this.ownerInputs.has(message)) {
+          imageInputId = input.id
+        }
         if (workNotice) {
           const recorded = this.persistedWorkNotifications.get(input)
           if (!recorded) return
@@ -1597,6 +1611,7 @@ export abstract class BaseSession {
         channelAddress: msg.channelAddress,
         ...attributes,
         inputSource: input.source.kind,
+        imageInputId,
         ...(input.kind === 'message' && input.source.kind === 'event' && input.source.source === 'cron'
           && input.source.type === 'cron-tick' && input.source.scheduledTick === true && !input.source.coalesced ? {
             isCronWorkTurn: () => this.responseContext?.turnId === queryId && this.responseContext.userInvolved === false,

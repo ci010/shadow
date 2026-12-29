@@ -35,6 +35,8 @@ export interface ExecutionContext extends MessageContext {
   recallInputSessionId?: string
   /** Only a newly admitted, authenticated owner's direct message; never reconstructed on Retry/Continue. */
   workUserInput?: string
+  /** Host-admitted direct Web owner input; absent on Retry, Continue and replay. */
+  imageInputId?: string
   /** Host-only Work audit provenance, rechecked after possible human steering. */
   isCronWorkTurn?: () => boolean
   /** Runtime-captured before inference, never supplied in model tool arguments. */

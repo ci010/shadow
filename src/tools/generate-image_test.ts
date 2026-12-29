@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { COPILOT_IMAGES_PATH, DEFAULT_COPILOT_IMAGE_MODEL, generateCopilotImage } from '../providers/copilot-images.ts'
 import type { CopilotAuthenticator } from '../providers/copilot.ts'
 import { generateOpenRouterImage, OPENROUTER_IMAGES_URL } from '../providers/openrouter-images.ts'
@@ -14,8 +17,13 @@ import { ToolOutcomeUnknownError } from './tool.ts'
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII='
 const response = () => Response.json({ data: [{ b64_json: png, media_type: 'image/png' }] })
 const args = { prompt: 'A tiny fox', model: 'example/image-model' }
+const fixtures: string[] = []
+afterEach(() => { for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'shadow-generate-image-'))
+  fixtures.push(dir)
   const context = { sessionId: 'web:image', physicalSessionId: 'image-segment', channel: 'web', admin: true,
+    imageInputId: 'input', toolCallId: 'call', model: 'chat@openrouter',
     inputSource: 'user', signal: new AbortController().signal } as ExecutionContext
   const calls: { url: string; init?: RequestInit }[] = []
   const provider = { apiKey: 'fixture-secret' }
@@ -30,6 +38,7 @@ function fixture() {
     providers: () => ({ openrouter: provider, copilot: { type: 'copilot' } }),
     copilotAuth,
     ownerSession: () => true,
+    sessionDirectory: () => dir,
     send: async (url, init) => { calls.push({ url: String(url), init }); return response() },
   })
   const importer = new ImportTool(new Map(), '.')
@@ -233,4 +242,16 @@ test('a stalled HTTP 200 body times out even if it sends empty chunks', async t 
   assert.match(summary, /idle_timeout/)
   assert.match(summary, /"responseBytes":14/)
   assert.doesNotMatch(summary, /fixture-secret|private-prompt|remote-payload/)
+})
+
+test('lazy tool contract permits prompt-free sibling rerolls with fresh admission', async () => {
+  const f = fixture()
+  const first = await f.invoke({ model: 'chat@copilot' }, { prompt: 'fox' })
+  assert.ok(typeof first !== 'string' && first.content[0].type === 'text')
+  const { generation } = JSON.parse(first.content[0].text)
+  const repeat = await f.invoke({ imageInputId: 'next' }, { action: 'reroll', generation })
+  assert.ok(typeof repeat !== 'string' && repeat.content[0].type === 'text')
+  assert.equal(JSON.parse(repeat.content[0].text).rerollOf, generation)
+  assert.equal(f.calls[0].url, `https://api.githubcopilot.com${COPILOT_IMAGES_PATH}`)
+  assert.equal(f.calls[0].init?.body, f.calls[1].init?.body)
 })

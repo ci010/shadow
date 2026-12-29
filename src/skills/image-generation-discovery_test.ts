@@ -14,7 +14,7 @@ test('the bundled image-generation skill documents the dynamic OpenRouter route 
       assert.match(skills.getMetadataSummary(), /<skill name="image-generation">.*diffusion-cpp/)
       assert.match(skill.meta.description, /OpenRouter/)
       assert.ok(!skill.meta.tools?.length)
-      for (const detail of ['invoke_tool({ name: "generate_image"', 'v:tools/generate_image', 'its own confirmation',
+      for (const detail of ['invoke_tool({ name: "generate_image"', 'v:tools/generate_image', 'v:tools/image_session', 'GitHub Copilot', 'action:"reroll"', 'action:"edit"',
         'private Shadow Web', 'bytedance-seed/seedream-4.5', 'never retry automatically', 'v:skills/diffusion-cpp']) {
         assert.ok(skill.body.includes(detail), detail)
       }

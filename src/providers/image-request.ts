@@ -9,9 +9,31 @@ const MAX_RESPONSE_BYTES = MAX_BASE64 + 64 * 1024
 type Provider = 'Copilot' | 'OpenRouter'
 class ImageFailure extends Error {}
 
-function decodeImage(text: string, provider: Provider) {
-  let result: { data?: { b64_json?: unknown; media_type?: unknown }[]; output_format?: unknown } | null
+export interface ImageUsage {
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+}
+
+function reportUsage(raw: unknown, onUsage?: (usage: ImageUsage) => void) {
+  if (!onUsage || !raw || typeof raw !== 'object') return
+  const fields = raw as Record<string, unknown>
+  const usage: ImageUsage = {}
+  function add(key: keyof ImageUsage, value: unknown) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) usage[key] = value
+  }
+  add('inputTokens', fields.input_tokens ?? fields.prompt_tokens)
+  add('outputTokens', fields.output_tokens ?? fields.completion_tokens)
+  add('totalTokens', fields.total_tokens)
+  if (Object.keys(usage).length) {
+    try { onUsage(usage) } catch { /* Accounting must not discard a paid image. */ }
+  }
+}
+
+function decodeImage(text: string, provider: Provider, onUsage?: (usage: ImageUsage) => void) {
+  let result: { data?: { b64_json?: unknown; media_type?: unknown }[]; output_format?: unknown; usage?: unknown } | null
   try { result = JSON.parse(text) } catch { throw new ImageFailure('invalid_json') }
+  reportUsage(result?.usage, onUsage)
   const image = Array.isArray(result?.data) && result.data.length === 1 ? result.data[0] : undefined
   const encoded = image?.b64_json
   if (typeof encoded !== 'string' || !encoded || (image?.media_type !== undefined && typeof image.media_type !== 'string')) {
@@ -29,8 +51,8 @@ function decodeImage(text: string, provider: Provider) {
 }
 
 /** One paid POST. Only progress resets the watchdog; never retry or follow returned URLs. */
-export async function requestImage(provider: Provider, url: string, headers: Record<string, string>, body: string,
-  signal: AbortSignal, send: typeof fetch) {
+export async function requestImage(provider: Provider, url: string, headers: Record<string, string>, body: string | FormData,
+  signal: AbortSignal, send: typeof fetch, onUsage?: (usage: ImageUsage) => void) {
   signal.throwIfAborted()
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
@@ -88,7 +110,7 @@ export async function requestImage(provider: Provider, url: string, headers: Rec
       reader.releaseLock()
     }
     stage = 'decode'
-    return decodeImage(text, provider)
+    return decodeImage(text, provider, onUsage)
   } catch (error) {
     outcome = signal.aborted ? 'cancelled' : idle.signal.aborted ? 'idle_timeout'
       : error instanceof ImageFailure ? error.message : 'transport_error'
