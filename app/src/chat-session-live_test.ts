@@ -488,7 +488,7 @@ test('admin uses the ordinary writable chat and live-discovered topics navigate 
   assert.equal(f.requests.some(request => /chat-admin$/.test(request.path)), false)
 })
 
-for (const kind of ['native-video', 'qq-delivery']) test(`host ${kind} events stay in raw history but not in chat snapshots or live rows`, async t => {
+for (const kind of ['native-video', 'qq-delivery', 'session-notes']) test(`host ${kind} events stay in raw history but not in chat snapshots or live rows`, async t => {
   const f = fixture(t, false, true)
   const state = f.mount('a').state()
   const tag = `<event type="runtime-context-${kind}" source="runtime-context" event-id="12345678-1234-4123-8123-123456789abc" />`

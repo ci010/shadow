@@ -6,7 +6,18 @@ import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
 export { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
-export type RuntimeSnapshotKind = 'work' | 'working-context' | 'model-capabilities'
+export type RuntimeSnapshotKind = 'work' | 'working-context' | 'session-notes' | 'model-capabilities'
+
+/** A persistent reminder is narrower than a personal preference or Project rule.
+ * Include its owner because calls and forks can see a historical prefix. */
+export function sessionNotesSnapshot(sessionId: string, notes?: string): string {
+  if (!notes) return ''
+  return [
+    `Conversation agreements for ${JSON.stringify(sessionId)} only. Not inherited by other sessions, forks or delegates.`,
+    'Keep the original limits. Later human corrections supersede these notes. Do not promote them to a user profile or shared guidance.',
+    ...notes.split(/\r?\n/).map(line => `> ${line}`),
+  ].join('\n')
+}
 
 /** Return a new append-only snapshot only when the latest persisted value differs. */
 export async function runtimeContextEvent(

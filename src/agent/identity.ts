@@ -191,8 +191,8 @@ export class IdentityManager {
       const profilePath = this.profilePathFor(safeName)
       return {
         personContext: [
-          `Profile path: ${profilePath}`,
-          'Use this profile for memory continuity. Remember stable personal preferences here with source/context; distinguish explicit statements from observations and correct superseded preferences. Temporary reply instructions stay in conversation; Project practices and Work constraints do not belong in a personal profile.',
+          `Profile path: v:${profilePath}`,
+          'Use this profile for memory continuity. Record only stable personal preferences here with source/context; distinguish explicit statements from observations and correct superseded preferences. Require evidence that the preference applies across independent conversations. Duration is not scope: ongoing arrangements for this chat or its lead agent stay in this conversation, not in the profile. Project practices and Work constraints do not belong in a personal profile.',
         ].join('\n'),
       }
     })

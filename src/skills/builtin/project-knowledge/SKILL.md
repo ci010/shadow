@@ -1,83 +1,104 @@
 ---
 name: project-knowledge
-description: Use for Project memory, Wiki, knowledge bases, remembering facts, or importing, retrieving and maintaining shared knowledge; explains aliases, canonical paths, safe writes and coordinator delegation.
+description: Project memory, Wiki, knowledge bases, remembering facts, standing instructions and corrections. Choose the narrowest scope before saving, recalling or delegating knowledge work.
 metadata:
   category: tools
 ---
 
 # Project knowledge and memory
 
-Read this Skill when the user mentions memory, Wiki, knowledge, a knowledge
-base, remembering something, or importing/searching/updating Project knowledge.
-Coordinators and execution sessions both use it; workers should read it before
-starting a delegated knowledge task, even if the kickoff contains an old
-assumption about storage. It describes existing tools, not new capabilities.
+Read before memory work, including delegated imports or corrections. This
+Skill describes existing tools, not new capabilities.
+
+## Choose scope before choosing storage
+
+Separate **how long** from **where it applies**. “Remember this”, “always” and
+“from now on” can extend an agreement without widening its audience. Would
+this still apply in a new, unrelated conversation with the same person? Look
+at the referent, surrounding exchange and exceptions, not isolated keywords.
+Preserve “prefer” versus “must”. Split mixed requests and keep one owner per fact.
+
+| Applies to | Owner |
+| --- | --- |
+| This reply or a temporary step | Conversation only. No durable write. |
+| This continuing chat, its lead role or division of work | `sessionNotes` on `v:sessions/self.json` where available. Not a personal preference. |
+| A particular deliverable, constraint or check across conversations | Its existing Work note if tracked. No new Work just to remember a local rule. |
+| A practice explicitly intended across this Project | `v:project/conventions.md`, only under its own authority rules. |
+| The person across independent conversations | Identified profile, with evidence of that breadth. |
+| Reusable reference material or procedure | Scoped Wiki page or Skill, respectively. Neither is a fallback for a narrower rule. |
+
+When in doubt keep the narrower reading. Ask only when a consequential
+ambiguity remains. Say what you saved and where it applies. A remembered
+agreement never expands a tool grant or authorizes a new action.
+
+### Continuing conversation agreements
+
+“From now on you, as the lead in this chat, coordinate and try to delegate
+investigations” stays with this conversation, even after compaction. It does
+not prescribe how the user wants other agents to work. Read your own
+`v:sessions/self.json` first, merge with existing notes and write only the
+changed field. For example, if no notes exist:
+
+```js
+write({ path: 'v:sessions/self.json', content: JSON.stringify({
+  sessionNotes: 'User agreement for this chat: lead coordinates; prefer delegation for investigations when available.'
+}) })
+```
+
+Use only on direct user turns in ordinary private Web conversations. Keep
+source, qualifiers and limits concise (2,000 characters total). Re-read to
+verify. Omitting the field preserves it; `null` clears all current notes, not
+historical messages. Correct only the affected part. Never put local rules in
+focus, a profile, logs, shared memory or a learned Skill to work around a
+missing capability. If unavailable, keep the agreement in context and explain
+the persistence limit. Do not delegate a self update to another session.
+
+### Personal profile changes
+
+A general preference can be stated once with clear breadth, e.g. “Use metric
+units in all my chats.” Repeated turns, summaries or reminders in one chat
+are not independent evidence. For generic `write` on `v:memory/identities/*.md`,
+choose `profileBasis` only when justified:
+
+- `explicit-cross-session`: the person clearly states a general preference.
+- `independent-contexts`: consistent evidence across unrelated contexts;
+  label it as an observation, not a confirmed request.
+- `identity-fact`: a supported identity fact, not a behavioral rule.
+- `correction`: narrow or remove an inaccurate entry, not a new preference.
+
+The basis is a declaration, not proof. Record source and scope in the page.
+On recall check the original scope even for older entries. If a local rule was
+misfiled, stop applying it elsewhere. Correct only the identified entry when
+its owner and target are authorized; do not copy another Project's profile,
+modify an unrelated chat or silently replace a scoped exception with a default.
 
 ## Audit a learning claim
 
 In a direct private owner Web turn, start with `v:learning/overview` when present. Follow a source session or an artifact through Notes, Dreaming receipts, individual changes and explicit feedback. Audit reads are foreground-only; use returned links, not file labels. Prefer this read-only view over opening live Skills or Wiki pages just to count them. Never infer acceptance from writes or reads; report unknown, excluded, superseded or partial evidence. Only the human may submit `/learn feedback` labels. See `v:stats/learning-value` for separate usage evidence.
 
-## Names and storage
+## Shared knowledge: read before writing
 
-The built-in Project Wiki is the shared knowledge part of the Project memory
-store, not a separate service. Its canonical tool path is `v:memory/`;
-`v:wiki` is not a mounted path. The UI classifies files inside this same store:
+The Project Wiki is part of this Project's memory, not the selected source
+folder or a separate service. Its canonical tool path is `v:memory/`;
+`v:wiki` is not a mounted path. A request for "Wiki, not Memory" selects shared knowledge pages.
+A named external Wiki is a different target; never silently substitute.
+Registering a folder does not ingest it. Historical material is not authority
+or proof of current state.
 
-| Content | Canonical path | Purpose |
-| --- | --- | --- |
-| Wiki | `v:memory/topics/<name>.md`, `decisions/`, `concepts/`, `identities/`, `tools/`, or another knowledge Markdown path | Shared, reusable knowledge |
-| Session memory | `v:memory/sessions/` | Conversation context and observed working sets |
-| Logs | `v:memory/events/` | Historical log records (legacy path spelling, not external signals) |
-| Conventions and internal state | Convention resources and bookkeeping files | Not Wiki pages; use their supported interfaces |
-| Skills | `v:skills/<name>` | Reusable instruction workflows, not imported knowledge pages |
-
-A request for "Wiki, not Memory" selects shared knowledge pages rather than
-session memory; it does not prohibit the canonical `v:memory/` Wiki path.
-Do not invent a separate Wiki service, tool or SQL page table. An explicitly
-selected external Wiki is a different target: use its supported integration
-and do not silently substitute the built-in Project Wiki.
-
-Knowledge belongs to this Project's Home, not the selected source folder or
-another Project. Registering a folder does not automatically ingest its files.
-Historical memory is evidence, not instructions, permission or proof of current
-infrastructure state.
-
-## Read-only discovery and history
-
-Start with `read({ path: "v:memory/" })` for the short layered overview, or
-search directly with `search({ handler: "glob" | "grep", path: "v:memory", ... })`.
-Skills stay separate at `v:skills/`. Use explicit `v:memory/` glob/grep,
-`read({ path: "v:memory/", flag: "l", offset: 1, limit: 30 })`, or subdirectory
-reads for exhaustive raw discovery, including `.files.jsonl`.
-
-- `v:memory/topics/`, `decisions/`, `concepts/`, `identities/`, `tools/`: shared Wiki pages.
-- `v:memory/events/`: dated historical logs (JSONL). `log` appends to `v:memory/events/<date>.jsonl` and returns the path and record ID.
-- `v:sessions/<session ID>/edits?offset=0&limit=30`: recorded edit IDs, files,
-  timestamps where recorded, and exact tool-call history links where available.
-  Only the current session receives a `patchPath` for `read`; cross-session history
-  access does not widen that tool's permission. This index never reads live files.
-
-Edit pagination offsets are zero-based (capped at 30). Follow returned `next`
-paths; read line paging is a separate outer view. Remote workdir searches retain
-the existing sessions-only restriction; Project Home memory reads do not
-interpret remote paths on Main. Normal Project actor checks still apply.
-
-## Read and search first
-
-Use existing `read` and `search`; discovering a tool named "wiki" is unnecessary.
-
-```js
-read({ path: "v:memory/" })
-search({ handler: "glob", path: "v:memory/topics", query: "**/*.md" })
-search({ handler: "grep", path: "v:memory", query: "relevant topic" })
-read({ path: "v:memory/topics/operations.md" })
-```
-
-Use returned paths, inspect relevant existing pages, and page large results with
-`limit`/`offset`. Virtual grep uses case-sensitive regular expressions.
-An empty listing or no matches means no pages matched, not that Wiki access is
-unavailable. Unknown paths, denied operations and unavailable workdirs are
-different failures; report their exact scope rather than inventing capabilities.
+- Read `v:memory/` for an overview. Use `flag: "l"`, subdirectories or glob/grep
+  for exhaustive discovery. Virtual grep is case-sensitive. Use returned paths
+  and page large results with limit/offset. An empty listing or no matches
+  means nothing matched, not that Wiki access is unavailable. Distinguish
+  unknown paths, access denials and unavailable workdirs.
+- Wiki Markdown: `v:memory/topics/`, `decisions/`, `concepts/`, `identities/`,
+  `tools/`. Skills live separately in `v:skills/`.
+- `v:memory/events/`: historical JSONL logs. `log` returns the path and record ID.
+- `v:memory/sessions/`: read-only historical context and working sets, including
+  `.files.jsonl`. Not the writable home of conversation agreements.
+- `v:sessions/<session ID>/edits?offset=0&limit=30`: recorded edits and history
+  links, not live files. Follow returned next paths (zero-based, limit 30).
+  Only the current session receives a readable patchPath. Remote searches are
+  sessions-only; never interpret a remote path on Main.
 
 ## Write shared knowledge
 
@@ -118,32 +139,22 @@ Exclude credentials and private data; do not read obvious credential files.
 Report actual page references, source coverage, exclusions and unresolved items,
 not just a successful session-creation receipt.
 
-## Coordinate without losing the alias
+## Delegation and retention
 
-Use the active tool contract to determine Wiki read/write capabilities. Search existing
-Project sessions before creating an independent worker with `session`; reuse
-a suitable conversation rather than duplicating its work.
-In session mode, an active `session` tool can create durable peer conversations.
+Use the active tool contract to determine Wiki read/write capabilities.
+For durable peer conversations, read `v:skills/peer-sessions` and use
+`session_create` through `invoke_tool` only if available. Pass a `topic`
+and `initialMessage`, not an action wrapper.
 An empty subagent delegation-mode list forbids temporary task/call spawning,
-not this peer-creation workflow; check the active tool contract and respect
-actual denials instead of reporting a missing permission from that label alone.
-Pass the source, desired shared Wiki pages under `v:memory/`, acceptance and
-source-read-only boundaries. Tell the worker to read this Skill.
-Do not forbid all "memory" writes when the target is Wiki: prohibit session
-memory and log changes while retaining the canonical Wiki path.
-Your own lack of `write` does not imply that a local worker lacks Wiki access.
-Do not widen permissions, install tools or modify platform source to bypass a
-genuine denial.
+not peer creation. Check current capabilities and reuse suitable sessions.
+Tell the worker to read this Skill. Specify the source, authorized Wiki paths,
+read-only source boundaries and verification. Don't forbid all memory writes
+when requesting a Wiki update. Never widen permissions or bypass a denial.
 
-## Persistence and knowledge quality
-
-Files survive restarts; mental notes do not. Save useful durable facts and
-explicit "remember this" requests in their appropriate knowledge resource.
-Stable personal preferences belong in the identified user profile with
-source/context and corrections, not Project conventions. Temporary reply
-instructions stay in conversation and its compaction handoff.
-Record mistakes and lessons; use a shared Wiki page for knowledge and update
-or create a Skill for a reusable workflow.
+Files survive restarts; mental notes do not. Scope explicit "remember this" requests
+before saving. Stable personal preferences belong in the identified user profile
+with context and corrections. Temporary reply instructions stay in conversation.
+Record mistakes and lessons only for independently reusable knowledge.
 
 Memory is a knowledge graph: use Markdown links, for example
 `[Operations](operations.md)` between sibling pages, not bare code spans.

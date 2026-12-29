@@ -706,8 +706,26 @@ to refresh or check **Link health**.
 
 For requests about memory, Wiki or knowledge, agents first read the built-in
 `v:skills/project-knowledge` Skill. The shared system prompt carries only this
-loading cue; the Skill owns storage aliases, operation rules, safe imports,
-references and coordinator delegation.
+scope rule and loading cue; the Skill owns storage aliases, operation rules,
+safe imports, references and coordinator delegation.
+
+**“From now on” specifies duration, not where a rule applies.** For example,
+“Have the lead in this chat coordinate and delegate investigations” stays in
+this conversation, not the user's profile or a Project rule. In an ordinary
+private Web session the agent can read and update `sessionNotes` in
+`v:sessions/self.json` on a direct user turn (2,000 characters total). Notes
+survive restart and compaction under the same logical ID. Omitting the field
+preserves them; writing `null` or clearing the conversation context clears
+the active notes. This is not erasure of older history or diagnostic records.
+Notes appear in model history as superseding runtime snapshots, not as
+new user requests, permissions, or instructions for a different chat.
+
+For `write` on `v:memory/identities/*.md`, declare `profileBasis`:
+`explicit-cross-session` for a general default, `independent-contexts` for
+supported observations, `identity-fact` for non-preference facts, or
+`correction` for a scoped correction. Include evidence in the page. This
+check requires an explicit choice, not proof that a model understood the
+speaker correctly. Existing profiles aren't automatically rewritten.
 
 **Wiki is a category within the Project memory store, not a separate service.**
 Agents read/list it through `read` on `v:memory/`, or use `search` with

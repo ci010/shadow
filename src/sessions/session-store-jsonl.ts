@@ -4,7 +4,7 @@ import { parseExecutionInference } from '../agent/llm-config.ts'
 import { ConversationArchive } from './conversation-archive.ts'
 import { normalizeWorkExecutorMetadata } from './work-executor-metadata.ts'
 import { parseChannelSource, parseServiceGeneration } from '../channels/passive-contract.ts'
-import { parseSessionFocus, parseStoredSessionFollowUp } from './session-metadata.ts'
+import { parseSessionFocus, parseStoredSelfMetadata } from './session-metadata.ts'
 import { parseTaskRecord } from './task-record.ts'
 import { FreshAutomationStateStore } from './fresh-automation-state.ts'
 import { retirementReceiptSchema } from './retirement-contract.ts'
@@ -77,7 +77,7 @@ function parseStoredState(raw: string): SessionState {
   if (state.automation !== undefined) state.automation = parseAutomationSessionRef(state.automation)
   validateAutomationReply(state)
   Object.assign(state, parseTopicSessionFields(state))
-  return normalizeWorkExecutorMetadata({ ...state, ...parseStoredSessionFollowUp(state) })
+  return normalizeWorkExecutorMetadata({ ...state, ...parseStoredSelfMetadata(state) })
 }
 
 /**
@@ -117,13 +117,13 @@ export class JsonlSessionStore implements SessionStore {
 
   async getState(sessionKey: string): Promise<SessionState | null> {
     const active = await this.fresh.getActive(sessionKey)
-    if (active) return { ...active, ...parseStoredSessionFollowUp(active) }
+    if (active) return { ...active, ...parseStoredSelfMetadata(active) }
     const raw = await readStateFile(this.statePath(sessionKey))
     return raw === undefined ? null : parseStoredState(raw)
   }
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
-    state = { ...state, ...parseStoredSessionFollowUp(state) }
+    state = { ...state, ...parseStoredSelfMetadata(state) }
     validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')

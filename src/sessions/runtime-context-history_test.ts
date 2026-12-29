@@ -15,10 +15,10 @@ import { physicalSessionId } from './session-identity.ts'
 import { isRuntimeContextEvent } from './runtime-context-event.ts'
 
 class EventSession extends BaseSession {
-  async run() {
+  async run(inputSource: 'user' | 'event' = 'user') {
     this.responseContext = { version: 1, turnId: 'fixture', responseId: 'fixture:0', source: { kind: 'user' }, userInvolved: true }
     const signal = new AbortController().signal
-    const context: ExecutionContext = { channel: 'web', chatId: 'fixture', senderId: 'owner', messageId: 'fixture',
+    const context: ExecutionContext = { inputSource, projectId: this.state.projectId, channel: 'web', chatId: 'fixture', senderId: 'owner', messageId: 'fixture',
       sessionId: this.id, physicalSessionId: this.physicalSessionId, tools: this.tools, signal, cwd: this.workspace }
     return this.runLlmLoop(context, { model: 'fixture', contextWindow: 100000, temperature: 0 }, signal)
   }
@@ -115,6 +115,56 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const after = (await Array.fromAsync(store.readSessionLog(physicalSessionId(state)))).filter(row => row.name === 'runtime-context')
         assert.deepEqual(after.slice(0, 1), persisted, 'Stored legacy record is preserved exactly, never cleared or replaced')
         assert.equal(after.length, 2, 'Only initial working-context snapshot added')
+      } finally { store.close?.(); bus.stopAll() }
+    })
+  })
+}
+
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: a local agreement is replayed only as a scoped reminder and a correction supersedes it`, async () => {
+    await withTempWorkspace(async workspace => {
+      const bus = new Bus()
+      const store: SessionStore = new Store(join(workspace, 'sessions'))
+      await store.init()
+      const state: SessionState = { sessionId:'web:lead', projectId:'fixture', segmentIndex:0, mode:'session',
+        sessionNotes:'Lead coordinates.\nPrefer delegating investigations.' }
+      const system: ChatMessage = { role:'system', content:'Stable' }
+      const provider: LLMProvider = { name:'fixture', listModels:() => [], chat:async messages => {
+        assert.deepEqual(messages[0], system)
+        return { content:'Done', toolCalls:[] }
+      } }
+      const make = (owner: SessionState, history: ChatMessage[] = [system]) => {
+        const tools = new SessionTools(new Tools(workspace), workspace)
+        tools.setExecutionScope('session', [])
+        return new EventSession(workspace, owner.sessionId, owner, history, provider, tools, bus, store)
+      }
+      const notes = (session: EventSession) => session.history.filter(m => isRuntimeContextEvent(m) && JSON.stringify(m).includes('runtime-context-session-notes'))
+      try {
+        const lead = make(state)
+        await lead.run()
+        await lead.run()
+        assert.equal(notes(lead).length, 1)
+        assert.match(JSON.stringify(notes(lead)), /web:lead.*> Lead coordinates.*> Prefer delegating/)
+        const next = make({ ...state, segmentIndex:1 })
+        await next.run()
+        assert.equal(notes(next).length, 1, 'new physical segment needs a reminder')
+        const callback = make({ ...state, segmentIndex:2 })
+        await callback.run('event')
+        assert.deepEqual(notes(callback), [], 'a background callback cannot activate local notes')
+        const other = make({ ...state, sessionId:'web:other', sessionNotes:undefined })
+        await other.run()
+        assert.deepEqual(notes(other), [])
+        const branch = make({ ...state, sessionId:'web:branch', parentSessionId:state.sessionId }, [system, ...notes(lead)])
+        await branch.run()
+        assert.match(JSON.stringify(notes(branch).at(-1)), /Snapshot cleared/)
+        state.sessionNotes = 'Investigate directly here.'
+        await lead.run()
+        assert.match(JSON.stringify(notes(lead).at(-1)), /Investigate directly/)
+        delete state.sessionNotes
+        await lead.run()
+        await lead.run()
+        assert.equal(notes(lead).length, 3)
+        assert.match(JSON.stringify(notes(lead).at(-1)), /Snapshot cleared/)
       } finally { store.close?.(); bus.stopAll() }
     })
   })

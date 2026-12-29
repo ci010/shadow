@@ -7,7 +7,7 @@ import {
 import { readFileIfExists, workspacePath } from '../../utils/paths.ts'
 import type { ProjectFolderDiscovery } from '../../folders/discovery.ts'
 import { projectProvider } from './project.ts'
-import { usesFirstClassToolSets } from '../../tools/toolset.ts'
+import { projectKnowledgeCue, usesFirstClassToolSets } from '../../tools/toolset.ts'
 
 export function usesWebWorkspacePreview(ctx: SessionPromptContext): boolean {
   return (ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' && ctx.channel === 'web' &&
@@ -128,7 +128,7 @@ export function workspaceProvider(
         '',
         '## Project knowledge',
         '',
-        'For requests about Project memory, Wiki, knowledge or remembering facts, read `v:skills/project-knowledge` before inspecting, editing or delegating knowledge work; it explains aliases, storage and the operation rules without granting permissions.',
+        projectKnowledgeCue,
         '',
       )
       return lines.join('\n')

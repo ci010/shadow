@@ -16,7 +16,7 @@ import { createMemoryHandler } from '../../vfs/mounts.ts'
 import { parseSkillFile } from '../../skills/parse.ts'
 import { fingerprint, type LearningBatch, type LearningLog } from './ledger.ts'
 import { LearningRuntime } from './pipelines.ts'
-import { WriteTool } from '../../tools/filesystem.ts'
+import { profileBases, WriteTool } from '../../tools/filesystem.ts'
 
 // Excerpts are optional. Keep source labels, package metadata and suspected
 // credentials out of the audit preview; the native revisions cover the full file.
@@ -68,7 +68,7 @@ const skillPatchSchema = z.object({ action: z.literal('patch'), name: slug, revi
 // Deliberately excludes log/session records, decisions and executable resources.
 const wikiPath = z.string().regex(/^(?:topics|concepts|identities|tools)\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/)
 const wikiReadSchema = z.object({ action: z.literal('read_wiki'), path: wikiPath }).strict()
-const wikiSaveSchema = z.object({ action: z.literal('save_wiki'), path: wikiPath, revision,
+const wikiSaveSchema = z.object({ action: z.literal('save_wiki'), path: wikiPath, revision, profileBasis: z.enum(profileBases).optional(),
   content: z.string().trim().min(1).max(24000), summary: z.string().trim().min(1).max(280),
   wikiEvidence: z.array(z.object({ sessionId: text, physicalId: text, offset: z.number().int().nonnegative(),
     end: z.number().int().positive() }).strict()).min(1).max(16),
@@ -174,6 +174,7 @@ export class LearningTools {
         action: { type: 'string', enum: ['read', 'save', 'read_wiki', 'save_wiki'] }, path: { type: 'string', description: 'Wiki relative path, e.g. topics/example.md. Wiki actions use path instead of name.' }, content: { type: 'string' }, summary: { type: 'string' }, name: { type: 'string', description: 'Stable lowercase-kebab-case decision name.' },
         revision: { type: 'string', description: 'Revision returned by read/read_wiki, or empty string for a missing page.' },
         title: { type: 'string' }, kind: { type: 'string', enum: ['motivation', 'principle', 'fact', 'procedure'] },
+        profileBasis: { type:'string', enum:[...profileBases], description:'Required only for a sourced reflector identity edit. Never for a local agreement. Dreaming cannot edit profiles.' },
         confidence: { type: 'string', enum: ['stated', 'inferred'] },
         evaluation: { type: 'string', enum: ['new', 'supported', 'corrected', 'retired'] },
         condition: { type: 'string' }, goal: { type: 'string' }, rationale: { type: 'string' },
@@ -189,6 +190,12 @@ export class LearningTools {
       if (args.action === 'read_wiki' || args.action === 'save_wiki') {
         if (!dreaming && batch.pipeline !== 'reflector') throw new Error('Wiki publication requires a reflector source batch or authorized Notes.')
         if (dreaming && args.path.startsWith('identities/')) throw new Error('Notes cannot establish an identity or confirmed preference.')
+        if (args.action === 'save_wiki' && args.path.startsWith('identities/')) {
+          if (!args.profileBasis) throw new Error('Identity edits require a profileBasis; local agreements stay in the source session.')
+          if (args.profileBasis === 'independent-contexts' && (!('wikiEvidence' in args) || new Set(args.wikiEvidence.map(e => e.sessionId)).size < 2)) {
+            throw new Error('Independent contexts require evidence from different conversations, not turns or segments.')
+          }
+        }
         if (args.action === 'save_wiki' && dreaming !== ('evidence' in args)) throw new Error('Use evidence Note IDs for Dreaming and wikiEvidence ranges for reflection.')
         const path = `memory/${args.path}`
         new MaintenanceGate(this.runtime.sessions.workspace).assertReadable(path)
@@ -233,7 +240,7 @@ export class LearningTools {
           if (args.revision !== currentRevision) throw new Error('Wiki changed since read. Reread and merge before saving.')
           this.runtime.assertDreamNotes(batch)
           await createMemoryHandler(this.runtime.sessions.workspace, this.runtime.projectId).write(
-            args.path, { content, ...(current ? { match: current } : {}) }, context)
+            args.path, { content, profileBasis: args.profileBasis, ...(current ? { match: current } : {}) }, context)
         }
         const saved = readSafe(file).content
         if (saved !== content) throw new Error('Wiki write did not persist the requested content.')

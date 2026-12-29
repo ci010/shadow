@@ -10,6 +10,8 @@ import { getArch, getOs } from '../utils/runtime.ts'
 import { LOCAL_NODE_ID } from '../sessions/locality.ts'
 import { capabilityDiscovery } from '../agent/context/capability-prompt.ts'
 
+export const projectKnowledgeCue = 'For requests about Project memory, Wiki, knowledge or remembering facts, read `v:skills/project-knowledge` before inspecting, editing or delegating knowledge work. This includes standing instructions and corrections. Prefer the narrowest scope: duration is not scope. Continuing agreements for this conversation belong in `v:sessions/self.json` (`sessionNotes` on direct, ordinary private Web user turns where writable), not in a profile. The Skill explains storage without granting permissions.'
+
 /**
  * Host dependencies exposed to ToolSets so each ToolSet acts as a first-class
  * capability module — owning its `# Information` facts, its VFS discovery
@@ -424,12 +426,12 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     instruction: ({ offers }) => {
       const parts: string[] = []
       if (offers('read') && offers('write')) {
-        parts.push('Manage Project conventions in `v:project/conventions.md` (clean Markdown rules, writable only during a direct Project-admin human turn). Capture the user\'s intended practice clearly and concisely rather than pasting raw conversational quotes verbatim; do not invent unrequested rules. Keep personal preferences in profiles and task constraints in Work.')
+        parts.push('Manage Project conventions in `v:project/conventions.md` (clean Markdown rules, writable only during a direct Project-admin human turn). Capture the user\'s intended practice clearly and concisely rather than pasting raw conversational quotes verbatim; do not invent unrequested rules. Keep only cross-conversation personal preferences in profiles and task constraints in Work.')
       } else if (offers('read')) {
-        parts.push('Read `v:project/conventions.md` when inspecting Project conventions. Keep personal preferences in profiles and task constraints in Work.')
+        parts.push('Read `v:project/conventions.md` when inspecting Project conventions. Keep only cross-conversation personal preferences in profiles and task constraints in Work.')
       }
       if (offers('read')) {
-        parts.push('For requests about Project memory, Wiki, knowledge or remembering facts, read `v:skills/project-knowledge` before inspecting, editing or delegating knowledge work; it explains aliases, storage and the operation rules without granting permissions.')
+        parts.push(projectKnowledgeCue)
       }
       return parts.length ? `## Knowledge & Conventions\n\n${parts.join('\n\n')}` : ''
     },

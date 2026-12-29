@@ -46,7 +46,7 @@ test('wiki revisions follow successful exact edits; private bodies and credentia
   await assert.rejects(async () => write('no', 'missing'))
   await assert.rejects(async () => memory.write(path, { content: 'no' }, { ...ctx, projectId: 'q' }))
   await write('token=example')
-  await memory.write('identities/person.md', { content: 'private profile' }, ctx)
+  await memory.write('identities/person.md', { content: 'private profile', profileBasis:'identity-fact' }, ctx)
   assert.equal(changes.length, 4)
   assert.doesNotMatch(JSON.stringify(changes), /private profile|example/)
 }))

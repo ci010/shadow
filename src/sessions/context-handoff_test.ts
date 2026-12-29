@@ -71,13 +71,17 @@ test('context_handoff dynamic tool compacts session when called alone via invoke
   baseTools.register(new InvokeTool(importer))
   const handoff = new StubHandoffManager(provider, llm.contextWindow, { compactV2: false, autoHandoff: false }, workspace, store)
   const state = createSessionState('web:handoff-tool')
+  state.projectId = 'fixture'
+  state.sessionNotes = 'Here the lead coordinates the investigation.'
+  const sessionTools = new SessionTools(baseTools, workspace)
+  sessionTools.setExecutionScope('session', [])
   const session = new Session(
     workspace,
     state.sessionId,
     state,
     [{ role: 'system', content: 'sys' }],
     provider,
-    new SessionTools(baseTools, workspace),
+    sessionTools,
     bus,
     store,
     handoff,
@@ -101,6 +105,10 @@ test('context_handoff dynamic tool compacts session when called alone via invoke
     assert.equal(session.getState().segmentIndex, 1)
     assert.equal(seenHistories.length, 2)
     assert.match(String(seenHistories[1]![1]!.content), /Compacted summary #1/)
+    for (const messages of seenHistories) {
+      const reminders = messages.filter(message => isRuntimeContextEvent(message) && JSON.stringify(message).includes('the lead coordinates'))
+      assert.equal(reminders.length, 1, 'the same agreement is replayed on either side of compaction')
+    }
   } finally {
     session.stop()
     await handoff.stop()

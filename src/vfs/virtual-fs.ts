@@ -53,6 +53,7 @@ export type VirtualFsListHandler = (
 
 export interface VirtualWriteRequest {
   content: string
+  profileBasis?: unknown
   match?: string
   replaceAll?: boolean
 }

@@ -484,7 +484,7 @@ export function createMemoryHandler(workspace: string, projectId?: string,
 
   const read: VirtualFsHandler = async (subpath, context, options) => {
     if (projectId !== undefined && context.projectId !== projectId) throw new Error('Memory belongs to a different Project.')
-    if (!subpath || subpath === 'overview') return 'Project memory\n- Wiki originals: v:memory/topics/ (and concepts/, decisions/, identities/, tools/)\n- Historical logs (JSONL): v:memory/events/\n- Session context/raw edit ledgers: v:memory/sessions/; edit index: v:sessions/<id>/edits\n- Skills remain separate: v:skills/\nUse flag l, explicit directory reads, or glob/grep at v:memory/ for exhaustive discovery. Wiki Markdown writes remain unchanged.'
+    if (!subpath || subpath === 'overview') return 'Project memory\n- Wiki originals: v:memory/topics/ (and concepts/, decisions/, identities/, tools/)\n- Historical logs (JSONL): v:memory/events/\n- Conversation agreements (private Web): v:sessions/self.json sessionNotes; not a profile or Wiki page.\n- Historical session context/raw edit ledgers (read-only): v:memory/sessions/; edit index: v:sessions/<id>/edits\n- Skills remain separate: v:skills/\nUse flag l, explicit directory reads, or glob/grep at v:memory/ for exhaustive discovery. Identity edits require profileBasis; read v:skills/project-knowledge before saving.'
     if (subpath.includes('..')) return 'Invalid path.'
     maintenance.assertReadable(`memory/${subpath}`)
     const target = subpath ? join(memoryRoot, subpath) : memoryRoot
@@ -575,7 +575,7 @@ export function createMemoryHandler(workspace: string, projectId?: string,
           if (isNotFoundError(error)) { before = ''; previousRevision = 'missing' }
         }
       }
-      return writer.execute({ path: target, content: request.content, match: request.match,
+      return writer.execute({ path: target, content: request.content, match: request.match, profileBasis: request.profileBasis,
         flag: request.replaceAll ? 'g' : '' }, context)
     })
     if (onChange && !context.layerfsWorkdir && /^OK (?:write|edit)\b/.test(result)) {

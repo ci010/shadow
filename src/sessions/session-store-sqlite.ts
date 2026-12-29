@@ -5,7 +5,7 @@ import { ConversationArchive } from './conversation-archive.ts'
 import { normalizeWorkExecutorMetadata } from './work-executor-metadata.ts'
 import { parseChannelSource, parseServiceGeneration } from '../channels/passive-contract.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
-import { parseSessionFocus, parseStoredSessionFollowUp } from './session-metadata.ts'
+import { parseSessionFocus, parseStoredSelfMetadata } from './session-metadata.ts'
 import { parseTaskRecord } from './task-record.ts'
 import { FreshAutomationStateStore } from './fresh-automation-state.ts'
 import { retirementReceiptSchema } from './retirement-contract.ts'
@@ -59,6 +59,7 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'automaticWork',
   'name',
   'focus',
+  'sessionNotes',
   'followUp',
   'sessionFollowUp',
   'generatedTitle',
@@ -128,7 +129,7 @@ function parseMetadata(value: unknown): SessionMetadata | null {
   value = normalizeStoredTopicSessionFields(normalizeInitiativeMetadata(validateOwnership(value)))
   if (!isRecord(value)) return null
 
-  const metadata: SessionMetadata = { ownershipVersion: 2, ...parseTopicSessionFields(value), ...parseStoredSessionFollowUp(value) }
+  const metadata: SessionMetadata = { ownershipVersion: 2, ...parseTopicSessionFields(value), ...parseStoredSelfMetadata(value) }
   if (value.lastUserMessageAt !== undefined) metadata.lastUserMessageAt = parseContextResetAt(value.lastUserMessageAt)
   if (value.finalReplyTimes !== undefined) metadata.finalReplyTimes = parseFinalReplyTimes(value.finalReplyTimes)
   if (value.retirement !== undefined) metadata.retirement = retirementReceiptSchema.parse(value.retirement)
@@ -429,7 +430,7 @@ export class SqliteSessionStore implements SessionStore {
 
   async getState(sessionKey: string): Promise<SessionState | null> {
     const active = await this.fresh.getActive(sessionKey)
-    if (active) return { ...active, ...parseStoredSessionFollowUp(active) }
+    if (active) return { ...active, ...parseStoredSelfMetadata(active) }
     const row = this.stmtGetState.get(sessionKey) as
       | {
         key: string
@@ -444,7 +445,7 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   async saveState(sessionKey: string, state: SessionState): Promise<void> {
-    state = { ...state, ...parseStoredSessionFollowUp(state) }
+    state = { ...state, ...parseStoredSelfMetadata(state) }
     validateAutomationReply(state)
     if (state.statePersistence) {
       if (sessionKey !== state.sessionId) throw new Error('Fresh automation key mismatch')
@@ -467,6 +468,7 @@ export class SqliteSessionStore implements SessionStore {
         completedAt: parseContextResetAt(state.completedAt),
         followUp: state.followUp,
         sessionFollowUp: state.sessionFollowUp,
+        sessionNotes: state.sessionNotes,
         focus: state.focus === undefined ? undefined : parseSessionFocus(state.focus),
         generatedTitle: state.generatedTitle === undefined ? undefined : parseSessionName(state.generatedTitle),
         exposureId: state.exposureId,

@@ -19,6 +19,13 @@ test('Project knowledge Skill describes memory/Wiki aliases and retains persiste
   assert.equal(skill.meta.admin, false)
   assert.equal(skill.meta.tools, undefined, 'Knowledge guidance must not declare executable tools')
   for (const rule of [
+    /how long.*where it applies/,
+    /sessionNotes.*v:sessions\/self.json/,
+    /lead in this chat.*try to delegate/,
+    /profileBasis/,
+    /independent-contexts/,
+    /not independent evidence/,
+    /Never put local rules/,
     /canonical tool path is `v:memory\/`/,
     /`v:wiki` is not a mounted path/,
     /"Wiki, not Memory".*selects shared knowledge pages/,
@@ -26,7 +33,7 @@ test('Project knowledge Skill describes memory/Wiki aliases and retains persiste
     /Remote workdir sessions cannot write Project memory/,
     /Reading this Skill grants no permissions/,
     /active tool contract to determine Wiki read\/write capabilities/,
-    /active `session` tool can create durable peer conversations/,
+    /`session_create` through `invoke_tool`/,
     /empty subagent delegation-mode list forbids temporary task\/call spawning/,
     /Tell the worker to read this Skill/,
     /Read back every created\/updated page/,

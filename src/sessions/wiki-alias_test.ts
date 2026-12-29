@@ -22,7 +22,9 @@ import { WriteTool } from '../tools/filesystem.ts'
 import { ReadTool } from '../tools/read.ts'
 import { Tools } from '../tools/registry.ts'
 import { SearchTool } from '../tools/search.ts'
-import { SessionTool } from '../tools/session.ts'
+import { SessionCreateTool } from '../tools/session.ts'
+import { ImportTool } from '../tools/load-tool.ts'
+import { InvokeTool } from '../tools/invoke-tool.ts'
 import { createMemoryHandler, createSessionsHandler, createSkillsHandler } from '../vfs/mounts.ts'
 import { VirtualFs } from '../vfs/virtual-fs.ts'
 import { HandoffManager } from './handoff/manager.ts'
@@ -54,7 +56,9 @@ function scriptedProvider(sourcePath: string): LLMProvider {
   return {
     name: 'fixture', listModels: () => ['fixture'],
     async chat(messages, definitions) {
-      const coordinator = !definitions.some(definition => definition.function.name === 'write')
+      // Both roles may write files. Identify the coordinator by its actual user request.
+      const coordinator = messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('请让另一个 session 把'))
+      if (coordinator) assert(definitions.some(d => d.function.name === 'invoke_tool'))
       const role = coordinator ? 'coordinator' : 'worker'
       const turn = (turns.get(role) ?? 0) + 1
       turns.set(role, turn)
@@ -78,10 +82,10 @@ function scriptedProvider(sourcePath: string): LLMProvider {
         ] }
         if (turn === 4) {
           assert(messages.some(message => message.role === 'tool' && message.content === 'No files found'))
-          return { content: null, toolCalls: [call('session', {
-            action: 'create', title: 'Operations Wiki import', agentType: 'sub',
+          return { content: null, toolCalls: [call('invoke_tool', { name:'session_create', args:{
+            topic: 'Operations Wiki import', agentType: 'sub',
             initialMessage: `Read ${KNOWLEDGE_SKILL}, then import ${sourcePath} into the Project Wiki at ${WIKI_PATH}. Wiki uses v:memory; do not write session memory or events. Read back the page.`,
-          })] }
+          } })] }
         }
       } else {
         assert.match(String(loadedSkill.content), /Only an authorized local session with `write`/)
@@ -136,8 +140,10 @@ async function scenario(
     tools.addHook({
       name: 'wiki-alias-observation',
       async beforeExecute(name, args, context) {
+        const peer = name === 'invoke_tool' && args.name === 'session_create'
         calls.push({
-          sessionId: context.sessionId, name, args: structuredClone(args),
+          sessionId: context.sessionId, name: peer ? 'session_create' : name,
+          args: structuredClone(peer ? args.args as Record<string, unknown> : args),
           knowledgeReady: skillLoads.has(context.sessionId),
         })
       },
@@ -182,7 +188,9 @@ async function scenario(
       listStates: async () => Object.values(await store.listAllStates()),
       resolveAgent: name => agentTypes.resolve(name), changed: () => {},
     })
-    tools.register(new SessionTool(topics))
+    const importer = new ImportTool(new Map(), home)
+    importer.registerBuiltin('session_create', new SessionCreateTool(topics))
+    tools.register(new InvokeTool(importer))
     const history = createSessionsHandler(sessions, () => topics)
     vfs.mount('v:sessions', 'Project sessions', history.read, history.list)
     const facts: SessionTurnFact[] = []
@@ -190,7 +198,7 @@ async function scenario(
     const subscription = bus.on('session.turn.finished', fact => {
       facts.push(fact)
       if (fact.status !== 'completed') finished.reject(new Error(`Wiki session ${fact.sessionId}: ${fact.status}`))
-      else if (fact.sessionId === 'web:chat-admin' && !calls.some(call => call.name === 'session')) {
+      else if (fact.sessionId === 'web:chat-admin' && !calls.some(call => call.name === 'session_create')) {
         finished.reject(new Error(`Coordinator did not delegate the requested Wiki import: ${fact.content}\nCalls: ${
           JSON.stringify(calls.map(call => ({ name: call.name, args: call.args })))
         }`))
@@ -210,7 +218,7 @@ async function scenario(
         } },
       })
       await finished.promise
-      const creation = calls.filter(call => call.name === 'session' && call.args.action === 'create')
+      const creation = calls.filter(call => call.name === 'session_create')
       assert.equal(creation.length, 1, 'Exactly one independent worker should be created')
       assert.match(String(creation[0].args.initialMessage), /v:memory/, 'Kickoff must preserve the canonical Wiki path')
       assert.match(String(creation[0].args.initialMessage), /v:skills\/project-knowledge/, 'Worker should be directed to the same Skill')
@@ -220,7 +228,7 @@ async function scenario(
         assert(skillRead >= 0, `${fact.sessionId} must read the knowledge Skill`)
         assert(skillLoads.has(fact.sessionId), `${fact.sessionId} must successfully load the Skill body, not just attempt a read`)
         const operation = sessionCalls.findIndex(call =>
-          call.name === 'session' && call.args.action === 'create'
+          call.name === 'session_create'
           || /^v:memory(?:[\\/]|$)/.test(String(call.args.path))
           || /^(?:glob|grep):v:memory(?:[\\/]|$)/.test(String(call.args.space))
           || call.args.path === sourcePath)

@@ -4,7 +4,8 @@ Each fact has one current owner:
 
 | Fact | Owner |
 | --- | --- |
-| Stable personal preferences | The identified user's profile under Project memory; remember sources, distinguish observations from explicit statements, and correct superseded preferences |
+| Continuing agreement for one conversation | In an ordinary private Web session, `sessionNotes` in `v:sessions/self.json`. Persist it for this logical session, not other conversations. |
+| Stable personal preferences | The identified user's profile under Project memory, only with evidence of cross-conversation applicability. Preserve sources, distinguish observations from explicit statements, and correct superseded preferences. |
 | Project-wide practices | `project_conventions`, exposed through the `sql` tool |
 | Temporary conversation presentation instructions | Session context and its continuation summary, not a separate convention store |
 | Task goals, acceptance criteria, boundaries, assignment and progress | Work items, read via `v:works`, changed through typed dynamic `work_*` tools |

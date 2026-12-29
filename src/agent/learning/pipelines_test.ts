@@ -116,6 +116,11 @@ test('reflection guidance asks for evidence-backed behavioral learning without f
     assert.match(guideline, /do not infer sensitive traits/)
     assert.doesNotMatch(guideline, /Retain only facts, stated goals or conditional principles that affect future/)
     const downstream = learningTask({ ...batch, pipeline: 'encapsulator' })
+    for (const prompt of [task, downstream]) {
+      assert.match(prompt, /duration, not wider scope/)
+      assert.match(prompt, /pending candidate or other memory/)
+      assert.match(prompt, /clear user evidence.*across independent sessions/)
+    }
     assert.doesNotMatch(downstream, /Look for learning signals/)
     assert.match(downstream, /Use learning_memory for decisions and learned_skill/)
   })

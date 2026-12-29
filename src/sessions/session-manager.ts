@@ -11,7 +11,7 @@ import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type Chan
 import { localFolderWorkdirRef } from './locality.ts'
 import { validateOptionImages } from './input-option-images.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
-import { parseSessionFocus, parseSessionFollowUp, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
+import { canUseSessionNotes, parseSessionFocus, parseSessionFollowUp, parseSessionNotes, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
 import { isOwnerSession } from './owner-policy.ts'
 import { isImportedContext, reflectionScope, type ReflectionHost, type ReflectionHook, type ReflectionPoint } from './reflection-hook.ts'
 import { FOLLOW_UP_MAX_AGE, FOLLOW_UP_MAX_WAKES, FOLLOW_UP_SOURCE, followUpInput, followUpPhase, nextFollowUp, staleFollowUpNotice } from './session-follow-up.ts'
@@ -28,7 +28,7 @@ import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
 import { StartupTimings } from '../runtime/startup-timings.ts'
 import { parseSessionName, SESSION_NAME_MAX_LENGTH } from './session-name.ts'
 import { parseResponseContext, reconcileResponseContinuity } from './response-context.ts'
-import { isRuntimeContextEvent } from './runtime-context-contract.ts'
+import { isRuntimeContextEvent, isSessionNotesEvent } from './runtime-context-contract.ts'
 import { readSessionFileChanges } from './file-changes.ts'
 import { readAutomationUsage } from './automation-usage.ts'
 import { readProjectUsage, readProjectUsagePage } from './project-usage.ts'
@@ -551,7 +551,9 @@ export class SessionManager {
     let snapshotLength = 0
     try {
       const history = this.getActiveSession(context.sessionId)?.history ?? (await this.getHistory(context.sessionId)).messages
-      const snapshot = structuredClone(sanitizeToolPairs(sanitizeToolPairs(history))).filter(message => message.role !== 'system')
+      // The caller's agreements are not active context in a derived session.
+      const snapshot = structuredClone(sanitizeToolPairs(sanitizeToolPairs(history)))
+        .filter(message => message.role !== 'system' && !isSessionNotesEvent(message))
       snapshotLength = snapshot.length
       await this.store.appendMessages(SessionManager.currentPhysicalId(state),
         snapshot.map(message => ({ ...message, timestamp: message.timestamp ?? new Date().toISOString() })))
@@ -2747,7 +2749,7 @@ export class SessionManager {
     sessionId = this.resolveSessionIdentity(sessionId)
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Expected metadata object')
     const patch = value as Record<string, unknown>
-    if (!Object.keys(patch).length || Object.keys(patch).some(key => !['topic', 'focus', 'completed', 'followUp'].includes(key))) throw new TypeError('Unknown or empty self metadata patch')
+    if (!Object.keys(patch).length || Object.keys(patch).some(key => !['topic', 'focus', 'completed', 'followUp', 'sessionNotes'].includes(key))) throw new TypeError('Unknown or empty self metadata patch')
     const changes: Partial<SessionState> = {}
     if ('topic' in patch && typeof patch.topic !== 'string') throw new TypeError('Topic must be text')
     if ('focus' in patch) changes.focus = parseSessionFocus(patch.focus)
@@ -2764,6 +2766,12 @@ export class SessionManager {
       if (state.mode === 'task' && 'topic' in patch && patch.topic !== sessionTopic(state)) throw new Error('Task topic is adapted from its parent-owned title; preserve it unchanged or omit it.')
       if (state.task && 'completed' in patch && patch.completed !== (state.completed ?? false)) throw new Error('Worker completion is a review submission, not acceptance; return a final response instead')
       if (this.deps.projectId && state.projectId !== this.deps.projectId) throw new Error('Session project mismatch')
+      if (Object.hasOwn(patch, 'sessionNotes')) {
+        if (!canUseSessionNotes(state, this.deps.projectId) || this.isManagedConversation(sessionId)) {
+          throw new Error('sessionNotes requires an ordinary private Web session')
+        }
+        changes.sessionNotes = parseSessionNotes(patch.sessionNotes)
+      }
       if ('followUp' in patch && !this.canFollowUp(state)) throw new Error('Follow-up is available only in ordinary owner Web sessions')
       if (changes.followUp && changes.completed === undefined && state.completed) {
         throw new Error('Reopen the session with completed: false before scheduling follow-up')
@@ -3866,7 +3874,7 @@ export class SessionManager {
       this.assertFolderAccess(sessionId)
       const timestamp = new Date().toISOString()
       const next: SessionState = {
-        ...state, segmentIndex: state.segmentIndex + 1, contextResetAt: timestamp,
+        ...state, segmentIndex: state.segmentIndex + 1, contextResetAt: timestamp, sessionNotes: undefined,
         lastKnownTokens: 0, lastActivityAt: timestamp, executionStatus: 'pending',
         recovery: undefined, preloadTools: undefined,
       }
@@ -4914,7 +4922,8 @@ export class SessionManager {
           forkInfo.parentPhysicalId,
           parentLimit,
         )
-        return [...parentMessages, ...messages]
+        // Apply the fork offset to raw history first; never rewrite the parent.
+        return [...parentMessages.filter(message => !isSessionNotesEvent(message)), ...messages]
       } catch {
         // Parent session may have been deleted — continue with local messages only
       }

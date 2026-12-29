@@ -11,6 +11,13 @@ future understanding and decisions. No useful change is a successful run only
 after the assigned evidence has been reviewed.
 
 ## First-layer routing
+Check scope before routing. Duration is not scope: a continuing coordinator
+role in this conversation or a task-only constraint belongs in none of these
+destinations, even provisionally or as a pending candidate. In mixed material
+retain only independently supported, transferable claims with their sources
+and limits. Personal preferences require clear user evidence of applicability
+across independent sessions. Omit doubtful ones rather than asking for confirmation.
+
 Independently assess four destinations before filtering for mature lessons:
 - Wiki knowledge answers what and why: objects, relationships, scoped Project
   facts, requirements, mechanisms and evidenced goal hypotheses. Add genuinely new

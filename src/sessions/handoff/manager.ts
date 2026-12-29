@@ -444,7 +444,7 @@ export class HandoffManager {
         : []),
       '## Continuation Instruction',
       '- Persistent context (themes, files, decisions, progress) is in your Session Memory — refer to it.',
-      '- Preserve still-applicable conversation instructions and their source; distinguish them from stable personal preferences, Project conventions and current Work. Do not carry a previous task restriction onto unrelated work or treat remembered approval as new permission.',
+      '- Preserve still-applicable conversation instructions and their source; distinguish them from stable personal preferences, Project conventions and current Work. The current session-notes snapshot supersedes older summaries of local agreements. Do not carry a previous task restriction onto unrelated work or treat remembered approval as new permission.',
       '- Continue execution from the most recent unfinished work item.',
     ]
 

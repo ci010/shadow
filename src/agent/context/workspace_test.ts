@@ -83,6 +83,7 @@ test('knowledge requests direct every role to the Skill without inlining its man
       }))
       assert.match(prompt, /Project memory, Wiki, knowledge or remembering facts, read `v:skills\/project-knowledge` before inspecting, editing or delegating knowledge work/)
       assert.match(prompt, /without granting permissions/)
+      assert.match(prompt, /duration is not scope.*sessionNotes/)
       assert.equal(prompt.match(/v:skills\/project-knowledge/g)?.length, 1)
       assert.doesNotMatch(prompt, /canonical tool path|v:wiki|Session memory under|Files survive restarts|Write Wiki Markdown|Record mistakes|write-validation/)
     }

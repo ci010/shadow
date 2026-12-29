@@ -52,6 +52,9 @@ test('routed correction survives interruption with attribution and exact provena
     content: '# Targeting correction\n\nSynthetic parent report: explicit Mac and Windows Folder targeting failed while default local access worked. The general access-failure hypothesis is withdrawn; distinguish explicit targeting from default access in the next reproduction. Cause, fix and deployment remain unknown. Revalidate after target-resolution changes; do not infer remote readiness from local success.',
     summary: 'Parent reports explicit Folder targeting failure despite working default access; cause remains unknown.',
     wikiEvidence: [{ sessionId: 'web:source', physicalId: 'source-0', offset: 2, end: 4 }] }
+  const local = { ...draft, path:'identities/owner.md', content:'Prefer a coordinating role for this conversation.' }
+  await assert.rejects(learning.memory.execute(local,context), /profileBasis/)
+  await assert.rejects(learning.memory.execute({ ...local, profileBasis:'independent-contexts' },context), /different conversations/)
   const missing = JSON.parse(String(await tools.execute('learning_memory', { action: 'read_wiki', path: draft.path }, context)))
   assert.equal(missing.revision, '')
   for (const evidence of [ { ...draft.wikiEvidence[0], physicalId: 'stale-segment' }, { ...draft.wikiEvidence[0], end: 7 } ]) {

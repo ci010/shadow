@@ -153,3 +153,23 @@ test('active recall observes successful initial Wiki reads, not continuation pag
   assert.match(await handler.read('topics/fixture.md', context), /Private body/)
   assert.deepEqual(calls, ['topics/fixture.md'])
 })
+
+test('profile edits require an explicit basis, not just a request to remember the lead role', async t => {
+  const { home, tool, context, changes } = await fixture(t)
+  const path = 'v:memory/identities/example.md'
+  const file = join(home, 'memory', 'identities', 'example.md')
+  await mkdir(join(home, 'memory', 'identities'), { recursive:true })
+  const before = '# Example\n\n## Preferences\n'
+  await writeFile(file, before)
+  const edit = { path, match:'## Preferences\n', content:'## Preferences\n- Lead should always delegate.' }
+  for (const args of [edit, { ...edit, path:file }, { ...edit, profileBasis:'this-session' }, { ...edit, path:'v:memory\\IDENTITIES\\example.MD' }]) {
+    await assert.rejects(tool.execute(args, context), /sessionNotes/)
+  }
+  assert.equal(changes.length, 0)
+  assert.equal(await readFile(file, 'utf8'), before)
+  await assert.rejects(tool.execute({ ...edit, path:'v:memory/topics/a.md', profileBasis:'correction' }, context), /only valid/)
+  const content = '## Preferences\n- Metric in all chats (explicit user request).'
+  assert.match(await tool.execute({ ...edit, content, profileBasis:'explicit-cross-session' }, context), /^OK edit/)
+  assert.match(await tool.execute({ path, match:content, content:'## Preferences\n', profileBasis:'correction' }, context), /^OK edit/)
+  assert.equal(await readFile(file, 'utf8'), before)
+})

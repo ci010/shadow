@@ -17,6 +17,14 @@ import { fakeSessions } from './test-fixtures.ts'
 import { SessionTools, Tools } from '../../tools/registry.ts'
 import type { ExecutionContext } from '../../tools/context.ts'
 
+function assertReflectionScope(prompt: string) {
+  assert.match(prompt, /duration, not wider scope/)
+  assert.match(prompt, /main coordinator.*local task constraint/)
+  assert.match(prompt, /mixed evidence.*independently supported, transferable content/)
+  assert.match(prompt, /clear user evidence.*across independent sessions/)
+  assert.match(prompt, /only local instructions.*reply exactly NO_NOTE/)
+}
+
 const model = 'synthetic@test', sessionId = 'web:chat-ordinary'
 function fixture(home: string, store?: Pick<SessionStore, 'readSessionLog'>) {
   const state: SessionState = { projectId: 'a', sessionId, segmentIndex: 0, physicalIdVersion: 2 }
@@ -26,6 +34,7 @@ function fixture(home: string, store?: Pick<SessionStore, 'readSessionLog'>) {
   const provider: LLMProvider = { name: 'fixture', listModels: () => [model], async chat(messages, tools, options) {
     calls++
     assert.equal(options.model, model); assert.deepEqual(tools, [])
+    assertReflectionScope(String(messages[0].content))
     assert.deepEqual(JSON.parse(String(messages.at(-1)?.content)), ['first', 'second'])
     return { content: 'recovered observation', toolCalls: [] }
   } }
@@ -49,6 +58,7 @@ test('coalesced owner Note → Dreaming receipt → no repeat on restart, includ
   try {
     r.mark(f.point()); r.mark(f.point(2))
     const snapshot: ReflectionSnapshot = { ...f.point(2), trigger: 'idle', focus: 'new focus', async infer(prompt, _signal, meter) {
+      assertReflectionScope(prompt)
       assert.match(prompt, /stage-1.*stage-2.*new focus/); assert.match(prompt, /\[0,4\)/)
       meter?.(usage); return '## Insight\nSynthetic observation'
     } }

@@ -13,7 +13,8 @@ import { withAbort } from './with-abort.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
-import { providerFailureEvent, qqDeliveryEvent, runtimeContextEvent, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { providerFailureEvent, qqDeliveryEvent, runtimeContextEvent, sessionNotesSnapshot, type RuntimeSnapshotKind } from './runtime-context-event.ts'
+import { isSessionNotesTurn } from './session-metadata.ts'
 import { observeQQDelivery } from '../bus/qq-delivery.ts'
 import { isLegacyVideoEvent } from './runtime-context-contract.ts'
 import { nativeHistoryCall, type NativeOperation } from '../agent/native-tools.ts'
@@ -797,6 +798,12 @@ export abstract class BaseSession {
         offeredToolNames: toolDefs.map(def => def.function.name) }
       const boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
       await this.recordContextEvent('work', boundedSystemTask ? '' : workGuard?.prompt(this.id, executionContext) ?? '')
+      // Replay only this logical conversation's own notes. An empty value also
+      // supersedes a cleared or inherited snapshot; it never rewrites history.
+      if (!boundedSystemTask) {
+        const own = isSessionNotesTurn(this.state, executionContext)
+        await this.recordContextEvent('session-notes', sessionNotesSnapshot(this.id, own ? this.state.sessionNotes : undefined))
+      }
       const canRead = toolDefs.some(def => def.function.name === 'read')
       await this.recordContextEvent('model-capabilities', modelCapabilityInstructions(
         acceptsMedia, canRead, !!executionContext.resolveMediaUpload,

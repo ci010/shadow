@@ -202,6 +202,8 @@ export interface SessionState {
   name?: string
   /** Optional current step. Never inferred from legacy description. */
   focus?: string
+  /** Private conventions of this logical session, not discovery metadata. */
+  sessionNotes?: string
   /** Explicit null opts out; absence leaves the default policy in effect. */
   followUp?: SessionFollowUp | null
   /** Internal recovery data; never exposed through self metadata. */

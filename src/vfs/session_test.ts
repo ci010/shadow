@@ -63,3 +63,28 @@ test('one sessions namespace routes metadata and history without allowing histor
   assert.throws(() => vfs.resolve('v:session/self.json', context), /Unknown/)
   assert.throws(() => vfs.write('v:session/self.json', { content: '{}' }, context), /Unknown/)
 })
+
+test('notes are confined to the acting private session and omitted from discovery and self-check edits', async () => {
+  const state = { sessionId: 'web:self', projectId: 'p', segmentIndex: 0, sessionNotes: 'private' }
+  const context = { projectId: state.projectId, sessionId: state.sessionId, channel: 'web', inputSource: 'user', tools: { executionMode: 'session' }, signal: new AbortController().signal } as ExecutionContext
+  const writes: unknown[] = []
+  const self = createSelfSessionHandler({ updateSelfMetadata: async (id, value, expected) => {
+    assert.equal(id, state.sessionId)
+    writes.push({ value, expected })
+  } }, () => ({ assertActor: () => state }))
+  const root = withSelfSession({ read: () => '', list: () => [], directory: () => null }, self)
+  const original = await self.read('self.json', context)
+  assert.equal(JSON.parse(original).sessionNotes, 'private')
+  assert.doesNotMatch((await root.list(context))[0].content, /private/)
+  for (const override of [{ isGroup: true }, { channel: 'discord' }, { sessionId: 'web:other' }, { projectId: 'other' },
+    { inputSource: 'event' }, { inputSource: 'session' }, { tools: { executionMode: 'task' } }, { tools: { executionMode: 'call' } }]) {
+    const blocked = { ...context, ...override } as ExecutionContext
+    assert.doesNotMatch(await self.read('self.json', blocked), /sessionNotes/)
+    await assert.rejects(Promise.resolve(self.write('self.json', { content: '{"sessionNotes":null}' }, blocked)), /sessionNotes/)
+  }
+  await self.write('self.json', { match: 'false', content: 'true' }, { ...context, inputSource: 'event' })
+  const receipt = await self.write('self.json', { content: '{"sessionNotes":"new"}' }, context)
+  assert.doesNotMatch(receipt, /private|sessionNotes/)
+  assert.deepEqual(writes, [{ value: { topic: '', focus: '', completed: true }, expected: original },
+    { value: { sessionNotes: 'new' }, expected: undefined }])
+})

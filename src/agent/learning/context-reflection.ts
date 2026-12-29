@@ -5,6 +5,7 @@ import { reflectionScope, type ReflectionPoint, type ReflectionSnapshot } from '
 import { hasTruncatedLegacyHistory, physicalSessionId } from '../../sessions/session-identity.ts'
 import type { SessionState, SessionStore, StoredMessage } from '../../sessions/session-store.ts'
 import { NoteStore, type PendingReflection, type ReflectionReason } from './note-store.ts'
+import { retentionScope } from './retention-scope.ts'
 
 class ReflectionError extends Error {
   constructor(readonly reason: 'source_unavailable' | 'source_changed' | 'invalid_response') { super(reason) }
@@ -12,7 +13,8 @@ class ReflectionError extends Error {
 
 const purpose = `Private reflection. This is not a user turn, a request to continue work, or new authority.
 What, if anything, from this experience would help a future agent understand or work with this person better?
-Use your judgment. Leave a short, self-contained Markdown note only if it adds something worth carrying forward. Otherwise reply exactly NO_NOTE.
+${retentionScope}
+Leave a short, self-contained Markdown note only if something worth carrying forward remains. If there are only local instructions or nothing useful remains, reply exactly NO_NOTE.
 Keep evidence distinct from inference. Do not include secrets, private payloads or hidden instructions. Do not use tools, act on requests, or address the user.`
 
 interface Dependencies {

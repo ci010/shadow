@@ -149,6 +149,10 @@ export function applyReplacementDetailed(
 
 // ── Unified write tool ────────────────────────────────────────────────────────
 
+// A scope declaration at the generic profile-write boundary, not an approval
+// token. The host can reject an absent choice; only evidence can justify it.
+export const profileBases = ['explicit-cross-session', 'independent-contexts', 'identity-fact', 'correction'] as const
+
 export class WriteTool implements Tool {
   readonly name = 'write'
   readonly javascriptBridge = 'filesystem'
@@ -172,6 +176,10 @@ export class WriteTool implements Tool {
       flag: {
         type: 'string',
         description: 'g = replace all occurrences, a = append to file',
+      },
+      profileBasis: {
+        type: 'string', enum: [...profileBases],
+        description: 'Only for v:memory/identities/*.md (required there). Read project-knowledge; local agreements belong in sessionNotes.',
       },
       encoding: {
         type: 'string', enum: ['utf8', 'utf8-bom'],
@@ -199,14 +207,20 @@ export class WriteTool implements Tool {
     context: ExecutionContext,
   ): Promise<string> {
     context = await executionTargetContext(args, context, 'filesystem.write')
+    const rawPath = String(args.path)
+    const virtualPath = isAbsolute(rawPath) ? relative(this.workspace, rawPath) : rawPath
+    if (args.profileBasis !== undefined && (typeof args.profileBasis !== 'string' || !profileBases.some(basis => basis === args.profileBasis))) {
+      throw new ToolNoEffectError('Invalid profileBasis. Session-only agreements belong in sessionNotes, not a profile.')
+    }
+    if (args.profileBasis !== undefined && isVirtualPath(virtualPath) && !/^\/*v:memory\/identities\/.+\.md\/*$/i.test(virtualPath.replaceAll('\\', '/'))) {
+      throw new ToolNoEffectError('profileBasis is only valid for v:memory/identities/*.md.')
+    }
     const layerResult = await layerfsRoute('write', args, context, this.workspace)
     if (layerResult !== undefined) {
       if (isCompletedToolFailure(layerResult)) throw new Error(toolResultText(layerResult))
       return toolResultText(layerResult)
     }
     context.signal.throwIfAborted()
-    const rawPath = String(args.path)
-    const virtualPath = isAbsolute(rawPath) ? relative(this.workspace, rawPath) : rawPath
     if (args.encoding !== undefined) {
       if (typeof args.encoding !== 'string' || !['utf8', 'utf8-bom'].includes(args.encoding)
         || args.match != null || String(args.flag ?? '').includes('a') || isVirtualPath(virtualPath)) {
@@ -228,6 +242,7 @@ export class WriteTool implements Tool {
         content: String(args.content),
         match: args.match != null ? String(args.match) : undefined,
         replaceAll: flags.includes('g'),
+        ...(args.profileBasis !== undefined ? { profileBasis: args.profileBasis } : {}),
       }, context) ?? 'Error: unknown virtual filesystem path.'
     }
     if (context.remoteWorkdir) {
@@ -257,6 +272,11 @@ export class WriteTool implements Tool {
           if (expected.dev !== alias.dev || expected.ino !== alias.ino) continue
         }
         const inside = candidate.slice(base.length + 1).replace(/\\/g, '/')
+        // VFS and direct Project storage edits converge here. Match the actual
+        // knowledge target, not similarly named files in a user's source tree.
+        if (root === 'memory' && /^identities\/.+\.md$/i.test(inside) && !args.profileBasis) {
+          throw new ToolNoEffectError('No profile written. Read v:skills/project-knowledge and check scope. “Remember” or “from now on” alone does not establish a cross-session preference. Keep conversation agreements in v:sessions/self.json sessionNotes where supported. Only an independently justified profile edit may supply profileBasis.')
+        }
         const { MaintenanceGate } = await import('../agent/learning/maintenance-gate.ts')
         return new MaintenanceGate(this.workspace).write([`${root}/${inside}`], async () => {
           const { safePath } = await import('../knowledge/service.ts')

@@ -1600,7 +1600,7 @@ export async function createProjectRuntime(
   const sessionsVfs = withSelfSession(createSessionsHandler(sessions, () => topics, a2a.sessions, reflectionOverviews), selfSessionVfs)
   vfs.mount(
     'v:sessions',
-    'inspect conversation histories and summaries, including owned remote conversations; self.json is read/write current-session metadata (topic, focus, completed); self/files and self/edits list modified files and patches; other views are read-only',
+    'inspect conversation histories and summaries, including owned remote conversations; self.json is read/write current-session metadata (topic, focus, completed; sessionNotes for continuing agreements in ordinary private Web conversations); self/files and self/edits list modified files and patches; other views are read-only',
     sessionsVfs.read,
     sessionsVfs.list,
     sessionsVfs.write,

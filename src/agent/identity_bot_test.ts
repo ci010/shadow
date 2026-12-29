@@ -78,3 +78,15 @@ test('identity rejects malformed persisted addresses without overwriting identit
   await assert.rejects(new IdentityManager(workspace, 'org').lookupByAccount('qq', 'sender'))
   assert.equal(await readFile(path, 'utf8'), content)
 })
+
+test('profile guidance distinguishes personal defaults from a continuing role in this chat', async t => {
+  const workspace = await createTempWorkspace()
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const identity = new IdentityManager(workspace, 'fixture')
+  await identity.assignProfile('web','owner','Owner')
+  const profile = (await identity.lookupByAccount('web','owner')).personContext
+  assert.match(profile, /Profile path: v:memory\/identities\//)
+  assert.match(profile, /Duration is not scope/)
+  assert.match(profile, /across independent conversations/)
+  assert.match(profile, /this chat or its lead agent stay in this conversation/)
+})
