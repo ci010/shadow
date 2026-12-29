@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { join } from 'node:path'
-import type { Connection, Endpoint } from '@number0/iroh'
+import type { Connection, Endpoint, RelayStatus, WatchHandle } from '@number0/iroh'
 import type { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { MainCluster } from '../../cluster/main-cluster.ts'
@@ -21,6 +21,7 @@ import {
   openDeviceEndpoint, refreshPrivateRelay, removePrivateRelay, SHADOW_ALPN,
 } from '../../network/iroh/endpoint.ts'
 import { receivePresentation } from '../../network/iroh/enrollment.ts'
+import { checkRelayDns } from '../../network/iroh/relay-dns.ts'
 import { announceListener, listenerMarker, notifyTargetChange } from '../../network/iroh/restart.ts'
 import { serveApproved } from '../../network/iroh/transport.ts'
 import type { MainRuntimeOptions } from './contracts.ts'
@@ -57,7 +58,10 @@ interface Runtime {
   checking?: Promise<void>
   rosterConfirmed?: boolean
   relayRetry?: { due: number; delay: number }
-  outage?: { due: number; delay: number }
+  outage?: { due: number; delay: number; attempted: boolean }
+  homeWatch?: WatchHandle
+  dnsFaultUntil?: number
+  dnsCheckAfter?: number
   relayObserved?: { code: string; at: number }
   // Established streams keep their original UDP endpoint until they finish.
   serving: Map<Endpoint, number>
@@ -370,6 +374,41 @@ export class MainIrohNetwork {
       admin: relayAdmin(relay.url, Buffer.from(token).toString()), advertised: () => !this.settings?.relay?.pending }
   }
 
+  // A native DNS failure can be overwritten by 'connecting' before the next
+  // five-second sample. Remember just the classification, never the raw error.
+  private watchRelay(active: Runtime, url: string) {
+    const ep = active.endpoint
+    const previous = active.homeWatch
+    active.homeWatch = undefined
+    active.dnsFaultUntil = undefined
+    void previous?.stop().catch(() => {})
+    try {
+      // The 2.0.0 N-API implementation calls (null, statuses), whereas its
+      // declaration describes (statuses). Accept either, never an error payload.
+      active.homeWatch = ep.watchHomeRelay((first: RelayStatus[] | null, second?: RelayStatus[]) => {
+        if (this.stopped || this.runtime !== active || ep !== active.endpoint) return
+        const statuses = first === null ? second : first
+        if (!Array.isArray(statuses)) return
+        const status = statuses.find(s => URL.parse(s.url)?.origin === url)
+        if (!status) return
+        const failure = dialFailure(status.lastError)
+        if (status.isConnected || status.isProtocolIncompatible || status.authDeniedReason != null ||
+            (failure && failure !== 'dns')) {
+          active.dnsFaultUntil = undefined
+          return
+        }
+        if (failure !== 'dns') return
+        const now = Date.now()
+        const pending = now < (active.dnsFaultUntil ?? 0)
+        active.dnsFaultUntil = now + 20_000
+        if (pending || this.recovering || active.checking) return
+        void this.serial(async () => {
+          if (ep === active.endpoint && active.dnsFaultUntil) await this.maintainRelay(active)
+        }).catch(() => { /* Periodic sampling remains the fallback. */ })
+      })
+    } catch { /* Keep sampling if the optional watcher is unavailable. */ }
+  }
+
   // Called on the settings lane, both before first publication and after a
   // restart. Never unpublish a working route because of a transient outage.
   private async maintainRelay(active: Runtime) {
@@ -406,7 +445,10 @@ export class MainIrohNetwork {
     // Retry cycles alternate between connecting and disconnected. Do not let
     // either transition reset the deadline; a policy failure is not a stall.
     const stalled = connection === 'connecting' || connection === 'disconnected' || connection === 'unselected'
-    if (!stalled || roster !== 'ready') active.outage = undefined
+    // Reconciliation pauses recovery but must not reset a failed attempt's backoff.
+    if (!stalled) active.outage = undefined
+    if (!stalled || (failure && failure !== 'dns')) active.dnsFaultUntil = undefined
+    else if (failure === 'dns') active.dnsFaultUntil = now + 20_000
     if (connection === 'online') {
       active.relayRetry = undefined
       if (pending && active.controller.rosterReady) {
@@ -415,13 +457,31 @@ export class MainIrohNetwork {
       }
       return
     }
-    // Give the native retry loop a full minute. A fresh endpoint doubles as
-    // the reachability probe: require real admission, not just TCP or Auth.
     if (!active.controller.rosterReady || active.controller.status !== 'idle') return
-    if (stalled) {
-      const outage = active.outage ??= { due: now + 60_000, delay: 30_000 }
-      if (now >= outage.due && !active.changing) {
-        outage.due = now + outage.delay
+    if (stalled && !active.changing) {
+      const outage = active.outage ??= { due: now + 60_000, delay: 30_000, attempted: false }
+      // A fresh Iroh endpoint gets a new native resolver. Only accelerate the
+      // first attempt; repeated DNS callbacks must not defeat retry backoff.
+      const early = connection !== 'unselected' && now < outage.due && !outage.attempted && now < (active.dnsFaultUntil ?? 0) &&
+        now >= (active.dnsCheckAfter ?? 0)
+      if (early) {
+        active.dnsCheckAfter = now + 15_000
+        const attempt = this.recovering = new AbortController()
+        const signal = AbortSignal.any([attempt.signal, this.lifetime.signal])
+        try {
+          const result = await checkRelayDns(url, signal)
+          if (signal.aborted) return
+          console.info('[iroh] ' + JSON.stringify({ phase: 'relay-dns', result }))
+          if (result !== 'verified' || Date.now() >= (active.dnsFaultUntil ?? 0) || active.endpoint.isClosed() ||
+              !active.controller.rosterReady || active.controller.status !== 'idle') return
+          const latest = homeStatus(active.endpoint, url)
+          const current = relayConnection(active, settings.relay, latest)
+          if (current !== 'connecting' && !(current === 'disconnected' && dialFailure(latest?.lastError) === 'dns')) return
+        } finally { this.recovering = undefined }
+      }
+      if (early || now >= outage.due) {
+        outage.attempted = true
+        outage.due = Date.now() + outage.delay
         outage.delay = Math.min(120_000, outage.delay * 2)
         await this.replaceStalledEndpoint(active, settings, url)
         return
@@ -473,6 +533,7 @@ export class MainIrohNetwork {
       next = undefined
       stopDiscovery = undefined
       active.outage = active.relayRetry = undefined
+      this.watchRelay(active, url)
       this.startAccepting(active)
       for (const conn of this.peers.keys()) notifyTargetChange(conn)
       console.info('[iroh] ' + JSON.stringify({ phase: 'relay-recovery', result: 'replaced' }))
@@ -523,6 +584,7 @@ export class MainIrohNetwork {
     staged.commit()
     active.relayBound = true
     if (this.stopped) return
+    this.watchRelay(active, relay.url)
     this.sync(active)
     await active.checking
     await this.maintainRelay(active)
@@ -620,7 +682,10 @@ export class MainIrohNetwork {
       this.runtime = active
       this.stableAt = Date.now() + 60_000
       this.failed = false
-      if (relayBound) this.sync(active)
+      if (relayBound && settings.relay) {
+        this.watchRelay(active, settings.relay.url)
+        this.sync(active)
+      }
       this.startAccepting(active)
     } catch (error) {
       lifetime.abort()
@@ -718,7 +783,7 @@ export class MainIrohNetwork {
     this.peers.clear()
     const endpoints = new Set([active.endpoint, ...active.serving.keys()])
     try { await Promise.all([this.suspended ? undefined : active.controller.close(), active.gateway.shutdown(),
-      ...Array.from(endpoints, ep => ep.close())]) }
+      active.homeWatch?.stop().catch(() => {}), ...Array.from(endpoints, ep => ep.close())]) }
     finally { this.listeners.delete(port) }
   }
 

@@ -62,8 +62,18 @@ admission denial requests fresh roster reconciliation instead. Retries back off
 to two minutes. Iroh retries ordinary dial failures natively. An incompatible
 protocol or a roster conflict needs operator attention.
 
-After a minute without a connected home (including repeated transitions between
-`connecting` and `disconnected`), Main can try a fresh native endpoint on an
+Main watches native home-relay events as well as sampling them. On a native
+DNS error, it independently checks the configured hostname with the OS resolver
+and a direct TLS handshake on the original port (three seconds total, at most
+once per 15 seconds). The `[iroh]` phase `relay-dns` reports `verified`, the
+failure stage (`dns`, `tcp`, `tls`), or `skipped` for e.g. IP literals. It sends
+no application data. A verified result while still disconnected brings forward
+the first recovery attempt, creating a fresh Iroh resolver. The native transport
+still resolves the original hostname and verifies the configured relay itself;
+there is no DNS override, IP pin, external resolver or TLS exception.
+
+Otherwise, after a minute without a connected home (including repeated transitions
+between `connecting` and `disconnected`), Main can try a fresh native endpoint on an
 unused UDP port. This requires a healthy roster and uses the **same** identity,
 bind policy and private relay. Main verifies registration on the configured
 origin before committing the new port. A failed attempt leaves the original

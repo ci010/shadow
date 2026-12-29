@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import tls from 'node:tls'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -538,6 +539,22 @@ for (const outcome of ['restore', 'failure', 'shutdown'] as const) {
 }
 
 
+function relayProbe(t: TestContext) {
+  let mode: 'offline' | 'ok' | 'hold' = 'offline'
+  const started = Promise.withResolvers<EventEmitter>()
+  const destroy = t.mock.fn()
+  const connect = t.mock.method(tls, 'connect', () => {
+    const socket = Object.assign(new EventEmitter(), { authorized: true, destroy })
+    started.resolve(socket)
+    queueMicrotask(() => {
+      if (mode === 'offline') socket.emit('error', new Error('private-dns-error'))
+      if (mode === 'ok') socket.emit('secureConnect')
+    })
+    return socket
+  })
+  return { connect, destroy, started: started.promise, online() { mode = 'ok' }, hold() { mode = 'hold' } }
+}
+
 async function restoredRelay(t: TestContext) {
   const { root } = await folderFixture(t)
   const keys = store()
@@ -578,7 +595,7 @@ async function restoredRelay(t: TestContext) {
     await active.checking
   }
   return { ...live, active, saved, file, relay, url, logs, status, insert, remove, reads, tick, revisions,
-    conflict: () => { conflict = true } }
+    probe: relayProbe(t), conflict: () => { conflict = true } }
 }
 
 test('published relay recovers after an offline restore without replacing the listener or losing the pinned hint', { timeout: 15_000 }, async t => {
@@ -798,4 +815,115 @@ test('disabling while the replacement port is being saved rolls back the hint be
   assert.equal((await disabling).status, 200)
   assert.equal(active.endpoint, old)
   assert.equal(JSON.parse(await readFile(live.file, 'utf8')).port, JSON.parse(live.saved).port)
+})
+
+test('native DNS notification accelerates verified recovery even between samples, without leaking or reusing a stale watcher', async t => {
+  const { Endpoint } = await import('@number0/iroh')
+  const stop = t.mock.fn(async () => {})
+  const events: Array<(...args: unknown[]) => void> = []
+  t.mock.method(Endpoint.prototype, 'watchHomeRelay', (receive: (...args: unknown[]) => void) => {
+    events.push(receive)
+    return { stop }
+  })
+  await using live = await restoredRelay(t)
+  const { active, network, url, status, probe, logs } = live
+  const before = network.target()!
+  const old = active.endpoint
+  const ready = [{ url, isConnected: true }]
+  status.mock.mockImplementation(() => ready)
+  await live.tick()
+  status.mock.mockImplementation(() => [{ url, isConnected: false }])
+  const online = t.mock.method(Endpoint.prototype, 'online', async () => {})
+  t.mock.method(Endpoint.prototype, 'homeRelayStatus', () => ready)
+  const failure = { url, isConnected: false, lastError: 'private DNS lookup details' }
+  probe.online()
+  events[0]([{ ...failure, url: 'https://other.invalid/' }])
+  events[0](null, [{ ...failure, authDeniedReason: 'private' }])
+  events[0](null, [{ ...failure, isProtocolIncompatible: true }])
+  await network['operation']
+  assert.equal(probe.connect.mock.callCount(), 0)
+  events[0](null, [failure])
+  events[0]([failure])
+  await network['operation']
+  assert.equal(probe.connect.mock.callCount(), 1)
+  assert.equal(probe.destroy.mock.callCount(), 1)
+  assert.equal(online.mock.callCount(), 1)
+  assert.equal(stop.mock.callCount(), 1)
+  assert.equal(events.length, 2)
+  assert.equal(old.isClosed(), true)
+  assert.equal(network.state().relayState, 'online')
+  assert.equal(network.target()?.endpointId, before.endpointId)
+  assert.equal(live.invalidated(), 0)
+  events[0](null, [failure])
+  assert.equal(active.dnsFaultUntil, undefined)
+  const output = logs.mock.calls.map(c => c.arguments.join(' ')).join('\n')
+  assert.match(output, /"phase":"relay-dns","result":"verified"/)
+  assert.doesNotMatch(output, /private|relay\.invalid|https:/)
+  await network.shutdown()
+  assert.equal(stop.mock.callCount(), 2)
+})
+
+test('OS lookup failure does not churn endpoints; network recovery and failed native admission respect separate backoffs', async t => {
+  await using live = await restoredRelay(t)
+  const { Endpoint } = await import('@number0/iroh')
+  const { active, url, status, probe, tick } = live
+  const old = active.endpoint
+  status.mock.mockImplementation(() => [{ url, isConnected: false, lastError: 'DNS resolution failed' }])
+  const online = t.mock.method(Endpoint.prototype, 'online', async () => {})
+  const candidate = t.mock.method(Endpoint.prototype, 'homeRelayStatus', () => [{ url, isConnected: false }])
+  await tick()
+  probe.online()
+  await tick(10_000)
+  assert.equal(probe.connect.mock.callCount(), 1)
+  assert.equal(online.mock.callCount(), 0)
+  await tick()
+  assert.equal(probe.connect.mock.callCount(), 2)
+  assert.equal(online.mock.callCount(), 1)
+  assert.equal(active.endpoint, old)
+  candidate.mock.mockImplementation(() => [{ url, isConnected: true }])
+  await tick(25_000)
+  assert.equal(online.mock.callCount(), 1)
+  await tick()
+  assert.equal(online.mock.callCount(), 2)
+  assert.equal(probe.connect.mock.callCount(), 2)
+  assert.equal(old.isClosed(), true)
+})
+
+for (const scenario of ['recovered', 'disable'] as const) test(`in-flight DNS probe yields to ${scenario}`, { timeout: 5000 }, async t => {
+  await using live = await restoredRelay(t)
+  const { Endpoint } = await import('@number0/iroh')
+  const { active, url, status, probe, tick } = live
+  const old = active.endpoint
+  const online = t.mock.method(Endpoint.prototype, 'online', async () => {})
+  status.mock.mockImplementation(() => [{ url, isConnected: false, lastError: 'DNS error' }])
+  probe.hold()
+  const pending = tick()
+  const socket = await probe.started
+  if (scenario === 'disable') assert.equal((await live.put({ enabled: false })).status, 200)
+  else {
+    status.mock.mockImplementation(() => [{ url, isConnected: true }])
+    socket.emit('secureConnect')
+  }
+  await pending
+  assert.equal(probe.destroy.mock.callCount(), 1)
+  assert.equal(online.mock.callCount(), 0)
+  assert.equal(active.endpoint, old)
+  assert.equal(old.isClosed(), scenario === 'disable')
+})
+
+test('a superseded or stale DNS hint never accelerates a different failure', async t => {
+  await using live = await restoredRelay(t)
+  const { status, url, probe, tick } = live
+  const failure = (lastError?: string) => status.mock.mockImplementation(() => [{ url, isConnected: false, lastError }])
+  failure('DNS lookup failed')
+  await tick()
+  failure('TLS certificate error')
+  await tick(15_000)
+  assert.equal(probe.connect.mock.callCount(), 1)
+  failure('DNS lookup failed')
+  await tick()
+  assert.equal(probe.connect.mock.callCount(), 2)
+  failure()
+  await tick(25_000)
+  assert.equal(probe.connect.mock.callCount(), 2)
 })
