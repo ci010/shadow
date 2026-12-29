@@ -93,12 +93,19 @@ async function pair() {
 </script>
 
 <style scoped>
-.mobile-resume { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--c-bg-card); color: var(--c-text); }
-.resume-header { padding: calc(env(safe-area-inset-top) + 14px) 16px 14px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--c-border-soft); }
+.mobile-resume {
+  position: fixed; inset: 0; display: flex; flex-direction: column;
+  padding: var(--safe-area-inset-top, env(safe-area-inset-top, 0px))
+    var(--safe-area-inset-right, env(safe-area-inset-right, 0px))
+    var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+    var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  background: var(--c-bg-card); color: var(--c-text);
+}
+.resume-header { padding: 14px 16px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--c-border-soft); }
 .mobile-resume [role=status] { flex: 1; display: grid; place-items: center; font-size: 14px; color: var(--c-text-muted); }
 .mobile-resume span { animation: reveal-status 0s 800ms backwards; }
 @keyframes reveal-status { from { opacity: 0; } to { opacity: 1; } }
-.resume-footer { margin: 12px 12px calc(env(safe-area-inset-bottom) + 12px); height: 48px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); }
+.resume-footer { margin: 12px; height: 48px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); }
 .unlock-offline { margin-bottom: 12px; width: 100%; }
 .mobile-auth-shell { min-height: 100dvh; display: grid; place-items: center; padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: var(--c-bg-soft); color: var(--c-text); }
 .mobile-auth-panel { width: min(440px, 100%); padding: 24px; border: 1px solid var(--c-border); background: var(--c-bg-card); }
