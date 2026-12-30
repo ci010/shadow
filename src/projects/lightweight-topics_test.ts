@@ -5,7 +5,6 @@ import { WorkAlignment } from '../sessions/work-alignment.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { isLightweightTopic, sessionTopicKey, sessionTopicSequence, legacySessionTopicSequence } from '../sessions/lightweight-topic.ts'
-import { SessionTool } from '../tools/session.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { visibleProjectFocus, projectWorkOverviewSchema } from './work-overview.ts'
 import { projectWorkOverview } from './work-routes.ts'
@@ -17,7 +16,6 @@ import type { ExecutionContext } from '../tools/context.ts'
 const state = (sessionId: string, patch: Partial<SessionState> = {}): SessionState => ({ sessionId, segmentIndex: 0, mode: 'session', name: sessionId, ...patch })
 
 test('self metadata exposes plain topic and temporary sessions remain excluded', () => {
-  assert.equal('topic' in new SessionTool({} as never).parameters.properties!, true)
   assert.equal(isLightweightTopic(state('web:old', { topic: 'Old title' })), true)
   for (const patch of [{ mode: 'task' }, { mode: 'call' }, { agentType: 'work-organizer' }, { agentType: 'work-observer' }]) assert.equal(isLightweightTopic(state('internal', patch as Partial<SessionState>)), false)
 })

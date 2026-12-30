@@ -124,7 +124,7 @@ the `createProjectRuntime` composition factory:
    manager, telemetry store, tools, VFS, identity, and eval bridge.
 4. Initialize that project's folder registry and selected session store,
    `HandoffManager`, `ContextBuilder`, `SessionManager`, skills and agent types.
-5. Mount its VFS and routes, register commands, messaging/subagent tools,
+5. Mount its VFS and routes, register commands, messaging/delegation tools,
    schedules, and `LearningService`; start channels, watchers, and recovery.
 6. Mount scoped project dispatch alongside shared host routes, then the
    frontend fallback. Start catalogued projects with at most three concurrent
@@ -1063,12 +1063,12 @@ within the caller's turn, either directly or via `call({wait:true})`. Task creat
 not model completion; their caller can work independently or finish its turn.
 There is no independently configurable
 `ephemeral` execution flag. Agent definitions provide `defaultMode`, not a fixed
-lifetime. Use `subagent` for asynchronous tasks, `call` for turn-scoped leaves, and
-`session` for durable peers. Mode is stored with execution state rather than inferred repeatedly
+lifetime. Use `delegate` for temporary workers or reusable members and `call` for
+turn-scoped leaves. Mode is stored with execution state rather than inferred repeatedly
 from a role that can be edited later.
 
 The delegation capability matrix is enforced at runtime as well as described in
-the prompt: durable root/topic → `subagent` or `call`; task → `call`; call → neither.
+the prompt: durable conversation → `delegate` or `call`; task → `call`; call → neither.
 Role tool restrictions can narrow this further. Structural delegation ownership applies to temporary executions, not
 topic provenance; neither the agent type's visibility flag nor context-only fork
 ancestry establishes coordination authority.
@@ -1141,7 +1141,7 @@ as an explicitly enabled queued turn. Neither GitHub state nor review approval
 revises goals, grants permissions, reassigns Work or proves acceptance.
 See [GitHub collaboration](github.md) for setup, recovery and polling limitations.
 
-Durable conversations are `web:chat-UUID` root peers. Topic is no longer a
+Independent conversations are `web:chat-UUID` root peers. Topic is no longer a
 separate business object. Project-scoped `search({handler: "grep", path: "v:sessions", query})`
 searches histories and session metadata.
 Read `v:sessions/<session-id>/brief` for topic/focus, folderId,
@@ -1153,7 +1153,8 @@ directly accessible rather than merely reporting an ID.
 Remote-workdir sessions may use `v:sessions` search and typed Project messaging
 as control-plane operations. This does not enable other remote search spaces,
 which remain explicitly rejected.
-`session` creation requires only topic; optional focus, folderId,
+The independent topic service remains separate from delegation. There is no
+model-facing `session_create` tool. Topic creation requires only topic; optional focus, folderId,
 agentType, workRoot, initialMessage, and requestId refine it. Kickoff admission
 is optional and never creates a work item or transfers an assignment. Idempotent requestId
 retries do not replay kickoff; initialMessageStatus distinguishes accepted,
@@ -1161,8 +1162,7 @@ not_requested, and not_replayed.
 
 Session update takes sessionId, topic and optional focus; only
 self or authorized UI may update it. Metadata does not revise work
-goals or acceptance. `register_folder` with path
-uses the existing Project registry for an existing Main-local folder. List with
+goals or acceptance. List registered folders with
 `read("v:project/workspaces")`; never translate a remote session's display path into
 a Main filesystem path. Task/call executions cannot create/manage durable sessions
 or register folders.
@@ -1271,19 +1271,23 @@ boundary. The Main sidebar also offers Open remote folder, which opens the
 existing remote-resource draft picker rather than registering a Main-local
 path. Git worktree/branch management is not implemented.
 
-`subagent({title, task, description?})` starts an asynchronous worker; `call({task,
-description?, defer?})` runs a turn-scoped leaf, blocking by default. Both take the initial assignment in `task`.
-The model-facing `subagent` schema no longer has `mode`. Existing native
-`subagent(mode: "call")` invocations remain compatible, and legacy
-`mode: "session"` still directs callers to the `session` tool.
-Local `subagent` task and `session_create` receipts include top-level `model` and
-`effort` after applying role, runtime, and session settings. An unset effort is
-`null`, not an estimate of the provider's default. These receipts do not pin defaults.
-Tasks/calls start their assignment as part of
-creation and do not accept later message-tool assignments. Child sessions inherit
-the spawner's workdir ownership, not an isolated git worktree.
+`delegate({title, task})` starts a temporary worker; `call({task, defer?})` runs
+a turn-scoped leaf, blocking by default. The model-facing tool is `delegate`,
+but historical calls and event names still use `subagent`. Local temporary
+receipts include effective `model` and `effort` (`null` if unset). Workers
+inherit the spawner's workdir by default, not an isolated git worktree.
 
-For asynchronous task execution, persisted `reportTo` routing consumes
+`delegate({persistent:true, title, task})` creates a reusable Web conversation.
+`delegate({sessionId, task})` queues work for a direct member. `teamParentSessionId`
+establishes the coordinator link independently of creation or fork provenance.
+Messages involving members require a direct team or execution-owner link, apart
+from self-scheduling. Each assignment has its own `taskId`; parent review holds
+the member's queue until a terminal decision. See [task review](task-review-lifecycle.md).
+
+`report` submits the active assignment result, not a review verdict. Temporary
+workers and fresh automations retain final-reply compatibility; a persistent
+assignment requires an explicit report. Ordinary chat and calls are unchanged.
+For temporary tasks, persisted `reportTo` routing consumes
 real turn facts and sends `subagent-complete` or `subagent-failed` to the callback.
 UI command responses, tool projections, and `outbound.done` cannot produce a
 spurious completion report. Calls have no `report_to`: the original tool invocation
@@ -1762,8 +1766,8 @@ the schema; runtime correctness does not depend on a stale disclosure marker.
 | `invoke_tool` | Lazy connections and current-schema argument validation |
 | `exec` | Managed local shell processes and inline script/tool-bridge execution |
 | `cancel`, `continuation`, `v:bg` | Inspect/cancel owned background, task/call and A2A executions; continuation applies only to `bg:` callbacks |
-| `session` | Durable peer creation/naming and Main-local folder registration; no work definition |
-| `message`, `subagent`, `call` | Authorized session messaging and temporary task/call execution |
+| `message`, `delegate`, `call` | Authorized messaging, temporary or persistent delegation and turn-scoped leaves |
+| `report`, `task` | Submit task or automation results; inspect and review local assignments |
 | `ask`, `reply` | Ordinary text input or structured decisions, authenticated recipient routing, correlated answers and configurable waiting |
 | `v:works`, dynamic `work_*` tools | Optional current notes/goal paths through VFS; typed mutations for assignment, progress and impact reviews |
 | `sql`, `log` | Guarded Project conventions/read-only current Work queries, structured knowledge logging |
@@ -2114,6 +2118,10 @@ Inline call cards distinguish blocking and parallel launches. A deferred receipt
 links the child without displaying a final answer; `call({wait:true})` results
 update their original cards by session ID. Collection errors and unmatched
 results remain visible even when earlier launches are outside loaded history.
+
+The sidebar nests persistent members under their `teamParentSessionId` in
+collapsible groups. Recency limits count roots and keep teams together; historical
+creation links alone do not group peers. Temporary executions are not member rows.
 
 Sidebar conversations separately summarize active subagents from the Project's
 shared graph and activity snapshots, including while another conversation is

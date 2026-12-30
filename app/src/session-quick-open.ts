@@ -7,6 +7,7 @@ export interface QuickOpenSession {
   mode?: 'session' | 'task' | 'call'
   parentSessionId?: string | null
   createdBySessionId?: string
+  teamParentSessionId?: string
   automation?: unknown
   channelAddress?: unknown
 }
@@ -34,7 +35,10 @@ export function searchQuickOpenSessions<T extends QuickOpenSession>(sessions: re
   for (const session of sessions) {
     if (projectFilter && session.projectId !== projectFilter) continue
     if (session.channelAddress) continue
-    if (!isRegularQuickOpenSession(session) && !(prefix && session.automation)) continue
+    // Keep default recents unchanged. Explicit search can reach a team member
+    // even if its coordinator is collapsed or outside the sidebar's recent cap.
+    const member = session.mode === 'session' && !!session.teamParentSessionId
+    if (!isRegularQuickOpenSession(session) && !(prefix && (session.automation || member))) continue
     const fields = prefix ? [session.title ?? '', session.label].map(value => value.toLocaleLowerCase()) : []
     if (!tokens.every(token => fields.some(field => field.includes(token)))) continue
     const time = Date.parse(session.lastActivityAt ?? '')

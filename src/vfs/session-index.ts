@@ -19,6 +19,7 @@ export function sessionMetadata(state: SessionState, compact = true): string[] {
   const topic = sessionTopic(state)
   return [
     `topic: ${preview(topic, compact ? 120 : Infinity)}`,
+    ...(state.teamParentSessionId ? [`team coordinator: ${state.teamParentSessionId}`] : []),
     ...(state.focus && state.focus !== topic ? [`focus: ${preview(state.focus, compact ? 240 : Infinity)}`] : []),
     ...((state.mode === 'task' || state.mode === 'call') && state.description ? [`description: ${preview(state.description, compact ? 240 : Infinity)}`] : []),
   ]
@@ -27,10 +28,11 @@ export function sessionMetadata(state: SessionState, compact = true): string[] {
 export function sessionDirectory(states: SessionState[], view: 'root' | 'all' | 'tasks' | 'children', parentId?: string): VirtualDirectory {
   const children = new Map<string, number>()
   for (const state of states) {
-    if (state.parent?.id) children.set(state.parent.id, (children.get(state.parent.id) ?? 0) + 1)
+    const owner = state.teamParentSessionId ?? state.parent?.id
+    if (owner) children.set(owner, (children.get(owner) ?? 0) + 1)
   }
   const selected = states.filter(state => view === 'all' || (view === 'children'
-    ? state.parent?.id === parentId
+    ? (state.teamParentSessionId ?? state.parent?.id) === parentId
     : view === 'root' ? isConversationRoot(state) : !isConversationRoot(state)))
     .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? '') || a.sessionId.localeCompare(b.sessionId))
   const label = view === 'root' ? 'Conversations' : view === 'children' ? `Children of ${parentId}` : view === 'tasks' ? 'Tasks / internal sessions' : 'All sessions'

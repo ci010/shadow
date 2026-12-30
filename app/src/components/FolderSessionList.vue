@@ -19,7 +19,7 @@
       button-class="session-select"
       toggle-class="lineage-toggle"
       :expanded="parents.has(session.sessionId) ? !collapsed.has(session.sessionId) : undefined"
-      :toggle-label="`${collapsed.has(session.sessionId) ? 'Expand' : 'Collapse'} conversations under ${session.label}`"
+      :toggle-label="collapsed.has(session.sessionId) ? t('Expand {name}', { name: session.label }) : t('Collapse {name}', { name: session.label })"
       @toggle="$emit('toggle', session.sessionId)"
       @select="$emit('select', session.sessionId)"
     >
@@ -43,7 +43,8 @@
       <template v-if="showInfo" #info="{ close }">
         <div class="session-info">
           <strong class="session-info-title">{{ projectLabel ? `${projectLabel} · ${session.label}` : session.label }}</strong>
-          <p v-if="session.description" class="session-info-description">{{ session.description }}</p>
+          <p v-if="session.teamParentSessionId && session.focus" class="session-info-description">{{ session.focus }}</p>
+          <p v-else-if="session.description" class="session-info-description">{{ session.description }}</p>
           <div class="session-info-status">
             <span v-if="session.completed" class="session-info-completed"><span class="i-lucide-circle-check" aria-hidden="true" />{{ t('Completed') }}</span>
             <SessionActivity :stage="stages[session.sessionId]" status-icons />
@@ -85,10 +86,10 @@
 <script setup lang="ts">
 import { isDisplayOnlyConversation } from '../discord-navigation.ts'
 import { t } from '../i18n.ts'
-import { computed, inject } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { ChatPinsKey } from '../sidebar-attention.ts'
 import FocusEditButton from './FocusEditButton.vue'
-import { sessionNavigationParent, visibleSessions, type SidebarSession } from '../folders-sidebar.ts'
+import { sidebarBranches, type SidebarSession } from '../folders-sidebar.ts'
 import SessionActivity from './SessionActivity.vue'
 import SessionListItem from './SessionListItem.vue'
 import { unreadReplies } from '../reply-reads.ts'
@@ -115,31 +116,49 @@ const props = withDefaults(defineProps<{
   projectLabel?: string
   allowDelete?: boolean
 }>(), { depth: 0, rail: false, showInfo: true, allowDelete: true })
-defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }>()
-const parents = computed(() => new Set(props.sessions.map(sessionNavigationParent)))
+const emit = defineEmits<{ select: [id: string]; delete: [id: string]; toggle: [id: string] }>()
+const parents = computed(() => new Set(props.sessions.filter((row, i) => props.sessions[i + 1]?.depth > row.depth).map(row => row.sessionId)))
+// Reveal a member opened via search or another tab. Do not undo a manual
+// collapse on every activity refresh, or follow raw cyclic parent links.
+const activePath = computed(() => {
+  const path: string[] = []
+  if (!props.showInfo || !props.activeSessionId) return path
+  for (const row of props.sessions) {
+    path.length = row.depth
+    path.push(row.sessionId)
+    if (row.sessionId === props.activeSessionId && row.teamParentSessionId) return path
+  }
+  return []
+})
+watch(() => JSON.stringify(activePath.value), () => {
+  for (const id of activePath.value.slice(0, -1)) if (props.collapsed.has(id)) emit('toggle', id)
+}, { immediate: true })
 const families = computed(() => rootSessionFamilies(props.sessions))
-const displayedSessions = computed(() => props.rail ? families.value.map(family => family[0]) : visibleSessions(props.sessions, props.collapsed))
+const branches = computed(() => props.rail ? families.value : sidebarBranches(props.sessions, props.collapsed))
+const displayedSessions = computed(() => branches.value.map(rows => rows[0]!))
+const represented = computed(() => new Map(branches.value.map(rows => [rows[0]!.sessionId, rows])))
+function membersOf(session: SidebarSession) { return represented.value.get(session.sessionId) ?? [session] }
 const unread = computed(() => new Map(displayedSessions.value.map(session => [session.sessionId, unreadReplies(session).size])))
 function family(session: SidebarSession) { return families.value.find(items => items[0].sessionId === session.sessionId) ?? [session] }
 function descendants(session: SidebarSession) {
   return family(session).slice(1).map(item => ({ ...item, depth: Math.max(0, item.depth - session.depth - 1) }))
 }
 function isSelected(session: SidebarSession) {
-  return props.rail ? family(session).some(item => item.sessionId === props.activeSessionId || item.discordHistoryIds?.includes(props.activeSessionId)) : session.sessionId === props.activeSessionId || !!session.discordHistoryIds?.includes(props.activeSessionId)
+  return membersOf(session).some(item => item.sessionId === props.activeSessionId || item.discordHistoryIds?.includes(props.activeSessionId))
 }
 function activityStage(session: SidebarSession) {
-  return props.rail ? prominentWorkingStage(family(session).map(item => props.stages[item.sessionId])) ?? props.stages[session.sessionId] : props.stages[session.sessionId]
+  return prominentWorkingStage(membersOf(session).map(item => props.stages[item.sessionId])) ?? props.stages[session.sessionId]
 }
 function hasBackgroundTasks(session: SidebarSession) {
-  return (props.rail ? family(session) : [session]).some(item => item.hasBackgroundTasks)
+  return membersOf(session).some(item => item.hasBackgroundTasks)
 }
 function delegatedActivity(session: SidebarSession) {
-  const members = props.rail ? family(session) : [session]
+  const members = membersOf(session)
   return summarizeSubagents(members.flatMap(item => props.executionsByOwner?.get(item.sessionId) ?? []), props.stages)
 }
 function delegatedLabel(session: SidebarSession) { return subagentActivityLabel(delegatedActivity(session)) }
 function isAnimating(session: SidebarSession) {
-  const members = props.rail ? family(session) : [session]
+  const members = membersOf(session)
   return members.some(item => isAnimatingStage(props.stages[item.sessionId])) || delegatedActivity(session).running > 0
 }
 function isWorking(session: SidebarSession) { return isWorkingStage(activityStage(session)) || delegatedActivity(session).running > 0 }

@@ -482,6 +482,16 @@ export class Session extends BaseSession {
     return index < 0 ? this.inbox.length : index
   }
 
+  /** Cancel only this delegation, never an unrelated user turn in the same conversation. */
+  async cancelDelegation(inputId: string): Promise<void> {
+    const queued = this.inbox.findIndex(event => event.type === 'message' && event.msg.id === inputId)
+    if (queued >= 0) { this.inbox.splice(queued, 1); return }
+    const turn = this.turn
+    if (!turn || turn.message.id !== inputId) throw new Error('Delegation is settling; inspect its result before cancelling')
+    turn.abort()
+    await turn.settled.promise
+  }
+
   /** Cancel only the active turn; already queued inputs remain admitted. */
   cancel(): void {
     this.turn?.abort()
@@ -553,6 +563,7 @@ export class Session extends BaseSession {
               for (const { msg } of turn.steerQueue) this.trackWebInput(msg, 'queue')
               if (turn.steerQueue.length) this.inbox.splice(this.afterImmediate(), 0, ...turn.steerQueue)
             }
+            turn?.settled.resolve()
             this.turn = null
             this.activityChanged()
           })
@@ -1004,6 +1015,7 @@ export class Session extends BaseSession {
 }
 
 class SessionTurn {
+  readonly settled = Promise.withResolvers<void>()
   abortController: AbortController = new AbortController()
   steerQueue: Array<{ type: 'message'; msg: SessionMessageInput; llm: LlmRuntimeConfig }> = []
   executingTools = false

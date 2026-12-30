@@ -54,7 +54,7 @@ test('collaboration skills are direct scenarios, not a mandatory delegation hier
     assert.equal(skill.meta.tools, undefined)
   }
   for (const rule of [/not a prerequisite for ordinary/, /explicit file\/domain/, /integration owner/, /confirmed cancellation/]) assert.match(orchestration.body, rule)
-  for (const rule of [/v:tools\/session/, /invoke_tool/, /requestId/, /not structural parenthood/, /confirmed cancellation/]) assert.match(peers.body, rule)
+  for (const rule of [/delegate/, /persistent:true/, /sessionId/, /taskId/, /confirmed cancellation/]) assert.match(peers.body, rule)
   for (const rule of [/optional shared notebook/, /Do not create a node/, /decisionKey/, /rendered HTML are not approval/]) assert.match(work.body, rule)
   assert.doesNotMatch(peers.body + work.body, /v:skills\/orchestration/)
   const prompt = toolsGuideline(ctx)

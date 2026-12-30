@@ -120,6 +120,8 @@ export interface SessionTurnFact {
   status: 'completed' | 'failed' | 'cancelled'
   /** A nonempty, accepted final assistant reply was indexed for this turn. */
   finalReply?: true
+  /** Explicit terminal report accepted for this input, including success:false. */
+  reported?: boolean
   content: string
   error?: string
 }

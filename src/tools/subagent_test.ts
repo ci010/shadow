@@ -55,7 +55,7 @@ test('sub task and call explicitly pin a same-Project draft; omission stays buil
   assert.equal(fields.length, 4)
 })
 
-test('subagent only creates temporary work, preserving explicit workdir and ignoring reusable role defaults', async () => {
+test('delegate defaults to temporary work, preserving explicit workdir and ignoring reusable role defaults', async () => {
   const workdir = { version: 2 as const, nodeId: 'node-a', workdirId: 'folder-a' }
   const parent: SessionState = {
     sessionId: 'discord:parent', segmentIndex: 3, mode: 'session',
@@ -86,12 +86,14 @@ test('subagent only creates temporary work, preserving explicit workdir and igno
     sessionId: parent.sessionId, physicalSessionId: 'physical',
   } as ExecutionContext
   assert(!('mode' in tool.parameters.properties))
-  assert.deepEqual(tool.parameters.required, ['title', 'task'])
-  assert.match(await tool.execute({ mode: 'session', description: 'Legacy' }, context), /session creation/)
+  assert.deepEqual(tool.parameters.required, ['task'])
+  assert.match(await tool.execute({ mode: 'session', description: 'Legacy' }, context), /persistent:true/)
   assert.equal(createdId, '')
   assert.match(await tool.execute({ description: 'No task' }, context), /task is required/)
   const receipt = JSON.parse(await tool.execute({ description: 'Work', task: 'Do work' }, context))
   assert.equal(receipt.mode, 'task')
+  assert.equal(receipt.taskId, createdId)
+  assert.equal(receipt.executionId, createdId)
   assert.match(createdId, /^virtual:general-/)
   assert.equal(fields?.mode, 'task')
   assert.equal(fields?.name, 'Work')
@@ -190,7 +192,7 @@ test('registry delegates remote tasks with opaque parent binding and rejects cal
     remoteWorkdir: { nodeId: workdir.nodeId, workdirId: workdir.workdirId, executor: {} },
   } as unknown as ExecutionContext
   for (const mode of [undefined, 'task']) {
-    const result = await tools.execute('subagent', { ...(mode ? { mode } : {}), task: 'Inspect the child folder', description: 'Remote task' }, context)
+    const result = await tools.execute('delegate', { ...(mode ? { mode } : {}), task: 'Inspect the child folder', description: 'Remote task' }, context)
     assert.equal(typeof result, 'string')
     assert.equal(JSON.parse(result as string).mode, 'task')
     const child = fields.at(-1)!
@@ -199,14 +201,14 @@ test('registry delegates remote tasks with opaque parent binding and rejects cal
     assert.equal(child?.workspaceRoot, parent.workspaceRoot)
   }
   assert.equal(starts, 2)
-  const result = await tools.execute('subagent', { mode: 'call', task: 'Inspect', description: 'Remote call' }, context)
+  const result = await tools.execute('delegate', { mode: 'call', task: 'Inspect', description: 'Remote call' }, context)
   assert.match(String(result), /call mode is not supported on remote workdirs/)
   assert.match(String(result), /Use task mode.*no subagent was started/)
   assert.equal(fields.length, 2)
   assert.equal(calls, 0)
   for (const binding of [undefined, { ...workdir, workdirId: 'stale' }]) {
     parent.workdir = binding
-    const denied = await tools.execute('subagent', { mode: 'task', task: 'Inspect', description: 'Stale context' }, context)
+    const denied = await tools.execute('delegate', { mode: 'task', task: 'Inspect', description: 'Stale context' }, context)
     assert.match(String(denied), /remote parent workdir binding is missing or changed/)
     assert.equal(fields.length, 2, 'Never fall back to Main when the parent binding is stale')
   }
@@ -229,4 +231,44 @@ test('unknown-role errors do not advertise internal dispatcher roles', async () 
     { sessionId: 'web:parent' } as ExecutionContext)
   assert.match(result, /Available: general, sub/)
   assert.doesNotMatch(result, /dispatcher/)
+})
+
+
+test('delegate creates and reuses persistent members without forwarding creation settings on reuse', async () => {
+  const parent = { sessionId: 'web:parent', agentType: 'general', folderId: 'original' }
+  const requests: Record<string, unknown>[] = []
+  const sessions = {
+    getSessionState: () => parent, getAllowedSubagentModes: () => ['task'],
+    assertCanCreateChild(id: string, mode: string) { assert.equal(id, parent.sessionId); assert.equal(mode, 'task') },
+    executeOnce: (_key: string, run: () => Promise<string>) => run(),
+    delegateTeam: async (_ctx: ExecutionContext, request: Record<string, unknown>) => {
+      requests.push(request)
+      return { sessionId: 'web:member', taskId: `task-${requests.length}` }
+    },
+    async recordTouchedFolder(_id: string, folder: string) { assert.equal(folder, 'selected') },
+  } as unknown as SessionManager
+  const types = { resolve: (name: string) => ({ name, blockedTools: name === 'restricted' ? ['session_create'] : [] }) } as unknown as AgentTypesManager
+  const tool = new SubagentTool({} as Bus, sessions, types, {} as ChannelManager)
+  const ctx = { sessionId: parent.sessionId, physicalSessionId: 'segment', messageId: 'input', toolCallName: 'delegate', toolCallId: 'admit',
+    tools: { executionTargetFolder: async () => ({ id: 'selected', kind: 'local' }) } } as unknown as ExecutionContext
+  const create = { persistent: true, task: 'First', title: 'Member', agent_type: 'sub', workspace: 'selected' }
+  const reuse = { sessionId: 'web:member', task: 'Second' }
+  assert.equal(tool.name, 'delegate')
+  assert.equal(JSON.parse(await tool.execute(create, ctx)).taskId, 'task-1')
+  assert.equal(requests[0].agentType, 'sub')
+  assert.equal(requests[0].folderId, 'selected')
+  assert.equal(requests[0].executionKey, 'segment:input:admit')
+  assert.equal(JSON.parse(await tool.execute(reuse, { ...ctx, toolCallId: 'again' })).taskId, 'task-2')
+  assert.deepEqual(requests[1], { ...reuse, executionKey: 'segment:input:again', parentToolCallId: 'again', review: { mode: 'parent', max_rounds: 3, criteria: '' } })
+  for (const extra of [{ mode: 'call' }, { agent_type: 'a2a:remote' }, { work: { key: 'x' } }, { report_to: 'web:other' },
+    { preload_tools: {} }, { prompt_revision: 'x' }, { sub_revision: 'x' }, { review: { mode: 'agent' } }]) {
+    for (const args of [create, reuse]) assert.match(await tool.execute({ ...args, ...extra }, ctx), /^Error:/)
+  }
+  for (const key of ['title', 'description', 'workspace', 'model', 'effort', 'workRoot', 'agent_type', 'persistent']) {
+    assert.match(await tool.execute({ ...reuse, [key]: key === 'persistent' ? true : 'x' }, ctx), /does not accept/)
+  }
+  assert.match(await tool.execute({ persistent: true, description: 'not a title', task: 'Work' }, ctx), /title is required/)
+  parent.agentType = 'restricted'
+  assert.match(await tool.execute(create, ctx), /cannot create persistent/)
+  assert.equal(requests.length, 2)
 })

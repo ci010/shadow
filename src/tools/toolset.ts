@@ -140,7 +140,7 @@ async function renderShellEnvironmentSection({ session, offers }: ToolSetInforma
       ] : [
         '- The Child chooses its default OS shell. Omit shell unless its availability on the Child is known; Main shell detection does not apply.',
         '- Remote OS-shell exec is bounded: timeout_ms must be an integer from 1 to 120000 (default 120000). Unlike local exec, timeout terminates the Child command; it does not continue in the background. JavaScript does not start background jobs. JavaScript orchestration requires Main compute permission and keeps bridged filesystem tools and authorized nested OS commands on the Child.',
-        ...(offers('subagent') ? ['- For delegated Child work, use the `subagent` tool: it inherits the selected Workspace and opaque remote workdir automatically, including review/retry. Do not copy paths to Main or switch away from the Child to delegate. Execution, cancellation and review are Main control-plane services; task OS commands still run on the Child.'] : []),
+        ...(offers('delegate') ? ['- For delegated Child work, use the `delegate` tool: it inherits the selected Workspace and opaque remote workdir automatically, including review/retry. Do not copy paths to Main or switch away from the Child to delegate. Execution, cancellation and review are Main control-plane services; task OS commands still run on the Child.'] : []),
         '- The Child resolves initial cwd from the selected workspace. Use relative paths; never use Main paths or display-path snapshots on Child. Paired devices execute supported operations without per-operation approval; shell execution is not an OS sandbox.',
       ]),
     ] : [
@@ -257,10 +257,10 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   delegation: {
     id: 'delegation',
     description: 'Subagent task delegation, turn-scoped leaf calls, task review and background cancellation',
-    tools: ['subagent', 'call', 'task', 'cancel', 'continuation'],
+    tools: ['delegate', 'call', 'task', 'cancel', 'continuation'],
     vfsPrefixes: ['v:bg', 'v:agents', 'v:models'],
     information: async ({ session, deps, mode, parentSessionId, compact, offers }) => {
-      const modes = allowedSubagentModes(mode, !!parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'subagent'))
+      const modes = allowedSubagentModes(mode, !!parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'delegate'))
       if (!modes.length) return null
       const lines: string[] = ['## Delegation Targets', '']
       const agentTypesSummary = deps.getAgentTypesSummary?.()
@@ -269,7 +269,7 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
         lines.push('Read `v:agents` for local roles and configured remote A2A targets; see `v:skills/a2a` before delegating remotely.', '')
       } else {
         lines.push(modes.includes('task')
-          ? 'Read v:agents for local roles and configured remote a2a:<agent> targets. Remote delegation uses subagent task mode; receipts provide sessionId for message, executionId for cancel, and v:sessions paths for status. Discovery does not grant outbound permissions.'
+          ? 'Read v:agents for local roles and configured remote a2a:<agent> targets. Remote delegation uses delegate task mode; receipts provide sessionId for message, executionId for cancel, and v:sessions paths for status. Discovery does not grant outbound permissions.'
           : 'Read v:agents for available role templates. Discovery does not grant delegation or outbound permissions.', '')
       }
       if (deps.getActiveSubagents) {
@@ -286,8 +286,8 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
     },
     instruction: ({ mode, parentSessionId, offers }) => {
       const parts: string[] = []
-      const modes = allowedSubagentModes(mode, !!parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'subagent'))
-      if ((offers('subagent') || offers('call')) && (mode === 'session' || mode === 'task')) {
+      const modes = allowedSubagentModes(mode, !!parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'delegate'))
+      if ((offers('delegate') || offers('call')) && (mode === 'session' || mode === 'task')) {
         if (modes.includes('call')) {
           parts.push('Handle small, local lookups or single-file checks directly. Use `call` to keep this conversation\'s context clean when you need broad read-only research (scanning many files, logs, or hypotheses) or independent verification/review after multi-file or high-risk edits—it reuses the current context via prefix cache and returns only the evidence-backed result. Do not force a rigid explore → implement → verify pipeline on trivial tasks, and do not pick a mode solely from the agent\'s role.')
         } else {
@@ -296,13 +296,13 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
         parts.push('Give each assignment a clear outcome, sources, scope, constraints, expected evidence and a stop condition. Split only independent scopes and stabilize shared interfaces before parallel edits. Ordinary task or call delegation needs no preliminary skill; read `v:skills/orchestration` only to design or restructure complex parallel work.')
       }
       if (modes.includes('task')) {
-        parts.push('Use `subagent` for multi-file implementation, independent parallel modules, cross-workspace or remote-node work, or tasks needing fresh context, ongoing coordination, or managed review.\n\n`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn rather than waiting. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.')
+        parts.push('Use `delegate` for multi-file implementation, independent parallel modules, cross-workspace or remote-node work, or tasks needing fresh context, ongoing coordination, or managed review.\n\n`delegate` starts asynchronously. Use title + task for a fresh worker, persistent:true to keep a member, or sessionId + task to reuse a direct member without creation settings. Admission is not a result; continue independent work or end the turn rather than waiting. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.')
       }
       if (modes.includes('call')) {
         parts.push('Invoke `call` directly, never through scripts. It waits by default. For independent read/search work, `defer:true` starts now; collect all results with `call({wait:true})` before answering. Calls cannot outlive this turn or send completion events.')
       }
       if (offers('task')) {
-        parts.push('Only the designated reviewer may use `task(action:review,sessionId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
+        parts.push('Only the designated reviewer may use `task(action:review,taskId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
       }
       if (offers('cancel') && (mode === 'session' || mode === 'task')) {
         parts.push('`cancel({executionId})` awaits local cleanup or reports remote state; cancellation does not roll back side effects or delete conversations. Use `v:bg` or `v:bg/<executionId>` for owned execution evidence when needed; do not poll, sleep, or add completion callbacks.')
@@ -337,31 +337,14 @@ export const BUILTIN_TOOLSETS: Readonly<Record<string, ToolSetDefinition>> = Obj
   },
   sessions: {
     id: 'sessions',
-    description: 'Peer session observation, durable peer creation and direct session messaging',
-    tools: ['message', 'session_create', 'session_expose'],
-    dynamicTools: ['session_create', 'session_expose', 'session_import', 'context_handoff'],
+    description: 'Peer session observation, direct session messaging',
+    tools: ['message', 'session_expose'],
+    dynamicTools: ['session_expose', 'session_import', 'context_handoff'],
     vfsPrefixes: ['v:sessions', 'v:agents'],
-    information: ({ session, deps, mode, policyAllows }) => {
-      // Only emit peer role templates here if delegation is not already emitting them.
-      const delegationActive = resolveActiveToolSets(session).some(s => s.id === 'delegation')
-      if (delegationActive || mode !== 'session' || !policyAllows('session_create')) return null
-      const summary = deps.getAgentTypesSummary?.()
-      if (!summary) return null
-      return [
-        '## Role Templates',
-        '',
-        summary,
-        '',
-        'Read `v:agents` for available role templates. Discovery does not grant delegation or outbound permissions.',
-      ].join('\n')
-    },
     instruction: ({ mode, channel, offers, policyAllows }) => {
       const parts: string[] = []
       if (mode === 'session' && offers('read')) {
         parts.push('Before asking for peer status, inspect its brief and relevant history at `v:sessions/<sessionId>` and relevant Work. Report missing or stale evidence as uncertainty, not a reason to poll or ping.')
-      }
-      if (mode === 'session' && policyAllows('session_create') && offers('invoke_tool')) {
-        parts.push('Durable peers are independent conversations, not structural children or one-off tasks. `session_create` is a dynamic tool (`v:tools/session_create`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.' + (offers('read') ? ' Read `v:skills/peer-sessions` for durable peer discovery, creation and maintenance.' : ''))
       }
       if (mode === 'session' && policyAllows('context_handoff') && offers('invoke_tool')) {
         parts.push('To proactively compact this session into a fresh continuation segment (for example after a provider timeout/408 or when context/image payload size is large), call `context_handoff` alone via `invoke_tool` (`v:tools/context_handoff`).')
@@ -657,7 +640,7 @@ export function renderToolSetInstructions(
 /** Check whether a delegation mode is available for a given render context. */
 export function activeDelegationModes(ctx: ToolSetRenderContext): readonly ExecutionMode[] {
   return allowedSubagentModes(ctx.mode, !!ctx.parentSessionId)
-    .filter(m => ctx.offers(m === 'call' ? 'call' : 'subagent'))
+    .filter(m => ctx.offers(m === 'call' ? 'call' : 'delegate'))
 }
 
 /** Structured inspection summary of an active ToolSet (built-in or custom BOT) for diagnostics UI. */

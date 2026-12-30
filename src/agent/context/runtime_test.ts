@@ -220,7 +220,7 @@ test('remote execution prompt does not advertise Main shell detection or inline 
   assert.match(remote, /not an OS sandbox/)
   assert.match(remote, /timeout_ms must be an integer from 1 to 120000/)
   assert.match(remote, /timeout terminates the Child command/)
-  assert.match(remote, /use the `subagent` tool: it inherits the selected Workspace and opaque remote workdir automatically/)
+  assert.match(remote, /use the `delegate` tool: it inherits the selected Workspace and opaque remote workdir automatically/)
   assert.match(remote, /Do not copy paths to Main or switch away from the Child to delegate/)
   assert.doesNotMatch(remote, /Available Exec Shells|Default Exec Shell|javascript \| bounded inline JavaScript/)
   const local = (await provider.getPromptSection({ ...ctx, workdir: undefined }))!
@@ -404,8 +404,8 @@ test('runtime advertises only mode-and-role permitted delegation', async t => {
       agent: { name: 'general', description: '', prompt: '', defaultMode: 'session', source: 'builtin' },
     }
     const root = await provider.getPromptSection(ctx)
-    assert.match(root!, /No new native thread\/topic is created by subagent/)
-    assert.match(root!, /Durable Project sessions are web-visible root peers/)
+    assert.match(root!, /No new native thread\/topic is created by delegate/)
+    assert.match(root!, /Temporary task\/call executions remain internal/)
     assert.match(root!, /native choices with text fallback/)
     assert.match(root!, /Output updates: replace/)
     assert.match(root!, /message tool communicates with other agent sessions/)
@@ -436,7 +436,7 @@ test('runtime advertises only mode-and-role permitted delegation', async t => {
     const prompt = await provider.getPromptSection({ ...context, ...scope })
     assert(prompt?.includes(`**Allowed Delegation Modes**: ${expected}`))
     assert.equal(prompt?.includes('Fixture roles'), expected !== 'none')
-    assert.equal(prompt?.includes('Remote delegation uses subagent task mode'), expected === 'task, call')
+    assert.equal(prompt?.includes('Remote delegation uses delegate task mode'), expected === 'task, call')
   }
   const restricted = await provider.getPromptSection({
     ...context, mode: 'task', agent: { ...context.agent, allowedTools: ['read'] },
@@ -473,7 +473,7 @@ test('runtime advertises only mode-and-role permitted delegation', async t => {
   assert(!restricted?.includes('Fixture roles'))
 })
 
-test('topic-only sessions see role templates without child execution listings', async () => {
+test('topic-only sessions cannot discover delegation or child execution listings', async () => {
   const provider = runtimeIdentityProvider({
     identity: new IdentityManager('.'),
     getSkillsSummary: () => '',
@@ -487,8 +487,8 @@ test('topic-only sessions see role templates without child execution listings', 
       allowedTools: ['read', 'search', 'session'],
     },
   }
-  assert.match((await provider.getPromptSection(ctx))!, /Selectable topic roles/)
-  assert.doesNotMatch((await provider.getPromptSection(ctx))!, /Remote delegation uses subagent/)
+  assert.doesNotMatch((await provider.getPromptSection(ctx))!, /Selectable topic roles|session_create/)
+  assert.doesNotMatch((await provider.getPromptSection(ctx))!, /Remote delegation uses delegate/)
   for (const mode of ['task', 'call'] as const) {
     assert.doesNotMatch((await provider.getPromptSection({ ...ctx, mode }))!,
       /Selectable topic roles|Managed Subagents/)

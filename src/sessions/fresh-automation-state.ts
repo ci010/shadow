@@ -1,5 +1,6 @@
 import { parseFinalReplyTimes, parseSessionRecovery, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseWorkPolicy } from './work-policy.ts'
+import { parseStoredTeam } from './stored-team.ts'
 import { parseTopicSessionFields } from './topic-contract.ts'
 import { parseSessionName } from './session-name.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
@@ -40,6 +41,7 @@ export function validateFreshAutomationState(state: SessionState): SessionState 
   parseDecisionOwner(state.decisionOwnerSessionId)
   parseWorkPolicy(state.workPolicy)
   parseTopicSessionFields(state)
+  if (state.team !== undefined || state.teamParentSessionId !== undefined) state.team = parseStoredTeam(state.sessionId, state)
   parseChannelBoundary(state.channelBoundary)
   for (const name of [state.name, state.generatedTitle, state.chatName]) if (name !== undefined) parseSessionName(name)
   if (state.automationCallerSettled !== undefined && typeof state.automationCallerSettled !== 'boolean') throw new Error('Invalid automation caller barrier')
@@ -224,7 +226,8 @@ export class FreshAutomationStateStore {
   async summaries() {
     return (await this.history()).map(state => ({ sessionId: state.sessionId, name: state.name,
       segmentIndex: state.segmentIndex, lastActivityAt: state.lastActivityAt, folderId: state.folderId,
-      sessionKind: state.sessionKind, topic: state.topic, createdBySessionId: state.createdBySessionId }))
+      sessionKind: state.sessionKind, topic: state.topic, createdBySessionId: state.createdBySessionId,
+      teamParentSessionId: state.teamParentSessionId }))
   }
 
   async save(state: SessionState): Promise<void> {

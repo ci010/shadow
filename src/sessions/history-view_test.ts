@@ -91,7 +91,7 @@ test('hidden prefixes and middle messages do not shift range coordinates', () =>
 
 
 test('collaboration previews are whitelisted, bounded and preserve phase results', () => {
-  for (const name of ['subagent', 'call', 'session', 'message']) {
+  for (const name of ['delegate', 'subagent', 'call', 'session', 'message']) {
     const args = { task: 'task purpose', title: 'Review', description: 'phase', initialMessage: 'Kickoff', content: 'peer message', sessionId: 'peer', secret: 'HIDDEN', nested: { task: 'HIDDEN' } }
     const text = view([call(name, args), result('phase result ' + 'x'.repeat(1000))])
     assert.match(text, /private commentary/)

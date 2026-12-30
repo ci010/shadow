@@ -4,7 +4,7 @@ import { isRecordedChannelInput } from '../channels/recorded-input.ts'
 import { LEARNING_RECEIPT_RECORDED } from '../agent/learning/receipt.ts'
 import { resolveExplicitToolTarget, resolveWorkdirToolTarget } from '../execution/tool-target.ts'
 import { resolveAutomationSession } from '../cron/contracts.ts'
-import { cronAttention, PUBLICATION_ACCEPTED } from '../tools/automation-publish.ts'
+import { cronAttention, PUBLICATION_ACCEPTED, ReportFailure, type ExecutionReport } from '../tools/automation-publish.ts'
 import { prepareWorkingContext } from '../agent/context/working-context.ts'
 import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -493,13 +493,14 @@ export abstract class BaseSession {
   protected async finishTurn(fact: SessionTurnFact): Promise<void> {
     if (this.state.task?.activeRunId) fact.runId = this.state.task.activeRunId
     this.state.executionStatus = fact.status
-    if (this.state.mode === 'session' && fact.status !== 'completed'
+    if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed'
       && this.messages.some(message => message.role !== 'system')) {
       this.state.recovery = { id: fact.turnId, reason: fact.status === 'cancelled' ? 'stopped' : 'failed',
         userInvolved: this.responseContext?.userInvolved ?? false, pendingToolCalls: pendingToolCalls(this.messages).length,
         ...(fact.status === 'failed' && this.providerFailure ? { providerFailure: this.providerFailure } : {}) }
     } else delete this.state.recovery
-    const at = fact.status === 'completed' ? this.acceptedReplyAt : undefined
+    const replyAt = this.acceptedReplyAt
+    const at = fact.status === 'completed' ? replyAt : undefined
     const previousReplyTimes = this.state.finalReplyTimes
     this.acceptedReplyAt = undefined
     if (at) {
@@ -509,9 +510,12 @@ export abstract class BaseSession {
     const mode = cronAttention(this.state)?.mode
     const published = this.publishedAutomationReply
     this.publishedAutomationReply = false
-    if (fact.status === 'completed' && at && this.state.automation && (mode === 'always' || mode === 'auto' && published)) {
+    // Explicit negative reports can request attention without becoming successful replies.
+    const attentionAt = mode === 'auto' && published && fact.reported && fact.status !== 'cancelled'
+      ? replyAt : mode === 'always' ? at : undefined
+    if (attentionAt && this.state.automation) {
       // Do not expose an attention marker on the shared live object until both writes succeed.
-      const automation = { ...this.state.automation, attentionAt: at }
+      const automation = { ...this.state.automation, attentionAt }
       try {
         await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
         await this.store.saveState(this.id, { ...this.state, automation })
@@ -522,7 +526,7 @@ export abstract class BaseSession {
         this.state.executionStatus = fact.status = 'failed'
         this.state.finalReplyTimes = previousReplyTimes
         fact.content = ''
-        fact.error = `Failed to settle automation reply: ${errMsg(error)}`
+        fact.error = [fact.error, `Failed to settle automation reply: ${errMsg(error)}`].filter(Boolean).join('\n')
         await this.store.appendRawEvents(this.physicalSessionId, [{ execution_receipt: fact }])
         await this.store.saveState(this.id, this.state)
       }
@@ -634,7 +638,7 @@ export abstract class BaseSession {
       const content = await prepareWorkingContext(workdir, this.state.folderId, folder, undefined, admin, undefined, undefined, {
         execEnabled: this.tools.has('exec'),
         defaultExecShell: this.state.config?.defaultShell,
-        canDelegateTask: this.tools.has('subagent'),
+        canDelegateTask: this.tools.has('delegate') || this.tools.has('subagent'),
       })
       await this.store.saveState(this.id, { ...this.state, workingContext: content })
       this.state.workingContext = content
@@ -644,6 +648,11 @@ export abstract class BaseSession {
 
   // ── Core LLM ↔ tool loop ───────────────────────────────────────────────
 
+  private isDelegatedInput(inputId?: string): boolean {
+    return this.state.mode === 'session' && !!this.state.teamParentSessionId && !!inputId
+      && this.state.team?.active?.inputId === inputId
+  }
+
   protected async runLlmLoop(
     executionContext: ExecutionContext,
     llm: LlmRuntimeConfig,
@@ -651,7 +660,10 @@ export abstract class BaseSession {
     turnId: string = crypto.randomUUID(),
     kickoff?: AutomaticKickoffTurn,
     followUp?: ReturnType<typeof followUpPhase>,
+    fact?: SessionTurnFact,
   ): Promise<string> {
+    const delegated = this.isDelegatedInput(fact?.inputId)
+    if (delegated && fact) executionContext = { ...executionContext, reportInputId: fact.inputId }
     let rejectedFollowUpFinals = 0
     let selfCheck = followUp === 'self_check'
     const progress = this.tools.progress
@@ -1076,6 +1088,7 @@ export abstract class BaseSession {
         continue
       }
       if (done && !this.acceptFinalResponse()) continue
+      if (done && delegated) throw new ReportFailure('Active delegation requires an explicit report.')
       if (done && followUp && !this.followUpFinalAllowed()) {
         if (++rejectedFollowUpFinals > 2) throw new Error('Session follow-up did not settle: no followUp, completion marker, or pending user question.')
         await this.appendMessages(llm, { role: 'user', name: '__session_follow_up__', content: FOLLOW_UP_FINAL_REQUIRED })
@@ -1110,6 +1123,7 @@ export abstract class BaseSession {
         }
       }
 
+      let failedReport = false
       let finalMessage = assistant
       let content = response.content ?? ''
       if (!done) {
@@ -1120,20 +1134,24 @@ export abstract class BaseSession {
         if (requestedHandoff) await this.handleRequestedContextHandoff({ ...llm, model }, signal, requestedHandoff.reason)
         if (publication === undefined) continue
         signal.throwIfAborted()
-        if (this.messagePersistenceFailed) throw new Error('Automation tool history could not be saved.')
-        if (staleInference || workChanged()) throw new Error('Work changed before automation publication.')
-        if (!this.acceptFinalResponse()) continue
+        if (this.messagePersistenceFailed) throw new Error('Report tool history could not be saved.')
+        if (staleInference || workChanged()) throw new Error('Work changed before report settlement.')
+        if (delegated && !this.isDelegatedInput(executionContext.reportInputId)) throw new ReportFailure('Delegation changed before report settlement.')
+        if (!this.acceptFinalResponse()) throw new ReportFailure('Corrective context arrived before report settlement.')
         const locations = resolveSessionLocations(this.workspace, this.state, undefined, this.workdirLookup)
-        content = await normalizeAssistantMediaContent(publication, locations, signal)
+        content = await normalizeAssistantMediaContent(publication.content, locations, signal)
         finalMessage = { role: 'assistant', content, responseContext }
         await this.appendMessages(llm, finalMessage)
-        if (this.messagePersistenceFailed) throw new Error('Automation reply could not be saved.')
-        this.publishedAutomationReply = true
+        if (this.messagePersistenceFailed) throw new Error('Report could not be saved.')
+        if (fact) fact.reported = true
+        failedReport = !publication.success
+        this.publishedAutomationReply = publication.attention === true
       }
       if (this.state.statePersistence) signal.throwIfAborted()
       await emitResponse(content, true)
       if (this.state.statePersistence) signal.throwIfAborted()
       if (!this.suppressWakeOutput && content.trim()) this.acceptedReplyAt = this.savedAssistantTimes.get(finalMessage)
+      if (failedReport) throw new ReportFailure(content)
       console.log(`[${this.id}] LLM response complete, exiting loop`)
       return content
     }
@@ -1156,12 +1174,12 @@ export abstract class BaseSession {
     transientResults: Map<ChatMessage, ContentPart[]>,
     selfCheck = false,
     native?: NativeOperation,
-  ): Promise<{ terminal?: string; publication?: string; requestedHandoff?: { reason?: string } }> {
+  ): Promise<{ terminal?: string; publication?: ExecutionReport; requestedHandoff?: { reason?: string } }> {
     if (native && (calls.length !== 1 || calls[0] !== native.call || selfCheck)) throw new Error('Native tool not available in this execution.')
     let nativeStart: string | undefined
     let terminal: string | undefined
-    let stagedReply: string | undefined
-    let publication: string | undefined
+    let stagedReply: ExecutionReport | undefined
+    let publication: ExecutionReport | undefined
     let requestedHandoff: { reason?: string } | undefined
     const groups = groupTools(calls, this.tools)
     const pendingResults = new Map(calls.map(call => [call.id, call]))
@@ -1249,7 +1267,7 @@ export abstract class BaseSession {
       })
       for (const callback of publishedCallbacks.get(call.id) ?? []) callback()
       publishedCallbacks.delete(call.id)
-      if (call.name === 'automation_publish' && result === PUBLICATION_ACCEPTED) publication = stagedReply
+      if (call.name === 'report' && result === PUBLICATION_ACCEPTED) publication = stagedReply
     }
 
     this.onToolPhaseStart()
@@ -1280,8 +1298,11 @@ export abstract class BaseSession {
           const fileChangePhysicalId = this.physicalSessionId
           // Dispatch pre-rename pending calls without rewriting persisted call/result names.
           // This is recovery-only: the old name is not registered or model-visible.
-          const executionName = executionContext.recoveringToolCall && tc.name === 'use_project'
-            ? 'workspace_use' : tc.name
+          let executionName = tc.name
+          if (executionContext.recoveringToolCall) {
+            if (tc.name === 'use_project') executionName = 'workspace_use'
+            if (tc.name === 'subagent' && this.tools.has('delegate')) executionName = 'delegate'
+          }
           const isSoleWorkspaceUse = calls.length === 1 && (
             executionName === 'workspace_use'
             || (executionName === 'invoke_tool' && tc.arguments?.name === 'workspace_use')
@@ -1295,9 +1316,16 @@ export abstract class BaseSession {
           const context: ExecutionContext = {
             ...executionContext, toolCallId: tc.id, toolCallName: executionName, videoSources: sources,
             soleDirectToolCall: calls.length === 1,
-            stageAutomationReply: calls.length === 1 && executionName === 'automation_publish'
-              && executionContext.channel === 'cron' && executionContext.offeredToolNames?.includes(executionName)
-              && cronAttention(this.state)?.mode === 'auto' ? content => { stagedReply = content } : undefined,
+            stageReport: calls.length === 1 && executionName === 'report' && executionContext.offeredToolNames?.includes(executionName)
+              ? report => {
+                if (this.state.mode !== 'task' && !this.isDelegatedInput(executionContext.reportInputId)) {
+                  throw new Error('No active delegation for this input.')
+                }
+                if (report.attention !== undefined && (executionContext.channel !== 'cron' || cronAttention(this.state)?.mode !== 'auto')) {
+                  throw new Error('Omit attention outside auto-attention automations.')
+                }
+                stagedReply = report
+              } : undefined,
             resolveToolTarget: baseResolveToolTarget ? async (folder, operation) => {
               const resolved = await baseResolveToolTarget(folder, operation)
               if (resolved.fileChangeTarget?.folderId && resolved.fileChangeTarget.folderId !== this.state.folderId) {
@@ -1661,7 +1689,7 @@ export abstract class BaseSession {
       }
 
       signal.throwIfAborted()
-      fact.content = await this.runLlmLoop(executionContext, llm, signal, queryId, kickoff, followUpPhase(input.source))
+      fact.content = await this.runLlmLoop(executionContext, llm, signal, queryId, kickoff, followUpPhase(input.source), fact)
     } catch (err) {
       if ((kickoff || workNotice) && !started) throw err
       if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -1680,6 +1708,11 @@ export abstract class BaseSession {
         return fact
       }
       fact.status = 'failed'
+      if (err instanceof ReportFailure) {
+        fact.error = err.message
+        if (fact.reported) fact.content = err.message
+        return fact
+      }
       fact.error = errMsg(err)
       if (err instanceof ChatImageError && msg.channel === 'web' && this.id.startsWith('web:')) {
         // Delivery already carries the indexed failure. End the live request

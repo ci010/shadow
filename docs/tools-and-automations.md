@@ -6,7 +6,7 @@ The runtime's **Virtual resources** prompt advertises `v:models`. Read
 `v:models` for the current configured selectable model catalog, or
 `v:models/<exact-model-id>` for one entry. Glob/grep virtual search supports
 names and content, including slash-qualified IDs. Copy the complete ID (including
-`@provider`) into `subagent.model`; the source is the same configured provider
+`@provider`) into `delegate.model`; the source is the same configured provider
 catalog used by inference validation, not every model in the context registry.
 Provider discovery can fail or use provider-specific cached/fallback metadata;
 this resource does not probe availability or grant delegation/provider permission.
@@ -812,7 +812,7 @@ retains the full Project topic metadata where available. Repeated mentions withi
 conversation messages are not deduplicated.
 Bare local session IDs default to `/overview`: human user messages, assistant
 final responses, and a tool-call/result index with recorded status and detail links.
-For collaboration tools (`subagent`, `call`, `session`, `message`), overview also
+For collaboration tools (`delegate`, `call`, `message` and historical `subagent`/`session`), overview also
 shows whitelisted string argument fields (purpose/task, title, description,
 initial message, recipient/delivery metadata), bounded result previews and
 accompanying assistant commentary. Each argument field is capped at 240 characters;
@@ -919,7 +919,9 @@ a semantic DAG optimizer and does not reinterpret relationship cycles as ownersh
 
 Automatic title/goal observation has been removed. Sessions publish explicit metadata via `write` of `v:sessions/self.json`; independent topic organization remains available.
 
-Use `subagent({title, task, description?})` to start an asynchronous task. `task`
+## Delegation and calls
+
+Use `delegate({title, task, description?})` to start a temporary asynchronous task. `task`
 is the worker's first assignment; put scope, constraints and the expected result
 there. `title` is the parent-owned one-line display name (up to 120 characters).
 `description` is optional discovery text (up to 4000 characters), not the worker's
@@ -933,9 +935,9 @@ research, `call({task, defer:true})` starts a read/search-only leaf now and retu
 (empty if already collected). Up to four calls may be pending per turn. There is no
 background job, review or completion event. Before a final answer, uncollected calls
 force a wait and fresh inference; cancellation or failure tears down remaining leaves.
-Use `subagent` instead for independent work that can outlive the turn.
+Use `delegate` instead for independent work that can outlive the turn.
 The task may use `write` of `v:sessions/self.json` with `completed:true` or
-`completed:false` for non-reviewable tasks; unchanged adapted topic may be included in a full JSON roundtrip; focus may describe the current step. Reviewable tasks submit a final response instead of self-completing. Title and description are immutable to
+`completed:false` for non-reviewable tasks; unchanged adapted topic may be included in a full JSON roundtrip; focus may describe the current step. Temporary reviewable tasks submit via `report` or a legacy final instead of self-completing. Title and description are immutable to
 the child, including through legacy update. This does not grant parents a new
 cross-session editing API. Blocking `call` forks keep their existing metadata and
 cannot use session tools. Remote A2A retains its separate delegation contract.
@@ -970,7 +972,7 @@ acknowledgments or repeat reports that require no action.
 The [task-correction trace eval](../src/sessions/fixtures/task-correction-trace.md)
 records the original failure, deterministic runtime replay commands and limits.
 
-`subagent` accepts optional `model` and `effort` (`low`, `medium`, `high`, `xhigh`,
+New workers created with `delegate` accept optional `model` and `effort` (`low`, `medium`, `high`, `xhigh`,
 `max`). Explicit overrides are validated against the provider catalog before
 admission. Omitted values retain task-role defaults. `call` does not accept overrides. These
 parameters do not change execution mode, permissions or workspace ownership.
@@ -1019,7 +1021,7 @@ updates and comments do not acknowledge that change. Use `work_review` with
 the Work version and a conclusion to reassess the stale ancestor basis; this is
 not a comment reply, approval or unblock.
 
-Optional `session create` work:{key} links an unassigned note before kickoff;
+In the independent topic service, optional `work:{key}` links an unassigned note before kickoff;
 the creator must control it. Stable keys survive ordinary note edits, and retries
 do not replay the initial message. Optional task/call links select an owner note
 without transferring assignment; an unambiguous parent focus can be inherited.
@@ -1261,24 +1263,33 @@ scenario: `v:skills/peer-sessions` for reusable conversations,
 `v:skills/orchestration` for designing complex parallel work. Load only the
 scenarios needed; none is a mandatory parent entry point for the others.
 
-`session` is an on-demand builtin, not a base tool. Read `v:tools/session` for
-its current contract and call it through `invoke_tool` with `name: "session"`.
-Use `action: "create"` for a reusable peer conversation; temporary assignments
-still use `subagent`. Creation accepts optional `model` (an exact `v:models` ID)
-and `effort` (`low`, `medium`, `high`, `xhigh`, `max`), validated against the
-selected model's capabilities before creation. Omitted values retain agent/Project
-defaults rather than inheriting the creator's current inference overrides.
-Reuse the same `requestId` and arguments for retries; inference choices are part
-of that request identity, and an accepted kickoff is not replayed.
+From an authorized private Web conversation, create a local member with
+`delegate({persistent:true, title, task})`. Choose a durable role that can report.
+The receipt identifies the conversation (`sessionId`) and this assignment
+(`taskId`, also returned as `executionId`). It confirms admission, not completion.
+Reuse your direct member with `delegate({sessionId, task})`; only optional parent
+`review` settings may accompany reuse. Persistent delegation does not support
+A2A, prompt drafts, `work` assignments, preloads or `report_to`.
 
-The dynamic tool also supports own metadata `update` and `register_folder`.
-For own metadata/completion, prefer `v:sessions/self.json`. Remote workdir sessions
-can create peers, update themselves, and register directories with explicit
-`nodeId` plus `path` on the selected device. Child selection shares the UI picker
-protocol and Project ownership checks; offline or unsupported devices fail without
-Main fallback. Omitting `nodeId` preserves local Main registration only for local
-sessions. Remote folder descriptions are not yet supported.
-Task/call execution and agent tool restrictions still apply to lazy invocation.
+Assignments queue per member, including while the parent reviews a submission.
+Use `task({action:"read", taskId})`, review the requested revision, or cancel
+with `cancel({executionId:taskId})`. Do not substitute the conversation ID.
+`message` is coordination, not a reviewed assignment; member messages require a
+direct coordinator or execution-owner relationship, not just a shared Project.
+See [task review](task-review-lifecycle.md) for failure and recovery.
+
+Independent topics still use the Project topic service, not a model-facing
+`session_create` tool. Use `v:sessions/self.json` for own metadata.
+
+### Reporting results
+
+After collecting deferred calls, invoke `report({content, success:true})` alone
+and directly. Supply the complete nonblank result; `success` defaults to true.
+Use `success:false` with a reason to end as failed without automatic retry.
+Acceptance ends the run, not review. Omit `attention` outside `auto` schedules.
+Temporary workers and fresh automations still accept a normal final reply.
+A persistent delegated input requires an explicit report; an ordinary final
+fails that assignment. Ordinary chat and `call` still return replies normally.
 
 ## Scheduled conversations
 
@@ -1314,7 +1325,7 @@ For user-created `fresh` schedules, `attention` controls whether a result appear
 | `{mode: "on-failure"}` | Failed runs only, e.g. a backup failure. |
 | `{mode: "never"}` | Nothing. This is the default, including for older schedules. |
 
-Only `auto` offers the running agent `automation_publish({content: "…"})`. Call it alone with the complete final reply to finish the run without another inference. A normal final reply stays in history without a badge. The tool cannot specify a destination. Only a settled result can add a badge. A scheduler timeout counts as a failure even though it cancels the underlying execution. Manual cancellations, trials and errors before a run exists do not add a badge. An update affects future runs; omit `attention` to keep it or set it to `null` to reset. No historical results are reclassified.
+`report` replaces `automation_publish`. Only `auto` accepts the optional boolean `attention`: use `report({content, attention:true})` to flag a result. In `auto`, omission, `false` or a normal final reply leaves the result in history without a badge. The tool cannot specify a destination. Only a settled result can add a badge. A scheduler timeout counts as a failure even though it cancels the underlying execution. Manual cancellations, trials and errors before a run exists do not add a badge. An update affects future runs; omit `attention` to keep it or set it to `null` to reset. No historical results are reclassified.
 
 A settled, flagged user `fresh` run can be discussed from its result, including a failure or timeout selected by the attention policy. The first question goes to a separate ordinary Web conversation. The host supplies a bounded historical reference from the published Markdown (or a safe failure description), not a copy of the worker prompt, logs, approvals or tool calls. A registered workspace must still be authorized and available; the conversation gets its own session storage. Each run has its own discussion, independent of both notification delivery and subsequent runs. Neither viewing a result nor following a discussion link invokes the model.
 

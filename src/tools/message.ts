@@ -116,7 +116,7 @@ export class MessageTool implements Tool {
       return 'Error: cannot send a message to the current session.'
     }
     if (this.canSendSessionMessage && !this.canSendSessionMessage(currentSessionId, targetSessionId)) {
-      return 'Error: target does not admit this message. Only the actual parent may correct its running task. A failed send does not stop it or transfer its files.'
+      return 'Error: target does not admit this message. Team members may message only their direct manager or direct reports. Only the actual parent may correct its running task. A failed send does not stop it or transfer its files.'
     }
 
     // Validate target is accessible: must be a child of this session or a common session

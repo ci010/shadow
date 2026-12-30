@@ -76,7 +76,7 @@ test('owner device exec starts in the exact Child home without a Workspace or di
       workspace, script: `echo ${turn} > ${turn}.txt`,
     }
     const message = !result && turn === 'spawn' ? { content: null, tool_calls: [{
-      id: 'spawn', type: 'function', function: { name: 'subagent', arguments: JSON.stringify({ title: 'Device task fixture', task: 'device-case:taskrun' }) },
+      id: 'spawn', type: 'function', function: { name: 'delegate', arguments: JSON.stringify({ title: 'Device task fixture', task: 'device-case:taskrun' }) },
     }] } : !result && turn === 'delegate' ? { content: null, tool_calls: [{
       id: 'delegate', type: 'function', function: { name: 'call', arguments: JSON.stringify({ task: 'device-case:child' }) },
     }] } : tools.length === 1 ? { content: null, tool_calls: [{

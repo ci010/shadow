@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getBuiltinAgentTypes } from '../types/builtins.ts'
 import { guidelineProvider as behaviorProvider, executionModeGuideline } from './guideline.ts'
@@ -31,7 +31,7 @@ test('the same role retains tool guidance without generic safety in every execut
     assert(prompt?.includes('## Tool discovery and recovery'))
     assert(prompt?.includes(`## Execution Contract: ${mode[0].toUpperCase()}${mode.slice(1)}`))
     assert.equal(verify.defaultMode, 'task')
-    assert.deepEqual(verify.allowedTools, ['read', 'search', 'exec', 'ask', 'reply', 'work'])
+    assert.deepEqual(verify.allowedTools, ['read', 'search', 'exec', 'ask', 'reply', 'work', 'task'])
   }
 })
 
@@ -108,8 +108,8 @@ test('durable peers delegate task/call independently of context ancestry', async
   const child = await guidelineProvider().getPromptSection({ ...context, parentSessionId: 'fixture:root' })
   assert(root?.includes('Allowed delegation modes:\ntask, call'))
   assert(child?.includes('Allowed delegation modes:\ntask, call'))
-  assert(root?.includes('Durable peers are independent, reusable conversations'))
-  assert(child?.includes('Creator metadata and message receipts do not transfer ownership'))
+  assert(root?.includes('persistent:true to keep a member'))
+  assert(child?.includes('sessionId + task to reuse a direct member'))
   assert.equal(general.root, true)
 })
 
@@ -123,14 +123,14 @@ test('prompt guides expose only current delegation modes and permitted coordinat
   const provider = guidelineProvider()
   const root = (await provider.getPromptSection(ctx))!
   assert.doesNotMatch(root, /mode: "session"/)
-  assert.match(root, /`subagent` starts asynchronously/)
+  assert.match(root, /`delegate` starts asynchronously/)
   assert.match(root, /Invoke `call` directly/)
   assert.match(root, /v:skills\/orchestration/)
   assert.match(root, /Resolve routine implementation choices yourself/)
 
   const sub = (await provider.getPromptSection({ ...ctx, parentSessionId: 'fixture:root' }))!
   assert.doesNotMatch(sub, /mode: "session"/)
-  assert.match(sub, /`subagent` starts asynchronously/)
+  assert.match(sub, /`delegate` starts asynchronously/)
   assert.match(sub, /Invoke `call` directly/)
   assert.match(sub, /Only its parent or owner may answer/)
 
@@ -173,13 +173,9 @@ test('compact coordination guidance retains decision and completion routing prot
         behavior: {}, sessionId: 'fixture:coordination', channel: 'fixture', chatId: 'coordination',
         agent: general, mode, parentSessionId,
       }))!.replace(/\s+/g, ' ')
-      assert.match(prompt, /ask\(kind=input\).*never permission/)
-      assert.match(prompt, /ask\(kind=decision\).*scope, budget, permission/)
-      assert.match(prompt, /two distinct choices and a matching default, then wait/)
-      assert.match(prompt, /A default is not permission to proceed early/)
-      assert.match(prompt, /approved:false allows only investigation and authorized unaffected work/)
-      assert.match(prompt, /Respect custom answers without treating them as approval/)
-      assert.match(prompt, /invalidate the decision and reassess dependent choices; use reconsiders/)
+      assert.match(prompt, /ask\(\{questions:.*inline clarification rounds/)
+      assert.match(prompt, /ask\(\{question\}\).*plain-text input/)
+      assert.match(prompt, /Verify the premise, explain the user-facing consequence, and recommend an option/)
       assert.match(prompt, /Default delivery is next-step; use it for running-task corrections/)
       assert.match(prompt, /Queue is for later work in reusable sessions; silent is FYI only/)
       assert.match(prompt, /never required materials, corrections or unblockers/)
@@ -188,7 +184,7 @@ test('compact coordination guidance retains decision and completion routing prot
       assert.doesNotMatch(prompt, /LAST message|attention: "blocker"/)
       if (mode === 'session') {
         assert.match(prompt, /Use reply with the exact request_id/)
-        assert.match(prompt, /decision replies must match an offered option/)
+        assert.match(prompt, /Messages and final responses do not resolve pending requests/)
         assert.match(prompt, /Asynchronous creation admits an ID, not a result/)
         assert.match(prompt, /report_to.*not ownership or decisions, and grants no messaging permission/)
         assert.match(prompt, /do not sleep or poll/)
@@ -203,7 +199,8 @@ test('compact coordination guidance retains decision and completion routing prot
 
 test('soul and memory role policy is independent of invocation lifetime', async () => {
   await withTempWorkspace(async workspace => {
-    await writeFile(join(workspace, 'SOUL.md'), 'Fixture shared identity')
+    await mkdir(join(workspace, 'config'), { recursive: true })
+    await writeFile(join(workspace, 'config', 'SOUL.md'), 'Fixture shared identity')
     const general = (await getBuiltinAgentTypes()).find(role => role.name === 'general')!
     const memory = new MemoryStore(workspace)
     const provider = memoryProvider(memory, () => undefined)
@@ -249,5 +246,22 @@ test('delivery guidance is stable by execution mode, never by triggering sender'
       assert.doesNotMatch(prompt, /delivered to this conversation's reader/)
       assert.match(prompt, mode === 'call' ? /tool result within its turn/ : /final response ends the task and is reported/)
     }
+  }
+})
+
+
+test('report guidance follows the host offer, not the role or session ancestry', async () => {
+  const agent = (await getBuiltinAgentTypes()).find(role => role.name === 'general')!
+  const ctx: SessionPromptContext = { behavior: {}, sessionId: 'web:member', channel: 'web', chatId: 'member', agent,
+    parentSessionId: 'web:owner', offeredTools: new Set(['report']) }
+  const contract = /report\(\{content,success\?,attention\?\}\)/
+  const worker = executionModeGuideline({ ...ctx, mode: 'task', taskReviewable: true })
+  assert.match(worker, contract)
+  assert.match(worker, /Your report ends this run and submits a revision for review, not acceptance/)
+  assert.match(executionModeGuideline({ ...ctx, mode: 'task', parentSessionId: undefined }), contract)
+  assert.match(executionModeGuideline({ ...ctx, mode: 'session' }), /Only for an incoming delegated assignment: .*report\(/)
+  assert.doesNotMatch(executionModeGuideline({ ...ctx, mode: 'call' }), contract)
+  for (const mode of ['session', 'task'] as const) {
+    assert.doesNotMatch(executionModeGuideline({ ...ctx, mode, offeredTools: new Set(['task']) }), contract)
   }
 })

@@ -12,7 +12,7 @@ dependency registry when this integration was implemented. SDK version and
 protocol version are different. The routes use Hono, not Express or gRPC.
 
 ```text
-Shadow session -- subagent/message --> A2A JSON-RPC --> coding CLI bridge --> coding agent
+Shadow session -- delegate/message --> A2A JSON-RPC --> coding CLI bridge --> coding agent
 Coding client -- stdio MCP --> A2A JSON-RPC --> Shadow Project --> SessionManager
 ```
 
@@ -155,7 +155,7 @@ session operations share the existing Shadow tools:
 
 ```javascript
 read({ path: "v:agents" }) // Local roles and configured a2a:<agent> targets.
-subagent({ agent_type: "a2a:peer", title: "Review supplied text", task: "Review this text: ..." })
+delegate({ agent_type: "a2a:peer", title: "Review supplied text", task: "Review this text: ..." })
 read({ path: "v:sessions/<returned-sessionId>" })
 message({ sessionId: "<returned-sessionId>", content: "Explain your previous answer." })
 read({ path: "v:sessions/<returned-sessionId>/executions" })
@@ -167,8 +167,8 @@ A remote `sessionId` is a stable, owner-scoped conversation reference
 (`remote:<local-id>`); each send/reply produces a distinct `executionId` under
 that conversation. These are A2A journal views, not local executable sessions:
 no local parent relationship, workdir, transcript or Work is adopted.
-Only explicitly supplied task/message text leaves Shadow. Remote subagent
-delegation supports `task`, not blocking `call`, and rejects `report_to`,
+Only explicitly supplied task/message text leaves Shadow. Remote delegation
+supports one-shot tasks, not persistent members or blocking `call`, and rejects `report_to`,
 `preload_tools` and Work selectors. Remote `message` accepts only
 `sessionId` and `content`; silent/archive, attention and attachment semantics
 are not silently approximated.
@@ -187,7 +187,7 @@ manager, SessionStore, and A2A journal without copying their state. `v:sessions`
 remains the history/conversation entrypoint, including its remote execution views.
 Lists/searches never start or poll remote work.
 
-`cancel({executionId})` accepts references from this view, `exec`, or `subagent`;
+`cancel({executionId})` accepts references from this view, `exec`, or `delegate`;
 background references use `bg:<id>`. It replaces the public `kill` tool. Local
 cancellation waits for actual execution/cleanup before returning `cancelled`;
 pending cleanup remains `cancelling`, and cleanup failures remain visible rather
@@ -221,7 +221,7 @@ are required.
 The `a2a_*` tools enter the lazy catalog when A2A is configured; their use requires
 `invoke_tool` and the corresponding dynamic-tool permissions. `reply` is the
 native pending-request tool. The MCP server exposes its own owner-scoped `reply`.
-These operations are not additional LLM providers or local `subagent` executions.
+These operations are not additional LLM providers or local `delegate` executions.
 
 ```json
 {"name":"a2a_agents","args":{}}
@@ -255,7 +255,7 @@ Shadow manages user-installed Claude Code and Codex through the local
 [`a2a_setup` skill](../src/skills/builtin/a2a-setup/SKILL.md) and tool. Install
 and authenticate the official CLI yourself. While Shadow is running, configure
 an authorized local workdir and explicit permissions, then start the target
-through Shadow. Discover it in `v:agents` and delegate with `subagent`. Saved
+through Shadow. Discover it in `v:agents` and delegate with `delegate`. Saved
 targets are stopped after backend restart until explicitly started again.
 
 - Claude: `{"type":"claude","tools":[]}` defaults to text-only. Print JSON

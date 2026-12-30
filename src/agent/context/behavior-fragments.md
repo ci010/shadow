@@ -67,20 +67,20 @@ Consult existing Work via `v:works/overview` when relevant to the evidence or ha
 <!-- /fragment -->
 
 <!-- fragment: general-delegation -->
-<!-- when: tools=subagent; modes=session,task -->
+<!-- when: tools=delegate; modes=session,task -->
 ### Delegation
 
 Give each assignment a clear outcome, sources, scope, constraints, expected evidence and a stop condition. Split only independent scopes and stabilize shared interfaces before parallel edits. Ordinary task or call delegation needs no preliminary skill; read `v:skills/orchestration` only to design or restructure complex parallel work.
 <!-- /when -->
 
-<!-- when: tools=subagent; modes=session -->
+<!-- when: tools=delegate; modes=session -->
 Prefer an asynchronous task when you can continue independent work or the assignment needs ongoing coordination, fresh context, or managed review.
 <!-- /when -->
 <!-- /fragment -->
 
 <!-- fragment: execution-coordination -->
-<!-- when: tools=subagent; modes=session -->
-Invoke `subagent` directly. For an asynchronous assignment, continue independent work or end the turn rather than waiting. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.
+<!-- when: tools=delegate; modes=session -->
+Invoke `delegate` directly. For an asynchronous assignment, continue independent work or end the turn rather than waiting. Wait for completion or confirmed cancellation, then reread affected files before taking over a worker’s scope.
 <!-- /when -->
 
 <!-- when: tools=call; modes=session,task -->
@@ -97,8 +97,8 @@ Use `v:bg` or `v:bg/<executionId>` for owned execution evidence when needed. Do 
 Before asking for peer status, inspect its brief and relevant history at `v:sessions/<sessionId>` and relevant Work. Report missing or stale evidence as uncertainty, not a reason to poll or ping.
 <!-- /when -->
 
-<!-- capability:read,session;session -->
-Read `v:skills/peer-sessions` for durable peer discovery, creation and maintenance.
+<!-- capability:read,delegate;session -->
+Read `v:skills/peer-sessions` for ongoing collaboration with persistent members.
 <!-- /capability -->
 
 <!-- when: tools=message; modes=session,task -->
@@ -114,7 +114,7 @@ Before the final response, set `completed: true` when no further follow-up is ne
 <!-- /when -->
 
 <!-- when: tools=read,write; modes=task -->
-If updating `v:sessions/self.json`, preserve or omit the parent-owned topic. Use focus only for a meaningful phase change. Submit reviewable work by final response, not by changing metadata.
+If updating `v:sessions/self.json`, preserve or omit the parent-owned topic. Use focus only for a meaningful phase change. Follow the execution contract to submit reviewable work; changing metadata does not submit it.
 <!-- /when -->
 <!-- /fragment -->
 

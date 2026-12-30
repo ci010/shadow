@@ -52,10 +52,11 @@ test('quick open keeps ordinary defaults and searches automation without admitti
     { ...base, sessionId: 'call', mode: 'call' as const },
     { ...base, sessionId: 'child', mode: 'session' as const, parentSessionId: 'regular' },
     { ...base, sessionId: 'spawned', mode: 'session' as const, createdBySessionId: 'regular' },
+    { ...base, sessionId: 'member', mode: 'session' as const, createdBySessionId: 'absent', teamParentSessionId: 'absent' },
     { ...base, sessionId: 'automation', automation: { jobId: 'job' } },
   ]
   assert.deepEqual(searchQuickOpenSessions(rows, '').map(s => s.sessionId), ['legacy', 'regular'])
-  assert.deepEqual(searchQuickOpenSessions(rows, 'review').map(s => s.sessionId), ['automation', 'legacy', 'regular'])
+  assert.deepEqual(searchQuickOpenSessions(rows, 'review').map(s => s.sessionId), ['automation', 'legacy', 'member', 'regular'])
 })
 
 test('channel sessions stay out of recent and searched results regardless of their title', () => {

@@ -14,13 +14,11 @@ import { SkillsManager } from '../skills/loader.ts'
 import { ContinuationTool } from './background.ts'
 import { LogTool } from './log.ts'
 import { MessageTool } from './message.ts'
-import { SessionTool } from './session.ts'
 import { createWorkTools } from './work-operations.ts'
 import { WORK_TOOL_NAMES } from './work-names.ts'
 import type { ExecutionContext } from './context.ts'
 import { requireToolText } from './tool.ts'
 import type { WorkAlignment } from '../sessions/work-alignment.ts'
-import type { TopicService } from '../sessions/topics.ts'
 import { CallTool } from './call.ts'
 import { DeferredCalls } from '../sessions/deferred-calls.ts'
 import { SubagentTool } from './subagent.ts'
@@ -98,7 +96,6 @@ function buildBaseTools(loadable = new Map<string, LoadableEntry>()): Tools {
   tools.register(new InvokeTool(importer))
   tools.register(new ContinuationTool(backgroundTasks, stub<SessionManager>()))
   tools.register(new LogTool(WORKSPACE))
-  tools.register(new SessionTool(stub<TopicService>()))
   tools.register(
     new MessageTool(bus, () => true, () => undefined, () => undefined, deliver),
   )
@@ -235,13 +232,13 @@ test('scoped tool descriptions match the modes advertised to the model', () => {
     const modes = allowedSubagentModes(mode, parent)
     tools.setExecutionScope(mode, modes)
     const definitions = tools.getDefinitions()
-    assert.equal(definitions.some(def => def.function.name === 'session_create'), mode === 'session')
-    const subagent = definitions.find(def => def.function.name === 'subagent')?.function
+    assert.equal(definitions.some(def => def.function.name === 'session_create'), false)
+    const subagent = definitions.find(def => def.function.name === 'delegate')?.function
     const call = definitions.find(def => def.function.name === 'call')?.function
     assert.equal(!!subagent, modes.includes('task'))
     assert.equal(!!call, modes.includes('call'))
     if (subagent) {
-      assert.deepEqual(subagent.parameters.required, ['title', 'task'])
+      assert.deepEqual(subagent.parameters.required, ['task'])
       assert(!('mode' in subagent.parameters.properties))
     }
     if (call) {
@@ -257,7 +254,10 @@ test('scoped tool descriptions match the modes advertised to the model', () => {
   const listed = (allow?: string[], block?: string[]) => new SessionTools(base, WORKSPACE, allow, block).names()
   assert(listed(['subagent']).includes('call'), 'preserve legacy grants')
   assert(listed(['call']).includes('call'))
-  assert(!listed(['call']).includes('subagent'))
+  assert(!listed(['call']).includes('delegate'))
+  assert(listed(['subagent']).includes('delegate'))
+  assert(!listed(undefined, ['subagent']).includes('delegate'))
+  assert(!listed().includes('subagent'))
   assert(!listed(undefined, ['subagent']).includes('call'), 'preserve legacy blocks')
   assert(!listed(undefined, ['call']).includes('call'))
 })

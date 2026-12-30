@@ -33,7 +33,8 @@ export function eligiblePublication(state: SessionState, id: string, projectId: 
     || !ref?.attentionAt || !mode || mode === 'never' || state.channelBoundary || state.channelSource
     || state.serviceGeneration || state.automaticWork) return
   const failed = state.executionStatus === 'failed' || ref.attentionFailure === 'timeout'
-  if (failed ? mode !== 'always' && mode !== 'on-failure' : state.executionStatus !== 'completed' || mode === 'on-failure') return
+  // Auto failures are visible only when an explicit report persisted an attention marker above.
+  if (failed ? mode !== 'always' && mode !== 'on-failure' && mode !== 'auto' : state.executionStatus !== 'completed' || mode === 'on-failure') return
   // The scheduler falls back to the entire task prompt when no name was set.
   const name = ref.name === ref.config?.task ? 'Automation' : ref.name
   return { jobId: ref.jobId, publishedAt: ref.attentionAt, jobName: safeText(name, 160), startedAt: ref.startedAt,

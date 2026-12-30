@@ -4,7 +4,7 @@ import { Tools, SessionTools } from './registry.ts'
 import { allowedSubagentModes, executionModeAllowsTool, type ExecutionMode } from '../sessions/execution-mode.ts'
 import type { ExecutionContext } from './context.ts'
 
-const names = ['read', 'write', 'exec', 'ask', 'reply', 'message', 'cancel', 'subagent', 'call',
+const names = ['read', 'write', 'exec', 'ask', 'reply', 'message', 'cancel', 'delegate', 'call',
   'session', 'work', 'initiative', 'continuation', 'cron', 'cron_add', 'cron_list', 'cron_remove',
   'event_subscribe', 'signal_provider', 'skill_save']
 
@@ -21,7 +21,7 @@ for (const mode of ['session', 'task', 'call'] as ExecutionMode[]) {
     for (const name of names) {
       const allowed = executionModeAllowsTool(mode, name)
       assert.equal(tools.has(name), allowed, name)
-      assert.equal(tools.getDefinitions().some(def => def.function.name === name), allowed && !(mode === 'task' && name === 'subagent'), name)
+      assert.equal(tools.getDefinitions().some(def => def.function.name === name), allowed && !(mode === 'task' && name === 'delegate'), name)
       tools.registerDynamic(base.get(name)!)
       assert.equal(tools.canUseDynamic(name), allowed, name)
       assert.equal(tools.activeDynamicTools().some(tool => tool.name === name), allowed, name)
@@ -40,15 +40,15 @@ for (const mode of ['session', 'task', 'call'] as ExecutionMode[]) {
 
 test('scope metadata cannot widen the delegation modes of a task or leaf', () => {
   const base = new Tools(process.cwd())
-  base.register({ name: 'subagent', description: '',
+  base.register({ name: 'delegate', description: '',
     parameters: { type: 'object', properties: { mode: { type: 'string' } } }, execute: async () => 'ok' })
   const task = new SessionTools(base, process.cwd())
   task.setExecutionScope('task', ['session', 'task', 'call'])
   assert.equal(task.getDefinitions().length, 0)
-  assert.match(task.executionDenial('subagent', { mode: 'task' })!, /only: call/)
-  assert.match(task.executionDenial('subagent', { mode: 'session' })!, /only: call/)
+  assert.match(task.executionDenial('delegate', { mode: 'task' })!, /only: call/)
+  assert.match(task.executionDenial('delegate', { mode: 'session' })!, /only: call/)
   const call = new SessionTools(base, process.cwd())
   call.setExecutionScope('call', ['task', 'call'])
-  assert.equal(call.has('subagent'), false)
-  assert.match(call.executionDenial('subagent', { mode: 'call' })!, /unavailable/)
+  assert.equal(call.has('delegate'), false)
+  assert.match(call.executionDenial('delegate', { mode: 'call' })!, /unavailable/)
 })

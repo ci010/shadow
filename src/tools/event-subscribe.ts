@@ -132,6 +132,7 @@ export class EventSubscribeTool implements Tool {
 
   constructor(
     private events: EventService,
+    private allowsTarget?: (source: string, target: string) => boolean,
   ) {}
 
   getChatTextDisplay(args: Record<string, unknown>): string {
@@ -153,6 +154,10 @@ export class EventSubscribeTool implements Tool {
     const sessionId = String(args.target_session ?? context.sessionId)
 
     const result = (async () => {
+      if (['emit', 'subscribe', 'register_source'].includes(action) && this.allowsTarget
+        && !this.allowsTarget(context.sessionId, sessionId)) {
+        throw new Error('Team members can target only their direct manager or direct reports.')
+      }
       switch (action) {
       case 'subscribe': {
         const event = String(args.event ?? '').trim()

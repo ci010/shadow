@@ -16,8 +16,8 @@ sources under `v:tools`. Invoke each as the only tool call in its batch.
 3. **Run for real**: `agent_prompt_session_create({agent_type, prompt_revision})`
    creates a fresh idle Web session with the selected draft. Open that session by
    its returned ID and send a message to run it. This is **not a sandbox**; normal
-   role permissions and execution contracts apply. For temporary task/call runs,
-   specify `agent_type` and `prompt_revision` in `subagent`, on an otherwise
+   role permissions and execution contracts apply. For temporary task runs,
+   specify `agent_type` and `prompt_revision` in `delegate`, on an otherwise
    permitted local delegation. With `prompt_revision`, `agent_type` is an exact
    definition ID, not a configurable default alias.
 

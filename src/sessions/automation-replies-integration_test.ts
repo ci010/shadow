@@ -45,7 +45,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     let cron: 'publish' | 'quiet' | undefined
     const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture'], async chat(messages) {
       if (cron === 'publish') return { content: null, toolCalls: [
-        { id: crypto.randomUUID(), name: 'automation_publish', arguments: { content: report } },
+        { id: crypto.randomUUID(), name: 'report', arguments: { content: report, attention: true } },
       ] }
       if (cron === 'quiet') return { content: report, toolCalls: [] }
       calls.push(structuredClone(messages))

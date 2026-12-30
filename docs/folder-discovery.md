@@ -20,7 +20,7 @@ name-ID selector, then the full folder UUID. Each candidate is checked with the
 same `selectFolder` resolver used by selection; short UUID prefix collisions or
 names resembling another selector cannot silently select the wrong folder.
 Use the listed selector with per-call `read`/`write`/`exec`/`search` `workspace`,
-`workspace_use(workspace)`, or `session.create(folderId)`.
+`workspace_use(workspace)`, or `delegate({title, task, workspace})`.
 The registered folder determines the node; there is no independent node override.
 `workspace_use` changes an existing session's folder context and execution target
 together, including local-to-remote and remote-to-local/remote transitions. It
@@ -30,9 +30,8 @@ Creating a session still applies its own locality, availability and authorizatio
 
 ## Registration descriptions
 
-`session({ action: "register_folder", path: "/absolute/path", description: "Backend API and services" })`
-registers a Main-local folder with optional contents metadata. The local
-`POST /api/folders/register` endpoint also accepts `description` alongside `path`.
+The Main-local `POST /api/folders/register` endpoint accepts an optional
+`description` alongside `path`.
 Descriptions must be strings when provided and are saved with the folder record.
 The overview appends a provided non-empty description after the path; individual
 JSON detail entries and API folder lists also include the saved field.

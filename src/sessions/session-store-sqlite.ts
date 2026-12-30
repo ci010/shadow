@@ -29,6 +29,7 @@ import { validateOwnership, OwnershipValidationError } from '../projects/ownersh
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields, TopicMetadataError } from './topic-contract.ts'
 import { parsePhysicalIdVersion } from './session-identity.ts'
 import { parseSessionName, SessionNameError } from './session-name.ts'
+import { parseStoredTeam } from './stored-team.ts'
 import { parseWorkPolicy, WorkPolicyError } from './work-policy.ts'
 import { parseChannelBoundary, ChannelBoundaryMetadataError } from '../channels/integration-contract.ts'
 
@@ -69,6 +70,8 @@ const SESSION_METADATA_KEYS = new Set<keyof SessionMetadata>([
   'sessionKind',
   'topic',
   'createdBySessionId',
+  'teamParentSessionId',
+  'team',
   'topicRequestHash',
   'decisionOwnerSessionId',
   'ownershipVersion',
@@ -124,12 +127,13 @@ function isPreloadTools(
     )
 }
 
-function parseMetadata(value: unknown): SessionMetadata | null {
+function parseMetadata(sessionId: string, value: unknown): SessionMetadata | null {
   if (!isRecord(value)) return null
   value = normalizeStoredTopicSessionFields(normalizeInitiativeMetadata(validateOwnership(value)))
   if (!isRecord(value)) return null
 
   const metadata: SessionMetadata = { ownershipVersion: 2, ...parseTopicSessionFields(value), ...parseStoredSelfMetadata(value) }
+  if (value.team !== undefined || value.teamParentSessionId !== undefined) metadata.team = parseStoredTeam(sessionId, value)
   if (value.lastUserMessageAt !== undefined) metadata.lastUserMessageAt = parseContextResetAt(value.lastUserMessageAt)
   if (value.finalReplyTimes !== undefined) metadata.finalReplyTimes = parseFinalReplyTimes(value.finalReplyTimes)
   if (value.retirement !== undefined) metadata.retirement = retirementReceiptSchema.parse(value.retirement)
@@ -398,7 +402,7 @@ export class SqliteSessionStore implements SessionStore {
           isRecord(parsed) && parsed.version === PROTOTYPE_VERSION &&
           isRecord(parsed.metadata)
         ) {
-          metadata = parseMetadata(parsed.metadata) ?? {}
+          metadata = parseMetadata(row.key, parsed.metadata) ?? {}
           this.prototypeMetadataExtras.set(
             row.key,
             Object.fromEntries(
@@ -478,6 +482,7 @@ export class SqliteSessionStore implements SessionStore {
         chatName: state.chatName === undefined ? undefined : parseSessionName(state.chatName),
         decisionOwnerSessionId: parseDecisionOwner(state.decisionOwnerSessionId),
         ...parseTopicSessionFields(state),
+        team: parseStoredTeam(sessionKey, state),
         ownershipVersion: 2,
         physicalIdVersion: parsePhysicalIdVersion(state.physicalIdVersion),
         projectId: state.projectId,
@@ -537,6 +542,7 @@ export class SqliteSessionStore implements SessionStore {
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
+        teamParentSessionId?: string
       }
     >
   > {

@@ -21,7 +21,6 @@ import { sessionsApiPlugin } from './routes.ts'
 import { readConversationSnapshot } from './conversation-snapshot.ts'
 import { localFolderWorkdirRef } from './locality.ts'
 import { TopicService } from './topics.ts'
-import { SessionTool } from '../tools/session.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import type { LLMProvider } from '../providers/provider.ts'
@@ -31,6 +30,7 @@ import type { WorkdirState } from './locality.ts'
 function makeManager(workspace: string, store: SessionStore, overrides: Partial<SessionManagerDeps> = {}) {
   return new SessionManager({
     workspace, store, bus: new Bus(),
+    backgroundTasks: { detachSessionOutput: async () => {}, listTasks: () => [] },
     agentTypes: { resolve: () => ({ name: 'general' }) },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 999, temperature: 0 }),
     getKnownContextWindow: (model: string) => model === 'fixture' ? 8000 : null,
@@ -293,10 +293,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       for (const id of ['web:self', 'web:other']) await store.saveState(id, { sessionId: id, projectId: 'p', mode: 'session', segmentIndex: 0, executionStatus: 'waiting', topic: id === 'web:self' ? 'Legacy' : undefined })
       await sessions.start()
       const service = new TopicService({ projectId: 'p', sessions, listStates: async () => Object.values(await store.listAllStates()), folders: {} as any, resolveAgent: () => undefined, changed: () => {} })
-      const tool = new SessionTool(service)
       const self = createSelfSessionHandler(sessions, () => service)
       const writeSelf = async (patch: unknown, ctx = context) => self.write('self.json', { content: JSON.stringify(patch) }, ctx)
-      const baseTools = new Tools(workspace); baseTools.register(tool)
+      const baseTools = new Tools(workspace)
       const tools = new SessionTools(baseTools, workspace)
       const context = { projectId: 'p', sessionId: 'web:self', tools, signal: new AbortController().signal } as ExecutionContext
       const paths = JSON.parse(await self.read('self.json', context))
@@ -319,7 +318,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       for (const patch of [null, [], { title: null }, { completed: 0 }, { sessionId: 'web:other', completed: false }, { completed: 'yes' }, { topic: { goal: 'missing title' } }, { topic: {} }, {}]) {
         await assert.rejects(writeSelf(patch))
       }
-      await assert.rejects(tool.execute({ topic: 'Forbidden' }, { ...context, sessionId: 'web:other' }), /Topic|Forbidden|actor|exist/i)
+      await assert.rejects(service.create({ topic: 'Forbidden' }, 'web:other'), /Topic|Forbidden|actor|exist/i)
       await assert.rejects(writeSelf({ completed: false }, { ...context, projectId: 'wrong' }), /Project/)
       const changedBeforeFailure = changed.length
       const failure = t.mock.method(store, 'saveState', async () => { throw new Error('synthetic metadata disk failure') })
@@ -923,7 +922,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const sessions = makeManager(workspace, store, {
         handoffManager: { shouldHandoff: () => false } as unknown as SessionManagerDeps['handoffManager'],
         tools: new Tools(workspace),
-        context: { buildSystemPrompt: async () => 'Synthetic context' } as unknown as SessionManagerDeps['context'],
+        context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'Synthetic context', sections: [] }) } as unknown as SessionManagerDeps['context'],
         agentTypes: {
           resolve: () => ({ name: 'general', description: '', prompt: '', defaultMode: 'session', source: 'builtin' }),
         } as unknown as SessionManagerDeps['agentTypes'],
@@ -959,7 +958,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ chatId, content: 'actual first question', stream: false, config }),
           })
-          equal(response.status, 200)
+          equal(response.status, 200, await response.text())
           while (sessions.getSessionState(`web:${chatId}`)?.executionStatus !== 'completed') {
             await new Promise(resolve => setTimeout(resolve, 2))
           }

@@ -82,7 +82,7 @@ export class UseProjectTool implements Tool {
         : { available: true, locality: 'local', path: folder.path, workdir }, folder.id, folder, context.signal, context.admin, remoteInstructions, context, {
           execEnabled: context.tools?.has('exec') !== false,
           defaultExecShell: context.defaultExecShell,
-          canDelegateTask: context.tools?.has('subagent') !== false,
+          canDelegateTask: context.tools?.has('delegate') !== false,
         })
       // Revalidate after asynchronous instruction reads, while retaining ownership access.
       const current = await this.options.folders.requireAvailable(folder.id, context.signal)

@@ -12,6 +12,7 @@ export function shortPhysicalReference(physicalId: string): string {
 }
 
 const collaborationFields: Record<string, readonly string[]> = {
+  delegate: ['task', 'title', 'description', 'agent_type', 'sessionId'],
   subagent: ['mode', 'task', 'title', 'description', 'agent_type'],
   call: ['task', 'title', 'description'],
   session: ['action', 'title', 'description', 'initialMessage', 'sessionId'],

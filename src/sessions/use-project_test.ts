@@ -460,7 +460,7 @@ test('first-touch AGENTS.md hint appends once per session on cross-workspace loc
   })
 })
 
-test('subagent(workspace) binds different same-project workspace while preserving workspaceRoot and bubbles touchedFolderIds', async () => {
+test('delegate(workspace) binds different same-project workspace while preserving workspaceRoot and bubbles touchedFolderIds', async () => {
   const { SessionManager } = await import('./session-manager.ts')
   const { SubagentTool } = await import('../tools/subagent.ts')
   const { AgentTypesManager } = await import('../agent/types/manager.ts')
@@ -520,7 +520,7 @@ test('subagent(workspace) binds different same-project workspace while preservin
           chatId: 'root',
           tools,
           signal: new AbortController().signal,
-          toolCallName: 'subagent',
+          toolCallName: 'delegate',
         } as unknown as ExecutionContext,
       )
       const parsed = JSON.parse(res) as { sessionId: string }

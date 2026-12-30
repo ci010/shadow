@@ -18,7 +18,7 @@ test('SqliteSessionStore preserves folder identity alongside unknown prototype m
     const metadata = {
       ownershipVersion: 2,
       folderId: 'folder-folder',
-      initiativeId: 'planning-notes',
+      initiativeId: 'work:5e546683-5364-53e9-b8ae-d5d5402b9671',
       workdir: localFolderWorkdirRef('folder-folder'),
       futureMetadata: { preserved: true },
     }
@@ -97,7 +97,7 @@ test('SqliteSessionStore round-trips complete SessionState metadata', async () =
       displayName: 'Managed session folder',
     },
     agentType: 'researcher',
-    initiativeId: 'shadow',
+    initiativeId: 'work:5e546683-5364-53e9-b8ae-d5d5402b9671',
     folderId: 'folder-folder-a',
     reportTo: 'discord:parent',
     originUser: 'Ada',

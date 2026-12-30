@@ -70,10 +70,12 @@ on the executing device and never fall back to Main for a remote operation.
 
 ## Delegation from a Child-bound session
 
-`subagent` task orchestration runs on Main, but the worker inherits its parent's
+`delegate` runs on Main. Unless a `workspace` is selected at creation, a new worker inherits its parent's
 registered `folderId` and opaque remote workdir. The agent need not switch back to
 a Main Folder or copy a Child display path to delegate. Worker OS commands use the
-same remote executor; review/retry preserve the worker binding. `cancel` and
+same remote executor. Review, temporary worker retry and persistent member reuse
+preserve the worker binding. Reuse with `delegate({sessionId, task})`, not a new
+workspace selection. Use the returned `taskId` for review and cancellation. `cancel` and
 `continuation` are also Main control-plane operations and remain usable from a
 Child-bound session, subject to the same Project and execution ownership checks.
 Remote OS `exec` uses the same wait-window semantics as local OS `exec`:

@@ -6,8 +6,9 @@ import type { ImportTool } from './load-tool.ts'
 export function registerInternalEventTools(
   importer: Pick<ImportTool, 'registerBuiltin'>,
   events: EventService,
+  allowsTarget?: (source: string, target: string) => boolean,
 ): void {
-  const tools = [new EventSubscribeTool(events)]
+  const tools = [new EventSubscribeTool(events, allowsTarget)]
   for (const tool of tools) importer.registerBuiltin(tool.name, tool)
   importer.registerBuiltin('events', { contracts: tools, factory: async () => tools })
 }

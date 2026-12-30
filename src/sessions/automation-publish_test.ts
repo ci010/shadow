@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Bus } from '../bus/bus.ts'
+import { eligiblePublication } from './automation-reply-source.ts'
 import type { AutomationAttention } from '../cron/contracts.ts'
 import { CronDispatcher } from '../cron/dispatch.ts'
 import type { LLMProvider, ToolCall } from '../providers/provider.ts'
@@ -15,7 +16,7 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 
 const publish = (content: unknown, extra = {}): ToolCall => ({
-  id: crypto.randomUUID(), name: 'automation_publish', arguments: { content, ...extra },
+  id: crypto.randomUUID(), name: 'report', arguments: { content, ...extra },
 })
 const auto = { mode: 'auto', criteria: 'Only on changed totals' } as const
 
@@ -33,7 +34,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     const offers: (string | undefined)[] = []
     const rounds: (ToolCall[] | string | Error)[] = []
     const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture'], async chat(_messages, defs) {
-      offers.push(defs?.find(def => def.function.name === 'automation_publish')?.function.description)
+      assert.ok(!defs?.some(def => def.function.name === 'automation_publish'))
+      offers.push(defs?.find(def => def.function.name === 'report')?.function.description)
       const round = rounds.shift()
       if (round instanceof Error) throw round
       if (round === undefined) throw new Error('Unexpected extra inference')
@@ -61,10 +63,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         statePersistence: { version: 1, kind: 'fresh-automation', jobId: 'job' },
       })
       assert.equal(offers.length, steps.length)
-      assert.equal(tools.has('automation_publish'), false)
-      assert.ok(offers.every(description => attention?.mode === 'auto' ? description?.includes(auto.criteria) : !description))
+      assert.equal(tools.has('report'), false)
+      assert.ok(offers.every(description => description === new AutomationPublishTool().description))
       const dispatcherStatus = manager.getSessionState(id)?.executionStatus
-      if (dispatcherStatus === 'failed') assert.equal(manager.getSessionState(id)?.automation?.attentionAt, undefined)
+      if (dispatcherStatus === 'failed' && attention?.mode !== 'auto') assert.equal(manager.getSessionState(id)?.automation?.attentionAt, undefined)
       assert.equal(await manager.finalizeAutomation(id, failure), true)
       const state = (await store.readArchivedState(id))!
       const result = await manager.getExecutionResult(id)
@@ -75,7 +77,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     }
     try {
       await manager.start()
-      const call = publish('Changed: 42')
+      const call = publish('Changed: 42', { attention: true })
       const success = await run(auto, [[call]])
       assert.equal(success.result?.content, 'Changed: 42')
       assert.equal(coordinator.canImport(new AutomationPublishTool(auto.criteria)), false, 'authorization is by identity, not tool name or class')
@@ -92,7 +94,19 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal(cronAttention({ ...success.state, mode: 'session' }), undefined)
       assert.equal(cronAttention({ ...success.state, automation: { ...success.state.automation!, config: { source: 'learning', schedule: 'daily', attention: auto } } }), undefined)
 
-      const late = await run(auto, [[publish('late')]], undefined, 'timeout')
+      assert.equal(success.result?.reported, true)
+      const background = await run(auto, [[publish('unchanged')]])
+      assert.equal(background.at, undefined)
+      assert.equal(background.result?.status, 'completed')
+      assert.equal(background.result?.reported, true)
+      const flagged = await run(auto, [[publish('failed check', { success: false, attention: true })]])
+      assert.equal(flagged.result?.status, 'failed')
+      assert.equal(flagged.result?.error, 'failed check')
+      assert.ok(flagged.at)
+      assert.equal(eligiblePublication(flagged.state, flagged.state.sessionId, 'fixture-project')?.failed, true)
+      assert.equal(flagged.at, flagged.messages.at(-1)?.timestamp)
+      assert.equal(flagged.state.finalReplyTimes, undefined)
+      const late = await run(auto, [[publish('late', { attention: true })]], undefined, 'timeout')
       assert.equal(late.result?.status, 'completed')
       assert.equal(late.at, undefined)
       assert.equal(late.state.automation?.attentionFailure, undefined)
@@ -102,17 +116,29 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal(timedOut.state.automation?.attentionFailure, 'timeout')
 
       const quiet = await run(auto, [[publish('   ')], [publish(1)], [publish('no', { target: 'web:other' })],
-        [publish('one'), publish('two')], [{ id: 'nested', name: 'invoke_tool', arguments: { name: 'automation_publish', args: { content: 'no' } } }], 'Quiet'])
+        [publish('invalid', { success: 'false' })], [publish('invalid', { attention: 1 })],
+        [publish('one'), publish('two')], [{ id: 'nested', name: 'invoke_tool', arguments: { name: 'report', args: { content: 'no' } } }], 'Quiet'])
       assert.equal(quiet.at, undefined)
       assert.equal(quiet.result?.content, 'Quiet')
       assert.deepEqual(quiet.state.finalReplyTimes, [quiet.messages.at(-1)?.timestamp])
       assert.ok(quiet.messages.filter(m => m.role === 'tool').every(m => m.content !== PUBLICATION_ACCEPTED))
       for (const policy of [undefined, { mode: 'never' }, { mode: 'on-failure' }, { mode: 'always' }] as const) {
-        const ordinary = await run(policy, [[publish('forged')], 'Ordinary'])
+        const ordinary = await run(policy, [[publish('forged', { attention: true })], 'Ordinary'])
+        assert.equal(ordinary.result?.reported, undefined)
+        const explicit = await run(policy, [[publish('submitted')]])
+        assert.equal(explicit.result?.content, 'submitted')
+        assert.equal(explicit.result?.reported, true)
+        assert.equal(explicit.at, policy?.mode === 'always' ? explicit.messages.at(-1)?.timestamp : undefined)
         assert.equal(ordinary.result?.content, 'Ordinary')
         assert.equal(ordinary.at, policy?.mode === 'always' ? ordinary.messages.at(-1)?.timestamp : undefined)
       }
       for (const mode of ['auto', 'always', 'never', 'on-failure'] as const) {
+        const negative = await run(mode === 'auto' ? auto : { mode }, [[publish('missing input', { success: false })]])
+        assert.equal(negative.result?.status, 'failed')
+        assert.equal(negative.result?.reported, true)
+        assert.equal(negative.result?.error, 'missing input')
+        assert.equal(negative.messages.at(-1)?.content, 'missing input')
+        assert.equal(!!negative.at, mode === 'always' || mode === 'on-failure')
         const failure = await run(mode === 'auto' ? auto : { mode }, [new Error('fixture failure')])
         assert.equal(failure.result?.status, 'failed')
         assert.equal(failure.state.finalReplyTimes, undefined)
@@ -125,7 +151,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         if (messages.some(message => message.role === 'assistant' && message.content === 'lost')) throw new Error('fixture append failure')
         return append(key, messages)
       }
-      const lost = await run(auto, [[publish('lost')]])
+      const lost = await run(auto, [[publish('lost', { attention: true })]])
       assert.equal(lost.result?.status, 'failed')
       assert.equal(lost.at, undefined)
       assert.equal(lost.state.finalReplyTimes, undefined)
@@ -142,9 +168,11 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const dispatch = (attention: AutomationAttention) => dispatcher.dispatch({ id: 'daily', session: 'fresh', name: 'Totals',
         independent: true, originSessionId: 'web:owner', ownerProjectId: 'fixture-project', schedule: '0 8 * * *', task: 'Check totals',
         attention, createdAt: new Date().toISOString() }, new AbortController().signal)
-      rounds.push([publish('cannot settle')])
+      rounds.push([publish('cannot settle', { attention: true })])
       await assert.rejects(dispatch(auto), /Automation execution failed/)
       assert.ok(rejectedSave)
+      const inputs = (await manager.getHistory(dispatched)).messages.filter(m => m.role === 'user')
+      assert.ok(inputs.some(m => JSON.stringify(m.content).includes(auto.criteria)), 'criteria are appended to the input, not the tool schema')
       const unsaved = (await store.readArchivedState(dispatched))!
       const result = await manager.getExecutionResult(dispatched)
       assert.equal(unsaved.executionStatus, 'failed')
@@ -162,17 +190,17 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal(await manager.getExecutionResult(dispatched), undefined)
       failAdmission = false
 
-      tools.setExecutionPolicy(tool => tool.name === 'automation_publish' ? PUBLICATION_ACCEPTED : undefined)
+      tools.setExecutionPolicy(tool => tool.name === 'report' ? PUBLICATION_ACCEPTED : undefined)
       const forged = await run(auto, [[publish('forged')], 'Quiet'])
       assert.equal(forged.at, undefined, 'matching result text is not a publication capability')
       tools.setExecutionPolicy(() => undefined)
       tools.addHook({ name: 'deny-publish', async afterExecute() { return { replace: 'Error: rejected' } } })
-      const rejected = await run(auto, [[publish('invalid')], 'Quiet'])
+      const rejected = await run(auto, [[publish('invalid', { attention: true })], 'Quiet'])
       assert.equal(rejected.at, undefined)
       assert.equal(rejected.messages[1].content, 'Error: rejected')
       const controller = new AbortController()
       tools.addHook({ name: 'cancel', async afterExecute() { controller.abort(); return { replace: PUBLICATION_ACCEPTED } } })
-      const cancelled = await run(auto, [[publish('cancel me')]], controller.signal)
+      const cancelled = await run(auto, [[publish('cancel me', { attention: true })]], controller.signal)
       assert.equal(cancelled.result?.status, 'cancelled')
       assert.equal(cancelled.at, undefined)
       assert.equal(cancelled.state.finalReplyTimes, undefined)

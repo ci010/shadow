@@ -163,8 +163,8 @@ sender, current assignee as recipient, and exact assignment revision. Normal
 message access rules still apply. Silent/obsolete inputs and remote A2A messages
 do not support this kickoff binding. Subsequent context messages omit `work`;
 this reference denotes one kickoff per assignment, not every message about Work.
-Creating a peer with `session create`'s `work:{key}` and `initialMessage` uses the
-same mechanism after binding responsibility, without a second wakeup.
+The independent topic service uses the same mechanism for `work:{key}` plus
+`initialMessage` after binding responsibility, without a second wakeup.
 
 The existing Work audit store reserves an `assignment_delivery` event before
 calling normal Session delivery, then records `accepted` with its input ID after

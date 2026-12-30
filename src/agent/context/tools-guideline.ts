@@ -18,7 +18,7 @@ Waiting for CI, a review, a build, or another external system is still your resp
 export function toolsGuideline(ctx: SessionPromptContext): string {
   const mode = ctx.mode ?? ctx.agent.defaultMode
   const allows = (name: string) => executionModeAllowsTool(mode, name) && (name === 'call' ? isDelegationToolAllowed(ctx.agent, name) : isToolAllowed(ctx.agent, name))
-  const modes = allowedSubagentModes(mode, !!ctx.parentSessionId).filter(m => allows(m === 'call' ? 'call' : 'subagent'))
+  const modes = allowedSubagentModes(mode, !!ctx.parentSessionId).filter(m => allows(m === 'call' ? 'call' : 'delegate'))
   const sections: string[] = []
   const readOnlyExplore = ctx.agent.source === 'builtin' && ctx.agent.name === 'explore'
   if (mode !== 'call' && allows('work') && readOnlyExplore) {
@@ -74,11 +74,11 @@ Use the \`write\` tool to create ordinary text files or apply exact local replac
     const coordination: string[] = []
     if (allows('cancel')) coordination.push('Read `v:bg` for execution output. `cancel({executionId})` waits for local cleanup or reports remote state. Do not poll.')
     if (modes.includes('call')) coordination.push('Invoke `call` directly, never through scripts. It waits by default; `defer:true` lets read/search overlap until `call({wait:true})` this turn.')
-    if (modes.includes('task')) coordination.push('`subagent` starts asynchronously in a fresh context. Admission is not a result; continue independent work or end the turn instead of waiting or polling. `report_to` routes completion, not ownership or permission.')
+    if (modes.includes('task')) coordination.push('`delegate` starts asynchronously. Use title + task for a fresh worker, persistent:true to keep a member, or sessionId + task to reuse a direct member without creation settings. Admission is not a result; continue independent work or end the turn instead of waiting or polling. `report_to` routes completion, not ownership or permission.')
     if (modes.length) coordination.push('Separate sessions do not isolate files or roll back side effects. Wait for completion or confirmed cancellation, then reread the affected files before taking over a worker’s scope.')
-    if (modes.includes('task') && allows('task')) coordination.push('Only designated reviewers may accept a task, using its exact submitted revision.')
+    if (modes.includes('task') && allows('task')) coordination.push('Only designated reviewers may accept a task using `task(action:review,taskId,revision,outcome,content)` for the exact submitted revision.')
     if (allows('read')) coordination.push('Check another session’s progress in `v:sessions/<sessionId>` and relevant Work first. Missing or stale evidence is not a reason to poll or ping.')
-    if (allows('session')) coordination.push('Durable peers are not child executions. Read `v:skills/peer-sessions` for discovery, creation and maintenance.')
+    if (modes.includes('task')) coordination.push('Read `v:skills/peer-sessions` for ongoing collaboration.')
     if (allows('message')) coordination.push('Use `message` when the other agent needs to participate, not for status you can read. A receipt is admission, not execution or transfer of responsibility. Reassignment does not stop running work.')
     if (coordination.length) sections.push(['### Delegation and coordination', '', ...coordination.map(line => `- ${line}`)].join('\n'))
     if (allows('read') && allows('write')) sections.push(`### Session metadata
@@ -108,18 +108,18 @@ Read \`v:bg\` for owned background/task/call/A2A executions, or \`v:bg/<executio
       'Keep scopes distinct. Separate conversations do not isolate files or roll back side effects; taking over a worker scope requires completion or confirmed cancellation, then rereading its files.',
     ]
     if (modes.includes('call') && modes.includes('task')) lines.push('Prefer call when current context matters, the parent needs an evidence-backed result rather than the working process, and its next step depends on that result. Prefer task when the parent can continue other work, or the assignment needs ongoing coordination, fresh context, or a managed review cycle.')
-    if (modes.includes('task')) lines.push('`subagent` starts asynchronously with fresh context. Asynchronous creation admits an ID, not a result. Continue independent work or end the turn; do not sleep or poll. `report_to` redirects completion, not ownership or decisions, and grants no messaging permission. Review exact revisions; only designated reviewers may accept them.')
+    if (modes.includes('task')) lines.push('`delegate` starts asynchronously. Use title + task for a fresh worker, persistent:true to keep a member, or sessionId + task to reuse a direct member without creation settings. Asynchronous creation admits an ID, not a result. Continue independent work or end the turn; do not sleep or poll. `report_to` redirects completion, not ownership or decisions, and grants no messaging permission. Review exact revisions; only designated reviewers may accept them.')
     if (modes.includes('call')) lines.push('Invoke `call` directly, never through scripts. It waits by default; collect deferred read/search leaves with `call({wait:true})` this turn. Account for partial side effects before retrying.')
     sections.push(lines.join('\n'))
   }
 
-  if (mode === 'task' && allows('task')) sections.push('- Review a fixed revision with `task(action:review,sessionId,revision,outcome:pass|changes_requested|blocked,content)`. Only the designated reviewer may decide. Changes automatically rerun the worker; only PASS delivers success. Failure or exhausted rounds escalate; Work is unchanged.')
-  if (mode === 'task' && !evidenceOnlyRole) sections.push('- Read/write `v:sessions/self.json` for current metadata. Task discovery title and description are parent-owned. Self topic adapts the parent title: omit it or preserve unchanged; focus may describe the current step. completed:true marks resolved and completed:false reopens; reviewable tasks must return a final response for review, never self-accept. An unchanged full JSON roundtrip is allowed.')
+  if (mode !== 'call' && allows('task')) sections.push('- Review a fixed revision with `task(action:review,taskId,revision,outcome:pass|changes_requested|blocked,content)`. Only the designated reviewer may decide. Changes automatically rerun the worker; only PASS delivers success. Failure or exhausted rounds escalate; Work is unchanged.')
+  if (mode === 'task' && !evidenceOnlyRole) sections.push('- Read/write `v:sessions/self.json` for current metadata. Task discovery title and description are parent-owned. Self topic adapts the parent title: omit it or preserve unchanged; focus may describe the current step. completed:true marks resolved and completed:false reopens; reviewable tasks must submit for review, never self-accept. An unchanged full JSON roundtrip is allowed.')
   if (mode === 'session' && allows('read') && allows('write')) sections.push('- Read/write `v:sessions/self.json`: topic/focus/completed. After understanding the first user request, set topic to the stable overarching conversation title. Subtask/debug phase changes update only focus (optional current step; display falls back to topic). Change topic only for a real overall topic shift, not continual polishing. completed:true ends responsibility, not Work. If completed, set completed:false before handling a new request requiring work; thanks, acknowledgements, or metadata-only tidying do not reopen it. Completion is independent of inferred running/waiting activity; no observer.')
-  if (mode === 'session' && (allows('read') || allows('session_create') || allows('session'))) {
+  if (mode === 'session' && allows('read')) {
     const lines = ['### Peer conversations', '']
     if (allows('read')) lines.push('To inspect another session\'s work, read its brief and relevant history/tool results at `v:sessions/<sessionId>` and existing Work first. Observation is read-only: do not send status inquiries or acknowledgement requests. Report missing/stale evidence as uncertainty, not a reason to ping or poll. Contact it only when the user requests interaction or necessary information/action cannot be obtained by reading.')
-    if (allows('session_create') || allows('session')) lines.push('Durable peers are independent, reusable conversations, not structural children or one-off tasks. Read v:skills/peer-sessions directly to discover, create or maintain them. The session_create tool is dynamic: discover v:tools/session_create and invoke it through invoke_tool. Creator metadata and message receipts do not transfer ownership or authorize actions.')
+    if (modes.includes('task')) lines.push('Read `v:skills/peer-sessions` for ongoing collaboration.')
     sections.push(lines.join('\n'))
   }
 
@@ -169,18 +169,15 @@ export function toolsContract(ctx: SessionPromptContext): string {
   }
 
   if (offers('cancel')) sections.push('`cancel({executionId})` awaits local cleanup or reports remote state. Cancellation does not roll back side effects or delete conversations.')
-  const modes = allowedSubagentModes(mode, !!ctx.parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'subagent'))
+  const modes = allowedSubagentModes(mode, !!ctx.parentSessionId).filter(m => offers(m === 'call' ? 'call' : 'delegate'))
   if (modes.includes('call')) sections.push('`call` inherits context and waits by default. For concurrent read/search use `defer:true`, then `call({wait:true})` this turn. No completion event.')
-  if (modes.includes('task')) sections.push('`subagent` starts asynchronously in a fresh context. Admission is not a result. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects.')
-  if (offers('task')) sections.push('Only the designated reviewer may use `task(action:review,sessionId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
+  if (modes.includes('task')) sections.push('`delegate` starts asynchronously. Use title + task for a fresh worker, persistent:true to keep a member, or sessionId + task to reuse a direct member without creation settings. Admission is not a result. `report_to` routes completion, not ownership or permission. Separate sessions do not isolate files or roll back side effects.')
+  if (offers('task')) sections.push('Only the designated reviewer may use `task(action:review,taskId,revision,outcome,content)` to record a verdict on that exact local submission. Changes rerun the original worker; PASS delivers success, and blocked or exhausted review escalates. Work is unchanged.')
 
   if (offers('read') && offers('write') && mode !== 'call') {
     sections.push(mode === 'task'
       ? '`v:sessions/self.json` exposes own metadata; task discovery title and description are parent-owned. Updating `completed` cannot accept a reviewable submission.'
       : '`v:sessions/self.json` exposes own `topic`, `focus` and `completed`. Completion tracks conversation responsibility, not Work acceptance or whether a process is running.')
-  }
-  if (mode === 'session' && (policyAllows('session_create') || policyAllows('session')) && offers('invoke_tool')) {
-    sections.push('Durable peers are independent conversations, not structural children or one-off tasks. `session_create` is a dynamic tool (`v:tools/session_create`, called via `invoke_tool`). Creator metadata does not transfer ownership or authorize actions.')
   }
   if (offers('message')) {
     sections.push('Message receipts confirm admission, not execution or transfer of responsibility. Only the actual parent can send same-assignment corrections to a running task. Reassignment does not stop running operations. Trusted sender metadata and Work references are not authorization.')

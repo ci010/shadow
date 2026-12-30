@@ -76,6 +76,16 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
             "type": "string",
             "description": "g = replace all occurrences, a = append to file"
           },
+          "profileBasis": {
+            "type": "string",
+            "enum": [
+              "explicit-cross-session",
+              "independent-contexts",
+              "identity-fact",
+              "correction"
+            ],
+            "description": "Only for v:memory/identities/*.md (required there). Read project-knowledge; local agreements belong in sessionNotes."
+          },
           "encoding": {
             "type": "string",
             "enum": [
@@ -300,69 +310,6 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
   {
     "type": "function",
     "function": {
-      "name": "session_create",
-      "description": "Create a durable peer conversation. Read/write v:sessions/self.json for your own metadata/completion. Optionally supply work:{key} for an existing unassigned note you coordinate; the host links and assigns it before initialMessage. Work is a shared notebook, not an execution requirement. Keep goals and rationale in the note, and give the peer only the local objective, constraints and stop condition.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "topic": {
-            "type": "string",
-            "description": "Required: stable overarching conversation topic, max 120 characters."
-          },
-          "focus": {
-            "type": "string",
-            "description": "Optional current step, max 4000 characters. Display falls back to topic when empty."
-          },
-          "requestId": {
-            "type": "string",
-            "description": "Optional UUID; reuse exactly the same request on retry. Initial messages are never replayed."
-          },
-          "folderId": {
-            "type": "string",
-            "description": "Current Project folder shortName, name-ID selector or full UUID. Uses the registered folder and its node. Omit for a discussion-only session; never a path."
-          },
-          "agentType": {
-            "type": "string",
-            "description": "Agent template name, default general."
-          },
-          "model": {
-            "type": "string",
-            "description": "Optional exact model ID from v:models; omission preserves agent/Project defaults."
-          },
-          "effort": {
-            "type": "string",
-            "enum": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "description": "Optional reasoning effort supported by the selected model; omission preserves agent/Project defaults."
-          },
-          "workRoot": {
-            "type": "string",
-            "description": "Optional root Work key for shared context; not an assignment. Omit for ordinary conversations."
-          },
-          "initialMessage": {
-            "type": "string",
-            "description": "Optional kickoff request, with the necessary context and source references."
-          },
-          "work": {
-            "type": "object",
-            "description": "{key:string}, an unassigned note coordinated by this session. Link responsibility and contextual questions before kickoff; no adoption protocol."
-          }
-        },
-        "required": [
-          "topic"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "message",
       "description": "Free-form direct interaction with an agent in this Project: questions, discussion or one-off coordination. To inspect peer progress, read v:sessions history and existing Work first; do not ping for readable status. Prefer Work for durable shared facts/dependencies; do not duplicate its notifications or send routine acknowledgements. sessionId + content normally suffice. Context enters the next safe step without interrupting tools. Your running task accepts same-assignment corrections only; queue is for subsequent work. Routine progress/acknowledgements archive. Admission is not application or ownership transfer; wait for completion or confirmed cancellation before taking over files.",
       "parameters": {
@@ -370,7 +317,11 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
         "properties": {
           "content": {
             "type": "string",
-            "description": "Message text to send."
+            "description": "Message text to send. Provide exactly one of sessionId or target."
+          },
+          "target": {
+            "type": "string",
+            "description": "Configured LAN inbox shadow:<IPv4>:<port> (explicit port). Direct private owner Web only. Send only target + content; up to 64 KiB text and 16 MEDIA:workspace-relative/path files (16 MiB total, forward slashes, no URLs or LayerFS)."
           },
           "delivery": {
             "type": "string",
@@ -421,9 +372,9 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           }
         },
         "required": [
-          "content",
-          "sessionId"
-        ]
+          "content"
+        ],
+        "additionalProperties": false
       }
     }
   },
@@ -431,7 +382,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "ask",
-      "description": "Ask for user or parent input, then wait. Supply either questions (1–3 inline clarification items with two suggested options each, for direct Web general conversations) or question (plain text input). Roots ask humans; children ask their stored parent. Use reply for pending requests; messages do not answer them.",
+      "description": "Ask for user or parent input, then wait. Supply either questions (1–3 inline questions with two text options or 2–6 image choices, for direct Web general conversations) or question (plain text input). Roots ask humans; children ask their stored parent. Use reply for pending requests; messages do not answer them.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -439,7 +390,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
             "type": "array",
             "minItems": 1,
             "maxItems": 3,
-            "description": "Inline clarification round of 1–3 questions (direct Web general conversations only). Each item has content and two distinct suggested options; the UI also provides a custom-response entry.",
+            "description": "Inline clarification round of 1–3 questions (direct Web general conversations only). Each item has two text options, or 2–6 labeled image choices. Users can also type a custom response.",
             "items": {
               "type": "object",
               "properties": {
@@ -452,8 +403,19 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
                     "type": "string"
                   },
                   "minItems": 2,
-                  "maxItems": 2,
-                  "uniqueItems": true
+                  "maxItems": 6,
+                  "uniqueItems": true,
+                  "description": "Exactly two text choices unless images are supplied; then one unique label for each image, in order."
+                },
+                "images": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 2,
+                  "maxItems": 6,
+                  "uniqueItems": true,
+                  "description": "Optional visual choices: existing PNG/JPEG/WebP/GIF files under this session’s SHADOW_SESSION_DATA_DIR/uploads. Use fresh relative paths like uploads/design/a.png, not URLs, absolute paths or base64. The selected label is returned."
                 }
               },
               "required": [
@@ -501,7 +463,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
     "type": "function",
     "function": {
       "name": "cancel",
-      "description": "Cancel one owned execution from v:bg, exec, or subagent. Waits for local work to stop; remote cancellation reports the remote state. Does not delete conversations or roll back side effects.",
+      "description": "Cancel one owned execution from v:bg, exec, or delegate (team taskId, not member sessionId). Waits for local work to stop; remote cancellation reports the remote state. Does not delete conversations or roll back side effects.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -520,11 +482,19 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
   {
     "type": "function",
     "function": {
-      "name": "subagent",
-      "description": "Start an asynchronous task. The result is an admitted ID, not completion. Local submissions require parent or independent agent review; only PASS delivers success. Remote A2A tasks are one-shot and do not support local review.",
+      "name": "delegate",
+      "description": "Delegate an asynchronous task. Use title + task for a temporary worker, add persistent:true for a reusable member, or use sessionId + task to reuse your direct member. Persistent delegation supports parent review only; no A2A, drafts, work assignment, preload or report_to. The result is an admitted ID, not completion. Local submissions require parent or independent agent review; only PASS delivers success. Remote A2A tasks are one-shot and do not support local review.",
       "parameters": {
         "type": "object",
         "properties": {
+          "persistent": {
+            "type": "boolean",
+            "description": "Create a reusable local team member. Requires title; subject to role permissions."
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "Reuse a direct team member. Supply only task and optional parent review; no creation settings."
+          },
           "prompt_revision": {
             "type": "string",
             "description": "Exact Project draft revision for the selected local role definition. Omission uses its normal prompt. Not supported for remote A2A."
@@ -606,7 +576,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           },
           "preload_tools": {
             "type": "object",
-            "description": "Tools to preload before the subagent starts. Map of tool name → extra args array. Example: { \\"chrome-devtools\\": [\\"--remote-debugging-port=9223\\"] }. Use empty array for no extra args: { \\"cron\\": [] }."
+            "description": "Tools to preload before the temporary worker starts. Map of tool name → extra args array. Example: { \\"chrome-devtools\\": [\\"--remote-debugging-port=9223\\"] }. Use empty array for no extra args: { \\"cron\\": [] }."
           },
           "work": {
             "type": "object",
@@ -618,7 +588,6 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           }
         },
         "required": [
-          "title",
           "task"
         ]
       }
@@ -689,7 +658,6 @@ search
 
 exports[`tools — tool surface per agent type > encapsulator 1`] = `
 read
-write
 search
 invoke_tool
 `;
@@ -710,12 +678,11 @@ exec
 search
 invoke_tool
 continuation
-session_create
 message
 ask
 reply
 cancel
-subagent
+delegate
 call
 sql
 `;
@@ -742,7 +709,7 @@ message
 ask
 reply
 cancel
-subagent
+delegate
 call
 sql
 `;

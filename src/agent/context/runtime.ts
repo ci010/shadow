@@ -5,7 +5,7 @@ import {
   defaultManagedShell,
 } from '../../execution/processes/shells.ts'
 import { IdentityManager } from '../identity.ts'
-import { isToolAllowed } from '../../utils/tool-allow.ts'
+import { isDelegationToolAllowed, isToolAllowed } from '../../utils/tool-allow.ts'
 import { getArch, getOs } from '../../utils/runtime.ts'
 import { capabilityDiscovery } from './capability-prompt.ts'
 import { usesBehaviorMarkdown } from './behavior-markdown.ts'
@@ -58,7 +58,7 @@ export function channelCapabilityPrompt(
 
   lines.push(
     ...(canMessage ? ['- The message tool communicates with other agent sessions, not arbitrary platform recipients.'] : []),
-    '- No new native thread/topic is created by subagent. Durable Project sessions are web-visible root peers; temporary task/call executions remain internal. Channel capabilities do not grant delegation permissions; public threads are not private workspaces.',
+    '- No new native thread/topic is created by delegate. Temporary task/call executions remain internal. Channel capabilities do not grant delegation permissions; public threads are not private workspaces.',
     ...(!channelSupportsAsk(channel) ? [`- ${CHAT_QUESTION_GUIDANCE}`] : canAsk ? [
       channel === 'a2a'
         ? '- Use ask(kind=input) for required text from the authenticated A2A caller. This caller cannot approve local human decisions.'
@@ -127,9 +127,8 @@ export function runtimeIdentityProvider(
       const platform = `${getOs()} ${getArch()}`
       const remote = ctx.workdir && ctx.workdir.nodeId !== LOCAL_NODE_ID ? ctx.workdir : undefined
       const defaultShell = ctx.execNodeOnly ? 'javascript' : ctx.defaultExecShell ?? defaultManagedShell()
-      const delegationModes = isToolAllowed(ctx.agent, 'subagent')
-        ? allowedSubagentModes(ctx.mode ?? ctx.agent.defaultMode, !!ctx.parentSessionId)
-        : []
+      const delegationModes = allowedSubagentModes(ctx.mode ?? ctx.agent.defaultMode, !!ctx.parentSessionId)
+        .filter(mode => isDelegationToolAllowed(ctx.agent, mode === 'call' ? 'call' : 'delegate'))
       const capabilities = await deps.getChannelCapabilities?.(ctx.channel, ctx.chatId, ctx.channelAddress) ?? unavailableCapabilities()
       const trusted = deps.isTrustedConversation?.(ctx.channel, ctx.chatId, ctx.channelAddress) === true
       const conversation = capabilities.conversation !== 'unknown' ? capabilities.conversation
@@ -173,7 +172,7 @@ export function runtimeIdentityProvider(
             ] : [
               '- The Child chooses its default OS shell. Omit shell unless its availability on the Child is known; Main shell detection does not apply.',
               '- Remote OS-shell exec is bounded: timeout_ms must be an integer from 1 to 120000 (default 120000). Unlike local exec, timeout terminates the Child command; it does not continue in the background. JavaScript does not start background jobs. JavaScript orchestration requires Main compute permission and keeps bridged filesystem tools and authorized nested OS commands on the Child.',
-              '- For delegated Child work, use the `subagent` tool: it inherits the selected Workspace and opaque remote workdir automatically, including review/retry. Do not copy paths to Main or switch away from the Child to delegate. Execution, cancellation and review are Main control-plane services; task OS commands still run on the Child.',
+              '- For delegated Child work, use the `delegate` tool: it inherits the selected Workspace and opaque remote workdir automatically, including review/retry. Do not copy paths to Main or switch away from the Child to delegate. Execution, cancellation and review are Main control-plane services; task OS commands still run on the Child.',
               '- The Child resolves initial cwd from the selected workspace. Use relative paths; never use Main paths or display-path snapshots on Child. Paired devices execute supported operations without per-operation approval; shell execution is not an OS sandbox.',
             ]),
           ] : [
@@ -346,26 +345,23 @@ export function runtimeDiscoveryProvider(deps: RuntimeProviderDeps, virtualFs?: 
       }
 
       cachedSections.delete(ctx)
-      const delegationModes = isToolAllowed(ctx.agent, 'subagent')
-        ? allowedSubagentModes(ctx.mode ?? ctx.agent.defaultMode, !!ctx.parentSessionId) : []
+      const delegationModes = allowedSubagentModes(ctx.mode ?? ctx.agent.defaultMode, !!ctx.parentSessionId)
+        .filter(mode => isDelegationToolAllowed(ctx.agent, mode === 'call' ? 'call' : 'delegate'))
       const lines: string[] = []
       if (ctx.agent.skills !== false) {
         const skillsSummary = capabilityDiscovery(skillSummary(ctx.admin ?? false, ctx.sessionId), ctx)
         if (skillsSummary) lines.push(skillsSummary, '')
       }
 
-      // Peer conversations can select expertise without granting delegation.
       const canSpawn = delegationModes.length > 0
-      const canCreateTopic = (ctx.mode ?? ctx.agent.defaultMode) === 'session' &&
-        (isToolAllowed(ctx.agent, 'session_create') || isToolAllowed(ctx.agent, 'session'))
-      if (canSpawn || canCreateTopic) {
+      if (canSpawn) {
         const agentTypesSummary = deps.getAgentTypesSummary()
         if (agentTypesSummary) lines.push(agentTypesSummary, '')
         if (usesWebWorkspacePreview(ctx) && delegationModes.includes('task')) {
           lines.push('Read `v:agents` for local roles and configured remote A2A targets; see `v:skills/a2a` before delegating remotely.', '')
         } else {
           lines.push(delegationModes.includes('task')
-            ? 'Read v:agents for local roles and configured remote a2a:<agent> targets. Remote delegation uses subagent task mode; receipts provide sessionId for message, executionId for cancel, and v:sessions paths for status. Discovery does not grant outbound permissions.'
+            ? 'Read v:agents for local roles and configured remote a2a:<agent> targets. Remote delegation uses delegate task mode; receipts provide sessionId for message, executionId for cancel, and v:sessions paths for status. Discovery does not grant outbound permissions.'
             : 'Read v:agents for available role templates. Discovery does not grant delegation or outbound permissions.', '')
         }
       }

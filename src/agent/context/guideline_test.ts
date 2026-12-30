@@ -166,7 +166,7 @@ test('general retains evidence, delegation ownership and message conventions', a
   const general = (await getBuiltinAgentTypes()).find(agent => agent.name === 'general')!
   const ctx = {
     ...makeContext(general, false), promptVersion: 'v2' as const,
-    offeredTools: new Set(['read', 'write', 'ask', 'subagent', 'call', 'message']),
+    offeredTools: new Set(['read', 'write', 'ask', 'delegate', 'call', 'message']),
   }
   const prompt = (await guidelineProvider().getPromptSection(ctx))!.replace(/\s+/g, ' ')
   for (const rule of [
@@ -175,7 +175,7 @@ test('general retains evidence, delegation ownership and message conventions', a
     /Handle small, local lookups or single-file checks directly/,
     /Use `call` to keep this conversation's context clean.*prefix cache.*evidence-backed result/,
     /Do not force a rigid explore → implement → verify pipeline on trivial tasks/,
-    /Use `subagent` for multi-file implementation, independent parallel modules/,
+    /Use `delegate` for multi-file implementation, independent parallel modules/,
     /ongoing coordination, or managed review/,
     /Ordinary task or call delegation needs no preliminary skill/,
     /read `v:skills\/orchestration` only to design or restructure complex parallel work/,
@@ -197,7 +197,7 @@ test('general root direct guideline stays within its character budget', async ()
   builder.register(guidelineProvider())
   const prompt = (await builder.buildSystemPrompt({
     ...makeContext(general, false), channel: 'web', sessionId: 'web:pin', promptVersion: 'v2',
-    offeredTools: new Set(['read', 'search', 'write', 'exec', 'invoke_tool', 'work', 'subagent', 'message', 'ask', 'reply', 'task', 'cancel', 'sql']),
+    offeredTools: new Set(['read', 'search', 'write', 'exec', 'invoke_tool', 'work', 'delegate', 'message', 'ask', 'reply', 'task', 'cancel', 'sql']),
   })).replace(/\r\n/g, '\n')
   assert(prompt.length <= 12600, `guideline grew to ${prompt.length} characters`)
   assert.match(prompt, /2–6 .*uploads\//)
@@ -207,7 +207,7 @@ test('general root direct guideline stays within its character budget', async ()
 test('ordinary and formerly managed sessions receive the same optional notebook guidance', async () => {
   const general = (await getBuiltinAgentTypes()).find(agent => agent.name === 'general')!
   const provider = guidelineProvider()
-  const ctx = { ...makeContext(general, false), promptVersion: 'v2' as const, offeredTools: new Set(['read', 'work', 'subagent']) }
+  const ctx = { ...makeContext(general, false), promptVersion: 'v2' as const, offeredTools: new Set(['read', 'work', 'delegate']) }
   const ordinary = (await provider.getPromptSection({ ...ctx, workRequired: false }))!
   assert.match(ordinary, /Work is not a prerequisite for ordinary requests/)
   assert.match(ordinary, /v:works\/index.*follow-up note/)
@@ -241,7 +241,7 @@ test('managed review contract requires structured verdict and keeps parent accep
   assert.match(contract, /reports success only after PASS/)
   assert.doesNotMatch(contract, /creator may explicitly start another run/)
   const guidance = (await guidelineProvider().getPromptSection(ctx))!
-  assert.match(guidance, /task\(action:review,sessionId,revision,outcome:pass\|changes_requested\|blocked,content\)/)
+  assert.match(guidance, /task\(action:review,taskId,revision,outcome:pass\|changes_requested\|blocked,content\)/)
   assert.match(guidance, /Only the designated reviewer may decide/)
   assert.doesNotMatch(guidance, /expectedVersion|set_reviewer|explicit.*close\/request_changes/)
   assert(verify.allowedTools?.includes('task'))

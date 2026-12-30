@@ -74,7 +74,9 @@ export function inlineExecutionMessages(
     const message = messages[index]
     if (message.event !== 'tool_call') continue
     const call = parseToolCall(message)
-    if (call.name !== 'subagent' && call.name !== 'call') continue
+    if (call.name !== 'delegate' && call.name !== 'subagent' && call.name !== 'call') continue
+    // Persistent members are ordinary conversations, not one-shot task traces.
+    if (call.name === 'delegate' && (call.args.persistent === true || typeof call.args.sessionId === 'string')) continue
     const resultIndex = pairs.get(index)
     const raw = resultIndex === undefined ? undefined : messages[resultIndex].content
     const parsed = parseRecord(raw)

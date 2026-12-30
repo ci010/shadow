@@ -1,10 +1,14 @@
 <template>
   <component :is="as" class="tree-item" :class="{ selected, 'icon-only': iconOnly }" :style="{ '--tree-depth': depth }" @contextmenu="$emit('contextmenu', $event)">
     <template v-if="separateToggle">
-      <button v-if="expanded !== undefined" type="button" class="tree-toggle" :class="toggleClass"
-        :aria-expanded="expanded" :aria-label="toggleLabel" @click="$emit('toggle')">
-        <span class="tree-caret i-lucide-chevron-right" :class="{ open: expanded }" aria-hidden="true" />
-      </button>
+      <HoverInfo v-if="expanded !== undefined" :text="toggleLabel ?? label" :disabled="infoDisabled">
+        <template #default="{ triggerProps }">
+          <button type="button" class="tree-toggle" :class="toggleClass" v-bind="triggerProps"
+            :aria-expanded="expanded" :aria-label="toggleLabel ?? label" @click="$emit('toggle')">
+            <span class="tree-caret i-lucide-chevron-right" :class="{ open: expanded }" aria-hidden="true" />
+          </button>
+        </template>
+      </HoverInfo>
       <span v-else class="tree-toggle-spacer" aria-hidden="true" />
     </template>
     <HoverInfo :text="title ?? label" :label="label" :interactive="!!$slots.info" :disabled="infoDisabled">

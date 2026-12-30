@@ -1,6 +1,7 @@
 import type { WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
 import type { AgentPromptDraft } from '../agent/context/sub-override.ts'
 import type { PromptVersion } from '../agent/context/prompt-version.ts'
+import type { TeamState } from './team.ts'
 import type { TaskRecord } from './task-record.ts'
 import type { ChatMessage } from '../providers/provider.ts'
 import { providerFailureKinds, type ProviderFailureKind } from '../providers/provider.ts'
@@ -221,6 +222,10 @@ export interface SessionState {
   topic?: string
   /** Creation provenance only; never lifecycle or directory ownership. */
   createdBySessionId?: string
+  /** Explicit durable team edge; never inferred from creation provenance. */
+  teamParentSessionId?: string
+  /** Internal roster and lifecycle metadata, not a client projection. */
+  team?: TeamState
   /** Immutable original creation request fingerprint for durable idempotency. */
   topicRequestHash?: string
   /** Human-selected reporting responsibility, not parenthood or answer authority. */
@@ -377,6 +382,7 @@ export interface SessionStore {
         sessionKind?: SessionState['sessionKind']
         topic?: string
         createdBySessionId?: string
+        teamParentSessionId?: string
       }
     >
   >

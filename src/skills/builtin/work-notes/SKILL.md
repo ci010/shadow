@@ -32,10 +32,10 @@ replaces the full list (use `[]` to clear it). Explain any relevant
 assumptions in the definition.
 Do not turn an implementation preference into a user requirement.
 
-Sessions hold conversations and execution context. `session` creates an
-independent peer with a name and optional discovery description; requests go in
-`initialMessage`. Creation alone transfers no work, file ownership or permissions. An optional
-`work: {key}` links and assigns an unassigned note before kickoff.
+Sessions hold conversations and execution context. Where permitted, use
+`delegate({persistent:true,title,task})` to create a reusable member or
+`delegate({sessionId,task})` to reuse a direct member. Neither operation assigns
+Work or transfers file ownership or permissions.
 One Session can handle several work items. Work survives a change of Session.
 
 ## Assignment and execution

@@ -35,6 +35,9 @@ test('shared session item renders truthful metadata and updates project context'
   await nextTick()
   assert.equal(view.nodes().some(node => String(node.props.class).includes('session-folder-chip')), false)
   assert.match(view.text(), /2m/)
+  view.state.session = { ...session, teamParentSessionId: 'web:chat-root', focus: 'Checking tests' }
+  await nextTick()
+  assert.match(view.text(), /Checking tests.*2m/)
 })
 
 test('shared icon honors completion, foreground, background and delegated live facts', async t => {
@@ -86,20 +89,50 @@ test('conversation tabs and sidebar share stage projection and the same reactive
   assert.match(source('./components/ChatTab.vue'), /:primary-activity="conversationTabActivity"/)
 })
 
+test('sidebar toggles a team independently of selection, rolls up hidden activity and reveals external selection', async t => {
+  const collapsed = reactive(new Set<string>())
+  const root = { sessionId: 'web:chat-root', label: 'Root', depth: 0, isDirectChat: true }
+  const member = { ...root, sessionId: 'web:chat-member', label: 'Member', depth: 1, teamParentSessionId: root.sessionId }
+  const selected: string[] = []
+  const view = mount(t, 'FolderSessionList.vue', {
+    sessions: [root, member], activeSessionId: root.sessionId, collapsed,
+    stages: { [member.sessionId]: 'waiting' }, allowDelete: false,
+    onToggle: (id: string) => collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id),
+    onSelect: (id: string) => selected.push(id),
+  })
+  const buttons = (name: string) => view.nodes().filter(node => node.tag === 'button' && String(node.props.class).includes(name))
+  const toggle = () => buttons('lineage-toggle')[0]!
+  assert.equal(toggle().props['aria-expanded'], true)
+  assert.equal(buttons('session-select').length, 2)
+  ;(toggle().props.onClick as () => void)()
+  await nextTick()
+  assert.equal(toggle().props['aria-expanded'], false)
+  assert.deepEqual(selected, [])
+  assert.equal(buttons('session-select').length, 1)
+  assert.match(String(buttons('session-select')[0]!.props['aria-label']), /Needs reply/)
+  view.state.activeSessionId = member.sessionId
+  await nextTick()
+  const button = buttons('session-select')[1]!
+  assert.equal(button.props['aria-current'], 'page')
+  ;(button.props.onClick as (event: unknown) => void)({ stopPropagation() {} })
+  assert.deepEqual(selected, [member.sessionId])
+})
+
 function mount(t: TestContext, filename: string, props: Record<string, unknown>) {
   const popover = defineComponent({
-    setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.({ triggerProps: {} })]),
+    setup: (_, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.({ triggerProps: {}, close() {} })]),
   })
   function load(filename: string): Component {
     const url = new URL(`./components/${filename}`, import.meta.url)
-    const { descriptor } = parse(readFileSync(url, 'utf8'))
+    const { descriptor } = parse(readFileSync(url, 'utf8'), { filename })
     const source = compileScript(descriptor, { id: filename, inlineTemplate: true }).content
     const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
     const module = { exports: {} as { default: Component } }
     const require = createRequire(url)
     new Function('require', 'module', 'exports', outputText)(
       (id: string) => {
-        if (id === './WorkingWave.vue') return { default: popover }
+        if (id === 'vue') return { ...require(id), TransitionGroup: popover }
+        if (['./WorkingWave.vue', './HoverInfo.vue', './CopyableId.vue', './FocusEditButton.vue'].includes(id)) return { default: popover }
         return id.endsWith('.vue') ? { default: load(id.slice(2)) } : require(id)
       }, module, module.exports,
     )

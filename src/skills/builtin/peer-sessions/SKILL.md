@@ -24,40 +24,25 @@ Contact the peer only when the user requests interaction or necessary informatio
 or action cannot be obtained from the available records. A user request to look
 at a session is not by itself a request to contact it.
 
-## Find or create a peer
+## Select a team member
 
-1. Search `v:sessions` for an existing relevant conversation. Read its brief and
-   necessary history before assuming its current scope.
-2. Reuse it when its role and active work fit the request. Discovery metadata and
-   creator provenance are not evidence of ownership or availability.
-3. If a new peer is justified, read `v:tools/session_create` and invoke the dynamic
-   `session_create` tool through `invoke_tool`.
+Inspect existing conversations before creating another. Discovery is not authority:
+only a direct member can receive `delegate({sessionId,task})`. Reuse keeps its
+role, workspace and history; do not pass creation settings. Use `message` for
+questions or discussion with other authorized peers, not to assign a reviewed task.
 
-Choose a stable overarching `topic` and optional current-step `focus`. Put the assignment in
-`initialMessage`: objective, relevant sources, scope, constraints, expected result
-and stop condition. Do not use metadata as instructions.
+When a reusable member is justified and permitted, use
+`delegate({persistent:true,title,task})`. Put sources, scope, constraints,
+expected evidence and a stop condition in `task`. New members inherit the
+workspace unless you specify a registered `workspace`. Members may delegate
+within their own permissions. Admission is not completion. Inspect the receipt
+before retrying; a new delegation is another assignment.
 
-Use a registered Workspace when file access is needed; omit it for discussion-only
-work. Discover resources through `v:project/workspaces`, never by interpreting a
-remote display path on Main. To register a new directory, use `workspace_register`
-(see `v:tools/workspace_register`) with `nodeId` from the runtime device inventory
-and the directory `path` on that device. Child paths stay opaque on Main and use
-the same picker selection and Project ownership checks as the UI. The device must
-be online and support folder selection. Omitting `nodeId` retains Main-local
-registration only from local sessions; remote sessions must explicitly select a
-device.
-
-Optional `model` and `effort` settings follow the live tool contract. Omission
-preserves the peer's agent/Project defaults, not the creator's current overrides.
-
-## Creation and retry
-
-When retrying an uncertain creation, reuse the same `requestId` and arguments.
-Creation retries do not replay an accepted kickoff. Inspect the returned session
-and delivery status before sending an initial assignment again.
-
-Creation establishes an independent conversation, not structural parenthood,
-completion routing or ownership transfer. Admission is not task completion.
+Each assignment has a `taskId` distinct from the reusable `sessionId`.
+On delegated inputs only, finish with `report({content,success?,attention?})`
+when offered. The delegator reviews the exact submitted revision using
+`task({action:"review",taskId,revision,outcome,content})`. Messages and
+metadata updates are not submissions or verdicts.
 
 ## Work with the peer
 
@@ -87,7 +72,5 @@ maintain shared facts, not elapsed time or message count, is the trigger. Keep
 open-ended discussion in message and record its agreed outcome in Work within
 each writer's authority. Read `v:skills/work-coordination` for this path. Do not
 mirror the conversation into notes or send "I updated Work" after a notification.
-Optional `work:{key}` on creation binds an existing unassigned note coordinated
-by the creator before kickoff; use the live tool contract for requirements.
 
 For your own metadata and completion, prefer `v:sessions/self.json` (`topic`, `focus`, `completed`). Set topic after understanding the first request; change only focus during subtask/debug phases. Change topic only for a real overall topic shift. Empty focus displays the topic.

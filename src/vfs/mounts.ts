@@ -249,6 +249,19 @@ export function createBgTasksHandler(
       content: content({ ...task, executionId: backgroundExecutionId(task.id), ownerSessionId: task.sessionId }),
     }))
     for (const state of await (sessions.listHistoryStates?.() ?? sessions.listSessions())) {
+      if (state.teamParentSessionId === ctx.sessionId && state.projectId === ctx.projectId) {
+        const member = sessions.getSessionState(state.sessionId)
+        if (!member?.team || member.teamParentSessionId !== ctx.sessionId) continue
+        sessions.assertFolderAccess(state.sessionId)
+        const { active, queue, history } = member.team
+        for (const t of [...(active ? [active] : []), ...queue, ...history]) {
+          if (!selected(t.taskId) || t.creatorSessionId !== ctx.sessionId || t.workerSessionId !== state.sessionId) continue
+          entries.push({ name: t.taskId, content: content({ kind: 'team', sessionId: state.sessionId,
+            executionId: t.taskId, taskId: t.taskId, revision: t.revision,
+            status: t.workflow.terminal ?? (t.inputId ? t.status : 'queued'), history: `v:sessions/${state.sessionId}` }) })
+        }
+        continue
+      }
       if ((state.mode !== 'task' && state.mode !== 'call') || state.projectId !== ctx.projectId ||
         !selected(state.sessionId)) continue
       const full = await (sessions.readSessionState?.(state.sessionId) ?? sessions.getSessionState(state.sessionId))
@@ -272,6 +285,11 @@ export function createBgTasksHandler(
       if (!remote) throw new Error('A2A is not configured in this Project.')
       if (!isRemoteExecution(subpath)) throw new Error('Read an execution from v:bg; conversations belong in v:sessions.')
       return remote.read(subpath, ctx)
+    }
+    if (subpath.startsWith('team:')) {
+      const item = (await list(ctx, { subpath })).find(entry => entry.name === subpath)
+      if (!item) throw new Error('Team execution not found for this coordinator')
+      return item.content
     }
     if (subpath.startsWith('bg:')) {
       const taskId = backgroundTaskId(subpath)

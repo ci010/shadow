@@ -27,6 +27,7 @@ import { validateOwnership, OwnershipValidationError } from '../projects/ownersh
 import { normalizeInitiativeMetadata } from './initiative-metadata.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields } from './topic-contract.ts'
 import { parsePhysicalIdVersion, SessionIdentityError } from './session-identity.ts'
+import { parseStoredTeam } from './stored-team.ts'
 import { parseWorkPolicy } from './work-policy.ts'
 import { RECOVERY_TAIL_BYTES, RECOVERY_TAIL_ROWS, validateAutomationReply, parseFinalReplyTimes, parseContextResetAt, parseDecisionOwner } from './session-store.ts'
 import { parseChannelBoundary } from '../channels/integration-contract.ts'
@@ -77,6 +78,7 @@ function parseStoredState(raw: string): SessionState {
   if (state.automation !== undefined) state.automation = parseAutomationSessionRef(state.automation)
   validateAutomationReply(state)
   Object.assign(state, parseTopicSessionFields(state))
+  if (state.team !== undefined || state.teamParentSessionId !== undefined) state.team = parseStoredTeam(state.sessionId, state)
   return normalizeWorkExecutorMetadata({ ...state, ...parseStoredSelfMetadata(state) })
 }
 
@@ -151,6 +153,7 @@ export class JsonlSessionStore implements SessionStore {
     parseDecisionOwner(state.decisionOwnerSessionId)
     state = { ...state, workPolicy: parseWorkPolicy(state.workPolicy) }
     state = { ...state, ...parseTopicSessionFields(state) }
+    if (state.team !== undefined || state.teamParentSessionId !== undefined) state.team = parseStoredTeam(state.sessionId, state)
     const contents = JSON.stringify({ ...state, channelSource }, null, 2)
     await this.queueStateWrite(sessionKey, async () => {
       await mkdir(this.sessionsDir, { recursive: true })
@@ -176,6 +179,7 @@ export class JsonlSessionStore implements SessionStore {
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
+        teamParentSessionId?: string
       }
     >
   > {
@@ -190,6 +194,7 @@ export class JsonlSessionStore implements SessionStore {
         sessionKind?: SessionState['sessionKind']
         topic?: SessionState['topic']
         createdBySessionId?: string
+        teamParentSessionId?: string
       }
     > = []
     try {

@@ -40,7 +40,7 @@ async function renderWorkingContextEnvironment(
     } else {
       lines.push('- Child chooses its default OS shell; timeout_ms is 1-120000 (terminates on timeout). Use relative cwd paths only; never pass Main paths or display paths.')
       if (env?.canDelegateTask !== false) {
-        lines.push('- `subagent` inherits the selected remote workspace automatically (review/retry run on Main; task OS commands run on the Child).')
+        lines.push('- `delegate` inherits the selected remote workspace automatically (review/retry run on Main; task OS commands run on the Child).')
       }
     }
     return lines.join('\n')

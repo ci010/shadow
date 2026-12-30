@@ -237,7 +237,7 @@ test('working-context embeds Execution Environment for local, remote, and LayerF
     assert.match(remoteContent, /## Execution Environment/)
     assert.match(remoteContent, /Remote target: node `win-child`, workdir `wd-1`/)
     assert.match(remoteContent, /timeout_ms is 1-120000/)
-    assert.match(remoteContent, /`subagent` inherits the selected remote workspace/)
+    assert.match(remoteContent, /`delegate` inherits the selected remote workspace/)
 
     const layerfsWorkdir = { available: true as const, locality: 'layerfs' as const, workdir: { version: 2 as const, nodeId: 'layerfs', workdirId: 'layerfs:b1' }, workspace: 'layerfs:b1' }
     const layerfsContent = await prepareWorkingContext(layerfsWorkdir, folder.id, { id: folder.id, name: folder.name, path: folder.path, createdAt: folder.createdAt, kind: 'layerfs', mount: 'layerfs:b1', workdir: layerfsWorkdir.workdir })

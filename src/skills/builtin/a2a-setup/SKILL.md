@@ -32,7 +32,7 @@ Reading this skill grants neither setup permission nor A2A delegation rights.
    hot-registers `a2a:codex-local` in the current Project. No backend restart is
    needed, including Projects with no original A2A configuration. Generated
    credentials remain private, never in tool results, chat or ambient environment.
-5. Read `v:agents`, then use existing subagent/message/read/cancel/reply as
+5. Read `v:agents`, then use existing delegate/message/read/cancel/reply as
    described in `v:skills/a2a`. Only authorized task text leaves Shadow; no caller
    role, transcript, tools or grants are inherited. Native coding chats are never
    enumerated or resumed. New Shadow remote conversations create independent CLI

@@ -50,20 +50,22 @@ function reviewError(error: z.ZodError): string {
       `${path}.${key}: unknown field.${Object.hasOwn(aliases, key) ? ` Use ${path}.${aliases[key]} instead.` : ''}`)
     return [`${path}: ${issue.message}`]
   })
-  return `Error: invalid subagent review policy. ${details.join(' ')} Allowed fields: review.mode, review.agent_type, review.max_rounds, review.criteria. No subagent was started.`
+  return `Error: invalid delegate review policy. ${details.join(' ')} Allowed fields: review.mode, review.agent_type, review.max_rounds, review.criteria. No subagent was started.`
 }
 
 /** Role restrictions intersect execution mode and structural delegation scope. */
 export class SubagentTool implements Tool {
-  readonly name = 'subagent'
+  readonly name = 'delegate'
   // Orchestration remains on Main; buildSession preserves the parent's opaque
   // workdir/folder binding and child tools dispatch through its remote executor.
   readonly supportsLayerFSWorkdir = true
   readonly supportsRemoteWorkdir = true
-  readonly description = 'Start an asynchronous task. The result is an admitted ID, not completion. Local submissions require parent or independent agent review; only PASS delivers success. Remote A2A tasks are one-shot and do not support local review.'
+  readonly description = 'Delegate an asynchronous task. Use title + task for a temporary worker, add persistent:true for a reusable member, or use sessionId + task to reuse your direct member. Persistent delegation supports parent review only; no A2A, drafts, work assignment, preload or report_to. The result is an admitted ID, not completion. Local submissions require parent or independent agent review; only PASS delivers success. Remote A2A tasks are one-shot and do not support local review.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {
+      persistent: { type: 'boolean', description: 'Create a reusable local team member. Requires title; subject to role permissions.' },
+      sessionId: { type: 'string', description: 'Reuse a direct team member. Supply only task and optional parent review; no creation settings.' },
       prompt_revision: { type: 'string', description: 'Exact Project draft revision for the selected local role definition. Omission uses its normal prompt. Not supported for remote A2A.' },
       sub_revision: { type: 'string', description: 'Exact Project draft revision (built-in sub only). Missing explicit revisions fail closed; omission uses built-in behavior.' },
       task: { type: 'string', description: 'First assignment for the worker: outcome, scope, constraints and expected result.' },
@@ -95,14 +97,14 @@ export class SubagentTool implements Tool {
       preload_tools: {
         type: 'object',
         description:
-          'Tools to preload before the subagent starts. ' +
+          'Tools to preload before the temporary worker starts. ' +
           'Map of tool name → extra args array. Example: { "chrome-devtools": ["--remote-debugging-port=9223"] }. ' +
           'Use empty array for no extra args: { "cron": [] }.',
       },
       work: { type: 'object', description: 'Optional {key:string}: shared note assigned to the durable owner. Links this execution and its questions to that goal; does not require adoption or constrain tools. Omission inherits an unambiguous parent focus.' },
       workspace: { type: 'string', description: 'Optional registered Workspace selector in the current Project (short name, name-ID or full UUID). Binds the child to that workspace and its AGENTS.md instead of inheriting the parent\'s workspace. Not supported for remote A2A.' },
     },
-    required: ['title', 'task'],
+    required: ['task'],
   }
 
   constructor(
@@ -119,9 +121,22 @@ export class SubagentTool implements Tool {
     args: Record<string, unknown>,
     ctx: ExecutionContext,
   ): Promise<string> {
-    if (args.mode === 'session') return 'Error: mode=session is no longer supported by subagent. Use session creation for an independent long-lived conversation.'
-    const denied = ctx.tools?.executionDenial?.('subagent', args)
+    if (args.mode === 'session') return 'Error: mode=session is no longer supported by delegate. Use persistent:true with title and task.'
+    const denied = ctx.tools?.executionDenial?.('delegate', args)
     if (denied) return denied
+    if (args.persistent !== undefined && typeof args.persistent !== 'boolean') return 'Error: persistent must be boolean.'
+    const reuse = args.sessionId !== undefined
+    const team = args.persistent === true || reuse
+    if (team) {
+      if (reuse && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) return 'Error: sessionId must be a nonempty direct member ID.'
+      if (args.mode === 'call') return 'Error: persistent delegation cannot use call mode.'
+      if (String(args.agent_type ?? '').trim().startsWith('a2a:')) return 'Error: remote A2A does not support persistent delegation.'
+      const fields = new Set(['task', 'review', 'mode', ...(reuse ? ['sessionId']
+        : ['persistent', 'title', 'description', 'agent_type', 'workspace', 'model', 'effort', 'workRoot'])])
+      const unsupported = Object.keys(args).filter(key => !fields.has(key))
+      if (unsupported.length) return `Error: ${reuse ? 'member reuse' : 'persistent delegation'} does not accept ${unsupported.join(', ')}.`
+      if (!reuse && (typeof args.title !== 'string' || !args.title.trim())) return 'Error: title is required for a new persistent member.'
+    }
     const description = args.description
     if (description !== undefined && typeof description !== 'string') return 'Error: description must be a string.'
     if (args.mode !== 'call' && description !== undefined && description.length > 4000) return 'Error: task description must be at most 4000 characters.'
@@ -129,7 +144,7 @@ export class SubagentTool implements Tool {
     if (args.mode !== undefined && !isExecutionMode(args.mode)) return 'Error: mode must be task or call.'
     if (args.mode === 'call') {
       const validation = callArgumentsSchema.safeParse(args)
-      if (!validation.success) return `Error: invalid arguments for "subagent": ${validation.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`
+      if (!validation.success) return `Error: invalid arguments for "delegate": ${validation.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`
     }
     if (args.mode === 'call' && (Object.hasOwn(args, 'model') || Object.hasOwn(args, 'effort'))) {
       return 'Error: call mode cannot specify model or effort; it always inherits caller inference settings.'
@@ -143,17 +158,17 @@ export class SubagentTool implements Tool {
     if (args.mode === undefined && !allowedModes.includes('task')) {
       return 'Error: asynchronous delegation is not allowed in this scope. Use call if available.'
     }
-    // Existing callers may supply description instead of title; the new schema requires title.
+    // Existing callers may supply description instead of title; reuse keeps the existing title.
     const display = args.title ?? description?.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 120)
-    if (args.mode !== 'call' && display === undefined) return 'Error: title is required.'
-    const title = args.mode === 'call' ? undefined : parseSessionName(display)
+    if (args.mode !== 'call' && !reuse && display === undefined) return 'Error: title is required.'
+    const title = args.mode === 'call' || reuse ? undefined : parseSessionName(display)
     if (args.prompt_revision !== undefined && args.sub_revision !== undefined) throw new Error('Choose prompt_revision or sub_revision, not both.')
     if (typeof args.agent_type === 'string' && args.agent_type.startsWith('a2a:')) {
       if (args.prompt_revision !== undefined || args.sub_revision !== undefined) throw new Error('Remote A2A does not support local prompt drafts.')
       if (this.sessions.alignment?.required(ctx.sessionId)) throw new Error('Remote A2A execution does not enforce local Work bindings; managed delegation is unavailable.')
       if (!this.remote) throw new Error('A2A is not configured in this Project.')
       if (args.mode !== undefined && args.mode !== 'task') throw new Error('Remote agents support asynchronous task mode only.')
-      if (Object.keys(args).some(key => !['agent_type', 'task', 'title', 'description', 'mode'].includes(key))) {
+      if (Object.keys(args).some(key => !['agent_type', 'task', 'title', 'description', 'mode', 'persistent'].includes(key))) {
         throw new Error('Remote delegation accepts only agent_type, task, title, optional description and legacy task mode; local work context, report_to and preload_tools are not forwarded.')
       }
       if (typeof args.task !== 'string' || !args.task.trim()) throw new Error('Remote delegation requires task text.')
@@ -178,6 +193,10 @@ export class SubagentTool implements Tool {
     const initiativeId = parseWorkRoot(args.workRoot) ?? parentState?.initiativeId
     if (initiativeId) this.sessions.assertInitiativeAccess(initiativeId)
     const inheritedRole = parentState?.agentType ?? 'general'
+    if (team && !reuse) {
+      const parentRole = this.agentTypes.resolve(inheritedRole)
+      if (!parentRole || !isToolAllowed(parentRole, 'session_create')) return 'Error: this role cannot create persistent members.'
+    }
     const ordinary = !parentState?.channelBoundary && !parentState?.automation && !ctx.channelAddress && !channelAddressFromSessionId(ctx.sessionId)
       && !this.sessions.isManagedConversation?.(ctx.sessionId)
     const resolveSelection = (name: string) => {
@@ -217,6 +236,7 @@ export class SubagentTool implements Tool {
     if (parsedReview && !parsedReview.success) return reviewError(parsedReview.error)
     const review = parsedReview?.success ? parsedReview.data : undefined
     if (review?.mode === 'parent' && review.agent_type !== undefined) return 'Error: parent review does not accept agent_type.'
+    if (team && review?.mode !== 'parent') return 'Error: persistent delegation supports parent review only.'
     const reviewerType = review?.mode === 'agent' ? resolveSelection(review.agent_type ?? 'verify') : undefined
     if (reviewerType) {
       const reviewer = this.agentTypes.resolve(reviewerType)
@@ -226,7 +246,8 @@ export class SubagentTool implements Tool {
     const task = typeof args.task === 'string' ? args.task.trim() : ''
     if (!task) return `Error: task is required for mode="${mode}".`
     if (reportTo !== undefined && !/^[^:]+:.+$/.test(reportTo)) return 'Error: report_to must be a session ID in channel:chatId format.'
-    const nativeTool = !ctx.scriptInvocation && (ctx.toolCallName === 'subagent' || (mode === 'call' && ctx.toolCallName === 'call'))
+    const nativeTool = !ctx.scriptInvocation && (ctx.toolCallName === 'delegate' || ctx.toolCallName === 'subagent'
+      || (mode === 'call' && ctx.toolCallName === 'call'))
     const executionKey = ctx.toolCallId && nativeTool
       ? `${ctx.physicalSessionId}:${ctx.messageId}:${ctx.toolCallId}` : crypto.randomUUID()
     return this.sessions.executeOnce(executionKey, async () => {
@@ -269,10 +290,6 @@ export class SubagentTool implements Tool {
     }
 
     const workPolicy = this.sessions.alignment?.prepareDelegation(ctx.sessionId, work, mode)
-    console.info(`[subagent] Spawning ${typeName} subagent: ${(title ?? description ?? task).slice(0, 100)}`)
-
-    const sessionId = `virtual:${typeName}-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
-
     const parentSessionId = ctx.sessionId
 
     // Resolve optional explicit workspace binding for the child
@@ -296,6 +313,21 @@ export class SubagentTool implements Tool {
         ? targetFolder.workdir
         : localFolderWorkdirRef(targetFolder.id)
     }
+
+    if (team) {
+      const receipt = await this.sessions.delegateTeam(ctx, {
+        task, review, executionKey, parentToolCallId: nativeTool ? ctx.toolCallId : undefined,
+        ...(reuse ? { sessionId: args.sessionId } : {
+          title, description, agentType: typeName, config: inference, workdir: targetWorkdir, folderId: targetFolderId, initiativeId,
+        }),
+      })
+      if (args.workspace !== undefined && targetFolderId) await this.sessions.recordTouchedFolder(ctx.sessionId, targetFolderId)
+      return JSON.stringify(receipt)
+    }
+
+    console.info(`[subagent] Spawning ${typeName} subagent: ${(title ?? description ?? task).slice(0, 100)}`)
+
+    const sessionId = `virtual:${typeName}-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
 
     // 2. Resolve parent lineage and create session prototype.
     const parentPhysicalId = parentState ? physicalSessionId(parentState) : undefined
@@ -345,10 +377,10 @@ export class SubagentTool implements Tool {
     const child = this.sessions.getSessionState(sessionId)
     return JSON.stringify({
       ...inferenceReceipt(this.sessions, child),
-      sessionId, executionId: mode === 'task' ? sessionId : undefined, mode, agentType: typeName, promptVersion: child?.promptVersion, ...(agentType.source === 'builtin' && agentType.name === 'sub' ? { subRevision: promptDraft?.revision ?? subDraft?.revision ?? 'builtin' } : {}),
+      sessionId, taskId: sessionId, executionId: sessionId, mode, agentType: typeName, promptVersion: child?.promptVersion, ...(agentType.source === 'builtin' && agentType.name === 'sub' ? { subRevision: promptDraft?.revision ?? subDraft?.revision ?? 'builtin' } : {}),
       promptRevision: promptDraft?.revision ?? subDraft?.revision,
       status: task ? 'running' : 'pending',
-      message: 'Task started. Correct this assignment with message(sessionId, content); it applies at the next safe step. Do not take over its files until completion or confirmed cancellation. Review workflow is automatic. Parent review receives a review request and uses task(action=review) with the fixed revision; agent review needs no parent orchestration. Only PASS reports success; failures escalate.',
+      message: 'Task started. Correct this assignment with message(sessionId, content); it applies at the next safe step. Do not take over its files until completion or confirmed cancellation. Review workflow is automatic. Parent review receives a review request and uses task(action=review,taskId,revision) with the fixed revision; agent review needs no parent orchestration. Only PASS reports success; failures escalate.',
     })
     })
   }

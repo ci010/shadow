@@ -56,6 +56,7 @@ export interface TopicSummary {
   folderId?: string
   workRoot?: string
   createdBySessionId?: string
+  teamParentSessionId?: string
   status: string
   completed: boolean
   lastActivityAt?: string
@@ -87,6 +88,7 @@ function topicSummary(projectId: string, state: SessionState, firstMessage?: str
     folderId: state.folderId,
     workRoot: state.initiativeId,
     createdBySessionId: state.createdBySessionId,
+    teamParentSessionId: state.teamParentSessionId,
     completed: state.completed ?? false,
     status: state.completed ? 'completed' : state.recovery ? 'needs_attention' : state.executionStatus ?? 'idle',
     lastActivityAt: state.lastActivityAt,

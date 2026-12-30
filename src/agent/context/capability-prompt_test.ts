@@ -45,9 +45,9 @@ test('V2 specialist prompts retain role policy and honor actual mode and tool ce
   const roles = await getBuiltinAgentTypes()
   assert.equal(roles.some(role => role.name === 'research'), false)
   const expected = {
-    sub: { defaultMode: 'session', blockedTools: ['cron'] },
-    verify: { defaultMode: 'task', allowedTools: ['workspace_use', 'read', 'search', 'exec', 'ask', 'reply', 'work', 'task'], soul: false },
-    explore: { defaultMode: 'session', allowedTools: ['workspace_use', 'read', 'search', 'exec', 'ask', 'reply', 'work'] },
+    sub: { defaultMode: 'session', blockedTools: ['cron', 'session_create', 'workspace_use'] },
+    verify: { defaultMode: 'task', allowedTools: ['read', 'search', 'exec', 'ask', 'reply', 'work', 'task'], soul: false },
+    explore: { defaultMode: 'session', allowedTools: ['read', 'search', 'exec', 'ask', 'reply', 'work'] },
   }
   for (const [name, baseline] of Object.entries(expected)) {
     const agent = roles.find(role => role.name === name)!

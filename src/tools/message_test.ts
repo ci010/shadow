@@ -260,6 +260,24 @@ test('task target admission guard blocks delivery and outbound projection', asyn
   assert.equal(projections, 0)
 })
 
+test('team targeting applies before message admission and directed event changes', async () => {
+  const bus = new Bus()
+  const deny = (source: string, target: string) => {
+    assert.equal(source, 'web:source')
+    assert.equal(target, 'web:peer')
+    return false
+  }
+  const deliver = async () => assert.fail('unexpected delivery')
+  const message = new MessageTool(bus, () => true, () => undefined, () => [], deliver, deny)
+  for (const delivery of ['queue', 'silent', 'next-step']) {
+    assert.match(await message.execute({ sessionId: 'web:peer', content: 'hello', delivery }, context()), /direct manager/)
+  }
+  const events = new EventSubscribeTool(new EventService('.', bus, deliver), deny)
+  for (const action of ['emit', 'subscribe', 'register_source']) {
+    await assert.rejects(events.execute({ action, event: 'custom', target_session: 'web:peer' }, context()), /direct manager/)
+  }
+})
+
 test('event tool awaits directed acceptance and preserves session causality', async () => {
   let observed: SessionInput | undefined
   const gate = Promise.withResolvers<void>()

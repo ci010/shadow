@@ -10,6 +10,6 @@ For authorized text changes, read the relevant lines first and use `write` for o
 Use `exec` for focused validation or transformations that actually require scripting. Inspect the resulting scope and report failures.
 <!-- /capability -->
 
-<!-- capability:subagent;session,task -->
+<!-- capability:delegate;session,task -->
 Do small, coherent assignments directly. Delegate only a bounded independent result. Give each assignment an outcome, necessary context and sources, explicit scope, constraints, expected evidence and a stop condition. Stabilize shared interfaces before parallel edits. Do not select a mode solely from the role name. Read `v:skills/orchestration` only to design or restructure complex parallel work; ordinary task/call delegation needs no preliminary skill.
 <!-- /capability -->

@@ -11,7 +11,7 @@ export class CancelTool implements Tool {
   readonly supportsLayerFSWorkdir = true
   readonly supportsRemoteWorkdir = true
   readonly workAdmission = () => 'cleanup' as const
-  readonly description = 'Cancel one owned execution from v:bg, exec, or subagent. Waits for local work to stop; remote cancellation reports the remote state. Does not delete conversations or roll back side effects.'
+  readonly description = 'Cancel one owned execution from v:bg, exec, or delegate (team taskId, not member sessionId). Waits for local work to stop; remote cancellation reports the remote state. Does not delete conversations or roll back side effects.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: { executionId: { type: 'string', description: 'Execution ID from v:bg: bg:... background work, local task/call ID, or remote:.../executions/...; not a conversation ID.' } },
@@ -20,7 +20,7 @@ export class CancelTool implements Tool {
   }
 
   constructor(
-    private readonly sessions: Pick<SessionManager, 'getSessionState' | 'getDelegationOwner' | 'assertFolderAccess' | 'getActiveSession'> & Partial<Pick<SessionManager, 'readSessionState' | 'assertHistoricalFolderAccess'>>,
+    private readonly sessions: Pick<SessionManager, 'getSessionState' | 'getDelegationOwner' | 'assertFolderAccess' | 'getActiveSession'> & Partial<Pick<SessionManager, 'readSessionState' | 'assertHistoricalFolderAccess' | 'cancelTeamTask'>>,
     private readonly remote?: Pick<A2aSessions, 'cancel'>,
     private readonly background?: Pick<BackgroundTaskManager, 'cancelTask'>,
   ) {}
@@ -37,6 +37,9 @@ export class CancelTool implements Tool {
       return this.remote.cancel(args.executionId, context)
     }
     const executionId = args.executionId
+    if (executionId.startsWith('team:') && this.sessions.cancelTeamTask) {
+      return JSON.stringify({ executionId, status: await this.sessions.cancelTeamTask(context, executionId) })
+    }
     if (executionId.startsWith('bg:')) {
       assertExecutionActor(this.sessions, context)
       if (!this.background) throw new Error('Background executions are unavailable.')

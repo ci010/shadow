@@ -13,7 +13,6 @@ import type { SessionState, SessionStore } from './session-store.ts'
 import type { SessionInput } from './input.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
-import { SessionCreateTool } from '../tools/session.ts'
 import { SearchTool } from '../tools/search.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -191,13 +190,12 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       nodeId: 'remote', workdirId: 'opaque', get executor(): never { throw new Error('Must not access remote executor') },
     } }
     assert.match(await search.execute({ handler: 'grep', path: 'v:sessions', query: 'MCP' }, remoteContext), /\/brief/)
-    const tool = new SessionCreateTool(service)
     const describedPath = join(folderPath, 'described-folder')
     await mkdir(describedPath)
     const registered = await service.registerFolder(describedPath, context.signal, 'Tool registration metadata')
     assert.equal(registered.folder.description, 'Tool registration metadata')
     await assert.rejects(service.registerFolder(describedPath, context.signal, 42 as never), /description must be a string/)
-    await assert.rejects(tool.execute({ topic: 'x', goal: 'y', scope: 'z', projectId: 'other' }, context))
+    await assert.rejects(service.create({ topic: 'x', goal: 'y', scope: 'z', projectId: 'other' }, context.sessionId))
 
     const app = new Hono()
     topicsPlugin(service, req => req.headers.get('authorization') === 'fixture')(app)
@@ -236,16 +234,15 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     t.after(() => bus.stopAll())
     const base = new Tools(home)
     base.register(new SearchTool(home, undefined, vfs))
-    base.register(new SessionCreateTool(service))
     base.register(new MessageTool(bus, () => true, () => undefined, () => [], sessions.deliver,
       (from, to) => states.has(from) && states.has(to)))
-    const adminTools = new SessionTools(base, home, ['search', 'session_create', 'message'])
+    const adminTools = new SessionTools(base, home, ['search', 'message'])
     let turn = 0
     let routedSessionId = ''
     const provider: LLMProvider = {
       name: 'synthetic', listModels: () => ['synthetic'],
       async chat(messages, definitions) {
-        assert(!definitions.some(tool => ['invoke_tool', 'exec', 'write', 'subagent'].includes(tool.function.name)))
+        assert(!definitions.some(tool => ['invoke_tool', 'exec', 'write', 'delegate', 'session_create'].includes(tool.function.name)))
         turn++
         const lastResult = messages.filter(message => message.role === 'tool').at(-1)
         if (turn === 1) return {
@@ -255,16 +252,9 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         assert(lastResult)
         if (turn === 2) {
           assert.equal(String(lastResult.content), 'No matches found')
-          return {
-            content: '', finishReason: 'tool_calls',
-            toolCalls: [{ id: 'create-topic', name: 'session_create', arguments: {
-              topic: 'LLM routing', focus: 'Routing investigation',
-              folderId: folder.id, initialMessage: 'Investigate the routing contract and report here.',
-            } }],
-          }
-        }
-        if (turn === 3) {
-          const receipt = JSON.parse(String(lastResult.content))
+          const receipt = await service.create({ topic: 'LLM routing', focus: 'Routing investigation',
+            folderId: folder.id, initialMessage: 'Investigate the routing contract and report here.',
+          }, 'web:chat-admin')
           routedSessionId = receipt.sessionId
           assert.equal(receipt.initialMessageStatus, 'accepted')
           assert.equal(states.get(routedSessionId)?.parentSessionId, null)
@@ -284,12 +274,12 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     const loop = new WebContractSession(home, adminState.sessionId, adminState, [], provider, adminTools, bus, store)
     await store.createSessionLog(loop.physicalSessionId, [])
     assert.equal(await loop.run({ ...context, tools: adminTools, physicalSessionId: loop.physicalSessionId }), `Continue in ${routedSessionId}`)
-    assert.equal(turn, 4)
+    assert.equal(turn, 3)
     assert.equal(deliveries.filter(delivery => delivery.sessionId === routedSessionId).length, 2)
     const records = []
     for await (const record of store.readSessionLog(loop.physicalSessionId)) records.push(record)
     assert.match(JSON.stringify(records), /find-topic/)
-    assert.match(JSON.stringify(records), /create-topic/)
+    assert.doesNotMatch(JSON.stringify(records), /session_create/)
     assert.match(JSON.stringify(records), /context-message/)
     assert.match(JSON.stringify(records), /admission only/)
     adminTools.resetDynamic()
@@ -327,7 +317,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
   })
 }
 
-test('session tool resolves Project selectors across nodes without fallback and pins exact retries', async () => {
+test('TopicService resolves Project selectors across nodes without fallback and pins exact retries', async () => {
   const local: FolderRecord = { id: randomUUID(), name: 'Code', path: '/synthetic/local', createdAt: new Date().toISOString() }
   const remote: FolderRecord = {
     id: randomUUID(), name: 'Remote App', path: '/opaque/not-on-main', createdAt: local.createdAt, kind: 'remote',
@@ -376,13 +366,12 @@ test('session tool resolves Project selectors across nodes without fallback and 
     },
   }
   const service = new TopicService(options)
-  const tool = new SessionCreateTool(service)
   const context = {
     projectId: 'p', sessionId: 'web:actor', signal: new AbortController().signal,
     remoteWorkdir: { nodeId: 'caller-node', workdirId: 'caller-cap' },
   } as ExecutionContext
   const create = async (folderId?: string) => {
-    const result = JSON.parse(await tool.execute({ topic: 'Selector', ...(folderId ? { folderId } : {}) }, context))
+    const result = await service.create({ topic: 'Selector', ...(folderId ? { folderId } : {}) }, context.sessionId)
     return states.get(result.sessionId)!
   }
   for (const selector of ['code', folderIdentifier(local.id, local.name), local.id]) {
@@ -435,6 +424,6 @@ test('session tool resolves Project selectors across nodes without fallback and 
   assert.deepEqual({ builds, lookups }, beforeRetry)
   assert.equal(deliveries, 1)
   await assert.rejects(restarted.create({ ...request, folderId: otherRemote.id }, 'web:actor'), /requestId/)
-  await assert.rejects(tool.execute({ action: 'create', topic: 'No node override', folderId: local.id, nodeId: 'child-b' }, context))
+  await assert.rejects(service.create({ action: 'create', topic: 'No node override', folderId: local.id, nodeId: 'child-b' }, context.sessionId))
   assert.equal(builds, beforeRetry.builds)
 })

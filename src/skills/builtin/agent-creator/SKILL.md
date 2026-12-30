@@ -1,6 +1,6 @@
 ---
 name: agent-creator
-description: "Create custom agent types by writing AGENT.md files under workspace/agents/. Use when a user wants to define a new specialized subagent type."
+description: "Create custom agent types by writing AGENT.md files under workspace/agents/. Use when a user wants to define a new specialized worker role."
 metadata:
   category: meta
 ---
@@ -16,7 +16,7 @@ Custom agent types are defined as `AGENT.md` files placed in `workspace/agents/<
 name: my-agent
 description: One-line description shown in agent type listings
 allowedTools: [read, search, exec]    # Whitelist (takes precedence over blockedTools)
-blockedTools: [subagent]              # Blacklist (ignored if allowedTools is set)
+blockedTools: [delegate, call]              # Blacklist (ignored if allowedTools is set)
 defaultMode: session                  # session | task | call; callers may override
 skills: true                          # Load skills context into system prompt (default: true)
 soul: true                            # Load SOUL.md, independently of execution mode
@@ -53,7 +53,7 @@ All fields are optional. Minimal AGENT.md can be just a prompt body with no fron
 2. **Restrict tools** — use `allowedTools` to limit the agent to only what it needs. Common sets:
    - Read-only research: `[read, search, exec]`
    - Code editing: `[read, search, exec, write, edit]`
-   - Full capability minus spawning: use `blockedTools: [subagent]`
+   - Full capability minus spawning: use `blockedTools: [delegate, call]`
 3. **System prompt best practices**:
    - Define the agent's role clearly in the first paragraph
    - Specify output format expectations
@@ -67,14 +67,9 @@ All fields are optional. Minimal AGENT.md can be just a prompt body with no fron
    Replace the old field; do not specify both. Set `soul` explicitly when needed.
 
 `defaultMode` is a preference, not permission to bypass the caller's delegation
-scope. Root sessions can create session/task; reusable sub-sessions can create
-task/call; tasks can create only call. Session/task start asynchronously; calls
-block their caller and cannot ask, reply, message, delegate, or schedule deferred
-coordination. Calls return missing decisions as blockers for the caller to handle.
-Sub-sessions and tasks must select mode explicitly. Only a root session may omit
-mode to use an allowed role default; unsupported defaults or modes fail.
-If a task role should be able to use leaf calls, include `subagent` in its tool
-allowlist (or do not block it); the runtime still enforces the permitted mode.
+scope. Sessions may use `delegate` for asynchronous assignments and `call` for
+blocking leaf work, subject to their permissions. Tasks may only use `call`;
+leaf calls cannot delegate. Grant `call` explicitly for leaf access.
 
 ## Example: Research Agent
 

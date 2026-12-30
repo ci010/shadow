@@ -10,6 +10,7 @@ import { decisionEvidenceSchema } from './decision-brief.ts'
 import type { SessionState } from './session-store.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { Tool as TypedTool, ToolResult } from '../tools/tool.ts'
+import { allowsTeamMessage } from './team-message.ts'
 import { delegationOwner } from './execution-scope.ts'
 import { type WorkPolicy, type WorkBinding } from './work-policy.ts'
 import { workReportFields, workKindSchema, workSummarySchema, workArtifactsSchema, workDecisionContextSchema, type WorkDecisionContext } from '../initiatives/work-notes.ts'
@@ -170,6 +171,9 @@ export class WorkAlignment implements WorkToolGuard {
   async deliverAssignment(manager: string, assignee: string, reference: { key: string; assignmentRevision: number }, input: import('./input.ts').SessionMessageInput, deliver: import('./input.ts').DeliverInput): Promise<import('./input.ts').DeliveryReceipt> {
     this.requireSession(manager)
     this.requireSession(assignee)
+    if (!allowsTeamMessage(this.deps.state(manager), this.deps.state(assignee))) {
+      throw new WorkConflict('Work assignment does not grant cross-team message authority.')
+    }
     if (input.source.kind !== 'session' || input.source.sessionId !== manager) throw new WorkConflict('Assignment input must originate from its manager.')
     const fingerprint = requestHash({ content: input.content, media: input.media, policy: input.policy, manager, assignee,
       coordination: input.source.coordination, workStamps: input.source.workStamps })

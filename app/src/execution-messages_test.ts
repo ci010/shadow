@@ -13,6 +13,17 @@ const result = (id: string, sessionId: string, mode = 'task', extra = {}): ToolA
   event: 'tool_result', toolCallId: id, content: JSON.stringify({ sessionId, mode, status: 'running', ...extra }),
 })
 
+test('delegate renders task receipts like historical subagent calls, but not durable sessions', () => {
+  const delegate = (args: Record<string, unknown>) => ({ ...call('a'), toolCall: { name: 'delegate', arguments: args } })
+  const task = inlineExecutionMessages([delegate({ task: 'Work' }), result('a', 'worker')], [], 'root', {}, true)
+  assert.equal(task.entries.get(0)?.mode, 'task')
+  for (const args of [{ persistent: true }, { sessionId: 'member' }]) {
+    const member = inlineExecutionMessages([delegate(args)], [], 'root', {}, true)
+    assert.equal(member.entries.size, 0)
+    assert.equal(member.excluded.size, 0)
+  }
+})
+
 const nativeCall = (id: string, args: Record<string, unknown> = { defer: true, task: 'Research' }): ToolActivityMessage => ({
   ...call(id), toolCall: { name: 'call', arguments: args },
 })

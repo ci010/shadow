@@ -22,6 +22,8 @@ import { parseTaskRecord, type TaskRecord } from './task-record.ts'
 import { validateFreshAutomationState } from './fresh-automation-state.ts'
 import { AutomationPublishTool, cronAttention } from '../tools/automation-publish.ts'
 import { createHash } from 'node:crypto'
+import { TeamDelegations } from './team.ts'
+import { allowsTeamMessage } from './team-message.ts'
 import { retirementReceiptSchema, type RetirementReceipt } from './retirement-contract.ts'
 import { trace } from '@opentelemetry/api'
 import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
@@ -307,6 +309,31 @@ export class SessionManager {
   private sessionStates: Record<string, SessionState> = {}
   private readonly sleepInactivityMs: number
   private readonly executionAdmissions = new Map<string, Promise<string>>()
+  private readonly teamDesk = new TeamDelegations({
+    states: () => Object.values(this.sessionStates),
+    physical: state => SessionManager.currentPhysicalId(state),
+    save: async state => {
+      if (this.sessionStates[state.sessionId] !== state || this.deleting.has(state.sessionId)) throw new Error('Team conversation changed')
+      await this.saveState(state.sessionId, state)
+    },
+    send: async (id, input) => {
+      const result = await this.deliver(id, input)
+      if (result.status !== 'accepted' || result.inputId !== input.id) throw new Error('Team delegation was not admitted')
+    },
+    cancel: async (id, inputId) => {
+      const session = this.sessions[id]
+      if (!(session instanceof Session)) throw new Error('No active member execution')
+      await session.cancelDelegation(inputId)
+    },
+    notify: async (task, kind, content) => {
+      await this.deps.events.emit({
+        id: `team-review:${task.taskId}:${task.revision}:${kind}`, type: kind === 'review' ? 'subagent-review-requested' : 'subagent-failed',
+        source: 'subagent', targetSessionId: task.creatorSessionId, senderName: 'Team member', content,
+        origin: { sessionId: task.workerSessionId, inputId: task.inputId!, source: { kind: 'session', sessionId: task.workerSessionId } },
+        meta: { kind: 'subagent', sourceSessionId: task.workerSessionId, mode: 'task', executionStatus: kind === 'review' ? 'pending' : 'failed', revision: task.revision, taskStatus: task.status },
+      })
+    },
+  })
   private readonly reporting = new Map<string, Promise<void>>()
   private readonly completionEvents = new Map<string, { sourceId: string; targetId: string }>()
   private readonly deleting = new Set<string>()
@@ -484,6 +511,7 @@ export class SessionManager {
     const state = this.sessionStates[sessionId]
     if (!state) throw new Error('Delegation requires an existing owner session.')
     if (state.mode === 'call') this.blockCall(sessionId, 'Leaf calls cannot create subagents.')
+    if (mode === 'task' && state.team?.active?.status === 'working') throw new Error('Use call during an active team delegation; asynchronous tasks cannot outlive this assignment.')
     if (state.mode === 'task' && ['completed', 'failed', 'cancelled'].includes(state.executionStatus ?? '')) {
       throw new Error('A terminal task cannot create more work.')
     }
@@ -498,7 +526,7 @@ export class SessionManager {
     while (current) {
       if (seen.has(current) || seen.size >= 32) throw new Error('Cyclic or excessively deep delegation lineage.')
       seen.add(current)
-      current = delegationOwner(this.sessionStates[current])
+      current = this.sessionStates[current]?.teamParentSessionId ?? delegationOwner(this.sessionStates[current])
     }
   }
 
@@ -661,7 +689,7 @@ export class SessionManager {
       })
     }
     return JSON.stringify({
-      sessionId, executionId: state.executionId, mode: state.mode,
+      sessionId, taskId: state.executionId ?? sessionId, executionId: state.executionId, mode: state.mode,
       ...inferenceReceipt(this, state),
       status: state.executionStatus,
       promptVersion: state.promptVersion, subRevision: state.subDraft?.revision, promptRevision: state.promptDraft?.revision ?? state.subDraft?.revision,
@@ -713,6 +741,62 @@ export class SessionManager {
       policy: 'queue', content: task,
     }
     return this.deliver(sessionId, initialInput)
+  }
+
+  private assertTeamAccess(actorId: string, taskId: string) {
+    if (this.stopped || !this.sessionStates[actorId] || this.deleting.has(actorId)) throw new Error('Coordinator unavailable')
+    const entry = this.teamDesk.require(actorId, taskId)
+    this.assertFolderAccess(actorId)
+    this.assertFolderAccess(entry.state.sessionId)
+    return entry
+  }
+
+  async cancelTeamTask(context: ExecutionContext, taskId: string) {
+    if (this.projectId && context.projectId !== this.projectId) throw new Error('Team belongs to another Project')
+    this.assertTeamAccess(context.sessionId, taskId)
+    return this.teamDesk.cancel(context.sessionId, taskId)
+  }
+
+  async delegateTeam(context: ExecutionContext, args: Record<string, unknown>) {
+    const owner = context.sessionId
+    const origin = this.sessionStates[owner]
+    context.signal.throwIfAborted()
+    this.assertCanCreateChild(owner, 'task')
+    if (!this.projectId || context.projectId !== this.projectId || !isOwnerSession(origin, this.projectId) || origin.automaticWork
+      || origin.channelBoundary || this.isManagedConversation(owner) || origin.retirement || this.stopped) throw new Error('Team delegation requires a durable private Web coordinator in this Project')
+    const role = this.resolveAgentTypeTools(origin.agentType)
+    if (!isToolAllowed(role, 'task') || !isToolAllowed(role, 'message')) throw new Error('Coordinator must be allowed to message and review its members')
+    if (typeof args.task !== 'string' || !args.task.trim() || typeof args.executionKey !== 'string' || !args.executionKey) throw new Error('Delegation requires a task and execution key')
+    const taskId = `team:${createHash('sha256').update(JSON.stringify([owner, args.executionKey])).digest('hex')}`
+    const prior = this.teamDesk.find(owner, taskId)
+    const receipt = (sessionId: string) => ({ sessionId, taskId, executionId: taskId, persistent: true })
+    if (prior) return receipt(prior.state.sessionId)
+    const review = args.review as { mode?: string; max_rounds?: number; criteria?: string } | undefined
+    const rounds = review?.max_rounds ?? 3
+    if ((review?.mode && review.mode !== 'parent') || !Number.isSafeInteger(rounds) || rounds < 1 || rounds > 10) throw new Error('Team delegation requires coordinator review')
+    let sessionId: string
+    if (typeof args.sessionId === 'string') sessionId = args.sessionId
+    else {
+      if (!isToolAllowed(role, 'session_create')) throw new Error('Role cannot create persistent members')
+      if (typeof args.title !== 'string' || !args.title.trim() || typeof args.agentType !== 'string') throw new Error('Persistent member requires a title and role')
+      const agent = this.deps.agentTypes.resolve(args.agentType)
+      if (!agent || agent.defaultMode !== 'session' || agent.blockedTools?.includes('report')) throw new Error('Choose a durable member role that can report')
+      sessionId = `web:chat-${crypto.randomUUID()}`
+      await this.buildSession(sessionId, undefined, {
+        mode: 'session', topic: args.title, createdBySessionId: owner, teamParentSessionId: owner,
+        agentType: args.agentType, config: args.config as SessionConfig | undefined,
+        folderId: args.folderId as string | undefined, workdir: args.workdir as WorkdirRefV2 | undefined,
+        initiativeId: args.initiativeId as string | undefined,
+      })
+    }
+    const state = this.sessionStates[sessionId]
+    if (!state || state.teamParentSessionId !== owner || state.mode !== 'session' || state.retirement || this.deleting.has(sessionId)
+      || state.projectId !== this.projectId || !this.canSendSessionMessage(owner, sessionId)) throw new Error('Target must be your direct, active team member')
+    this.assertHistoryWritable(sessionId)
+    this.assertFolderAccess(sessionId)
+    context.signal.throwIfAborted()
+    await this.teamDesk.enqueue(state, taskId, args.task, rounds, review?.criteria ?? '')
+    return receipt(sessionId)
   }
 
   /** Derive the current physical session ID from state. */
@@ -882,6 +966,7 @@ export class SessionManager {
     sessionId = this.resolveSessionIdentity(sessionId)
     if (this.deps.projectId && !this.sessionStates[sessionId]) return false
     const state = this.sessionStates[sessionId]
+    if (sourceId && !allowsTeamMessage(this.sessionStates[sourceId], state)) return false
     if (state?.mode === 'task') return !!sourceId && delegationOwner(state) === sourceId
       && state.executionStatus === 'running' && this.sessions[sessionId]?.accepting === true
     return !this.isEphemeralSession(sessionId)
@@ -912,7 +997,7 @@ export class SessionManager {
       // Migration replaces these fields, never mutates nested values. Do not
       // serialize unrelated prompt drafts, working context or task payloads.
       const migrationFields = (s: SessionState) => [s.automaticWork, s.automation, s.automationVersion,
-        s.projectId, s.mode, s.workdir, s.createdBySessionId, s.parentSessionId, s.reportTo, s.executionStatus, s.executionId]
+        s.projectId, s.mode, s.workdir, s.createdBySessionId, s.teamParentSessionId, s.parentSessionId, s.reportTo, s.executionStatus, s.executionId]
       for (const state of Object.values(this.sessionStates)) {
         const persisted = migrationFields(state)
         if (state.automaticWork) {
@@ -1020,6 +1105,7 @@ export class SessionManager {
       }
     })
     await startup.measure('session-recovery', () => this.recoverIncompleteSessions())
+    for (const state of Object.values(this.sessionStates)) if (state.team?.active) await this.teamDesk.recover(state)
     for (const state of Object.values(this.sessionStates)) if (state.statePersistence && state.automationCallerSettled) await this.finalizeAutomation(state.sessionId)
   }
 
@@ -1041,6 +1127,10 @@ export class SessionManager {
 
   /** Structured verdict only. A reviewer final is not a verdict. */
   async reviewTask(actorId: string, workerId: string, revision: number, outcome: 'pass' | 'changes_requested' | 'blocked', content: string): Promise<TaskRecord> {
+    if (workerId.startsWith('team:')) {
+      this.assertTeamAccess(actorId, workerId)
+      return this.teamDesk.review(actorId, workerId, revision, outcome, content)
+    }
     const result = await this.withStateCreation(workerId, async () => {
       const state = this.sessionStates[workerId]
       const task = state?.task
@@ -1064,6 +1154,12 @@ export class SessionManager {
     const source = input.source
     if (source.kind !== 'event' || source.coalesced || !source.origin || input.media?.length) return false
     const worker = source.origin.sessionId
+    if (source.eventId.startsWith('team-review:') && source.type === 'subagent-review-requested') {
+      const member = this.sessionStates[worker]
+      const active = member?.team?.active
+      return member?.teamParentSessionId !== target || !active || active.status !== 'in_review'
+        || source.eventId !== `team-review:${active.taskId}:${active.revision}:review`
+    }
     const task = this.sessionStates[worker]?.task
     const workflow = task?.workflow
     if (!task || workflow?.mode !== 'parent' || task.creatorSessionId !== target) return false
@@ -1134,7 +1230,7 @@ export class SessionManager {
     if (w.submission?.revision === task.revision) return
     const submission = { revision: task.revision, content: fact.content ?? '', artifactRef: task.submissions.at(-1)!.artifactRef }
     await this.saveReviewTask(state, { ...task, workflow: { ...w, submission } })
-    const prompt = `Review the fixed submission below against the original assignment and acceptance criteria. Do not edit worker artifacts. Use task(action=review, sessionId=${JSON.stringify(state.sessionId)}, revision=${task.revision}, outcome=pass|changes_requested|blocked, content=...) for a structured verdict; natural-language finals are not verdicts.\nOriginal assignment:\n${w.assignment}\nAcceptance criteria:\n${w.criteria}\nIn the verdict content, address each original criterion separately: mark it passed, failed, or not verified, and give the actual evidence or describe the gap. Distinguish independently verified evidence from the worker's claims. Do not return pass if any required criterion failed or was not verified. Do not add acceptance criteria.\nSubmission revision ${task.revision}; artifact: ${submission.artifactRef}\n${submission.content}`
+    const prompt = `Review the fixed submission below against the original assignment and acceptance criteria. Do not edit worker artifacts. Use task(action=review, taskId=${JSON.stringify(state.sessionId)}, revision=${task.revision}, outcome=pass|changes_requested|blocked, content=...) for a structured verdict; natural-language finals are not verdicts.\nOriginal assignment:\n${w.assignment}\nAcceptance criteria:\n${w.criteria}\nIn the verdict content, address each original criterion separately: mark it passed, failed, or not verified, and give the actual evidence or describe the gap. Distinguish independently verified evidence from the worker's claims. Do not return pass if any required criterion failed or was not verified. Do not add acceptance criteria.\nSubmission revision ${task.revision}; artifact: ${submission.artifactRef}\n${submission.content}`
     if (w.mode === 'parent') { await this.emitReviewOutcome(state, 'review', prompt); return }
     const reviewerId = `virtual:review-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
     const owner = this.sessionStates[task.creatorSessionId]
@@ -1147,6 +1243,13 @@ export class SessionManager {
 
   private reportCompletion(fact: SessionTurnFact): Promise<void> {
     const state = this.sessionStates[fact.sessionId]
+    if (state?.team?.active?.inputId === fact.inputId && !this.deleting.has(fact.sessionId)) {
+      const report = this.teamDesk.settle(state, fact)
+      this.reporting.set(fact.sessionId, report)
+      const clear = () => { if (this.reporting.get(fact.sessionId) === report) this.reporting.delete(fact.sessionId) }
+      void report.then(clear, clear)
+      return report
+    }
     if (!state || state.mode !== 'task' || this.deleting.has(fact.sessionId)) return Promise.resolve()
     const reviewOwner = Object.values(this.sessionStates).find(s => s.task?.workflow?.reviewerSessionId === fact.sessionId)
     if (reviewOwner) {
@@ -1224,6 +1327,10 @@ export class SessionManager {
 
   /** Structured acceptance commands. No text message can authorize these transitions. */
   async taskAction(actorSessionId: string, sessionId: string, action: string, expectedVersion?: number, fields: { reviewerSessionId?: string | null; revision?: number; content?: string } = {}): Promise<TaskRecord> {
+    if (sessionId.startsWith('team:')) {
+      if (action !== 'read') throw new Error('Use a new delegation for a settled team task')
+      return this.assertTeamAccess(actorSessionId, sessionId).task
+    }
     let runInput: SessionInput | undefined
     const result = await this.withStateCreation(sessionId, async () => {
       const actor = this.sessionStates[actorSessionId]
@@ -1478,6 +1585,9 @@ export class SessionManager {
         if (sourceSessionId && (!this.sessionStates[sourceSessionId] || !state)) {
           throw new Error('Session input references must belong to this project')
         }
+      }
+      if (input.kind === 'message' && input.source.kind === 'session' && !allowsTeamMessage(this.sessionStates[input.source.sessionId], state)) {
+        throw new Error('Team messages require a direct coordinator relationship')
       }
       const parentQuestion = this.parentQuestions.has(input) && !!sourceSessionId
         && delegationOwner(this.sessionStates[sourceSessionId]) === sessionId
@@ -2273,6 +2383,7 @@ export class SessionManager {
       sessionKind?: 'topic'
       topic?: string
       createdBySessionId?: string
+      teamParentSessionId?: string
       topicRequestHash?: string
       workPolicy?: WorkPolicy
     },
@@ -2298,6 +2409,9 @@ export class SessionManager {
   private async buildSessionWithAccess(...[sessionId, parent, stateFields]: Parameters<SessionManager['buildSession']>): Promise<void> {
     if (parent?.index !== undefined) this.assertHistoryWritable(parent.id)
     const topicFields = parseTopicSessionFields(stateFields ?? {})
+    if (topicFields.teamParentSessionId && (topicFields.teamParentSessionId !== topicFields.createdBySessionId || stateFields?.mode !== 'session' || parent || !this.isOrdinaryWebSession(sessionId))) {
+      throw new Error('Invalid durable team relationship')
+    }
     if (topicFields.createdBySessionId) {
       const creator = this.sessionStates[topicFields.createdBySessionId]
       if (!creator || (this.deps.projectId && creator.projectId !== this.deps.projectId)) {
@@ -2368,6 +2482,9 @@ export class SessionManager {
     const ownerId = mode === 'session' || stateFields?.parentSessionId === null ? undefined
       : stateFields?.parentSessionId ?? (parent?.index === undefined && stateFields !== undefined ? parent?.id : undefined)
     if (ownerId) this.assertCanCreateChild(ownerId, mode)
+    if (ownerId && stateFields?.reportTo && !allowsTeamMessage(this.sessionStates[ownerId], this.sessionStates[stateFields.reportTo])) {
+      throw new Error('A result route does not grant cross-team message authority.')
+    }
     const channelOwner = ownerId ? this.sessionStates[ownerId]?.channelBoundary : undefined
     if (channelOwner && (mode !== 'call' || stateFields?.agentType !== this.sessionStates[ownerId!].agentType)) {
       throw new Error('Channel delegation requires a blocking call with the same approved Agent.')
@@ -2476,10 +2593,12 @@ export class SessionManager {
     }
 
     const settled = Promise.withResolvers<void>()
-    const pending = ownerId ? this.ownedCreations.get(ownerId) ?? new Set<Promise<void>>() : undefined
-    if (ownerId && pending) {
+    const coordinator = state.teamParentSessionId ?? ownerId
+    const pending = coordinator ? this.ownedCreations.get(coordinator) ?? new Set<Promise<void>>() : undefined
+    if (coordinator && pending) {
+      if (this.deleting.has(coordinator)) throw new Error('Delegation owner is being deleted.')
       pending.add(settled.promise)
-      this.ownedCreations.set(ownerId, pending)
+      this.ownedCreations.set(coordinator, pending)
     }
     try {
       await this.ensureSessionDataDirectory(state)
@@ -2513,7 +2632,7 @@ export class SessionManager {
     } finally {
       settled.resolve()
       pending?.delete(settled.promise)
-      if (ownerId && pending?.size === 0) this.ownedCreations.delete(ownerId)
+      if (coordinator && pending?.size === 0) this.ownedCreations.delete(coordinator)
     }
   }
 
@@ -2582,9 +2701,11 @@ export class SessionManager {
     }
 
     // Build message content
-    const content = opts.context
-      ? `${opts.task}\n\nAdditional context:\n${opts.context}`
-      : opts.task
+    const attention = opts.automation?.config?.attention
+    const instructions = opts.context ? `${opts.task}\n\nAdditional context:\n${opts.context}` : opts.task
+    const content = attention?.mode === 'auto'
+      ? `${instructions}\n\nUse report({content, attention:true}) only for results worth flagging; otherwise report without attention.${attention.criteria ? ` Attention criteria: ${attention.criteria}` : ''}`
+      : instructions
 
     const eventId = crypto.randomUUID()
     if (opts.automationBudget) this.automationBudgets.set(sessionId, { ...opts.automationBudget })
@@ -2771,7 +2892,8 @@ export class SessionManager {
       if (expected !== undefined && expected !== JSON.stringify(selfSessionMetadata(state), null, 2)) throw new Error('Session metadata changed during editing. Reread v:sessions/self.json and retry.')
       // Parent-owned task discovery titles adapt to a read-only self topic, never to focus.
       if (state.mode === 'task' && 'topic' in patch && patch.topic !== sessionTopic(state)) throw new Error('Task topic is adapted from its parent-owned title; preserve it unchanged or omit it.')
-      if (state.task && 'completed' in patch && patch.completed !== (state.completed ?? false)) throw new Error('Worker completion is a review submission, not acceptance; return a final response instead')
+      if (state.teamParentSessionId && 'topic' in patch && patch.topic !== sessionTopic(state)) throw new Error('Preserve the team member name; use focus for the current assignment.')
+      if (state.task && 'completed' in patch && patch.completed !== (state.completed ?? false)) throw new Error('Worker completion is a review submission, not acceptance; submit with report instead')
       if (this.deps.projectId && state.projectId !== this.deps.projectId) throw new Error('Session project mismatch')
       if (Object.hasOwn(patch, 'sessionNotes')) {
         if (!canUseSessionNotes(state, this.deps.projectId) || this.isManagedConversation(sessionId)) {
@@ -2991,7 +3113,7 @@ export class SessionManager {
 
   private retirementProtected(state: SessionState): boolean {
     const id = state.sessionId
-    return !!(state.retirement || this.historyConflict(id) || !/^web:chat-/.test(id) || state.channelBoundary
+    return !!(state.teamParentSessionId || state.retirement || this.historyConflict(id) || !/^web:chat-/.test(id) || state.channelBoundary
       || state.automation || state.statePersistence || state.initiativeId
       || state.mode && state.mode !== 'session' || state.recovery
       || ['pending', 'running', 'waiting'].includes(state.executionStatus ?? '')
@@ -3003,7 +3125,7 @@ export class SessionManager {
         (task.status === 'running' || task.status === 'cancelling') &&
         task.sessionId === id)
       || Object.values(this.sessionStates).some(other => other.sessionId !== id &&
-        (other.parent?.id === id || other.parentSessionId === id || other.reportTo === id
+        (other.teamParentSessionId === id || other.parent?.id === id || other.parentSessionId === id || other.reportTo === id
           || other.workspaceRoot === id || other.decisionOwnerSessionId === id))
       || state.workspaceRoot && state.workspaceRoot !== id
       || state.parent || state.parentSessionId || state.reportTo || state.decisionOwnerSessionId)
@@ -3132,6 +3254,8 @@ export class SessionManager {
         await Promise.all(this.ownedCreations.get(id) ?? [])
         const state = await this.readSessionState(id)
         if (state?.statePersistence) throw new Error('Fresh automation history deletion is not supported')
+        if (state?.team?.active || state?.team?.queue.length) throw new Error('Finish or cancel pending team delegations before deleting this member.')
+        if (Object.values(this.sessionStates).some(s => s.teamParentSessionId === id)) throw new Error('Remove the persistent team members before deleting their coordinator.')
         for (const child of await this.historyChildren(id)) await preflight(child.sessionId)
       }
       await preflight(sessionId)
@@ -3340,6 +3464,7 @@ export class SessionManager {
       ...(state.automationReplyTo ? { automationReplyTo: state.automationReplyTo } : {}),
       agentType: state.agentType, mode: state.mode, completed: state.completed, executionStatus: state.executionStatus,
       createdBySessionId: state.createdBySessionId,
+      teamParentSessionId: state.teamParentSessionId,
     })
   }
 
@@ -3373,7 +3498,7 @@ export class SessionManager {
         const mode = cronAttention(state)?.mode
         const automation = state.automation && { ...state.automation }
         if (mode && automation && (failure === 'timeout' || state.executionStatus === 'failed')) {
-          delete automation.attentionAt
+          if (failure === 'timeout' || mode !== 'auto') delete automation.attentionAt
           if (mode === 'always' || mode === 'on-failure') {
             automation.attentionAt = new Date().toISOString()
             if (failure === 'timeout') automation.attentionFailure = failure
@@ -4002,7 +4127,7 @@ export class SessionManager {
   }
 
   listSessions(options?: { activityCandidates?: boolean }): Array<
-    Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId'
+    Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId' | 'teamParentSessionId'
       | 'initiativeId' | 'automation' | 'automationReplyTo' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
   > {
     // All other sessions produce the omitted, inactive default in a sparse
@@ -4028,6 +4153,7 @@ export class SessionManager {
       completed: s.completed,
       executionStatus: s.executionStatus,
       createdBySessionId: s.createdBySessionId,
+      teamParentSessionId: s.teamParentSessionId,
     }))
   }
 
@@ -4772,10 +4898,10 @@ export class SessionManager {
     if (this.automationWorkReaders.has(sessionId) && msg.channel === 'cron' && !conversationPolicy && !this.calls.has(sessionId)) {
       sessionTools.enableAutomationWorkRead()
     }
-    const attention = cronAttention(state)
-    if (attention?.mode === 'auto' && msg.channel === 'cron' && !conversationPolicy && !this.calls.has(sessionId)) {
-      sessionTools.enableAutomationPublish(this.deps.createAutomationPublisher?.(attention.criteria)
-        ?? new AutomationPublishTool(attention.criteria))
+    const reportable = state.teamParentSessionId || state.task?.workflow ||
+      (state.mode === 'task' && msg.channel === 'cron' && state.automation?.config?.source === 'cron' && !limits)
+    if (reportable && !conversationPolicy && !this.calls.has(sessionId)) {
+      sessionTools.enableAutomationPublish(this.deps.createAutomationPublisher?.() ?? new AutomationPublishTool())
     }
     if (automatic) sessionTools.restrictAutomaticWorkTools()
     if (!conversationPolicy) promptCtx.offeredTools = new Set(sessionTools.getDefinitions().map(def => def.function.name))

@@ -1,6 +1,7 @@
 import { parseChannelSource, type ChannelSource } from '../../src/channels/passive-contract.ts'
 import { DiscordChannelNavigationSchema, type DiscordChannelNavigation } from '../../src/channels/discord-navigation.ts'
 import { t } from './i18n.ts'
+import { rootSessionFamilies } from './folder-rail.ts'
 import { conversationIconStage } from './session-activity.ts'
 import type { FolderRecord } from '../../src/folders/contracts.ts'
 import { isReasoningEffort, parseExecutionInference, type ExecutionInference, type ReasoningEffort } from '../../src/agent/llm-config.ts'
@@ -29,6 +30,7 @@ export interface SidebarSession {
   topic?: string
   focus?: string
   createdBySessionId?: string
+  teamParentSessionId?: string
   label: string
   /** Human title shared by sidebar and references; never an identifier fallback. */
   title?: string
@@ -76,31 +78,38 @@ export function sessionNavigationParent(session: SidebarSession | undefined): st
   return session?.mode === 'task' || session?.mode === 'call' ? session.parentSessionId : null
 }
 
-function flattenSessions(sessions: SidebarSession[]): SidebarSession[] {
-  const ids = new Set(sessions.map(s => s.sessionId))
+// Team membership is a sidebar relationship, never execution ownership, fork
+// lineage, or authorization to navigate via the task inspector.
+function flattenSessions(sessions: SidebarSession[], teams = false): SidebarSession[] {
+  const byId = new Map(sessions.map(s => [s.sessionId, s]))
   const children = new Map<string, SidebarSession[]>()
+  const roots: SidebarSession[] = []
   for (const session of sessions) {
-    const parent = sessionNavigationParent(session)
-    if (parent && ids.has(parent)) {
+    const coordinator = teams && session.teamParentSessionId && byId.get(session.teamParentSessionId)
+    const parent = coordinator && session.isDirectChat && session.mode === 'session' && coordinator.isDirectChat
+      && coordinator.projectId === session.projectId && !coordinator.automation && !session.automation
+      ? coordinator.sessionId : sessionNavigationParent(session)
+    if (parent && byId.has(parent)) {
       const siblings = children.get(parent) ?? []
       siblings.push(session)
       children.set(parent, siblings)
-    }
+    } else roots.push(session)
   }
   const visited = new Set<string>()
   const result: SidebarSession[] = []
-  function walk(session: SidebarSession, depth: number) {
-    if (visited.has(session.sessionId)) return
-    visited.add(session.sessionId)
-    result.push({ ...session, depth })
-    for (const child of children.get(session.sessionId) ?? []) walk(child, depth + 1)
+  // Visit real roots first, then break any remaining cycles at a visible row.
+  for (const root of [...roots, ...sessions]) {
+    if (visited.has(root.sessionId)) continue
+    const stack = [{ session: root, depth: 0 }]
+    while (stack.length) {
+      const { session, depth } = stack.pop()!
+      if (visited.has(session.sessionId)) continue
+      visited.add(session.sessionId)
+      result.push({ ...session, depth })
+      const rows = children.get(session.sessionId)
+      if (rows) for (let i = rows.length - 1; i >= 0; i--) stack.push({ session: rows[i]!, depth: depth + 1 })
+    }
   }
-  for (const session of sessions) {
-    const parent = sessionNavigationParent(session)
-    if (!parent || !ids.has(parent)) walk(session, 0)
-  }
-  // A malformed lineage must not hide conversations or recurse forever.
-  for (const session of sessions) walk(session, 0)
   return result
 }
 
@@ -138,6 +147,7 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       || (session.name !== undefined && (typeof session.name !== 'string' || !session.name.trim()))
       || (session.sessionKind !== undefined && session.sessionKind !== 'topic')
       || (session.createdBySessionId !== undefined && typeof session.createdBySessionId !== 'string')
+      || (session.teamParentSessionId !== undefined && (typeof session.teamParentSessionId !== 'string' || !session.teamParentSessionId.trim()))
       || (session.mode !== undefined && session.mode !== 'session' && session.mode !== 'task' && session.mode !== 'call')
       || (session.agentType !== undefined && (typeof session.agentType !== 'string' || !session.agentType))
       || (session.parentSessionId !== undefined && session.parentSessionId !== null && (typeof session.parentSessionId !== 'string' || !session.parentSessionId))
@@ -205,6 +215,8 @@ export function parseSessionGraph(value: unknown, projectId?: string): SidebarSe
       topic,
       focus: session.focus as string | undefined,
       createdBySessionId: session.createdBySessionId as string | undefined,
+      ...(direct && session.mode === 'session' && typeof session.teamParentSessionId === 'string'
+        ? { teamParentSessionId: session.teamParentSessionId } : {}),
       ...(session.attentionEligible !== undefined ? { attentionEligible: session.attentionEligible === true } : {}),
       automation,
       ...(direct && typeof session.automationReplyTo === 'string' && /^cron:\S+$/.test(session.automationReplyTo)
@@ -271,11 +283,11 @@ export const PROJECT_SESSION_LIMIT = 10
 export function recentSidebarSessions(sessions: SidebarSession[], activeSessionId: string, limit = PROJECT_SESSION_LIMIT,
   draftActivity: ReadonlyMap<string, number> = new Map(), orderActivity?: ReadonlyMap<string, number>): SidebarSession[] {
   if (limit <= 0) return []
-  const recent = sortSidebarChats(sessions, new Map(), 'time', draftActivity, orderActivity)
+  const recent = rootSessionFamilies(sortSidebarChats(sessions, new Map(), 'time', draftActivity, orderActivity))
   const visible = recent.slice(0, limit)
-  const active = recent.find(session => session.sessionId === activeSessionId)
+  const active = recent.find(rows => rows.some(session => session.sessionId === activeSessionId))
   if (active && !visible.includes(active)) visible[visible.length - 1] = active
-  return visible
+  return visible.flat()
 }
 
 export function sidebarInventory(sessions: SidebarSession[]) {
@@ -304,20 +316,31 @@ interface SidebarRanking {
 export function sidebarSelection(regular: SidebarSession[], ranking?: SidebarRanking) {
   if (!ranking) return (_active: string) => regular
   const ranked = sortSidebarChats(regular.filter(row => !row.channelAddress), new Map(), 'time', ranking.draftActivity, ranking.orderActivity)
-  const top = ranked.slice(0, PROJECT_SESSION_LIMIT).map(row => row.sessionId)
+  // A family consumes one recent slot. Selecting an older member pins its
+  // entire branch, so the coordinator and its disclosure are always reachable.
+  const rootByMember = new Map<string, string>()
+  const families = rootSessionFamilies(ranked)
+  for (const rows of families) {
+    for (const row of rows) if (row.depth) rootByMember.set(row.sessionId, rows[0]!.sessionId)
+  }
+  const top = families.slice(0, PROJECT_SESSION_LIMIT).map(rows => rows[0]!.sessionId)
+  const rootOf = (id: string) => rootByMember.get(id) ?? id
   const positions = new Map<string, number[]>()
   const bots: number[] = []
   regular.forEach((row, index) => {
     if (row.channelAddress) return bots.push(index)
-    const matches = positions.get(row.sessionId)
+    const id = rootOf(row.sessionId)
+    const matches = positions.get(id)
     if (matches) matches.push(index)
-    else positions.set(row.sessionId, [index])
+    else positions.set(id, [index])
   })
   const select = (ids: string[]) => [...bots, ...[...new Set(ids)].flatMap(id => positions.get(id) ?? [])]
     .sort((a, b) => a - b).map(index => regular[index]!)
   const initial = select(top)
-  return (active: string) => !positions.has(active) || top.includes(active)
-    ? initial : select([...top.slice(0, -1), active])
+  return (active: string) => {
+    const id = rootOf(active)
+    return !positions.has(id) || top.includes(id) ? initial : select([...top.slice(0, -1), id])
+  }
 }
 
 export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSession[], navigation?: SidebarRanking & { activeSessionId: string }) {
@@ -329,30 +352,33 @@ export function groupFolderSessions(folders: FolderRecord[], sessions: SidebarSe
 export function groupVisibleSessions(folders: FolderRecord[], regular: SidebarSession[], automations: ReturnType<typeof sidebarInventory>['automations']) {
   const folderIds = new Set(folders.map(folder => folder.id))
   return {
-    unified: flattenSessions(regular),
+    unified: flattenSessions(regular, true),
     folders: folders.map(folder => ({
       folder,
-      sessions: flattenSessions(regular.filter(session => session.folderId === folder.id)),
+      sessions: flattenSessions(regular.filter(session => session.folderId === folder.id), true),
     })),
-    chats: flattenSessions(regular.filter(session => !session.folderId || !folderIds.has(session.folderId))),
+    chats: flattenSessions(regular.filter(session => !session.folderId || !folderIds.has(session.folderId)), true),
     automations,
   }
 }
 
-export function visibleSessions(sessions: SidebarSession[], collapsed: ReadonlySet<string>): SidebarSession[] {
-  const byId = new Map(sessions.map(session => [session.sessionId, session]))
-  return sessions.filter(session => {
-    // A root chosen while flattening a cycle must remain available to expand it.
-    if (session.depth === 0) return true
-    const visited = new Set([session.sessionId])
-    let parent = sessionNavigationParent(session)
-    while (parent && byId.has(parent) && !visited.has(parent)) {
-      if (collapsed.has(parent)) return false
-      visited.add(parent)
-      parent = sessionNavigationParent(byId.get(parent))
+// Follow displayed preorder, not raw links which may form cycles. Each row
+// represents itself and any hidden descendants for selection/activity rollup.
+export function sidebarBranches(sessions: SidebarSession[], collapsed: ReadonlySet<string>) {
+  let collapsedDepth = Infinity
+  const groups: SidebarSession[][] = []
+  for (const session of sessions) {
+    if (session.depth <= collapsedDepth) {
+      groups.push([])
+      collapsedDepth = collapsed.has(session.sessionId) ? session.depth : Infinity
     }
-    return true
-  })
+    groups.at(-1)!.push(session)
+  }
+  return groups
+}
+
+export function visibleSessions(sessions: SidebarSession[], collapsed: ReadonlySet<string>): SidebarSession[] {
+  return sidebarBranches(sessions, collapsed).map(rows => rows[0]!)
 }
 
 export function suggestCloneDirectory(url: string): string {
@@ -380,7 +406,7 @@ export function sortSidebarChats(sessions: SidebarSession[], folders: ReadonlyMa
   const timestamp = (session: SidebarSession) => {
     return orderActivity?.get(session.sessionId) ?? sidebarChatActivity(session, draftActivity.get(session.sessionId))
   }
-  return [...sessions].sort((a, b) => {
+  const ranked = [...sessions].sort((a, b) => {
     if (sort === 'folder') {
       const folderKey = (session: SidebarSession) => session.folderId ? folders.get(session.folderId) ?? session.folderId : ''
       const folderOrder = folderKey(a).localeCompare(folderKey(b)) || (a.folderId ?? '').localeCompare(b.folderId ?? '')
@@ -388,4 +414,10 @@ export function sortSidebarChats(sessions: SidebarSession[], folders: ReadonlyMa
     }
     return timestamp(b) - timestamp(a) || a.sessionId.localeCompare(b.sessionId)
   })
+  if (!ranked.some(row => row.teamParentSessionId)) return ranked
+  // Sort siblings first, then order each family by its most recent member.
+  const rank = new Map(ranked.map((row, i) => [row.sessionId, i]))
+  return rootSessionFamilies(flattenSessions(ranked, true))
+    .map(rows => ({ rows, rank: rows.reduce((min, row) => Math.min(min, rank.get(row.sessionId)!), Infinity) }))
+    .sort((a, b) => a.rank - b.rank).flatMap(family => family.rows)
 }

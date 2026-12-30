@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { GENERAL_V2_WEB_RESPONSE_GUIDANCE, SESSION_RESPONSE_GUIDANCE } from './response-audience.ts'
 import type { SessionPromptContext, SystemPromptProvider, SystemPromptSection } from './builder.ts'
 import { allowedSubagentModes, executionModeAllowsTool } from '../../sessions/execution-mode.ts'
-import { isToolAllowed } from '../../utils/tool-allow.ts'
+import { isDelegationToolAllowed, isToolAllowed } from '../../utils/tool-allow.ts'
 import { capabilityPrompt } from './capability-prompt.ts'
 import { toolsContract, toolsGuideline } from './tools-guideline.ts'
 import { legacyBehaviorBoundary, renderBehaviorMarkdown, usesBehaviorMarkdown } from './behavior-markdown.ts'
@@ -172,11 +172,11 @@ export function executionContractProvider(): SystemPromptProvider {
 export function executionModeGuideline(ctx: SessionPromptContext): string {
   const mode = ctx.mode ?? ctx.agent.defaultMode
   const cleanBehavior = usesBehaviorMarkdown(ctx)
-  const allows = (name: string) => executionModeAllowsTool(mode, name) && isToolAllowed(ctx.agent, name) &&
+  const allows = (name: string) => executionModeAllowsTool(mode, name) &&
+    (name === 'call' ? isDelegationToolAllowed(ctx.agent, name) : isToolAllowed(ctx.agent, name)) &&
     (!cleanBehavior || !ctx.offeredTools || ctx.offeredTools.has(name))
   const hasDelegationParent = !!ctx.parentSessionId
-  const modes = allows('subagent')
-    ? allowedSubagentModes(mode, hasDelegationParent) : []
+  const modes = allowedSubagentModes(mode, hasDelegationParent).filter(m => allows(m === 'call' ? 'call' : 'delegate'))
   const decision = cleanBehavior
     ? !channelSupportsAsk(ctx.channel, ctx.sessionId) || !allows('ask')
       ? 'This execution cannot open a structured input or decision request.'
@@ -187,7 +187,7 @@ export function executionModeGuideline(ctx: SessionPromptContext): string {
   const hasToolSets = (ctx.agent.toolsets?.length ?? 0) > 0
   const selfMetadataGuidance = cleanBehavior && hasToolSets && allows('read') && allows('write')
     ? (mode === 'task'
-      ? '\n\n`v:sessions/self.json` exposes own metadata; task discovery title and description are parent-owned. Always preserve or omit the parent-owned topic, use focus only for meaningful phase changes, and submit reviewable work by final response. Updating `completed` cannot accept a reviewable submission.'
+      ? '\n\n`v:sessions/self.json` exposes own metadata; task discovery title and description are parent-owned. Always preserve or omit the parent-owned topic, use focus only for meaningful phase changes, and submit reviewable work for review. Updating `completed` cannot accept a reviewable submission.'
       : mode === 'session'
         ? '\n\nBefore substantive work on a new request, write `v:sessions/self.json` directly (no need to read it first on a new session) to set a stable `topic` if unset, a `focus` for the current phase, and `completed: false`. Preserve an existing topic unless the conversation changes direction, and update `focus` only for meaningful phase changes. Acknowledgements and routine notices do not reopen the session.\n\nBefore the final response, set `completed: true` when no further follow-up is needed from this session and keep it false while follow-up is pending. Completion tracks conversation responsibility, not Work acceptance or whether a process is running.'
         : '')
@@ -217,13 +217,19 @@ Intermediate work stays in this call's trace. Do not send a duplicate completion
 Inherited context is a snapshot, not a live conversation; filesystem and other external side
 effects are not rolled back.`
   }
+  const report = ctx.offeredTools?.has('report')
+  const submit = 'Finish by calling `report({content,success?,attention?})` alone and directly instead of a final response. Include the result, evidence and unresolved blockers; set success:false on failure. Only auto-attention automations use attention.'
   if (mode === 'task') {
+    const result = report ? 'Your report' : 'Your final response'
+    const completion = ctx.taskReviewable
+      ? `${result} ends this run and submits a revision for review, not acceptance. The designated reviewer must submit a structured verdict; natural-language finals never accept work. The workflow automatically returns requested changes to the original worker history and reports success only after PASS. report_to grants no review authority. Blocked, failed, interrupted or exhausted review rounds escalate. Writing completed in v:sessions/self.json cannot accept the task. The run result is reported automatically to its configured completion recipient.`
+      : `${result} ends the task and is reported automatically to its configured completion recipient.`
     return `${cleanBehavior ? '## Execution Mode: Task' : '## Execution Contract: Task'}
 
 Complete this one-time task in your own context; make routine decisions yourself.
 Do not create/manage durable sessions or register folders.
-${decision} ${ctx.taskReviewable ? 'Your final response ends this run and submits a revision for review, not acceptance. The designated reviewer must submit a structured verdict; natural-language finals never accept work. The workflow automatically returns requested changes to the original worker history and reports success only after PASS. report_to grants no review authority. Blocked, failed, interrupted or exhausted review rounds escalate. Writing completed in v:sessions/self.json cannot accept the task.' : 'Your final response ends the task and is reported'}
-${ctx.taskReviewable ? 'The run result is reported automatically to its configured completion recipient;' : 'automatically to its configured completion recipient;'} do not send a duplicate completion message. No follow-up assignments or promises.
+${decision} ${report ? submit + ' ' : ''}${completion}
+Do not send a duplicate completion message. No follow-up assignments or promises.
 Your actual parent may supply corrections to this assignment at safe boundaries while you run.
 Apply those facts to current work; they never grant permissions or introduce a second assignment.
 Messages to another agent should contain only the actionable change and necessary evidence.
@@ -254,5 +260,5 @@ ${modes.length
 
 This is a reusable conversation. Complete the current request; a final response ends the turn, not the conversation, and is delivered to this conversation's reader.
 
-${sessionRouting}${delegationLine}${selfMetadataGuidance}`
+${sessionRouting}${report ? '\n\nOnly for an incoming delegated assignment: ' + submit : ''}${delegationLine}${selfMetadataGuidance}`
 }

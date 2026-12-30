@@ -117,7 +117,7 @@ import { topicsPlugin } from '../../sessions/topic-routes.ts'
 import { automationRepliesPlugin } from '../../sessions/automation-replies.ts'
 import { UseProjectTool } from '../../tools/use-project.ts'
 import { ContextHandoffTool } from '../../tools/context-handoff.ts'
-import { SessionCreateTool } from '../../tools/session.ts'
+import { allowsTeamMessage } from '../../sessions/team-message.ts'
 import { runtimeDiscoveryProvider, runtimeIdentityProvider, type RuntimeProviderDeps } from '../../agent/context/runtime.ts'
 import { workspaceProvider } from '../../agent/context/workspace.ts'
 import { IdentityManager } from '../../agent/identity.ts'
@@ -1170,7 +1170,6 @@ export async function createProjectRuntime(
     defaultWebAgentType: () => sessions.defaultBuiltinAgentType('general'),
     changed: id => { realtime.invalidateSessions(id); if (id) organizationTopicChanged?.(id) },
   })
-  importTool.registerBuiltin('session_create', new SessionCreateTool(topics))
   importTool.registerBuiltin('context_handoff', new ContextHandoffTool())
   const { tool: exposeTool, exposureSource } = registerSessionExposure(app, sessions, createSessionSource(sessions), scope, dependencies.authorize)
   coordinator?.allow(exposeTool) // Session state only, no local workspace execution.
@@ -2184,7 +2183,7 @@ export async function createProjectRuntime(
     source: signalProviderTool, schedule: authorSchedule,
     canManageSchedule: (id, context) => canManageSchedule(sessions, context, cronService.listJobs().find(job => job.id === id)),
   }))
-  registerInternalEventTools(importTool, events)
+  registerInternalEventTools(importTool, events, (source, target) => allowsTeamMessage(sessions.getSessionState(source), sessions.getSessionState(target)))
   registerSignalTools(importTool, signalProviderTool)
   // Clean up event subscriptions linked to one-shot cron jobs when they are
   // auto-removed after firing (prevents orphaned subscriptions in `list`).
@@ -2709,7 +2708,7 @@ export async function createProjectRuntime(
   if (coordinator) {
     for (const name of [
       'read', 'write', 'search', 'invoke_tool',
-      'sql', 'session', 'work', 'message', 'ask', 'reply', 'cancel', 'continuation', 'subagent', 'call',
+      'sql', 'session', 'work', 'message', 'ask', 'reply', 'cancel', 'continuation', 'delegate', 'call', 'task',
     ]) {
       const tool = tools.get(name)
       if (tool) coordinator.allow(tool)

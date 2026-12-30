@@ -25,10 +25,12 @@ type Tool = TypedTool<ToolResult>
 
 export type ToolExecutionPolicy = (tool: Tool, args: Record<string, unknown>, context: ExecutionContext) => string | undefined
 
+function isDelegate(name: string): name is 'delegate' | 'subagent' { return name === 'delegate' || name === 'subagent' }
+
 const CHAT_DISPLAY_MAX_LENGTH = 200
 
 /** These outputs keep their own pagination/receipt format up to the model-side ceiling. */
-const EXEMPT_TOOLS = new Set(['workspace_use', 'read', 'glob', 'grep', 'subagent', 'import_tool', 'invoke_tool', 'sql'])
+const EXEMPT_TOOLS = new Set(['workspace_use', 'read', 'glob', 'grep', 'delegate', 'subagent', 'import_tool', 'invoke_tool', 'sql'])
 
 export function toolInvocationContract(tools: Tool[]): string {
   return 'Call active tools with invoke_tool({ name, args }). Tool contracts:\n' +
@@ -490,7 +492,7 @@ export class SessionTools extends Tools {
 
   /** A terminal reply format, not a dynamic tool or a capability inherited by leaf snapshots. */
   enableAutomationPublish(tool: AutomationPublishTool): void {
-    if (this.scope?.mode !== 'task' || this.blocked?.has(tool.name)
+    if (!this.scope || this.scope.mode === 'call' || this.scope.deferred || this.blocked?.has(tool.name)
       || (this.trustedAllowlist && !this.trustedAllowlist.includes(tool.name))) return
     this.base = this.base.withTool(tool)
     this.automationPublisher = tool
@@ -499,14 +501,16 @@ export class SessionTools extends Tools {
 
   /** Check if a tool name passes the allow/block policy. */
   private isToolAllowed(name: string): boolean {
-    if (name === 'automation_publish' && (this.scope?.mode !== 'task' || !this.automationPublisher
+    if (name === 'automation_publish') return false
+    if (name === 'report' && (this.scope?.mode === 'call' || !this.automationPublisher
       || this.base.get(name) !== this.automationPublisher)) return false
     if (this.scope?.deferred && name !== 'read' && name !== 'search') return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
-    if (name === 'subagent' && this.scope?.modes.length === 0) return false
-    if (name === 'call' && this.base.get(name) instanceof CallTool) {
-      return (!this.scope || this.scope.modes.includes('call')) && isDelegationToolAllowed({
+    if (isDelegate(name) || (name === 'call' && this.base.get(name) instanceof CallTool)) {
+      if (this.scope && (name === 'call' ? !this.scope.modes.includes('call') : !this.scope.modes.length)) return false
+      if (!this.allowed && this.base.get(name)?.optIn) return false
+      return isDelegationToolAllowed({
         allowedTools: this.allowed && [...this.allowed], blockedTools: this.blocked && [...this.blocked],
       }, name)
     }
@@ -643,7 +647,7 @@ export class SessionTools extends Tools {
   }
 
   private isDynamicToolAllowed(name: string): boolean {
-    if (name === 'automation_publish' || this.scope?.deferred) return false
+    if (name === 'report' || name === 'automation_publish' || this.scope?.deferred) return false
     if (name === 'ask' && !this.askAvailable) return false
     if (!executionModeAllowsTool(this.scope?.mode, name)) return false
     if (isWorkTool(name)) return this.allowed
@@ -730,14 +734,14 @@ export class SessionTools extends Tools {
     if (this.scope?.mode === 'task' && name === 'session') {
       return this.rejectExecution('Task session metadata is parent-owned; read/write v:sessions/self.json for completion only.')
     }
-    if (name === 'subagent' && this.scope && !this.scope.modes.includes('task') && args.mode === undefined) {
+    if (isDelegate(name) && this.scope && !this.scope.modes.includes('task') && args.mode === undefined) {
       return 'Error: asynchronous delegation is not allowed in this scope. Use call if available.'
     }
     if (name === 'call' && this.base.get(name) instanceof CallTool && this.scope && !this.scope.modes.includes('call')) {
       return this.rejectExecution('Blocking delegation is not allowed in this scope.')
     }
 
-    if (name === 'subagent' && this.scope && typeof args.mode === 'string'
+    if (isDelegate(name) && this.scope && typeof args.mode === 'string'
       && !this.scope.modes.includes(args.mode as ExecutionMode)) {
       return `Error: this session may create only: ${this.scope.modes.join(', ') || 'nothing'}.`
     }
@@ -835,7 +839,7 @@ export class SessionTools extends Tools {
     const scope = this.scope
     return this.base.getDefinitions().filter((d) =>
       this.isToolAllowed(d.function.name)
-      && (d.function.name !== 'subagent' || !scope || scope.modes.includes('task'))
+      && (!isDelegate(d.function.name) || !scope || scope.modes.includes('task'))
     ).map(def => def.function.name === 'exec' && this.scope?.mode === 'call'
       ? { ...def, function: { ...def.function, description: `${def.function.description} In calls, execution stays foreground; timeout or cancellation terminates owned processes.`,
         parameters: { ...def.function.parameters, properties: { ...def.function.parameters.properties,

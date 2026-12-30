@@ -14,28 +14,47 @@ export function cronAttention(state: SessionState) {
 
 export const PUBLICATION_ACCEPTED = 'Final result accepted.'
 
+export interface ExecutionReport {
+  content: string
+  success: boolean
+  attention?: boolean
+}
+
+/** An accepted negative result, not a provider or transport failure. */
+export class ReportFailure extends Error {
+  override name = 'ReportFailure'
+}
+
 export class AutomationPublishTool implements Tool {
-  readonly name = 'automation_publish'
+  readonly name = 'report'
   readonly supportsLayerFSWorkdir = true
   readonly supportsRemoteWorkdir = true
   readonly parameters: ToolParameters = {
-    type: 'object', properties: { content: { type: 'string', description: 'Complete final reply for this run.' } },
+    type: 'object', properties: {
+      content: { type: 'string', description: 'Complete final result, or the reason for failure.' },
+      success: { type: 'boolean', description: 'Defaults to true. Set false to finish as failed without retry.' },
+      attention: { type: 'boolean', description: 'Only for auto-attention automations. Set true to flag this result; otherwise quiet.' },
+    },
     required: ['content'], additionalProperties: false,
   }
-  readonly description: string
-  constructor(criteria?: string) {
-    this.description = 'Finish this automation and flag its final reply for attention. Call alone, directly, only when the result merits attention. Otherwise finish with an ordinary final reply, which stays quiet.'
-      + (criteria ? ` Attention criteria: ${criteria}` : '')
-  }
+  readonly description = 'Submit the final result of this task or automation. In persistent conversations use only for the active delegated input, never ordinary chat. Call alone and directly after collecting deferred calls. Acceptance ends execution; it does not grant review approval.'
+
+  // Legacy factory signature. Run-specific criteria belong in the task input, not the cached tool list.
+  constructor(_criteria?: string) {}
 
   async execute(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
-    if (!context.stageAutomationReply || context.toolCallName !== this.name || !context.soleDirectToolCall
+    if (!context.stageReport || context.toolCallName !== this.name || !context.soleDirectToolCall
       || context.scriptInvocation || context.javascriptInvocation || context.recoveringToolCall || context.deferredCalls?.size) {
-      throw new Error('Call automation_publish alone and directly after collecting all deferred calls.')
+      throw new Error('Call report alone and directly for the active assignment after collecting all deferred calls.')
     }
-    if (!args || !Object.hasOwn(args, 'content') || Object.keys(args).length !== 1
-      || typeof args.content !== 'string' || !args.content.trim()) throw new Error('Expected only a nonempty content string.')
-    context.stageAutomationReply(args.content)
+    if (!args || !Object.hasOwn(args, 'content') || typeof args.content !== 'string' || !args.content.trim()
+      || Object.keys(args).some(key => !['content', 'success', 'attention'].includes(key))
+      || (Object.hasOwn(args, 'success') && typeof args.success !== 'boolean')
+      || (Object.hasOwn(args, 'attention') && typeof args.attention !== 'boolean')) {
+      throw new Error('Expected nonempty content and optional boolean success and attention.')
+    }
+    context.stageReport({ content: args.content, success: args.success !== false,
+      ...(typeof args.attention === 'boolean' ? { attention: args.attention } : {}) })
     return PUBLICATION_ACCEPTED
   }
 }

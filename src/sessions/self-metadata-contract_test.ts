@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { SYSTEM_AUTOMATIONS, resolveAutomationSession } from '../cron/contracts.ts'
-import { SessionCreateTool } from '../tools/session.ts'
 
 test('automatic metadata observer is retired while manual organization and historical receipts survive', async () => {
   assert.equal(Object.values(SYSTEM_AUTOMATIONS).some(job => String(job.id) === 'system:work-observer'), false)
@@ -11,20 +10,17 @@ test('automatic metadata observer is retired while manual organization and histo
   const runtime = await readFile(new URL('../runtime/main/project-runtime.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(runtime, /WorkObserver|workObserver|summarize:|updateTitle:/)
   assert.match(runtime, /new OrganizationController/)
-  assert.match(runtime, /organize: \(mode, signal\) => workflows\.signalHost\('work-organizer'/)
-  assert.match(runtime, /workflows\.bindHost\('work-organizer',[\s\S]*?return runOrganization\(mode, signal\)/)
-  assert.match(runtime, /hasDelta: async \(\) => workOrganizer\.hasDelta\(await organizationTopics\(\)\)/)
+  assert.match(runtime, /organize: \(mode, signal, automatic\) => workflows\.signalHost\('work-organizer'/)
+  assert.match(runtime, /workflows\.bindHost\('work-organizer',[\s\S]*?return runOrganization\(mode, signal, data\.automatic === true\)/)
+  assert.match(runtime, /hasDelta: async \(\) => workOrganizer\.hasDelta\(await organizationTopics\(\), true\)/)
   assert.match(runtime, /preflight: \(\) => workOrganizer\.lastPreflight\(\)/)
   assert.match(runtime, /organizationController\.update\(organizerEnabled\(newConfig\.organization\.enabled\)\)/)
 
 })
 
 test('tool and inline guidance expose explicit self metadata, completion and reopening, not routing', async () => {
-  const tool = new SessionCreateTool({} as never)
-  assert.equal(tool.name, 'session_create')
-  assert.equal('action' in (tool.parameters.properties ?? {}), false)
   const guidance = await readFile(new URL('../agent/context/tools-guideline.ts', import.meta.url), 'utf8')
-  assert.doesNotMatch(guidance, /update_self/)
+  assert.doesNotMatch(guidance, /update_self|session_create/)
   assert.match(guidance, /v:sessions\/self.json/)
   assert.match(guidance, /first user request/)
   assert.match(guidance, /completed:true/)

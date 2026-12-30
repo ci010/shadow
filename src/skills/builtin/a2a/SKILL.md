@@ -1,6 +1,6 @@
 ---
 name: a2a
-description: "Delegate to remote agents such as Claude Code and Codex using A2A through agent discovery, subagent, message, session reads, and execution cancellation."
+description: "Delegate to remote agents such as Claude Code and Codex using A2A through agent discovery, delegate, message, session reads, and execution cancellation."
 metadata:
   category: tools
 ---
@@ -26,7 +26,7 @@ that the endpoint is online.
 
 Reading this skill does not register tools, start a bridge, change configuration,
 or grant permissions. Remote access retains the Project's A2A configuration and
-dynamic-tool permissions. A role with only local subagent/message/read access
+dynamic-tool permissions. A role with only local delegate/message/read access
 does not gain remote access from these instructions. The `a2a-text` role still
 has no tools. Remote-workdir and blocking leaf-call execution are unsupported.
 
@@ -37,10 +37,10 @@ an independently hosted CLI bridge does not require the coding application's UI.
 
 ## Delegate and continue
 
-Use a discovered remote agent name with `subagent`:
+Use a discovered remote agent name with `delegate`:
 
 ```javascript
-subagent({
+delegate({
   agent_type: "a2a:codex",
   title: "Review the supplied design",
   task: "Review only this explicitly supplied design: ..."

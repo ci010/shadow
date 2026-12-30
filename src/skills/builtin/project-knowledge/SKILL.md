@@ -142,11 +142,8 @@ not just a successful session-creation receipt.
 ## Delegation and retention
 
 Use the active tool contract to determine Wiki read/write capabilities.
-For durable peer conversations, read `v:skills/peer-sessions` and use
-`session_create` through `invoke_tool` only if available. Pass a `topic`
-and `initialMessage`, not an action wrapper.
-An empty subagent delegation-mode list forbids temporary task/call spawning,
-not peer creation. Check current capabilities and reuse suitable sessions.
+Use `delegate` only when offered. Supply a title and task for one-off work;
+use `persistent:true` only for ongoing responsibility or `sessionId` to reuse a direct member.
 Tell the worker to read this Skill. Specify the source, authorized Wiki paths,
 read-only source boundaries and verification. Don't forbid all memory writes
 when requesting a Wiki update. Never widen permissions or bypass a denial.

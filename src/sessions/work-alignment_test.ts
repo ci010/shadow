@@ -334,6 +334,11 @@ test('assignment delivery reserves once, keeps failed and old receipts, and does
     assert.deepEqual(message.source.kind === 'session' && message.source.workAssignment, reference)
     return { status: 'accepted' as const, sessionId, inputId: message.id }
   }
+  f.states.get(worker)!.teamParentSessionId = peer
+  await assert.rejects(f.alignment.deliverAssignment(owner, worker, reference, input(), deliver), /cross-team/)
+  assert.ok(!f.store.assignmentDelivery(record.key, reference.assignmentRevision))
+  assert.equal(calls, 0)
+  delete f.states.get(worker)!.teamParentSessionId
   const first = await f.alignment.deliverAssignment(owner, worker, reference, input(), deliver)
   assert.equal((await f.alignment.deliverAssignment(owner, worker, reference, input(), deliver)).inputId, first.inputId)
   assert.equal(calls, 1)

@@ -24,6 +24,7 @@ withDefaults(defineProps<{
   <span v-else-if="metadata" class="session-metadata">
     <span v-if="projectLabel" class="session-project-label"><span class="i-lucide-layers project-mark" aria-hidden="true" />{{ projectLabel }}</span>
     <span v-if="session.folderId && metadata.folder" class="session-folder-chip" :data-folder-tone="metadata.folderTone" :title="metadata.folderTitle ?? metadata.folder">{{ metadata.folder }}</span>
+    <span v-if="session.teamParentSessionId && session.focus" class="session-item-title">{{ session.focus }}</span>
     <time v-if="metadata.time" :datetime="session.lastActivityAt" :title="metadata.absoluteTime">{{ metadata.time }}</time>
   </span>
 </template>
