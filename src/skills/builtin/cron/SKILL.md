@@ -69,10 +69,13 @@ Use `invoke_tool({name: "cron_add", args: {...}})` to schedule a task:
 When a job fires it can run in one of two places, controlled by `session`:
 
 - `existing` (default) — delivers an event to `targetSessionId`, or the current
-  session when omitted. It keeps that conversation's history and configuration.
-- `fresh` — starts a new independent session for every run, using `agentType`
-  (default `general`). It inherits the creator's workdir reference, not its
-  conversation. Runs appear under Automations.
+  session when omitted. Use this for a heartbeat that continues the conversation's
+  work with its history, permissions and delegation capabilities.
+- `fresh` — runs an independent task each time, even with `agentType: "general"`.
+  It inherits a workdir reference, not the conversation. Independent private Web
+  schedules can read current Project Work via `v:works` if the role permits it.
+  Task mode cannot mutate Work or delegate asynchronous tasks. Runs appear under
+  Automations.
 
 For recurring work in its own long-lived conversation, create a topic first,
 then use its returned session ID as `targetSessionId`. Source and target must

@@ -138,6 +138,20 @@ changed: async () => {} })
       assert.match(await invoke('work_note_create', { workKey: created.key, body: 'Denied' }, { ...context, tools: scoped }), /not available|unavailable|not active/)
       await assert.rejects(async () => handler.read(path, { ...context, tools: scoped }), /unavailable/)
     }
+    const cron = new SessionTools(base, home, undefined, ['work_update'])
+    cron.setExecutionScope('task', ['call'])
+    cron.enableAutomationWorkRead()
+    for (const target of [{}, { remoteWorkdir: { nodeId: 'child', workdirId: 'fixture' } as ExecutionContext['remoteWorkdir'] }]) {
+      const ctx = { ...context, ...target, tools: cron }
+      assert.match(await handler.read('overview', ctx), /Read-only/)
+      assert.match(await handler.read(path, ctx), /Synthetic goal/)
+      assert.match(await search.execute({ handler: 'grep', query: 'Measured', path: `v:works/${path}` }, ctx), /Measured/)
+      await assert.rejects(async () => handler.read(path, { ...ctx, sessionId: 'other-project-session' }), /Project/)
+    }
+    for (const name of WORK_TOOL_NAMES) assert.equal(cron.canUseDynamic(name), false)
+    assert.match(cron.executionDenial('work', { action: 'update' })!, /unavailable/)
+    assert.equal(cron.snapshot().canReadWork(), false)
+    assert.equal(cron.createIsolated().canReadWork(), false)
     const restricted = new SessionTools(base, home, ['read', 'search'])
     assert.match(await invoke('work_create', data, { ...context, tools: restricted }), /not available|not active/)
     await assert.rejects(async () => handler.read(path, { ...context, tools: restricted }), /unavailable/)
@@ -147,6 +161,11 @@ changed: async () => {} })
     assert(!allowed.canUseDynamic('arbitrary_dynamic'))
     const blocked = new SessionTools(base, home, undefined, ['work'])
     assert(!blocked.canUseDynamic('work_update'))
+    for (const denied of [blocked, restricted]) {
+      denied.setExecutionScope('task', [])
+      denied.enableAutomationWorkRead()
+      await assert.rejects(async () => handler.list({ ...context, tools: denied }), /unavailable/)
+    }
     assert(importer.canInvokeFromRemote('work_update'))
   } finally { await tools.resetDynamicAndWait(); store.close() }
 }))

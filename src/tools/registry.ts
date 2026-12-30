@@ -449,6 +449,7 @@ export class SessionTools extends Tools {
   private readonly foreground = new Set<Promise<unknown>>()
   private readonly foregroundScopes = new Map<AbortSignal, Set<Promise<unknown>>>()
   private scope?: { mode: ExecutionMode; modes: readonly ExecutionMode[]; blocked?: (reason: string) => void; deferred: boolean }
+  private automationWorkRead = false
   private resetCallbacks: Array<() => void | Promise<void>> = []
   /** Session-scoped MCP connection cache, keyed by server name. */
   private mcpConns = new Map<
@@ -471,6 +472,18 @@ export class SessionTools extends Tools {
     this.allowed = allowedTools !== undefined ? new Set(allowedTools) : undefined
     this.blocked = blockedTools?.length ? new Set(blockedTools) : undefined
     this.allowedModules = allowedModules === undefined ? undefined : Object.freeze([...allowedModules])
+  }
+
+  enableAutomationWorkRead(): void {
+    if (this.scope?.mode === 'task' && !this.scope.deferred && !this.trustedAllowlist) this.automationWorkRead = true
+  }
+
+  /** VFS read access is not permission to invoke any work_* operation. */
+  canReadWork(): boolean {
+    // Preserve the existing role boundary outside the host-granted cron run.
+    if (!this.automationWorkRead) return this.canUseDynamic('work_update')
+    if (this.scope?.mode !== 'task' || this.scope.deferred || this.trustedAllowlist) return false
+    return this.allowed ? this.allowed.has('work') : !this.blocked?.has('work')
   }
 
   private automationPublisher?: AutomationPublishTool
@@ -709,6 +722,8 @@ export class SessionTools extends Tools {
         || args.timeout_ms < 1 || args.timeout_ms > MAX_CALL_TIMEOUT_MS)) {
       return this.rejectExecution(`Call exec requires timeout_ms between 1 and ${MAX_CALL_TIMEOUT_MS}; background execution is forbidden.`)
     }
+    // The internal Work adapter also checks this gate for exact-key VFS reads.
+    if (name === 'work' && args.action === 'context' && this.automationWorkRead && this.canReadWork()) return
     if (!executionModeAllowsTool(this.scope?.mode, name)) {
       return this.rejectExecution(`${name} is unavailable in ${this.scope?.mode} mode; return to the parent for durable coordination or deferred work.`)
     }

@@ -2,7 +2,7 @@ import type { SessionManager } from '../sessions/session-manager.ts'
 import { cronContextMode, type CronJob } from './service.ts'
 import type { ReasoningEffort } from '../agent/llm-config.ts'
 import { isAutomationAttention, type AutomationSessionRef } from './contracts.ts'
-import { supportsScheduleAttention } from './delivery.ts'
+import { isUserFreshSchedule, supportsScheduleAttention } from './delivery.ts'
 
 class AutomationFailure extends Error {
   constructor(readonly kind: 'timeout' | 'budget' | 'cancelled', message: string) { super(message) }
@@ -88,6 +88,10 @@ export class CronDispatcher {
         model: inference?.model ?? job.model, reasoningEffort: inference?.reasoningEffort ?? job.reasoningEffort,
         ...(job.source !== 'learning' ? { statePersistence: { version: 1 as const, kind: 'fresh-automation' as const, jobId: job.id } } : {}),
         onAccepted, executionLimits: executionLimits ?? job.executionLimits,
+        // Only an independent private Web schedule has a durable Project owner.
+        ...(job.independent && job.ownerProjectId && job.ownerProjectId === this.sessions.projectId
+          && job.originSessionId?.startsWith('web:') && !executionLimits && isUserFreshSchedule(job)
+          ? { automationWorkRead: true } : {}),
         locality: {
           folderId: job.folderId, initiativeId: job.initiativeId,
           workspaceRoot: job.workspaceRoot, workdir: job.workdir,

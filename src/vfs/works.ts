@@ -23,8 +23,8 @@ export function createWorksHandler(alignment: WorkAlignment): { read: VirtualFsH
   const tool = new WorkTool(alignment)
   const authorize = (context: ExecutionContext) => {
     context.signal.throwIfAborted()
-    if (!context.tools.canUseDynamic('work_update')) throw new Error('Work is unavailable for this agent type.')
-    const denied = context.tools.executionDenial('work', {})
+    if (!context.tools.canReadWork()) throw new Error('Work is unavailable for this role or execution mode.')
+    const denied = context.tools.executionDenial('work', { action: 'context' })
     if (denied) throw new Error(denied)
     // Same runtime-bound Project identity check as the former context operation.
     alignment.context(context.sessionId, undefined, false)

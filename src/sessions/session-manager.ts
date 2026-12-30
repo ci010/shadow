@@ -232,6 +232,8 @@ export interface StartSessionOptions {
   executionLimits?: TrustedExecutionLimits
   /** Additional ceilings only; never changes role or trusted tool permissions. */
   automationBudget?: Parameters<SessionTools['tightenAutomationBudget']>[0]
+  /** Host-only admission grant; never persisted or inherited by children. */
+  automationWorkRead?: boolean
   /** Additional context appended to the task. */
   context?: string
 }
@@ -290,6 +292,7 @@ function promptIdentity(ctx: SessionPromptContext): PromptIdentity {
 
 export class SessionManager {
   private readonly executionLimits = new Map<string, NonNullable<StartSessionOptions["executionLimits"]>>()
+  private readonly automationWorkReaders = new Set<string>()
   private readonly automationBudgets = new Map<string, NonNullable<StartSessionOptions['automationBudget']>>()
   alignment?: WorkAlignment
   readonly inputs: InputRequests
@@ -2585,6 +2588,7 @@ export class SessionManager {
 
     const eventId = crypto.randomUUID()
     if (opts.automationBudget) this.automationBudgets.set(sessionId, { ...opts.automationBudget })
+    if (opts.automationWorkRead) this.automationWorkReaders.add(sessionId)
     try {
       await this.deliver(sessionId, {
         id: eventId,
@@ -2613,6 +2617,7 @@ export class SessionManager {
     } finally {
       // Admission has copied the budget onto the session's tool overlay.
       if (opts.automationBudget) this.automationBudgets.delete(sessionId)
+      if (opts.automationWorkRead) this.automationWorkReaders.delete(sessionId)
     }
     if (opts.waitForCompletion) {
       const session = this.sessions[sessionId]
@@ -4764,6 +4769,9 @@ export class SessionManager {
     const executionPolicy = this.deps.tools.getExecutionPolicy()
     if (executionPolicy) sessionTools.setExecutionPolicy(executionPolicy)
     sessionTools.restrictChannelTools(msg.channel, sessionId)
+    if (this.automationWorkReaders.has(sessionId) && msg.channel === 'cron' && !conversationPolicy && !this.calls.has(sessionId)) {
+      sessionTools.enableAutomationWorkRead()
+    }
     const attention = cronAttention(state)
     if (attention?.mode === 'auto' && msg.channel === 'cron' && !conversationPolicy && !this.calls.has(sessionId)) {
       sessionTools.enableAutomationPublish(this.deps.createAutomationPublisher?.(attention.criteria)
