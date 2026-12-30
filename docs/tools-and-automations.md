@@ -1288,8 +1288,10 @@ read the selected contract, then call it via `invoke_tool`. `cron_add` takes
 
 | `session` | Behavior |
 | --- | --- |
-| `existing` (default) | Append to the target/current durable conversation, preserving its agent and workdir |
-| `fresh` | Start an independent context per run, grouped under **Automations** |
+| `existing` (default) | **Cron:** send a scheduled message or heartbeat as an event to the current conversation, or specify `targetSessionId` for another authorized conversation. |
+| `fresh` | **Automation:** run self-contained instructions in a new session each time, without the conversation history. |
+
+Choose by context, not frequency. Both use the same Workflow scheduler. For example, `{"schedule":"every 1h","task":"Check progress on this conversation’s open items"}` continues here. `{"schedule":"every 1h","session":"fresh","task":"Summarize failing CI checks on the default branch"}` runs independently. To send just the Automation result to a conversation, use `notification`, not `targetSessionId`.
 
 Use calendar cron (e.g. `0 9 * * 1-5`) with an optional IANA `timezone` such as `Asia/Shanghai` (otherwise the configured cron zone). For a fixed elapsed interval, use `every 45m`, `every 90m`, `every 10s` or `every 2h` without a timezone. New intervals count from creation or a schedule change and keep their anchor across restarts. Missed ticks are not replayed. Existing unanchored `every` jobs retain UTC clock alignment (`legacy-aligned`) until their schedule changes.
 

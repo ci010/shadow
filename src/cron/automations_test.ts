@@ -149,7 +149,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.deepEqual(jobs.map(cronContextMode), ['existing', 'existing', 'fresh'])
         assert(jobs.every(job => job.originSessionId === 'web:origin'))
         assert(jobs.every(job => !Object.hasOwn(job, 'isolated')))
-        assert.match(await new CronListTool(f.cron).execute({}, ctx), /web:peer \(existing\)/)
+        const listing = await new CronListTool(f.cron).execute({}, ctx)
+        assert.match(listing, /Cron: web:origin \(existing\)/)
+        assert.match(listing, /Cron: web:peer \(existing\)/)
+        assert.match(listing, /Automation: new session per run \(fresh\)/)
         for (let run = 0; run < 2; run++) {
           for (const job of jobs) {
             await f.cron.runNow(job.id)
@@ -367,6 +370,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
             .filter(tool => tool.parameters)
           assert.deepEqual([...new Set(contracts.map(tool => tool.name))].sort(), names)
           assert(contracts.every(tool => !Object.hasOwn(tool.parameters.properties, 'action')))
+          const add = contracts.find(tool => tool.name === 'cron_add')
+          assert.match(add.description, /Cron.*current session.*Automation.*fresh/)
+          assert.deepEqual(add.parameters.properties.session.enum, ['existing', 'fresh'])
+          assert.deepEqual(add.parameters.required, ['schedule', 'task'])
         }
         assert(!tools.getDefinitions().some(tool => tool.function.name.startsWith('cron')))
         assert.equal(f.cron.listJobs().length, 0)

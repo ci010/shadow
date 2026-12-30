@@ -66,6 +66,9 @@ test('canonical General uses the same role in both assembly versions and in dire
     assert.doesNotMatch(result.systemPrompt, /<!-- (?:behavior-v2|include:|when:|capability:)/)
     assert.equal(result.systemPrompt, await builder.buildSystemPrompt({ ...ctx, promptVersion, isGroup: true }))
   }
+  const scheduling = { ...ctx, offeredTools: new Set(['read', 'invoke_tool']) }
+  assert.match(await builder.buildSystemPrompt(scheduling), /v:skills\/cron.*existing session.*Automation.*fresh/)
+  assert.doesNotMatch(await builder.buildSystemPrompt({ ...scheduling, mode: 'task' }), /v:skills\/cron/)
   assert(classic.sections.some(part => part.name === 'tool-guidance'))
   assert(next.sections.some(part => part.name === 'AGENT.md' && part.kind === 'behavior' && part.editability === 'editable'))
   assert(next.sections.some(part => part.name === 'toolset:files' && part.kind === 'behavior' && part.editability === 'fixed'))

@@ -48,7 +48,7 @@ test('fresh patches validate inherited inference, preserve locality and expose e
     assert.deepEqual(result, { id: job.id, revision: 1, definitions: cron.workflow.snapshot('owner').definitions,
       receipt: `Created job ${job.id} with schedule "0 9 * * *" (fresh session per run)`, preview: cron.schedulePreview(job.id),
       effective: { name: 'Report', schedule: '0 9 * * *', task: 'Draft', session: 'fresh', once: true, timezone: 'Asia/Shanghai',
-        intervalAnchor: undefined, agentType: 'writer', model: 'custom', effort: 'high' } })
+        intervalAnchor: undefined, agentType: 'writer', model: 'custom', effort: 'high', attention: { mode: 'never' } } })
     origin.workspaceRoot = 'changed'; origin.folderId = 'changed'; origin.workdir.workdirId = 'changed'
     await patch(1, { model: 'new', task: 'Rewrite' })
     assert.deepEqual(validated.at(-1), { model: 'new', reasoningEffort: 'high' })

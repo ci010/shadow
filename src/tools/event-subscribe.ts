@@ -50,7 +50,7 @@ export class EventSubscribeTool implements Tool {
     'Manage event subscriptions, event sources, and emit custom events. ' +
     'Internal events wake a session; declare urgency to control how they arrive ' +
     '(steering=interrupt now, next-step=next inference without aborting work, queue=after current turn, debounce=coalesce a burst, silent=record only). ' +
-    'Read v:signals/internal for runtime subscriptions and v:signals/internal/sources for registered runtime sources; these are not external provider signals. Discover tools:cron and use cron_add to schedule periodic events.'
+    'Read v:signals/internal for runtime subscriptions and v:signals/internal/sources for registered runtime sources; these are not external provider signals. For timed session messages or heartbeats use cron_add (v:tools/cron_add), not a subscription.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {

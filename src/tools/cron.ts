@@ -18,7 +18,7 @@ export type ScheduleAgentResolver = (name: string) => boolean | InferenceSetting
 export class CronAddTool implements Tool {
   readonly name = 'cron_add'
   readonly description =
-    'Create a Schedule Signal Source for Workflow execution. Inspect v:workflows for durable run/retry state (not model sessions). Uncertain effects block rather than automatically replay. existing sends events to a durable session in this Project (default: current session); fresh starts an independent logical session per run. Create a topic first if recurring work needs its own conversation.'
+    'Schedule via Workflow. Cron (default): send a timed message or heartbeat to the current session or targetSessionId. Automation: set session="fresh" for independent work in a new session each run. Requires direct user input and a Project owner. Inspect v:workflows for run and retry state.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: {
@@ -35,12 +35,12 @@ export class CronAddTool implements Tool {
       notification: { type: 'object', description: 'Fresh result: {mode:always|on-success|on-failure|on-change|silent, sessionId?:authorized ordinary conversation}. Default silent; omit destination to notify origin.' },
       schedule: {
         type: 'string',
-        description: 'Calendar cron (0=Sunday, 1=Monday; SUN-SAT accepted) or elapsed interval from creation, e.g. "every 30s", "every 90m", "every 2h". Or one time: at 2030-01-01T09:00:00+08:00. Only cron accepts timezone.',
+        description: 'Calendar cron (0=Sunday, 1=Monday; SUN-SAT accepted) or elapsed interval from creation, e.g. "every 30s", "every 90m", "every 2h". Or one time: at 2030-01-01T09:00:00+08:00. Only calendar expressions accept timezone.',
       },
-      task: { type: 'string', description: 'Task prompt delivered on each tick.' },
+      task: { type: 'string', description: 'Cron: message delivered as a session event. Automation: self-contained instructions; no conversation history.' },
       session: {
         type: 'string',
-        description: 'existing (default) sends events to targetSessionId, or the current session when omitted. fresh starts a new independent session per run, inheriting workdir but not conversation.',
+        description: 'existing (default): Cron continues the current or targeted conversation. fresh: Automation starts independently each run; omit targetSessionId and urgency.',
         enum: ['existing', 'fresh'],
       },
       targetSessionId: {
@@ -226,7 +226,7 @@ export class CronAddTool implements Tool {
 
 export class CronListTool implements Tool {
   readonly name = 'cron_list'
-  readonly description = 'List scheduled jobs in this Project, including their IDs, tasks, schedules and session targets.'
+  readonly description = 'List Project schedules: Cron (existing session) and Automation (fresh per run), with job IDs and targets.'
   readonly parameters: ToolParameters = { type: 'object', properties: {}, additionalProperties: false }
 
   constructor(private cronService: CronService) {}
@@ -236,8 +236,8 @@ export class CronListTool implements Tool {
     const jobs = this.cronService.listJobs()
     if (jobs.length === 0) return 'No scheduled jobs.'
     return jobs.map(job => {
-      const target = cronContextMode(job) === 'fresh' ? 'new session per run (fresh)'
-        : `${job.target!.sessionId} (existing)`
+      const target = cronContextMode(job) === 'fresh' ? 'Automation: new session per run (fresh)'
+        : `Cron: ${job.target!.sessionId} (existing)`
       const detail = job.event
         ? `${job.event.type} (${job.event.source ?? 'cron'})`
         : `"${job.task ?? ''}"`
@@ -249,7 +249,7 @@ export class CronListTool implements Tool {
 
 export class CronRemoveTool implements Tool {
   readonly name = 'cron_remove'
-  readonly description = 'Remove a scheduled job in this Project by its ID. Existing session history is retained.'
+  readonly description = 'Remove a Cron or Automation by job ID and current Workflow revision. Session history is retained.'
   readonly parameters: ToolParameters = {
     type: 'object',
     properties: { id: { type: 'string', description: 'Job ID returned by cron_add or cron_list.' }, expectedRevision: { type: 'number', description: 'Current Workflow revision; inspect v:workflows.' } },
