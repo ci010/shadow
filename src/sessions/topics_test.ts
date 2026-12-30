@@ -103,6 +103,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       service.create(request, 'web:chat-admin'), service.create(request, 'web:chat-admin'),
     ])
     assert.equal(created.sessionId, retry.sessionId)
+    for (const receipt of [created, retry]) assert.deepEqual([receipt.model, receipt.effort], ['synthetic', 'high'])
     assert.equal(created.conversationUrl, `/projects/p/chat/${encodeURIComponent(created.sessionId)}`)
     assert.equal(created.initialMessageStatus, 'accepted')
     assert.equal(retry.initialMessageStatus, 'not_replayed')

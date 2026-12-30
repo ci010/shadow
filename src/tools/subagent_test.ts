@@ -124,7 +124,10 @@ test('subagent permits task inference overrides but calls reject explicit fields
   const fields: Array<Parameters<SessionManager['buildSession']>[2]> = []
   const validated: InferenceSettings[] = []
   const sessions = {
-    getSessionState: () => parent, getAllowedSubagentModes: () => ['task', 'call'], assertCanCreateChild() {},
+    getSessionInferenceDefaults: () => ({ model: 'project', reasoningEffort: 'medium' }),
+    getSessionState: (id: string) => id === parent.sessionId ? parent : {
+      sessionId: id, config: { model: 'role', reasoningEffort: 'low', ...fields.at(-1)?.config },
+    }, getAllowedSubagentModes: () => ['task', 'call'], assertCanCreateChild() {},
     executeOnce: (_key: string, run: () => Promise<string>) => run(),
     validateExecutionInference: async (settings: InferenceSettings) => {
       if (settings.model === 'unsupported') throw new Error('Model is not selectable')
@@ -137,7 +140,8 @@ test('subagent permits task inference overrides but calls reject explicit fields
   const types = { resolve: () => ({ name: 'general', model: 'role', reasoningEffort: 'low' }), allNames: () => ['general'] } as unknown as AgentTypesManager
   const tool = new SubagentTool({} as Bus, sessions, types, {} as ChannelManager)
   const context = { sessionId: parent.sessionId, physicalSessionId: 'physical', messageId: 'input' } as ExecutionContext
-  await tool.execute({ description: 'Task', task: 'Work', model: 'chosen', effort: 'medium' }, context)
+  const chosen = JSON.parse(await tool.execute({ description: 'Task', task: 'Work', model: 'chosen', effort: 'medium' }, context))
+  assert.deepEqual([chosen.model, chosen.effort], ['chosen', 'medium'])
   assert.deepEqual(fields[0]?.config, { model: 'chosen', reasoningEffort: 'medium' })
   for (const overrides of [
     { model: 'chosen' }, { model: 'parent' }, { effort: 'low' }, { effort: 'high' },
@@ -158,6 +162,8 @@ test('subagent permits task inference overrides but calls reject explicit fields
   await assert.rejects(tool.execute({ description: 'Bad', task: 'Work', effort: 'invalid' }, context))
   await assert.rejects(tool.execute({ description: 'Bad', task: 'Work', model: 'unsupported' }, context), /not selectable/)
   assert.equal(fields.length, 3)
+  const inherited = JSON.parse(await tool.execute({ description: 'Default', task: 'Work' }, context))
+  assert.deepEqual([inherited.model, inherited.effort], ['role', 'low'])
 })
 
 // Exercise the public registry gate, not just SubagentTool.execute: this was

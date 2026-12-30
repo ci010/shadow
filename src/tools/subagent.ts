@@ -6,6 +6,7 @@ import type { AgentTypesManager } from '../agent/types/manager.ts'
 import { isSelectableAgentType } from '../agent/types/types.ts'
 import type { ChannelManager } from '../channels/manager.ts'
 import type { Tool, ToolParameters } from './tool.ts'
+import { inferenceReceipt } from '../sessions/inference-receipt.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import { isExecutionMode, isNativeCallInvocation } from '../sessions/execution-mode.ts'
 import { channelAddressFromSessionId } from '../bus/events.ts'
@@ -341,8 +342,10 @@ export class SubagentTool implements Tool {
       }
     }
 
+    const child = this.sessions.getSessionState(sessionId)
     return JSON.stringify({
-      sessionId, executionId: mode === 'task' ? sessionId : undefined, mode, agentType: typeName, promptVersion: this.sessions.getSessionState(sessionId)?.promptVersion, ...(agentType.source === 'builtin' && agentType.name === 'sub' ? { subRevision: promptDraft?.revision ?? subDraft?.revision ?? 'builtin' } : {}),
+      ...inferenceReceipt(this.sessions, child),
+      sessionId, executionId: mode === 'task' ? sessionId : undefined, mode, agentType: typeName, promptVersion: child?.promptVersion, ...(agentType.source === 'builtin' && agentType.name === 'sub' ? { subRevision: promptDraft?.revision ?? subDraft?.revision ?? 'builtin' } : {}),
       promptRevision: promptDraft?.revision ?? subDraft?.revision,
       status: task ? 'running' : 'pending',
       message: 'Task started. Correct this assignment with message(sessionId, content); it applies at the next safe step. Do not take over its files until completion or confirmed cancellation. Review workflow is automatic. Parent review receives a review request and uses task(action=review) with the fixed revision; agent review needs no parent orchestration. Only PASS reports success; failures escalate.',

@@ -49,6 +49,7 @@ import type {
 } from '../agent/context/builder.ts'
 import type { EventService } from '../events/service.ts'
 import type { IdentityManager } from '../agent/identity.ts'
+import { inferenceReceipt } from './inference-receipt.ts'
 import { inferenceSettings, isContextWindow, resolveInferenceSettings, validateInferenceCapabilities, type InferenceSettings, type LlmRuntimeConfig } from '../agent/llm-config.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { ProjectScope } from '../projects/scope.ts'
@@ -658,6 +659,7 @@ export class SessionManager {
     }
     return JSON.stringify({
       sessionId, executionId: state.executionId, mode: state.mode,
+      ...inferenceReceipt(this, state),
       status: state.executionStatus,
       promptVersion: state.promptVersion, subRevision: state.subDraft?.revision, promptRevision: state.promptDraft?.revision ?? state.subDraft?.revision,
       message: 'Execution admitted. Its final result is delivered asynchronously.',

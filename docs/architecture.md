@@ -1276,6 +1276,9 @@ description?, defer?})` runs a turn-scoped leaf, blocking by default. Both take 
 The model-facing `subagent` schema no longer has `mode`. Existing native
 `subagent(mode: "call")` invocations remain compatible, and legacy
 `mode: "session"` still directs callers to the `session` tool.
+Local `subagent` task and `session_create` receipts include top-level `model` and
+`effort` after applying role, runtime, and session settings. An unset effort is
+`null`, not an estimate of the provider's default. These receipts do not pin defaults.
 Tasks/calls start their assignment as part of
 creation and do not accept later message-tool assignments. Child sessions inherit
 the spawner's workdir ownership, not an isolated git worktree.

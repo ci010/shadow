@@ -1,3 +1,4 @@
+import { inferenceReceipt } from './inference-receipt.ts'
 import { sessionTopic, parseSessionFocus } from './session-metadata.ts'
 import { pickFolder, type FolderPickerOptions } from '../folders/picker-service.ts'
 import { isLightweightTopic } from './lightweight-topic.ts'
@@ -66,7 +67,8 @@ export interface TopicServiceOptions {
   picker?: FolderPickerOptions
   registerRemote?: FolderRegistry['registerRemote']
   sessions: Pick<SessionManager, 'getSessionState' | 'buildSession' | 'assertFolderAccess' |
-    'assertInitiativeAccess' | 'updateConversationMetadata' | 'deliver' | 'alignment' | 'validateExecutionInference'>
+    'assertInitiativeAccess' | 'updateConversationMetadata' | 'deliver' | 'alignment' | 'validateExecutionInference'> &
+    Partial<Pick<SessionManager, 'getSessionInferenceDefaults'>>
   listStates: () => Promise<SessionState[]>
   firstMessage?: (sessionId: string) => Promise<string | null>
   folders: Pick<FolderRegistry, 'register' | 'requireAvailable' | 'acquireAccess' | 'list'> & Partial<Pick<FolderRegistry, 'requireSelectionAvailable'>>
@@ -219,7 +221,7 @@ export class TopicService {
             throw new TopicError(`Session ${sessionId} was created, but its initial message was not confirmed accepted: ${error instanceof Error ? error.message : String(error)}. Inspect the session before sending it again.`, 409)
           }
         }
-        return { ...this.requireSummary(sessionId), initialMessageStatus: parsed.initialMessage ? 'accepted' as const : 'not_requested' as const }
+        return this.creationReceipt(this.requireState(sessionId), parsed.initialMessage ? 'accepted' : 'not_requested')
       } finally { release() }
     })()
     this.requests.set(sessionId, promise)
@@ -242,7 +244,7 @@ export class TopicService {
     }
     await this.options.sessions.updateConversationMetadata(sessionId, topic)
     this.options.changed(sessionId)
-    return this.requireSummary(sessionId)
+    return topicSummary(this.options.projectId, this.requireState(sessionId))
   }
 
   async registerFolder(path: unknown, signal?: AbortSignal, description?: string, nodeId?: unknown) {
@@ -256,16 +258,24 @@ export class TopicService {
     return { folder }
   }
 
-  private requireSummary(sessionId: string) {
+  private requireState(sessionId: string) {
     const state = this.options.sessions.getSessionState(sessionId)
     if (!state) throw new TopicError('Session no longer exists.', 404)
-    return topicSummary(this.options.projectId, state)
+    return state
+  }
+
+  private creationReceipt(state: SessionState, initialMessageStatus: 'accepted' | 'not_requested' | 'not_replayed') {
+    return {
+      ...topicSummary(this.options.projectId, state),
+      ...inferenceReceipt(this.options.sessions, state),
+      initialMessageStatus,
+    }
   }
 
   private existing(sessionId: string, hash: string, hasInitialMessage: boolean) {
     const state = this.options.sessions.getSessionState(sessionId)
     if (!state || state.topicRequestHash !== hash) throw new TopicError('requestId is already used by another session creation request.', 409)
     this.options.sessions.assertFolderAccess(sessionId)
-    return { ...topicSummary(this.options.projectId, state), initialMessageStatus: hasInitialMessage ? 'not_replayed' as const : 'not_requested' as const }
+    return this.creationReceipt(state, hasInitialMessage ? 'not_replayed' : 'not_requested')
   }
 }

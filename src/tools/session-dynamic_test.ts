@@ -15,6 +15,7 @@ test('session_create lazy invocation preserves local, remote and execution-mode 
   }]])
   const sessions: TopicServiceOptions['sessions'] = {
     getSessionState: id => states.get(id) ?? null,
+    getSessionInferenceDefaults: () => ({ model: 'project', reasoningEffort: undefined, contextWindow: 32000, thinking: undefined }),
     assertFolderAccess: id => { assert(states.has(id)) },
     assertInitiativeAccess() {},
     async validateExecutionInference() {},
@@ -52,6 +53,8 @@ test('session_create lazy invocation preserves local, remote and execution-mode 
   assert(!tools.names().includes('session_create'))
   const local = JSON.parse(await invoke({ topic: 'Local peer' }, { ...dynamicContext, remoteWorkdir: undefined }))
   assert.equal(states.get(local.sessionId)?.config, undefined)
+  assert.deepEqual([created.model, created.effort], ['synthetic', 'low'])
+  assert.deepEqual([local.model, local.effort], ['project', null])
   const taskTools = new SessionTools(base, process.cwd())
   taskTools.setExecutionScope('task', ['call'])
   assert.match(await invoke({ topic: 'Not a peer' }, { ...dynamicContext, tools: taskTools }), /unavailable in task mode|not available/)
