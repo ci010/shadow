@@ -22,6 +22,16 @@ import { MessageTool } from '../tools/message.ts'
 import type { LLMProvider } from '../providers/provider.ts'
 import { VirtualFs } from '../vfs/virtual-fs.ts'
 import { createSessionsHandler } from '../vfs/mounts.ts'
+import { newChatSessionId } from './new-chat.ts'
+
+test('generated Web IDs retry occupied candidates and stop on exhaustion', () => {
+  const checked: string[] = []
+  const id = newChatSessionId(candidate => checked.push(candidate) === 1)
+  assert.equal(checked.length, 2)
+  assert.equal(id, checked[1])
+  assert.match(id, /^web:chat-[a-z0-9]{12}$/)
+  assert.throws(() => newChatSessionId(() => true), /unused chat ID/)
+})
 
 class WebContractSession extends BaseSession {
   run(context: ExecutionContext) {
@@ -226,7 +236,12 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
     webDefault = 'general'
     assert.equal((await versioned.create(newWebRequest)).sessionId, implicit.sessionId)
     assert.equal((await store.getState(implicit.sessionId))?.agentType, 'general-v2')
-    const next = await versioned.create({ topic: 'Next versioned Web topic' })
+    assert.equal(implicit.sessionId, `web:chat-${newWebRequest.requestId}`)
+    assert.match(explicit.sessionId, /^web:chat-[a-z0-9]{12}$/)
+    const shortRequest = { topic: 'Next versioned Web topic', requestId: 'a7kf3mx9q2wb' }
+    const next = await versioned.create(shortRequest)
+    assert.equal(next.sessionId, 'web:chat-a7kf3mx9q2wb')
+    assert.equal((await versioned.create(shortRequest)).sessionId, next.sessionId)
     assert.equal((await store.getState(next.sessionId))?.agentType, 'general')
 
 

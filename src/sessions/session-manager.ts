@@ -1,3 +1,4 @@
+import { newChatSessionId } from './new-chat.ts'
 import { summarizeActiveToolSets, type ToolSetSummary } from '../tools/toolset.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { WorkKickoff, WorkKickoffReceipt, WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
@@ -781,7 +782,7 @@ export class SessionManager {
       if (typeof args.title !== 'string' || !args.title.trim() || typeof args.agentType !== 'string') throw new Error('Persistent member requires a title and role')
       const agent = this.deps.agentTypes.resolve(args.agentType)
       if (!agent || agent.defaultMode !== 'session' || agent.blockedTools?.includes('report')) throw new Error('Choose a durable member role that can report')
-      sessionId = `web:chat-${crypto.randomUUID()}`
+      sessionId = newChatSessionId(id => this.getSessionState(id))
       await this.buildSession(sessionId, undefined, {
         mode: 'session', topic: args.title, createdBySessionId: owner, teamParentSessionId: owner,
         agentType: args.agentType, config: args.config as SessionConfig | undefined,

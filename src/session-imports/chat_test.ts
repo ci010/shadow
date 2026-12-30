@@ -130,7 +130,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const saved = await (await commit()).json()
         assert.equal(saved.duplicate, false)
         const id = saved.sessionId
-        assert.match(id, /^web:chat-[a-f0-9-]{36}$/)
+        assert.match(id, /^web:chat-[a-z0-9]{12}$/)
         assert.equal(f.folders.list()[0].path, cwd)
         assert.equal(saved.folderId, f.folders.list()[0].id)
         assert.ok(f.changes.includes(id))

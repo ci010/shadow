@@ -1,6 +1,6 @@
 import { parseWorkspaceLineage, type WorkspaceLineage } from '../folders/lineage.ts'
 import { removeDerivedWorktree } from '../folders/remove-worktree.ts'
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { parseBranchWorkspace } from '../execution/layerfs/workspace-identity.ts'
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -11,7 +11,7 @@ import { parseWorkdirIdentity, workdirIdentitiesOverlap, type WorkdirIdentityV1 
 import { isClusterIdentifier } from '../cluster/contracts.ts'
 import { parseWorkdirRef, type WorkdirRefV2 } from '../sessions/locality.ts'
 import { existingDirectory, folderDescription, FolderError } from '../folders/registry.ts'
-import { DEFAULT_PROJECT_ID, projectPaths, type ProjectRecord } from './contracts.ts'
+import { DEFAULT_PROJECT_ID, isProjectId, PROJECT_ID_LIMIT, projectPaths, type ProjectRecord } from './contracts.ts'
 import { isManagedWorkdir, projectExecutionKey, managedProjectScope } from '../execution/managed-workdir.ts'
 
 function onlyFields(value: object, fields: readonly string[]): boolean {
@@ -31,6 +31,7 @@ interface CatalogData {
   retiredSessions?: Array<{ projectId: string; sessionId: string }>
   pendingRemoteJobs?: Array<{ projectId: string; jobId: string }>
   deletingProjects?: string[]
+  retiredProjectIds?: string[]
 }
 
 interface FolderLifecycle {
@@ -132,7 +133,7 @@ export class ProjectCatalog {
     try {
       const data: unknown = JSON.parse(await readFile(this.filePath, 'utf8'))
       if (!data || typeof data !== 'object' || !('version' in data) || data.version !== 2 ||
-        !onlyFields(data, ['version', 'projects', 'folders', 'remoteClaims', 'retiredFolders', 'retiredRemoteClaims', 'retiredSessions', 'pendingRemoteJobs', 'deletingProjects']) ||
+        !onlyFields(data, ['version', 'projects', 'folders', 'remoteClaims', 'retiredFolders', 'retiredRemoteClaims', 'retiredSessions', 'pendingRemoteJobs', 'deletingProjects', 'retiredProjectIds']) ||
         !('projects' in data) || !Array.isArray(data.projects) ||
         !('folders' in data) || !Array.isArray(data.folders)) throw new Error('Invalid project catalog')
       const ids = new Set<string>()
@@ -205,6 +206,9 @@ export class ProjectCatalog {
       if ('deletingProjects' in data && (!Array.isArray(data.deletingProjects) ||
         data.deletingProjects.some(id => typeof id !== 'string' || !ids.has(id) || id === DEFAULT_PROJECT_ID) ||
         new Set(data.deletingProjects).size !== data.deletingProjects.length)) throw new Error('Invalid project deletions')
+      if ('retiredProjectIds' in data && (!Array.isArray(data.retiredProjectIds) ||
+        data.retiredProjectIds.some(id => !isProjectId(id) || ids.has(id)) ||
+        new Set(data.retiredProjectIds).size !== data.retiredProjectIds.length)) throw new Error('Invalid retired project IDs')
       this.#data = data as CatalogData
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -312,6 +316,8 @@ export class ProjectCatalog {
         retiredSessions: current.retiredSessions?.filter(session => session.projectId !== id),
         pendingRemoteJobs: current.pendingRemoteJobs?.filter(job => job.projectId !== id),
         deletingProjects: current.deletingProjects?.filter(projectId => projectId !== id),
+        // Stale URLs and external ownership records must never bind to a new Project.
+        retiredProjectIds: [...(current.retiredProjectIds ?? []), id],
       })
       this.#lifecycle.delete(id)
       this.#access.delete(id)
@@ -319,10 +325,39 @@ export class ProjectCatalog {
     })
   }
 
+  async #allocateId(displayName: string): Promise<string> {
+    const data = this.#current()
+    const used = new Set([...data.projects.map(project => project.id), ...(data.retiredProjectIds ?? [])]
+      .map(id => id.toUpperCase()))
+    const randomPart = () => randomInt(36 ** 4).toString(36).padStart(4, '0')
+    const slug = displayName.normalize('NFC').toLowerCase().normalize('NFC')
+      .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || randomPart() + randomPart()
+    const prefix = (length: number) => [...slug].slice(0, length).join('').replace(/-$/, '')
+    try {
+      if ((await lstat(appDataPaths(this.hostHome).projects)).isSymbolicLink()) {
+        throw new FolderError('project_home_linked', 'Project storage is linked to another directory.', 409)
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    for (let attempt = 0; attempt < 128; attempt++) {
+      const suffix = attempt ? `-${randomPart()}` : ''
+      const id = prefix(PROJECT_ID_LIMIT - suffix.length) + suffix
+      if (!isProjectId(id) || used.has(id.toUpperCase())) continue
+      // Even an orphaned directory or dangling link is occupied.
+      try { await lstat(projectPaths(this.hostHome, id).root) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return id
+        throw error
+      }
+    }
+    throw new FolderError('project_id_exhausted', 'Unable to allocate a unique project ID. Retry creation.', 409)
+  }
+
   create(value: unknown): Promise<ProjectRecord> {
     const displayName = name(value)
-    return this.#transaction(() => {
-      const record = { id: randomUUID(), name: displayName, createdAt: new Date().toISOString() }
+    return this.#transaction(async () => {
+      const record = { id: await this.#allocateId(displayName), name: displayName, createdAt: new Date().toISOString() }
       this.#commit({ ...this.#current(), projects: [...this.list(), record] })
       return { ...record }
     })

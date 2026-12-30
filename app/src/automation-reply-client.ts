@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { CHAT_TOKEN_PATTERN } from '../../src/shared/chat-id.ts'
 import { apiUrl, projectBase } from './api-url.ts'
 import type { AutomationReplies, ReplyState, ResultDiscussion, ResultPublication } from './automation-reply.ts'
 import { createUuid } from './uuid.ts'
@@ -24,7 +25,9 @@ function parsePublication(value: unknown, run: string, link?: ResultDiscussion):
 function parseLink(value: unknown, project: string, run: string, session: string): ResultDiscussion {
   const link = value as Partial<ResultDiscussion> | null
   if (!link || link.projectId !== project || link.runSessionId !== run || !run.startsWith('cron:')
-    || typeof link.sessionId !== 'string' || !/^web:chat-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(link.sessionId)
+    || typeof link.sessionId !== 'string' || !link.sessionId.startsWith('web:chat-')
+    || (!CHAT_TOKEN_PATTERN.test(link.sessionId.slice('web:chat-'.length))
+      && !/^web:chat-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(link.sessionId))
     || (session !== run && session !== link.sessionId)
     || typeof link.jobId !== 'string' || !link.jobId.trim() || typeof link.jobName !== 'string'
     || typeof link.publishedAt !== 'string' || !Number.isFinite(Date.parse(link.publishedAt))

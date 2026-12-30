@@ -8,6 +8,17 @@ const discussion = { projectId: project, runSessionId: run, sessionId: chat, job
   publishedAt: '2026-10-01T00:00:00Z', excerpt: 'Result', title: 'Conversation' }
 const client = () => createAutomationReplies(() => 'https://example.test')
 
+test('discussion lookups accept short chat tokens and legacy UUIDs, not malformed tokens', async t => {
+  let sessionId = 'web:chat-z0123456789a'
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ discussion: { ...discussion, sessionId } }))
+  for (const id of [sessionId, chat]) {
+    sessionId = id
+    assert.equal((await client().load!(project, run, run))?.sessionId, id)
+  }
+  sessionId = 'web:chat-Z0123456789a'
+  assert.equal(await client().load!(project, run, run), undefined)
+})
+
 test('only direct chats retain a cron reply hint', () => {
   const rows = parseSessionGraph({ nodes: [], sessions: [
     { sessionId: chat, automationReplyTo: run }, { sessionId: 'web:chat-other', automationReplyTo: chat },

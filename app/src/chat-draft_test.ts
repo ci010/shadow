@@ -45,10 +45,15 @@ test('folder creation is deferred to send, deduplicated and retains its register
 })
 
 test('folder preparation failures surface and allow retry without losing the draft', async () => {
-  let calls = 0
+  let firstId: string | undefined
   const draft = createChatDraft({
-    createSession: async () => {
-      if (++calls === 1) throw new Error('Main unavailable')
+    createSession: async (_folder, _signal, requestId) => {
+      assert.match(requestId!, /^[a-z0-9]{12}$/)
+      if (!firstId) {
+        firstId = requestId
+        throw new Error('Main unavailable')
+      }
+      assert.equal(requestId, firstId)
       return { sessionId: 'web:chat-folder', chatId: 'chat-folder' }
     },
   }, folder)

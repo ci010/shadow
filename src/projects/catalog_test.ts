@@ -7,7 +7,54 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { ProjectCatalog } from './catalog.ts'
 import { FolderRegistry } from '../folders/registry.ts'
 import { DEFAULT_PROJECT_ID, projectPaths } from './contracts.ts'
-import { projectExecutionKey } from '../execution/managed-workdir.ts'
+import { managedSessionWorkdirId, ownsManagedWorkdir, projectExecutionKey } from '../execution/managed-workdir.ts'
+
+test('Project IDs are stable Unicode slugs with bounded, path-safe collision suffixes', async () => {
+  await withTempWorkspace(async root => {
+    const catalog = new ProjectCatalog(root)
+    await catalog.init()
+    const [first, second] = await Promise.all([catalog.create('  ÉTÉ... 项目 🔧 １２  '), catalog.create('E\u0301té-项目-１２')])
+    assert.equal(first.id, 'été-项目-１２')
+    assert.match(second.id, /^été-项目-１２-[a-z0-9]{4}$/)
+    assert.equal((await catalog.rename(first.id, 'New name')).id, first.id)
+    const workdir = managedSessionWorkdirId(first.id, 'session')
+    assert.equal(ownsManagedWorkdir(first.id, workdir), true)
+    assert.equal(ownsManagedWorkdir(second.id, workdir), false)
+    const long = '𠀀'.repeat(40)
+    assert.equal((await catalog.create(long)).id, '𠀀'.repeat(32))
+    assert.match((await catalog.create(long)).id, /^𠀀{27}-[a-z0-9]{4}$/u)
+    assert.equal((await catalog.create('x'.repeat(31) + ' y')).id, 'x'.repeat(31))
+    assert.match((await catalog.create('🤖:::')).id, /^[a-z0-9]{8}$/)
+    for (const reserved of ['Default', 'CON', 'com9', 'LPT²', 'nul', 'constructor', 'prototype']) {
+      assert.match((await catalog.create(reserved)).id, new RegExp(`^${reserved.toLowerCase()}-[a-z0-9]{4}$`))
+    }
+    for (const unsafe of ['.', '..', 'x/y', 'x\\y', 'x%2Fy', 'CON', 'nul', '-x', 'x-', 'x--y', 'a'.repeat(33)]) {
+      assert.throws(() => projectPaths(root, unsafe), /Invalid/)
+    }
+    const restored = new ProjectCatalog(root)
+    await restored.init()
+    assert.equal(restored.get(first.id)?.name, 'New name')
+  })
+})
+
+test('legacy UUIDs survive reload; retired IDs and orphaned storage cannot be claimed', async () => {
+  await withTempWorkspace(async root => {
+    const catalog = new ProjectCatalog(root)
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    const projects = ['default', legacy].map(id => ({ id, name: id, createdAt: new Date().toISOString() }))
+    await writeFile(catalog.filePath, JSON.stringify({ version: 2, projects, folders: [] }))
+    await catalog.init()
+    await catalog.rename(legacy, 'Legacy')
+    await mkdir(projectPaths(root, 'orphan').root, { recursive: true })
+    assert.match((await catalog.create('Orphan')).id, /^orphan-[a-z0-9]{4}$/)
+    const project = await catalog.create('Deleted')
+    await catalog.remove(project.id)
+    const restored = new ProjectCatalog(root)
+    await restored.init()
+    assert.equal(restored.get(legacy)?.name, 'Legacy')
+    assert.match((await restored.create('Deleted')).id, /^deleted-[a-z0-9]{4}$/)
+  })
+})
 
 test('project catalog persists names and transactionally rejects aliases and cross-org folder overlap', async () => {
   await withTempWorkspace(async root => {

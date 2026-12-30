@@ -1,4 +1,8 @@
 import { z } from 'zod'
+import { isProjectId } from '../projects/contracts.ts'
+
+// Existing standalone bridge names can also contain uppercase ASCII and underscores.
+export const A2aProjectIdSchema = z.string().refine(id => /^[A-Za-z0-9_-]+$/.test(id) || isProjectId(id))
 
 const name = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/)
 const environmentName = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/)
@@ -43,7 +47,10 @@ export function a2aProjectPath(projectId: string): string {
 /** This is only the host-auth exception; the project route always authenticates again. */
 export function a2aRequestProject(request: Request): string | undefined {
   const path = new URL(request.url).pathname
-  const match = /^\/projects\/([A-Za-z0-9_-]+)\/a2a(\/\.well-known\/agent-card\.json)?$/.exec(path)
+  const match = /^\/projects\/([^/]+)\/a2a(\/\.well-known\/agent-card\.json)?$/.exec(path)
   if (!match || (match[2] ? request.method !== 'GET' : request.method !== 'POST')) return
-  return match[1]
+  try {
+    const id = decodeURIComponent(match[1])
+    if (encodeURIComponent(id) === match[1] && A2aProjectIdSchema.safeParse(id).success) return id
+  } catch { /* malformed percent encoding is not an A2A route */ }
 }

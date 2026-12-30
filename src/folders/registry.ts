@@ -1,4 +1,5 @@
 import { parseWorkspaceLineage, type WorkspaceLineage } from './lineage.ts'
+import { CHAT_TOKEN_PATTERN } from '../shared/chat-id.ts'
 import { projectStoragePath } from '../utils/data-paths.ts'
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
@@ -14,6 +15,10 @@ import { isManagedWorkdir, ownsManagedWorkdir } from '../execution/managed-workd
 // A rename must not mint new resource identities for existing directory grants.
 const FOLDER_PREFIX = 'local-project-v1:'
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export function isChatRequestId(value: unknown): value is string {
+  return typeof value === 'string' && (CHAT_TOKEN_PATTERN.test(value) || UUID_PATTERN.test(value))
+}
 
 export class FolderError extends Error {
   constructor(

@@ -1,3 +1,5 @@
+import { projectPattern } from './project-catalog.js'
+
 export const CHILD_MICRO_APP_SCHEME = 'shadow-child-app'
 
 export interface MicroAppIdentity {
@@ -11,7 +13,6 @@ export interface DesktopMicroAppsApi {
 }
 
 export const MICRO_APP_CHANNELS = { open: 'shadow:micro-apps:open', refresh: 'shadow:micro-apps:refresh' } as const
-const projectPattern = /^[a-zA-Z0-9_-]{1,128}$/
 const appPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function parseMicroAppIdentity(value: unknown): MicroAppIdentity {

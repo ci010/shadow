@@ -106,7 +106,7 @@ test('Main links an archived publication to an authorized Web discussion and con
         assert.equal(discussion.runSessionId, runSessionId)
         assert.equal(discussion.excerpt, report)
         const { sessionId } = discussion
-        assert.match(sessionId, /^web:chat-[0-9a-f-]{36}$/)
+        assert.match(sessionId, /^web:chat-[a-z0-9]{12}$/)
         const chatId = sessionId.slice('web:'.length)
         // Both sends acknowledge admission, not completion. Wait for the actual assistant reply.
         async function historyThrough(answer: string) {

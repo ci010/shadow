@@ -2,6 +2,7 @@ import { t } from './i18n.ts'
 import { z } from 'zod'
 import { appRecordSchema } from '../../src/microapps/contracts.ts'
 import { apiUrl } from './api-url.ts'
+import { projectPattern } from '../../desktop/src/project-catalog.ts'
 import { parseMicroAppIdentity } from '../../desktop/src/micro-app-contract.ts'
 
 export const microAppView = appRecordSchema.extend({
@@ -18,9 +19,15 @@ export type MicroAppReview = z.infer<typeof microAppReview>
 
 export function nativeAppIdentity(base: string, id: string) {
   const path = new URL(base).pathname
-  const match = /\/projects\/([a-zA-Z0-9_-]{1,128})\/?$/.exec(path)
-  if (!match) throw new Error(t('A Project-scoped app is required'))
-  return parseMicroAppIdentity({ projectId: match[1], appId: id })
+  const match = /\/projects\/([^/]+)\/?$/.exec(path)
+  let projectId = ''
+  if (match) {
+    try { projectId = decodeURIComponent(match[1]) } catch { /* malformed URL segment */ }
+  }
+  if (!projectPattern.test(projectId) || encodeURIComponent(projectId) !== match?.[1]) {
+    throw new Error(t('A Project-scoped app is required'))
+  }
+  return parseMicroAppIdentity({ projectId, appId: id })
 }
 
 export function microAppIconUrl(base: string, app: MicroAppView): string | undefined {

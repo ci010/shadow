@@ -1,10 +1,10 @@
 import { z } from 'zod'
-import { A2aConfigSchema, a2aProjectPath } from '../config.ts'
+import { A2aProjectIdSchema, A2aConfigSchema, a2aProjectPath } from '../config.ts'
 import { absolutePath } from '../cli-support.ts'
 
 const toolNames = z.array(z.enum(['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebFetch', 'WebSearch', 'NotebookEdit'])).max(64).default([])
 export const CodingBridgeConfigSchema = z.object({
-  projectId: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  projectId: A2aProjectIdSchema,
   stateDirectory: absolutePath,
   cwd: absolutePath,
   // Zero is a configured-but-unallocated local listener, persisted before first start.

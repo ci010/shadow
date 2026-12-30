@@ -254,7 +254,19 @@ not another runtime or isolation boundary. Ordinary conversations need no Work r
 ### Ownership is not presentation
 
 [`ProjectCatalog`](../src/projects/catalog.ts) persists stable IDs and
-renameable names. [`ProjectsWorkspace.vue`](../app/src/components/ProjectsWorkspace.vue)
+renameable names. New IDs derive from the initial name (lowercase Unicode letters
+and numbers separated by hyphens, up to 32 characters). Reserved names, retired
+IDs, and collisions add a random four-character suffix. Names without usable
+characters get an eight-character random ID. Renaming never changes the ID or
+moves the data. The built-in `default` and existing UUIDs remain valid without
+migration.
+
+New Web conversations use `web:chat-` followed by 12 random lowercase letters
+and digits. Treat IDs as opaque: existing conversations and retries with legacy
+UUID request IDs keep their original addresses. This does not change channel
+addresses, task IDs, message IDs or physical segment numbering.
+
+[`ProjectsWorkspace.vue`](../app/src/components/ProjectsWorkspace.vue)
 renders all project groups together and retains conversation resources keyed
 by project and session; there is no global project switcher. Changing
 the visible conversation does not move a runtime, draft, bot, or learning job.

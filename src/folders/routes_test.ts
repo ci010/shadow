@@ -348,6 +348,19 @@ describe('folder file browsing', () => {
 
 })
 
+test('folder session requests accept short IDs and legacy UUIDs only', async t => {
+  const { app, folders, sessions } = await setup(t)
+  const { folder } = await (await post(app, '/api/folders/register', { path: folders })).json()
+  const path = `/api/folders/${folder.id}/sessions`
+  for (const requestId of ['abc123xyz789', randomUUID().toUpperCase()]) {
+    assert.equal((await post(app, path, { requestId })).status, 200)
+  }
+  for (const requestId of ['abc123xyz78', 'Abc123xyz789', 'abc_23xyz789', 'abc123xyz7890', null]) {
+    assert.equal((await post(app, path, { requestId })).status, 400)
+  }
+  assert.equal(sessions.length, 2)
+})
+
 test('folder routes list/register and create a session from only the registered available folder', async (t) => {
   const { app, folders, sessions } = await setup(t)
   assert.deepEqual(await (await app.request('/api/folders')).json(), { folders: [] })

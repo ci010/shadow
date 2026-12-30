@@ -20,7 +20,7 @@ const input = [
 
 function request(app: Hono, project: string, path = '', body?: string, target = project, method = body === undefined ? 'GET' : 'POST') {
   return app.request(`${project ? `/projects/${project}` : ''}/api/session-imports${path}`, {
-    method, body, headers: { 'X-Shadow-Import-Project': target, 'content-type': 'text/plain;charset=utf-8' },
+    method, body, headers: { 'X-Shadow-Import-Project': encodeURIComponent(target), 'content-type': 'text/plain;charset=utf-8' },
   })
 }
 
@@ -74,7 +74,7 @@ test('Project close joins an in-flight archive rollback before releasing its hom
 test('explicit Project, owner checks, preview without persistence, scoped deduplication, restart and deletion', () => withTempWorkspace(async root => {
   const catalog = new ProjectCatalog(join(root, 'catalog'))
   await catalog.init()
-  const other = (await catalog.create('Other')).id
+  const other = (await catalog.create('其他项目')).id
   const gateway = new Hono()
   const targets = new Map<string, { app: Hono; run<T>(f: () => T): T; close(): void }>()
   let authorized = true, available = true

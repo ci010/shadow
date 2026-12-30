@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { newChatSessionId } from './new-chat.ts'
 import { DatabaseSync } from 'node:sqlite'
 
 interface Binding {
@@ -21,7 +21,7 @@ interface Intent {
  * binding survives target deletion; old send IDs never address its replacement. */
 export class AutomationReplyLedger {
   private readonly db: DatabaseSync
-  constructor(filename: string, private readonly project: string) {
+  constructor(filename: string, private readonly project: string, private readonly occupied: (id: string) => unknown) {
     this.db = new DatabaseSync(filename)
     try {
       this.db.exec(`PRAGMA busy_timeout=1000;
@@ -47,7 +47,8 @@ export class AutomationReplyLedger {
   /** Atomic reservation before creating a session; after a crash an unfinished
    * reservation is retried with the same ID, not a second empty conversation. */
   reserve(run: string, job: string, published: string, replace?: string): Binding {
-    const target = `web:chat-${randomUUID()}`
+    const target = newChatSessionId(id => this.occupied(id) || this.db.prepare(
+      'SELECT 1 FROM discussions WHERE target=? OR replacement=? LIMIT 1').get(id, id))
     if (replace) {
       this.db.prepare('UPDATE discussions SET replacement=COALESCE(replacement,?) WHERE project=? AND run=? AND target=?')
         .run(target, this.project, run, replace)

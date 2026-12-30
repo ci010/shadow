@@ -1,5 +1,5 @@
 import type { FolderRecord, FoldersClient } from './folders-client.ts'
-import { createUuid } from './uuid.ts'
+import { createChatToken } from '../../src/shared/chat-id.ts'
 
 export interface ChatContextItem {
   kind: 'file' | 'folder'
@@ -10,12 +10,14 @@ export interface ChatContextItem {
 export function createChatDraft(
   client: Pick<FoldersClient, 'createSession'>,
   folder?: FolderRecord,
-  createId: () => string = () => `chat-${createUuid()}`,
+  createId: () => string = () => `chat-${createChatToken()}`,
 ) {
+  const folderId = folder?.id
+  let requestId: string | undefined
   return {
     folder,
-    ...deferChatSession(async signal => folder
-      ? (await client.createSession(folder.id, signal)).sessionId
+    ...deferChatSession(async signal => folderId !== undefined
+      ? (await client.createSession(folderId, signal, requestId ??= createChatToken())).sessionId
       : `web:${createId()}`),
   }
 }

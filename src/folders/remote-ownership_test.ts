@@ -253,16 +253,36 @@ test('remote first-send registers once, allocates only on POST, and retries reus
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   assert.equal(created, 0)
   assert.equal(f.one.registry.list().length, 0)
-  const body = { nodeId: 'child', workdirId: 'a', requestId: randomUUID() }
+  const target = { nodeId: 'child', workdirId: 'a' }
+  assert.equal((await request({ ...target, requestId: 'Abc123xyz789' })).status, 400)
+  const body = { ...target, requestId: 'abc123xyz789' }
   const responses = await Promise.all([request(body), request(body)])
   assert(responses.every(response => response.status === 201))
   const results = await Promise.all(responses.map(response => response.json()))
   assert.equal(results[0].sessionId, results[1].sessionId)
+  assert.equal(results[0].sessionId, `web:chat-${body.requestId}`)
   assert(results[0].folderId)
   assert.equal(created, 1)
+  const legacy = randomUUID()
+  assert.equal((await (await request({ ...target, requestId: legacy.toUpperCase() })).json()).sessionId, `web:chat-${legacy}`)
+  // Simulate an occupied first candidate without replacing the random source.
+  let occupied: string | undefined
+  sessions.getSessionState = id => {
+    if (!occupied) {
+      occupied = id
+      return states.get(results[0].sessionId)!
+    }
+    return states.get(id) ?? null
+  }
+  const generated = await (await request(target)).json()
+  assert.match(generated.sessionId, /^web:chat-[a-z0-9]{12}$/)
+  assert.ok(occupied)
+  assert.notEqual(generated.sessionId, occupied)
+  assert.equal(created, 3)
   f.setOnline(false)
   assert.equal((await request(body)).status, 201)
-  assert.equal(created, 1)
+  assert.equal((await request({ ...target, requestId: legacy })).status, 201)
+  assert.equal(created, 3)
   assert.equal((await request({ ...body, workdirId: 'b' })).status, 409)
   assert.equal(f.one.registry.list().length, 1)
 })

@@ -163,7 +163,8 @@ import type { SessionStore } from '../../sessions/session-store.ts'
 import { localFolderWorkdirRef, resolveSessionLocations, type WorkdirLookup, type WorkdirRefV2 } from '../../sessions/locality.ts'
 import { ExecutionAdmissionError } from '../../execution/workdir-contracts.ts'
 import { executeRemoteWorkdirIdentity } from '../../execution/remote-workdir-identity-client.ts'
-import { FolderError, FolderRegistry, UUID_PATTERN } from '../../folders/registry.ts'
+import { FolderError, FolderRegistry, isChatRequestId } from '../../folders/registry.ts'
+import { newChatSessionId } from '../../sessions/new-chat.ts'
 import { FolderService } from '../../folders/routes.ts'
 import { ProjectFolderDiscovery } from '../../folders/discovery.ts'
 import { folderAccessMiddleware } from '../../folders/access.ts'
@@ -579,7 +580,7 @@ export async function createProjectRuntime(
   })
   const allocationExecutor = new ProjectExecutor(project.id, mainCluster.remoteExecutor, request => {
     if (request.workdirId !== undefined || request.operation !== MANAGED_SESSION_OPERATION ||
-      !request.sessionId.startsWith('web:chat-') || !UUID_PATTERN.test(request.sessionId.slice('web:chat-'.length))) denyAccess()
+      !request.sessionId.startsWith('web:chat-') || !isChatRequestId(request.sessionId.slice('web:chat-'.length))) denyAccess()
     folderRegistry.assertSessionFolder({ sessionId: request.sessionId })
   }, recordRemoteJob)
   folderRegistry.configureRemote(new RemoteFolderOwnership({
@@ -2585,9 +2586,9 @@ export async function createProjectRuntime(
     picker: folderPicker,
     remoteExecutor,
     createSession: async (folder, requestId) => {
-      const chatId = `chat-${requestId ?? randomUUID()}`
-      const sessionId = `web:${chatId}`
-      const existing = sessions.getSessionState(sessionId)
+      const sessionId = requestId ? `web:chat-${requestId}` : newChatSessionId(id => sessions.getSessionState(id))
+      const chatId = sessionId.slice('web:'.length)
+      const existing = requestId && sessions.getSessionState(sessionId)
       if (existing) {
         if (existing.folderId !== folder.id) {
           throw new FolderError('folder_request_conflict', 'This request ID belongs to another folder.', 409)

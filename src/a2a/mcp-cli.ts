@@ -1,13 +1,13 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { A2aConfigSchema } from './config.ts'
+import { A2aProjectIdSchema, A2aConfigSchema } from './config.ts'
 import { A2aStore } from './store.ts'
 import { A2aClientTools } from './client.ts'
 import { createA2aMcpServer } from './mcp.ts'
 import { absolutePath, lockA2aDirectory, readA2aConfig } from './cli-support.ts'
 
 export const A2aMcpConfigSchema = z.object({
-  projectId: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  projectId: A2aProjectIdSchema,
   owner: z.string().min(1).max(128),
   stateDirectory: absolutePath,
   agents: A2aConfigSchema.shape.agents,

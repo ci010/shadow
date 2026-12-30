@@ -172,7 +172,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.ok(created)
       link = created
       sessionId = created.sessionId
-      assert.match(sessionId, /^web:chat-[0-9a-f-]{36}$/)
+      assert.match(sessionId, /^web:chat-[a-z0-9]{12}$/)
       assert.equal(created.projectId, projectId)
       assert.equal(created.runSessionId, runSessionId)
       assert.equal(created.jobId, 'job')

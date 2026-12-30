@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
+import { isProjectId } from '../projects/contracts.ts';
 
 export interface BotSource { folderId: string; directory: string }
 /** revision is the SHA-256 source identity, not a Git commit. gitCommit is local history only.
@@ -123,7 +124,8 @@ export class BotDeployments {
   private root: string;
   private runner: GitRunner;
   constructor(private options: BotDeploymentsOptions) {
-    identifier(options.projectId); this.root = path.resolve(options.directory); this.runner = options.runGit ?? runGit;
+    if (!isProjectId(options.projectId)) identifier(options.projectId);
+    this.root = path.resolve(options.directory); this.runner = options.runGit ?? runGit;
     noLinks(this.root);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(this.root).isDirectory()) throw new Error('Store root is not a directory');

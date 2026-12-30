@@ -1,3 +1,5 @@
+import { CHAT_TOKEN_PATTERN } from '../shared/chat-id.ts'
+import { newChatSessionId } from './new-chat.ts'
 import { inferenceReceipt } from './inference-receipt.ts'
 import { sessionTopic, parseSessionFocus } from './session-metadata.ts'
 import { pickFolder, type FolderPickerOptions } from '../folders/picker-service.ts'
@@ -21,7 +23,7 @@ const briefFields = {
 }
 const createRequest = z.object({
   ...briefFields,
-  requestId: z.string().uuid().transform(value => value.toLowerCase()).optional(),
+  requestId: z.union([z.string().uuid(), z.string().regex(CHAT_TOKEN_PATTERN)]).transform(value => value.toLowerCase()).optional(),
   folderId: z.string().trim().min(1).max(512).optional(),
   agentType: z.string().trim().min(1).max(100).default('general'),
   model: z.string().trim().min(1).max(512).optional(),
@@ -146,8 +148,9 @@ export class TopicService {
     const useDefault = !createdBySessionId && !Object.hasOwn(request as object, 'agentType')
     const explicitAgent = useDefault ? undefined : this.options.resolveAgent(parsed.agentType)
     if (!useDefault && !explicitAgent) throw new TopicError(`Unknown agent type "${parsed.agentType}".`)
-    const requestId = parsed.requestId ?? randomUUID()
-    const sessionId = `web:chat-${requestId}`
+    const sessionId = parsed.requestId ? `web:chat-${parsed.requestId}`
+      : newChatSessionId(id => this.requests.has(id) || this.options.sessions.getSessionState(id))
+    const requestId = sessionId.slice('web:chat-'.length)
     const topicRequestHash = createHash('sha256').update(JSON.stringify({ ...parsed, requestId, createdBySessionId, setupInstructions })).digest('hex')
     const inFlight = this.requests.get(sessionId)
     if (inFlight) {

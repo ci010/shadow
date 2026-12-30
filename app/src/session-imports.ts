@@ -62,7 +62,7 @@ function saved(value: unknown, previewId: string, sourceKey?: string) {
 export function importClient(apiBase: string, projectId: string, signal: AbortSignal) {
   async function request(path = '', method = 'GET', body?: Blob | string): Promise<unknown> {
     if (!projectId) throw new Error('project')
-    const headers = new Headers({ 'X-Shadow-Import-Project': projectId })
+    const headers = new Headers({ 'X-Shadow-Import-Project': encodeURIComponent(projectId) })
     if (body) headers.set('Content-Type', typeof body === 'string' ? 'application/json'
       : body instanceof File ? 'text/plain;charset=utf-8' : body.type)
     const response = await fetch(apiUrl(apiBase, `/api/session-imports${path}`), {

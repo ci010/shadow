@@ -1,3 +1,4 @@
+import { newChatSessionId } from '../sessions/new-chat.ts'
 import { lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -271,7 +272,7 @@ export class SessionImportService {
           const workspace = await selectWorkspace()
           // Reserve before publishing. A restart between the two stores can
           // recover the chat by ID, without replacing any continued history.
-          const sessionId = `web:chat-${crypto.randomUUID()}`
+          const sessionId = newChatSessionId(id => target.sessions.getSessionState(id))
           entry.workspaceWarning = workspace.workspaceWarning
           entry.sourceNodeId = sourceNodeId
           update.run(JSON.stringify({ ...entry, pendingSessionId: sessionId }), projectId, id)

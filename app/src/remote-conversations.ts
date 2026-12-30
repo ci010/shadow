@@ -3,7 +3,7 @@ import { createChatDraft, deferChatSession } from './chat-draft.ts'
 import { workdirAvailability, workdirSupportsOperations, type NodeInventoryEntry } from './node-inventory.ts'
 import { isRecord } from './folders-sidebar.ts'
 import { apiUrl } from './api-url.ts'
-import { createUuid } from './uuid.ts'
+import { createChatToken } from '../../src/shared/chat-id.ts'
 import { isExecutionIdentifier } from '../../src/execution/workdir-contracts.ts'
 import { workdirUnavailableMessage } from './workdir-request-error.ts'
 import type { FolderRecord, FoldersClient } from './folders-client.ts'
@@ -61,16 +61,11 @@ export function createFolderChatDraft(client: Pick<FoldersClient, 'createSession
     nodeName: folder.workdir.nodeId, displayName: folder.workdir.displayName ?? folder.name,
     displayPath: folder.workdir.displayPathSnapshot ?? folder.path, available: false,
   }
-  const requestId = createUuid()
-  const folderId = folder.id
-  return {
-    folder, remote,
-    ...deferChatSession(async signal => (await client.createSession(folderId, signal, requestId)).sessionId),
-  }
+  return { ...createChatDraft(client, folder), remote }
 }
 
 export function createRemoteChatDraft(apiBase: string, target: RemoteChatTarget, request: typeof fetch = fetch,
-  createRequestId: () => string = createUuid) {
+  createRequestId: () => string = createChatToken) {
   const selection = Object.freeze({ ...target })
   if ('capabilityId' in selection || 'resourceId' in selection || !isExecutionIdentifier(selection.nodeId) || selection.workdirId !== undefined && !isExecutionIdentifier(selection.workdirId)) {
     throw new Error(t('The selected remote workspace is invalid. Select its original project folder again. No local folder was used.'))

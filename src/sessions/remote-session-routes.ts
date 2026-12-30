@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { newChatSessionId } from './new-chat.ts'
 import type { Executor } from '../execution/executor.ts'
 import { bodyLimit } from 'hono/body-limit'
 import type { GatewayPlugin } from '../gateway/types.ts'
 import { isClusterIdentifier } from '../cluster/contracts.ts'
 import type { SessionManager } from './session-manager.ts'
 import { LOCAL_NODE_ID, resolveSessionLocations, type WorkdirRefV2 } from './locality.ts'
-import { FolderError, type FolderRegistry, UUID_PATTERN } from '../folders/registry.ts'
+import { FolderError, type FolderRegistry, isChatRequestId } from '../folders/registry.ts'
 import type { NodeInventoryResponse } from '../cluster/node-inventory.ts'
 import { isManagedWorkdir, managedSessionWorkdirId } from '../execution/managed-workdir.ts'
 import { allocateRemoteSessionWorkdir } from '../execution/remote-managed-workdir-client.ts'
@@ -34,7 +34,7 @@ export function remoteSessionPlugin(options: {
         if (Object.keys(value).some(key => key !== 'nodeId' && key !== 'workdirId' && key !== 'requestId')
           || !isClusterIdentifier(value.nodeId) ||
           (value.workdirId !== undefined && (!isClusterIdentifier(value.workdirId) || isManagedWorkdir(value.workdirId)))
-          || (value.requestId !== undefined && (typeof value.requestId !== 'string' || !UUID_PATTERN.test(value.requestId)))
+          || (value.requestId !== undefined && !isChatRequestId(value.requestId))
           || (value.workdirId === undefined && value.requestId === undefined)
           || value.nodeId === LOCAL_NODE_ID) return c.json({ error: 'invalid_remote_workdir' }, 400)
         const scratch = value.workdirId === undefined
@@ -47,13 +47,15 @@ export function remoteSessionPlugin(options: {
           }, 409)
         }
         if (!options.sessions.remoteExecutor) return c.json({ error: 'remote_executor_unavailable' }, 503)
-        const chatId = `chat-${typeof value.requestId === 'string' ? value.requestId.toLowerCase() : randomUUID()}`
-        const sessionId = `web:${chatId}`
-        const workdir: WorkdirRefV2 = { version: 2, nodeId: value.nodeId, workdirId: scratch
-          ? managedSessionWorkdirId(options.managedSessions!.projectId, sessionId) : value.workdirId as string }
-        const target = JSON.stringify([workdir.nodeId, workdir.workdirId])
         try {
-          const existing = options.sessions.getSessionState?.(sessionId)
+          const sessionId = typeof value.requestId === 'string'
+            ? `web:chat-${value.requestId.toLowerCase()}`
+            : newChatSessionId(id => pending.has(id) || options.sessions.getSessionState?.(id))
+          const chatId = sessionId.slice('web:'.length)
+          const workdir: WorkdirRefV2 = { version: 2, nodeId: value.nodeId, workdirId: scratch
+            ? managedSessionWorkdirId(options.managedSessions!.projectId, sessionId) : value.workdirId as string }
+          const target = JSON.stringify([workdir.nodeId, workdir.workdirId])
+          const existing = value.requestId !== undefined && options.sessions.getSessionState?.(sessionId)
           if (existing) {
             options.folders?.assertSessionFolder(existing)
             if (existing.workdir?.nodeId !== workdir.nodeId || existing.workdir.workdirId !== workdir.workdirId) {

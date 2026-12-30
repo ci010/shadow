@@ -87,7 +87,7 @@ test('remote drafts allocate nothing before first send and preserve one server i
   assert.equal(calls, 1)
 })
 
-test('lost remote creation replies retry with the same draft UUID while another draft keeps its own identity', async () => {
+test('lost remote creation replies retry with the same draft token while another draft keeps its own identity', async () => {
   const bodies: Array<{ requestId: string; nodeId: string; workdirId: string }> = []
   const request: typeof fetch = async (input, init) => {
     assert.equal(String(input), 'http://fixture/projects/a/api/sessions/remote')
@@ -107,7 +107,7 @@ test('lost remote creation replies retry with the same draft UUID while another 
   assert.equal(bodies.length, 3)
   assert.equal(bodies[0].requestId, bodies[1].requestId)
   assert.notEqual(bodies[0].requestId, bodies[2].requestId)
-  assert.match(bodies[0].requestId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+  assert.match(bodies[0].requestId, /^[a-z0-9]{12}$/)
   assert.deepEqual(Object.keys(bodies[0]).sort(), ['nodeId', 'requestId', 'workdirId'])
 })
 
@@ -135,6 +135,7 @@ test('reopened remote folder drafts retain device metadata and retry with the sa
   assert.equal(await draft.prepare(), 'web:chat-remote')
   assert.equal(await draft.prepare(), 'web:chat-remote')
   assert.equal(calls.length, 2)
+  assert.match(calls[0]!, /^[a-z0-9]{12}$/)
   assert.equal(calls[0], calls[1])
 })
 

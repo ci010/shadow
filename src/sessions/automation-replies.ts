@@ -36,7 +36,7 @@ function location(state: SessionState) {
  * SQLite guards the durable binding and each independent send intent. */
 export function automationRepliesPlugin(options: Options) {
   const { projectId, sessions } = options
-  const ledger = new AutomationReplyLedger(options.databasePath, projectId)
+  const ledger = new AutomationReplyLedger(options.databasePath, projectId, id => sessions.getSessionState(id))
   const lanes = new Map<string, Promise<unknown>>()
   async function serial<T>(run: string, task: () => Promise<T>): Promise<T> {
     const result = (lanes.get(run) ?? Promise.resolve()).then(task, task)

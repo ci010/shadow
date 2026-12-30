@@ -66,7 +66,7 @@ export function registerSessionImports(app: Hono, options: ImportOptions & {
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store')
     if (!await options.authorize(c.req.raw)) return c.json({ error: 'unauthorized' }, 401)
-    if (!projectId || c.req.header('X-Shadow-Import-Project') !== projectId) return c.json({ error: 'project_required' }, 400)
+    if (!projectId || c.req.header('X-Shadow-Import-Project') !== encodeURIComponent(projectId)) return c.json({ error: 'project_required' }, 400)
     if (!options.available()) return c.json({ error: 'project_unavailable' }, 503)
     return next()
   })

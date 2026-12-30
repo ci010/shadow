@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { newChatSessionId } from '../sessions/new-chat.ts'
 import { readAgentPromptDraft, saveAgentPromptDraft, type SubOverrideStore } from '../agent/context/sub-override.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
 import { isRetiredBuiltinGeneral } from '../agent/types/types.ts'
@@ -51,8 +51,8 @@ export function agentPromptDraftTools(
       if (sessions.alignment?.required(context.sessionId)) throw new Error('Cannot create an unmanaged draft session from a Work-bound session.')
       const promptDraft = await readAgentPromptDraft(subOverrides, role, args.prompt_revision)
       context.signal.throwIfAborted()
-      const chatId = `chat-${randomUUID()}`
-      const sessionId = `web:${chatId}`
+      const sessionId = newChatSessionId(id => sessions.getSessionState(id))
+      const chatId = sessionId.slice('web:'.length)
       await sessions.buildSession(sessionId, undefined, { mode: 'session', agentType: role.name, promptDraft, name: `${role.name.slice(0, 70)} draft ${promptDraft.revision.slice(0, 12)}` })
       return JSON.stringify({ sessionId, chatId, agentType: role.name, promptRevision: promptDraft.revision,
         promptVersion: sessions.getSessionState(sessionId)?.promptVersion, status: 'idle', inferenceStarted: false })

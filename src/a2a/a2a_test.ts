@@ -12,7 +12,9 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { registerGatewayRoutes } from '../gateway/server.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
-import { A2aConfigurationError, A2aConfigSchema, a2aRequestProject, resolveA2aSecret } from './config.ts'
+import { A2aConfigurationError, A2aConfigSchema, a2aProjectPath, a2aRequestProject, resolveA2aSecret } from './config.ts'
+import { CodingBridgeConfigSchema } from './coding/config.ts'
+import { A2aMcpConfigSchema } from './mcp-cli.ts'
 import { A2aStore } from './store.ts'
 import { A2aService, type A2aRunner } from './service.ts'
 import { a2aAuthenticator, registerA2aRoutes } from './routes.ts'
@@ -37,6 +39,18 @@ const wait = async (service: A2aService, id: string, name = 'alice') => {
   return service.getTask(GetTaskRequest.fromJSON({ id }), owner(name))
 }
 
+test('bridge configs and the A2A route agree on the encoded Project ID', () => {
+  const projectId = '项目-a'
+  const path = a2aProjectPath(projectId)
+  assert.equal(path, '/projects/%E9%A1%B9%E7%9B%AE-a/a2a')
+  const url = 'http://127.0.0.1:4100' + path
+  assert.equal(a2aRequestProject(new Request(url, { method: 'POST' })), projectId)
+  const base = { projectId, stateDirectory: process.cwd() }
+  A2aMcpConfigSchema.parse({ ...base, owner: 'fixture' })
+  CodingBridgeConfigSchema.parse({ ...base, cwd: process.cwd(), port: 4100,
+    backend: { type: 'codex' }, server: { url, callers: { fixture: 'FIXTURE_TOKEN' } } })
+})
+
 test('A2A configuration is explicit, scoped, and does not accept unsafe URLs or credentials', () => {
   assert.equal(A2aConfigSchema.parse({}).server, undefined)
   for (const url of ['http://example.com/a2a', 'http://localhost/a2a', 'https://user:pass@example.com/a2a', 'https://example.com/a2a?q=token']) {
@@ -47,6 +61,8 @@ test('A2A configuration is explicit, scoped, and does not accept unsafe URLs or 
     error => error instanceof A2aConfigurationError && /distinct/.test(error.message))
   for (const [path, method, expected] of [
     ['/projects/p/a2a', 'POST', 'p'], ['/projects/p/a2a/.well-known/agent-card.json', 'GET', 'p'],
+    ['/projects/项目/a2a', 'POST', '项目'], ['/projects/%2F/a2a', 'POST', undefined],
+    ['/projects/%E9/a2a', 'POST', undefined], ['/projects/%70/a2a', 'POST', undefined],
     ['/projects/p/api/config', 'POST', undefined], ['/projects/p/a2a/extra', 'POST', undefined],
     ['/projects/p/a2a', 'GET', undefined], ['/a2a', 'POST', undefined],
   ] as const) {

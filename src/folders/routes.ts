@@ -14,7 +14,7 @@ import { fileSearchQuery, remoteFileSearchResult, serveLocalFileSearch } from '.
 import { serveLocalGit } from '../gateway/local-git.ts'
 import type { CloneOperation, FolderRecord } from './contracts.ts'
 import { CloneTerminationError, runGitClone, validateCloneUrl, validateDirectoryName, type GitCloneRunner } from './git.ts'
-import { absoluteDirectoryPath, existingDirectory, FolderError, FolderRegistry, UUID_PATTERN } from './registry.ts'
+import { absoluteDirectoryPath, existingDirectory, FolderError, FolderRegistry, isChatRequestId, UUID_PATTERN } from './registry.ts'
 import type { Executor } from '../execution/executor.ts'
 import { serveRemoteGit } from '../gateway/remote-git.ts'
 import { serveRemoteFolderFiles } from './remote-files.ts'
@@ -264,8 +264,8 @@ export class FolderService {
           throw new FolderError('invalid_request', 'Provide a JSON object.')
         }
         const value = 'requestId' in body ? body.requestId : undefined
-        if (value !== undefined && (typeof value !== 'string' || !UUID_PATTERN.test(value))) {
-          throw new FolderError('invalid_request_id', 'Provide a UUID request ID.')
+        if (value !== undefined && !isChatRequestId(value)) {
+          throw new FolderError('invalid_request_id', 'Provide a 12-character lowercase alphanumeric request ID or a UUID.')
         }
         const requestId = typeof value === 'string' ? value.toLowerCase() : undefined
         const folder = await this.#options.registry.requireAvailable(c.req.param('id'), c.req.raw.signal)

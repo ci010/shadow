@@ -108,7 +108,7 @@ test('remote preparation preserves org and opaque resource, with no local fallba
     assert.equal(String(input), `${baseB}api/sessions/remote`)
     const body = JSON.parse(String(init?.body))
     assert.deepEqual(body, { nodeId: 'remote', workdirId: 'workdir', requestId: body.requestId })
-    assert.match(body.requestId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+    assert.match(body.requestId, /^[a-z0-9]{12}$/)
     return new Response('', { status: 503 })
   })
   assert.equal(calls, 0)

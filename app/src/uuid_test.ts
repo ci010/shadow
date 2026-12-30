@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createUuid } from './uuid.ts'
+import { createChatToken } from '../../src/shared/chat-id.ts'
 import { createChatDraft } from './chat-draft.ts'
 import { appendChatAttachments, updateImageAttachment } from './chat-attachments.ts'
 import { createConversationResources } from './project-workspaces.ts'
@@ -16,6 +17,19 @@ function replaceCrypto(t: TestContext, value: unknown): void {
     else Reflect.deleteProperty(globalThis, 'crypto')
   })
 }
+
+test('chat tokens discard incomplete base-36 groups and refill from Web Crypto', t => {
+  let calls = 0
+  replaceCrypto(t, {
+    getRandomValues(bytes: Uint8Array) {
+      bytes.fill(++calls === 1 ? 252 : 251)
+      if (calls === 1) bytes.set([0, 9, 10, 35, 36, 255])
+      return bytes
+    },
+  })
+  assert.equal(createChatToken(), '09az0zzzzzzz')
+  assert.equal(calls, 2)
+})
 
 test('createUuid prefers native randomUUID and preserves its receiver', t => {
   const expected = '00112233-4455-4677-8899-aabbccddeeff'
@@ -87,8 +101,7 @@ test('chat drafts, attachment keys, resource keys and image drag tokens work wit
   replaceCrypto(t, { getRandomValues: crypto.getRandomValues.bind(crypto) })
   const draft = createChatDraft({ createSession: async () => { throw new Error('Unexpected folder request') } })
   const sessionId = await draft.prepare()
-  assert.ok(sessionId.startsWith('web:chat-'))
-  assert.match(sessionId.slice('web:chat-'.length), uuidPattern)
+  assert.match(sessionId, /^web:chat-[a-z0-9]{12}$/)
   assert.equal(await draft.prepare(), sessionId)
 
   const file = new File(['image'], 'example.png', { type: 'image/png' })

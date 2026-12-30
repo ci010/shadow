@@ -155,7 +155,7 @@ export class A2aSetup implements Tool {
           config.port = port; config.server.url = `http://127.0.0.1:${port}${a2aProjectPath(this.projectId)}`
           service = new A2aService(this.projectId, { ...config.server, agentType: config.backend.type }, store, runner)
           registerA2aRoutes(project, service, a2aAuthenticator({ shadow: 'LOCAL_BRIDGE_TOKEN' }, { LOCAL_BRIDGE_TOKEN: saved.credential }))
-          app.route(`/projects/${this.projectId}`, project)
+          app.route(`/projects/${encodeURIComponent(this.projectId)}`, project)
           this.persist()
           this.config.agents[key] = { endpointUrl: config.server.url, cardUrl: `${config.server.url}/.well-known/agent-card.json` }
           this.setToken(key, saved.credential); this.running.set(key, { close })
