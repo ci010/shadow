@@ -10,6 +10,7 @@ export interface SessionDetails {
   focus?: string
   createdBySessionId?: string
   teamParentSessionId?: string
+  teamReviews?: Record<string, 'passed' | 'changes' | 'blocked'>
   name: string | null
   description?: string
   workdir: { kind: 'local' | 'remote'; displayPath: string | null; nodeId?: string; nodeName?: string; displayName?: string; available?: boolean }
@@ -68,6 +69,9 @@ export function parseSessionDetails(value: unknown, sessionId: string): SessionD
   if (value.sessionKind !== undefined && value.sessionKind !== 'topic') throw invalid()
   if (value.createdBySessionId !== undefined && typeof value.createdBySessionId !== 'string') throw invalid()
   if (value.teamParentSessionId !== undefined && (typeof value.teamParentSessionId !== 'string' || !value.teamParentSessionId.trim())) throw invalid()
+  if (value.teamReviews !== undefined && (!value.teamParentSessionId || !isRecord(value.teamReviews)
+    || Object.keys(value.teamReviews).length > 100 || Object.entries(value.teamReviews).some(([turn, status]) =>
+      !/^[0-9a-f]{12}$/.test(turn) || (status !== 'passed' && status !== 'changes' && status !== 'blocked')))) throw invalid()
   if (value.focus !== undefined && typeof value.focus !== 'string') throw invalid()
   if (value.description !== undefined && typeof value.description !== 'string') throw invalid()
   if (value.usageIncomplete !== undefined && typeof value.usageIncomplete !== 'boolean') throw invalid()
@@ -80,6 +84,7 @@ export function parseSessionDetails(value: unknown, sessionId: string): SessionD
     ...(typeof value.focus === 'string' ? { focus: value.focus } : {}),
     ...(typeof value.createdBySessionId === 'string' ? { createdBySessionId: value.createdBySessionId } : {}),
     ...(typeof value.teamParentSessionId === 'string' ? { teamParentSessionId: value.teamParentSessionId } : {}),
+    ...(value.teamReviews !== undefined ? { teamReviews: value.teamReviews as SessionDetails['teamReviews'] } : {}),
     name: value.name,
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
     workdir: { kind: value.workdir.kind === 'remote' ? 'remote' : 'local', displayPath: value.workdir.displayPath,

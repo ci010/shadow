@@ -36,6 +36,29 @@ export function parseTeamState(value: unknown): TeamState {
   return team
 }
 
+/** Only compact review verdicts for the conversation, not task records or assignment content. */
+export function teamReviewOutcomes(team: TeamState) {
+  const outcomes: Record<string, 'passed' | 'changes' | 'blocked'> = {}
+  let remaining = 100
+  for (let i = team.history.length; i >= 0 && remaining; i--) {
+    const task = i === team.history.length ? team.active : team.history[i]
+    if (!task) continue
+    for (const submission of task.submissions.toReversed()) {
+      const turn = /#([0-9a-f]{12})$/.exec(submission.artifactRef)?.[1]
+      if (!turn) continue
+      const decision = task.workflow.decision
+      const verdict = submission.revision < task.revision || task.activeRunId !== submission.runId ? 'changes'
+        : task.workflow.terminal === 'passed' ? 'passed'
+        : task.workflow.terminal === 'failed' && decision?.revision === submission.revision ? 'blocked' : undefined
+      if (verdict) {
+        outcomes[turn] = verdict
+        if (!--remaining) break
+      }
+    }
+  }
+  return outcomes
+}
+
 interface TeamHost {
   states(): SessionState[]
   save(state: SessionState): Promise<void>

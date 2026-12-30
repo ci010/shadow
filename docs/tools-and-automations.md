@@ -1278,6 +1278,15 @@ with `cancel({executionId:taskId})`. Do not substitute the conversation ID.
 direct coordinator or execution-owner relationship, not just a shared Project.
 See [task review](task-review-lifecycle.md) for failure and recovery.
 
+Persistent members open as read-only work logs. Send new instructions in the
+coordinator's conversation. Web requests cannot start or resume a user turn on a
+member, including queued messages, slash commands and retries. Stop and responses
+to an existing user question are still available. This restriction uses the explicit
+team relationship, not `createdBySessionId` on an ordinary topic. The transcript
+shows assignments without the host's delegation instructions; diagnostics retain
+the original messages. A submitted report does not imply approval. Recent recorded
+verdicts (up to 100) are matched to the submitting turn in conversation details.
+
 Independent topics still use the Project topic service, not a model-facing
 `session_create` tool. Use `v:sessions/self.json` for own metadata.
 

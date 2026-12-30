@@ -22,8 +22,8 @@ import { parseTaskRecord, type TaskRecord } from './task-record.ts'
 import { validateFreshAutomationState } from './fresh-automation-state.ts'
 import { AutomationPublishTool, cronAttention } from '../tools/automation-publish.ts'
 import { createHash } from 'node:crypto'
-import { TeamDelegations } from './team.ts'
-import { allowsTeamMessage } from './team-message.ts'
+import { TeamDelegations, teamReviewOutcomes } from './team.ts'
+import { allowsTeamInput, allowsTeamMessage, TEAM_READ_ONLY } from './team-message.ts'
 import { retirementReceiptSchema, type RetirementReceipt } from './retirement-contract.ts'
 import { trace } from '@opentelemetry/api'
 import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
@@ -1502,6 +1502,7 @@ export class SessionManager {
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
+    if (!allowsTeamInput(this.sessionStates[sessionId], input)) return Promise.reject(new Error(TEAM_READ_ONLY))
     if (input.source.kind === 'event' && input.source.source === FOLLOW_UP_SOURCE && !this.sessionFollowUpInputs.has(input)) {
       return Promise.reject(new Error('Session follow-up delivery is host-owned'))
     }
@@ -1815,6 +1816,7 @@ export class SessionManager {
   }
 
   private assertChannelInput(sessionId: string, input: SessionInput): void {
+    if (!allowsTeamInput(this.sessionStates[sessionId], input)) throw new Error(TEAM_READ_ONLY)
     if (!sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)) return
     if (!this.deps.conversationPolicies) throw new Error('Channel inbox is read-only without live BOT policy')
     if (input.source.kind === 'user') {
@@ -3041,6 +3043,7 @@ export class SessionManager {
       const state = this.sessionStates[sessionId] ??
         (create ? await this.createMissingState(sessionId) : null)
       if (!state) throw new Error('session_not_found')
+      if (state.teamParentSessionId) throw new Error(TEAM_READ_ONLY)
       const config = { ...state.config, ...patch.set }
       for (const key of patch.unset) delete config[key]
       const next = Object.keys(config).length ? config : undefined
@@ -3623,6 +3626,7 @@ export class SessionManager {
       ...(state.projectId ? { projectId: state.projectId } : {}),
       ...(state.completed === undefined ? {} : { completed: state.completed }),
       ...parseTopicSessionFields(state),
+      ...(state.teamParentSessionId && state.team ? { teamReviews: teamReviewOutcomes(state.team) } : {}),
       channelSource: state.channelSource,
       topic: sessionTopic(state),
       focus: state.focus,
@@ -4095,6 +4099,7 @@ export class SessionManager {
   requestCompact(sessionId: string, llm: LlmRuntimeConfig): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
     this.assertFolderAccess(sessionId)
+    if (this.sessionStates[sessionId]?.teamParentSessionId) return false
     const sess = this.sessions[sessionId]
     if (!(sess instanceof Session) || !sess.accepting) return false
     sess.dispatch({

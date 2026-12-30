@@ -33,6 +33,7 @@ import { z } from 'zod'
 import { WorkConflict } from '../initiatives/work-contract.ts'
 import { applyHumanWorkAction, humanWorkActionSchema } from '../projects/work-routes.ts'
 import { SessionResumeError } from './recovery.ts'
+import { TEAM_READ_ONLY } from './team-message.ts'
 import { sessionActivitySnapshot } from './activity-snapshot.ts'
 import { FolderError } from '../folders/registry.ts'
 import { RemoteWorkdirIdentityError } from '../execution/remote-workdir-identity-client.ts'
@@ -519,6 +520,7 @@ export function sessionsApiPlugin(
       const key = c.req.param('key')
       const requestId = c.req.param('requestId')
       if (!key.startsWith('web:') || !/^[a-f0-9-]{36}$/.test(requestId)) return c.json({ error: 'invalid_request' }, 400)
+      if (sessions?.getSessionState(key)?.teamParentSessionId) return c.json({ error: 'team_member_read_only', message: TEAM_READ_ONLY }, 403)
       const session = sessions?.getActiveSession(key)
       if (!(session instanceof Session) || session.id !== key || !session.sendWebInputNow(requestId)) {
         return c.json({ error: 'input_not_pending' }, 409)
@@ -687,7 +689,9 @@ export function sessionsApiPlugin(
     app.post('/api/sessions/:key/resume', async (c) => {
       if (!sessions) return c.json({ error: 'sessions_unavailable' }, 501)
       const key = c.req.param('key')
-      if (!sessions.getSessionState(key)) return c.json({ error: 'session_not_found', key }, 404)
+      const state = sessions.getSessionState(key)
+      if (!state) return c.json({ error: 'session_not_found', key }, 404)
+      if (state.teamParentSessionId) return c.json({ error: 'team_member_read_only', message: TEAM_READ_ONLY }, 403)
       let body: unknown
       try { body = await c.req.json() } catch { return c.json({ error: 'invalid_json' }, 400) }
       if (!isConfigObject(body) || Object.keys(body).some(key => !['recoveryId', 'acknowledgeToolReplay'].includes(key))
@@ -844,6 +848,7 @@ export function sessionsApiPlugin(
       if (!state) {
         return c.json({ error: 'session_not_found', key }, 404)
       }
+      if (state.teamParentSessionId) return c.json({ error: 'team_member_read_only', message: TEAM_READ_ONLY }, 403)
 
       let body: unknown
       try {

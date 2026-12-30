@@ -33,7 +33,7 @@
       :inspection="inspection" :project-navigation-enabled="!embedded" :primary-activity="conversationTabActivity"
       :context-key="fileContextKey" :explorer-enabled="!embedded && (!activeSessionId || !!currentWorkdir || expectedHome)" :remote="remoteConversation"
       :active="visible && (inspection || ['chat', 'project-board', 'project-workflows', 'project-settings', 'agents'].includes(String(route.name)))" :keyboard-active="keyboardActive && conversationFocused" :draft="!activeSessionId"
-      :editable-conversation="!isExecution && (!activeSessionId || isDirectChat) && !viewingPhysicalId"
+      :editable-conversation="canStartTurn"
       :composer-height="composerVisible ? dockHeight : 0" :can-quote="canQuoteSelection" :style="{ '--composer-height': `${composerVisible ? dockHeight : 0}px` }"
       @quote="quoteSelection" @conversation-visible="conversationDocumentVisible = $event"
       @conversation-closed="emit('closed')"
@@ -124,7 +124,7 @@
           </section>
           <ConversationSkeleton v-else-if="loadingHistory && messages.length === 0"
             :active="visible && conversationDocumentVisible && chatRouteActive" />
-          <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : t('No messages yet. Send one below.') }}</div>
+          <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : canStartTurn ? t('No messages yet. Send one below.') : t('No messages yet.') }}</div>
           <p v-if="embedded && sessionsError" class="composer-error" role="alert">{{ sessionsError }}</p>
           <p v-if="composerError && (viewingPhysicalId || !isDirectChat)" class="composer-error" role="alert">{{ composerError }}</p>
           <details v-if="(!loadingHistory || messages.length > 0) && unlinkedExecutions.length" class="unlinked-executions history-disclosure">
@@ -206,7 +206,7 @@
             <component v-if="msg.liveView !== 'draft' || previewText" :is="msg.sessionSource ? SessionMessageDisclosure : 'div'"
               :aria-busy="msg.liveView === 'draft' || undefined"
               v-bind="msg.sessionSource ? {
-                title: sessionMessageTitle(msg.sessionSource),
+                title: msg.assignment ? t('Delegated task') : sessionMessageTitle(msg.sessionSource),
                 recipient: sessionMessageSourceLabel(msg.sessionSource, allSessions),
                 sessionId: msg.sessionSource.id,
                 timestamp: msg.timestamp,
@@ -219,23 +219,27 @@
               :data-reveal-disabled="msg.delivery ? '' : undefined"
               @inspect="inspectExecution" @interact="clearSelection"
               :role="msg.sessionSource ? undefined : 'article'"
-              :aria-label="msg.sessionSource ? t('{value1} from {value2}', { value1: sessionMessageTitle(msg.sessionSource), value2: sessionMessageSourceLabel(msg.sessionSource, allSessions) }) : msg.role === 'user' ? (msg.senderName ? t('Message from {senderName}', { senderName: msg.senderName }) : t('User message')) : t('Assistant message')"
+              :aria-label="msg.sessionSource ? t('{value1} from {value2}', { value1: msg.assignment ? t('Delegated task') : sessionMessageTitle(msg.sessionSource), value2: sessionMessageSourceLabel(msg.sessionSource, allSessions) }) : msg.role === 'user' ? (msg.senderName ? t('Message from {senderName}', { senderName: msg.senderName }) : t('User message')) : t('Assistant message')"
             >
               <GenerationPreview v-if="msg.liveView === 'draft'" :feed="generationFeed" />
               <template v-else>
+              <div v-if="msg.reportStatus" class="team-report-status" :data-status="msg.reportStatus">
+                <span :class="msg.reportStatus === 'passed' ? 'i-lucide-check-check' : msg.reportStatus === 'submitted' ? 'i-lucide-file-check' : 'i-lucide-circle-alert'" aria-hidden="true" />
+                {{ memberReportLabel(msg.reportStatus) }}
+              </div>
               <div v-if="!msg.sessionSource && msg.role === 'user' && msg.senderName" class="chat-sender">{{ msg.senderName }}</div>
               <template v-for="(part, partIndex) in msg.attachmentBody.parts ?? [msg.attachmentBody]" :key="partIndex">
                 <MarkdownContent v-if="part.text" class="chat-content prose" :text="part.text" :render-content="renderMarkdown" />
                 <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               </template>
               <div
-                v-if="isDirectChat && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
+                v-if="canStartTurn && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
               </div>
               <div
-                v-if="followUpOptions(msg)"
+                v-if="!memberChat && followUpOptions(msg)"
                 class="ask-options"
                 role="group"
                 :aria-label="t('Suggested follow-ups')"
@@ -257,7 +261,7 @@
                 {{ deliveryLabel(msg.delivery) }}
                 <span v-if="msg.delivery === 'failed' && msg.imageFailure" class="block">{{ imageFailureLabel(msg.imageFailure) }}</span>
               </span>
-              <button v-if="msg.delivery === 'failed' && msg.imageFailure && isDirectChat && !viewingPhysicalId && !inspection"
+              <button v-if="msg.delivery === 'failed' && msg.imageFailure && canStartTurn && !inspection"
                 type="button" class="send-now" :disabled="!canRetryDelivery" @click.stop="retryDelivery(msg)">{{ t('Retry') }}</button>
               <template v-if="sendNow && waitingInput(msg) && sendNow.states.get(msg.requestId) !== 'stale'">
                 <HoverInfo :text="t('Interrupt the current turn and handle this message first without sending a duplicate.')" v-slot="{ triggerProps }">
@@ -323,7 +327,7 @@
             :key="`work-status:${activeSessionId}`" :api-base="apiBase" :session-id="activeSessionId" :revision="workRevision"
             :active="paneActive && composerVisible && chatRouteActive" @open="openProjectWork" />
           <SessionWorkControls v-if="sessionReadable && !isCall && !viewingPhysicalId" :key="`work-controls:${activeSessionId}`"
-            :api-base="apiBase" :session-id="activeSessionId" :can-write="true" :active="paneActive && composerVisible && chatRouteActive"
+            :api-base="apiBase" :session-id="activeSessionId" :can-write="!isDirectChat || canStartTurn" :active="paneActive && composerVisible && chatRouteActive"
             :subagents="activeSubagents" :stages="displayedSessionStages" @inspect="inspectExecution" />
           <div v-if="isExecution && !viewingPhysicalId" class="chat-working execution-summary" :class="{ 'work-chip-active': composerWorking }" role="status" aria-live="polite">
             <SessionActivity :stage="sessionStage" :hide-symbol="!isWaitingStage(sessionStage)" />
@@ -343,7 +347,7 @@
         </div>
         <YieldQuestion v-if="!isCall" ref="yieldQuestion" :api-base="apiBase" :session-id="activeSessionId"
           :active="visible && composerVisible && !viewingPhysicalId && chatRouteActive"
-          :stage="sessionStage" :can-answer="true" @cancelled="handleYieldCancelled"
+          :stage="sessionStage" :can-answer="selectedChatMatches" @cancelled="handleYieldCancelled"
           :use-composer="isDirectChat && !viewingPhysicalId" :composer-id="domId('message-input')" :composer-busy="submittingMessage"
           @request="handleYieldRequest" @confirmed="inlineConfirmation = $event" @inspect="inspectExecution" @custom="focusQuestionComposer" />
         <BotChatSetup :api-base="apiBase" :project-id="projectId || liveProjectId(apiBase)" :session-id="activeSessionId"
@@ -367,6 +371,19 @@
           <p v-if="modelSelection?.error.value" class="composer-error" role="alert">{{ modelSelection.error.value }}</p>
         </div>
 
+        <div v-if="memberChat && selectedChatMatches && !viewingPhysicalId" class="chat-composer member-footer">
+          <span>{{ t('Member conversation · Read-only') }}</span>
+          <button v-if="coordinatorId !== activeSessionId" type="button" class="btn btn-sm" @click="openCoordinator">
+            <span class="i-lucide-arrow-up-left" aria-hidden="true" />{{ t('Back to Coordinator') }}
+          </button>
+          <button v-if="requestBusy && !canReplyToMember" type="button" class="btn btn-sm" :disabled="currentRequest?.state.stopping" @click="stopCurrentRequest">
+            <span class="i-lucide-square" aria-hidden="true" />{{ currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : t('Stop current request') }}
+          </button>
+          <p v-if="!canReplyToMember && (currentRequest?.state.error || composerError)" class="composer-error" role="alert">{{ currentRequest?.state.error || composerError }}</p>
+        </div>
+        <p v-else-if="activeSessionId && isDirectChat && !activeSession && !canStartTurn && !viewingPhysicalId" class="chat-composer member-footer" role="status">
+          {{ composerError || sessionsError || (sessionsLoading ? t('Loading conversation…') : t('This conversation or execution is no longer available. Close it and refresh the conversation list.')) }}
+        </p>
         <!-- The result reply is a separate first-send path, never a write to the run. -->
         <div v-if="replyState?.lookup === 'failed'" class="composer-error" role="alert">
           {{ t('Could not check the linked conversation.') }}
@@ -375,14 +392,14 @@
         <AutomationReply v-if="replies && publishedRun && discussionRun && !discussion && (!replyState || replyState.lookup === 'ready' || !!replyState.draft)"
           ref="replyEditor" :key="JSON.stringify([apiBase, discussionProject, activeSessionId])"
           :replies="replies" :project-id="discussionProject" :run-session-id="activeSessionId" :admitted="replySent" />
-        <div v-else-if="(!activeSessionId || isDirectChat) && !viewingPhysicalId" class="chat-composer">
-          <div v-if="providerNotice" class="resume-bar provider-failure" :role="providerReadiness?.checking.value ? 'status' : 'alert'">
+        <div v-else-if="canStartTurn || canReplyToMember" class="chat-composer">
+          <div v-if="canStartTurn && providerNotice" class="resume-bar provider-failure" :role="providerReadiness?.checking.value ? 'status' : 'alert'">
             <div><strong>{{ t('Model provider is not ready') }}</strong><p>{{ providerNotice }}</p>
               <button v-if="providerReadiness?.canConfigure.value" class="provider-settings-button" @click="router.push({ name: 'settings', params: { section: 'providers' } })">{{ t('Open provider settings') }}</button>
             </div>
             <button class="btn btn-sm" :disabled="providerReadiness?.checking.value" @click="providerReadiness?.retry()">{{ t('Retry') }}</button>
           </div>
-          <div v-if="currentRecovery && !requestBusy" class="resume-bar" :class="{ 'provider-failure': currentRecovery.providerFailure }" :role="currentRecovery.providerFailure ? 'alert' : 'status'">
+          <div v-if="canStartTurn && currentRecovery && !requestBusy" class="resume-bar" :class="{ 'provider-failure': currentRecovery.providerFailure }" :role="currentRecovery.providerFailure ? 'alert' : 'status'">
             <div>
               <strong>{{ currentRecovery.providerFailure ? t('Model provider failed') : currentRecovery.reason === 'stopped' ? t('Request stopped') : currentRecovery.reason === 'failed' ? t('Request failed') : t('Request interrupted') }}</strong>
               <p v-if="currentRecovery.providerFailure">{{ providerFailureMessage(currentRecovery.providerFailure) }}</p>
@@ -433,7 +450,7 @@
             <span role="status">{{ t('Uploaded {done} of {total}', uploadProgress) }}</span>
             <button type="button" @click="cancelUpload">{{ t('Cancel upload') }}</button>
           </div>
-          <div v-else-if="uploadRetry && !submissionBusy" class="attachment-transfer">
+          <div v-else-if="canStartTurn && uploadRetry && !submissionBusy" class="attachment-transfer">
             <button type="button" :disabled="!canSend" @click="uploadRetry.run()">{{ uploadRetry.queue ? t('Retry upload and queue') : t('Retry upload and send') }}</button>
           </div>
           <ComposerAttachments v-model:quality="photoQuality" :attachments="pendingAttachments" :busy="submissionBusy" allow-insert
@@ -487,7 +504,7 @@
               <button :disabled="submissionBusy" :aria-label="t('Remove {value1}', { value1: chatContextName(item.path) })" @click="contextItems.splice(index, 1)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
             </span>
           </div>
-          <ComposerEffort ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
+          <ComposerEffort v-if="canStartTurn" ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
             :inherited="inheritedReasoning" :disabled="inferenceLocked || savingSettings"
             :apply="changeReasoningSettings" />
           <MessageComposer
@@ -517,11 +534,12 @@
             @wheel="effort?.wheel($event)"
             :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined"
             :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId"
-            :audio-base="apiBase" :draft-key="composerKey" :draft-revision="audioDraftRevision" @auto-send="sendTranscript"
-            :audio-disabled="answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution"
+            :audio-base="canStartTurn ? apiBase : undefined" :draft-key="composerKey" :draft-revision="audioDraftRevision" @auto-send="sendTranscript"
+            :audio-disabled="!canStartTurn || answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution"
             :hint="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue')">
             <template #controls>
-              <ComposerPopover ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
+              <button v-if="canReplyToMember && canAttachFiles" type="button" class="btn btn-sm" :disabled="submissionBusy" @click="openAttachmentPicker()">{{ t('Add file') }}</button>
+              <ComposerPopover v-if="canStartTurn" ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
                 <template #trigger><span class="i-lucide-plus w-5 h-5" aria-hidden="true" /></template>
                 <template #default="{ close, open }">
                   <ComposerMedia v-if="mobileLayout && open && visible && composerVisible && chatRouteActive && canAttachFiles && !submissionBusy" :key="inlineDraftKey"
@@ -544,7 +562,7 @@
                   </div>
                 </template>
               </ComposerPopover>
-              <ModelSelector v-if="!mobileLayout" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
+              <ModelSelector v-if="canStartTurn && !mobileLayout" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
             </template>
             <template #stop>
               <button
@@ -598,6 +616,7 @@
 <script setup lang="ts">
 import { conversationStartKey, type ConversationStartState, type ConversationStartData } from '../conversation-start-context.ts'
 import { parseSessionDetails } from '../session-details.ts'
+import { teamAssignment, memberReport, memberReportLabel } from '../team-history.ts'
 import { parseWorkView } from '../work-alignment.ts'
 import GenerationPreview from './GenerationPreview.vue'
 import { createGenerationFeed } from '../generation-feed.ts'
@@ -906,7 +925,7 @@ const providerNotice = computed(() => readinessForModel(conversationModel.value)
 const providerSendBlocked = computed(() => providerBlocksSubmission(providerNotice.value, answeringQuestion.value, queueModifier.value))
 // Only admission itself must be serialized with a settings write. A running
 // turn (including one waiting for a call) already owns its inference settings.
-const inferenceLocked = computed(() => !!modelSelection?.disabled.value || submissionBusy.value || pickingContext.value
+const inferenceLocked = computed(() => (isDirectChat.value && !canStartTurn.value) || !!modelSelection?.disabled.value || submissionBusy.value || pickingContext.value
   || isExecution.value || !!viewingPhysicalId.value || (channelConversation.value && !activeSession.value?.inferenceDefaults))
 if (modelSelection) provideModelSelection({
   ...modelSelection, current: conversationModel,
@@ -966,8 +985,8 @@ const submittingMessage = ref(false)
 const pickingContext = ref(false)
 const pastingFiles = ref(false)
 const attachmentInput = ref<HTMLInputElement>()
-const canAttachFiles = computed(() => (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
-const canPickContext = computed(() => !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && isSameMachineAsExecution.value && !!window.shadowDesktop?.chatContext)
+const canAttachFiles = computed(() => (canStartTurn.value || canReplyToMember.value) && (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
+const canPickContext = computed(() => canStartTurn.value && !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && isSameMachineAsExecution.value && !!window.shadowDesktop?.chatContext)
 const canOpenComposerPopover = computed(() => canAttachFiles.value || canPickContext.value)
 const composerPopoverTitle = computed(() =>
   remoteConversation.value ? t('Add images, audio or video (not copied to the selected device)')
@@ -976,8 +995,8 @@ const composerPopoverTitle = computed(() =>
     : canAttachFiles.value
     ? t('Add files, or use the local Main desktop app to attach folders')
     : t('Folder context requires the local Main desktop app'))
-const canSend = computed(() => !mobilePreview?.value?.length && (inlineAsk.value
-  ? inlineTarget.value >= 0 && (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0)
+const canSend = computed(() => (canStartTurn.value || canReplyToMember.value) && !mobilePreview?.value?.length && (inlineAsk.value || canReplyToMember.value
+  ? (!inlineAsk.value || inlineTarget.value >= 0) && (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0)
   : !awaitingAskSnapshot.value && !providerSendBlocked.value && !modelSelection?.loading.value && !modelSelection?.error.value && !isExecution.value && (!props.embedded || !!activeSession.value) && canSendChatMessage(
   inputText.value,
   contextItems.value.length + manuallyAttachedReferences.value.length + (answeringQuestion.value ? 0 : otioReferences.value.length + gltfReferences.value.length) + (selectedWorkflowReference.value ? 1 : 0),
@@ -1000,6 +1019,8 @@ provide(historyImageScopeKey, computed(() => ({ apiBase: props.apiBase, sessionI
 // admission (including a retry) or session discovery. Folder and remote
 // preparation already create a session, so their 404s are real deletions.
 const unpersistedDrafts = ref(new Set<string>())
+// Only this pane's own allocation may precede discovery (including folder and remote drafts).
+const allocatedDraftId = ref('')
 const sessionReadable = computed(() => !!activeSessionId.value && !unpersistedDrafts.value.has(activeSessionId.value))
 const homeCache = inject(HomeTreeCacheKey, createHomeTreeCache, true)
 provide(HomeTreeCacheKey, homeCache)
@@ -1072,7 +1093,7 @@ if (initialOtioReference) otioReferenceDraft.append(initialOtioReference)
 const workflowReferenceHub = inject(WorkflowInputReferencesKey, undefined)
 // Dynamic selection is never stored in the per-conversation attachment draft.
 // Resolving against the current editor lease prevents stale targets and child injection.
-const selectedWorkflowReference = computed(() => !props.embedded && !props.inspection && (!activeSessionId.value || isDirectChat.value)
+const selectedWorkflowReference = computed(() => !props.embedded && !props.inspection && canStartTurn.value
   && !viewingPhysicalId.value && !isExecution.value
   ? workflowReferenceHub?.selection?.(props.projectId || liveProjectId(props.apiBase), editorOwner, activeSessionId.value) : undefined)
 const selectedWorkflowReferenceKey = computed(() => selectedWorkflowReference.value && inputReferenceKey(selectedWorkflowReference.value.reference))
@@ -1120,7 +1141,7 @@ const inlineDraftKey = computed(() => inlineAsk.value ? `${composerKey.value}:as
 // Do not dispatch a normal turn in the gap between the waiting notification
 // and the authoritative /ask snapshot (including after a just-answered round).
 const awaitingAskSnapshot = computed(() => isDirectChat.value && sessionStage.value === 'waiting' && !activeAsk.value)
-const answeringQuestion = computed(() => isDirectChat.value && !viewingPhysicalId.value && sessionStage.value === 'waiting'
+const answeringQuestion = computed(() => selectedChatMatches.value && isDirectChat.value && !viewingPhysicalId.value && sessionStage.value === 'waiting'
   && activeAsk.value?.sessionId === activeSessionId.value && activeAsk.value.recipient.kind === 'user')
 async function focusQuestionComposer() {
   await nextTick()
@@ -1186,7 +1207,7 @@ const requestBusy = computed(() => preparingSend.value || streaming.value || ses
   || !!currentRequest.value && currentRequest.value.state.phase !== 'finished')
 const showComposerSend = computed(() => !requestBusy.value || canSend.value || queueModifier.value || answeringQuestion.value)
 async function stopCurrentRequest(): Promise<void> {
-  if (!requestBusy.value) return
+  if (!selectedChatMatches.value || !requestBusy.value) return
   let control = currentRequest.value
   if ((!control || control.state.phase === 'finished') && activeSessionId.value) {
     control = createChatRequestControl(props.apiBase, () => {}, fetch, activeSessionId.value, activeRequestIds.value[activeSessionId.value])
@@ -1202,7 +1223,7 @@ function acknowledgeRecovery(event: Event, recoveryId: string): void {
 async function resumeCurrentRequest(): Promise<void> {
   const sessionId = activeSessionId.value
   const recovery = currentRecovery.value
-  if (!sessionId || !recovery || requestBusy.value || !isDirectChat.value
+  if (!sessionId || !recovery || requestBusy.value || !canStartTurn.value
     || savingSettings.value || pickingContext.value) return
   if (providerNotice.value) return
   const generation = sessionSelectionGeneration
@@ -1213,6 +1234,8 @@ async function resumeCurrentRequest(): Promise<void> {
   try {
     if (!eventStream) throw new Error(t('Live updates are unavailable. Retry before continuing the request.'))
     await eventStream.ready()
+    if (generation !== sessionSelectionGeneration || sessionId !== activeSessionId.value || !canStartTurn.value
+      || currentRecovery.value?.id !== recovery.id) { control.finish(); return }
     await resumeChatRequest(props.apiBase, sessionId, recovery.id, control, undefined, acknowledgedRecoveryId.value === recovery.id)
     if (control.state.requestId && finishedRequests.has(control.state.requestId)) control.finish()
     if (sessionRecoveries.value[sessionId]?.id === recovery.id) delete sessionRecoveries.value[sessionId]
@@ -1237,6 +1260,25 @@ function handleYieldCancelled(sessionId: string): void {
 }
 const sessionsById = computed(() => firstSessionIndex(allSessions.value))
 const activeSession = computed(() => sessionsById.value.get(activeSessionId.value))
+// Direct chat identifies the history/feed protocol, not permission to start turns.
+// Never infer a writable conversation from a URL while its summary is unresolved.
+const selectedChatMatches = computed(() => {
+  const requested = props.managed || props.embedded ? props.sessionId : route.params.sessionId
+  return requested === activeSessionId.value || (!requested && (!activeSessionId.value || allocatedDraftId.value === activeSessionId.value))
+})
+const coordinatorId = computed(() => activeSession.value?.mode === 'session' ? activeSession.value.teamParentSessionId : undefined)
+const memberChat = computed(() => isDirectChat.value && !!coordinatorId.value)
+const canStartTurn = computed(() => selectedChatMatches.value && !viewingPhysicalId.value && !isExecution.value && (
+  !activeSessionId.value ? !props.embedded : isDirectChat.value && !memberChat.value
+    && (!!activeSession.value || allocatedDraftId.value === activeSessionId.value || unpersistedDrafts.value.has(activeSessionId.value))
+))
+const canReplyToMember = computed(() => memberChat.value && answeringQuestion.value)
+function openCoordinator() {
+  const id = coordinatorId.value
+  if (!selectedChatMatches.value || !id || id === activeSessionId.value || !memberChat.value) return
+  if (props.embedded) void router.push({ name: 'chat', params: { projectId: props.projectId || liveProjectId(props.apiBase), sessionId: id } })
+  else requestSession(id)
+}
 const childrenByParent = computed(() => {
   const children = new Map<string, SidebarSession[]>()
   for (const session of allSessions.value) {
@@ -1788,7 +1830,7 @@ function knowledgeNavigation(active: boolean, entryId?: string) {
   knowledgeDocumentVisible.value = active
   emit('knowledge-navigation', active, entryId)
 }
-const canQuoteSelection = computed(() => (!activeSessionId.value || isDirectChat.value) && !viewingPhysicalId.value && !submissionBusy.value)
+const canQuoteSelection = computed(() => canStartTurn.value && !submissionBusy.value)
 const diagnosisAvailable = computed(() => sessionReadable.value && paneActive.value && conversationDocumentVisible.value && chatRouteActive.value)
 function openDiagnosis(trigger?: HTMLElement) {
   if (!conversationDocumentVisible.value) workbench.value?.showConversation()
@@ -1814,7 +1856,7 @@ watch(diagnosisNavigation.requested, requested => {
 type BubbleDelivery = ChatInputDelivery['status'] | 'unconfirmed'
 
 const sendNow = computed(() => {
-  if (!isDirectChat.value || !sessionReadable.value || viewingPhysicalId.value || props.automationRun) return
+  if (!canStartTurn.value || !sessionReadable.value || props.automationRun) return
   const sessionId = activeSessionId.value
   const apiBase = props.apiBase
   const generation = sessionSelectionGeneration
@@ -1878,6 +1920,8 @@ interface ChatMsg {
   commandReceipt?: CommandReceipt
   senderName?: string
   sessionSource?: SessionMessageSource
+  assignment?: boolean
+  reportStatus?: ReturnType<typeof memberReport>
   timestamp?: string
   event?: string
   toolName?: string
@@ -2045,8 +2089,15 @@ function returnToLatest(): void {
   else scrollToBottom()
 }
 
-const displayMessages = computed(() => messages.value.map(msg => ({
-  ...msg, timelineKey: timelineKey(msg), attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant'),
+function presentMessage(msg: ChatMsg, index: number, rows: ChatMsg[]): ChatMsg & { attachmentBody: ReturnType<typeof messageAttachments> } {
+  const assignment = teamAssignment(msg, coordinatorId.value)
+  const content = assignment ?? msg.content
+  const reportStatus = coordinatorId.value ? memberReport(rows, index, coordinatorId.value, sessionHeading.value?.teamReviews) : undefined
+  const attachmentBody = assignment === undefined && msg.attachmentBody ? msg.attachmentBody : messageAttachments(content, msg.media, msg.role === 'assistant')
+  return { ...msg, content, assignment: assignment !== undefined, reportStatus, attachmentBody }
+}
+const displayMessages = computed(() => messages.value.map((msg, index, rows) => ({
+  ...presentMessage(msg, index, rows), timelineKey: timelineKey(msg),
 })))
 
 const inlineExecutions = computed(() => inlineExecutionMessages(
@@ -2077,6 +2128,7 @@ function isWaitingOnInline(id: string | undefined) {
 }
 function canEditAskRound(round: AskRound) { return round.status === 'waiting-user' && inlineAsk.value?.id === round.requestId }
 function followUpOptionsFor(index: number): readonly string[] | undefined {
+  if (!canStartTurn.value) return
   return activeFollowUpOptions(displayMessages.value, index, {
     streaming: streaming.value,
     requestBusy: requestBusy.value,
@@ -2089,6 +2141,7 @@ function chooseFollowUpOption(option: string): void {
   void sendMessage(option)
 }
 function handleFollowUpOptionDragStart(event: DragEvent, option: string): void {
+  if (!canStartTurn.value) { event.preventDefault(); return }
   startFollowUpOptionDrag(event.dataTransfer, option)
 }
 function handleYieldRequest(value: AskRequest | null) {
@@ -2594,6 +2647,8 @@ async function loadSessionList(): Promise<void> {
 // Drop the previous Project's metadata before a new summary arrives (IDs may repeat).
 watch(() => [props.apiBase, props.projectId] as const, () => {
   allSessions.value = []
+  unpersistedDrafts.value.clear()
+  allocatedDraftId.value = ''
 }, { flush: 'sync' })
 
 watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base, projectId, active], _previous, onCleanup) => {
@@ -2617,7 +2672,10 @@ watch(() => [props.apiBase, props.projectId, paneActive.value] as const, ([base,
     if (activeSession.value && !selected && !(discussionRun.value && activeSession.value.automation?.attentionAt)) {
       composerError.value = t('This conversation or execution is no longer available. Close it and refresh the conversation list.')
     }
-    if (selected) selectedMode.value = selected.mode
+    if (selected) {
+      selectedMode.value = selected.mode
+      allocatedDraftId.value = ''
+    }
     const discoveredDraft = selected && unpersistedDrafts.value.has(selected.sessionId)
     if (unpersistedDrafts.value.size) for (const session of sessions) unpersistedDrafts.value.delete(session.sessionId)
     allSessions.value = withCallActivity(sessions, sessionStages.value)
@@ -2884,6 +2942,7 @@ function attachPickedFiles(files: File[]) {
 }
 
 async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
+  if (canReplyToMember.value) return // ReferenceComposer handles plain text only.
   if (!canQuoteSelection.value) { event.preventDefault(); return }
   const generation = sessionSelectionGeneration
   const pasteDraftKey = inlineDraftKey.value
@@ -2980,6 +3039,7 @@ async function sessionsDeleted(ids: string[]): Promise<void> {
 }
 
 function resetConversation(): void {
+  allocatedDraftId.value = ''
   opening.value = 'loading'
   unreadBoundary.value = undefined
   attemptedWindows.clear()
@@ -3039,6 +3099,7 @@ function appendDraftText(text: string) {
   inputText.value = inputText.value ? `${inputText.value}\n\n${text}` : text
 }
 async function appendDraft(text: string) {
+  if (!canStartTurn.value) return
   appendDraftText(text)
   await nextTick()
   focusConversation()
@@ -3552,7 +3613,7 @@ function searchVisibilityChanged(value: boolean) {
   if (!value) searchSegments = []
 }
 function searchEntries(segment: SearchSegment): ConversationSearchEntry[] {
-  const displayed = segment.messages.map(msg => ({ ...msg, attachmentBody: msg.attachmentBody ?? messageAttachments(msg.content, msg.media, msg.role === 'assistant') }))
+  const displayed = segment.messages.map(presentMessage)
   const executions = inlineExecutionMessages(displayed, activeChildren.value, activeSessionId.value, sessionStages.value, false)
   const actions = inlineMessageActions(displayed, allSessions.value)
   return displayed.flatMap((msg, messageIndex) => {
@@ -4121,8 +4182,13 @@ async function sendMessage(overrideContent?: string, opts?: {
 }): Promise<void> {
   if (mobilePreview?.value?.length) return
   const retry = opts?.retry === true || !!opts?.failedDelivery
+  if (!canStartTurn.value && (!canReplyToMember.value || retry || opts?.queue || overrideContent !== undefined)) return
   if (inlineAsk.value) {
     if (!retry && overrideContent === undefined) await stageInlineCustomAnswer()
+    return
+  }
+  if (!canStartTurn.value) {
+    if (activeAsk.value && canSend.value) await sendQuestionAnswer(activeAsk.value, inputText.value.trim(), [...pendingAttachments.value])
     return
   }
   if (awaitingAskSnapshot.value) return
@@ -4238,6 +4304,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       otioReferenceDraft.migrate(referenceDraftKey)
       gltfReferenceDraft.migrate(referenceDraftKey)
     }
+    if (startingDraft && !sessionsById.value.has(sessionId)) allocatedDraftId.value = sessionId
     if (startingDraft && !captureDraft.folder && !('remote' in captureDraft)) unpersistedDrafts.value.add(sessionId)
     activeSessionId.value = sessionId
     if (props.managed) emit('prepared', sessionId)
@@ -4263,6 +4330,8 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (!eventStream) throw new Error(t('Live updates are unavailable. Retry before sending.'))
     await eventStream.ready(controller.signal)
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
+    if (!canStartTurn.value || sessionId !== activeSessionId.value || captureApiBase !== props.apiBase
+      || captureProjectId !== (props.projectId || liveProjectId(props.apiBase))) return
     const payload: Record<string, unknown> = {
       chatId,
       senderId: 'admin',
@@ -4405,7 +4474,7 @@ function isErrorMessage(msg: ChatMsg): boolean {
  * view and re-run the request on the existing history (no duplicate prompt).
  */
 function retryLastRequest(): void {
-  if (requestBusy.value || providerNotice.value) return
+  if (!canStartTurn.value || requestBusy.value || providerNotice.value) return
   while (messages.value.length && isErrorMessage(messages.value[messages.value.length - 1])) {
     messages.value.pop()
   }
@@ -4732,7 +4801,7 @@ function handleTypingFocus(e: KeyboardEvent): void {
     .some(element => element.getClientRects().length > 0
       && (!element.classList.contains('hover-info-popup') || element.contains(document.activeElement)))
   if (!canRedirectComposerKey(e, {
-    available: chatRouteActive.value && (!activeSessionId.value || isDirectChat.value) && !viewingPhysicalId.value
+    available: chatRouteActive.value && (canStartTurn.value || canReplyToMember.value)
       && !input.disabled && !input.readOnly && !preparingSend.value && !pickingContext.value,
     editing,
     overlayOpen,
@@ -4743,7 +4812,7 @@ function handleTypingFocus(e: KeyboardEvent): void {
 }
 
 document.addEventListener('keydown', handleTypingFocus)
-function updateQueueModifier(event: KeyboardEvent) { queueModifier.value = event.ctrlKey }
+function updateQueueModifier(event: KeyboardEvent) { queueModifier.value = canStartTurn.value && event.ctrlKey }
 function clearQueueModifier() { queueModifier.value = false }
 document.addEventListener('keydown', updateQueueModifier)
 document.addEventListener('keyup', updateQueueModifier)
@@ -4866,8 +4935,8 @@ watch(composerDock, element => {
   dockObserver.observe(element)
 }, { flush: 'post' })
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
-const canResend = computed(() => !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
-const canRetryDelivery = computed(() => isDirectChat.value && !props.inspection && !viewingPhysicalId.value
+const canResend = computed(() => canStartTurn.value && !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
+const canRetryDelivery = computed(() => canStartTurn.value && !props.inspection && !viewingPhysicalId.value
   && !requestBusy.value && !submissionBusy.value && !currentRecovery.value && !providerNotice.value && !answeringQuestion.value)
 
 function retryDelivery(row: ChatMsg) {
@@ -4929,6 +4998,13 @@ function resendLastMessage() {
   );
 }
 .conversation-dock > * { pointer-events: auto; }
+.chat-composer.member-footer { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 10px; border: 1px solid var(--c-border); background: var(--c-bg-card); color: var(--c-text-secondary); font-size: 12px; line-height: 1.5; }
+.member-footer > span { margin-inline-end: auto; }
+.member-footer .composer-error { flex-basis: 100%; }
+.member-footer:has(+ .chat-composer) { margin-bottom: 0; }
+.member-footer .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+.member-footer .btn:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 2px; }
+@media (max-width: 600px), (pointer: coarse) { .member-footer .btn { min-height: 44px; } }
 .conversation-dock > .session-status-row:last-child { margin-bottom: 16px; }
 .conversation-dock.in-flow { position: static; flex: 0 0 auto; }
 .channel-conversation-settings { box-sizing: border-box; width: calc(100% - 40px); max-width: var(--conversation-max-width); margin: 8px auto 16px; padding: 8px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-control); background: var(--c-bg-card); }
@@ -5266,6 +5342,10 @@ function resendLastMessage() {
   .history-disclosure > summary, .history-execution { min-height: 44px; }
 }
 
+.team-report-status { display: flex; align-items: center; gap: 6px; color: var(--c-text-secondary); font-size: 12px; line-height: 20px; margin-bottom: 4px; }
+.team-report-status[data-status="passed"] { color: var(--c-success); }
+.team-report-status[data-status="failed"], .team-report-status[data-status="blocked"] { color: var(--c-error); }
+.team-report-status[data-status="changes"] { color: var(--c-warn); }
 .chat-sender {
   font-size: 0.7rem;
   font-weight: 600;

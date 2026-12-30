@@ -3,8 +3,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Hono } from 'hono'
 import { Bus } from '../bus/bus.ts'
+import { channelMessageInput } from './input.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { Tools } from '../tools/registry.ts'
+import type { ExecutionContext } from '../tools/context.ts'
 import { createSessionInventoryReader, sessionsApiPlugin } from './routes.ts'
 import { SessionManager, type SessionManagerDeps } from './session-manager.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
@@ -39,7 +41,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     } finally { initial.close() }
     const store = new Store(path)
     await store.init()
-    const manager = new SessionManager({ workspace: root, store, bus: new Bus(), tools: new Tools(root),
+    const bus = new Bus()
+    const manager = new SessionManager({ workspace: root, store, bus, tools: new Tools(root),
       agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }) },
       getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
       events: { emit: async () => {} },
@@ -67,11 +70,46 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await assert.rejects(manager.deliver(to, { kind: 'message', id: crypto.randomUUID(), timestamp: new Date().toISOString(),
           source: { kind: 'session', sessionId: from }, policy: 'silent', content: 'side channel' }), /direct coordinator/)
       }
+      const message = { channel: 'web', chatId: member.slice(4), messageId: 'direct', senderId: 'web-user',
+        content: '/compact', timestamp: new Date().toISOString(), admin: true }
+      const direct = channelMessageInput(message)
+      for (const id of [legacy, leader]) manager.authorizeConversationInput(id, direct)
+      for (const input of [direct, channelMessageInput({ ...message, delivery: 'queue' }),
+        channelMessageInput({ ...message, retry: true }), channelMessageInput({ ...message, silent: true })]) {
+        assert.throws(() => manager.authorizeConversationInput(member, input), /read-only/)
+        await assert.rejects(manager.deliver(member, input), /read-only/)
+      }
+      manager.authorizeConversationInput(member, { ...direct, kind: 'control', command: { type: 'cancel' } })
+      await assert.rejects(manager.resumeSession(member, 'recovery', true), /read-only/)
+      await assert.rejects(manager.requestCommandCompact(member, message, { model: 'fixture', contextWindow: 128000, temperature: 0 }), /read-only/)
+      assert.ok(!manager.getActiveSession(member))
+      assert.deepEqual(await manager.getCommandResults(member), [])
       const summaries = await store.listSessions()
       assert.equal(summaries.find(row => row.sessionId === member)?.teamParentSessionId, leader)
       assert.ok(summaries.every(row => !Object.hasOwn(row, 'team')))
       const app = new Hono()
-      sessionsApiPlugin(manager)(app)
+      sessionsApiPlugin(manager, { authorizeOwnerDecision: () => true })(app)
+      const request = (action: string, method: string, body: unknown) => app.request(`/api/sessions/${member}/${action}`, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })
+      assert.equal((await request('resume', 'POST', { recoveryId: 'recovery' })).status, 403)
+      assert.equal((await request('config', 'PATCH', { model: 'other' })).status, 403)
+      assert.equal((await request('cancel', 'POST', {})).status, 200)
+      assert.equal((await request('ask', 'POST', { requestId: 'missing', text: 'not a prompt' })).status, 404)
+      assert.equal((await request(`input-delivery/${crypto.randomUUID()}/send-now`, 'POST', {})).status, 403)
+      const unchanged = await store.getState(member)
+      assert.equal(unchanged?.config, undefined)
+      assert.equal(unchanged?.lastUserMessageAt, undefined)
+      const published = Promise.withResolvers<string>()
+      bus.on('session.activity.changed', () => {
+        const pending = manager.inputs.get(member)
+        if (pending) published.resolve(pending.id)
+      })
+      const answer = manager.inputs.ask('Which report?', { sessionId: member, channel: 'web', senderId: 'web-user',
+        signal: new AbortController().signal } as ExecutionContext)
+      const requestId = await Promise.race([published.promise, answer.then(() => assert.fail('unexpected answer'))])
+      assert.equal((await request('ask', 'POST', { requestId, text: 'quarterly' })).status, 200)
+      assert.equal((await answer).text, 'quarterly')
       check((await (await app.request('/api/sessions')).json()).sessions)
       const read = createSessionInventoryReader(manager)
       for (const scope of ['navigation', 'full']) {

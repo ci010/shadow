@@ -256,7 +256,7 @@ test('Resume rejection is retryable; unknown admission never claims success or s
 
 test('Continue is prominent above the composer, gated by persisted recovery rather than idle or a draft', async () => {
   const source = await readFile(new URL('./components/ChatTab.vue', import.meta.url), 'utf8')
-  assert.match(source, /v-if="currentRecovery && !requestBusy"[\s\S]*?:aria-label="t\('Resume interrupted request'\)"[\s\S]*?@click="resumeCurrentRequest\(\)"/)
+  assert.match(source, /v-if="canStartTurn && currentRecovery && !requestBusy"[\s\S]*?:aria-label="t\('Resume interrupted request'\)"[\s\S]*?@click="resumeCurrentRequest\(\)"/)
   assert(source.indexOf('class="resume-bar"') < source.indexOf('class="composer-box"'))
   assert.match(source, /currentRecovery = computed\(\(\) => activeSessionId\.value \? sessionRecoveries\.value\[activeSessionId\.value\] : undefined\)/)
   assert.equal((source.match(/await resumeChatRequest\(/g) ?? []).length, 1)

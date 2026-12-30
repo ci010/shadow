@@ -128,6 +128,12 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       await manager.reviewTask(parent, second.taskId, forecast, 'pass', 'Forecast verified')
       assert.equal((await manager.taskAction(parent, second.taskId, 'read')).status, 'closed')
       assert.equal(turns.length, 3)
+      const details = await manager.getSessionDetails(sessionId, undefined, undefined, 'heading')
+      const turnIds = (await manager.taskAction(parent, taskId, 'read')).submissions.map(s => s.artifactRef.split('#').at(-1)!)
+      assert.equal(details?.teamReviews?.[turnIds[0]], 'changes')
+      assert.equal(details?.teamReviews?.[turnIds[1]], 'passed')
+      assert.equal(Object.keys(details!.teamReviews!).length, 3)
+      assert.doesNotMatch(JSON.stringify(details!.teamReviews), /team:|Compute totals|Corrected totals/)
     } finally {
       await manager.stop()
       store.close()

@@ -137,7 +137,7 @@ const emit = defineEmits<{ workdir: [workdir: SessionDetails['workdir']]; rename
 const mobile = useMobileChrome()
 const mobileLayout = computed(() => !!mobile?.enabled.value)
 const detailsPopover = ref<InstanceType<typeof ComposerPopover>>()
-defineExpose({ showDetails: () => detailsPopover.value?.show(), startRename })
+defineExpose({ showDetails: () => detailsPopover.value?.show(), startRename, get teamReviews() { return details.value?.teamReviews } })
 const start = inject(conversationStartKey, undefined)
 const scopedStart = computed(() => {
   const state = start?.value

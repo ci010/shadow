@@ -381,7 +381,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         senderId: 'owner', messageId: id, platformMessageId: id, timestamp: new Date().toISOString(),
         content: 'Same text', ...(queue ? { delivery: 'queue' } : {}) }), { ...llm, model: id })
       const app = new Hono()
-      sessionsApiPlugin({ getActiveSession: () => f.session } as unknown as SessionManager,
+      sessionsApiPlugin({ getActiveSession: () => f.session, getSessionState: () => f.state } as unknown as SessionManager,
         { authorizeOwnerDecision: req => req.headers.has('x-owner') })(app)
       const promote = (id: string, owner = true) => app.request(`/api/sessions/web%3Aowner/input-delivery/${id}/send-now`, {
         method: 'POST', headers: owner ? { 'x-owner': 'yes' } : {},

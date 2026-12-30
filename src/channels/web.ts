@@ -15,6 +15,7 @@ import { lstat, mkdir, realpath } from 'node:fs/promises'
 import type { OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
+import { TEAM_READ_ONLY } from '../sessions/team-message.ts'
 import { readConversationHistory } from '../sessions/conversation-history.ts'
 import type { Hono } from 'hono'
 import { compress } from 'hono/compress'
@@ -415,6 +416,9 @@ export class WebChannel extends AbstractChannel {
       }
 
       const chatId = body.chatId ?? 'web-default'
+      if (this.sessionManager?.getSessionState(`${this.name}:${chatId}`)?.teamParentSessionId) {
+        return c.json({ error: TEAM_READ_ONLY }, 403)
+      }
       const requestId = crypto.randomUUID()
       const timeoutMs = body.timeoutMs ?? 120_000
 
@@ -529,6 +533,8 @@ export class WebChannel extends AbstractChannel {
 
       const sessionId = `${this.name}:${chatId}`
       const state = await this.sessionManager?.getSessionState(sessionId)
+      // Reject before the optional config patch, preparation or media processing.
+      if (state?.teamParentSessionId) return c.json({ error: TEAM_READ_ONLY }, 403)
       const copilotBackground = parseCopilotBackground(rawBody.copilotBackground)
       if (rawBody.copilotBackground !== undefined) {
         if (!copilotBackground || !content?.trim() || content.trimStart().startsWith('/') || retry || delivery

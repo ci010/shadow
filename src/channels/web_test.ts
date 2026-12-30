@@ -47,6 +47,33 @@ test('explicit web queue delivery becomes a queue input and invalid policies are
   } finally { await channel.stop() }
 })
 
+test('member chat rejects sync, queued, retry and slash requests before preparation or config writes', async () => {
+  const calls: string[] = []
+  const channel = new WebChannel(new Bus(), {
+    authorize: () => true,
+    sessionManager: {
+      getSessionState: (id: string) => id === 'web:member' ? { sessionId: id, teamParentSessionId: 'web:leader' } : null,
+      applySessionConfigPatch: async () => { calls.push('config') },
+    } as unknown as SessionManager,
+    prepareSession: async () => { calls.push('prepare') },
+  })
+  channel.setReceiver(async () => { calls.push('receive'); throw new Error('unexpected delivery') })
+  const app = new Hono()
+  await channel.start(app)
+  try {
+    for (const [path, payload] of [['message', {}], ['send', { config: { model: 'other' } }],
+      ['send', { delivery: 'queue' }], ['send', { retry: true }], ['send', { content: '/compact' }]] as const) {
+      const response = await app.request(`/api/chat/${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: 'member', content: 'hello', ...payload }),
+      })
+      assert.equal(response.status, 403)
+      assert.match((await response.json()).error, /read-only.*coordinator/)
+    }
+    assert.deepEqual(calls, [])
+  } finally { await channel.stop() }
+})
+
 test('live event envelopes and parallel tool IDs are forwarded only to the owning chat', async () => {
   const bus = new Bus()
   const hub = new RealtimeHub()

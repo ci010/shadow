@@ -19,7 +19,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === 'follow-up' ? 'selected project follow-up appends safely without sending'
+for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(mode === 'member' ? 'team member is read-only except for Stop and a pending user answer'
+  : mode === 'follow-up' ? 'selected project follow-up appends safely without sending'
   : mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
   : mode === 'voice' ? 'final voice transcript sends plain text only to the active session'
   : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
@@ -65,6 +66,7 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
             <script setup>defineExpose({showConversation(){},openLinkedFile(){}})</script>`
         }
         if (id.replaceAll('\\', '/').includes('/components/') && id.endsWith('.vue')
+          && !(mode === 'member' && ['SessionMessageDisclosure', 'MessagePreviewCard', 'MarkdownContent', 'MessageTimestamp'].some(name => id.endsWith(`/${name}.vue`)))
           && !['ProjectConversation', 'ChatWorkspace', 'ChatTab', 'ComposeFirst', 'ComposeProjects', 'ComposeModelSelector', 'ComposeWorkspaces', 'DraftHeading', 'MessageComposer', 'ReferenceComposer', 'HoverInfo', 'YieldQuestion', 'ComposerPopover', 'OverlayTransition', 'SlashCommandMenu', 'SessionReferenceMenu', 'AudioSetupButton', 'AudioInputSettings', 'UiSelect', 'ComposerAttachments', 'MessageAttachments', 'ModelSelector', 'ReasoningControls', 'MobileSheet'].some(name => id.endsWith(`/${name}.vue`))) {
           return '<template><span/></template><script setup>defineExpose({dismiss(){},show(){},rename(){},showDetails(){}})</script>'
         }
@@ -120,8 +122,13 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
               ...(i?{}:{kind:'remote',identity:{version:1,rootId:'a'.repeat(64),ancestorIds:[]},
                 workdir:{version:2,nodeId:'12345678-1234-1234-1234-123456789abc',workdirId:'remote'}}),
             }))});
+            if (url.pathname.endsWith('/cancel')) { fixture.cancel=JSON.parse(init.body); return json({sessionId,status:'idle'}); }
+            if (url.pathname.endsWith('/summary') && ${mode === 'member'} && !fixture.loaded) {
+              await new Promise(resolve => {fixture.load=resolve}); fixture.loaded=true;
+            }
             if (url.pathname.endsWith('/summary')) return json({nodes:[],sessions:[
-              {sessionId,mode:'session',segmentIndex:0,label:'Composer fixture'},
+              {sessionId,mode:'session',segmentIndex:0,label:'Composer fixture',...(${mode === 'member'} ? {teamParentSessionId:'web:chat-lead'} : {})},
+              ...(${mode === 'member'} ? [{sessionId:'web:chat-lead',mode:'session',createdBySessionId:'web:chat-old',title:'Lead'}] : []),
               ...channelIds.map(id=>({sessionId:id,mode:'session',segmentIndex:0,label:'Channel fixture',inferenceOverrides:fixture.configs[id] ?? {},
                 inferenceDefaults:{model:'gpt-agent@fixture',thinking:{type:'enabled'},reasoningEffort:'low',contextWindow:400000}})),
             ]});
@@ -134,7 +141,7 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
               return json({key,config});
             }
             if (url.pathname.includes('/bot-package/reviews/')) return json({projectId:'fixture',reviews:[]});
-            if (url.pathname.endsWith('/stages')) return json({activity:{[sessionId]:{stage:fixture.question?'waiting':'idle'}}});
+            if (url.pathname.endsWith('/stages')) return json({activity:{[sessionId]:fixture.running ? {stage:'llm',activeRequestId:'running'} : {stage:fixture.question?'waiting':'idle'}}});
             if (url.pathname.endsWith('/ask')) {
               if (init.method === 'POST') {
                 const body=JSON.parse(init.body); fixture.answers.push(body);
@@ -157,7 +164,7 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
             }
             if (url.pathname.endsWith('/chat/session')) {
               const history={history:[],decisionRecords:[],commandResults:[],systemPrompt:'',tools:[]};
-              return json(${mode === 'follow-up'} ? {revision:'a'.repeat(64),data:{...history,chatId:url.searchParams.get('chatId'),
+              return json(${mode === 'follow-up' || mode === 'member'} ? {revision:'a'.repeat(64),data:{...history,chatId:url.searchParams.get('chatId'),
                 currentPhysicalId:'fixture-0',previousPhysicalId:null,segmentIndex:0}} : history);
             }
             return json({sessionId,segmentIndex:0,messages:[],decisionRecords:[],commandResults:[],workdir:{kind:'local',displayPath:'C:\\\\fixture',available:true}});
@@ -181,7 +188,7 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
               ? h(YieldQuestion,{sessionId,apiBase:location.origin + '/projects/fixture',active:true,stage:'waiting',canAnswer:true})
               : ${mode === 'follow-up'}
               ? h(ProjectConversation,{ref:view,visible:true,selectedOwner:true,keyboardActive:true,projectName:'Fixture',projectId:'fixture',sessionId,apiBase:location.origin + '/projects/fixture'})
-              : h(ChatTab,{key:selectedSession.value,ref:view,managed:true,projectId:'fixture',sessionId:selectedSession.value,apiBase:location.origin + '/projects/fixture'});
+              : h(ChatTab,{key:selectedSession.value,ref:view,managed:true,onNavigate:id=>{selectedSession.value=id;},projectId:'fixture',sessionId:selectedSession.value,apiBase:location.origin + '/projects/fixture'});
           }});
           app.provide(Symbol.for('shadow.live-client-pool'),{observeHost:(_base, callback) => { callback({phase:'live'}); return () => {}; },client:() => ({subscribe:() => ({ready:async()=>{},close(){}})}),dispose(){}});
           app.use(router).mount('#app');
@@ -206,7 +213,9 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
   t.after(() => server.close())
   if (voice) await audio.configureRemote('asr', { model: 'test-asr', baseUrl: new URL('/v1', server.resolvedUrls!.local[0]).href })
   await build({
-    entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'composer-smoke.ts')],
+    ...(mode === 'member' ? { stdin: { contents: memberSmoke } } : {
+      entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'composer-smoke.ts')],
+    }),
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
     target: 'node24', external: ['electron'], logLevel: 'silent',
   })
@@ -226,3 +235,58 @@ for (const mode of ['voice', 'photos', 'composer', 'follow-up']) test(mode === '
   assert.match(output, /COMPOSER_SMOKE_OK/)
   if (voice) assert.equal(transcriptions, 6, 'four manual recordings plus two dictation segments')
 })
+
+const memberSmoke = `
+const { app, BrowserWindow } = require('electron')
+app.setPath('userData', require('node:path').join(process.cwd(), 'profile'))
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({show:false,webPreferences:{backgroundThrottling:false,offscreen:true}})
+  await win.loadURL(new URL('__composer', process.env.COMPOSER_SMOKE_URL).href)
+  const result = await win.webContents.executeJavaScript('(' + exercise.toString() + ')()')
+  if (result !== 'done') throw Error(result)
+  console.log('COMPOSER_SMOKE_OK'); app.exit(0)
+}).catch(error => {console.error(error); app.exit(1)})
+async function exercise() {
+  const el = selector => document.querySelector(selector)
+  const check = (ok, label) => { if (!ok) throw Error(label + ': ' + document.body.innerText) }
+  const wait = async (test,label) => {
+    for (let i=0; i<250; ++i) { if (test()) return; await new Promise(r=>setTimeout(r,20)) }
+    check(false,label)
+  }
+  try {
+    await wait(()=>window.__composerFixture?.load, 'cold start')
+    const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
+    await s.sendMessage('cold'); check(!el('.composer-input') && !f.sent.length, 'unresolved ID')
+    f.load()
+    await wait(()=>s.mounted && !s.loadingHistory && el('.member-footer button'), 'read-only footer')
+    s.messages=s.collapseHistory([
+      {role:'user',content:[{type:'text',text:'<sender id="web:chat-lead" source="session" />'},
+        {type:'text',text:'Delegation team:'+'a'.repeat(64)+'. Use call for leaf work, not asynchronous delegation during this assignment. Finish with report({content, success}); no duplicate message.\\nCheck the evidence.'}]},
+      {role:'assistant',tool_calls:[{id:'report-1',function:{name:'report',arguments:'{"content":"Verified."}'}}]},
+      {role:'tool',name:'report',content:'Final result accepted.',tool_call_id:'report-1'},
+      {role:'assistant',content:'Verified.'},
+    ])
+    await wait(()=>el('.team-report-status[data-status="submitted"]') && el('.session-message .markdown-body'), 'work log')
+    check(el('.session-message').textContent.includes('Lead') && el('.session-message').textContent.includes('Check the evidence.') && !el('.session-message').textContent.includes('Delegation team:'), 'assignment body')
+    check(s.messages[0].content.startsWith('Delegation team:'), 'source retained')
+    s.sessionRecoveries={[id]:{id:'recovery'}}
+    await s.appendDraft('not allowed'); await s.sendMessage('direct'); await s.sendMessage('queued',{queue:true})
+    await s.resumeCurrentRequest(); s.retryLastRequest(); s.sendTranscript('voice')
+    check(!s.inputText && !s.canQuoteSelection && !s.sendNow && !el('.composer-input,.resume-button,.retry-btn,.resend-btn,.send-now,.dictation-button'), 'ordinary controls')
+    f.running=true; await s.refreshSessionActivity()
+    await wait(()=>el('.member-footer .i-lucide-square'), 'stop')
+    el('.member-footer .i-lucide-square').closest('button').click()
+    await wait(()=>f.cancel?.requestId==='running', 'cancel identity')
+    f.running=false; await s.refreshSessionActivity(); f.ask('input')
+    await wait(()=>el('.composer-reply-context'), 'answer editor')
+    s.inputText='answer'; await s.sendMessage(undefined,{queue:true}); check(!f.answers.length,'queue')
+    await s.sendMessage(); await wait(()=>f.answers[0]?.text==='answer' && !el('.composer-input'), 'structured response')
+    const rows=s.allSessions; s.allSessions=[]; await s.sendMessage('missing'); check(!s.canStartTurn,'missing')
+    s.allSessions=rows; await wait(()=>el('.member-footer button'),'restored')
+    el('.member-footer button').click()
+    await wait(()=>f.state().activeSessionId==='web:chat-lead' && el('.composer-input'),'legacy peer writable')
+    const peer=f.state()
+    peer.activeSessionId=id; await peer.sendMessage('mismatched'); check(!peer.canStartTurn,'switched session')
+    check(!f.sent.length,'no direct turns'); return 'done'
+  } catch(error) { return String(error) }
+}`
