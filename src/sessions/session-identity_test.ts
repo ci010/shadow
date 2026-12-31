@@ -5,7 +5,6 @@ import { mkdir } from 'node:fs/promises'
 import { Bus } from '../bus/bus.ts'
 import { channelSessionId, type InboundMessage } from '../bus/events.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { EventService } from '../events/service.ts'
@@ -107,7 +106,7 @@ function fixture(workspace: string, store: SessionStore, platform: 'qq' | 'disco
   const backgroundTasks = new BackgroundTaskManager(bus, events)
   const sessions: SessionManager = new SessionManager({
     workspace, projectId, store, bus, provider,
-    identity: new IdentityManager(workspace, projectId), events, backgroundTasks, agentTypes,
+    events, backgroundTasks, agentTypes,
     tools: new Tools(workspace), context: new ContextBuilder(workspace),
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
     conversationPolicies: botConversationPolicies(bots, service, directory),

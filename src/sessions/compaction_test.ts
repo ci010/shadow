@@ -5,7 +5,6 @@ import { test } from 'node:test'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { memoryProvider } from '../agent/context/memory-provider.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { MemoryStore } from '../agent/memory.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { Bus } from '../bus/bus.ts'
@@ -161,7 +160,7 @@ for (const [name, createStore] of stores) {
         const vfs = new VirtualFs()
         const sessions: SessionManager = new SessionManager({
           workspace, store, bus, provider, context, agentTypes, events, backgroundTasks,
-          tools, identity: new IdentityManager(workspace),
+          tools,
           handoffManager: handoff, getLlmRuntimeConfig: () => llm,
         })
         const history = createSessionsHandler(sessions)

@@ -40,7 +40,10 @@ import { mkdir } from 'node:fs/promises'
 import { isCommandReceipt, type CommandReceipt } from '../slash-commands/receipt.ts'
 import { parseAutomationSessionRef, parseOrganizationOutcome, resolveAutomationSession, type OrganizationOutcome, type AutomationSessionRef } from '../cron/contracts.ts'
 import { parseInitiativeId } from './initiative-metadata.ts'
-import type { Hono } from 'hono'
+import {
+  ConversationContextsBusyError, type ConversationContextControl, type HistoryQuery, type HistoryResult,
+  type SessionActivity, type SessionDelivery, type SessionReader,
+} from './ports.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
 import { isRetiredBuiltinGeneral, type AgentTypeDefinition } from '../agent/types/types.ts'
 import type { ConversationPolicies } from '../bots/conversation-policy.ts'
@@ -51,7 +54,6 @@ import type {
   SessionPromptContext,
 } from '../agent/context/builder.ts'
 import type { EventService } from '../events/service.ts'
-import type { IdentityManager } from '../agent/identity.ts'
 import { inferenceReceipt } from './inference-receipt.ts'
 import { teamMember, teamSnapshot, type TeamMember } from './team-roster.ts'
 import { inferenceSettings, isContextWindow, resolveInferenceSettings, validateInferenceCapabilities, type InferenceSettings, type LlmRuntimeConfig } from '../agent/llm-config.ts'
@@ -121,7 +123,7 @@ import {
 
 export type { SessionState, SessionStore } from './session-store.ts'
 
-export class ConversationContextsBusyError extends Error {}
+export { ConversationContextsBusyError } from './ports.ts'
 
 /**
  * Strip the leading `<sender .../>` or `<event .../>` metadata tag that is
@@ -131,26 +133,7 @@ function stripMetaTag(text: string): string {
   return text.replace(/^\s*<(?:sender|event)\b[^>]*\/>\s*/, '').trim()
 }
 
-export interface HistoryQuery {
-  /** Logical model context; physical learning ranges remain admission-only. */
-  executionOnly?: boolean
-  /** Query a specific physical session segment (bypasses logical chain). */
-  physicalId?: string
-  /** Pagination offset. */
-  offset?: number
-  /** Page size. */
-  pageSize?: number
-  /** Cap on messages returned (default: 2000). */
-  maxMessages?: number
-  /** Skip parent/fork chain — return only the current physical segment. */
-  shallow?: boolean
-}
-
-export interface HistoryResult {
-  messages: ChatMessage[]
-  /** Total count before pagination. */
-  total: number
-}
+export type { HistoryQuery, HistoryResult } from './ports.ts'
 
 /**
  * Hard upper-bound on messages loaded per session (effectively unlimited).
@@ -190,11 +173,9 @@ export interface SessionManagerDeps {
   tools: Tools
   createAutomationPublisher?: (criteria?: string) => AutomationPublishTool
   toolLoader?: Pick<ImportTool, 'importSource'>
-  identity: IdentityManager
   context: ContextBuilder
   defaultExecShell?: ExecShell
   execNodeOnly?: boolean
-  honoApp?: Hono
   backgroundTasks: BackgroundTaskManager
   agentTypes: AgentTypesManager
   events: EventService
@@ -296,7 +277,7 @@ function promptIdentity(ctx: SessionPromptContext): PromptIdentity {
     behaviorSource: ctx.promptDraft ? 'agent-draft' : subRevision ? 'sub-draft' : ctx.agent.source, ...(subRevision ? { subRevision } : {}) }
 }
 
-export class SessionManager {
+export class SessionManager implements SessionReader, SessionDelivery, SessionActivity, ConversationContextControl {
   private readonly executionLimits = new Map<string, NonNullable<StartSessionOptions["executionLimits"]>>()
   private readonly automationWorkReaders = new Set<string>()
   private readonly automationBudgets = new Map<string, NonNullable<StartSessionOptions['automationBudget']>>()

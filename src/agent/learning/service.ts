@@ -1,26 +1,21 @@
 import { MaintenanceCleanupError, MaintenanceFenceError, MaintenanceGate } from './maintenance-gate.ts'
-import type { Bus } from '../../bus/bus.ts'
 import type { ProjectScope } from '../../projects/scope.ts'
 import type { CronService, CronJob } from '../../cron/service.ts'
 import { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
 import { LearningRunError } from './pipelines.ts'
-import type { LearningLedger } from './ledger.ts'
+import type { LearningLedger, Pipeline } from './ledger.ts'
 
 export interface LearningConfig {
   enabled?: boolean
-  pipelines?: Partial<Record<keyof LearningCallbacks, boolean>>
+  pipelines?: Partial<Record<Pipeline, boolean>>
   reflectIntervalMs: number
   encapsulateIntervalMs: number
   soulIntervalMs: number
 }
 
-export interface LearningCallbacks {
-  reflector(signal: AbortSignal, job: CronJob, accepted: (sessionId: string) => void, manual?: boolean): Promise<unknown>
-  encapsulator(signal: AbortSignal, job: CronJob, accepted: (sessionId: string) => void, manual?: boolean): Promise<unknown>
-  soulReflector(signal: AbortSignal, job: CronJob, accepted: (sessionId: string) => void, manual?: boolean): Promise<unknown>
-}
-
-type Pipeline = keyof LearningCallbacks
+export type LearningCallbacks = Record<Scheduled, (
+  signal: AbortSignal, job: CronJob, accepted: (sessionId: string) => void, manual?: boolean,
+) => Promise<unknown>>
 
 export interface LearningPipelineStatus {
   intervalMs: number
@@ -70,12 +65,10 @@ export class LearningService {
   private started: boolean
 
   constructor(
-    _bus: Bus,
     private scope: ProjectScope,
     private callbacks: LearningCallbacks,
     config: LearningConfig,
     private cron: CronService,
-    _isLearningSession: (sessionId: string) => boolean = () => false,
     private ledger?: LearningLedger,
     private lifecycle: { deferStart?: boolean; changed?: () => void; pending?: (pipeline: Pipeline) => boolean } = {},
   ) {

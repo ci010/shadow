@@ -9,7 +9,6 @@ import { Bus } from '../bus/bus.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { memoryProvider } from '../agent/context/memory-provider.ts'
 import { MemoryStore } from '../agent/memory.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { EventService } from '../events/service.ts'
@@ -66,7 +65,6 @@ async function fixture(workspace: string, store: SessionStore) {
   const sessions: SessionManager = new SessionManager({
     workspace, projectId, store, bus, provider, agentTypes, context, tools, events, backgroundTasks,
     ownsFolder: id => id === 'fixture-folder',
-    identity: new IdentityManager(workspace, projectId),
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
     getLlmRuntimeConfig: () => llm,
   })

@@ -1,3 +1,4 @@
+import { isTerminalJobState, readJobEvents } from './job-event-stream.ts'
 import { CopyJobLifetime, isCopyJob } from './copy-job-lifetime.ts'
 import type {
   ManagedProcess,
@@ -59,14 +60,6 @@ interface JobRecord {
   changed: Promise<void>
   notify: () => void
 }
-
-const TERMINAL_STATES = new Set<JobStateV1>([
-  'completed',
-  'failed',
-  'rejected',
-  'expired',
-  'cancelled',
-])
 
 const MAX_WORKDIR_PROCESS_OUTPUT_BYTES = 128 * 1024
 
@@ -200,11 +193,7 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
       }
     }
 
-    const abort = () => void this.cancel(request.jobId)
-    signal.addEventListener('abort', abort, { once: true })
-    if (signal.aborted) abort()
-
-    return this.readEvents(record, signal, abort)
+    return readJobEvents(record, signal, () => void this.cancel(request.jobId))
   }
 
   async getStatus(jobId: string): Promise<JobStatusV1 | null> {
@@ -215,7 +204,7 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
   async cancel(jobId: string): Promise<CancelReceiptV1> {
     const record = this.jobs.get(jobId)
     if (!record) return this.cancelReceipt(jobId, 'not-found', null)
-    if (TERMINAL_STATES.has(record.status.state)) {
+    if (isTerminalJobState(record.status.state)) {
       return this.cancelReceipt(jobId, 'already-terminal', record.status)
     }
 
@@ -224,31 +213,6 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
     record.operationController?.abort()
     if (!record.process?.isolated) record.process?.process.kill()
     return this.cancelReceipt(jobId, 'requested', record.status)
-  }
-
-  private async *readEvents(
-    record: JobRecord,
-    signal: AbortSignal,
-    abort: () => void,
-  ): AsyncIterable<JobEventV1> {
-    let cursor = 0
-    try {
-      while (true) {
-        while (cursor < record.events.length) {
-          yield structuredClone(record.events[cursor++])
-        }
-        if (TERMINAL_STATES.has(record.status.state)) return
-        const changed = record.changed
-        if (cursor < record.events.length) continue
-        await changed
-      }
-    } finally {
-      signal.removeEventListener('abort', abort)
-      if (isCopyJob(record.request.operation) && TERMINAL_STATES.has(record.status.state)) {
-        record.events.length = 0
-        record.request.args = undefined
-      }
-    }
   }
 
   private async run(record: JobRecord): Promise<void> {
@@ -608,7 +572,7 @@ export class LocalExecutor implements Executor, LocalProcessExecutor {
     reason?: ExecutionReceiptV1['reason'],
     processStatus?: ManagedProcessStatus,
   ): void {
-    if (TERMINAL_STATES.has(record.status.state)) return
+    if (isTerminalJobState(record.status.state)) return
     const receipt: ExecutionReceiptV1 = {
       version: 1,
       jobId: record.request.jobId,

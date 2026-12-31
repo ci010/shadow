@@ -646,11 +646,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
       registerAutomationRoutes(outcomeApp, f.cron, f.manager, 'org-a', id => runtime.ledger.outcome(id))
       const scope = createProjectScope('org-a')
       const config = { reflectIntervalMs: 3600000, encapsulateIntervalMs: 3600000, soulIntervalMs: 3600000 }
-      const learning = new LearningService(f.bus, scope, {
-        reflector: (signal, job, accepted, manual) => runtime.run('reflector', signal, job, accepted, f.dispatcher, manual),
+      const learning = new LearningService(scope, {
         encapsulator: (signal, job, accepted, manual) => runtime.run('encapsulator', signal, job, accepted, f.dispatcher, manual),
         soulReflector: (signal, job, accepted, manual) => runtime.run('soulReflector', signal, job, accepted, f.dispatcher, manual),
-      }, config, f.cron, id => f.manager.getSessionState(id)?.automation?.config?.source === 'learning', runtime.ledger)
+      }, config, f.cron, runtime.ledger)
       try {
         await f.manager.start()
         await f.cron.start()
@@ -766,8 +765,7 @@ test('manual learning returns a live run link on admission, joins an existing ru
       await store.init()
       const f = fixture(workspace, store)
       const scope = createProjectScope('org-a')
-      const learning = new LearningService(f.bus, scope, {
-        reflector: async () => false,
+      const learning = new LearningService(scope, {
         encapsulator: (signal, job, accepted) => f.dispatcher.dispatch(job, signal, 'hold', accepted),
         soulReflector: async () => false,
       }, { enabled: false, reflectIntervalMs: 3600000, encapsulateIntervalMs: 3600000, soulIntervalMs: 3600000 }, f.cron)

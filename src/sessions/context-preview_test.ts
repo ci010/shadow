@@ -79,7 +79,7 @@ async function fixture(workspace: string, store: SessionStore, execute = false, 
     projectId: 'preview-project', workspace, store, bus, provider, events, backgroundTasks,
     getBuiltinPromptVersion,
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128_000, temperature: 0 }),
-    handoffManager, agentTypes, context, tools, identity: new IdentityManager(workspace),
+    handoffManager, agentTypes, context, tools,
     conversationPolicies: {
       resolve: sessionId => { policyLookups.push(sessionId); return undefined },
       managed: () => false,

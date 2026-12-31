@@ -1,3 +1,4 @@
+import { isTerminalJobState, readJobEvents } from './job-event-stream.ts'
 import { CopyJobLifetime, isCopyJob } from './copy-job-lifetime.ts'
 import type {
   CancelReceiptV1,
@@ -30,14 +31,6 @@ interface RemoteJobRecord {
   changed: Promise<void>
   notify: () => void
 }
-
-const TERMINAL_STATES = new Set<JobStateV1>([
-  'completed',
-  'failed',
-  'rejected',
-  'expired',
-  'cancelled',
-])
 
 export class RemoteExecutor implements Executor {
   readonly #jobs = new Map<string, RemoteJobRecord>()
@@ -102,10 +95,7 @@ export class RemoteExecutor implements Executor {
       throw new TypeError('jobId is already bound to a different request')
     }
 
-    const abort = () => void this.cancel(request.jobId)
-    signal.addEventListener('abort', abort, { once: true })
-    if (signal.aborted) abort()
-    return this.#readEvents(record, signal, abort)
+    return readJobEvents(record, signal, () => void this.cancel(request.jobId))
   }
 
   getStatus(jobId: string): Promise<JobStatusV1 | null> {
@@ -116,7 +106,7 @@ export class RemoteExecutor implements Executor {
   cancel(jobId: string): Promise<CancelReceiptV1> {
     const record = this.#jobs.get(jobId)
     if (!record) return Promise.resolve(cancelReceipt(jobId, 'not-found', null))
-    if (TERMINAL_STATES.has(record.status.state)) {
+    if (isTerminalJobState(record.status.state)) {
       return Promise.resolve(
         cancelReceipt(jobId, 'already-terminal', record.status),
       )
@@ -140,33 +130,8 @@ export class RemoteExecutor implements Executor {
     }
   }
 
-  async *#readEvents(
-    record: RemoteJobRecord,
-    signal: AbortSignal,
-    abort: () => void,
-  ): AsyncIterable<JobEventV1> {
-    let cursor = 0
-    try {
-      while (true) {
-        while (cursor < record.events.length) {
-          yield structuredClone(record.events[cursor++])
-        }
-        if (TERMINAL_STATES.has(record.status.state)) return
-        const changed = record.changed
-        if (cursor < record.events.length) continue
-        await changed
-      }
-    } finally {
-      signal.removeEventListener('abort', abort)
-      if (isCopyJob(record.request.operation) && TERMINAL_STATES.has(record.status.state)) {
-        record.events.length = 0
-        record.request.args = undefined
-      }
-    }
-  }
-
   #acceptEvent(record: RemoteJobRecord, event: JobEventV1): void {
-    if (TERMINAL_STATES.has(record.status.state)) return
+    if (isTerminalJobState(record.status.state)) return
     const validation = validateJobEventV1(event)
     if (!validation.success || event.jobId !== record.request.jobId) {
       this.#disconnect(record, 'Remote node returned an invalid job event')
@@ -197,7 +162,7 @@ export class RemoteExecutor implements Executor {
         : {}),
     }
     wake(record)
-    if (TERMINAL_STATES.has(record.status.state) && isCopyJob(record.request.operation)) {
+    if (isTerminalJobState(record.status.state) && isCopyJob(record.request.operation)) {
       this.#jobs.delete(record.request.jobId)
       this.#copyJobs.finish(record.request.jobId)
     }
@@ -216,7 +181,7 @@ export class RemoteExecutor implements Executor {
   }
 
   #disconnect(record: RemoteJobRecord, message: string): void {
-    if (TERMINAL_STATES.has(record.status.state)) return
+    if (isTerminalJobState(record.status.state)) return
     const sequence = record.events.length
     const timestamp = now()
     const receipt: ExecutionReceiptV1 = {
@@ -248,7 +213,7 @@ export class RemoteExecutor implements Executor {
       receipt,
     }
     wake(record)
-    if (TERMINAL_STATES.has(record.status.state) && isCopyJob(record.request.operation)) {
+    if (isTerminalJobState(record.status.state) && isCopyJob(record.request.operation)) {
       this.#jobs.delete(record.request.jobId)
       this.#copyJobs.finish(record.request.jobId)
     }

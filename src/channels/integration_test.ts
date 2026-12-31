@@ -20,7 +20,6 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { LearningRuntime } from '../agent/learning/pipelines.ts'
 import { Bus } from '../bus/bus.ts'
@@ -142,7 +141,7 @@ async function fixture(t: TestContext, Store = JsonlSessionStore as typeof Jsonl
   context.register({ name: 'private', getPromptSection: () => 'PRIVATE_PROJECT_CANARY PRIVATE_SOUL_CANARY' })
   const sessions: SessionManager = new SessionManager({
     projectId, workspace: home, store: storage, bus, provider, tools, conversationPolicies: integration,
-    context, handoffManager: handoff, agentTypes: agents, identity: new IdentityManager(home),
+    context, handoffManager: handoff, agentTypes: agents,
     events, backgroundTasks: tasks, getLlmRuntimeConfig: () => llm,
   })
   const inspections = new Map<string, Partial<DiscordInspection>>()

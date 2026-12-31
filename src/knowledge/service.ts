@@ -1,21 +1,16 @@
 import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
 import { createHash } from 'node:crypto'
-import { constants, lstatSync, openSync, closeSync, readSync, fstatSync, readdirSync, unlinkSync, type Stats } from 'node:fs'
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { constants, openSync, closeSync, readSync, fstatSync, readdirSync, unlinkSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SkillsManager } from '../skills/loader.ts'
 import { parseSkillFile } from '../skills/parse.ts'
 import { workspacePath } from '../utils/paths.ts'
 import type { KnowledgeCatalog, KnowledgeDetail, KnowledgeEntry } from './contracts.ts'
 import { extractLinks } from './links.ts'
 import { isFileHistory } from './visibility.ts'
+import { KnowledgeError, safePath } from './safe-path.ts'
 
-export class KnowledgeError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 | 413 | 422 | 503 = 400,
-  ) { super(message) }
-}
+export { KnowledgeError, safePath }
 
 /** Fail explicitly rather than presenting an incomplete graph or delete preview. */
 export const KNOWLEDGE_LIMITS = {
@@ -51,22 +46,6 @@ function checkId(id: unknown): asserts id is string {
     if (validPath(id.slice('builtin:'.length)) && id.split('/').length === 2) return
   } else if (validPath(id) && (memoryFile(id) || /^skills\/[^/]+\/SKILL\.md$/.test(id))) return
   throw new KnowledgeError('invalid_knowledge_id', 'Use a canonical memory file or skill ID')
-}
-
-/** Check from the filesystem root, not just the final file (Windows junctions included). */
-export function safePath(path: string): Stats {
-  const absolute = resolve(path)
-  const root = parse(absolute).root
-  const parts = relative(root, absolute).split(sep).filter(Boolean)
-  let current = root
-  let info = lstatSync(root)
-  for (const part of parts) {
-    if (!info.isDirectory()) throw new KnowledgeError('unsafe_knowledge_path', 'Knowledge ancestors must be directories', 403)
-    current = join(current, part)
-    info = lstatSync(current)
-    if (info.isSymbolicLink()) throw new KnowledgeError('unsafe_knowledge_path', 'Linked knowledge paths are not accessible', 403)
-  }
-  return info
 }
 
 export function readSafe(path: string, maxBytes: number = KNOWLEDGE_LIMITS.fileBytes): { content: string; revision: string; bytes: Buffer } {

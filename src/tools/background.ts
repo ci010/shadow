@@ -1,6 +1,6 @@
 import { backgroundTaskId, type BackgroundTaskManager } from '../agent/background-task.ts'
 import { assertExecutionActor } from '../sessions/execution-scope.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionReader } from '../sessions/ports.ts'
 import type { ExecutionContext } from './context.ts'
 import type { Tool, ToolParameters } from './tool.ts'
 
@@ -33,7 +33,7 @@ export class ContinuationTool implements Tool {
 
   constructor(
     private tasks: BackgroundTaskManager,
-    private sessions: Pick<SessionManager, 'getSessionState' | 'assertFolderAccess'>,
+    private sessions: Pick<SessionReader, 'getSessionState' | 'assertFolderAccess'>,
   ) {}
 
   getChatTextDisplay(args: Record<string, unknown>): string {

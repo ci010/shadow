@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Bus } from '../../bus/bus.ts'
 import { createProjectScope } from '../../projects/scope.ts'
 import { LearningService } from './service.ts'
-import type { SessionInput } from '../../sessions/input.ts'
 import { TestCronService as CronService } from '../../cron/testing.ts'
 import { LearningLedger } from './ledger.ts'
 import { LearningRunError } from './pipelines.ts'
@@ -11,25 +9,19 @@ import { withTempWorkspace } from '../../testing/workspace.ts'
 
 const config = { reflectIntervalMs: 10, encapsulateIntervalMs: 20, soulIntervalMs: 30 }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
-const input: SessionInput = {
-  kind: 'message', id: 'same-input', timestamp: '2026-09-15T00:00:00Z',
-  content: 'same-content', policy: 'queue', source: { kind: 'session', sessionId: 'same-source' },
-}
 
 test('domain-local pending work feeds the existing scheduler without sharing Project cursors', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   await withTempWorkspace(async workspace => {
     const scope = createProjectScope('a')
-    const bus = new Bus()
     const ledger = new LearningLedger(workspace, 'a')
     const logs = t.mock.method(ledger, 'logsFor')
     let downstream = 2
     let runs = 0
-    const service = new LearningService(bus, scope, {
-      async reflector() { assert.fail('no scheduled private scan') },
+    const service = new LearningService(scope, {
       async encapsulator() { downstream--; runs++; return false },
       async soulReflector() { return false },
-    }, config, new CronService(workspace, 'UTC', scope), () => false, ledger, {
+    }, config, new CronService(workspace, 'UTC', scope), ledger, {
       pending: pipeline => pipeline === 'encapsulator' && downstream > 0,
     })
     try {
@@ -46,23 +38,19 @@ test('domain-local pending work feeds the existing scheduler without sharing Pro
   })
 })
 
-test('reflection is Project-local, gated by recovery and preferences, and never polls or scans on activity', async t => {
+test('reflection is Project-local, gated by recovery and preferences, and has no scheduled job', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const scope = createProjectScope('a')
-  const bus = new Bus()
   const cron = new CronService('.', 'UTC', scope)
-  let scans = 0
-  const service = new LearningService(bus, scope, {
-    async reflector() { scans++ }, async encapsulator() {}, async soulReflector() {},
-  }, config, cron, () => { scans++; return false }, undefined, { deferStart: true })
+  const service = new LearningService(scope, {
+    async encapsulator() {}, async soulReflector() {},
+  }, config, cron, undefined, { deferStart: true })
   try {
     assert.equal(service.contextReflectionEnabled(), false)
     service.start()
     assert.equal(service.contextReflectionEnabled(), true)
-    for (const sessionId of ['same', 'sleep:same', 'heartbeat:same']) bus.emit('session.input.accepted', { sessionId, input })
     service.update({ ...config, reflectIntervalMs: 15 })
     t.mock.timers.tick(100); await tick()
-    assert.equal(scans, 0)
     assert.equal(service.status().pipelines.reflector.pending, false)
     assert.deepEqual(cron.listJobs().map(job => job.name), ['Dreaming', 'Soul reflection'])
     assert.equal(cron.workflow.inspectDefinition('schedule:learning:reflector'), undefined)
@@ -81,12 +69,11 @@ test('reflection is Project-local, gated by recovery and preferences, and never 
 test('learning disable and stop abort and drain dispatch without claiming agent completion', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const scope = createProjectScope('a')
-  const bus = new Bus()
   const entered = Promise.withResolvers<AbortSignal>()
   const release = Promise.withResolvers<void>()
-  const service = new LearningService(bus, scope, {
+  const service = new LearningService(scope, {
     async encapsulator(signal) { entered.resolve(signal); await release.promise },
-    async reflector() {}, async soulReflector() {},
+    async soulReflector() {},
   }, config, new CronService('.', 'UTC', scope))
   service.update(config)
   t.mock.timers.tick(20)
@@ -110,10 +97,9 @@ test('learning failed dispatch records an error and retains only its own retry b
   t.mock.timers.enable({ apis: ['setInterval'] })
   t.mock.method(console, 'error', () => {})
   const scope = createProjectScope('a')
-  const bus = new Bus()
-  const service = new LearningService(bus, scope, {
+  const service = new LearningService(scope, {
     async encapsulator() { throw new Error('fixture dispatch failure') },
-    async reflector() {}, async soulReflector() {},
+    async soulReflector() {},
   }, config, new CronService('.', 'UTC', scope))
   try {
     service.update(config)
@@ -130,17 +116,15 @@ test('learning failed dispatch records an error and retains only its own retry b
   }
 })
 
-test('learning ignores activity and does not report a no-op watermark check as a dispatch', async (t) => {
+test('learning does not report a no-op watermark check as a dispatch', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const scope = createProjectScope('a')
-  const bus = new Bus()
   let checks = 0
-  const service = new LearningService(bus, scope, {
+  const service = new LearningService(scope, {
     async encapsulator() { checks++; return false },
-    async reflector() {}, async soulReflector() {},
+    async soulReflector() {},
   }, config, new CronService('.', 'UTC', scope))
   try {
-    for (const sessionId of ['sleep:same', 'heartbeat:same']) bus.emit('session.input.accepted', { sessionId, input })
     t.mock.timers.tick(20)
     await tick()
     assert.equal(checks, 0)
@@ -165,10 +149,10 @@ test('legacy paused state recovers and enabled ticks keep scanning even after fa
     ledger.setRetry('encapsulator', { attempts: 3, paused: 'old permanent pause', notBefore: Date.now() + 3_600_000 })
     const cron = new CronService(workspace, 'UTC', scope)
     let calls = 0
-    const service = new LearningService(new Bus(), scope, {
+    const service = new LearningService(scope, {
       async encapsulator() { calls++; if (calls === 1) throw new LearningRunError('model_not_supported', false); return false },
-      async reflector() { return false }, async soulReflector() { return false },
-    }, config, cron, undefined, new LearningLedger(workspace, 'a'), { deferStart: true })
+      async soulReflector() { return false },
+    }, config, cron, new LearningLedger(workspace, 'a'), { deferStart: true })
     try {
       assert.equal(cron.listJobs().length, 0)
       await assert.rejects(service.trigger('encapsulator'), /recovery/)
@@ -189,8 +173,7 @@ test('per-item automatic preferences are independent, survive the master switch,
   const scope = createProjectScope('preferences')
   const cron = new CronService('.', 'UTC', scope)
   const calls: string[] = []
-  const service = new LearningService(new Bus(), scope, {
-    async reflector() { calls.push('reflector'); return true },
+  const service = new LearningService(scope, {
     async encapsulator() { calls.push('encapsulator'); return true },
     async soulReflector() { calls.push('soulReflector'); return true },
   }, config, cron)

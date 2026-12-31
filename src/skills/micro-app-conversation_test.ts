@@ -9,7 +9,6 @@ import { SkillsManager } from './loader.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { executionContractProvider, guidelineProvider } from '../agent/context/guideline.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { Bus } from '../bus/bus.ts'
 import { EventService } from '../events/service.ts'
@@ -108,7 +107,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
       })
       const sessions = new SessionManager({
         projectId: 'guided-test', workspace, store, bus, provider, events, backgroundTasks, handoffManager, agentTypes,
-        identity: new IdentityManager(workspace), context, tools,
+        context, tools,
         getLlmRuntimeConfig: () => ({ model: 'fixture', temperature: 0, contextWindow: 100000 }),
       })
       tools.register(new AskTool(sessions.inputs))

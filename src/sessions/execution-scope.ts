@@ -1,11 +1,11 @@
 import type { SessionState } from './session-store.ts'
-import type { SessionManager } from './session-manager.ts'
+import type { SessionReader } from './ports.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 
 /** Per-command foreground exec limit inside a call, not a deadline for the call itself. */
 export const MAX_CALL_TIMEOUT_MS = 120_000
 
-type ExecutionAccess = Pick<SessionManager, 'getSessionState' | 'assertFolderAccess' | 'getDelegationOwner'>
+type ExecutionAccess = Pick<SessionReader, 'getSessionState' | 'assertFolderAccess' | 'getDelegationOwner'>
 
 export function assertExecutionActor(sessions: Pick<ExecutionAccess, 'getSessionState' | 'assertFolderAccess'>, context: ExecutionContext): void {
   context.signal.throwIfAborted()
@@ -29,7 +29,7 @@ export function assertOwnedExecution(sessions: ExecutionAccess, executionId: str
 
 /** Historical receipt access never grants live cancellation or message admission. */
 export async function assertOwnedHistoricalExecution(
-  sessions: ExecutionAccess & Partial<Pick<SessionManager, 'readSessionState' | 'assertHistoricalFolderAccess'>>,
+  sessions: ExecutionAccess & Partial<Pick<SessionReader, 'readSessionState' | 'assertHistoricalFolderAccess'>>,
   executionId: string, context: ExecutionContext,
 ): Promise<SessionState> {
   assertExecutionActor(sessions, context)

@@ -30,7 +30,7 @@ import { Span } from '../otel/tracing.ts'
 import { readMediaFile, saveToUploads } from '../utils/paths.ts'
 import { RingSet } from '../utils/ring-set.ts'
 import { AbstractChannel } from './base.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionReader } from '../sessions/ports.ts'
 import { resolveSessionLocations } from '../sessions/locality.ts'
 import { unavailableCapabilities, type ChannelCapabilities } from './capabilities.ts'
 import { FeishuWorkerTransport, type FeishuTransport, type FeishuTransportOptions, type FeishuCardHandler, type FeishuCardResponse } from './feishu-transport.ts'
@@ -56,7 +56,7 @@ export interface FeishuChannelOptions {
   /** Group-chat IDs that have admin privileges. DMs are admin by default. */
   adminChats?: string[]
   /** Read persisted child ownership to recover root-message routing after restart. */
-  sessionManager?: Pick<SessionManager, 'getSessionState'>
+  sessionManager?: Pick<SessionReader, 'getSessionState'>
   transportFactory?: (
     options: FeishuTransportOptions,
     onEvent: (event: Record<string, unknown>) => void,

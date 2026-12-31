@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Tool } from '../tools/tool.ts'
 import type { ExecutionContext } from '../tools/context.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionDelivery, SessionReader } from '../sessions/ports.ts'
 import type { CronDispatcher } from './dispatch.ts'
 import type { CronJob } from './service.ts'
 import type { WorkDispatcher } from './work-dispatch.ts'
@@ -44,7 +44,7 @@ export class WorkDispatchAgent implements Tool {
 
   constructor(
     private dispatcher: WorkDispatcher,
-    private sessions: Pick<SessionManager, 'getSessionState' | 'deliver'>,
+    private sessions: SessionDelivery & Pick<SessionReader, 'getSessionState'>,
     private cron: Pick<CronDispatcher, 'dispatch'>,
     private files: { instructions(): Promise<string> },
     private currentJob: () => CronJob | undefined,

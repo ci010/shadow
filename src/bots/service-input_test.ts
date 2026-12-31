@@ -14,7 +14,6 @@ import { JsonlSessionStore } from '../sessions/session-store-jsonl.ts'
 import { SqliteSessionStore } from '../sessions/session-store-sqlite.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { EventService } from '../events/service.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { HandoffManager } from '../sessions/handoff/manager.ts'
@@ -52,7 +51,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
     const events = new EventService(workspace, bus, async () => { throw new Error('No event fanout') })
     const backgroundTasks = new BackgroundTaskManager(bus, events)
     const handoff = new HandoffManager(provider, 128000, { autoHandoff: false }, workspace, store)
-    const makeSessions = () => new SessionManager({ projectId, workspace, store, bus, provider, tools, agentTypes: agents, context, identity: new IdentityManager(workspace), handoffManager: handoff, events, backgroundTasks,
+    const makeSessions = () => new SessionManager({ projectId, workspace, store, bus, provider, tools, agentTypes: agents, context, handoffManager: handoff, events, backgroundTasks,
       conversationPolicies: botConversationPolicies(bots, policy, directory), getLlmRuntimeConfig: () => ({ model: 'default', temperature: 0, contextWindow: 128000 }) })
     let sessions = makeSessions()
     let commands = 0, outbound = 0, turns = 0

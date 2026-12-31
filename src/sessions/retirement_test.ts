@@ -4,7 +4,6 @@ import { mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Bus } from '../bus/bus.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { EventService } from '../events/service.ts'
@@ -54,7 +53,7 @@ async function fixture(workspace: string, store: SessionStore, answer: () => Pro
   const backgroundTasks = new BackgroundTaskManager(bus, events)
   const sessions: SessionManager = new SessionManager({
     workspace, projectId: 'default', store, bus, provider, agentTypes, context,
-    tools: new Tools(workspace), events, backgroundTasks, identity: new IdentityManager(workspace, 'default'),
+    tools: new Tools(workspace), events, backgroundTasks,
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
     getLlmRuntimeConfig: () => llm,
   })

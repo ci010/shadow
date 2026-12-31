@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto'
-import type { SessionManager } from './session-manager.ts'
+import type { SessionActivity } from './ports.ts'
 import { parseSessionActivityReadModel, type SessionActivityReadModel } from './activity-read-model.ts'
 
-type ActivitySource = Pick<SessionManager, 'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'inputs'>
-
-export function sessionActivityReadModel(sessions: ActivitySource, sessionId: string): SessionActivityReadModel {
+export function sessionActivityReadModel(sessions: SessionActivity, sessionId: string): SessionActivityReadModel {
   const active = sessions.getActiveSession(sessionId)
   const waitingForCall = !!sessions.isWaitingForCall?.(sessionId)
   const stage = waitingForCall || sessions.inputs?.get(sessionId)
     ? 'waiting' : active?.rateLimitWait ? 'rate-limit' : active ? active.phase : 'inactive'
-  const activeRequestId = active && active.phase !== 'idle' && 'activeRequestId' in active && typeof active.activeRequestId === 'string'
+  const activeRequestId = active && active.phase !== 'idle' && typeof active.activeRequestId === 'string'
     ? active.activeRequestId : null
   const model = parseSessionActivityReadModel({ stage, waitingForCall, activeRequestId,
     recovery: sessions.getSessionRecovery?.(sessionId) ?? null })
@@ -20,8 +18,7 @@ export function sessionActivityReadModel(sessions: ActivitySource, sessionId: st
 /** Fingerprint visible activity and pending question metadata. Questions can
  * change while the stage remains waiting, so they must still notify /ask views.
  * Tool progress/internal wakeups need not trigger identical snapshot reads. */
-export function sessionActivityFingerprint(sessions: Pick<SessionManager,
-  'getActiveSession' | 'isWaitingForCall' | 'getSessionRecovery' | 'inputs'>, sessionId: string): string {
+export function sessionActivityFingerprint(sessions: SessionActivity, sessionId: string): string {
   return createHash('sha256').update(JSON.stringify({ ...sessionActivityReadModel(sessions, sessionId),
     input: sessions.inputs?.get(sessionId) })).digest('hex')
 }

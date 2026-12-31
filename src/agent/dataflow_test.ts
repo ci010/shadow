@@ -111,7 +111,6 @@ test(`web input routing without event fanout, commands and retry follow one dire
     projectId, workspace, bus, provider, tools, context, store, events, agentTypes,
     conversationPolicies: botConversationPolicies(bots, service, directory),
     ownsWorkdir: (ref: { nodeId: string; workdirId: string }) => ref.nodeId === 'remote-node' && ref.workdirId === 'remote-capability',
-    identity,
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
     backgroundTasks: new BackgroundTaskManager(bus, events),
     getLlmRuntimeConfig: () => llm,

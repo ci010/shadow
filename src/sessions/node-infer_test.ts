@@ -6,7 +6,6 @@ import { EventService } from '../events/service.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import type { ChatMessage, LLMProvider } from '../providers/provider.ts'
 import { INFER_SYSTEM_PROMPT } from '../script-runtime/infer.ts'
 import { Tools } from '../tools/registry.ts'
@@ -68,7 +67,6 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const sessions = new SessionManager({
         workspace, store, provider, bus, events, backgroundTasks, agentTypes, context: builder, tools,
         handoffManager: new HandoffManager(provider, 100000, { autoHandoff: false }, workspace, store),
-        identity: new IdentityManager(workspace),
         getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 100000, temperature: 0 }),
       })
       try {

@@ -182,7 +182,7 @@ async function scenario(
     }
     const sessions = new SessionManager({
       projectId: 'wiki-alias-fixture', workspace: home, store, bus, events, provider,
-      tools, context, agentTypes, backgroundTasks: background, identity: new IdentityManager(home),
+      tools, context, agentTypes, backgroundTasks: background,
       handoffManager: new HandoffManager(provider, 100000, { autoHandoff: false }, home, store),
       getLlmRuntimeConfig: () => ({
         model: live ? DEFAULT_COPILOT_MODEL : 'fixture', contextWindow: 100000, temperature: 0,

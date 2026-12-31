@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { Bus } from '../bus/bus.ts'
 import { EventService } from '../events/service.ts'
@@ -71,7 +70,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         tools.register(new ReadTool(workspace))
         const sessions: SessionManager = new SessionManager({
           workspace, store, bus, provider, agentTypes, tools, projectId: 'default',
-          context: new ContextBuilder(workspace), identity: new IdentityManager(workspace),
+          context: new ContextBuilder(workspace),
           events: background, backgroundTasks: tasks, handoffManager: handoff,
           getLlmRuntimeConfig: () => ({ ...llm, model: currentModel }),
           sleep: { inactivityMs: mode === 'compact' ? 0 : mode === 'idle' ? 180 : 1 },

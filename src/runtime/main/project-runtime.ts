@@ -91,7 +91,6 @@ import { isPresentationTopic } from '../../sessions/presentation-evidence.ts'
 import { botConversationPolicies } from '../../channels/bot-policies.ts'
 import { channelSessionId, channelAddressFromSessionId } from '../../bus/events.ts'
 import { automationModelSettings, automationDispatchInference, automationCatalogConfigChanged } from '../../cron/automation-model.ts'
-import { isLearningSourceEligible } from '../../agent/learning/source-eligibility.ts'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { writeFile as nodeWriteFile } from 'node:fs/promises'
@@ -490,7 +489,7 @@ export async function createProjectRuntime(
 
   const identity = new IdentityManager(workspace, project.id)
 
-  // ── Create gateway app early so we can pass it to Agent ──
+  // ── Project gateway and request scope ──
   const app = new Hono()
   app.use('*', (_c, next) => scope.run(next))
   app.use('*', requestDiagnostic())
@@ -961,11 +960,9 @@ export async function createProjectRuntime(
     provider,
     tools,
     toolLoader: importTool,
-    identity,
     context,
     defaultExecShell: execConfig?.defaultShell,
     execNodeOnly: execConfig?.nodeOnly,
-    honoApp: app,
     backgroundTasks,
     agentTypes,
     events,
@@ -2192,7 +2189,7 @@ export async function createProjectRuntime(
     events.unsubscribeByCronJob(jobId)
   })
 
-  const runLearning = (pipeline: Pipeline): LearningCallbacks['reflector'] => async (signal, job, accepted, manual) => {
+  const runLearning = (pipeline: keyof LearningCallbacks): LearningCallbacks[typeof pipeline] => async (signal, job, accepted, manual) => {
     // Discord continues to use its own sealed journal, never the private Note store.
     if (pipeline === 'encapsulator' && scopedRetry) await scopedRetry.done
     if (pipeline === 'encapsulator' && learning.contextReflectionEnabled()) {
@@ -2203,13 +2200,10 @@ export async function createProjectRuntime(
     const privateRun = await observeLearning(efficiency, learningRuntime, [pipeline, signal, job, accepted, cronDispatcher, manual], reflectionOverviews)
     return privateRun || scoped
   }
-  const learning: LearningService = new LearningService(bus, scope, {
-    reflector: async () => false, encapsulator: runLearning('encapsulator'), soulReflector: runLearning('soulReflector'),
-  }, config.learning, cronService, sessionId => {
-    const state = sessions.getSessionState(sessionId)
-    return (!isLearningSourceEligible(state, id => sessions.getSessionState(id),
-      id => sessions.isManagedConversation(id), project.id) && !state?.channelBoundary) || !!state?.channelBoundary?.learning
-  }, learningRuntime.ledger, { deferStart: true, changed: () => { realtime.invalidateSessions(); realtime.invalidateResource?.('automations') },
+  const learning: LearningService = new LearningService(scope, {
+    encapsulator: runLearning('encapsulator'), soulReflector: runLearning('soulReflector'),
+  }, config.learning, cronService, learningRuntime.ledger, {
+    deferStart: true, changed: () => { realtime.invalidateSessions(); realtime.invalidateResource?.('automations') },
     pending: pipeline => discordLearning.hasPending(pipeline) || (pipeline === 'encapsulator' &&
       (learningRuntime.ledger.dreamInputs(dreamInventory(reflection.inventory())).length > 0 ||
         (learning.contextReflectionEnabled() && discordLearning.hasPending('reflector')))) })

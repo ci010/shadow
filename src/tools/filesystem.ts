@@ -267,7 +267,7 @@ export class WriteTool implements Tool {
       const folded = relative(base.toLowerCase(), candidate.toLowerCase()).replace(/\\/g, '/')
       if (folded && folded !== '..' && !folded.startsWith('../') && !isAbsolute(folded)) {
         if (candidate.slice(0, base.length) !== base) {
-          const { safePath } = await import('../knowledge/service.ts')
+          const { safePath } = await import('../knowledge/safe-path.ts')
           const expected = safePath(base), alias = safePath(candidate.slice(0, base.length))
           if (expected.dev !== alias.dev || expected.ino !== alias.ino) continue
         }
@@ -279,7 +279,7 @@ export class WriteTool implements Tool {
         }
         const { MaintenanceGate } = await import('../agent/learning/maintenance-gate.ts')
         return new MaintenanceGate(this.workspace).write([`${root}/${inside}`], async () => {
-          const { safePath } = await import('../knowledge/service.ts')
+          const { safePath } = await import('../knowledge/safe-path.ts')
           let existing = filePath
           for (;;) {
             try {

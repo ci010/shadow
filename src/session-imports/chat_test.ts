@@ -6,7 +6,6 @@ import test from 'node:test'
 import { Hono } from 'hono'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { Bus } from '../bus/bus.ts'
 import { EventService } from '../events/service.ts'
@@ -60,7 +59,7 @@ async function open(root: string, Store: typeof JsonlSessionStore | typeof Sqlit
     assertSessionFolder: state => folders.assertSessionFolder(state), acquireFolderAccess: () => folders.acquireAccess(),
     workdirLookup: ref => folders.lookupWorkdir(ref) ?? { node: 'missing' },
     agentTypes, backgroundTasks, events, handoffManager, context: new ContextBuilder(home),
-    identity: new IdentityManager(home, projectId), getLlmRuntimeConfig: () => llm,
+    getLlmRuntimeConfig: () => llm,
   })
   await sessions.start()
   const changes: string[] = []

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { Journal, JournalConflictError } from '../../watermarks/journal.ts'
 import { projectStoragePath } from '../../utils/data-paths.ts'
-import { safePath } from '../../knowledge/service.ts'
+import { safePath } from '../../knowledge/safe-path.ts'
 import { archivePathSchema, canonical, checksum, revisionSchema } from './maintenance-contracts.ts'
 
 const directionSchema = z.enum(['prepare', 'commit', 'rollback', 'restore', 'internal'])

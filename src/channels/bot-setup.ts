@@ -1,4 +1,4 @@
-import { ConversationContextsBusyError } from '../sessions/session-manager.ts'
+import { ConversationContextsBusyError } from '../sessions/ports.ts'
 import { z } from 'zod'
 import { bodyLimit } from 'hono/body-limit'
 import type { GatewayPlugin } from '../gateway/types.ts'

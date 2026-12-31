@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ExecutionContext } from '../tools/context.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionDelivery, SessionReader } from '../sessions/ports.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 import type { CronDispatcher } from './dispatch.ts'
 import type { WorkDispatcher } from './work-dispatch.ts'
@@ -20,14 +20,15 @@ function fixture() {
   const sessions = {
     getSessionState: () => ({ sessionId: 'cron:fixture', projectId: 'fixture', mode: 'task', agentType: 'dispatcher', executionStatus: 'running',
       automation: { jobId: WORK_DISPATCH_ID, config: { task, source: 'cron' } } }) as unknown as SessionState,
-    deliver: async (id: string, input: { id: string; content: string }) => {
+    deliver: async (id, input) => {
       deliveries++
       assert.equal(id, recipient)
+      assert.equal(input.kind, 'message')
       assert.match(input.content, /not authority/)
       if (failDelivery) throw new Error('transport outcome unknown')
       return { status: 'accepted', sessionId: id, inputId: input.id }
     },
-  } as unknown as Pick<SessionManager, 'getSessionState' | 'deliver'>
+  } satisfies SessionDelivery & Pick<SessionReader, 'getSessionState'>
   const dispatcher = {
     snapshot: (_config: unknown, offset = 0) => ({ capacity: { available: true }, targets: [], total: 2, next: offset === 0 ? 1 : undefined,
       records: [{ key: offset === 0 ? 'work:688f598b-b124-5af7-9b75-38bd8046d293' : 'work:aa6a220e-f015-58bb-a2ea-e35ba168c762', sequence: offset === 0 ? version : secondPage, ownerBusy }] }),

@@ -5,9 +5,14 @@ import type { BotInstanceStore } from '../channels/bot-store.ts'
 import { assertChannelMessage, channelMessageEnvelope, type ChannelInputPayload, type ChannelInputResult } from '../channels/input.ts'
 import { ChannelAdmissionError } from '../channels/base.ts'
 import type { ReceiveChannelMessage } from './input.ts'
-import type { SessionManager } from './session-manager.ts'
+import type { SessionReader } from './ports.ts'
+import type { SessionState } from './session-store.ts'
 
-export type InputSessions = Pick<SessionManager, 'listSessions' | 'listRetiredSessions' | 'getSessionState' | 'assertFolderAccess'>
+type ListenerIdentity = Pick<SessionState, 'sessionId' | 'projectId'>
+export interface InputSessions extends Pick<SessionReader, 'getSessionState' | 'assertFolderAccess'> {
+  listSessions(): readonly ListenerIdentity[]
+  listRetiredSessions(): readonly ListenerIdentity[]
+}
 
 /** A live projection of host identities, not a per-input registration. New Web
  * identities must be prepared by an authenticated host request BEFORE routing.

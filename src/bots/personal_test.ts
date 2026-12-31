@@ -19,7 +19,6 @@ import { SessionManager } from '../sessions/session-manager.ts'
 import { JsonlSessionStore } from '../sessions/session-store-jsonl.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { EventService } from '../events/service.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { HandoffManager } from '../sessions/handoff/manager.ts'
@@ -74,7 +73,7 @@ test('personal deployment uses real normal SessionManager prompt/tools, exact in
     const events=new EventService(workspace,bus,async()=>{throw new Error('unused')})
     const backgroundTasks=new BackgroundTaskManager(bus,events)
     const handoff=new HandoffManager(provider,128000,{autoHandoff:false},workspace,sessionStore)
-    const sessions=new SessionManager({projectId,workspace,store:sessionStore,bus,provider,agentTypes:agents,context,tools,events,backgroundTasks,identity:new IdentityManager(workspace),handoffManager:handoff,conversationPolicies:policies,getLlmRuntimeConfig:()=>({model:'fixture',contextWindow:128000,temperature:0})})
+    const sessions=new SessionManager({projectId,workspace,store:sessionStore,bus,provider,agentTypes:agents,context,tools,events,backgroundTasks,handoffManager:handoff,conversationPolicies:policies,getLlmRuntimeConfig:()=>({model:'fixture',contextWindow:128000,temperature:0})})
     try {
       await sessions.start()
       const address={projectId,botInstanceId:bot.id,platform:'qq',conversationId:'dm'} as const

@@ -163,7 +163,6 @@ test('native filesystem cleanup failure retains source outcome and immutable evi
 }))
 
 test('learning scheduler reports cleanup separately without callback replay or retry-counter spending', async t => withTempWorkspace(async home => {
-  const { Bus } = await import('../../bus/bus.ts')
   const { createProjectScope } = await import('../../projects/scope.ts')
   const { TestCronService } = await import('../../cron/testing.ts')
   const { LearningService } = await import('./service.ts')
@@ -172,12 +171,12 @@ test('learning scheduler reports cleanup separately without callback replay or r
   let armed = false, fail = true, actions = 0, cleanup: unknown
   releaseBarrier(t, home, () => { if (armed && fail) throw Object.assign(new Error('synthetic cleanup EIO'), { code: 'EIO' }) })
   const cron = new TestCronService(home, 'UTC', scope)
-  const service = new LearningService(new Bus(), scope, {
+  const service = new LearningService(scope, {
     async encapsulator() {
       try { return await new MaintenanceGate(home).write(['memory/topics/one.md'], () => { actions++; armed = true; return 'already-published-result' }) }
       catch (error) { cleanup = error; throw error }
-    }, async reflector() { return false }, async soulReflector() { return false },
-  }, { reflectIntervalMs: 10, encapsulateIntervalMs: 20, soulIntervalMs: 30, pipelines: { encapsulator: false, soulReflector: false } }, cron, () => false, ledger)
+    }, async soulReflector() { return false },
+  }, { reflectIntervalMs: 10, encapsulateIntervalMs: 20, soulIntervalMs: 30, pipelines: { encapsulator: false, soulReflector: false } }, cron, ledger)
   try {
     await assert.rejects(() => service.trigger('encapsulator'), /Source action returned/)
     t.mock.timers.tick(100)

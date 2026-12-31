@@ -63,6 +63,21 @@ backend without running its TypeScript checker. Run `pnpm typecheck` explicitly
 for workspace-wide checks. Electron shell build checks and production/release
 checks are unchanged.
 
+For the [backend dependency checks](architecture.md#backend-dependency-boundaries),
+run `pnpm check:architecture`. For a local Web input routing baseline, run
+`pnpm bench:input-routing` or a small smoke run:
+
+```sh
+pnpm bench:input-routing --sizes 10,100 --warmup 2 --iterations 5
+```
+
+The default uses 100, 1,000 and 10,000 synthetic Web sessions with no BOT
+packages, 15 warmup routes and 100 measured routes per size. The JSON reports
+median/P95 latency and per-route enumeration counts for the live session list,
+retired session list and BOT listeners. It measures routing through the selected
+handler, not startup, persistence, provider calls or end-to-end chat latency.
+Compare runs on the same machine and Node version. Timing is not a CI threshold.
+
 Local admin sessions can request either tray action through an on-demand dynamic tool:
 
 - Prefer `invoke_tool({ name: 'development_restart', args: { target: 'backend' } })`

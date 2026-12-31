@@ -244,7 +244,7 @@ export async function runEventWait(options: LiveOptions, liveProvider: LLMProvid
     handoff = new HandoffManager(provider, contextWindow, { autoHandoff: false }, workspace, store)
     sessions = new SessionManager({
       projectId, scope, workspace, store, provider, tools, toolLoader: importer, context, evalBridge,
-      identity, bus, events, agentTypes, backgroundTasks: background, handoffManager: handoff,
+      bus, events, agentTypes, backgroundTasks: background, handoffManager: handoff,
       getLlmRuntimeConfig: () => ({
         model, contextWindow, temperature: config.agent.temperature,
         thinking: config.agent.thinking, reasoningEffort: config.agent.reasoningEffort,

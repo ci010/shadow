@@ -4,7 +4,6 @@ import { test } from 'node:test'
 import { AgentApp } from '../../agent/app.ts'
 import { BackgroundTaskManager } from '../../agent/background-task.ts'
 import { ContextBuilder } from '../../agent/context/builder.ts'
-import { IdentityManager } from '../../agent/identity.ts'
 import { AgentTypesManager } from '../../agent/types/manager.ts'
 import { Bus } from '../../bus/bus.ts'
 import { EventService } from '../../events/service.ts'
@@ -53,7 +52,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       let accessRevoked = false
       const sessions = new SessionManager({
         workspace, bus, store, events, provider, agentTypes, projectId: 'fixture',
-        tools, context: new ContextBuilder(workspace), identity: new IdentityManager(workspace),
+        tools, context: new ContextBuilder(workspace),
         handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false, compactV2: true }, workspace, store),
         backgroundTasks: new BackgroundTaskManager(bus, events), getLlmRuntimeConfig: () => llm,
         assertSessionFolder(state) {

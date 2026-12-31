@@ -1,11 +1,11 @@
 import type { Hono } from 'hono'
 import type { CommandDispatcher } from './index.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionReader } from '../sessions/ports.ts'
 import { FolderError } from '../folders/registry.ts'
 
 export function slashCommandsPlugin(
   dispatcher: CommandDispatcher,
-  sessions: Pick<SessionManager, 'assertFolderAccess' | 'isManagedConversation'>,
+  sessions: Pick<SessionReader, 'assertFolderAccess' | 'isManagedConversation'>,
   authorize: (request: Request) => boolean | Promise<boolean>,
 ) {
   return (app: Hono) => {

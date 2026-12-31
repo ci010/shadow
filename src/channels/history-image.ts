@@ -6,22 +6,24 @@ import { join } from 'node:path'
 import type { ImageContentPart } from '../providers/provider.ts'
 import { displayImageId } from '../sessions/display-images.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionReader } from '../sessions/ports.ts'
 import type { SessionState } from '../sessions/session-store.ts'
 import { MAX_CHAT_IMAGE_BYTES, validateChatImage } from '../utils/image-input.ts'
 import { imageVariant } from '../utils/image-variants.ts'
 import { sessionWorkspacePath } from '../utils/paths.ts'
 
+type ImageHistory = Pick<SessionReader, 'getHistory' | 'historyLogStamp' | 'readSessionState' | 'assertHistoricalFolderAccess'>
+
 // Cache only derived pixels. Possession of a digest never grants read access:
 // every request first resolves the exact part in the authorized history.
-const variantCaches = new WeakMap<SessionManager, Map<string, Uint8Array>>()
-const reading = new WeakMap<SessionManager, Map<string, Promise<Map<string, ImageContentPart>>>>()
+const variantCaches = new WeakMap<ImageHistory, Map<string, Uint8Array>>()
+const reading = new WeakMap<ImageHistory, Map<string, Promise<Map<string, ImageContentPart>>>>()
 const maxCacheBytes = 16 * 1024 * 1024
 
 // Cache at most one bounded segment per Project. A changed log stamp (including
 // same-ID recreation) invalidates it. Never cache a fork's combined logical view.
-const segments = new WeakMap<SessionManager, { key: string; index: Map<string, ImageContentPart> }>()
-async function findImage(sessions: SessionManager, state: SessionState, segment: number, imageId: string) {
+const segments = new WeakMap<ImageHistory, { key: string; index: Map<string, ImageContentPart> }>()
+async function findImage(sessions: ImageHistory, state: SessionState, segment: number, imageId: string) {
   const id = state.sessionId
   const physicalId = physicalSessionId(state, segment)
   const stamp = await sessions.historyLogStamp(id, segment)
@@ -91,7 +93,7 @@ async function uploadBytes(root: string, source: NonNullable<ImageContentPart['o
   } finally { await file.close() }
 }
 
-async function load(sessions: SessionManager, root: string, part: ImageContentPart, id: string,
+async function load(sessions: ImageHistory, root: string, part: ImageContentPart, id: string,
   variant: 'thumb' | 'preview' | 'original', signal: AbortSignal) {
   const key = `${id}:${variant}`
   let cache = variantCaches.get(sessions)
@@ -124,7 +126,7 @@ async function load(sessions: SessionManager, root: string, part: ImageContentPa
   return { bytes: derived, mime: 'image/webp' }
 }
 
-export async function historyImageResponse(sessions: SessionManager, home: string, request: Request,
+export async function historyImageResponse(sessions: ImageHistory, home: string, request: Request,
   authorize: (request: Request) => boolean | Promise<boolean>): Promise<Response> {
   const query = new URL(request.url).searchParams
   const id = query.get('sessionId'), imageId = query.get('imageId'), segment = query.get('segment'), variant = query.get('variant')

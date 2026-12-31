@@ -493,7 +493,6 @@ test('delegate(workspace) binds different same-project workspace while preservin
       store,
       agentTypes,
       handoffManager: {} as never,
-      identity: {} as never,
       context: { buildSystemPrompt: async () => 'System' } as never,
       backgroundTasks: { listTasks: () => [] } as never,
       events: {} as never,

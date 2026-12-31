@@ -54,6 +54,28 @@ clean machine or that every historical acceptance criterion has been met.
 
 ## Process architecture and startup
 
+### Backend dependency boundaries
+
+Run `pnpm check:architecture` from the repository root. The same graph check runs
+in `scripts/source-layout_test.ts`. The checker reads `tsconfig.build.json` and
+compares source references (including types) with JavaScript emitted in memory.
+It counts unique file pairs inside that build's `src/` roots. Relative imports,
+re-exports, literal dynamic imports and literal `require()` calls are visible;
+computed module names, package internals and runtime object references are not.
+Counts are diagnostics, not targets. A runtime cycle or forbidden dependency
+exits nonzero with the offending paths. This does not replace `pnpm typecheck`.
+
+- Keep Vue/Electron out of the backend, HTTP out of execution capabilities,
+  and the Agent application router out of tool implementations.
+- Only the runtime and public entrypoint can import Main composition. Main
+  does not import the public entrypoint.
+- `runtime/main/project-runtime.ts` owns the runtime import of `SessionManager`.
+  Use the in-process contracts in `sessions/ports.ts` for reads, admission,
+  activity observation and BOT publication. The contracts have no runtime
+  imports and cannot refer back to the manager, even via types. Existing type
+  references to the implementation elsewhere are counted separately from
+  runtime imports; narrow them as each consumer moves to a contract.
+
 ### Local topology
 
 ```text

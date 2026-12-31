@@ -8,7 +8,6 @@ import { serve } from '@hono/node-server'
 import { ServerCallContext } from '@a2a-js/sdk/server'
 import { Bus } from '../bus/bus.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { BackgroundTaskManager, backgroundExecutionId } from '../agent/background-task.ts'
 import { createProjectScope } from '../projects/scope.ts'
@@ -86,7 +85,7 @@ async function fixture(root: string, storage: 'jsonl' | 'sqlite', runner: A2aRun
   const tools = new Tools(workspace)
   const sessions: SessionManager = new SessionManager({
     projectId: 'p', workspace, store, bus, provider, events, backgroundTasks, handoffManager, agentTypes,
-    identity: new IdentityManager(workspace), context: contextBuilder, tools,
+    context: contextBuilder, tools,
     getLlmRuntimeConfig: () => ({ model: 'fixture', temperature: 0, contextWindow: 100000 }),
   })
   await sessions.start()

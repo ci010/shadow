@@ -1,11 +1,11 @@
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { SessionReader } from '../sessions/ports.ts'
 import { physicalSessionId } from '../sessions/session-identity.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { sessionEditPatchPath } from '../sessions/file-change-path.ts'
 import { navigationPage } from './knowledge.ts'
 
-type SessionHistoryReader = Pick<SessionManager, 'getHistory' | 'getSessionState'> &
-  Partial<Pick<SessionManager, 'readSessionState' | 'getFileChanges'>>
+type SessionHistoryReader = Pick<SessionReader, 'getHistory' | 'getSessionState'> &
+  Partial<Pick<SessionReader, 'readSessionState' | 'getFileChanges'>>
 
 async function resolveSessionTarget(
   sessions: SessionHistoryReader,

@@ -7,7 +7,6 @@ import { localFolderWorkdirRef } from './locality.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { Bus } from '../bus/bus.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { EventService } from '../events/service.ts'
@@ -60,7 +59,7 @@ test('project manager persists ownership and rejects foreign lineage, folders, i
       ownsWorkdir: ref => !!registry.lookupWorkdir(ref)?.workdir,
       workdirLookup: ref => registry.lookupWorkdir(ref) ?? { node: 'online' },
       workspace, store, bus, provider, events, backgroundTasks, handoffManager, agentTypes,
-      identity: new IdentityManager(workspace), context, tools: new Tools(workspace),
+      context, tools: new Tools(workspace),
     })
     try {
       await manager.start()

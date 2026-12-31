@@ -1,13 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createActivityInvalidator, sessionActivityFingerprint } from './activity-invalidation.ts'
+import type { RateLimitWait } from '../providers/retry.ts'
+import type { SessionActivity } from './ports.ts'
+import type { SessionRecovery } from './session-store.ts'
 
 test('activity notifications deduplicate unchanged read-model state but preserve all visible transitions', () => {
-  const active = { phase: 'llm', rateLimitWait: undefined as unknown, activeRequestId: 'turn-one' }
-  let waiting = false, recovery: unknown
-  const yields = new Map(), inputs = new Map()
-  const source = { getActiveSession: () => active, isWaitingForCall: () => waiting,
-    getSessionRecovery: () => recovery, yields, inputs } as unknown as Parameters<typeof sessionActivityFingerprint>[0]
+  const active: { phase: 'llm' | 'tool'; rateLimitWait?: RateLimitWait; activeRequestId: string } = {
+    phase: 'llm', activeRequestId: 'turn-one',
+  }
+  let waiting = false, recovery: SessionRecovery | undefined
+  const source: SessionActivity = { getActiveSession: () => active, isWaitingForCall: () => waiting,
+    getSessionRecovery: () => recovery, inputs: { get: () => null } }
   const notifications: string[] = []
   const invalidator = createActivityInvalidator(id => sessionActivityFingerprint(source, id), id => notifications.push(id))
   invalidator.changed('web:one')
@@ -16,7 +20,7 @@ test('activity notifications deduplicate unchanged read-model state but preserve
   for (const change of [
     () => { active.phase = 'tool' },
     () => { active.activeRequestId = 'turn-two' },
-    () => { active.rateLimitWait = { until: 'synthetic' } },
+    () => { active.rateLimitWait = { status: 429, delayMs: 500, attempt: 1, retryAt: 1000 } },
     () => { waiting = true },
     () => { recovery = { id: 'recovery', reason: 'stopped' } },
   ]) {

@@ -1,64 +1,59 @@
 import assert from 'node:assert/strict'
-import { readdir, readFile } from 'node:fs/promises'
-import { dirname, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import ts from 'typescript'
+import { withTempWorkspace } from '../src/testing/workspace.ts'
+import { checkArchitecture, checkBoundaries } from './check-architecture.ts'
 
-const sourceRoot = fileURLToPath(new URL('../src/', import.meta.url))
-
-async function productionFiles(directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true })
-  return (await Promise.all(entries.map(entry => {
-    const path = resolve(directory, entry.name)
-    if (entry.isDirectory()) return productionFiles(path)
-    return entry.name.endsWith('.ts') && !entry.name.endsWith('_test.ts') ? [path] : []
-  }))).flat()
-}
-
-async function moduleReferences(file: string): Promise<string[]> {
-  const source = ts.createSourceFile(file, await readFile(file, 'utf8'), ts.ScriptTarget.Latest, true)
-  const references: string[] = []
-  function visit(node: ts.Node): void {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)) {
-      references.push(node.moduleSpecifier.text)
-    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteral(node.argument.literal)) {
-      references.push(node.argument.literal.text)
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
-      references.push(node.arguments[0].text)
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(source)
-  return references.map(reference => reference.startsWith('.')
-    ? relative(sourceRoot, resolve(dirname(file), reference)).split(sep).join('/') : reference)
-}
-
-test('execution capabilities do not depend on HTTP gateway modules', async () => {
-  for (const file of await productionFiles(resolve(sourceRoot, 'execution'))) {
-    for (const reference of await moduleReferences(file)) {
-      assert(!reference.startsWith('gateway/'), `${relative(sourceRoot, file)} depends on ${reference}`)
-      assert(reference !== 'hono' && !reference.startsWith('hono/'),
-        `${relative(sourceRoot, file)} depends on the HTTP framework`)
-    }
-  }
+test('backend build graph respects domain boundaries and has no runtime cycles', () => {
+  const report = checkArchitecture()
+  assert.deepEqual(report.violations, [], report.violations.join('\n'))
 })
 
-test('tool implementations depend on execution contracts, not the agent application router', async () => {
-  for (const file of await productionFiles(resolve(sourceRoot, 'tools'))) {
-    assert(!(await moduleReferences(file)).includes('agent/app.ts'), relative(sourceRoot, file))
-  }
+test('learning pipelines belong to agent/learning, not the slash-command adapter', async () => {
+  const handler = await readFile(new URL('../src/slash-commands/handlers/learn.ts', import.meta.url), 'utf8')
+  assert(!/\bfunction\s+(?:triggerReflectorFlush|computeSessionDiff|writeWatermark)\b/.test(handler))
 })
 
-test('Main composition does not import the public process entrypoint or slash-command business logic', async () => {
-  for (const file of await productionFiles(resolve(sourceRoot, 'runtime', 'main'))) {
-    const references = await moduleReferences(file)
-    assert(!references.includes('index.ts'), relative(sourceRoot, file))
+test('build roots, type-only edges, .js re-exports and dynamic imports are distinguished', () => withTempWorkspace(async root => {
+  const files: Record<string, string> = {
+    'package.json': '{"type":"module"}',
+    'tsconfig.build.json': JSON.stringify({ compilerOptions: { module: 'NodeNext', noEmit: true, types: [], noLib: true },
+      include: ['src/**/*.ts'], exclude: ['src/**/*_test.ts'] }),
+    'src/a.ts': `export { b } from './b.js'`,
+    'src/b.ts': `export const b = () => import('./a.ts')`,
+    'src/sessions/ports.ts': `import type { State } from './session-manager.ts'; export type Reader = () => State`,
+    'src/sessions/session-manager.ts': `export type State = import('./ports.ts').Reader`,
+    'src/ignored_test.ts': `import 'electron'`,
   }
-  const handler = await readFile(resolve(sourceRoot, 'slash-commands', 'handlers', 'learn.ts'), 'utf8')
-  assert(!/\bfunction\s+(?:triggerReflectorFlush|computeSessionDiff|writeWatermark)\b/.test(handler),
-    'Learning pipelines belong to agent/learning, not the slash-command adapter')
+  for (const [file, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(root, file)), { recursive: true })
+    await writeFile(join(root, file), contents)
+  }
+  const report = checkArchitecture(root)
+  assert.equal(report.files, 4)
+  assert.deepEqual(report.source, { edges: 4, managerImporters: 1 })
+  assert.deepEqual(report.runtime, { edges: 2, managerImporters: 0 })
+  assert.equal(report.violations.length, 2)
+  assert.match(report.violations.join('\n'), /Runtime cycle: .*a\.ts.*b\.ts|Runtime cycle: .*b\.ts.*a\.ts/)
+  assert.match(report.violations.join('\n'), /Session contracts depend on their implementation/)
+}))
+
+test('forbidden imports report both ends of the offending edge', () => {
+  const source = new Map([
+    ['src/execution/job.ts', new Set(['src/gateway/types.ts', 'hono/body-limit'])],
+    ['src/tools/tool.ts', new Set(['src/agent/app.ts', 'electron', 'vue', 'app/src/ui.ts'])],
+    ['src/runtime/main/host.ts', new Set(['src/index.ts'])],
+    ['src/bots/input.ts', new Set(['src/runtime/main/host.ts'])],
+  ])
+  const runtime = new Map([
+    ['src/sessions/ports.ts', new Set(['src/tools/tool.ts'])],
+    ['src/tools/tool.ts', new Set(['src/sessions/session-manager.ts'])],
+  ])
+  const failures = checkBoundaries(source, runtime)
+  for (const [file, targets] of source) for (const target of targets) {
+    assert.ok(failures.some(error => error.includes(`${file} -> ${target}`)))
+  }
+  assert.ok(failures.some(error => error.includes('no runtime imports')))
+  assert.ok(failures.some(error => error.includes('src/tools/tool.ts -> src/sessions/session-manager.ts')))
 })

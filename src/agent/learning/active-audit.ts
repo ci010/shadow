@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { safePath } from '../../knowledge/service.ts'
+import { safePath } from '../../knowledge/safe-path.ts'
 import { isOwnerSession } from '../../sessions/owner-policy.ts'
 import { reflectionScope } from '../../sessions/reflection-hook.ts'
 import { hasTruncatedLegacyHistory, physicalSessionId } from '../../sessions/session-identity.ts'

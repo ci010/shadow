@@ -10,7 +10,6 @@ import { transientToolResult, type ToolDefinition } from '../tools/tool.ts'
 import type { PromptCapture } from './prompt-capture.ts'
 import { ContextBuilder } from '../agent/context/builder.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
-import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { Bus } from '../bus/bus.ts'
 import type { SessionTurnFact } from './input.ts'
@@ -143,7 +142,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       })
       const deps: SessionManagerDeps = {
         projectId: 'project-a', workspace, store, context, provider, promptCaptures: captures, bus, events,
-        handoffManager, backgroundTasks, agentTypes, identity: new IdentityManager(workspace),
+        handoffManager, backgroundTasks, agentTypes,
         tools,
         assertSessionFolder: () => {
           if (folderRevoked) throw new FolderError('folder_access_revoked', 'Synthetic revoked folder', 409)
