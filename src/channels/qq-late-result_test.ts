@@ -38,7 +38,7 @@ async function fixture(t: TestContext, group = false, workspace = '') {
     calls.push(body)
     return hooks.post()
   })
-  const receive = (id: string) => channel['handleDispatch'](group ? 'GROUP_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE', {
+  const receive = (id: string) => channel['handleDispatch'](group ? 'GROUP_AT_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE', {
     id, group_openid: 'room', author: { user_openid: 'person', member_openid: 'person' }, content: 'hello', timestamp: new Date(Date.now()).toISOString(),
   })
   await receive('first')

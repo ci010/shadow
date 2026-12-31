@@ -56,9 +56,9 @@ Production composition in `runtime/main/project-runtime.ts` installs:
    without inference, then routes through that Session's exact listener. This
    preparation is separate from routing: a no-listener result never prepares one.
    Existing/retired human Web Sessions project listeners from host state; deletion
-   removes them. Personal listeners derive only from an enabled connection's exact
-   verified-owner DM pairing. Groups, strangers, revoked pairings and Service
-   connections cannot use them. `handleSessionInput` rechecks current listener,
+   removes them. A verified-owner DM pairing does not cover groups. Personal BOTs
+   can instead receive exact assigned inboxes through deployed subscriptions,
+   including groups. `handleSessionInput` rechecks current listener,
    source/target and folder access before the ordinary AgentApp/Session boundary.
 3. Service adapters pass a **lazy strategy callback** to `runReceivePolicy`, not an
    already-computed trigger verdict. `ChannelManager.routeInputPolicy` enters the
@@ -71,8 +71,8 @@ Production composition in `runtime/main/project-runtime.ts` installs:
    configuration from the selected directory binding. It does not defer a read of
    connection settings; Service QQ no longer consumes connection `triggerMode`.
    Unsubscribed/disabled/conflicting targets never execute the callback.
-   `silent` output is filtered without creating Session/history or calling the
-   main Agent model; it cannot fall back to an ordinary Agent.
+   Admitted `silent` output records history without commands, inference or
+   replies; it cannot fall back to an ordinary Agent.
 4. The strategy's normalized output routes through the same `InputRouter` again.
    `handleBotInput` re-reads the deployed BOT and connection authority, then retains
    its original `InboundMessage` fields through
@@ -92,9 +92,9 @@ Production composition in `runtime/main/project-runtime.ts` installs:
    work is buffered/stopped prevents stored code and classifiers from running on
    retry/recovery, not just the final wake. No queue, persistence format or scheduler
    was added. Managed connections missing their policy/observation routing callback
-   fail closed. Personal QQ/Feishu/Discord strategies also enter their exact pairing
+   fail closed. Personal QQ/Feishu/Discord strategies also enter their exact
    listener before running; they retain Personal configuration, not Service BOT
-   trigger grants. Only independently constructed standalone adapters retain local
+   permissions. Only independently constructed standalone adapters retain local
    strategy execution without host routing; this is not a production fallback.
 
 Pairing proofs and native decision/owner-question responses remain existing host
@@ -103,9 +103,12 @@ neither installs a listener nor runs a strategy: the existing owner-confirmation
 operation establishes the verified pairing. These operations do not create a
 second Agent recipient or turn arbitrary message content into host authority.
 
-Channel stream collection is independent. An admitted but non-triggering message
-can remain in the bounded stream without becoming Session history. Sources that
-never deliver an unmentioned message cannot be made observable by the router.
+The bounded channel stream is independent of durable inbox history. All original
+messages received in the same group inbox are background for admitted turns,
+including receipts from unbound periods and previous assignments. They are not
+replayed as commands or requests. Private tools, tool results and execution
+context do not transfer across assignments. Media processing requires current
+authorization. The router cannot recover messages the platform never delivered.
 
 ## Migration and internal boundaries
 
@@ -114,9 +117,10 @@ See [BOT subscriptions](bots.md#external-input-subscriptions). Missing
 explicit `[]` closes input even when permission bindings remain configured.
 Deployment confirmation includes subscription and trigger changes. Original files
 are not silently rewritten; existing single-conversation ownership restrictions
-remain. QQ/Feishu Personal and Service bindings default to `trigger: mention`;
-choose `trigger: all` explicitly to respond without a mention. Connection
-configuration does not set the trigger.
+remain. QQ, Feishu and Discord Personal and Service group messages require
+an explicit @mention of the receiving BOT. Neither replies nor a legacy
+`trigger: all` binding or connection setting bypass this gate. Direct messages
+and independent observation subscriptions retain their own admission rules.
 
 `AgentApp` no longer republishes channel content as `channel.message` through
 `EventService`. Old persisted channel subscriptions are not deleted, but receive

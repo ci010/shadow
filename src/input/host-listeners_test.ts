@@ -195,7 +195,11 @@ test('one QQ connector routes exact Personal and Service inboxes without pairing
       assert.ok(guard)
       await deployPersonal('all')
       assert.throws(guard, /execution changed/)
+      const before = received.length
       await sendGroup(false)
+      assert.equal(received.length, before + 1)
+      assert.equal(received.at(-1)?.silent, true)
+      await sendGroup(true)
       assert.equal(received.at(-1)?.silent, false)
     } finally { finishFirstReceipt.resolve(); await manager.stopAll(); bus.stopAll() }
   })

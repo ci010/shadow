@@ -81,6 +81,8 @@ test('QQ, Feishu and Discord get the same Bot-wide settings and provider capabil
   ]
   for (const binding of bindings) {
     const bot = parseBot(modern({ ...inference, bindings: [binding] }))
+    assert.equal(bot.bindings[0]?.trigger, 'mention')
+    assert.equal(parseBot(modern({ ...inference, bindings: [{ ...binding, trigger: 'all' }] })).bindings[0]?.trigger, 'all')
     assert.deepEqual(botInferenceSettings(bot), inference)
     const defaults = { model: 'default@fixture', temperature: 0.8, contextWindow: 128000 }
     const models: ModelInfo[] = [{ id: 'chosen@fixture', name: 'Chosen', reasoningEfforts: ['high'] }]

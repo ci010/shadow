@@ -91,6 +91,8 @@ import type {
   SessionStore,
 } from './session-store.ts'
 import { Session } from './session.ts'
+import { GroupInbox } from './group-inbox.ts'
+import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { InputRequests } from './input-requests.ts'
 import { YieldError, type InputRequest } from './input-request.ts'
 import { isNativeCallInvocation, allowedSubagentModes, isExecutionMode, type ExecutionMode } from './execution-mode.ts'
@@ -130,7 +132,7 @@ function stripMetaTag(text: string): string {
 }
 
 export interface HistoryQuery {
-  /** Internal model/learning projection: admitted context, never passive receipts. */
+  /** Logical model context; physical learning ranges remain admission-only. */
   executionOnly?: boolean
   /** Query a specific physical session segment (bypasses logical chain). */
   physicalId?: string
@@ -1438,7 +1440,7 @@ export class SessionManager {
   stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise
     this.stopped = true
-    this.reflectionShutdown.abort()
+    this.shutdownController.abort()
     clearTimeout(this.sessionFollowUpTimer)
     clearTimeout(this.kickoffWakeTimer)
     this.kickoffWakeTimer = undefined
@@ -1477,6 +1479,21 @@ export class SessionManager {
   }
 
   private passiveInputIds = new Map<string, Set<string>>()
+  /** A persisted processor may publish before the first new arrival after restart. */
+  private async recordedIds(state: SessionState): Promise<Set<string>> {
+    let seen = this.passiveInputIds.get(state.sessionId)
+    if (!seen) {
+      seen = new Set<string>()
+      for (let segment = 0; segment <= state.segmentIndex; segment++) {
+        for await (const record of this.store.readSessionLog(physicalSessionId(state, segment))) {
+          if (typeof record.channel_input_id === 'string') seen.add(record.channel_input_id)
+        }
+      }
+      this.passiveInputIds.set(state.sessionId, seen)
+    }
+    return seen
+  }
+
   /** Trusted adapter host path only. No Agent/Session loop or reply is constructed. */
   recordPassiveChannel(source: ChannelSource, message: PassiveChannelMessage, assertLive: () => void): Promise<DeliveryReceipt> {
     const sessionId = passiveChannelId(source)
@@ -1497,30 +1514,48 @@ export class SessionManager {
       // Names refresh; immutable routing ancestry cannot silently drift.
       for (const key of ['kind', 'parentId', 'guildId', 'recipientId', 'botUserId'] as const) if (old && old[key] !== source[key]) throw new Error('Passive origin ancestry changed')
       const physicalId = SessionManager.currentPhysicalId(state)
-      let seen = this.passiveInputIds.get(sessionId)
-      if (!seen) {
-        seen = new Set<string>()
-        for (let segment = 0; segment <= state.segmentIndex; segment++) {
-          for await (const record of this.store.readSessionLog(physicalSessionId(state, segment))) if (typeof record.channel_input_id === 'string') seen.add(record.channel_input_id)
-        }
-        this.passiveInputIds.set(sessionId, seen)
-      }
+      const seen = await this.recordedIds(state)
       if (seen.has(message.messageId)) return { status: 'accepted', disposition: 'filtered', sessionId, inputId: message.messageId, delivery: 'silent' }
       {
         const refs = message.attachmentReferences ?? []
         const text = message.content.slice(0, 32000) + (refs.length ? '\n[Passive attachment references; not downloaded] ' + JSON.stringify(refs) : '')
-        const input = channelMessageInput({ ...message, content: text, media: undefined, silent: true, retry: undefined, delivery: undefined, admin: false })
+        const input = channelMessageInput({ ...message, content: text, isGroup: source.kind !== 'direct',
+          platformMessageId: message.platformMessageId ?? message.messageId, media: undefined, silent: true, retry: undefined, delivery: undefined, admin: false })
         if (input.kind !== 'message') throw new Error('Passive input must be a message')
         const entry = { ...await buildUserChatMessage(input, this.workspace, this.workspace), timestamp: message.timestamp }
         assertLive()
         await this.store.appendMessages(physicalId, [{ role: entry.role, content: entry.content, name: entry.name, timestamp: message.timestamp, channel_input_id: message.messageId, channel_receipt: true }])
         seen.add(message.messageId)
+        const active = this.sessions[sessionId]
+        if (active instanceof Session) active.groupInbox?.receive(message.messageId, entry)
         this.deps.bus.emit('session.message.appended', { sessionId, physicalSessionId: physicalId, message: entry })
       }
       assertLive()
       await this.saveState(sessionId, Object.assign(state, { channelSource: source, chatName: source.name ?? state.chatName, lastActivityAt: message.timestamp }))
       return { status: 'accepted', sessionId, inputId: message.messageId, delivery: 'silent' }
     })
+  }
+
+  /** Already persisted and published by the transport. No Agent activation,
+   * command, turn or extra visible message; only authorized media needs a write. */
+  private async acceptGroupBackground(state: SessionState, input: SessionMessageInput): Promise<DeliveryReceipt> {
+    const { sessionId } = state
+    this.authorizeConversationInput(sessionId, input)
+    if (input.media?.length) {
+      const locations = resolveSessionLocations(this.workspace, state, undefined, this.deps.workdirLookup)
+      if (!locations.workdir.available) throw new Error(`Session workdir unavailable: ${locations.workdir.reason}`)
+      const cwd = locations.workdir.locality === 'local' ? locations.workdir.path : locations.sessionDataDir
+      const { signal } = this.shutdownController
+      const [prepared] = await prepareNewMessageImages([await buildUserChatMessage(input, this.workspace, cwd, signal)], signal)
+      const message = { ...prepared, timestamp: input.timestamp }
+      this.authorizeConversationInput(sessionId, input)
+      if (this.stopped || this.deleting.has(sessionId)) throw new Error('Channel inbox unavailable')
+      await this.store.appendRawEvents(physicalSessionId(state), [{ channel_input_admitted: { id: input.id, message, silent: true } }])
+      const active = this.sessions[sessionId]
+      if (active instanceof Session) active.groupInbox?.enrich(input.id, message)
+    }
+    this.deps.bus.emit('session.input.accepted', { sessionId, input })
+    return { status: 'accepted', sessionId, inputId: input.id, delivery: 'silent' }
   }
 
   /**
@@ -1569,8 +1604,8 @@ export class SessionManager {
       }
       this.deps.conversationPolicies?.authorize(sessionId, input)
       this.assertChannelInput(sessionId, input)
-      await this.reconcileChannelContext(sessionId)
       const personal = this.deps.conversationPolicies?.personal?.(sessionId)
+      await this.reconcileChannelContext(sessionId, personal?.generation)
       if (personal) {
         const role = this.deps.agentTypes.resolve(personal.agent)
         if (!role || role.defaultMode !== 'session') throw new Error('Personal BOT agent role unavailable')
@@ -1666,9 +1701,10 @@ export class SessionManager {
           }
         }
       }
-      const config = llm ?? this.deps.getLlmRuntimeConfig?.()
-      if (!config) throw new Error('Session delivery requires LLM runtime configuration')
-      const deliveryInput = this.isManagedConversation(sessionId) && !personal && input.kind === 'message'
+      // Group triggers are FIFO even for Personal BOTs: steering would bypass
+      // receipt matching and interleave background with a running tool batch.
+      const group = state?.channelSource && state.channelSource.kind !== 'direct'
+      const deliveryInput = this.isManagedConversation(sessionId) && (!personal || group) && input.kind === 'message'
         ? {
           ...input, policy: input.policy === 'silent' ? 'silent' as const : 'queue' as const,
           source: input.source.kind === 'user'
@@ -1677,9 +1713,12 @@ export class SessionManager {
         }
         : input
       if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX) && deliveryInput.kind === 'message'
-        && deliveryInput.source.kind === 'user' && this.passiveInputIds.get(sessionId)?.has(deliveryInput.id)) {
+        && deliveryInput.source.kind === 'user' && state && (await this.recordedIds(state)).has(deliveryInput.id)) {
         markRecordedChannelInput(deliveryInput)
+        if (deliveryInput.policy === 'silent' && group) return this.acceptGroupBackground(state, deliveryInput)
       }
+      const config = llm ?? this.deps.getLlmRuntimeConfig?.()
+      if (!config) throw new Error('Session delivery requires LLM runtime configuration')
       let session: Session | EphemeralSession | undefined = this.sessions[sessionId]
       if (resume && session && (!('quiescent' in session) || !session.quiescent)) {
         throw new SessionResumeError('The conversation has active or queued work. Wait before continuing.')
@@ -1891,7 +1930,7 @@ export class SessionManager {
     return check ? stampPersonalOutput(message, check) : message
   }
 
-  private async reconcileChannelContext(sessionId: string): Promise<void> {
+  private async reconcileChannelContext(sessionId: string, personalGeneration?: string): Promise<void> {
     const activePersonal = this.sessions[sessionId]
     const personalGuard = activePersonal && this.personalContextGuards.get(activePersonal)
     if (personalGuard) {
@@ -1901,10 +1940,11 @@ export class SessionManager {
     }
     if (!this.deps.conversationPolicies || !this.isManagedConversation(sessionId)) return
     const policy = this.deps.conversationPolicies.resolve(sessionId)
-    if (!policy) return
+    const source = this.sessionStates[sessionId]?.channelSource
+    if (!policy && (!personalGeneration || !source || source.kind === 'direct')) return
     const state = this.sessionStates[sessionId] ?? await this.getOrCreateState(sessionId)
-    if (['qq', 'feishu'].includes(policy.binding.platform)) {
-      const generation = policy.generation ?? policy.revision
+    if (!policy || ['qq', 'feishu'].includes(policy.binding.platform)) {
+      const generation = policy ? policy.generation ?? policy.revision : `personal:${personalGeneration}`
       if (state.serviceGeneration === generation) return
       const active = this.sessions[sessionId]
       active?.stop(); await active?.completion
@@ -2038,6 +2078,7 @@ export class SessionManager {
       )
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
       sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
+      sess.groupInbox = ctx.groupInbox
       sess.teamSnapshot = () => teamSnapshot(sessionId, this.teamRoster(sessionId, this.projectId))
       sess.redundantTaskNotice = input => this.redundantTaskNotice(sessionId, input)
       if (ctx.state.automaticWork) sess.onIdle = () => this.wakeAutomaticWorkKickoffs()
@@ -2077,7 +2118,7 @@ export class SessionManager {
 
   // Foreground cancellation survives Session sleep, but holds no Session or request.
   private readonly reflectionStops = new WeakMap<SessionState, AbortController>()
-  private readonly reflectionShutdown = new AbortController()
+  private readonly shutdownController = new AbortController()
 
   private canReflect(state: SessionState): boolean {
     return this.canFollowUp(state) && !state.serviceGeneration && !state.automationReplyTo && !state.retirement
@@ -2114,7 +2155,7 @@ export class SessionManager {
         const prior = this.reflectionStops.get(state)
         const controller = prior && !prior.signal.aborted ? prior : new AbortController()
         this.reflectionStops.set(state, controller)
-        return AbortSignal.any([controller.signal, this.reflectionShutdown.signal])
+        return AbortSignal.any([controller.signal, this.shutdownController.signal])
       },
     }
   }
@@ -4401,9 +4442,17 @@ export class SessionManager {
       // epochs. Never replace it with an active model's admitted-only buffer.
       const state = await this.readSessionState(sessionId)
       if (!state) return {messages: [], total: 0}
-      messages = []
-      for (let segment = 0; segment <= state.segmentIndex; segment++) {
-        messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly, log)))
+      if (executionOnly && state.channelSource && state.channelSource.kind !== 'direct') {
+        const inbox = new GroupInbox(MAX_HISTORY)
+        await inbox.restorePrevious(this.store, state)
+        const raw = await this.parseSessionLog(physicalSessionId(state), undefined, undefined, true, log, inbox)
+        messages = sanitizeToolPairs([...raw, ...inbox.before()])
+      } else {
+        messages = []
+        const visibleIds = executionOnly ? undefined : new Set<string>()
+        for (let segment = 0; segment <= state.segmentIndex; segment++) {
+          messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly, log, undefined, visibleIds)))
+        }
       }
     } else {
       // Full logical chain (with active session fast path)
@@ -4900,8 +4949,10 @@ export class SessionManager {
     // Owner Web sessions have no fork. Preserve the physical offset when the
     // live model window drops older messages (including split tool pairs).
     const trackOffset = !continuing && this.deps.reflection && this.canReflect(state)
+    const groupInbox = state.channelSource && state.channelSource.kind !== 'direct' ? new GroupInbox(MAX_HISTORY) : undefined
+    if (groupInbox) await groupInbox.restorePrevious(this.store, state)
     const loaded = sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)
-      ? await this.parseSessionLog(SessionManager.currentPhysicalId(state), undefined, undefined, true)
+      ? await this.parseSessionLog(SessionManager.currentPhysicalId(state), undefined, undefined, true, undefined, groupInbox)
       : continuing
       ? await this.parseSessionLog(
         SessionManager.currentPhysicalId(state),
@@ -4911,7 +4962,7 @@ export class SessionManager {
           : undefined,
       )
       : (await this.getHistory(sessionId, trackOffset || state.channelBoundary || state.serviceGeneration ? { shallow: true } : undefined)).messages
-    const history = trackOffset ? truncatePreservingToolPairs(loaded, MAX_HISTORY) : loaded
+    const history = trackOffset || groupInbox ? truncatePreservingToolPairs(loaded, MAX_HISTORY) : loaded
 
     const sessionTools = conversationPolicy
       ? this.calls.get(sessionId)?.tools ?? this.deps.conversationPolicies!.tools(conversationPolicy, sessionId, state)
@@ -5009,6 +5060,7 @@ export class SessionManager {
       // Include any import envelope omitted by the activation window.
       imported: !!this.deps.reflection && loaded.some(isImportedContext),
       personalGuard: personal?.assertCurrent,
+      groupInbox,
     }
   }
 
@@ -5031,6 +5083,8 @@ export class SessionManager {
     forkInfo?: { parentPhysicalId: string; forkAt: number },
     executionOnly = false,
     log?: ConversationLogRead,
+    groupInbox?: GroupInbox,
+    visibleIds?: Set<string>,
   ): Promise<ChatMessage[]> {
     physicalSessionId = this.resolveSessionIdentity(physicalSessionId)
     const messages: ChatMessage[] = []
@@ -5047,7 +5101,17 @@ export class SessionManager {
 
       try {
         if (!executionOnly && isDisplayDuplicate(parsed)) continue
-        if (executionOnly && (parsed.channel_receipt === true || typeof parsed.channel_input_id === 'string')) continue
+        const receiptId = parsed.channel_input_id
+        if (visibleIds && typeof receiptId === 'string') {
+          // Old silent archives could duplicate an earlier segment's receipt.
+          if (visibleIds.has(receiptId)) continue
+          visibleIds.add(receiptId)
+        }
+        if (groupInbox && (typeof receiptId === 'string' || parsed.channel_input_admitted)) {
+          messages.push(...groupInbox.replay(parsed, false, messages))
+          continue
+        }
+        if (executionOnly && (parsed.channel_receipt === true || typeof receiptId === 'string')) continue
         if (executionOnly && parsed.channel_input_admitted && typeof parsed.channel_input_admitted === 'object') {
           const admitted = parsed.channel_input_admitted as { message?: ChatMessage }
           if (admitted.message?.role === 'user') messages.push(admitted.message)

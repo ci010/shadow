@@ -68,7 +68,7 @@ for (const events of [
     assertEquals(channel['intents'] & (1 << 25), 1 << 25)
     const data = {
       id: 'source', group_openid: 'group', author: { member_openid: 'sender' },
-      content: 'mentioned message', mentions: [{ id: 'synthetic' }], timestamp: new Date().toISOString(),
+      content: 'mentioned message', mentions: [{ is_you: true }], timestamp: new Date().toISOString(),
     }
     for (const event of [...events, events[0]]) {
       await channel['handleDispatch'](event, data)
@@ -101,7 +101,7 @@ for (const triggerMode of [undefined, 'mention', 'all'] as const) {
       { event: 'GROUP_MESSAGE_CREATE', mentions: [null, 123, {}, { id: 123 }], triggers: false },
       { event: 'GROUP_MESSAGE_CREATE', mentions: { id: 'bot-user' }, triggers: false },
       { event: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'bot-user' }], triggers: true },
-      { event: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'synthetic' }], triggers: true },
+      { event: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'synthetic' }], triggers: false },
       { event: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'group-bot-openid', is_you: true }], triggers: true },
       { event: 'GROUP_MESSAGE_CREATE', mentions: [{ is_you: true }], triggers: true },
       { event: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'someone-else', is_you: false }], triggers: false },
@@ -119,7 +119,7 @@ for (const triggerMode of [undefined, 'mention', 'all'] as const) {
     }
     assertEquals(received.length, cases.length)
     assertEquals(received.map(message => message.silent === true),
-      cases.map(entry => triggerMode !== 'all' && !entry.triggers))
+      cases.map(entry => !entry.triggers))
     assertEquals(received.at(-1)?.chatId, 'c2c:sender')
   })
 }
@@ -198,7 +198,7 @@ test('QQ sends a local file from the originating non-mention group message', asy
       }))
       await (channel as unknown as {
         handleDispatch(event: string, data: Record<string, unknown>): Promise<void>
-      }).handleDispatch('GROUP_MESSAGE_CREATE', {
+      }).handleDispatch('GROUP_AT_MESSAGE_CREATE', {
         id: 'source-id', group_openid: 'group-openid', author: { member_openid: 'sender' },
         content: 'report', timestamp: new Date().toISOString(),
       })
@@ -405,3 +405,35 @@ for (const index of [0, '0', 1, '1']) {
     assertEquals(requests, 4)
   })
 }
+
+test('QQ guild and group observations require an explicit mention even under a legacy all policy', async t => {
+  const channel = new QQChannel(new Bus(), { appId: '123', secret: 'fixture' })
+  t.after(() => channel.stop())
+  const received: InboundMessage[] = []
+  const eligible: boolean[] = []
+  channel.setReceivePolicy(async (_, run) => run({ platform: 'qq', trigger: 'all' }))
+  channel.setGroupPreflight((_, __, observation) => {
+    if (observation) eligible.push(observation.triggerEligible === true)
+    return true
+  })
+  channel.setReceiver(async message => {
+    received.push(message)
+    return { status: 'accepted', sessionId: 'fixture', inputId: message.messageId }
+  })
+  await channel['handleDispatch']('READY', { user: { id: '900' } })
+  await channel['handleDispatch']('CHANNEL_UPDATE', { id: 'room', name: 'Room' })
+  const common = { channel_id: 'room', group_openid: 'group', author: { id: 'sender', member_openid: 'member' }, timestamp: new Date().toISOString() }
+  await channel['handleDispatch']('AT_MESSAGE_CREATE', { ...common, id: '1', content: '<@!900>' })
+  channel['chatActiveMessage'].set('channel:room', { messageId: 'stream', bufferedChunks: [] })
+  await channel['handleDispatch']('MESSAGE_CREATE', { ...common, id: '2', content: '<@!123>', mentions: [{ id: '123' }], message_reference: { message_id: '1' } })
+  assertEquals(channel['chatActiveMessage'].has('channel:room'), true)
+  assertEquals(channel['_lastMsgId'].get('channel:room'), '1')
+  await channel['handleDispatch']('MESSAGE_CREATE', { ...common, id: '3', content: '<@!900> hi', mentions: [{ id: '900' }] })
+  assertEquals(channel['chatActiveMessage'].has('channel:room'), false)
+  await channel['handleDispatch']('GROUP_MESSAGE_CREATE', { ...common, id: '4', content: '@bot' })
+  await channel['handleDispatch']('GROUP_AT_MESSAGE_CREATE', { ...common, id: '5', content: '' })
+  assertEquals(received.map(m => [m.content, m.silent]), [
+    ['@bot', false], ['<@!123>', true], ['hi', false], ['@bot', true], ['@bot', false],
+  ])
+  assertEquals(eligible, [true, false, true, false, true])
+})

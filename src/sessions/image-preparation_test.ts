@@ -185,9 +185,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const store: SessionStore = new Store(join(workspace, 'sessions')); await store.init()
       const address = { projectId: 'default', botInstanceId: 'fixture', platform: 'qq', conversationId: 'group:images' } as const
       const id = channelSessionId(address)
+      let generation = 'one'
       const policies: NonNullable<SessionManagerDeps['conversationPolicies']> = {
         managed: () => false, resolve: () => undefined,
-        personal: sessionId => sessionId === id ? { agent: 'general', prompt: 'Synthetic image inbox' } : undefined,
+        personal: sessionId => sessionId === id ? { agent: 'general', prompt: 'Synthetic image inbox', generation } : undefined,
         authorize(sessionId, value) {
           assert.equal(sessionId, id)
           assert.equal(value.source.kind, 'user')
@@ -212,16 +213,51 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const archivedUrls = urls((await f.sessions.getHistory(id, { executionOnly: true })).messages)
         assert.equal(archivedUrls.length, 1, 'authorized silent image must be retained independently of the transport receipt')
         assert.match(archivedUrls[0], /^data:image\/webp;base64,/)
+        assert.equal(f.sessions.listActiveSessions().length, 0)
+        const late = { ...message, messageId: 'late-image', platformMessageId: 'late-image', content: 'Late caption' }
+        await f.sessions.recordPassiveChannel(source, late, message.channelInputGuard)
+        const next = { ...message, messageId: 'follow-up', content: 'Follow up' }
+        await f.sessions.recordPassiveChannel(source, next, message.channelInputGuard)
         await f.sessions.stop()
+        // An idle compaction can finish with unconsumed receipts. A buffered
+        // mention may then be delivered after restart without another receipt.
+        const state = (await store.getState(id))!
+        const compacted = { ...state, segmentIndex: state.segmentIndex + 1 }
+        await store.createSessionLog(physicalSessionId(compacted), [{ sessionId: id, previous_physical_id: physicalSessionId(state),
+          timestamp: new Date().toISOString(), summary_context: 'PRIVATE_COMPACTION' }])
+        await store.saveState(id, compacted)
         const reloaded = fixture(workspace, store, () => done, policies)
         try {
           await reloaded.sessions.start()
-          const next = { ...message, messageId: 'follow-up', content: 'Follow up' }
-          await reloaded.sessions.recordPassiveChannel(source, next, message.channelInputGuard)
           const followUp = channelMessageInput(next)
           assert.equal(followUp.kind, 'message')
           await reloaded.turn(id, followUp)
           assert.deepEqual(urls(reloaded.requests[0]), archivedUrls)
+          assert.equal(JSON.stringify((await reloaded.sessions.getHistory(id)).messages).match(/Follow up/g)?.length, 1)
+          // Download finished after the first mention. Keep the caption in its
+          // original position and add only the media before the next request.
+          await reloaded.sessions.deliver(id, channelMessageInput({ ...late, silent: true, media: [png] }))
+          assert.equal(reloaded.requests.length, 1)
+          const after = { ...message, messageId: 'after', content: 'After download' }
+          await reloaded.sessions.recordPassiveChannel(source, after, message.channelInputGuard)
+          const afterDownload = channelMessageInput(after)
+          assert.equal(afterDownload.kind, 'message')
+          await reloaded.turn(id, afterDownload)
+          for (const view of [reloaded.requests[1], (await reloaded.sessions.getHistory(id, { executionOnly: true })).messages]) {
+            assert.deepEqual(urls(view), [...archivedUrls, ...archivedUrls])
+            assert.deepEqual(JSON.stringify(view).match(/Late caption|Follow up|After download/g), ['Late caption', 'Follow up', 'After download'])
+          }
+          generation = 'two'
+          const rebound = { ...message, messageId: 'rebound', content: 'New binding' }
+          await reloaded.sessions.recordPassiveChannel(source, rebound, message.channelInputGuard)
+          const trigger = channelMessageInput(rebound)
+          assert.equal(trigger.kind, 'message')
+          await reloaded.turn(id, trigger)
+          const prompt = JSON.stringify(reloaded.requests[2])
+          assert.deepEqual(prompt.match(/Synthetic image input|Late caption|Follow up|After download|New binding/g),
+            ['Synthetic image input', 'Late caption', 'Follow up', 'After download', 'New binding'])
+          assert.doesNotMatch(prompt, /PRIVATE_COMPACTION|Done/)
+          assert.deepEqual(urls(reloaded.requests[2]), [], 'new Personal binding cannot recover old authorized media')
         } finally { await reloaded.sessions.stop() }
       } finally { await f.sessions.stop(); store.close?.() }
     })

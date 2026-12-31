@@ -88,7 +88,12 @@ suffix. Owner Web history remains read-only (no send composer). A bound BOT
 processes newly admitted platform inputs and records its replies in that same ID;
 it does not create a parallel `bot:` conversation. Unbound receipts never start
 an Agent loop. Common receipts are recorded once, before policy admission;
-model context contains only admitted inputs, not old/unbound/denied receipts.
+all original incoming messages in the same group inbox are background for an
+admitted turn, including those received while unbound or under earlier bindings.
+They are not replayed as requests or commands. A receipt grants no authority to
+its sender. The current binding does not inherit private tools, tool results or
+execution context from a previous binding. Media access and processing still
+require authorization; a recorded attachment reference is not a download grant.
 Context epochs may change without changing the logical conversation ID. See
 [channel identity migration](channel-session-migration.md) for existing histories.
 They are excluded from automatic learning. In an ordinary owner Web chat, type
@@ -140,7 +145,10 @@ subject to normal platform and restricted-tool policies. Explicit legacy sender
 restrictions still apply until their binding is changed. Reload validates Project/Connection identity, permissions and conflicts even for
 direct source writes. Owner Chat can assign top-level groups/channels and
 existing QQ/Feishu private inboxes, and to existing WeChat private inboxes for a
-Personal BOT only. Private messages ignore the group trigger.
+Personal BOT only. Only an explicit @mention of the receiving BOT can trigger
+ordinary group inference on QQ, Feishu or Discord. Replies alone, managed topics
+and legacy `trigger: "all"` do not qualify. Private messages and independent
+observation subscriptions are unaffected.
 Discord direct inboxes and exact
 threads are not assigned through this flow. A verified thread may only supply ancestry for an
 explicit parent-channel rule with `inheritThreads:true`.
@@ -161,9 +169,9 @@ Each changed deployment has a durable activation generation. QQ/Feishu execution
 starts a fresh physical context on generation changes (including reactivation or
 transfer), while old execution segments remain explicitly readable. Discord keeps
 its live epoch/thread/audience boundary, using the activation generation as part
-of that epoch. No inbox or prior BOT history is automatically replayed to the new
-BOT. Historical processing requires an explicit owner request and the existing
-read/publication permissions; this workflow grants no history shortcut.
+of that epoch. Group receipts remain background across these changes; no past
+message is resubmitted as a new request. Reprocessing older inputs requires an
+explicit owner request and the existing read/publication permissions.
 
 Service publication fences affected active contexts without waiting for a provider
 to finish. Inference/tool snapshots and unforgeable in-process output leases

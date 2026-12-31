@@ -57,7 +57,7 @@ function authorities(bot: ReturnType<typeof parseBot> | undefined): Set<string> 
   for(const binding of bot.bindings){
     const target=location(binding)
     facts.push(`${target}: ${binding.enabled ? 'enabled' : 'disabled'}`)
-    facts.push(`${target}: trigger ${binding.trigger}`)
+    facts.push(`${target}: trigger ${binding.trigger}${binding.trigger === 'all' ? ' (legacy; ordinary groups still require an explicit @mention)' : ''}`)
     facts.push(...resourceFacts(`${target}: inherits BOT-wide read grant:`, botReadResources(bot)))
     for(const name of binding.tools ?? [])facts.push(`${target}: tool ${name}`)
     if(binding.platform==='discord'){
@@ -92,7 +92,7 @@ export function botPackageTool(options: Options): Tool {
       })
       if (raw.action === 'status') {
         z.object({action:z.literal('status')}).strict().parse(raw)
-        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, optional toolsets/entry/agent/inference} + optional bot.json {bindings, optional wake/readResources/discordHistory/skills/subscriptions} + JS/TS entry exporting defineTool/defineToolSet from shadow/sdk',receivePolicy:'QQ/Feishu/Discord bindings default to trigger: mention. Connection triggerMode is not inherited; explicitly configure all when intended.'})
+        return JSON.stringify({projectId:options.projectId,deployments:options.deployments.list(),folders:options.folders.list(),inventory:options.inventory?.(),format:'BOT.md {id, optional toolsets/entry/agent/inference} + optional bot.json {bindings, optional wake/readResources/discordHistory/skills/subscriptions} + JS/TS entry exporting defineTool/defineToolSet from shadow/sdk',receivePolicy:'QQ/Feishu/Discord ordinary group messages require an explicit @mention of this bot. Replies alone and legacy trigger: all do not wake it. Direct messages and independent observation subscriptions are unaffected.'})
       }
       if (raw.action === 'create') {
         const input = createRequest.parse(raw), parts = input.directory.split('/')

@@ -126,6 +126,7 @@ export function botConversationPolicies(store: BotInstanceStore, existing: Conve
           prompt: assigned.bot.prompt,
           botId: assigned.bot.id,
           revision: assigned.revision,
+          generation: assigned.generation,
           ...(customTools.length ? { customTools } : {}),
           ...(customToolSets?.length ? { customToolSets } : {}),
           assertCurrent: check,

@@ -44,7 +44,7 @@ async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
   finally { clearTimeout(timer) }
 }
 
-for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated of [false, true]) test(`real QQ passive ingress -> trusted owner source assignment -> exact deployment -> new inputs only (${Store.name}, migrated=${migrated})`, async t => {
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated of [false, true]) test(`real QQ ingress: group receipts survive BOT reassignment as context, never replayed turns (${Store.name}, migrated=${migrated})`, async t => {
   await withTempWorkspace(async workspace => {
     const projectId = 'p', bus = new Bus(), bots = new BotInstanceStore({ projectId, path: join(workspace, 'connections.json') })
     const connection = bots.create('qq', 'Shared QQ', { appId: 'synthetic', secret: 'synthetic', enabled: true })
@@ -165,7 +165,17 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       assert.equal(channelSessionId({ projectId, botInstanceId: connection.id, platform: 'qq', conversationId: 'group:one' }), inboxId)
       assert.equal(Object.keys(await store.listAllStates()).filter(id => id.startsWith('bot:')).length, 0)
       assert.equal((await sessions.getHistory(inboxId)).messages.filter(message => JSON.stringify(message.content).includes('NEW_TRIGGER')).length, 1, 'One displayed receipt for an admitted platform input')
-      assert.equal(prompts.length, 1); assert.match(prompts[0]!, /NEW_TRIGGER/); assert.doesNotMatch(prompts[0]!, /OLD_PASSIVE|NO_BOT_LINK|ARRIVED_BEFORE_ASSIGNMENT/)
+      assert.equal(prompts.length, 1)
+      const expected = ['OLD_PASSIVE', 'RECORD_WITHOUT_PROCESSING', 'COMMON_RECEIPT_WITH_BROKEN_BOT', 'NO_BOT_LINK',
+        'ARRIVED_BEFORE_ASSIGNMENT', 'RECORD_DENIED_AFTER_BINDING', 'NEW_UNMENTIONED', 'NEW_TRIGGER']
+      const checkContext = (index: number) => {
+        const pattern = new RegExp([...expected, 'OTHER_GROUP'].join('|'), 'g')
+        assert.deepEqual(prompts[index]!.match(pattern), expected, 'same group, in arrival order, each exactly once')
+        assert.doesNotMatch(prompts[index]!, /secret=signed/)
+        assert.equal(commands, 0)
+      }
+      checkContext(0)
+      assert.equal(prompts[0]!.match(/context-only/g)?.length, expected.length - 1)
       await send('other', 'OTHER_GROUP', 'two', true); assert.equal(prompts.length, 1)
       // Stop transport and session manager, then recover the same durable inbox and dedup set.
       await manager!.stopAll(); await sessions.stop(); sessions = makeSessions(); agent = makeAgent(); await agent.start(); send = await connect()
@@ -173,11 +183,16 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       assert.equal(sessions.getSessionState(inboxId)?.channelSource?.kind, 'group')
       const resumed = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'resumed') resumed.resolve() })
       await send('resumed', 'AFTER_RESTART', 'one', true); await bounded(resumed.promise, 'resumed')
-      assert.equal(prompts.length, 2); assert.doesNotMatch(prompts[1]!, /OLD_PASSIVE|ARRIVED_BEFORE_ASSIGNMENT/)
+      assert.equal(prompts.length, 2)
+      expected.push('AFTER_RESTART'); checkContext(1)
+      await send('hot', 'HOT_CONTEXT')
+      await assert.rejects(send('hot-denied', 'HOT_DENIED', 'one', true, 'stranger'), /sender is not authorized|outside BOT/)
+      assert.equal(prompts.length, 2)
       // Revocation during inference suppresses output; incoming archive remains independent.
       block = Promise.withResolvers<void>(); started = Promise.withResolvers<void>()
       const completed = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'inflight') completed.resolve() })
       await bounded(send('inflight', 'INFLIGHT', 'one', true), 'in-flight dispatch'); await bounded(started.promise, 'started')
+      expected.push('HOT_CONTEXT', 'HOT_DENIED', 'INFLIGHT'); checkContext(2)
       const beforeRevokeOutput = outbound
       // Unassign through the same source edit and reload path; receipt continues, inference does not.
       await bounded(assign(false), 'in-flight revocation')
@@ -191,7 +206,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       await assign(true)
       const reenabled = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'reenabled') reenabled.resolve() })
       await send('reenabled', 'REENABLED_ONLY', 'one', true); await bounded(reenabled.promise, 'reenabled')
-      assert.equal(prompts.length, 4); assert.doesNotMatch(prompts[3]!, /NEW_TRIGGER|AFTER_RESTART|INFLIGHT|AFTER_UNASSIGN/)
+      assert.equal(prompts.length, 4)
+      expected.push('AFTER_UNASSIGN', 'REENABLED_ONLY'); checkContext(3)
+      assert.doesNotMatch(prompts[3]!, /new input reply/, 'old execution output must not cross a generation')
       assert.notEqual(sessions.getSessionState(executionId)!.serviceGeneration, oldGeneration)
       await raceArchive('transfer-race', () => send('transfer-race', 'ARRIVED_UNDER_A', 'one', true), async () => {
         // Transfer ownership: remove A's binding with reload, then assign B from the same trusted inbox.
@@ -204,7 +221,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       const transferred = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'beta') transferred.resolve() })
       await send('beta', 'BETA_ONLY', 'one', true); await bounded(transferred.promise, 'transferred')
       assert.match(JSON.stringify((await sessions.getHistory(inboxId)).messages), /OLD_PASSIVE/, 'Receipt history survives model context epochs')
-      assert.equal(prompts.length, 5); assert.doesNotMatch(prompts[4]!, /REENABLED_ONLY|NEW_TRIGGER|AFTER_RESTART|INFLIGHT|OLD_PASSIVE|ARRIVED_UNDER_A/)
+      assert.equal(prompts.length, 5)
+      expected.push('ARRIVED_UNDER_A', 'BETA_ONLY'); checkContext(4)
+      assert.doesNotMatch(prompts[4]!, /new input reply|bot_support_/, 'only public inbound messages cross a BOT change')
       await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, projectId: 'foreign' }), /Bot management requires an owning Project Web execution\./)
       await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, channel: 'qq' }), /Bot management requires an owning Project Web execution\./)
       await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, sessionId: 'web:other' }), /Use an owning Web execution in this Project/)

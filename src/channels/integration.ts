@@ -373,7 +373,7 @@ export class DiscordIntegration implements ConversationPolicies {
     if (this.admissions.size >= 5000) throw new IntegrationError('admission_capacity', 'Too many queued Discord inputs. Retry after active work finishes.', 503)
     const admissionId = randomUUID()
     this.admissions.set(admissionId, { ...input, connectionId, inspection, revision: policy.revision, at: Date.now() })
-    return { admissionId, location: inspection.location, trigger: binding.trigger, botUserId: binding.botUserId,
+    return { admissionId, location: inspection.location, trigger: binding.target.kind === 'dm' ? binding.trigger : 'mention', botUserId: binding.botUserId,
       ...(binding.processor ? { processor: binding.processor, processorRevision: policy.revision } : {}) }
   }
 

@@ -39,7 +39,7 @@ Set `delayMs`, e.g. 10000. `event` is `{type:'discord.MESSAGE_CREATE', data:<raw
 
 ## Authority and compatibility
 
-Processing occurs after `admit`, before mention/DM filtering, reactions, attachment downloads and session delivery. No processor means the original behavior remains unchanged. With a reviewed processor, emit/flush overrides mention-only triggering **once**; the raw input is not also sent via default handling.
+Ordinary processing runs after `admit` and the group mention check, before reactions, attachment downloads and session delivery. A guild message without an explicit @mention of this Bot stays silent even with a reviewed processor. Emit/flush cannot bypass this gate; the raw input is not also sent via default handling. Direct messages and separately authorized observation scopes retain their own rules.
 
 Buffers are partitioned by conversation/session, sender ID and binding-policy revision. Different senders are never combined or assigned another sender's execution authority. On flush every original message is re-admitted, temporary admissions discarded, then the latest original message is admitted again through normal delivery. A revision change/removal drops the pending batch. Revocation or failed re-admission fails closed. Existing before-inference / before-output checks remain in force. Batch content contains each original message ID, author and content as untrusted JSON; it uses the original latest ID and sender, not a synthetic event impersonation. Attachments remain on the existing download path.
 

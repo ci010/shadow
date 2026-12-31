@@ -129,7 +129,7 @@ export interface QQChannelOptions {
   intents?: number
   /** Render outbound messages as QQ Markdown (msg_type 2). Defaults to true. */
   markdown?: boolean
-  /** Group messages are recorded either way; defaults to triggering only on mentions. */
+  /** @deprecated Accepted for compatibility; groups always require a bot mention. */
   triggerMode?: 'all' | 'mention'
   allowFrom?: string[]
   /** Workspace root path — downloaded attachments are cached in the owning session's uploads directory. */
@@ -175,7 +175,6 @@ export class QQChannel extends AbstractChannel {
   private apiBase: string
   private intents: number
   private markdown: boolean
-  private triggerMode: 'all' | 'mention'
   private workspace: string
 
   // Access token cache
@@ -212,7 +211,6 @@ export class QQChannel extends AbstractChannel {
     this.apiBase = opts.sandbox ? SANDBOX_API_BASE : API_BASE
     this.intents = opts.intents ?? DEFAULT_INTENTS
     this.markdown = opts.markdown ?? true
-    this.triggerMode = opts.triggerMode ?? 'mention'
     this.workspace = opts.workspace ?? '.'
   }
 
@@ -825,7 +823,7 @@ export class QQChannel extends AbstractChannel {
       this.reportState('connected')
       this.sessionId = (data.session_id as string) ?? null
       const user = data.user as Record<string, string> | undefined
-      this.botUserId = typeof user?.id === 'string' ? user.id : null
+      this.botUserId = typeof user?.id === 'string' && user.id.trim() ? user.id : null
       console.info(
         `[qq] Ready: sessionId=${this.sessionId}, bot=${
           user?.username ?? this.appId
@@ -865,13 +863,21 @@ export class QQChannel extends AbstractChannel {
       case 'C2C_MESSAGE_CREATE':
         await this.onC2CMessage(data)
         break
+      // MESSAGE_CREATE requires private guild message permission (custom intents).
+      case 'MESSAGE_CREATE':
       case 'AT_MESSAGE_CREATE':
-        await this.onGuildMessage(data, false)
+        await this.onGuildMessage(data, false, event === 'AT_MESSAGE_CREATE')
         break
       case 'DIRECT_MESSAGE_CREATE':
         await this.onGuildMessage(data, true)
         break
     }
+  }
+
+  private mentionsSelf(mentions: unknown): boolean {
+    // The app ID is not the gateway user's UID. Group-specific IDs use is_you.
+    return Array.isArray(mentions) && mentions.some(m => m?.is_you === true ||
+      (m?.is_you === undefined && this.botUserId !== null && m?.id === this.botUserId))
   }
 
   private async onGroupMessage(data: Record<string, unknown>, mentioned: boolean): Promise<void> {
@@ -892,24 +898,14 @@ export class QQChannel extends AbstractChannel {
       this.admitGroup(chatId, chatName, { id: msgId, sender: senderId, text: typeof data.content === 'string' ? data.content : '[attachment]' })
       return
     }
-    await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId, chatId, messageId: msgId, content: typeof data.content === 'string' ? data.content : '', isGroup: true }, async configuration => {
-    // Service receives frozen package configuration from its selected BOT. Only
-    // standalone adapters (no BOT policy) read the legacy option.
-    const triggerMode = configuration?.platform === 'qq' ? configuration.trigger : this.triggerMode
-    const mentionsBot = mentioned || (Array.isArray(data.mentions) && data.mentions.some(
-      (mention: unknown) => mention !== null && typeof mention === 'object'
-        && (('is_you' in mention && mention.is_you === true)
-          || ('id' in mention && typeof mention.id === 'string'
-            && (mention.id === this.botUserId || mention.id === this.appId))),
-    ))
-    if (!this.admitGroup(chatId, typeof data.group_name === 'string' ? data.group_name : undefined, { id: msgId, sender: senderId, triggerEligible: triggerMode === 'all' || mentionsBot, text: typeof data.content === 'string' ? data.content : '[attachment]' })) return
+    await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId, chatId, messageId: msgId, content: typeof data.content === 'string' ? data.content : '', isGroup: true }, async () => {
+    const silent = !mentioned && !this.mentionsSelf(data.mentions)
+    if (!this.admitGroup(chatId, chatName, { id: msgId, sender: senderId, triggerEligible: !silent, text: passive.content })) return
     if (!this.isNewIncoming(chatId, msgId, data)) return
 
     const { content, media, displayMetadata } = await this.downloadAttachments(data, chatId, ((data.content as string) ?? '').trim())
-    if (!content && !media) return
-
-    const silent = triggerMode === 'mention' && !mentionsBot
-    await this.passiveReplies.admit(chatId, msgId, data.timestamp, () => this.handleIncoming(senderId, chatId, content, msgId, {
+    if (!content && !media && silent) return
+    await this.passiveReplies.admit(chatId, msgId, data.timestamp, () => this.handleIncoming(senderId, chatId, content || (media ? '' : '@bot'), msgId, {
       platformMessageId: msgId,
       isGroup: true,
       ...(typeof data.group_name === 'string' ? { chatName: data.group_name } : {}),
@@ -949,11 +945,12 @@ export class QQChannel extends AbstractChannel {
   private async onGuildMessage(
     data: Record<string, unknown>,
     isDirect: boolean,
+    mentioned = false,
   ): Promise<void> {
     const msgId = data.id as string | undefined
     const author = data.author as Record<string, string> | undefined
     const senderId = author?.id
-    if (!msgId || !senderId) return
+    if (!msgId || !senderId || (!isDirect && (typeof data.channel_id !== 'string' || !data.channel_id))) return
     const chatId = isDirect
       ? `dms:${data.guild_id as string}`
       : `channel:${data.channel_id as string}`
@@ -963,19 +960,24 @@ export class QQChannel extends AbstractChannel {
     if (!this.isAllowed(senderId)) throw new ChannelAdmissionError('[qq] Sender is not authorized', 403)
     if (!isDirect && !this.admitGroup(chatId)) return
     if (!this.isNewIncoming(chatId, msgId, data)) return
-    this._lastMsgId.set(chatId, msgId)
+    const silent = !isDirect && !mentioned && !this.mentionsSelf(data.mentions)
 
     await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId, chatId, messageId: msgId, content: typeof data.content === 'string' ? data.content : '', isGroup: !isDirect }, async () => {
+    if (!isDirect && !this.admitGroup(chatId, undefined, { id: msgId, sender: senderId, triggerEligible: !silent, text: passive.content })) return
     const member = data.member as Record<string, unknown> | undefined
     const senderName = (member?.nick as string) ?? author?.username ?? senderId
     const chatName = isDirect ? senderName : await this.resolveChannelName(data.channel_id)
 
-    const { content, media, displayMetadata } = await this.downloadAttachments(data, chatId, stripGuildMention((data.content as string) ?? '').trim())
-    if (!content && !media) return
+    const raw = typeof data.content === 'string' ? data.content.trim() : ''
+    const text = silent ? raw : stripGuildMention(raw)
+    const { content, media, displayMetadata } = await this.downloadAttachments(data, chatId, text)
+    if (!content && !media && (isDirect || silent)) return
+    if (!silent) this._lastMsgId.set(chatId, msgId)
 
-    await this.handleIncoming(senderId, chatId, content, msgId, {
+    await this.handleIncoming(senderId, chatId, content || (media ? '' : '@bot'), msgId, {
       platformMessageId: msgId,
       isGroup: !isDirect,
+      silent,
       senderName,
       chatName,
       displayMetadata,

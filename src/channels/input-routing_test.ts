@@ -33,7 +33,7 @@ async function fixture(t: TestContext, workspace: string, observation: boolean, 
   const observationPolicy = { code: `export function run({classification}) { return classification ? {action:'emit',semantic:{type:'campaign',data:{}}} : {action:'ignore',classify:true}; }`, delayMs: 10,
     classifier: { model: 'classifier', instructions: 'Synthetic test', fields: ['content'], maxInputBytes: 1000, maxTokens: 32, maxRequests: 10, maxWindowTokens: 10000, windowMs: 1000, deadlineMs: 1500, minConfidence: 0.5 } }
   const binding = { platform: 'discord', id: bindingId, botInstanceId: bot.id, botUserId: '900', target: { kind: 'channel', guildId: '100', channelId: observation ? '299' : '201' }, enabled: true,
-    trigger: 'mention', participants: { everyone: false, userIds: observation ? [] : ['500'], roleIds: [] }, tools: [], readDomains: [], inheritThreads: false, manage: false,
+    trigger: observation ? 'mention' : 'all', participants: { everyone: false, userIds: observation ? [] : ['500'], roleIds: [] }, tools: [], readDomains: [], inheritThreads: false, manage: false,
     ...(observation ? { observation: { enabled: true, guildId: '100', channelIds: ['201', '202'], audienceChannelId: '299', processor: observationPolicy } } : processor ? { processor: policy } : {}) }
   const deploy = async (subscriptions?: unknown[], prompt = 'Support') => {
     const frozen = deployments.freeze({ 'BOT.md': '---\nid: support\nconfig: bot.json\n---\n' + prompt, 'bot.json': JSON.stringify({ mode: 'service', tools: [], bindings: [binding], ...(subscriptions ? { subscriptions } : {}) }) })
@@ -59,10 +59,16 @@ async function fixture(t: TestContext, workspace: string, observation: boolean, 
     inspect: async (_bot, chatId, senderId) => ({ botUserId: '900', location: { id: chatId, name: chatId, type: 0, guildId: '100', guildName: 'guild', parentId: null, parentName: null, recipientId: null },
       actor: { id: senderId, name: senderId, roleIds: [] }, canView: true, canSend: true, canReadHistory: true }),
   }, async () => { throw new Error('unused') })
+  const prepare = integration.prepareIngress.bind(integration)
+  t.mock.method(integration, 'prepareIngress', async (...args: Parameters<typeof prepare>) => {
+    const proof = await prepare(...args)
+    assert.equal(proof.trigger, 'mention', 'Legacy all must not propagate to ordinary guild admission')
+    return proof
+  })
   const observe = integration.observe.bind(integration)
   t.mock.method(integration, 'observe', (...args: Parameters<typeof observe>) => { trace.push('observation-receive'); return observe(...args) })
   const inputs = channelInputFixture({ projectId, bots, directory, receive: async message => {
-    trace.push('wake:ordinary'); return { status: 'accepted', sessionId: deriveSessionId(message), inputId: message.messageId }
+    trace.push(message.silent ? 'silent:ordinary' : 'wake:ordinary'); return { status: 'accepted', sessionId: deriveSessionId(message), inputId: message.messageId }
   } })
   const bus = new Bus(), adapter = new DiscordChannel(bus, { token: 'synthetic', workspace, reactionEmoji: '' })
   Object.assign(adapter, { botUserId: '900' })
@@ -78,12 +84,12 @@ async function fixture(t: TestContext, workspace: string, observation: boolean, 
   t.mock.method(adapter['inputProcessor'], 'accept', (input: Parameters<typeof ordinaryAccept>[0]) => { retryScope = input.runPolicy; trace.push('processor:ordinary'); return ordinaryAccept(input) })
   const observationAccept = adapter['observationProcessor'].accept.bind(adapter['observationProcessor'])
   t.mock.method(adapter['observationProcessor'], 'accept', (input: Parameters<typeof observationAccept>[0]) => { retryScope = input.runPolicy; trace.push('processor:observation'); return observationAccept(input) })
-  const trigger = adapter['shouldRespond'].bind(adapter)
-  adapter['shouldRespond'] = data => { trace.push('trigger'); return trigger(data) }
+  const trigger = adapter['explicitlyMentioned'].bind(adapter)
+  adapter['explicitlyMentioned'] = (...args) => { trace.push('trigger'); return trigger(...args) }
   let id = 0
   return { trace, sessionInputs, deploy, adapter, integration, blockRouter: () => { routerOpen = false }, openRouter: () => { routerOpen = true },
     retryPolicy: async () => { assert.ok(retryScope); await retryScope(async () => { trace.push('stored-rule') }, new AbortController().signal) },
-    send: () => adapter['handleDispatch']('MESSAGE_CREATE', { id: String(++id), channel_id: '201', guild_id: '100', author: { id: '500', bot: false }, content: '<@900> hello', mentions: [{ id: '900' }], attachments: [] }),
+    send: (mention = true) => adapter['handleDispatch']('MESSAGE_CREATE', { id: String(++id), channel_id: '201', guild_id: '100', author: { id: '500', bot: false }, content: mention ? '<@900> hello' : 'hello', mentions: mention ? [{ id: '900' }] : [], attachments: [] }),
     stop: async () => { await manager.stopAll(); integration.stop(); bus.stopAll(); await agents.stopWatching() } }
 }
 
@@ -95,6 +101,10 @@ for (const processor of [false, true]) test(`real Discord ingress selects BOT be
       await assert.rejects(f.send(), /subscription/)
       assert.deepEqual(f.trace, ['select'], 'Source proof may run, but no business strategy runs without a subscriber')
       f.trace.length = 0; f.openRouter()
+      await f.send(false)
+      assert.ok(f.trace.includes('silent:ordinary'), 'Legacy all cannot wake ordinary group handling')
+      assert.equal(f.trace.some(step => step.startsWith('processor') || step.startsWith('wake')), false)
+      f.trace.length = 0
       await f.send()
       const policyStep = processor ? 'processor:ordinary' : 'trigger'
       assert.ok(f.trace.indexOf('select') < f.trace.indexOf('handler:ordinary'))
@@ -140,7 +150,7 @@ test('real observation ingress selects BOT before receive rules, processor and c
 })
 
 
-test('two directory BOTs share one QQ connection but own independent triggers', async t => {
+test('QQ default and legacy all bindings share a connection and both require self mentions', async t => {
   const { QQChannel } = await import('./qq.ts')
   await withTempWorkspace(async workspace => {
     const projectId = 'qq-trigger', bus = new Bus()
@@ -181,11 +191,12 @@ test('two directory BOTs share one QQ connection but own independent triggers', 
       })
       await Promise.all([send('mention'), send('all')])
       assert.deepEqual(delivered, ['group:mention', 'group:all'])
-      assert.deepEqual(silent, ['group:mention'])
-      assert.deepEqual(configured, ['group:mention:mention', 'group:all:all'])
+      assert.deepEqual(silent, ['group:mention', 'group:all'])
+      assert.deepEqual(configured, ['group:mention:mention', 'group:all:mention'])
       await send('mention', true)
-      assert.deepEqual(delivered, ['group:mention', 'group:all', 'group:mention'])
-      assert.deepEqual(silent, ['group:mention'])
+      await send('all', true)
+      assert.deepEqual(delivered, ['group:mention', 'group:all', 'group:mention', 'group:all'])
+      assert.deepEqual(silent, ['group:mention', 'group:all'])
       assert.equal(Object.hasOwn(bots.get(connection.id).config, 'triggerMode'), false)
     } finally { await manager.stopAll(); bus.stopAll() }
   })

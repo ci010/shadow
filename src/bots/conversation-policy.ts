@@ -39,6 +39,7 @@ export interface ConversationPolicies {
     prompt: string
     botId?: string
     revision?: string
+    generation?: string
     customTools?: import('../tools/tool.ts').Tool[]
     customToolSets?: ReadonlyArray<{ id: string; instruction?: string; tools?: ReadonlyArray<{ name: string; guidance?: string }> }>
     assertCurrent?: () => void

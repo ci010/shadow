@@ -315,6 +315,22 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     assert(!JSON.stringify(f.requests).includes('fixture-901'))
   })
 
+  test(`${Store.name}: a delayed mention references its earlier body without draining future group receipts`, async t => {
+    const f = await fixture(t, Store)
+    const delayed = await f.input('201', 'SLOW_MENTION')
+    await f.send('201', 'FAST_MENTION')
+    await f.input('201', 'BACKGROUND_AFTER_BOTH')
+    await f.deliver(f.id(), delayed)
+    const arrivals = (value: unknown) => JSON.stringify(value).match(/SLOW_MENTION|FAST_MENTION|BACKGROUND_AFTER_BOTH|FINAL_MENTION/g)
+    assert.deepEqual(arrivals(f.requests[1]!.messages), ['SLOW_MENTION', 'FAST_MENTION'])
+    assert.match(JSON.stringify(f.requests[1]!.messages), /now the current request/)
+    await f.send('201', 'FINAL_MENTION')
+    const expected = ['SLOW_MENTION', 'FAST_MENTION', 'BACKGROUND_AFTER_BOTH', 'FINAL_MENTION']
+    assert.deepEqual(arrivals(f.requests[2]!.messages), expected)
+    assert.deepEqual(arrivals(await f.sessions.getHistory(f.id())), expected)
+    assert.deepEqual(arrivals(await f.sessions.getHistory(f.id(), { executionOnly: true })), expected)
+  })
+
   test(`${Store.name}: unchanged policy with a replaced memory catalog starts a fresh persisted epoch`, async t => {
     const f = await fixture(t, Store)
     await f.send()
@@ -586,6 +602,7 @@ test('compaction and learned instructions retain provenance and never enter sibl
 
 test('revocation cancels scoped compaction without publishing a stale summary or continuation', async t => {
   const f = await fixture(t)
+  f.responses.push({ content: 'PREVIOUS_EXECUTION_ONLY', toolCalls: [] })
   await f.send('201', 'OLD_COMPACTION_CANARY')
   const old = structuredClone(f.sessions.getSessionState(f.id())!)
   const completion = f.sessions.getActiveSession(f.id())!.completion
@@ -601,7 +618,9 @@ test('revocation cancels scoped compaction without publishing a stale summary or
   assert(!existsSync(join(f.home, 'memory', 'sessions')))
   f.requests.length = 0
   await f.send('201', 'New authorization context')
-  assert(!JSON.stringify(f.requests).includes('OLD_COMPACTION_CANARY'))
+  assert.deepEqual(JSON.stringify(f.requests[0]!.messages).match(/OLD_COMPACTION_CANARY|New authorization context/g),
+    ['OLD_COMPACTION_CANARY', 'New authorization context'])
+  assert.doesNotMatch(JSON.stringify(f.requests), /PREVIOUS_EXECUTION_ONLY|__compaction_summary__/)
 })
 
 test('authorized chat discovery drafts a bounded Agent; only the same current human manager can confirm', async t => {
@@ -999,11 +1018,14 @@ test('managed gateway observation: nonparticipant ordinary account cross-channel
     await f.sendObservation(adapter,'201')
     await f.sendObservation(adapter,'205')
     assert.equal(f.requests.length,1,'campaign cooldown prevents additional wakes')
-    await f.sendObservation(adapter,'201',{id:'1001',author:{id:'501',bot:false},content:'question alpha',attachments:[]})
-    await f.sendObservation(adapter,'201',{id:'1002',author:{id:'501',bot:false},content:'requirement beta',attachments:[]})
+    await f.sendObservation(adapter,'201',{id:'1000',author:{id:'501',bot:false},content:'background only',attachments:[]})
+    assert.equal(f.requests.length,1)
+    await f.sendObservation(adapter,'201',{id:'1001',author:{id:'501',bot:false},content:'<@900> question alpha',mentions:[{id:'900'}],attachments:[]})
+    await f.sendObservation(adapter,'201',{id:'1002',author:{id:'501',bot:false},content:'<@900> requirement beta',mentions:[{id:'900'}],attachments:[]})
     await until(() => f.requests.length === 2)
     const question = JSON.stringify(f.requests[1]!.messages)
-    assert.match(question,/question alpha/);assert.match(question,/requirement beta/)
+    assert.deepEqual(question.match(/background only|question alpha|requirement beta/g),
+      ['background only', 'question alpha', 'requirement beta'])
     assert(!question.includes('advertising.campaign'),'ordinary channel session receives no cross-channel service evidence')
     const fake:SessionInput = {kind:'message',id:'forged',timestamp:new Date().toISOString(),policy:'queue',
       source:{kind:'user',sender:{channel:'discord',chatId:'299',senderId:'500',messageId:'forged',isGroup:true}},content:'/exec forbidden'}
@@ -1494,7 +1516,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
   await f.send('407', 'POST_B_NEW_GENERATION')
   assert.doesNotMatch(JSON.stringify(f.requests), /DEPLOYED_WIKI_CANARY/)
   assert.notEqual(f.sessions.getSessionState(f.id('407'))?.channelBoundary?.epoch, oldEpoch)
-  assert.doesNotMatch(JSON.stringify(f.requests), /POST_B_ONLY|POST_A_PRIVATE_CONTEXT/)
+  assert.doesNotMatch(JSON.stringify(f.requests), /POST_A_PRIVATE_CONTEXT/)
+  assert.deepEqual(JSON.stringify(f.requests[0]!.messages).match(/POST_B_ONLY|POST_B_NEW_GENERATION/g),
+    ['POST_B_ONLY', 'POST_B_NEW_GENERATION'], 'only the same thread retains incoming messages across a new generation')
 })
 
 test('Discord verified service turn uses common read/search, keeps legacy records separate and cannot reach private Project paths', async t => {

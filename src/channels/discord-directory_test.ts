@@ -237,7 +237,7 @@ test('actual Discord ingress authorizes before reactions, attachments or silent 
   adapter.setDiscordIntegration({
     admit: async () => {
       if (!allowed) throw new Error('Unassigned channel')
-      return { admissionId: 'synthetic-proof', trigger, location }
+      return { admissionId: 'synthetic-proof', trigger, location, botUserId: '900' }
     },
     discard() {}, confirm: async () => {}, invalidate() {},
   })
@@ -255,15 +255,19 @@ test('actual Discord ingress authorizes before reactions, attachments or silent 
   assert.equal(received.length, 0)
   allowed = true
   await dispatch(adapter, 'MESSAGE_CREATE', message)
-  assert.equal(received[0]!.silent, false, 'The assignment overrides the legacy mention-only setting')
+  assert.equal(received[0]!.silent, true, 'An all assignment cannot bypass explicit mentions')
   assert.equal(received[0]!.admin, false)
   assert.equal(received[0]!.chatName, location.name)
   assert.deepEqual(received[0]!.channelLocation, location)
-  assert.equal(requests, 1, 'Only the admitted reaction performs I/O; names come from authorization metadata')
+  assert.equal(requests, 0, 'Silent messages receive no reaction')
+  await dispatch(adapter, 'MESSAGE_CREATE', { ...message, id: '402', content: '<@!900> help', mentions: [{ id: '900' }] })
+  assert.equal(received[1]!.silent, false)
+  assert.equal(received[1]!.content, 'help')
+  assert.equal(requests, 1, 'Only the admitted mention performs reaction I/O')
   trigger = 'mention'
   await dispatch(adapter, 'MESSAGE_CREATE', { ...message, id: '401' })
-  assert.equal(received[1]!.silent, true)
-  assert.equal(received[1]!.channelAdmissionId, 'synthetic-proof')
+  assert.equal(received[2]!.silent, true)
+  assert.equal(received[2]!.channelAdmissionId, 'synthetic-proof')
   assert.equal(requests, 1)
 })
 

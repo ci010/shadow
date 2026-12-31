@@ -75,12 +75,17 @@ export function botWorkflowProjection(options: {
           if (sessions.has(sessionId)) sessionIds = [sessionId]
         } catch { /* Missing connection cannot provide a verified session association. */ }
       }
-      const receiverIds = binding.platform === 'discord' ? undefined
+      const receivers = binding.platform === 'discord' ? undefined
         : result.sinks.find(sink => sink.connectionId === binding.botInstanceId)?.receivers
           .filter(receiver => receiver.address.platform === binding.platform && receiver.address.conversationId === binding.conversationId)
-          .map(receiver => receiver.id)
+      const receiverIds = receivers?.map(receiver => receiver.id)
+      // The inspector labels this as the wake condition, not the stored package field.
+      const direct = binding.platform === 'discord' ? binding.target.kind === 'dm'
+        : binding.platform === 'wechat' || receivers?.some(receiver => receiver.kind === 'direct') ||
+          (binding.platform === 'qq' && /^(?:c2c|dms|dm):/.test(binding.conversationId))
+      const trigger = kind === 'observation' || direct ? binding.trigger : 'mention'
       result.bindings.push({ id: createHash('sha256').update(JSON.stringify([id, binding.platform, binding.botInstanceId, topic])).digest('hex'), deploymentId: id, connectionId: safe(binding.botInstanceId),
-        platform: binding.platform, topic: safe(topic), enabled: binding.enabled, subscribed: bindingSubscribed(bot, binding), listener, kind, trigger: binding.trigger, sessionIds, ...(receiverIds?.length ? { receiverIds } : {}) })
+        platform: binding.platform, topic: safe(topic), enabled: binding.enabled, subscribed: bindingSubscribed(bot, binding), listener, kind, trigger, sessionIds, ...(receiverIds?.length ? { receiverIds } : {}) })
     }
   }
   return result

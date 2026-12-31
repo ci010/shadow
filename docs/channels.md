@@ -23,19 +23,22 @@ their existing error delivery behavior.
 
 Production Project runtimes persist an admitted, bounded channel event stream,
 separate from Agent trigger policy. Discord Gateway ordinary messages can be
-stored without inference. With the ordinary mention trigger (no custom input
-processor), authorized non-mention service messages remain available in the
-admitted channel stream but are filtered before Session entry: no Session is
-created/woken and no model, compaction, acknowledgement reaction or automatic reply
-runs. They are not automatically added to Agent history. This separates passive
-collection from the BOT's receive policy; see [external input routing](input-routing.md).
+stored without inference. In QQ, Feishu and Discord groups, only an explicit
+@mention of the receiving Bot can start an ordinary turn. Replies alone, managed
+topics, legacy `trigger: "all"` and ordinary processors do not bypass this gate.
+Direct messages and independently authorized Discord observations are unaffected.
+All original messages received in the same group inbox are background for an
+admitted turn, including those received before assignment and across rebindings.
+They are never replayed as commands or new requests. Previous bindings' private
+tools, tool results and execution contexts are not inherited. Media processing
+remains subject to authorization. See [external input routing](input-routing.md).
 One InputRouter matches Web Session, assigned Personal and Service BOT
 listeners from host state. An address or payload cannot register a listener or
 claim admin/source identity. Web authentication precedes new-Session preparation;
 Personal/Service lazy strategies run only after their listener is selected. No
 matching listener means no execution; conflicting handlers are rejected, not
 broadcast or routed to another Agent.
-Mentions/replies and reviewed processors retain their trigger behavior. Edits/deletes and admitted thread discovery append local events.
+Edits/deletes and admitted thread discovery append local events.
 Other platforms currently contribute only through their existing admitted receive
 boundary, not a new universal history/edit feed. Unbound inboxes remain receipt-only. Trusted Web tools use explicit stable
 consumers and local positions, not platform timestamps; sending has an independent
@@ -159,8 +162,8 @@ same backend revision and approval service.
    instruction-only skills, execution mode, tool ceiling and readable knowledge
    domains. Publish the reviewed snapshot before assigning it.
 2. In Channels, synchronize the named server/channel/role directory. Search
-   names, choose one or several channels, the Agent, users/roles, mention/reply
-   versus every-message triggering, and narrower tools/knowledge. Resolve
+   names, choose one or several channels, the Agent, users/roles,
+   and narrower tools/knowledge. Resolve
    repeated names using their server, parent and stable identity.
 3. Review and explicitly acknowledge the exact change. Saving a form or asking
    an Agent to configure something does not apply it. Drafts expire after
@@ -364,24 +367,13 @@ The Bot must also have QQ's "receive all messages" capability enabled on the
 platform; Shadow cannot enable that permission or receive messages QQ does not
 deliver. See the official [full group-message event](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html).
 
-For a directory **Service BOT**, set `trigger: "mention"` (default) or `"all"`
-on its QQ binding in the JSON selected by `BOT.md`, then use normal `bot_package`
-confirmation. Two BOTs can use the same connection for distinct conversations
-with different triggers; connection settings cannot override them.
-
-The legacy **Project settings > Bots > Configure > Trigger model on** connection
-field is not a Project Connection setting. BOT bindings without `trigger` default
-to `mention`, regardless of older transport settings. Nothing is silently migrated
-to `all`; explicitly configure the affected BOT binding to retain that behavior.
-See [BOT receive configuration](bots.md#external-input-subscriptions).
-
-Reception and triggering are separate. In `mention` mode, ordinary admitted
-service-group messages can be collected in the bounded channel stream, but the
-BOT receive handler filters them before Session creation/history or inference.
-In `all` mode, every subscribed and authorized group message enters the configured
-BOT turn/reply flow. Direct messages are trigger-eligible regardless of this
-setting, but still require an exact active BOT subscription; the trigger grants
-no access. QQ/Feishu BOT questions must be answered in authenticated Web.
+Receiving all messages does not mean answering them. For Personal and Service
+BOTs, omit `trigger` or use `"mention"` in the binding. Existing `"all"` values
+remain readable but cannot enable inference for ordinary messages. A connection
+setting cannot override this policy. An admitted direct message does not need a
+mention but still requires an exact active BOT subscription. QQ/Feishu BOT
+questions must be answered in authenticated Web. See
+[BOT receive configuration](bots.md#external-input-subscriptions).
 The adapter recognizes the dedicated mention event and mentions of this Bot
 in the full-message event's structured `mentions` list, using QQ's boolean
 `is_you: true` marker or a matching Bot ID. Full-message mode can use a
@@ -440,7 +432,7 @@ same-name files cannot overwrite one another. When the filename is missing,
 Shadow uses the URL path and known attachment/HTTP MIME types. Failed or
 malformed attachments produce an explicit unavailable notice in the conversation;
 successful files in the same message are retained. Blocked senders cannot cause
-downloads. The normal group mention/all-message trigger setting still applies.
+downloads. The explicit group @mention requirement still applies.
 
 For voice attachments, Shadow prefers `voice_wav_url`, explicitly falls back to
 the original URL if conversion download fails, and retains `asr_refer_text` as
@@ -593,10 +585,9 @@ Open the sidebar group to view received text in a chat layout. The compact
 header says **Quietly observing**; received messages are not proof of inference
 or delivery. Sender addresses are shortened when needed, with the full value
 available on hover. Group/Bot IDs, retention limits and authorization guidance
-are in **Settings → Group details**, not repeated alongside each message. QQ defaults to mention-only triggering; receiving and
-triggering are separate. Feishu directory bindings also own `trigger: "mention"`
-(default, preserving mention/reply/managed-topic behavior) or an explicitly reviewed
-`"all"`. No connection-level business trigger is inherited.
+are in **Settings → Group details**, not repeated alongside each message.
+QQ and Feishu separate reception from triggering: replies and managed topics
+still require an explicit @mention of this Bot to start an ordinary turn.
 Unenabled groups never reach the Agent receiver, download attachments, react or
 reply. The observation store is not Agent history; enabling a group never replays
 its observed messages. File/audio observations show a type placeholder rather than

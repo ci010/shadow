@@ -21,8 +21,8 @@ const entryFileSchema = BotSourcePathSchema.refine(s => /\.(?:[cm]?js|[cm]?ts)$/
 const toolsetListSchema = z.array(z.string().refine(isBuiltinToolSet, 'Unknown built-in toolset')).max(32)
   .refine(a => new Set(a).size === a.length, 'Duplicate toolset names')
 
-// Service receive policy is package-owned. Missing legacy fields narrow to the
-// platform's mention/reply/topic default; connection-level `all` is never imported.
+// Preserve legacy `all` for package round-trips and revision comparisons.
+// Ordinary group receive policies narrow it to `mention` at runtime.
 const binding = ConversationBindingSchema.omit({ agent: true, skills: true, readResources: true, grants: true }).extend({
   platform: z.enum(['qq', 'feishu', 'wechat']),
   tools: names.optional(),

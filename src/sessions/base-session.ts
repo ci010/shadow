@@ -333,6 +333,7 @@ export abstract class BaseSession {
   private readonly ownerInputs = new WeakSet<ChatMessage>()
   private lastSavedOwnerInputId?: string
   private directInputs = new WeakMap<ChatMessage, NonNullable<StoredMessage['direct_input']>>()
+  groupInbox?: import('./group-inbox.ts').GroupInbox
   private recordedChannelMessages = new WeakMap<ChatMessage, string>()
   // A no-tool message can still be rejected by the turn loop after persistence.
   private readonly savedAssistantTimes = new WeakMap<ChatMessage, string>()
@@ -404,7 +405,14 @@ export abstract class BaseSession {
       this.generating.commit()
       this.generating = undefined
     }
-    this.messages.push(...stampedMessages)
+    // Match log replay: close unfinished calls and commit working context first,
+    // then insert background immediately before the already-recorded trigger.
+    const recorded = inputs.map(message => this.recordedChannelMessages.get(message))
+    for (const [index, message] of stampedMessages.entries()) {
+      const id = recorded[index]
+      if (id && this.groupInbox) this.messages.push(...this.groupInbox.admit(id, message, this.messages))
+      else this.messages.push(message)
+    }
     let savedCount = 0
     try {
       const stored: StoredMessage[] = stampedMessages.map((e, index) => ({
@@ -425,7 +433,6 @@ export abstract class BaseSession {
         timestamp: e.timestamp ?? now,
         usage: e.role === 'assistant' && e.name !== 'native-video' ? e.usage ?? this.usage : undefined,
       }))
-      const recorded = inputs.map(message => this.recordedChannelMessages.get(message))
       const publishSaved = (index: number) => {
         const message = stampedMessages[index]!
         savedCount++

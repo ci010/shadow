@@ -43,7 +43,8 @@ export async function handleBotReceivePolicy(bot: BotDefinition, message: Inboun
     await runPolicy(Object.freeze({ platform: message.channel }))
   } else {
     if (!binding || binding.platform === 'discord') throw new Error('Selected BOT receive binding required')
-    await runPolicy(Object.freeze({ platform: binding.platform, trigger: binding.trigger }))
+    // Keep legacy `all` in package data, never as an ordinary group wake policy.
+    await runPolicy(Object.freeze({ platform: binding.platform, trigger: message.isGroup === false ? binding.trigger : 'mention' }))
   }
 }
 

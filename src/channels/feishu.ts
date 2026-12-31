@@ -284,6 +284,7 @@ export class FeishuChannel extends AbstractChannel {
   private generation = 0
   private controller = new AbortController()
   private _running = false
+  private botInfoReady?: Promise<void>
   private _botOpenId: string | null = null
   private readonly sessionManager?: FeishuChannelOptions['sessionManager']
   private readonly topicParents = new Map<string, string>()
@@ -295,9 +296,6 @@ export class FeishuChannel extends AbstractChannel {
 
   // Dedup cache: recently seen message IDs to avoid double-processing
   private _seenIds = new RingSet<string>(200)
-
-  // Track bot's own sent message IDs so replies to them are treated as mentions
-  private _botMessageIds = new RingSet<string>(200)
 
   // User display-name cache: open_id → display name
   private _userNameCache = new Map<string, string>()
@@ -424,7 +422,7 @@ export class FeishuChannel extends AbstractChannel {
     })
 
     // Fetch bot's own open_id for mention detection
-    this._fetchBotInfo().catch(() =>
+    this.botInfoReady = this._fetchBotInfo().catch(() =>
       console.warn(
         '[feishu] Could not fetch bot info (mention detection disabled)',
       )
@@ -449,6 +447,7 @@ export class FeishuChannel extends AbstractChannel {
     this.topicParents.clear()
     this.conversations.clear()
     this.chatMetadata.clear()
+    this.botInfoReady = undefined
     this._botOpenId = null
     await transport?.stop()
     this.reportState('disconnected')
@@ -636,7 +635,6 @@ export class FeishuChannel extends AbstractChannel {
     signal.throwIfAborted(); this.assertConnection()
     if (this._client !== client) throw new Error('Feishu connection changed.')
     if (response.code !== 0 || typeof response.data?.message_id !== 'string' || !response.data.message_id) throw new Error(`Explicit Feishu send failed: code=${Number.isInteger(response.code) ? response.code : 'unknown'}.`)
-    this._trackBotMessage(response.data.message_id)
     return response.data.message_id
   }
 
@@ -724,7 +722,6 @@ export class FeishuChannel extends AbstractChannel {
             `[feishu] Failed to send message: code=${res.code}`,
           )
         } else if (res.data?.message_id) {
-          this._trackBotMessage(res.data.message_id)
           firstMessageId = res.data.message_id
         }
       }
@@ -833,8 +830,6 @@ export class FeishuChannel extends AbstractChannel {
           console.warn(
             `[feishu] Failed to send image message: code=${sendRes.code}`,
           )
-        } else if (sendRes.data?.message_id) {
-          this._trackBotMessage(sendRes.data.message_id)
         }
       } else {
         // Determine file_type from extension
@@ -876,8 +871,6 @@ export class FeishuChannel extends AbstractChannel {
           console.warn(
             `[feishu] Failed to send file message: code=${sendRes.code}`,
           )
-        } else if (sendRes.data?.message_id) {
-          this._trackBotMessage(sendRes.data.message_id)
         }
       }
     } catch (err) {
@@ -935,7 +928,6 @@ export class FeishuChannel extends AbstractChannel {
       const rootMessageId = res.data.message_id
       this.assertConnection()
       if (this._client !== client) return null
-      this._trackBotMessage(rootMessageId)
 
       // Reply with reply_in_thread to create the topic
       const replyRes = await client.im.message.reply({
@@ -952,8 +944,6 @@ export class FeishuChannel extends AbstractChannel {
           `[feishu] Failed to create thread topic: code=${replyRes.code}`,
         )
         return null
-      } else if (replyRes.data?.message_id) {
-        this._trackBotMessage(replyRes.data.message_id)
       }
       if (!replyRes.data?.message_id || !replyRes.data.thread_id?.startsWith('omt_') || this._client !== client) return null
       this.assertConnection()
@@ -1034,16 +1024,16 @@ export class FeishuChannel extends AbstractChannel {
         this.admitGroup(replyTo, undefined, { id: messageId, sender: senderId, text: observedText })
         return
       }
-      await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId, chatId: replyTo, messageId, content: observedText, isGroup }, async configuration => {
-      // The default preserves Feishu's mention/reply/managed-topic behavior. Only
-      // an explicitly published binding may broaden a Service BOT to all messages.
-      const triggerMode = configuration?.platform === 'feishu' ? configuration.trigger : 'mention'
-      if (isGroup && !this.admitGroup(replyTo, undefined, { id: messageId, sender: senderId, text: observedText, triggerEligible: triggerMode === 'all' || managedTopic || (Array.isArray(message['mentions']) && message['mentions'].some((mention: Record<string, unknown>) => (mention.id as Record<string, unknown> | undefined)?.open_id === this._botOpenId)) || (!threadId && typeof message['parent_id'] === 'string' && this._botMessageIds.has(message['parent_id'])) })) return
-
-      // Hoist mentions early — used for both @bot stripping and mention detection
-      const mentions = message['mentions'] as
-        | Array<Record<string, unknown>>
-        | undefined
+      await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId, chatId: replyTo, messageId, content: observedText, isGroup }, async () => {
+      // A reply, topic membership or legacy trigger setting is not an explicit mention.
+      const mentions = Array.isArray(message.mentions) ? message.mentions : []
+      if (isGroup && mentions.length && !this._botOpenId) await this.botInfoReady
+      if (!this._running || this.generation !== generation) return
+      const selfMention = this._botOpenId && mentions.find(m => m?.id?.open_id === this._botOpenId)
+      const silent = isGroup && !selfMention
+      if (isGroup && !this.admitGroup(replyTo, undefined, {
+        id: messageId, sender: senderId, text: observedText, triggerEligible: !silent,
+      })) return
 
       // Parse message content
       let content = ''
@@ -1056,17 +1046,8 @@ export class FeishuChannel extends AbstractChannel {
           content = (message['content'] as string) ?? ''
         }
         // Strip the bot's @mention key (e.g. "@_user_1") from the text
-        if (this._botOpenId && mentions) {
-          for (const m of mentions) {
-            const id = m['id'] as Record<string, string> | undefined
-            if (id?.['open_id'] === this._botOpenId) {
-              const key = m['key'] as string | undefined
-              if (key) {
-                content = content.replace(key, '').replace(/\s+/g, ' ').trim()
-              }
-              break
-            }
-          }
+        if (typeof selfMention?.key === 'string' && selfMention.key) {
+          content = content.replace(selfMention.key, '').replace(/\s+/g, ' ').trim()
         }
       } else if (msgType === 'post') {
         try {
@@ -1095,22 +1076,8 @@ export class FeishuChannel extends AbstractChannel {
         content = MSG_TYPE_MAP[msgType] ?? `[${msgType}]`
       }
 
+      if (isGroup && selfMention && !content.trim() && !fileMedia) content = '@bot'
       if (!content && !fileMedia) return
-
-      // In group chats, only respond if the bot is @mentioned or the user is
-      // replying to one of the bot's own messages.
-      let silent = false
-      if (isGroup && !managedTopic && triggerMode === 'mention') {
-        const mentioned = mentions?.some((m) => {
-          const id = m['id'] as Record<string, string> | undefined
-          return id?.['open_id'] === this._botOpenId
-        }) ?? false
-
-        const parentId = message['parent_id'] as string | undefined
-        const isReplyToBot = !threadId && !!parentId && this._botMessageIds.has(parentId)
-
-        if (!mentioned && !isReplyToBot) silent = true
-      }
 
       // Add a reaction only while the original inbox authorization is current.
       arrival?.assertCurrent()
@@ -1328,7 +1295,7 @@ export class FeishuChannel extends AbstractChannel {
           )
           return
         }
-        const res = await this._client.im.message.reply({
+        await this._client.im.message.reply({
           path: { message_id: threadRootId },
           data: {
             msg_type: 'image',
@@ -1336,7 +1303,6 @@ export class FeishuChannel extends AbstractChannel {
             reply_in_thread: true,
           },
         })
-        if (res.data?.message_id) this._trackBotMessage(res.data.message_id)
       } else {
         const FILE_TYPE_MAP: Record<string, string> = {
           '.mp4': 'mp4',
@@ -1360,7 +1326,7 @@ export class FeishuChannel extends AbstractChannel {
           console.warn(`[feishu] Failed to upload file for thread: ${filename}`)
           return
         }
-        const res = await this._client.im.message.reply({
+        await this._client.im.message.reply({
           path: { message_id: threadRootId },
           data: {
             msg_type: 'file',
@@ -1368,17 +1334,10 @@ export class FeishuChannel extends AbstractChannel {
             reply_in_thread: true,
           },
         })
-        if (res.data?.message_id) this._trackBotMessage(res.data.message_id)
       }
     } catch (err) {
       console.error('[feishu] Error sending media to thread')
     }
-  }
-
-  // ── Bot message ID tracking ──────────────────────────────────────────────
-
-  private _trackBotMessage(messageId: string): void {
-    this._botMessageIds.add(messageId)
   }
 
   // ── Bot info ──────────────────────────────────────────────────────────────
@@ -1400,7 +1359,8 @@ export class FeishuChannel extends AbstractChannel {
       }
       if (json.code !== 0) throw new Error(`code=${json.code}`)
       if (!this._running || this.generation !== generation) return
-      this._botOpenId = json.bot?.open_id ?? null
+      const openId = json.bot?.open_id
+      this._botOpenId = typeof openId === 'string' && openId.trim() ? openId : null
       console.info(`[feishu] Bot open_id: ${this._botOpenId}`)
     } catch (err) {
       if (this._running && this.generation === generation) console.warn('[feishu] Failed to fetch bot info')

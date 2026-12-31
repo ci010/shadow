@@ -823,7 +823,6 @@ export class ChannelManager {
       return new DiscordChannel(this.bus, {
         token: ch.discord.token ?? '',
         allowFrom: ch.discord.allowFrom,
-        triggerMode: ch.discord.triggerMode,
         reactionEmoji: ch.discord.reactionEmoji,
         memberIntent: ch.discord.memberIntent,
         workspace: this.config.agent.workspace,
@@ -852,7 +851,6 @@ export class ChannelManager {
       sandbox: ch.qq.sandbox,
       intents: ch.qq.intents,
       markdown: ch.qq.markdown,
-      triggerMode: bot ? undefined : ch.qq.triggerMode,
       allowFrom: ch.qq.allowFrom,
       workspace: this.config.agent.workspace,
       adminChats: ch.qq.adminChats,

@@ -421,7 +421,7 @@ export abstract class AbstractChannel implements BaseChannel {
     const admin = !this.botScope && !fields?.channelAdmissionId && (this.alwaysAdmin || !fields?.isGroup ||
       !!this.adminChats?.includes(chatId))
 
-    this.chatActiveMessage.delete(chatId)
+    if (!fields?.silent) this.chatActiveMessage.delete(chatId)
 
     const channelInputGuard = this.inputContext.getStore()
     channelInputGuard?.()

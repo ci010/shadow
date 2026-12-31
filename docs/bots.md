@@ -325,8 +325,10 @@ model calls, tasks or outbound replies. With no active Session this creates a do
 history-only conversation; with a running turn it waits at a mailbox boundary without
 interrupting or steering that turn. History survives restart and repeated silent inputs
 are deduplicated by input ID within the current context epoch. Channel-stream collection
-remains separate and is not itself Session history; unbound or unauthorized messages
-cannot use this archive path.
+remains separate and is not itself Session history. All incoming originals in the
+same group inbox, including those received while unbound or under a different
+binding, are background rather than replayed instructions. This does not transfer
+private tools, results or execution context. Media remains subject to authorization.
 
 This describes **BOT execution history**, not passive transport receipt. Enabled
 Connections also record separate read-only channel inbox sessions before
@@ -346,14 +348,12 @@ confirmation. Existing deployment bytes/revisions are not rewritten automaticall
 The confirmation displays added/removed input subscriptions as well as permissions.
 Personal BOTs also select exact inbox bindings through `subscriptions`.
 
-QQ and Feishu service bindings own a narrow `trigger: "mention" | "all"` field.
-The selected BOT supplies its validated, read-only platform configuration to the
-policy callback; a shared connection cannot override another BOT's trigger.
-Omission defaults to `mention`. QQ's default recognizes native self mentions;
-Feishu's default preserves mentions, replies to the Bot and admitted managed topics.
-Direct messages are trigger-eligible but still require an exact assignment and
-normal platform admission. `all` never subscribes new conversations or enables
-platform delivery. Discord keeps its separate binding trigger and processor.
+QQ, Feishu and Discord ordinary group messages can start inference only when
+someone explicitly @mentions this BOT. A reply, managed topic or mention of
+another user is not enough. Omit `trigger` or use `"mention"`; legacy `"all"`
+remains readable but has no broader effect. Connection settings and ordinary
+processors cannot override this rule. Direct messages still require assignment
+and admission, and independent Discord observation subscriptions are unchanged.
 
 The Project input router routes source/kind/topic to a single deployed BOT.
 Conflicting BOT targets fail closed. Web routes to authenticated host Session

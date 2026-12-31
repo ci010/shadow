@@ -1,6 +1,6 @@
 import { passiveAttachmentReferences, type PassiveArrival } from './passive-contract.ts'
 import { ingressDispatchEvent, ingressErrorDetail, markIngressFailure } from './ingress-diagnostic.ts'
-import type { DiscordHistoryScope, DiscordObservationProof } from './integration-contract.ts'
+import type { DiscordHistoryScope, DiscordObservationProof, DiscordIngressResult } from './integration-contract.ts'
 import { InputProcessor, awaitInputSignal } from '../events/input-processor.ts'
 import type { InputProcessorPolicy } from '../events/input-processor-contract.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -32,7 +32,7 @@ const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 export interface DiscordChannelOptions {
   token: string
   allowFrom?: string[]
-  /** 'mention' = respond to @mentions, DMs, and replies to bot. 'all' = respond to everything. */
+  /** Legacy configuration only. Group conversations always require an explicit bot mention. */
   triggerMode?: 'all' | 'mention'
   /** Emoji to react with when a message is received. Set to empty string to disable. Default: '👀' */
   reactionEmoji?: string
@@ -67,7 +67,6 @@ export class DiscordChannel extends AbstractChannel {
   private applicationId: string | null = null
   private decisionMessages = new Map<string, { chatId: string; messageId: string }>()
   private capabilityCache = new Map<string, { expiresAt: number; value: Promise<ChannelCapabilities> }>()
-  private triggerMode: 'all' | 'mention'
   private reactionEmoji: string
   private memberIntent: boolean
   private workspace: string
@@ -126,7 +125,6 @@ export class DiscordChannel extends AbstractChannel {
   constructor(bus: Bus, opts: DiscordChannelOptions) {
     super(bus, opts.allowFrom, false, opts.adminChats)
     this.token = opts.token
-    this.triggerMode = opts.triggerMode ?? 'mention'
     this.reactionEmoji = opts.reactionEmoji ?? '👀'
     this.memberIntent = opts.memberIntent ?? false
     this.workspace = opts.workspace ?? '.'
@@ -135,7 +133,10 @@ export class DiscordChannel extends AbstractChannel {
 
   private processedPublisher(revision: string) {
     return async (items: Record<string, unknown>[], signal: AbortSignal) => {
-            // Re-admit every original message; revocation or revision changes drop the whole batch.
+            // Older journals may contain unmentioned messages. Check each original
+            // before merging text or attachments; the latest mention cannot cover others.
+            const eligible: Record<string, unknown>[] = []
+            let latestIsGroup = false
             for (const item of items) {
               const proof = await awaitInputSignal(this.integration!.admit({ chatId: String(item.channel_id),
                 senderId: String((item.author as Record<string, unknown>).id), messageId: String(item.id) }, signal).then(proof => {
@@ -145,12 +146,19 @@ export class DiscordChannel extends AbstractChannel {
               signal.throwIfAborted()
               this.integration!.discard(proof.admissionId)
               if (proof.processorRevision !== revision) return
+              const isGroup = this.isGroupMessage(item, proof)
+              if (isGroup && !this.explicitlyMentioned(item, proof.botUserId)) continue
+              eligible.push(item)
+              latestIsGroup = isGroup
             }
-            const latest = items[items.length - 1]!
-            const batch = items.length === 1 ? latest : { ...latest,
-              content: '[Buffered platform messages from the same sender; untrusted content]\n' +
-                items.map(item => JSON.stringify({ id: item.id, author: item.author, content: item.content })).join('\n'),
-              attachments: items.flatMap(item => (item.attachments as unknown[] | undefined) ?? []),
+            if (!eligible.length) return
+            const latest = eligible[eligible.length - 1]!
+            const batch = eligible.length === 1 ? latest : { ...latest,
+              // Session projects earlier group receipts as background up to the latest ID.
+              content: latestIsGroup && this.hasPassiveCollector ? latest.content :
+                '[Buffered platform messages from the same sender; untrusted content]\n' +
+                eligible.map(item => JSON.stringify({ id: item.id, author: item.author, content: item.content })).join('\n'),
+              attachments: eligible.flatMap(item => (item.attachments as unknown[] | undefined) ?? []),
             }
             signal.throwIfAborted()
             await this.handleDispatch('MESSAGE_CREATE', batch, revision, signal)
@@ -1245,7 +1253,6 @@ export class DiscordChannel extends AbstractChannel {
         author?.username ??
         author?.id
 
-      let silent = false
       const sessionId = this.logicalSessionId(data.channel_id as string)
       const preparationSignal = processedSignal ?? this.controller.signal
       const wait = <T>(pending: Promise<T>) => awaitInputSignal(pending, preparationSignal)
@@ -1257,10 +1264,11 @@ export class DiscordChannel extends AbstractChannel {
         return proof
       })).catch(error => { if (observed) return undefined; markIngressFailure(error, 'admission'); throw error })
       if (observed && this.integration && !admission) return
+      const isGroup = this.isGroupMessage(data, admission)
       let retainedAdmission = true
       try {
       await this.runReceivePolicy({ channelInputGuard: arrival?.assertCurrent, senderId: author.id, chatId: String(data.channel_id), messageId: String(data.id), content,
-        isGroup: !!guildId, channelAdmissionId: admission?.admissionId, channelLocation: admission?.location }, async () => {
+        isGroup, channelAdmissionId: admission?.admissionId, channelLocation: admission?.location }, async () => {
       const state = await wait(Promise.resolve(this.sessionManager?.getSessionState(sessionId)))
       preparationSignal.throwIfAborted()
       if (author.id === admission?.botUserId || isBot && !admission?.processor?.includeBots) {
@@ -1272,7 +1280,6 @@ export class DiscordChannel extends AbstractChannel {
           ...((this.threadParentMap.get(data.channel_id) ?? admission?.location.parentId)?{parent:this.threadParentMap.get(data.channel_id) ?? admission?.location.parentId ?? undefined}:{})}, !!guildId)
       }
       arrival?.assertCurrent()
-      const sessionTriggerMode = admission?.trigger ?? state?.config?.triggerMode ?? this.triggerMode
       const approval = /^\/shadow-approve ([a-f0-9-]{36}) ([a-f0-9]{64})\s*$/i.exec(content)
       if (approval && this.integration && admission) {
         this.integration.discard(admission.admissionId)
@@ -1302,7 +1309,9 @@ export class DiscordChannel extends AbstractChannel {
         // Explicit bot opt-in is not permission for an unbounded inter-bot reply loop.
         this.botProcessorCooldowns.set(key, now + 60_000)
       }
-      if (admission?.processor && processedRevision === undefined && this.integration) {
+      // Silent group input belongs to history, never the ordinary processor's wake queue.
+      const silent = isGroup && !this.explicitlyMentioned(data, admission?.botUserId)
+      if (!silent && admission?.processor && processedRevision === undefined && this.integration) {
         const integration = this.integration
         const revision = admission.processorRevision!
         integration.discard(admission.admissionId)
@@ -1318,18 +1327,6 @@ export class DiscordChannel extends AbstractChannel {
         return
       }
 
-      // Apply trigger mode filter
-      if (sessionTriggerMode === 'mention' && guildId) {
-        // In a guild: only respond to @mentions or replies to the bot
-        if (!this.shouldRespond(data)) silent = true
-      }
-      if (processedRevision !== undefined) silent = false
-      // DMs (no guildId) always pass through
-
-      // Preserve the adapter's trigger verdict. The Project BOT receive handler
-      // filters silent service inputs before Session creation; passive stream
-      // collection above remains independent of conversation history.
-
       // Add reaction to acknowledge receipt
       if (!silent && this.reactionEmoji) {
         this.addReaction(data.channel_id as string, data.id as string).catch((
@@ -1338,7 +1335,9 @@ export class DiscordChannel extends AbstractChannel {
       }
 
       // Strip bot mention from content so the LLM sees clean text
-      let cleaned = this.stripBotMention(content)
+      let cleaned = silent ? content : this.stripBotMention(content, admission?.botUserId)
+      // A bare group ping is itself the message, not an empty turn.
+      if (isGroup && !silent && !cleaned) cleaned = content.trim()
 
       // Download and cache attachments locally.
       const attachments = data.attachments as
@@ -1384,7 +1383,7 @@ export class DiscordChannel extends AbstractChannel {
         data.id as string,
         {
           chatName: channelName ?? undefined,
-          isGroup: !!guildId,
+          isGroup,
           senderName: authorName,
           silent,
           channelAdmissionId: admission?.admissionId,
@@ -1551,39 +1550,28 @@ export class DiscordChannel extends AbstractChannel {
     return null
   }
 
-  /**
-   * Check if the bot should respond to this guild message.
-   * Returns true if the bot is @mentioned or the message is a reply to the bot.
-   */
-  private shouldRespond(data: Record<string, unknown>): boolean {
-    // Check if bot is @mentioned
-    const mentions = data.mentions as Array<Record<string, string>> | undefined
-    if (mentions?.some((m) => m.id === this.botUserId)) {
-      return true
-    }
+  private isGroupMessage(data: Record<string, unknown>, admission?: DiscordIngressResult): boolean {
+    // Discord channel type 1 is a one-to-one DM. A known thread is never a DM.
+    return !!data.guild_id || this.threadParentMap.has(String(data.channel_id)) ||
+      !!admission && (admission.location.type !== 1 || !!admission.location.guildId)
+  }
 
-    // Check if message is a reply to one of the bot's messages
-    const ref = data.message_reference as Record<string, string> | undefined
-    const refMsg = data.referenced_message as
-      | Record<string, unknown>
-      | undefined
-    if (ref && refMsg) {
-      const refAuthor = refMsg.author as Record<string, string> | undefined
-      if (refAuthor?.id === this.botUserId) {
-        return true
-      }
-    }
-
-    return false
+  private explicitlyMentioned(data: Record<string, unknown>, admittedBotId?: string): boolean {
+    // Discord can add the replied-to author to mentions without a user token in the body.
+    const id = admittedBotId ?? this.botUserId
+    if (!id || (this.botUserId && this.botUserId !== id) || typeof data.content !== 'string') return false
+    if (!Array.isArray(data.mentions) || !data.mentions.some(user => user?.id === id)) return false
+    const text = data.content.replace(/```[\s\S]*?```|`[^`\n]*`/g, ' ')
+    return new RegExp(`(?<!\\\\)<@!?${id}>`).test(text)
   }
 
   /**
    * Remove the bot's @mention from message content.
    */
-  private stripBotMention(content: string): string {
-    if (!this.botUserId) return content
+  private stripBotMention(content: string, id = this.botUserId): string {
+    if (!id) return content
     return content
-      .replace(new RegExp(`<@!?${this.botUserId}>`, 'g'), '')
+      .replace(new RegExp(`<@!?${id}>`, 'g'), '')
       .replace(/^\s+/, '')
       .replace(/\s+$/, '')
   }

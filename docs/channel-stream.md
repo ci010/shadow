@@ -53,7 +53,10 @@ common receipt. Assignment is frozen at arrival and durable duplicate receipts
 cannot wake a newly bound BOT or replay observation processing after reconnect.
 The stable inbox address contains Project, connection, platform and real
 conversation/thread identity, never BOT role/binding/revision. Binding does not
-move its history; execution sessions remain separate. See
+move its history. All original group receipts at that address, including those
+from unbound periods and prior assignments, are background for authorized turns,
+not instructions to replay. Previous bindings' private tools and execution
+contexts are not inherited. Media access requires authorization. See
 [external input routing](input-routing.md).
 
 Connection inspection exposes this receipt data through

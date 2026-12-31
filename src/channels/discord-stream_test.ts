@@ -46,3 +46,28 @@ test('history overlap dedupes platform IDs and admission filters unauthorized se
  assert.equal(stream.snapshot().events.some(e=>e.sender==='9'),false)
  await assert.rejects(collectDiscordHistory(home,'p','bot','10',async()=>[raw('3','8')],signal,undefined,async()=>{throw Error('permission inspection unavailable')}),/unavailable/)
 })
+
+test('legacy all mode and automatic reply pings do not count as explicit mentions', async t => {
+  const channel = new DiscordChannel(new Bus(), { token: 'synthetic', triggerMode: 'all', reactionEmoji: '' })
+  t.after(() => channel.stop())
+  Object.assign(channel, { botUserId: '900', channelNameCache: new Map([['10', 'test']]) })
+  const received: { silent?: boolean; content: string }[] = []
+  channel.setReceiver(async m => {
+    received.push(m)
+    return { status: 'accepted', sessionId: 'discord:10', inputId: m.messageId }
+  })
+  const reply = (content: string, mentions = [{ id: '900' }]) => channel['handleDispatch']('MESSAGE_CREATE', {
+    id: String(received.length + 1), channel_id: '10', guild_id: '100', author: { id: '8', username: 'human' },
+    message_reference: { message_id: '99' }, referenced_message: { author: { id: '900' } }, content, mentions,
+  })
+  await reply('plain reply', [])
+  await reply('automatic ping')
+  await reply('@everyone <@901> <@&900>')
+  await reply('<@900> not a platform mention', [])
+  await reply('`<@900>`')
+  await reply('\\<@900>')
+  await reply('direct <@!900>')
+  assert.deepEqual(received.map(m => m.silent), [true, true, true, true, true, true, false])
+  assert.equal(received[4]?.content, '`<@900>`', 'Silent history keeps literal tokens intact')
+  assert.equal(received.at(-1)?.content, 'direct')
+})
