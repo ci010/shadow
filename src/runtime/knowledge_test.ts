@@ -43,7 +43,7 @@ test('knowledge and maintenance stay Project-scoped through confirmed deletion a
         assert.equal(status.intervalMs, 86_400_000)
         return true
       })
-      const paths = projectPaths(`${home}.projects`, project.id)
+      const paths = projectPaths(home, project.id)
       const directory = join(paths.home, 'memory', 'topics')
       await mkdir(directory, { recursive: true })
       await writeFile(join(directory, 'owned.md'), '# Owned knowledge\n')

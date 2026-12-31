@@ -16,7 +16,9 @@ test('QQ and Discord guidance asks in ordinary chat rather than promising intera
       assert.match(prompt, /normal chat response and end the turn/)
       assert.doesNotMatch(prompt, /Use ask\(kind=|Use ask for|two distinct suggested/)
       assert.match(prompt, /dedicated owner approval/)
-    } else assert.match(prompt, /Use ask for/)
+      assert.doesNotMatch(prompt, /ask\(\{questions?\b/)
+      assert.match(prompt, /do not create a waiting input\/decision form/i)
+    } else assert.match(prompt, /ask\(\{question\}\).*plain-text input/)
   }
 })
 
@@ -29,7 +31,8 @@ test('only root Web general is instructed to gather and batch clarification', ()
     assert.match(prompt, /ask\(\{questions:\[\{content, options\}/)
     assert.match(prompt, /Do not scatter independent questions across separate waits/)
     const sub = render({ ...general, agent: { ...general.agent, name: 'sub' }, mode: 'task', parentSessionId: 'web:parent' })
-    assert.match(sub, /ask\(kind=input\)/)
+    assert.match(sub, /ask\(\{question\}\).*plain-text input/)
+    assert.doesNotMatch(sub, /Clarification rounds with the user|Gather material uncertainties/)
     for (const context of [
       { ...general, agent: { ...general.agent, name: 'sub' } },
       { ...general, parentSessionId: 'web:parent' },

@@ -262,9 +262,13 @@ test('timeouts, cancellation, child exits and output floods settle after reaping
   await rejected
   assert.throws(() => process.kill(run.pid!, 0))
   await assert.rejects(execute('process.exit(3)', { policy: host, entry: 'script' }), /without a result/)
+  // A single writeSync to a pipe may write exactly 64 KiB, never exceeding the limit.
+  // Await the full write, including partial writes, before returning a guest result.
   await assert.rejects(execute(`
     import fs from 'node:fs';
-    export const run = () => { fs.writeSync(1, 'x'.repeat(100000)); return true }
+    export const run = () => new Promise((resolve, reject) => {
+      fs.writeFile(1, 'x'.repeat(100000), error => error ? reject(error) : resolve(true))
+    })
   `, { policy: restricted(['node:fs']) }), /output limit/)
   const completed = startScript({
     code: 'setInterval(() => {}, 1000); export const run = () => 42',

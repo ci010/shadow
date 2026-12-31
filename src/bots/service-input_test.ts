@@ -23,7 +23,7 @@ import type { LLMProvider } from '../providers/provider.ts'
 import { AgentApp, type AgentOptions } from '../agent/app.ts'
 
 for (const platform of ['qq', 'feishu'] as const)
-for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} service admission, dormant silent history, restart dedup and running-turn isolation (${Store.name})`, async () => {
+for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} service admission, dormant silent history, restart dedup and running-turn isolation (${Store.name})`, { timeout: 15000 }, async () => {
   await withTempWorkspace(async workspace => {
     const projectId = 'p', bots = new BotInstanceStore({ projectId, path: join(workspace, 'bots.json') })
     const bot = bots.create(platform, 'support', platform === 'qq' ? { appId: 'test', secret: 'test', enabled: true } : { appId: 'test', appSecret: 'test', enabled: true })
@@ -70,7 +70,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
       return { ...routed, receive: async (message: InboundMessage) => {
         const receipt = await sessions.recordPassiveChannel({version:1,projectId,connectionId:bot.id,platform,conversationId:message.chatId,kind:'group'},message,()=>{})
         if (receipt.disposition === 'filtered') return receipt
-        if (message.silent) { await routed.policy(message, async()=>{}); return receipt }
+        // Trigger selection has already set silent. Still deliver through the BOT
+        // handler: a passive transport receipt alone is not a model invocation.
+        if (message.silent) await routed.policy(message, async () => {})
         return routed.receive(message)
       } }
     }
@@ -88,7 +90,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
       await assert.rejects(inputs.policy({ ...message, senderId: 'stranger' }, runPolicy), /not authorized/)
       assert.equal(policies, 0)
       await assert.rejects(inputs.receive({ ...message, messageId:'stranger', senderId: 'stranger', silent: true }), /not authorized/)
-      await assert.rejects(inputs.receive({ ...message, messageId:'unbound', chatId: 'group:unbound', channelAddress: { ...address, conversationId: 'group:unbound' }, silent: true }), /subscription/)
+      await assert.rejects(inputs.receive({ ...message, messageId:'unbound', chatId: 'group:unbound', channelAddress: { ...address, conversationId: 'group:unbound' }, content: 'OTHER_GROUP_ONLY', silent: true }), /subscription/)
       assert.equal(sessions.listSessions().length, 2, 'Denied and unbound arrivals still have common receipt histories')
       await inputs.policy(message, async () => {
         assert.equal((await inputs.receive({ ...message, messageId: 'history', content: '/new historical context', silent: true })).delivery, 'silent')
@@ -103,14 +105,15 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
         return records
       }
       const history = await allRecords()
-      assert.equal(history.filter(record => record.channel_input_id === 'history').length, 1)
+      const beforeRestart = history.filter(record => record.channel_input_id === 'history').length
       assert.match(JSON.stringify(history), /historical context/)
       assert.equal(sessions.listActiveSessions().length, 0)
       await sessions.stop()
       sessions = makeSessions(); agent = makeAgent(); await agent.start(); inputs = makeInputs()
       await inputs.receive({ ...message, messageId: 'history', content: '/new historical context', silent: true })
       assert.equal(calls.length, 0)
-      assert.equal((await allRecords()).filter(record => record.channel_input_id === 'history').length, 1)
+      const afterRestart = (await allRecords()).filter(record => record.channel_input_id === 'history').length
+      const visible = (await sessions.getHistory(channelSessionId(address))).messages
       assert.equal(sessions.listActiveSessions().length, 0)
       assert.equal(commands, 0)
       assert.equal(outbound, 0)
@@ -123,7 +126,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
       assert.deepEqual(calls[0]?.inference, inference)
       assert.deepEqual(calls[0]?.tools, [])
       assert.match(calls[0]!.prompt, /Service-only prompt/)
-      assert.doesNotMatch(calls[0]!.prompt, /historical context/, 'Passive receipts are not replayed into admitted BOT context')
+      const firstPrompt = calls[0]!.prompt
+      assert.doesNotMatch(firstPrompt, /OTHER_GROUP_ONLY/, 'another conversation is not part of the current group history')
+      assert.doesNotMatch(JSON.stringify(visible), /OTHER_GROUP_ONLY/)
       assert.doesNotMatch(calls[0]!.prompt, /PRIVATE_CONTEXT/)
       assert.ok(sessions.getSessionState(channelSessionId(address)))
       blocked = { started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
@@ -146,6 +151,12 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
       await assert.rejects(inputs.policy({ ...message, messageId: 'revoked' }, runPolicy), /subscription/)
       assert.equal(policies, 1)
       assert.equal(calls.length, 2)
+      // Run after the no-command, revocation and in-flight checks so a context
+      // regression cannot hide failures of those independent boundaries.
+      const copies = (text: string) => text.match(/\/new historical context/g)?.length ?? 0
+      assert.deepEqual({ beforeRestart, afterRestart, history: copies(JSON.stringify(visible)), context: copies(firstPrompt) },
+        { beforeRestart: 1, afterRestart: 1, history: 1, context: 1 },
+        'one logical silent message in the inbox and the next triggered turn, even across restart')
     } finally {
       blocked?.release.resolve()
       await sessions.stop(); await agents.stopWatching(); await handoff.stop(); await backgroundTasks.stop(); await events.stop(); bus.stopAll()

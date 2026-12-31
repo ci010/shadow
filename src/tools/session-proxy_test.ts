@@ -50,8 +50,19 @@ test('static config selection never reveals endpoints and unsupported config fai
   await assert.rejects(configureSessionProxy(c, 'proxy', 'configured', async () => ({ source: 'macos-auto', bypass: [] })), /PAC/)
   await assert.rejects(configureSessionProxy(c, 'proxy', 'configured', async () => ({ source: 'direct', bypass: [] })), /No configured/)
   assert.equal(describeSessionProxy(c).configuration.mode, 'proxy')
-  assert.match(await new SessionProxyTool().execute({ action: 'set', mode: 'direct' }, { ...c, remoteWorkdir: {} as never }), /remote workdir/)
-  assert.match(await new SearchTool(process.cwd()).execute({ handler: 'web', query: 'test' }, { ...c, remoteWorkdir: {} as never }), /remote network capability/)
+  const remote = { ...c, remoteWorkdir: { nodeId: 'remote', workdirId: 'opaque',
+    get executor(): never { throw new Error('Must not use the remote executor') },
+  } }
+  assert.match(await new SessionProxyTool().execute({ action: 'set', mode: 'direct' }, remote),
+    /remote workdir; no remote network policy capability exists/)
+  assert.equal(describeSessionProxy(c).configuration.mode, 'proxy')
+  const args = { handler: 'web', query: 'test' }
+  assert.equal(await new SearchTool(process.cwd()).execute(args, remote), 'Error: web search is not configured for this search tool.')
+  const search = new SearchTool(process.cwd(), {
+    name: 'web', description: 'fixture', parameters: { type: 'object', properties: {} },
+    execute: async ({ query }) => `provider: ${query}`,
+  })
+  assert.equal(await search.execute(args, remote), 'provider: test')
 })
 
 test('all built-in search providers and URL read use scoped dispatch; plain fetch and other sessions stay unchanged', async t => {

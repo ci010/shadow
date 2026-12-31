@@ -119,6 +119,18 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
   })
 }
 
+test('ordinary topic metadata does not imply a protected coordinator or team relationship', () =>
+  withTempWorkspace(async workspace => {
+    const f = await fixture(workspace, new JsonlSessionStore(join(workspace, 'sessions')))
+    try {
+      f.state.sessionKind = 'topic'
+      f.state.topic = 'Completed standalone conversation'
+      assert.ok(await f.sessions.retirementSnapshot(id, 5))
+      f.state.teamParentSessionId = 'web:other'
+      assert.equal(await f.sessions.retirementSnapshot(id, 5), null)
+    } finally { await f.close() }
+  }))
+
 test('active/waiting/recovery/lineage/system/remote sessions and unknown legacy timing are protected', async () => {
   await withTempWorkspace(async workspace => {
     const f = await fixture(workspace, new JsonlSessionStore(join(workspace, 'sessions')))
@@ -126,7 +138,7 @@ test('active/waiting/recovery/lineage/system/remote sessions and unknown legacy 
       for (const patch of [
         { executionStatus: 'running' }, { executionStatus: 'waiting' }, { executionStatus: 'pending' },
         { recovery: { id: 'pending', reason: 'interrupted' } }, { initiativeId: 'work' },
-        { parentSessionId: 'web:other' }, { sessionKind: 'topic' }, { lastUserMessageAt: undefined },
+        { parentSessionId: 'web:other' }, { teamParentSessionId: 'web:other' }, { lastUserMessageAt: undefined },
         { sessionId: 'system:fixture' },
         { workdir: { version: 2, nodeId: 'remote', workdirId: 'opaque' } },
       ]) {

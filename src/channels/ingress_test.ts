@@ -82,7 +82,7 @@ test('channel ingress awaits explicit admission and preserves sender, policy and
     channel: 'test', senderId: 'sender', chatId: 'chat', content: 'hello',
     messageId: 'message', platformMessageId: 'message', timestamp: received!.timestamp,
     senderName: 'Sender', chatName: 'Group', isGroup: true, silent: true, retry: true,
-    admin: true, media: ['uploads/test.png'],
+    admin: true, media: ['uploads/test.png'], channelInputGuard: undefined,
   })
 
   const receipt = accepted(received!)

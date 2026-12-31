@@ -75,7 +75,8 @@ test('virtual session search includes earlier history while glob avoids loading 
   vfs.mount('v:sessions', 'Sessions', handlers.read, handlers.list)
   const context = { tools: new SessionTools(new Tools('.'), '.'), signal: new AbortController().signal } as unknown as ExecutionContext
   const search = new SearchTool('.', undefined, vfs)
-  assert.equal(await search.execute({ handler: 'glob', path: 'v:sessions', query: '*' }, context), 'v:sessions/web:one')
+  assert.equal(await search.execute({ handler: 'glob', path: 'v:sessions', query: '*' }, context),
+    'v:sessions/web:one\nv:sessions/web:one/edits\nv:sessions/web:one/files')
   assert.equal(historyReads, 0)
   const match = await search.execute({ handler: 'grep', path: 'v:sessions/web:one', query: 'old needle' }, context)
   assert.match(match, /old needle/)
@@ -127,7 +128,8 @@ for (const version of [1, 2] as const) {
     assert.match(recent, /segment message 119/)
     assert.doesNotMatch(recent, /segment message 0\n/)
     await assert.rejects(read.execute({ path: `${path}?index=0&page_size=35` }, context), /read.offset/)
-    assert.equal(await search.execute({ handler: 'glob', path: 'v:sessions', query: '*' }, context), `v:sessions/${id}`)
+    assert.equal(await search.execute({ handler: 'glob', path: 'v:sessions', query: '*' }, context),
+      `v:sessions/${id}\nv:sessions/${id}/edits\nv:sessions/${id}/files`)
   })
 }
 
@@ -186,8 +188,10 @@ test('search advertises the handler contract and concise virtual-path boundary',
   assert.deepEqual(search.parameters.required, ['handler', 'query'])
   assert.equal('sources' in search.parameters.properties, false)
   assert.equal('instance' in search.parameters.properties, false)
-  assert(search.description.length <= 180)
-  assert.match(search.description, /without activating skills/)
+  const [boundary, otio] = search.description.split(' Local .otio ')
+  assert(boundary.length <= 180)
+  assert.match(boundary, /without activating skills, connecting services or launching browsers/)
+  assert.match(otio, /OTIO grep is literal, not regex/)
 })
 
 test('explicit roots cannot bypass remote scope or silently override another root', async () => {

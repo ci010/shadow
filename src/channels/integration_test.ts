@@ -880,9 +880,12 @@ test('legacy Project learning recovery cannot acknowledge a channel-scoped sourc
   legacy.ledger.bind(batch.id, 'cron:legacy-channel-learning')
   legacy.ledger.propose(batch.id, 'no_change', 'Unverified legacy receipt')
   await legacy.recover()
-  assert.match(legacy.ledger.retry('reflector').paused!, /Channel-scoped/)
-  assert.equal(legacy.ledger.cursor(batch.sources[0]!), 0)
-  assert.equal(legacy.ledger.pending('reflector')?.state, 'pending')
+  // Recovery excludes the ineligible batch instead of pausing the entire Project pipeline.
+  const recovered = new LearningRuntime(f.sessions, f.projectId).ledger
+  assert.match(recovered.batch(batch.id).excluded!, /channel-scoped history/)
+  assert.equal(recovered.cursor(batch.sources[0]!), 0)
+  assert.equal(recovered.pending('reflector'), undefined)
+  assert.equal(recovered.retry('reflector').paused, undefined)
 })
 
 
@@ -1383,20 +1386,28 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${Store.name}
       await f.deliver(id, input)
       return { status: 'accepted', sessionId: id, inputId: message.messageId }
     } })
-  const input = await f.input('205')
-  assert.ok(input.kind === 'message' && input.source.kind === 'user')
-  const message = { ...input.source.sender, content: input.content, timestamp: input.timestamp }
-  assert.equal((await inputs.receive({ ...message, content: 'PASSIVE_DISCORD_CONTEXT', silent: true })).delivery, 'silent')
+  // Two distinct platform arrivals: the unmentioned message is context, not a trigger.
+  const silent = await f.input('205', 'PASSIVE_DISCORD_CONTEXT')
+  assert.ok(silent.kind === 'message' && silent.source.kind === 'user')
+  assert.equal((await inputs.receive({ ...silent.source.sender, content: silent.content, timestamp: silent.timestamp, silent: true })).delivery, 'silent')
   assert.ok(f.sessions.getSessionState(f.id('205')))
   assert.equal(f.sessions.listActiveSessions().length, 0)
   assert.equal(f.requests.length, 0)
-  await inputs.receive(message)
+  const input = await f.input('205', 'MENTION_DISCORD_TRIGGER')
+  assert.ok(input.kind === 'message' && input.source.kind === 'user')
+  assert.notEqual(input.id, silent.id)
+  await inputs.receive({ ...input.source.sender, content: input.content, timestamp: input.timestamp })
   assert(f.requests.some(request=>request.tools.includes('sdk_probe')))
-  assert(JSON.stringify(f.requests).includes('PASSIVE_DISCORD_CONTEXT'))
   for (const request of f.requests.filter(request => request.tools.includes('sdk_probe'))) assert.deepEqual(request.inference, inference)
   assert(JSON.stringify(f.requests).includes('SDK_SCOPED_RECEIPT'))
   assert(inspections>=6,'live authorization runs around inference/tool and each SDK callback')
   assert(!JSON.stringify(await readFile(join(f.root,'config','channel-integrations.json'),'utf8')).includes('SDK_DIRECTORY_PROMPT'))
+  const history = (await f.sessions.getHistory(f.id('205'))).messages
+  const arrivals = [history, f.requests[0]!.messages].map(messages =>
+    JSON.stringify(messages.filter(message => message.role === 'user')).match(/PASSIVE_DISCORD_CONTEXT|MENTION_DISCORD_TRIGGER/g))
+  const expected = ['PASSIVE_DISCORD_CONTEXT', 'MENTION_DISCORD_TRIGGER']
+  assert.deepEqual({ history: arrivals[0], context: arrivals[1] }, { history: expected, context: expected },
+    'history and the first model request retain both arrivals exactly once')
 })
 
 test('directory production mode rejects standalone lifecycle mutations through direct gateway and owner tool calls',async t=>{

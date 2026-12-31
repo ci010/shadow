@@ -14,11 +14,7 @@ test('A2A guidance is discoverable and readable without configuring remote agent
     try {
       await skills.load()
       for (const admin of [false, true]) {
-        const entry = skills.getMetadataSummary(admin).match(/<skill name="a2a">([^<]+)<\/skill>/)?.[1]
-        assert.ok(entry, 'A2A must be discoverable in the default compact summary')
-        for (const keyword of ['A2A', 'remote agents', 'Claude Code', 'Codex', 'GitHub Copilot']) {
-          assert.ok(entry.includes(keyword), `Summary must expose ${keyword}`)
-        }
+        assert.doesNotMatch(skills.getMetadataSummary(admin), /<skill name="a2a">/, 'A2A is on demand, not core')
       }
       const skill = skills.getSkill('a2a')
       assert.ok(skill)
@@ -33,7 +29,16 @@ test('A2A guidance is discoverable and readable without configuring remote agent
         const result = await search.execute({ handler: 'grep', path: 'v:skills', query }, context)
         assert.match(result, /v:skills\/a2a/, `A2A must be searchable by ${query}`)
       }
+      assert.doesNotMatch(skills.getMetadataSummary(), /<skill name="a2a">/, 'Search does not promote a skill')
       assert.equal(await handlers.read('a2a', context), skill.body)
+      for (const admin of [false, true]) {
+        const entry = skills.getMetadataSummary(admin).match(/<skill name="a2a">([^<]+)<\/skill>/)?.[1]
+        assert.ok(entry, 'Exact reads promote A2A into recent skills')
+        for (const keyword of ['A2A', 'remote agents', 'Claude Code', 'Codex']) {
+          assert.ok(entry.includes(keyword), `Summary must expose ${keyword}`)
+        }
+        assert.doesNotMatch(entry, /Copilot/)
+      }
       assert.equal(tools.hasDynamic('a2a_send'), false, 'Reading the skill must not grant A2A tools')
       assert.match(skills.getSkillBody('tool-operations')!, /v:skills\/a2a/)
     } finally {
@@ -52,7 +57,9 @@ test('A2A guidance unifies input replies without granting decision authority', a
       const normalized = body.replace(/\s+/g, ' ')
       for (const contract of [
         /read\(\{ path: "v:agents" \}\)/,
-        /agent_type: "a2a:copilot"/,
+        /agent_type: "a2a:codex"/,
+        /Copilot is explicitly unsupported/,
+        /Use a returned name, not a guessed model/,
         /message\(\{ sessionId:/,
         /v:sessions\/<returned-sessionId>\/executions/,
         /cancel\(\{ executionId:/,

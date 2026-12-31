@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Hono } from 'hono'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { pngFixture } from '../testing/image.ts'
 import { join } from 'node:path'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { ProjectCatalog } from '../projects/catalog.ts'
@@ -15,9 +16,11 @@ test('PWA resources have browser-compatible MIME and update policy without SPA f
     const dist = join(root, 'dist')
     await mkdir(join(dist, 'pwa'), { recursive: true })
     await writeFile(join(dist, 'index.html'), '<link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./pwa/apple-touch-icon.png">')
-    for (const path of ['manifest.webmanifest', 'sw.js', 'pwa/icon-192.png', 'pwa/icon-512.png', 'pwa/apple-touch-icon.png']) {
-      await writeFile(join(dist, path), await readFile(new URL(`../../app/public/${path}`, import.meta.url)))
-    }
+    // Exercise legacy static bundles independently of the current Vue distribution.
+    await writeFile(join(dist, 'manifest.webmanifest'), JSON.stringify({ start_url: '/' }))
+    await writeFile(join(dist, 'sw.js'), 'self.addEventListener("install", () => {})')
+    const icons = ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']
+    for (const icon of icons) await writeFile(join(dist, 'pwa', icon), pngFixture())
     const app = new Hono()
     uiPlugin(dist)(app)
     const manifest = await app.request('/manifest.webmanifest')
@@ -27,8 +30,8 @@ test('PWA resources have browser-compatible MIME and update policy without SPA f
     const worker = await app.request('/sw.js')
     assert.match(worker.headers.get('content-type') ?? '', /javascript/)
     assert.equal(worker.headers.get('cache-control'), 'no-cache')
-    for (const path of ['/pwa/icon-192.png', '/pwa/icon-512.png', '/pwa/apple-touch-icon.png']) {
-      const response = await app.request(path)
+    for (const icon of icons) {
+      const response = await app.request(`/pwa/${icon}`)
       assert.equal(response.status, 200)
       assert.equal(response.headers.get('content-type'), 'image/png')
     }

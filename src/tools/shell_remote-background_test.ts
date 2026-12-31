@@ -36,13 +36,17 @@ for (const timeout of [0, 10]) {
       })
       const journaled = new JournaledShellExecutor(local, new ShellJournal(join(root, 'journal')))
       let disconnect: ((reason: string) => void) | undefined
+      // A transport disconnect completes the observer, not the Child journal write.
+      const childWork: Promise<unknown>[] = []
       const remote = new RemoteExecutor({
         dispatchJob(request, callbacks) {
           requests.push(request)
           disconnect = callbacks.onDisconnect
-          void (async () => { for await (const event of journaled.execute(request, new AbortController().signal)) callbacks.onEvent(event) })().catch(error => callbacks.onDisconnect(String(error)))
+          childWork.push((async () => {
+            for await (const event of journaled.execute(request, new AbortController().signal)) callbacks.onEvent(event)
+          })().catch(error => callbacks.onDisconnect(String(error))))
         },
-        dispatchCancellation(_node, job) { void journaled.cancel(job) },
+        dispatchCancellation(_node, job) { childWork.push(journaled.cancel(job)) },
       })
       const tool = new ExecTool(root, 120000, new CommandHandlerManager(), manager, 'sh', tasks)
       const registry = new Tools(root); registry.register(tool)
@@ -100,7 +104,15 @@ for (const timeout of [0, 10]) {
         assert.match(await tasks.getTaskOutput(disconnected.id), /OUTCOME UNKNOWN/)
         assert.equal(requests.length, dispatches, 'No automatic redispatch after disconnect')
 
-      } finally { await tasks.stop(); await events.stop(); bus.stopAll(); for (const p of manager.list()) await manager.terminate(p) }
+      } finally {
+        try { await tasks.stop() } finally {
+          await events.stop()
+          bus.stopAll()
+          for (const p of manager.list()) await manager.terminate(p)
+          const settled = await Promise.allSettled(childWork)
+          for (const result of settled) if (result.status === 'rejected') throw result.reason
+        }
+      }
     })
   })
 }

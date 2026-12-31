@@ -143,10 +143,14 @@ test('task/call, legacy unknown modes and A2A retain their existing prompts and 
 })
 
 test('session delivery guidance is static and allows substantive asynchronous answers', () => {
-  assert.match(SESSION_RESPONSE_GUIDANCE, /not as a new user request/)
-  assert.match(SESSION_RESPONSE_GUIDANCE, /including\n?asynchronous work/)
-  assert.match(SESSION_RESPONSE_GUIDANCE, /return no user-facing text/)
-  assert.match(SESSION_RESPONSE_GUIDANCE, /pending request/)
+  const guidance = SESSION_RESPONSE_GUIDANCE.replace(/\s+/g, ' ')
+  assert.match(guidance, /Events[^.]*not new user requests or authorization/)
+  assert.match(guidance, /do not change the response destination/)
+  assert.match(guidance, /Report asynchronous results under the original request/)
+  assert.match(guidance, /Report outcomes[^.]*risks[^.]*blockers[^.]*required actions/)
+  assert.match(guidance, /Do not repeat routine coordination or already-reported results/)
+  assert.match(guidance, /reply for pending requests/)
+  assert.match(guidance, /Neither a message receipt nor a final response resolves a pending request/)
 })
 
 test('persisted context events do not hide user continuity when interrupted before the first response', async () => {

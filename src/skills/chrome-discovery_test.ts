@@ -80,7 +80,10 @@ test('browser capabilities are visible in the compact summary before tool discov
         /Browser tests are synthetic/,
       ]) assert.match(normalized, contract)
       assert.doesNotMatch(normalized, /`ready` means adapter[- ]ready|ready means adapter[- ]ready/)
-      assert.ok(body.indexOf('action: "connect"') < body.indexOf('action: "discover"'), 'Connect must be the first setup entry, before inventory-only discover')
+      const setupExamples = [...body.matchAll(/invoke_tool\(\{\s*name: "browser_setup",\s*args: \{\s*action: "(\w+)"/g)]
+      assert.deepEqual(setupExamples.slice(0, 2).map(match => match[1]), ['connect', 'discover'])
+      assert.match(normalized, /Child[^#]*action: "discover"[^#]*managed-profile grant, then `connect`/)
+      assert.match(normalized, /Never fall back to Main, shell, or an unapproved profile/)
       assert.doesNotMatch(body, /All tools share one managed browser|Each subagent gets a separate browser|Do not attach a manually launched browser/)
       assert.doesNotMatch(body, /chrome-devtools-full|~30 MCP tools|## Tool sets|npx chrome-devtools-mcp/)
     } finally {

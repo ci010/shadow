@@ -8,7 +8,14 @@ import type { ExecutionContext } from './context.ts'
 
 test('SQL binds Project/actor, permits read-only discovery, and denies delegated convention writes', async () => {
   await withTempWorkspace(async root => {
-    const store = new ProjectConventions(root, () => [])
+    const key = `work:${crypto.randomUUID()}`
+    const definition = 'Use pnpm\n\nDo not deploy'
+    const store = new ProjectConventions(root, () => [{
+      key, title: 'Packages', definition, manager: 'web:owner', assignee: 'web:worker',
+      kind: 'task', status: 'pending', sequence: 1, revision: 1, assignmentRevision: 1,
+      origin: 'agent_interpretation', changedBy: 'web:owner', changedAt: new Date().toISOString(),
+      summary: '', dependencies: [], artifacts: [], basis: [],
+    }])
     const tools = new SessionTools(new Tools(root), root)
     let verifications = 0
     const tool = new SqlTool(store, 'project-a', async source => {
@@ -25,7 +32,11 @@ test('SQL binds Project/actor, permits read-only discovery, and denies delegated
     const source = { kind: 'user', sessionId: context.sessionId, physicalId: 'p', id: 'i', quote: 'Use pnpm' }
     try {
       const schema = JSON.parse(await tool.execute({}, { ...context, admin: false }))
-      assert(schema.tables.work_items.includes('boundaries'))
+      assert(schema.tables.work_items.includes('definition'))
+      const work = { query: 'SELECT key,definition,manager,assignee FROM work_items' }
+      const snapshot = JSON.parse(await tool.execute(work, { ...context, admin: false }))
+      assert.deepEqual(snapshot.results[0].rows, [{ key, definition, manager: 'web:owner', assignee: 'web:worker' }])
+      await assert.rejects(tool.execute(work, { ...context, projectId: 'project-b' }), /owning Project/)
       assert.equal(tool.readonly({}), true)
       assert.equal(tool.readonly({ query: 'SELECT * FROM project_conventions' }), true)
       assert.equal(tool.readonly({ query }), false)

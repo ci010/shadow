@@ -20,8 +20,8 @@ test('micro-app discovery requires Shadow Apps delivery, not merely a reusable w
     assert.match(body, /does not by itself select Shadow Apps/)
     assert.match(body, /do\s+not silently choose it or ask every webpage requester/)
     const role = await source('../agent/types/builtin/general/AGENT.md')
-    assert.match(role, /v:skills\/micro-app` when the user requests a Shadow-hosted/)
-    assert.match(role, /repeat use alone do not imply Micro Apps/)
+    assert.match(role, /v:skills\/micro-app`[^.]*Shadow-hosted[^.]*requested or chosen/)
+    assert.match(role, /ordinary webpage or repeat use alone[^.]*not imply a Micro App/i)
     assert.doesNotMatch(role, /Reusable tools: read/)
     assert.match(await source('./builtin/impeccable/SKILL.md'), /Only when the user requests or chooses Shadow Apps/)
   } finally { await skills.stopWatching() }

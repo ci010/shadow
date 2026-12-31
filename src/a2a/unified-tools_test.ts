@@ -127,7 +127,7 @@ async function fixture(root: string, storage: 'jsonl' | 'sqlite', runner: A2aRun
     scoped.setExecutionScope('session', ['task', 'call'])
     return {
       projectId: 'p', sessionId: owner, physicalSessionId: SessionManager.currentPhysicalId(sessions.getSessionState(owner)!),
-      messageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(), toolCallName: 'subagent',
+      messageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(), toolCallName: subagent.name,
       signal: new AbortController().signal, channel: 'web', chatId: 'owner', senderId: 'fixture', tools: scoped,
     }
   }
@@ -181,7 +181,9 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         const read = JSON.parse(await views.read(first.sessionId, ctx))
         assert.equal(read.status, 'completed')
         assert.equal(read.result.artifacts[0].parts[0].text, 'Remote: Only this text')
-        assert.match(await views.read('', ctx), /Owned remote conversations/)
+        const directory = await views.read('', ctx)
+        assert.match(directory, /Owned remote conversation \(cached\):/)
+        assert.ok(directory.includes(first.sessionId))
         assert.ok((await views.list(ctx)).some(entry => entry.name === first.executionId))
         const duplicate = JSON.parse(await f.subagent.execute(args, ctx))
         assert.equal(duplicate.handle, first.handle)
@@ -228,7 +230,11 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         assert.match(await createSessionsHandler(f.sessions).read(spawned.executionId, ctx), /status=cancelled/)
         assert.equal(JSON.parse(await f.cancel.execute({ executionId: spawned.executionId }, ctx)).status, 'cancelled')
         assert.match(await bg.read(spawned.executionId, ctx), /"status": "cancelled"/)
-        await t.waitFor(() => assert.equal(f.notifications.filter(type => type === 'subagent-cancelled').length, 1))
+        // Reviewed workers escalate a non-completed run once, while the execution stays cancelled.
+        await t.waitFor(() => assert.deepEqual(f.notifications, ['subagent-failed']))
+        const workflow = (await f.store.getState(spawned.executionId))?.task?.workflow
+        assert.equal(workflow?.terminal, 'failed')
+        assert.match(workflow?.failure ?? '', /cancel/i)
       } finally { await f.close() }
     })
   })
@@ -491,13 +497,15 @@ test('unified remote access preserves ownership, grants and local-only argument 
     const f = await fixture(root, 'jsonl', { async run() { return { status: 'completed', content: 'ok' } } })
     try {
       const ctx = f.context()
-      const args = { agent_type: 'a2a:peer', description: 'Remote', task: 'Text' }
-      await assert.rejects(f.subagent.execute(args, f.context('web:owner', ['subagent'])), /permission/)
+      const args = { agent_type: 'a2a:peer', title: 'Remote', task: 'Text' }
+      await assert.rejects(f.subagent.execute(args, f.context('web:owner', [f.subagent.name])), /permission for a2a_send/)
       await assert.rejects(f.subagent.execute(args, f.context('web:owner', undefined, ['a2a_send'])), /permission/)
-      await assert.rejects(f.subagent.execute({ ...args, mode: 'call' }, ctx), /task mode/)
+      assert.match(await f.subagent.execute({ ...args, mode: 'call' }, ctx), /^Error: invalid arguments for "delegate": agent_type:/)
+      assert.match(await f.subagent.execute({ ...args, persistent: true }, ctx), /^Error: remote A2A does not support persistent delegation/)
       for (const extra of [{ report_to: 'web:other' }, { initiative_id: 'work' }, { preload_tools: {} }]) {
         await assert.rejects(f.subagent.execute({ ...args, ...extra }, ctx), /only agent_type/)
       }
+      assert.equal(f.journal.outbound.size, 0, 'Rejected delegation must not start a remote task')
       const first = JSON.parse(await f.subagent.execute(args, ctx))
       await f.wait(first.taskId)
       await assert.rejects(f.remote.read(first.sessionId, f.context('web:other')), /Unknown remote session/)

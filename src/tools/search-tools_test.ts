@@ -345,15 +345,15 @@ test('LayerFS contracts are flat and offline; exact invocation lazily loads from
     contracts,
     factory: async () => { initialized++; return contracts.map(contract => ({ ...contract, execute: async () => 'fixture-only' })) },
   }]]))
-  assert.match(await f.read('v:tools'), /"name":"layerfs_connect"/)
-  assert.match(await f.search({ query: 'layerfs_history' }), /v:tools\/layerfs_history/)
-  assert.equal(JSON.parse(await f.read('v:tools/layerfs_connect')).name, 'layerfs_connect')
+  assert.match(await f.read('v:tools'), /"name":"layerfs_doctor"/)
+  assert.match(await f.search({ query: 'layerfs_runtime_status' }), /v:tools\/layerfs_runtime_status/)
+  assert.equal(JSON.parse(await f.read('v:tools/layerfs_doctor')).name, 'layerfs_doctor')
   assert.equal(initialized, 0)
   assert.equal(f.tools.activeDynamicTools().length, 0)
-  assert.equal(f.importer.canInvokeFromLayerFS('layerfs_connect'), true)
+  assert.equal(f.importer.canInvokeFromLayerFS('layerfs_doctor'), true)
   assert.equal(f.importer.canInvokeFromLayerFS('mail__SearchMessages'), false)
   const ctx = { ...f.context, layerfsWorkdir: { workspace: 'layerfs:fixture' } }
-  assert.equal(await f.tools.execute('invoke_tool', { name: 'layerfs_connect', args: {} }, ctx), 'fixture-only')
+  assert.equal(await f.tools.execute('invoke_tool', { name: 'layerfs_doctor', args: {} }, ctx), 'fixture-only')
   assert.equal(initialized, 1)
   assert.equal(f.connect.mock.callCount(), 0)
 })

@@ -181,7 +181,7 @@ test('offline SQLite readers do not migrate or permit writes', async () => {
     try {
       assert.equal((await reader.getState('case'))?.sessionId, 'case')
       assert.equal(otel.querySessionSpans({ sessionId: 'case' }).entries.length, 0)
-      await assert.rejects(reader.saveState('case', { sessionId: 'case', segmentIndex: 1 }), /readonly/i)
+      await assert.rejects(reader.saveState('case', { sessionId: 'case', segmentIndex: 1 }), { message: 'Read-only store' })
       assert.throws(() => otel.ingestTraces({ resourceSpans: [{ scopeSpans: [{ spans: [{
         traceId: 'trace', spanId: 'span', name: 'agent.tool', startTimeUnixNano: '1000000',
       }] }] }] }), /readonly/i)

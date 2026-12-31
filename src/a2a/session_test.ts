@@ -53,7 +53,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
           if (asking) {
             assert.deepEqual(tools.map(tool => tool.function.name), ['ask'])
             if (inputRound++ % 2 === 0) return { content: '', toolCalls: [
-              { id: `input-${inputRound}`, name: 'ask', arguments: { kind: 'input', question: 'Which language?' } },
+              { id: `input-${inputRound}`, name: 'ask', arguments: { question: 'Which language?' } },
             ] }
             const answer = messages.findLast(message => message.role === 'tool')
             assert.equal(JSON.parse(String(answer?.content)).text, 'TypeScript')

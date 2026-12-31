@@ -284,7 +284,8 @@ test('admin, agent-role and remote restrictions cannot be bypassed by skill regi
       nodeId: 'remote', workdirId: 'opaque', get executor(): never { throw new Error('Must not access remote executor') },
     } }
     assert.match(requireToolText(await f.read('v:skills/private', remote)), /local workdir/)
-    assert.match(requireToolText(await f.invoke('secret_tool', {}, remote)), /unavailable from a remote workdir/)
+    assert.equal(requireToolText(await f.invoke('secret_tool', { value: 'value' }, remote)),
+      'Error: remote workdirs support only built-in Project-Home session and Work tools through invoke_tool.')
     f.session.resetDynamic()
   })
 })

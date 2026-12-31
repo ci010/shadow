@@ -98,7 +98,9 @@ async function fixture(workspace: string, store: SessionStore) {
     backgroundTasks: { listTasks: () => [] },
     agentTypes: { resolve: (name: string) => name === 'general'
       ? { name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' } : undefined },
-    context: { buildSystemPrompt: async (ctx: unknown) => JSON.stringify(ctx) },
+    context: { buildSystemPromptDetails: async ({ sessionId }: { sessionId: string }) => ({
+      systemPrompt: JSON.stringify({ sessionId }), sections: [],
+    }) },
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
   } as unknown as SessionManagerDeps)

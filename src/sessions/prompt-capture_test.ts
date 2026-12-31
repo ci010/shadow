@@ -13,6 +13,7 @@ import { AgentTypesManager } from '../agent/types/manager.ts'
 import { IdentityManager } from '../agent/identity.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { Bus } from '../bus/bus.ts'
+import type { SessionTurnFact } from './input.ts'
 import { EventService } from '../events/service.ts'
 import { Tools } from '../tools/registry.ts'
 import { HandoffManager } from './handoff/manager.ts'
@@ -159,19 +160,29 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await sessions.buildSession('web:one')
         const preview = await sessions.getContext({ sessionId: 'web:one', preview: true })
         assert.equal(preview.source, 'preview')
-        assert.deepEqual(preview.sections, [{ name: 'fixture', content: prompt, characters: prompt.length }])
-        assert.equal(preview.systemPrompt, prompt)
+        assert.deepEqual(preview.sections, [
+          { name: 'prompt-v2/information', content: '# Information', characters: 13, kind: 'information', editability: 'fixed', separatorBefore: '' },
+          { name: 'fixture', content: prompt, characters: prompt.length, kind: 'information', editability: 'fixed', separatorBefore: '\n\n' },
+        ])
+        const firstPrompt = `# Information\n\n${prompt}`
+        assert.equal(preview.systemPrompt, firstPrompt)
         assert.deepEqual(sessions.getPromptCaptures('web:one'), [])
-        const finished = Promise.withResolvers<void>()
-        bus.on('session.turn.finished', fact => {
+        const finished = Promise.withResolvers<SessionTurnFact>()
+        const subscription = bus.on('session.turn.finished', fact => finished.resolve(fact))
+        const timeout = setTimeout(() => finished.reject(new Error('Timed out waiting for input-one to finish')), 5000)
+        try {
+          const [fact] = await Promise.all([finished.promise, sessions.deliver('web:one', {
+            kind: 'message', id: 'input-one', timestamp: new Date().toISOString(), content: 'Synthetic user text', policy: 'queue',
+            source: { kind: 'user', sender: { channel: 'web', chatId: 'one', senderId: 'fixture', messageId: 'input-one' } },
+          })])
+          assert.equal(fact.sessionId, 'web:one')
+          assert.equal(fact.inputId, 'input-one')
+          assert.equal(fact.status, 'completed', fact.error)
           assert.equal(captures.list(fact.sessionId)[0].turnId, fact.turnId)
-          finished.resolve()
-        })
-        await sessions.deliver('web:one', {
-          kind: 'message', id: 'input-one', timestamp: new Date().toISOString(), content: 'Synthetic user text', policy: 'queue',
-          source: { kind: 'user', sender: { channel: 'web', chatId: 'one', senderId: 'fixture', messageId: 'input-one' } },
-        })
-        await finished.promise
+        } finally {
+          clearTimeout(timeout)
+          bus.off(subscription)
+        }
         assert.equal(providerCalls, 2, 'ordinary turn completed both provider iterations')
         for (const call of observed) {
           assert.ok(call.capture, 'capture exists before provider starts')
@@ -182,13 +193,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         }
         prompt = 'New preview, not sent'
         assert.equal((await sessions.getContext({ sessionId: 'web:one' })).source, 'active-history')
-        assert.equal((await sessions.getContext({ sessionId: 'web:one' })).systemPrompt, 'First actual prompt')
-        assert.equal((await sessions.getContext({ sessionId: 'web:one', preview: true })).systemPrompt, prompt)
+        assert.equal((await sessions.getContext({ sessionId: 'web:one' })).systemPrompt, firstPrompt)
+        assert.equal((await sessions.getContext({ sessionId: 'web:one', preview: true })).systemPrompt, `# Information\n\n${prompt}`)
         const captured = await app.request(`${endpoint}?view=captured`)
         assert.equal(captured.headers.get('Cache-Control'), 'no-store')
         const body = await captured.json()
         assert.equal(body.captures.length, 2)
-        assert.deepEqual(body.captures[0].systemMessages, [{ role: 'system', content: 'First actual prompt' }])
+        assert.deepEqual(body.captures[0].systemMessages, [{ role: 'system', content: firstPrompt }])
         assert.deepEqual(body.captures[1].systemMessages, body.captures[0].systemMessages)
         assert.equal(body.captures[0].iteration, 1)
         assert.equal(body.captures[1].iteration, 0)
@@ -249,7 +260,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.ok(JSON.stringify(durable).includes('durable summary only'))
         assert.equal(JSON.stringify(durable).includes('exact transient provider evidence'), false, 'full transient evidence is not durable history')
         assert.equal(sessions.getActiveSession('web:task'), undefined)
-        assert.equal(captures.list('web:task')[0].messages?.[0].content, 'New preview, not sent')
+        assert.equal(captures.list('web:task')[0].messages?.[0].content, '# Information\n\nNew preview, not sent')
         const retained = await app.request('/api/sessions/web%3Atask/context?view=captured')
         assert.equal(retained.status, 200)
         assert.equal((await retained.json()).captures.length, 2)

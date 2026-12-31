@@ -82,7 +82,8 @@ async function fixture(workspace: string, store: SessionStore) {
         channel: 'web', chatId: sessionId.slice(4), senderId: 'owner', admin: true,
         messageId, timestamp: new Date().toISOString(), content,
       }, llm)
-      const fact = await finished.promise
+      const timeout = setTimeout(() => finished.reject(new Error(`Timed out waiting for ${sessionId} turn`)), 5000)
+      const fact = await finished.promise.finally(() => clearTimeout(timeout))
       assert.equal(fact.status, 'completed', fact.error)
       await setImmediate()
     } finally { bus.off(subscription) }
@@ -179,18 +180,28 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const f = await fixture(workspace, store)
       try {
         await f.send('web:parent', 'INHERITED_CONTEXT')
+        const history = await f.sessions.getHistory('web:parent')
+        const inherited = history.messages.findIndex(message =>
+          message.role === 'user' && JSON.stringify(message.content).includes('INHERITED_CONTEXT'))
+        assert.ok(inherited >= 0)
         await f.sessions.buildSession('web:fork', {
-          id: 'web:parent', physicalId: physicalSessionId(f.sessions.getSessionState('web:parent')!), index: 1,
+          id: 'web:parent', physicalId: physicalSessionId(f.sessions.getSessionState('web:parent')!), index: inherited + 1,
         }, { parentSessionId: null })
         const parent = structuredClone(f.sessions.getSessionState('web:fork')!.parent)
         assert.match(JSON.stringify(await f.sessions.getHistory('web:fork')), /INHERITED_CONTEXT/)
         f.hold()
         const busy = f.send('web:fork', 'OLD_FORK_MESSAGE')
-        await f.started.promise
-        assert.equal(await f.sessions.clearSessionContext('web:fork'), 'busy')
-        assert.equal(f.sessions.getSessionState('web:fork')!.segmentIndex, 0)
-        f.held.resolve({ content: 'Done', toolCalls: [] })
-        await busy
+        const holdTimeout = setTimeout(() => f.started.reject(new Error('Timed out waiting for provider hold')), 5000)
+        try {
+          const earlyFinish = busy.then(() => 'finished')
+          assert.equal(await Promise.race([f.started.promise, earlyFinish]), undefined, 'Provider must hold the turn')
+          assert.equal(await Promise.race([f.sessions.clearSessionContext('web:fork'), earlyFinish]), 'busy')
+          assert.equal(f.sessions.getSessionState('web:fork')!.segmentIndex, 0)
+        } finally {
+          clearTimeout(holdTimeout)
+          f.held.resolve({ content: 'Done', toolCalls: [] })
+          await busy
+        }
         const entered = Promise.withResolvers<void>()
         const release = Promise.withResolvers<void>()
         const refresh = f.agentTypes.refresh.bind(f.agentTypes)
@@ -200,12 +211,18 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           await refresh(name)
         })
         const clear = f.sessions.clearSessionContext('web:fork')
-        await entered.promise
-        const config = f.sessions.applySessionConfigPatch('web:fork', { set: { temperature: 0.25 }, unset: [] })
-        const next = f.send('web:fork', 'NEW_FORK_MESSAGE')
-        release.resolve()
-        assert.equal(await clear, 'cleared')
-        await Promise.all([next, config])
+        const timeout = setTimeout(() => entered.reject(new Error('Timed out waiting for clear to refresh')), 5000)
+        try {
+          assert.equal(await Promise.race([entered.promise, clear]), undefined, 'Refresh must begin before clear returns')
+          const config = f.sessions.applySessionConfigPatch('web:fork', { set: { temperature: 0.25 }, unset: [] })
+          const next = f.send('web:fork', 'NEW_FORK_MESSAGE')
+          release.resolve()
+          const [result] = await Promise.all([clear, next, config])
+          assert.equal(result, 'cleared')
+        } finally {
+          clearTimeout(timeout)
+          release.resolve()
+        }
         assert.equal((await store.getState('web:fork'))!.segmentIndex, 1)
         assert.equal((await store.getState('web:fork'))!.config?.temperature, 0.25)
         assert.doesNotMatch(JSON.stringify(f.calls.at(-1)), /INHERITED_CONTEXT|OLD_FORK_MESSAGE/)

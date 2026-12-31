@@ -29,7 +29,11 @@ test('channel adapter normalizes retry/silent and never trusts event-shaped send
 
   assert.equal(channelMessageInput({ ...message, silent: true }).kind, 'message')
   assert.deepEqual(channelMessageInput({ ...message, retry: true }).kind, 'control')
-  assert.throws(() => channelMessageInput({ ...message, retry: true, silent: true }), /both retry and silent/)
+  for (const conflict of [{ silent: true }, { delivery: 'queue' as const }]) {
+    assert.throws(() => channelMessageInput({ ...message, retry: true, ...conflict }), {
+      name: 'TypeError', message: /retry cannot be silent or queued/i,
+    })
+  }
 })
 
 test('event prompt folders explicit provenance, excludes scheduling, and stays a user role', async () => {

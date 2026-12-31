@@ -1,3 +1,4 @@
+import { sessionWorkspacePath } from '../utils/paths.ts'
 import { projectStoragePath } from '../utils/data-paths.ts'
 import assert from 'node:assert/strict'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -181,10 +182,13 @@ export async function run() {return 'skill-case-complete'}
           }
         }
         assert.equal(last.content, 'skill-case-complete')
+        await access(marker)
         return { content: 'done', finishReason: 'stop', toolCalls: [] }
       },
     }
     await store.init()
+    // The fixture enters the loop directly, bypassing normal session workdir creation.
+    await mkdir(sessionWorkspacePath(home, 'test:skill-case'), { recursive: true })
     const session = new ContractSession(home, 'test:skill-case', {
       sessionId: 'test:skill-case', segmentIndex: 0, config: {}, mode: 'session',
     }, [], provider, tools, bus, store)

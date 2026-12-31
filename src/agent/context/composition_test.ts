@@ -98,7 +98,10 @@ test('on-demand tool maintenance guide is a real discoverable built-in with reco
   assert(guide)
   const content = await readFile(join(guide.dirPath, 'SKILL.md'), 'utf8')
   for (const rule of [/skill_save/, /opaque.*revision/s, /toolExecution: "unknown"/,
-    /request_probe/, /request_secret/, /Publish\/Cancel/, /not an OS sandbox/]) {
+    /inspect the outcome before any retry/, /synthetic `agent_tool_test`/,
+    /credential_request` with only `secretRef` and `purpose`/, /Never put credential values in chat/,
+    /`bot_package` reload for publication/, /Reload centrally validates Project\/Connection identity, permissions and conflicts/,
+    /execute with host authority;[^.]*do\s+not sandbox them/]) {
     assert.match(content, rule)
   }
 })

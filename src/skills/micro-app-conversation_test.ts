@@ -52,9 +52,8 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         name: 'fixture', listModels: () => [],
         async chat(messages, tools) {
           const system = messages.filter(message => message.role === 'system').map(message => String(message.content)).join('\n')
-          assert.match(system, /v:skills\/micro-app` when the user requests a Shadow-hosted/)
-          assert.match(system, /v:skills\/micro-app/)
-          assert.match(system, /Use ask\(kind=input\) for missing information, never permission/)
+          assert.match(system, /Use `v:skills\/micro-app` for a Shadow-hosted app when requested or chosen/)
+          assert.match(system, /`ask\(\{question\}\)` for plain-text input/)
           assert.deepEqual(tools.map(tool => tool.function.name).sort(), ['ask', 'read'])
           const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content)).join('\n')
           assert.ok(users.includes(goal), 'The short original goal is retained')
@@ -65,17 +64,19 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
               return { content: '', toolCalls: [{ id: 'read-app-guide', name: 'read', arguments: { path: 'v:skills/micro-app' } }] }
             case 1:
               assert.match(String(results.at(-1)?.content), /From a short goal to a working app/)
-              return { content: '', toolCalls: [{ id: 'ask-source-language', name: 'ask', arguments: { kind: 'input', question } }] }
+              assert.match(String(results.at(-1)?.content), /Input, defaults and A2A replies are not local human authorization/)
+              return { content: '', toolCalls: [{ id: 'ask-source-language', name: 'ask', arguments: { question } }] }
             case 2: {
               const receipt = JSON.parse(String(results.at(-1)?.content))
               assert.equal(receipt.text, answer)
+              assert.equal(receipt.answeredBy, 'caller')
               assert.equal('approved' in receipt, false, 'Ordinary A2A input is not a permission receipt')
-              return { content: '', toolCalls: [{ id: 'denied-local-decision', name: 'ask', arguments: {
-                kind: 'decision', question: 'Approve execution?', options: ['Approve', 'Defer'], default_option: 'Defer',
+              return { content: '', toolCalls: [{ id: 'denied-inline-approval', name: 'ask', arguments: {
+                questions: [{ content: 'Approve execution?', options: ['Approve', 'Defer'] }],
               } }] }
             }
             case 3:
-              assert.match(String(results.at(-1)?.content), /not a local human decision authority/)
+              assert.match(String(results.at(-1)?.content), /Inline rounds require a direct user turn in a root Web general session/)
               return { content: 'Fixture: inputs retained; construction and owner review are still pending.', toolCalls: [] }
             case 4:
               assert.ok(users.includes(feedback))
@@ -148,7 +149,7 @@ for (const storage of ['jsonl', 'sqlite'] as const) {
         assert.equal(records.length, 2, 'Both request and answer are persisted')
         assert.partialDeepStrictEqual(records[1], { answer: { text: answer, answeredBy: 'caller' } })
         const history = await sessions.getHistory(sessionId, { shallow: true })
-        for (const id of ['read-app-guide', 'ask-source-language', 'denied-local-decision']) {
+        for (const id of ['read-app-guide', 'ask-source-language', 'denied-inline-approval']) {
           assert.equal(history.messages.filter(message => message.role === 'tool' && message.tool_call_id === id).length, 1)
         }
       } finally {

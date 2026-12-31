@@ -673,7 +673,7 @@ test('web chat context rejects missing IDs before reading context and preserves 
     getSessionState: (id: string) => id === 'web:existing' ? { sessionId: id } : null,
     getContext: async ({ sessionId }: { sessionId: string }) => { reads.push(sessionId); return { systemPrompt: 'Existing prompt', tools: [] } },
     getHistory: async () => ({ messages: [{ role: 'user', content: 'Existing history' }] }),
-    getCommandResults: async () => [], getYieldRecords: async () => [],
+    getCommandResults: async () => [],
   } as unknown as SessionManager })
   await channel.start(app)
   try {
@@ -701,7 +701,7 @@ test('chat session response includes segment navigation without another history 
     getSessionState: () => state,
     getContext: async () => ({ systemPrompt: 'Prompt', tools }),
     getHistory: async () => { historyReads++; return { messages: history } },
-    getCommandResults: async () => ['command'], getYieldRecords: async () => ['decision'],
+    getCommandResults: async () => ['command'],
   } as unknown as SessionManager })
   await channel.start(app)
   try {
@@ -711,7 +711,7 @@ test('chat session response includes segment navigation without another history 
       assert.equal(response.status, 200)
       const body = await response.json()
       assert.deepEqual(body, { chatId: 'segmented', systemPrompt: 'Prompt', history, tools,
-        commandResults: ['command'], decisionRecords: ['decision'], segmentIndex: index,
+        commandResults: ['command'], decisionRecords: [], segmentIndex: index,
         currentPhysicalId: physicalSessionId(state),
         previousPhysicalId: index ? physicalSessionId(state, index - 1) : null })
     }
@@ -726,14 +726,13 @@ test('chat history conditional reads validate all response fields and never hide
   let prompt = 'Prompt'
   let history = [{ role: 'user', content: 'History' }]
   let commands: string[] = []
-  let decisions: string[] = []
   let tools: string[] = []
   let segmentIndex = 0
   const channel = new WebChannel(new Bus(), { authorize: () => true, sessionManager: {
     getSessionState: () => exists ? { sessionId: 'web:cached', segmentIndex } : null,
     getContext: async () => ({ systemPrompt: prompt, tools }),
     getHistory: async () => ({ messages: history }),
-    getCommandResults: async () => commands, getYieldRecords: async () => decisions,
+    getCommandResults: async () => commands,
   } as unknown as SessionManager })
   await channel.start(app)
   const read = (etag?: string) => app.request('/api/chat/session?chatId=cached', {
@@ -754,7 +753,6 @@ test('chat history conditional reads validate all response fields and never hide
       () => { prompt = 'Changed context' },
       () => { tools = ['read'] },
       () => { commands = ['command'] },
-      () => { decisions = ['decision'] },
       () => { segmentIndex = 1 },
     ]) {
       change()
@@ -776,12 +774,11 @@ test('history append validates complete old prefix and metadata, not client coun
   let systemPrompt = 'prompt'
   let segmentIndex = 0
   let commands: string[] = []
-  let decisions: string[] = []
   const channel = new WebChannel(new Bus(), { authorize: () => true, sessionManager: {
     getSessionState: () => ({ sessionId: 'web:delta', segmentIndex }),
     getContext: async () => ({ systemPrompt, tools: [] }),
     getHistory: async () => ({ messages: history }),
-    getCommandResults: async () => commands, getYieldRecords: async () => decisions,
+    getCommandResults: async () => commands,
   } as unknown as SessionManager })
   await channel.start(app)
   const read = (revision = '', count = '1') => app.request(`/api/chat/session?chatId=delta&snapshot=${revision}&historyCount=${count}`)
@@ -802,7 +799,6 @@ test('history append validates complete old prefix and metadata, not client coun
       () => { history[0] = { role: 'user', content: 'edited' } },
       () => { systemPrompt = 'changed' },
       () => { commands = ['command'] },
-      () => { decisions = ['decision'] },
       () => { segmentIndex++ },
       () => { history = [] },
     ]) {
@@ -823,7 +819,7 @@ test('history block reuse requires exact hash/count and bounded offset', async (
     getSessionState: () => ({ sessionId: 'web:block', segmentIndex: 0 }),
     getContext: async () => ({ systemPrompt, tools: [] }),
     getHistory: async () => ({ messages: history }),
-    getCommandResults: async () => [], getYieldRecords: async () => [],
+    getCommandResults: async () => [],
   } as unknown as SessionManager })
   await channel.start(app)
   const read = async (params: Record<string, string>) => (await app.request('/api/chat/session?' + new URLSearchParams({ chatId: 'block', ...params }))).json()
@@ -932,7 +928,7 @@ test('history gzip negotiates encoding without changing validators, snapshots or
     getSessionState: () => exists ? { sessionId: 'web:gzip-history', segmentIndex: 0 } : null,
     getContext: async () => ({ systemPrompt: 'Prompt', tools: [] }),
     getHistory: async () => ({ messages: history }),
-    getCommandResults: async () => [], getYieldRecords: async () => [],
+    getCommandResults: async () => [],
   } as unknown as SessionManager })
   await channel.start(app)
   const read = (encoding?: string, query = '', etag?: string) => app.request('/api/chat/session?chatId=gzip-history' + query, {
@@ -991,7 +987,7 @@ test('HTTP history null omission shares full, delta and revision projection', as
     getSessionState: () => ({ sessionId: 'web:nulls', segmentIndex: 0 }),
     getContext: async () => ({ systemPrompt: '', tools: [] }),
     getHistory: async () => ({ messages: history }),
-    getCommandResults: async () => [], getYieldRecords: async () => [],
+    getCommandResults: async () => [],
   } as unknown as SessionManager })
   await channel.start(app)
   const read = async (query = '') => (await app.request(`/api/chat/session?chatId=nulls${query}`)).json()

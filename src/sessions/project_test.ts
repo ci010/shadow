@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { FolderRegistry } from '../folders/registry.ts'
+import { localFolderWorkdirRef } from './locality.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { Bus } from '../bus/bus.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
@@ -41,31 +44,51 @@ test('project manager persists ownership and rejects foreign lineage, folders, i
       },
     })
     const scope = createProjectScope('org-a')
+    const registry = new FolderRegistry(workspace)
+    await registry.init()
+    const register = async (name: string) => {
+      const path = join(root, name)
+      await mkdir(path)
+      return registry.register(path)
+    }
+    const a = await register('folder-a')
+    const b = await register('folder-b')
+    const workdir = localFolderWorkdirRef(a.id)
     const manager = new SessionManager({
-      projectId: 'org-a', scope, ownsFolder: id => ['folder-a', 'folder-b'].includes(id),
-      ownsWorkdir: () => true,
+      projectId: 'org-a', scope, ownsFolder: id => !!registry.get(id),
+      assertSessionFolder: state => registry.assertSessionFolder(state),
+      ownsWorkdir: ref => !!registry.lookupWorkdir(ref)?.workdir,
+      workdirLookup: ref => registry.lookupWorkdir(ref) ?? { node: 'online' },
       workspace, store, bus, provider, events, backgroundTasks, handoffManager, agentTypes,
       identity: new IdentityManager(workspace), context, tools: new Tools(workspace),
     })
     try {
       await manager.start()
-      await manager.buildSession('web:root', undefined, { folderId: 'folder-a' })
+      await manager.buildSession('web:root', undefined, { folderId: a.id, workdir })
       await manager.buildSession('web:child', { id: 'web:root', index: 0 })
       assert.equal((await store.getState('web:child'))?.projectId, 'org-a')
-      assert.equal((await store.getState('web:child'))?.folderId, 'folder-a')
-      for (const fields of [{ reportTo: 'web:foreign' }, { workspaceRoot: 'web:foreign' }, { folderId: 'foreign-folder' }]) {
+      assert.equal((await store.getState('web:child'))?.folderId, a.id)
+      assert.deepEqual((await store.getState('web:child'))?.workdir, workdir)
+      await assert.rejects(manager.buildSession('web:rejected', undefined, { folderId: 'foreign-folder' }), { code: 'folder_access_revoked' })
+      for (const fields of [{ reportTo: 'web:foreign' }, { workspaceRoot: 'web:foreign' }, { workdir: localFolderWorkdirRef('foreign-folder') }]) {
         await assert.rejects(manager.buildSession('web:rejected', undefined, fields), /project/)
       }
       await assert.rejects(manager.buildSession('web:rejected', { id: 'web:foreign' }), /project/)
-      await assert.rejects(manager.buildSession('web:rejected', { id: 'web:root' }, { folderId: 'folder-b' }), /switch folders/)
+      for (const fields of [{ folderId: b.id }, { folderId: b.id, workdir }]) {
+        await assert.rejects(manager.buildSession('web:rejected', { id: 'web:root' }, fields), { code: 'folder_workdir_mismatch' })
+        assert(!await store.getState('web:rejected'))
+      }
       const foreignBot = channelSessionId({ projectId: 'org-b', botInstanceId: 'bot', platform: 'qq', conversationId: 'room' })
       await assert.rejects(manager.buildSession(foreignBot), /project/)
-      const ownAddress = { projectId: 'org-a', botInstanceId: 'bot-a', platform: 'qq', conversationId: 'room' }
+      const ownAddress = { projectId: 'org-a', botInstanceId: 'bot-a', platform: 'qq', conversationId: 'room' } as const
       const ownBot = channelSessionId(ownAddress)
-      await manager.buildSession(ownBot)
+      const { botInstanceId, ...origin } = ownAddress
+      await manager.buildSession(ownBot, undefined, {
+        channelSource: { ...origin, version: 1, kind: 'group', connectionId: botInstanceId },
+      })
       await manager.getContext({ sessionId: ownBot })
       assert.deepEqual(observedAddress, ownAddress)
-      await manager.buildSession('web:reporter', undefined, { reportTo: 'web:root' })
+      await manager.buildSession('web:reporter', undefined, { mode: 'task', reportTo: 'web:root' })
       const reportScope = Promise.withResolvers<string | undefined>()
       t.mock.method(events, 'emit', async () => { reportScope.resolve(getProjectScope()?.projectId) })
       bus.emit('session.turn.finished', {

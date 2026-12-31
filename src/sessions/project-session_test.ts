@@ -38,8 +38,12 @@ test('folder attachment context distinguishes absolute private uploads from rela
     const privateData = join(root, 'session')
     await mkdir(join(folder, 'uploads'), { recursive: true })
     await mkdir(join(privateData, 'uploads'), { recursive: true })
-    await writeFile(join(privateData, 'uploads', 'image.png'), 'private image')
-    await writeFile(join(folder, 'uploads', 'image.png'), 'folder image')
+    const { default: sharp } = await import('sharp')
+    const png = (background: string) => sharp({ create: { width: 2, height: 2, channels: 3, background } }).png().toBuffer()
+    const privateImage = await png('red')
+    const folderImage = await png('blue')
+    await writeFile(join(privateData, 'uploads', 'image.png'), privateImage)
+    await writeFile(join(folder, 'uploads', 'image.png'), folderImage)
     const input = channelMessageInput(message('a', [
         join(privateData, 'uploads', 'image.png'),
         join(privateData, 'uploads', 'notes.txt'),
@@ -52,10 +56,10 @@ test('folder attachment context distinguishes absolute private uploads from rela
     )
     assert(Array.isArray(built.content))
     deepEqual(built.content.slice(2), [
-      { type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from('private image').toString('base64')}`, detail: 'auto' } },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${privateImage.toString('base64')}`, detail: 'auto' } },
       { type: 'text', text: `[file: ${join(privateData, 'uploads', 'notes.txt')}]` },
-      { type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from('folder image').toString('base64')}`, detail: 'auto' } },
-      { type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from('folder image').toString('base64')}`, detail: 'auto' } },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${folderImage.toString('base64')}`, detail: 'auto' } },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${folderImage.toString('base64')}`, detail: 'auto' } },
       { type: 'text', text: '[file: uploads/notes.txt]' },
     ])
   } finally {
@@ -80,7 +84,7 @@ function manager(
   const fixtureBus = new Bus()
   return Object.assign(new SessionManager({
     workspace, store, tools, provider, workdirLookup, bus: fixtureBus,
-    context: { buildSystemPrompt: async () => 'Synthetic folder context' },
+    context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'Synthetic folder context', sections: [] }) },
     handoffManager: { shouldHandoff: () => false },
     agentTypes: {
       resolve: () => ({ name: 'fixture', description: '', prompt: '', defaultMode: 'session', source: 'builtin' }),
@@ -276,9 +280,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     try {
       await store.init()
       await sessions.start()
+      const workKey = `work:${crypto.randomUUID()}`
       for (const id of ['a', 'b'] as const) {
         await sessions.buildSession(`web:${id}`, undefined, {
-          folderId: id, initiativeId: 'unrelated-planning-notes',
+          folderId: id, initiativeId: workKey,
           workdir: localFolderWorkdirRef(id), description: `Folder ${id}`,
         })
         await dispatchAndFinish(sessions, message(id))
@@ -298,7 +303,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         equal(state.workspaceRoot, undefined)
         equal(resolveSessionLocations(home, state, undefined, lookup).sessionDataDir, sessionWorkspacePath(home, id))
       }
-      await sessions.buildSession('web:legacy', undefined, { initiativeId: 'a' })
+      await rejects(sessions.buildSession('web:invalid', undefined, { initiativeId: 'a' }), /canonical Work key/)
+      await sessions.buildSession('web:legacy', undefined, { initiativeId: workKey })
       equal(sessions.getSessionState('web:legacy')!.folderId, undefined)
       const legacy = resolveSessionLocations(home, sessions.getSessionState('web:legacy')!, undefined, lookup)
       assert(legacy.workdir.available && legacy.workdir.locality === 'local')
@@ -385,7 +391,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         equal(compactedState?.segmentIndex, 1)
         deepEqual(compactedState?.workdir, localFolderWorkdirRef('a'))
         equal(compactedState?.folderId, 'a')
-        equal(compactedState?.initiativeId, 'unrelated-planning-notes')
+        equal(compactedState?.initiativeId, workKey)
         equal(compactedState?.children, undefined)
         equal(compactedState?.description, 'Folder a')
         equal(compactedState?.config?.temperature, 0.2)

@@ -201,9 +201,12 @@ test('Discord capability requests abort on stop; late responses cannot create th
     return response.promise
   })
   const pending = f.channel.createThread('100', 'topic')
-  await f.channel.stop()
-  assert.equal(signal?.aborted, true)
-  response.resolve(Response.json(f.destination))
+  try {
+    await t.waitFor(() => assert.ok(signal, 'capability request started'))
+    assert.equal(signal?.aborted, false)
+    await f.channel.stop()
+    assert.equal(signal?.aborted, true)
+  } finally { response.resolve(Response.json(f.destination)) }
   assert.equal(await pending, null)
   assert.equal((await f.channel.getCapabilities('100')).conversation, 'unknown')
 })

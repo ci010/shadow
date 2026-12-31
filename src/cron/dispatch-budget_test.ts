@@ -25,9 +25,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         parameters: { type: 'object', properties: {} }, async execute() { invoked.push(name); return 'ok' } })
       let requests = 0, batch = 1, hold = false, cancelled = false
       let cancelParent: AbortController | undefined
+      let expectedTools: string[]
       const provider: LLMProvider = { name: 'fixture', listModels: () => ['fixture'], async chat(_, defs, options) {
         requests++
-        assert.deepEqual(defs?.map(def => def.function.name), ['read'])
+        assert.deepEqual(defs?.map(def => def.function.name), expectedTools)
         if (hold) return new Promise<LLMResponse>((_, reject) => {
           const signal = options!.signal!
           signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason) }, { once: true })
@@ -44,9 +45,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       } as unknown as SessionManagerDeps)
       const dispatcher = new CronDispatcher(manager, async () => assert.fail('expected fresh'))
       let id = ''
-      const run = (options: Partial<CronJob>) => {
+      const run = (options: Partial<CronJob>, signal = new AbortController().signal) => {
         requests = invoked.length = 0
-        return dispatcher.dispatch({ ...job, ...options }, new AbortController().signal, job.task, accepted => { id = accepted })
+        expectedTools = options.executionLimits ? ['read'] : ['read', 'report']
+        return dispatcher.dispatch({ ...job, ...options }, signal, job.task, accepted => { id = accepted })
       }
       try {
         await manager.start()
@@ -82,7 +84,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(timeout?.automation?.attentionFailure, 'timeout')
         assert.ok(timeout?.automation?.attentionAt)
         cancelParent = new AbortController()
-        await assert.rejects(dispatcher.dispatch({ ...job, ...notify, timeoutMs: 10_000 }, cancelParent.signal, job.task, accepted => { id = accepted }),
+        await assert.rejects(run({ ...notify, timeoutMs: 10_000 }, cancelParent.signal),
           error => automationFailureKind(error) === 'cancelled')
         const manual = await store.readArchivedState?.(id)
         assert.equal(manual?.executionStatus, 'cancelled')

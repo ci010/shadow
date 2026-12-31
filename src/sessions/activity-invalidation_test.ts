@@ -45,20 +45,19 @@ test('bounded eviction and fingerprint failures cause extra notifications, never
 
 
 test('questions changing within the waiting stage still publish activity for ask subscribers', () => {
-  const yields = new Map<string, unknown>(), inputs = new Map<string, unknown>()
+  const inputs = new Map<string, unknown>()
   const source = { getActiveSession: () => undefined, isWaitingForCall: () => false,
-    getSessionRecovery: () => undefined, yields, inputs } as unknown as Parameters<typeof sessionActivityFingerprint>[0]
+    getSessionRecovery: () => undefined, inputs } as unknown as Parameters<typeof sessionActivityFingerprint>[0]
   let notifications = 0
   const invalidator = createActivityInvalidator(id => sessionActivityFingerprint(source, id), () => { notifications++ })
-  yields.set('one', { id: 'question-a', timeoutPaused: false })
+  inputs.set('one', { id: 'question-a', question: 'original' })
   invalidator.changed('one')
   invalidator.changed('one')
-  yields.set('one', { id: 'question-a', timeoutPaused: true })
+  inputs.set('one', { id: 'question-a', question: 'updated' })
   invalidator.changed('one')
-  yields.set('one', { id: 'question-b', timeoutPaused: true })
+  inputs.set('one', { id: 'question-b', question: 'updated' })
   invalidator.changed('one')
   assert.equal(notifications, 3)
-  yields.delete('one')
   inputs.set('one', { id: 'input-a', question: 'first' })
   invalidator.changed('one')
   inputs.set('one', { id: 'input-b', question: 'second' })

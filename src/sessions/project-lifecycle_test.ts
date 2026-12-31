@@ -51,7 +51,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       workdirLookup: (ref: WorkdirRefV2) => registry.lookupWorkdir(ref) ?? { node: 'online' },
       getLlmRuntimeConfig: () => llm,
       handoffManager: { shouldHandoff: () => false },
-      context: { buildSystemPrompt: async () => 'Project fixture context' },
+      backgroundTasks: { detachSessionOutput: async () => {} },
+      context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'Project fixture context', sections: [] }) },
       agentTypes: { resolve: () => ({ name: 'fixture', prompt: '', description: '', defaultMode: 'session' }) },
     } as unknown as SessionManagerDeps)
     let sessions = create()
@@ -113,7 +114,10 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(response.status, 409, operation)
         assert.equal((await response.json()).error, 'folder_access_revoked')
       }
-      assert.equal((await app.request('/api/sessions/web%3Aroot')).status, 200)
+      const revokedHistory = await app.request('/api/sessions/web%3Aroot')
+      assert.equal(revokedHistory.status, 403)
+      assert.deepEqual(await revokedHistory.json(), { error: 'history_unavailable' })
+      assert.equal((await app.request('/api/sessions/web%3Aworkspace-child')).status, 200)
       assert.equal((await app.request('/api/media?chatId=root&path=image.png')).status, 409)
       for (const content of ['Continue', '/compact']) {
         const response = await app.request('/api/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' },

@@ -117,6 +117,8 @@ for (const localExecutor of [undefined, false]) test(`production project composi
     const local = await (await request('/api/folders/register', { path: localFolder })).json()
     assert.equal((await request(`/api/folders/${local.folder.id}/sessions`, reopenedBody)).status, 409)
     assert.equal((await (await request('/api/sessions/graph')).json()).sessions.length, 3)
+    const historyPath = `/api/sessions/${encodeURIComponent(session.sessionId)}`
+    assert.equal((await request(historyPath)).status, 200)
     const other = await catalog.create('Other')
     const moved = await request(`/api/folders/${session.folderId}/move`, { targetProjectId: other.id })
     assert.equal(moved.status, 200, await moved.clone().text())
@@ -124,7 +126,9 @@ for (const localExecutor of [undefined, false]) test(`production project composi
     assert.notEqual(transferred.id, session.folderId)
     assert.equal((await request(`/api/sessions/${encodeURIComponent(session.sessionId)}/files`)).status, 409)
     assert.equal((await request('/api/sessions/remote', body)).status, 409)
-    assert.equal((await request(`/api/sessions/${encodeURIComponent(session.sessionId)}`)).status, 200)
+    const revoked = await request(historyPath)
+    assert.equal(revoked.status, 403)
+    assert.deepEqual(await revoked.json(), { error: 'history_unavailable' })
     const returned = await catalog.changeFolderProject(other.id, transferred.id, 'default')
     assert(returned)
     assert.equal((await request(`/api/sessions/${encodeURIComponent(session.sessionId)}/preview?path=child.txt`)).status, 409)
@@ -135,7 +139,7 @@ for (const localExecutor of [undefined, false]) test(`production project composi
     assert.equal(freshFiles.status, 200, await freshFiles.clone().text())
     assert.equal((await freshFiles.json()).content, 'Child runtime fixture')
     const topicRequest = {
-      requestId: randomUUID(), title: 'Remote session', description: 'Registered remote folder only',
+      requestId: randomUUID(), topic: 'Remote session', focus: 'Registered remote folder only',
       folderId: returned.id,
     }
     const topicResponse = await request('/api/sessions', topicRequest)
@@ -153,10 +157,10 @@ for (const localExecutor of [undefined, false]) test(`production project composi
     const topicState = topicGraph.sessions.find((state: { sessionId: string }) => state.sessionId === topic.sessionId)
     assert.equal(topicState.title, 'Remote session')
     assert.equal(topicState.parentSessionId, null)
-    assert.equal(topicState.description, topicRequest.description)
-    assert.equal(topicState.topic, undefined)
+    assert.equal(topicState.topic, topicRequest.topic)
+    assert.equal(topicState.focus, topicRequest.focus)
     const localTopic = await request('/api/sessions', {
-      title: 'Local session', description: 'Local folder', folderId: local.folder.id,
+      topic: 'Local session', focus: 'Local folder', folderId: local.folder.id,
     })
     assert.equal(localTopic.status, 200, await localTopic.clone().text())
     assert.equal((await localTopic.json()).folderId, local.folder.id)

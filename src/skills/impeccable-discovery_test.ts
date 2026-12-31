@@ -68,9 +68,10 @@ test('Impeccable discovery, exact reads and on-demand resources preserve guidanc
       assert.equal(registrations, 1)
       for (const rule of ['guidance-only subset', 'No tools are declared', 'No slash commands',
         'ask(kind=input)', 'ask(kind=decision)', 'wait for the answer', 'v:skills/micro-app',
-        'exact-version owner approval', 'Report untested behavior', 'Do not run or install']) {
+        'explicit author-testing permission', 'Report untested behavior', 'Do not run or install']) {
         assert.ok(body.includes(rule), rule)
       }
+      assert.match(body.replace(/\s+/g, ' '), /does not replace acceptance criteria, authorize publication/)
       assert.doesNotMatch(body, /Registered for this session/)
       assert.match(String(await read('impeccable/reference/missing.md')), /Resource not found/)
       await assert.rejects(async () => read('impeccable/../micro-app/SKILL.md'), /remain inside/)

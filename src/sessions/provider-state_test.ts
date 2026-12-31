@@ -13,7 +13,9 @@ import type {
 } from '../providers/provider.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
 import { BaseSession } from './base-session.ts'
+import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 import { EphemeralSession } from './ephemeral-session.ts'
+import { managedSessionWorkdirRef } from './locality.ts'
 import { channelMessageInput } from './input.ts'
 import {
   SessionManager,
@@ -114,7 +116,7 @@ function historyManager(
     bus: new Bus(),
     tools: new Tools(workspace),
     handoffManager: { shouldHandoff: () => false },
-    context: { buildSystemPrompt: async () => 'Synthetic system prompt' },
+    context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'Synthetic system prompt', sections: [] }) },
     agentTypes: {
       resolve: () => ({
         name: 'fixture',
@@ -133,6 +135,15 @@ class AppendSession extends BaseSession {
   }
 }
 
+function replayRole(message: { role?: unknown; name?: unknown }) {
+  if (message.name !== 'runtime-context') return message.role
+  const event = message as ChatMessage
+  assert(isRuntimeContextEvent(event))
+  assert(Array.isArray(event.content) && event.content[0]?.type === 'text')
+  assert.match(event.content[0].text, /^<event type="runtime-context-working-context" /)
+  return 'runtime-context'
+}
+
 const stores = [
   ['JSONL', (directory: string): SessionStore => new JsonlSessionStore(directory)],
   ['SQLite', (directory: string): SessionStore => new SqliteSessionStore(directory)],
@@ -140,7 +151,7 @@ const stores = [
 
 for (const [name, createStore, providerName] of stores.flatMap(([name, createStore]) =>
   (['copilot', 'deepseek'] as const).map(provider => [name, createStore, provider] as const))) {
-  test(`${name}/${providerName}: Responses continuity survives the tool loop, persistence, and resumed context`, async () => {
+  test(`${name}/${providerName}: Responses continuity survives the tool loop, persistence, and resumed context`, async t => {
     await mkdir('.test-data', { recursive: true })
     const workspace = await mkdtemp(join(process.cwd(), '.test-data', 'provider-state-'))
     const directory = join(workspace, 'sessions')
@@ -222,20 +233,25 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
       store.close?.()
       store = createStore(directory)
       await store.init()
-      deepEqual(await store.getState(state.sessionId), state)
+      deepEqual({ channelSource: undefined, ...await store.getState(state.sessionId) }, { channelSource: undefined, ...state })
       const rawRecords = await Array.fromAsync(store.readSessionLog(physicalId))
       equal(rawRecords.filter(record => record.type === 'model_usage').length, 2)
       const records = rawRecords.filter(record => record.role || 'previous_physical_id' in record)
-      equal(records.length, 6)
+      const roles = ['assistant', 'runtime-context', 'user', 'assistant', 'tool', 'assistant']
+      const tool = roles.indexOf('tool')
+      const loggedTool = tool + 1 // segment header in the log, system prompt in the provider request
+      equal(records[0].previous_physical_id, 'test_continuity-2')
+      deepEqual(records.map(replayRole), [undefined, ...roles])
+      deepEqual(session.history.map(replayRole), ['system', ...roles])
       for (let index = 2; index < records.length; index++) {
         equal(session.history[index].timestamp, records[index].timestamp)
         assert(Number.isFinite(Date.parse(session.history[index].timestamp!)))
       }
-      deepEqual(records[3].provider_state, toolState)
-      deepEqual(records[3].tool_calls, [toolCall])
-      deepEqual(records[3].usage, usage)
-      equal(records[4].tool_call_id, toolCall.id)
-      deepEqual(records[5].provider_state, finalState)
+      deepEqual(records[loggedTool - 1].provider_state, toolState)
+      deepEqual(records[loggedTool - 1].tool_calls, [toolCall])
+      deepEqual(records[loggedTool - 1].usage, usage)
+      equal(records[loggedTool].tool_call_id, toolCall.id)
+      deepEqual(records[loggedTool + 1].provider_state, finalState)
       for (const record of records.filter((record) => record.role !== 'assistant')) {
         equal(Object.hasOwn(record, 'provider_state'), false)
       }
@@ -246,30 +262,30 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
       await manager.start()
       for (const query of [undefined, { shallow: true }, { physicalId }]) {
         const { messages } = await manager.getHistory(state.sessionId, query)
-        equal(messages.length, 5)
+        deepEqual(messages.map(replayRole), roles)
         for (let index = 0; index < messages.length; index++) {
           equal(messages[index].timestamp, records[index + 1].timestamp)
         }
         equal(messages[0].provider_state, undefined)
-        deepEqual(messages[2].provider_state, toolState)
-        deepEqual(messages[2].tool_calls, [toolCall])
-        deepEqual(messages[2].usage, usage)
-        equal(messages[3].tool_call_id, toolCall.id)
-        deepEqual(messages[4].provider_state, finalState)
+        deepEqual(messages[tool - 1].provider_state, toolState)
+        deepEqual(messages[tool - 1].tool_calls, [toolCall])
+        deepEqual(messages[tool - 1].usage, usage)
+        equal(messages[tool].tool_call_id, toolCall.id)
+        deepEqual(messages[tool + 1].provider_state, finalState)
       }
       await manager.dispatch(inbound('Continue after restart'), llm)
-      while (resumed.requests.length === 0 || manager.getActiveSession(state.sessionId)?.phase !== 'idle') {
-        await new Promise(resolve => setTimeout(resolve, 2))
-      }
-      equal(resumed.requests.length, 1)
+      await t.waitFor(() => {
+        equal(resumed.requests.length, 1)
+        equal(manager?.getActiveSession(state.sessionId)?.phase, 'idle')
+      }, { timeout: 5000 })
       const restoredContext = resumed.requests[0]
-      equal(restoredContext[0].role, 'system')
-      deepEqual(restoredContext[3].provider_state, toolState)
-      deepEqual(restoredContext[3].tool_calls, [toolCall])
-      equal(restoredContext[4].tool_call_id, toolCall.id)
-      deepEqual(restoredContext[5].provider_state, finalState)
+      deepEqual(restoredContext.map(replayRole), ['system', ...roles, 'user'])
+      deepEqual(restoredContext[loggedTool - 1].provider_state, toolState)
+      deepEqual(restoredContext[loggedTool - 1].tool_calls, [toolCall])
+      equal(restoredContext[loggedTool].tool_call_id, toolCall.id)
+      deepEqual(restoredContext[loggedTool + 1].provider_state, finalState)
       const updated = (await Array.fromAsync(store.readSessionLog(physicalId))).filter(record => record.role || 'previous_physical_id' in record)
-      equal(updated.length, 8)
+      deepEqual(updated.map(replayRole), [undefined, ...roles, 'user', 'assistant'])
       equal(Object.hasOwn(updated.at(-1)!, 'provider_state'), false)
       equal((await store.getState(state.sessionId))?.segmentIndex, 3)
     } finally {
@@ -321,9 +337,11 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
         { role: 'assistant', content: 'Legacy reply' },
       )
       const records = await Array.fromAsync(store.readSessionLog(physicalId))
-      deepEqual(records[3].provider_state, continuation)
-      for (const index of [1, 2, 4, 5]) {
-        equal(Object.hasOwn(records[index], 'provider_state'), false)
+      deepEqual(records.map(replayRole), [undefined, 'runtime-context', 'system', 'user', 'assistant', 'tool', 'assistant'])
+      const toolIndex = records.findIndex(record => record.role === 'tool')
+      deepEqual(records[toolIndex - 1].provider_state, continuation)
+      for (const [index, record] of records.entries()) {
+        if (index !== toolIndex - 1) equal(Object.hasOwn(record, 'provider_state'), false)
       }
 
       // External/old logs must not promote non-assistant metadata into context.
@@ -344,7 +362,7 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
         segmentIndex: 0,
         lastActivityAt: timestamp,
         lastKnownTokens: 0,
-        parent: { id: state.sessionId, physicalId, index: 4 },
+        parent: { id: state.sessionId, physicalId, index: toolIndex },
         workspaceRoot: state.sessionId,
       }
       await store.saveState(childState.sessionId, childState)
@@ -356,9 +374,13 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
       store.close?.()
       store = createStore(join(workspace, 'sessions'))
       await store.init()
+      deepEqual({ channelSource: undefined, ...await store.getState(childState.sessionId) }, { channelSource: undefined, ...childState })
       manager = historyManager(workspace, store, provider)
       await manager.start()
       const parent = await manager.getHistory(state.sessionId)
+      deepEqual(parent.messages.map(replayRole), [
+        'runtime-context', 'system', 'user', 'assistant', 'tool', 'assistant', 'system', 'user', 'tool',
+      ])
       const assistants = parent.messages.filter((message) => message.role === 'assistant')
       deepEqual(assistants[0].provider_state, continuation)
       equal(assistants[1].provider_state, undefined)
@@ -366,12 +388,12 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
         equal(message.provider_state, undefined)
       }
       const child = await manager.getHistory(childState.sessionId)
-      deepEqual(child.messages.map((message) => message.role), [
-        'system', 'user', 'assistant', 'tool', 'user',
+      deepEqual(child.messages.map(replayRole), [
+        'runtime-context', 'system', 'user', 'assistant', 'tool', 'user',
       ])
-      deepEqual(child.messages[2].provider_state, continuation)
-      deepEqual(child.messages[2].tool_calls, [toolCall])
-      equal(child.messages[3].tool_call_id, toolCall.id)
+      deepEqual(child.messages[toolIndex - 2].provider_state, continuation)
+      deepEqual(child.messages[toolIndex - 2].tool_calls, [toolCall])
+      equal(child.messages[toolIndex - 1].tool_call_id, toolCall.id)
       const truncated = await manager.getHistory(childState.sessionId, { maxMessages: 3 })
       deepEqual(truncated.messages[0].provider_state, continuation)
       equal(truncated.messages[1].tool_call_id, toolCall.id)
@@ -380,7 +402,14 @@ for (const [name, createStore, providerName] of stores.flatMap(([name, createSto
       const shallow = await manager.getHistory(childState.sessionId, { shallow: true })
       equal(shallow.messages.length, 1)
       equal(shallow.messages[0].provider_state, undefined)
-      deepEqual(await store.getState(childState.sessionId), childState)
+      // Startup migrates the legacy state and recovers the unfinished fork input.
+      const recovered = await store.getState(childState.sessionId)
+      assert(recovered?.recovery?.id)
+      deepEqual({ channelSource: undefined, ...recovered }, {
+        channelSource: undefined, ...childState, parentSessionId: null, automationVersion: 1,
+        workdir: managedSessionWorkdirRef(state.sessionId), executionStatus: 'cancelled',
+        recovery: { id: recovered.recovery.id, reason: 'interrupted', pendingToolCalls: 0, userInvolved: false },
+      })
     } finally {
       await manager?.stop()
       store.close?.()
