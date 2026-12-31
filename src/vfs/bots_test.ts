@@ -50,8 +50,6 @@ function fixture(workspace: string) {
   const context = { projectId: 'p', channel: 'web', sessionId: 'web:owner', admin: true, inputSource: 'user',
     signal: new AbortController().signal, tools: { executionMode: 'session' } } as ExecutionContext
   const read = new ReadTool(workspace, vfs), search = new SearchTool(workspace, undefined, vfs, false)
-  assert.match(String(handler.read('authoring', context)), /BOT.md is the sole BOT listener/)
-  assert.match(String(handler.read('authoring', context)), /skills: \[\{name, content\}\]/)
   const get = async (path: string) => JSON.parse(String(await read.execute({ path: `v:bots/${path}` }, context)))
   const deploy = async (id: string, files = botFiles()) => {
     files = { ...files, 'BOT.md': files['BOT.md']!.replace('id: demo', `id: ${id}`) }
@@ -59,6 +57,17 @@ function fixture(workspace: string) {
   }
   return { workspace, store, bot, channels, bus, deployments, directory, states, handler, vfs, context, read, search, get, deploy, assertSession }
 }
+
+test('Bot authoring guide separates BOT identity from bindings and inline skills', async () => {
+  await withTempWorkspace(async workspace => {
+    const { handler, context, bus } = fixture(workspace)
+    try {
+      const guide = String(await handler.read('authoring', context))
+      assert.match(guide, /BOT\.md[^\n]*BOT identity/)
+      assert.match(guide, /bot\.json[^\n]*bindings[^\n]*skills \(\[\{name, content\}\]\)/)
+    } finally { bus.stopAll() }
+  })
+})
 
 function tree(root: string): unknown {
   return readdirSync(root).sort().map(name => {

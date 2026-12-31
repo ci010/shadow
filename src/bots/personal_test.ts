@@ -13,6 +13,8 @@ import { BotInstanceStore } from '../channels/bot-store.ts'
 import { channelSessionId, deriveSessionId } from '../bus/events.ts'
 import { channelInputFixture } from '../testing/channel-input.ts'
 import { Bus } from '../bus/bus.ts'
+import type { InputRequest } from '../sessions/input-request.ts'
+import { physicalSessionId } from '../sessions/session-identity.ts'
 import { SessionManager } from '../sessions/session-manager.ts'
 import { JsonlSessionStore } from '../sessions/session-store-jsonl.ts'
 import { AgentTypesManager } from '../agent/types/manager.ts'
@@ -21,7 +23,7 @@ import { IdentityManager } from '../agent/identity.ts'
 import { EventService } from '../events/service.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { HandoffManager } from '../sessions/handoff/manager.ts'
-import { Tools } from '../tools/registry.ts'
+import { SessionTools, Tools } from '../tools/registry.ts'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import type { ConversationPolicies } from './conversation-policy.ts'
 import type { LLMProvider } from '../providers/provider.ts'
@@ -109,17 +111,23 @@ test('personal deployment uses real normal SessionManager prompt/tools, exact in
       const output = outbound.find(message => message.event === 'response' && message.done && message.content === 'done')
       assert.ok(output, 'actual normal SessionManager must emit a stamped Personal response')
       assert.doesNotThrow(() => assertPersonalOutput(output))
-      await (sessions as any).notifyInput({ sessionId: id, id: 'synthetic-input', recipient: { kind: 'user' }, question: 'Synthetic question' }, {})
-      assert.doesNotThrow(() => assertPersonalOutput(outbound.at(-1)!))
-      await (sessions as any).notifyYieldUser({ sessionId: id, id: 'synthetic-decision', question: 'Synthetic decision', options: ['A', 'B'], defaultOption: 'A' })
+      const physicalId = physicalSessionId(sessions.getSessionState(id)!)
+      const request: InputRequest = {
+        kind: 'input', sessionId: id, id: 'synthetic-input', recipient: { kind: 'user', sessionId: id },
+        question: 'Synthetic question', origin: { physicalId }, createdAt: new Date().toISOString(), deadline: null,
+      }
+      const notificationContext = { ...message, admin: false, sessionId: id, physicalSessionId: physicalId,
+        tools: new SessionTools(tools, workspace), signal: new AbortController().signal }
+      await sessions['notifyInput'](request, notificationContext)
       const notification = outbound.at(-1)!
+      assert.match(notification.content, /^Synthetic question\nOpen the conversation in authenticated Web to answer\./)
       assert.doesNotThrow(() => assertPersonalOutput(notification))
       execution = { enabled: false, generation: '1' }
       assert.throws(() => assertPersonalOutput(output), /paused/)
       execution = { enabled: true, generation: '2' }
       assert.throws(() => assertPersonalOutput(output), /execution changed/, 'queued response keeps the original turn generation after ABA')
       assert.throws(() => assertPersonalOutput(notification), /execution changed/)
-      await assert.rejects((sessions as any).notifyInput({ sessionId: id, id: 'stale-input', recipient: { kind: 'user' }, question: 'Stale question' }, {}), /execution changed/)
+      await assert.rejects(sessions['notifyInput']({ ...request, id: 'stale-input', question: 'Stale question' }, notificationContext), /execution changed/)
       const second = Promise.withResolvers<void>()
       bus.on('session.turn.finished', () => second.resolve())
       await inputs.receive({ ...message, messageId: 'second' })

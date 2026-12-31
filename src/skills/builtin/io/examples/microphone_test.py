@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import struct
 import unittest
+from unittest.mock import patch
 import uuid
 import wave
 
@@ -72,7 +73,11 @@ class ExampleTests(unittest.IsolatedAsyncioTestCase):
         socket = Socket([OPEN, packet(1, {"type": "start"}), packet(2, pcm()),
                          packet(3, {"type": "ui", "id": "threshold", "value": 0.8}),
                          packet(4, {"type": "end"})], self.output)
-        await microphone.MicrophoneSession(self.output).handle(socket)
+        # The monotonic clock may start near zero. Place this PCM packet after
+        # the UI throttle interval without changing asyncio's own clock.
+        with patch.object(microphone, "time") as clock:
+            clock.monotonic.return_value = 1.0
+            await microphone.MicrophoneSession(self.output).handle(socket)
         self.assertEqual(socket.sent[0], {"type": "ready"})
         self.assertEqual([x["sequence"] for x in socket.sent if x["type"] == "ack"], [1, 2, 3, 4])
         controls = [x for x in socket.sent if x["type"] == "ui"]

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { Bus } from '../bus/bus.ts'
 import type { OutboundMessage } from '../bus/events.ts'
+import { ContextBuilder } from '../agent/context/builder.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
 import type { LLMProvider, LLMResponse } from '../providers/provider.ts'
 import { Tools } from '../tools/registry.ts'
@@ -31,10 +32,12 @@ function fixture(workspace: string, store: SessionStore, respond: LLMProvider['c
   let explicitSends = 0
   tools.register({ name: 'explicit_send', description: 'Synthetic explicit approved send; receipt only, not a platform integration.',
     parameters: { type: 'object', properties: {}, additionalProperties: false }, execute: async () => { explicitSends++; return 'Explicit send receipt.' } })
-  const sessions = new SessionManager({ workspace, store, provider, bus, tools,
+  const context = new ContextBuilder(workspace)
+  context.register({ name: 'role', getPromptSection: async () => 'Synthetic output boundary fixture.' })
+  const sessions = new SessionManager({ workspace, store, provider, bus, tools, context,
     agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }), allNames: () => ['general'] } as unknown as AgentTypesManager,
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
-    context: { buildSystemPrompt: async () => 'Synthetic output boundary fixture.' }, getLlmRuntimeConfig: () => llm,
+    getLlmRuntimeConfig: () => llm,
   } as unknown as SessionManagerDeps)
   // Use a real durable Session with a group reply address, without mocking its LLM/tool loop.
   const id = 'qq:group:fixture'

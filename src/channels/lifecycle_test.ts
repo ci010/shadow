@@ -13,6 +13,7 @@ import { ConfigSchema } from '../config/schema.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { BotInstanceStore } from './bot-store.ts'
 import { ChannelManager } from './manager.ts'
+import type { DiscordIntegration } from './integration.ts'
 import { deriveSessionId } from '../bus/events.ts'
 import { createProjectScope, getProjectScope } from '../projects/scope.ts'
 
@@ -32,19 +33,22 @@ class FakeSocket {
   disconnected() { this.readyState = 3; this.onclose?.({ code: 1006, reason: 'synthetic-secret' } as CloseEvent) }
 }
 
-function sockets(t: TestContext) {
+function sockets(t: TestContext, gateway?: () => Promise<Response>) {
   const created: FakeSocket[] = []
-  t.mock.method(globalThis, 'WebSocket', function (url: string) {
+  function openSocket(url: string) {
     const socket = new FakeSocket(url)
     created.push(socket)
     return socket
-  })
+  }
+  t.mock.method(globalThis, 'WebSocket', openSocket)
+  // Discord uses undici, including instances constructed internally by ChannelManager.
+  t.mock.method(DiscordChannel.prototype as unknown as { openSocket: typeof openSocket }, 'openSocket', openSocket)
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = new URL(input instanceof Request ? input.url : input)
     if (url.hostname === 'bots.qq.com') {
       return Response.json({ access_token: 'synthetic-access-token', expires_in: 7200 })
     }
-    return Response.json({ url: 'wss://synthetic.invalid' })
+    return gateway ? gateway() : Response.json({ url: 'wss://synthetic.invalid' })
   })
   return created
 }
@@ -120,6 +124,7 @@ for (const id of ['qq', 'discord'] as const) {
     const channel = create()
     const states: ChannelState[] = []
     channel.setStatusListener((state) => states.push(state))
+    t.after(() => channel.stop())
     await channel.start(new Hono())
     const ws = created[0]
     ws.open()
@@ -142,13 +147,16 @@ for (const id of ['qq', 'discord'] as const) {
   })
 
   test(`${id} a gateway fetch completing after stop never creates a socket`, async (t) => {
-    const created = sockets(t)
     const response = Promise.withResolvers<Response>()
-    t.mock.method(globalThis, 'fetch', () => response.promise)
+    const gateway = t.mock.fn(() => response.promise)
+    const created = sockets(t, gateway)
     const channel = create()
+    t.after(() => channel.stop())
     const start = channel.start(new Hono())
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(gateway.mock.callCount(), 1)
     await channel.stop()
-    response.resolve(Response.json({ url: 'wss://synthetic.invalid', access_token: 'synthetic-token', expires_in: 7200 }))
+    response.resolve(Response.json({ url: 'wss://synthetic.invalid' }))
     await start
     assert.equal(created.length, 0)
   })
@@ -184,6 +192,7 @@ for (const id of ['qq', 'discord'] as const) {
     const created = sockets(t)
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
     const channel = create()
+    t.after(() => channel.stop())
     let state: ChannelState | undefined
     channel.setStatusListener((value) => { state = value })
     await channel.start(new Hono())
@@ -192,13 +201,13 @@ for (const id of ['qq', 'discord'] as const) {
     t.mock.timers.tick(60_000)
     await Promise.resolve()
     assert.equal(created.length, 1)
-    await channel.stop()
   })
 
   test(`${id} missing heartbeat acknowledgements invalidate a previously ready connection`, async (t) => {
     const created = sockets(t)
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
     const channel = create()
+    t.after(() => channel.stop())
     let state: ChannelState | undefined
     channel.setStatusListener((value) => { state = value })
     await channel.start(new Hono())
@@ -213,7 +222,6 @@ for (const id of ['qq', 'discord'] as const) {
     t.mock.timers.tick(1000)
     assert.equal(state, 'disconnected')
     assert.equal(created[0].closed, true)
-    await channel.stop()
   })
 }
 
@@ -224,24 +232,42 @@ test('Discord READY uses the actual bot user identity to refuse cross-org duplic
   const managers: ChannelManager[] = []
   const received: string[] = []
   t.after(async () => {
-    await Promise.all(managers.map(manager => manager.stopAll()))
-    rmSync(root, { recursive: true, force: true })
+    try {
+      await Promise.all(managers.map(manager => manager.stopAll()))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
+  // Give both projects the same eligible DM and admission policy so only the
+  // READY identity claim distinguishes which manager can deliver the message.
+  const botUserId = '900'
+  const location = { id: '401', type: 1, recipientId: '500' }
+  t.mock.method(DiscordChannel.prototype, 'inspectReceipt', async () => ({ botUserId, canView: true, location }))
   for (const projectId of ['A', 'B']) {
     const store = new BotInstanceStore({ projectId, path: join(root, projectId, 'bots.json') })
     store.create('discord', 'Discord', { token: `synthetic-rotated-token-${projectId}`, enabled: true })
-    const sessions: Pick<SessionManager, 'getSessionState'> = { getSessionState: () => null }
+    const sessions = {
+      getSessionState: () => null,
+      recordPassiveChannel: async () => ({ disposition: 'recorded' }),
+    }
+    const discordIntegration = {
+      snapshotInputAssignment: () => () => ({ assigned: true, assertCurrent() {} }),
+      observationScopes: () => [],
+      prepareIngress: async () => ({ botUserId, location, admissionId: `synthetic-${projectId}` }),
+      discardAdmission() {},
+      invalidateBot() {},
+    } as unknown as DiscordIntegration
     const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace: join(root, projectId) } }),
-      new Bus(), sessions as SessionManager, async message => {
+      new Bus(), sessions as unknown as SessionManager, async message => {
         received.push(message.channelAddress!.projectId)
         return { status: 'accepted', sessionId: deriveSessionId(message), inputId: message.messageId }
-      }, { projectId, instanceStore: store })
+      }, { projectId, instanceStore: store, discordIntegration, routeInputPolicy: (_message, run) => run({ platform: 'discord' }) })
     managers.push(manager)
     await manager.init()
     await manager.startAll(new Hono())
   }
   for (const socket of created) socket.message({
-    op: 0, t: 'READY', d: { session_id: 'same-session', user: { id: 'same-actual-bot', bot: true } },
+    op: 0, t: 'READY', d: { session_id: 'same-session', user: { id: botUserId, bot: true } },
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(managers[0].botStatuses()[0].state, 'connected')
@@ -249,7 +275,7 @@ test('Discord READY uses the actual bot user identity to refuse cross-org duplic
   assert.equal(managers[1].botStatuses()[0].message, 'bot_identity_already_bound')
   assert.equal(created[1].closed, true)
   for (const socket of created) socket.message({
-    op: 0, t: 'MESSAGE_CREATE', d: { id: 'same-message', channel_id: 'same-chat', author: { id: 'alice' }, content: 'Hello' },
+    op: 0, t: 'MESSAGE_CREATE', d: { id: '601', channel_id: location.id, author: { id: location.recipientId }, content: 'Hello' },
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(received, ['A'])
@@ -275,6 +301,7 @@ test('QQ replacement connection retains receiver routing and rejects old subscri
     d: { id, author: { user_openid: 'sender' }, content: 'hello' },
   })
   const first = create()
+  t.after(() => first.stop())
   await first.start(app)
   created[0].message(message('before'))
   await new Promise((resolve) => setImmediate(resolve))
@@ -326,6 +353,7 @@ test('Feishu hot setup keeps one proxy route and disconnects old transport with 
     },
   })
   const first = create()
+  t.after(() => first.stop())
   first.setReceiver(receive)
   const firstStates: ChannelState[] = []
   first.setStatusListener((state) => firstStates.push(state))
@@ -340,6 +368,7 @@ test('Feishu hot setup keeps one proxy route and disconnects old transport with 
   assert.equal(transports[0].stops, 1)
   assert.equal((await app.request('/feishu/open-apis/example')).status, 503)
   const second = create()
+  t.after(() => second.stop())
   second.setReceiver(receive)
   await second.start(app)
   transports[0].states('error')
@@ -350,7 +379,6 @@ test('Feishu hot setup keeps one proxy route and disconnects old transport with 
   assert.equal(firstStates.at(-1), 'disconnected')
   assert.equal(app.routes.length, routeCount)
   assert.equal((await app.request('/feishu/open-apis/example')).status, 200)
-  await second.stop()
 })
 
 test('Feishu startup and proxy failures do not return or log raw SDK errors', async (t) => {
@@ -361,11 +389,11 @@ test('Feishu startup and proxy failures do not return or log raw SDK errors', as
     appId: 'app', appSecret: 'synthetic-secret',
     transportFactory: () => ({ start() {}, async stop() {} }),
   })
+  t.after(() => channel.stop())
   const app = new Hono()
   await channel.start(app)
   const response = await app.request('/feishu/open-apis/example')
   assert.equal(response.status, 502)
   assert.doesNotMatch(await response.text(), /synthetic-secret/)
   assert.doesNotMatch(JSON.stringify(log), /synthetic-secret/)
-  await channel.stop()
 })

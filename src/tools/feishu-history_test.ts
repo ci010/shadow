@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Hono } from 'hono'
+import { BotDeployments } from '../bots/deployments.ts'
+import { DirectoryBots } from '../bots/runtime.ts'
 import { Bus } from '../bus/bus.ts'
+import { channelInputFixture } from '../testing/channel-input.ts'
 import { channelSessionId, deriveSessionId, type InboundMessage } from '../bus/events.ts'
 import { BotInstanceStore } from '../channels/bot-store.ts'
 import { FeishuChannel } from '../channels/feishu.ts'
@@ -34,10 +37,19 @@ async function fixture(t: TestContext, topic = false, direct = false) {
   await mkdir(base, { recursive: true })
   const workspace = await mkdtemp(join(base, 'feishu-history-'))
   const bus = new Bus()
-  const store = new BotInstanceStore({ projectId: 'A', path: join(workspace, 'bots.json') })
+  const projectId = 'A'
+  const store = new BotInstanceStore({ projectId, path: join(workspace, 'connections.json') })
   const bots = [0, 1].map(index => store.create('feishu', `Feishu ${index}`, {
-    enabled: true, appId: `fixture-app-${index}`, appSecret: 'fixture-secret', allowFrom: ['ou_actor'],
+    enabled: true, appId: `fixture-app-${index}`, appSecret: 'fixture-secret',
   }))
+  const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
+  const subscription = { platform: 'feishu', botInstanceId: bots[0].id, conversationId: topic ? 'om_root' : 'oc_chat' }
+  const frozen = deployments.freeze({
+    'BOT.md': '---\nid: history\nconfig: bot.json\n---\nHistory fixture',
+    'bot.json': JSON.stringify({ tools: [], subscriptions: [subscription], bindings: [{ ...subscription, allowFrom: ['ou_actor'] }] }),
+  })
+  await deployments.deploy({ id: 'history', source: { folderId: 'fixture', directory: '' }, ...frozen })
+  const directory = new DirectoryBots(deployments)
   const states: Record<string, SessionState> = {}
   const address = (conversationId: string, bot = bots[0]) => ({
     projectId: 'A', botInstanceId: bot.id, platform: 'feishu', conversationId,
@@ -77,24 +89,37 @@ async function fixture(t: TestContext, topic = false, direct = false) {
   const events = new Map<string, (event: Record<string, unknown>) => void>()
   const channels = new Map<string, FeishuChannel>()
   let nextReceipt = Promise.withResolvers<InboundMessage>()
-  const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, {} as SessionManager, async inbound => {
+  const sessions = {
+    getSessionState: (id: string) => states[id] ?? null,
+    recordPassiveChannel: async () => ({ status: 'accepted', disposition: 'recorded' }),
+    retireIdleConversationContexts: async () => {},
+  } as unknown as SessionManager
+  const inputs = channelInputFixture({ projectId, bots: store, directory, receive: async inbound => {
     nextReceipt.resolve(inbound)
     return { status: 'accepted', sessionId: deriveSessionId(inbound), inputId: inbound.messageId }
-  }, { projectId: 'A', instanceStore: store, factory: (_name, config, bot) => {
-    assert.ok(bot)
-    const options = config.channels.feishu
-    assert.ok(options?.appId && options.appSecret)
-    const channel = new FeishuChannel(bus, {
-      ...options, appId: options.appId, appSecret: options.appSecret, workspace,
-      sessionManager: { getSessionState: id => states[id] ?? null },
-      transportFactory: (_options, event, status) => {
-        events.set(bot.id, event)
-        return { start: () => status('running'), stop: async () => {} }
-      },
-    })
-    channels.set(bot.id, channel)
-    return channel
   } })
+  const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, sessions, inputs.receive, {
+    projectId, instanceStore: store, routeInputPolicy: inputs.policy, serviceAssigned: directory.serviceAssigned,
+    serviceGeneration: address => {
+      const policy = directory.resolve(address)
+      return policy?.binding.enabled ? policy.generation ?? policy.revision : undefined
+    },
+    factory: (_name, config, bot) => {
+      assert.ok(bot)
+      const options = config.channels.feishu
+      assert.ok(options?.appId && options.appSecret)
+      const channel = new FeishuChannel(bus, {
+        ...options, appId: options.appId, appSecret: options.appSecret, workspace,
+        sessionManager: sessions,
+        transportFactory: (_options, event, status) => {
+          events.set(bot.id, event)
+          return { start: () => status('running'), stop: async () => {} }
+        },
+      })
+      channels.set(bot.id, channel)
+      return channel
+    },
+  })
   t.after(async () => { await manager.stopAll(); await rm(workspace, { recursive: true, force: true }) })
   await manager.init()
   await manager.startAll(new Hono())
@@ -274,7 +299,15 @@ test('Feishu scope failures and API errors stay sanitized failures rather than e
   }
 })
 
-test('read cancellation does not wait for shared token acquisition, and disconnect aborts the credential request', async t => {
+async function waitForRequest(entered: Promise<void>, request: Promise<unknown>) {
+  const timeout = Promise.withResolvers<never>()
+  const timer = setTimeout(() => timeout.reject(new Error('Expected Feishu request did not start')), 3000)
+  try {
+    await Promise.race([entered, timeout.promise, request.then(() => assert.fail('Finished before expected Feishu request'))])
+  } finally { clearTimeout(timer) }
+}
+
+test('read cancellation does not wait for shared token acquisition, and disconnect aborts the credential request', { timeout: 5000 }, async t => {
   const response = Promise.withResolvers<Response>()
   const entered = Promise.withResolvers<void>()
   let signal: AbortSignal | null | undefined
@@ -289,27 +322,33 @@ test('read cancellation does not wait for shared token acquisition, and disconne
   const invocation = new AbortController()
   const client = new Client({ appId: 'fixture', appSecret: 'fixture-secret', signal: connection.signal })
   const pending = client.im.message.get({ path: { message_id: 'om_source' }, signal: invocation.signal })
-  const rejected = assert.rejects(pending, /cancelled/)
-  await entered.promise
-  invocation.abort(new Error('cancelled'))
-  await rejected
-  assert.equal(calls, 1)
-  connection.abort()
-  assert.equal(signal?.aborted, true)
-  response.resolve(Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 }))
+  try {
+    await waitForRequest(entered.promise, pending)
+    invocation.abort(new Error('cancelled'))
+    await assert.rejects(pending, /cancelled/)
+    assert.equal(calls, 1)
+    connection.abort()
+    assert.equal(signal?.aborted, true)
+  } finally {
+    invocation.abort()
+    connection.abort()
+    response.resolve(Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 }))
+  }
   await new Promise<void>(resolve => setImmediate(resolve))
   assert.equal(calls, 1)
 })
 
 for (const action of ['cancel', 'replace', 'stop'] as const) {
-  test(`Feishu ${action} rejects a late native history response and preserves exact bot ownership`, async t => {
+  test(`Feishu ${action} rejects a late native history response and preserves exact bot ownership`, { timeout: 5000 }, async t => {
     const f = await fixture(t, true)
     const original = globalThis.fetch
     const entered = Promise.withResolvers<void>()
     const response = Promise.withResolvers<Response>()
     let signal: AbortSignal | null | undefined
+    const historyTokens: (string | null)[] = []
     t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
       if (new URL(String(input)).pathname.endsWith('/messages')) {
+        historyTokens.push(new Headers(init?.headers).get('Authorization'))
         signal = init?.signal
         entered.resolve()
         return response.promise
@@ -318,14 +357,20 @@ for (const action of ['cancel', 'replace', 'stop'] as const) {
     })
     const controller = new AbortController()
     const pending = f.historyTool.execute({}, { ...f.context, signal: controller.signal })
-    const rejected = assert.rejects(pending, /abort|connection|unavailable/i)
-    await entered.promise
-    if (action === 'cancel') controller.abort()
-    else if (action === 'replace') await f.manager.updateBot(f.bots[0].id, { config: { enabled: false } })
-    else await f.manager.stopAll()
-    assert.equal(signal?.aborted, true)
-    response.resolve(Response.json({ code: 0, data: { items: [message('om_old', 'omt_bound')], has_more: false } }))
-    await rejected
-    assert.ok(f.calls.filter(call => call.url.pathname.includes('/messages/')).every(call => call.token === 'Bearer token-fixture-app-0'))
+    try {
+      await waitForRequest(entered.promise, pending)
+      if (action === 'cancel') controller.abort()
+      else if (action === 'replace') await f.manager.updateBot(f.bots[0].id, { config: { enabled: false } })
+      else await f.manager.stopAll()
+      assert.equal(signal?.aborted, true)
+    } finally {
+      if (!signal?.aborted) controller.abort()
+      response.resolve(Response.json({ code: 0, data: { items: [message('om_old', 'omt_bound')], has_more: false } }))
+    }
+    await assert.rejects(pending, /abort|connection|unavailable/i)
+    assert.deepEqual(historyTokens, ['Bearer token-fixture-app-0'])
+    const lookups = f.calls.filter(call => call.url.pathname.includes('/messages/'))
+    assert.ok(lookups.length > 0)
+    for (const call of lookups) assert.equal(call.token, 'Bearer token-fixture-app-0')
   })
 }

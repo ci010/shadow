@@ -468,12 +468,17 @@ test('folder/session routes share validated read-only Git access and remote rout
   assert.equal((await guarded.request(`/api/folders/${folder.id}/files`)).status, 401)
   assert.equal((await guarded.request(`/api/folders/${folder.id}/git/status`)).status, 401)
   assert.equal((await guarded.request(`/api/folders/${folder.id}/git/diff?path=file.txt`)).status, 401)
-  sessionsApiPlugin({
-    workspace, getSessionState: (sessionId: string) => ({
-      sessionId, workdir: { version: 1, nodeId: sessionId === 'remote' ? 'child' : 'local', capabilityId: 'workdir' },
+  const checked: string[] = []
+  const sessions: Pick<SessionManager, 'workspace' | 'assertHistoricalFolderAccess' | 'readSessionState' | 'workdirLookup'> = {
+    workspace,
+    async assertHistoricalFolderAccess(id) { checked.push(id) },
+    readSessionState: async sessionId => ({
+      sessionId, segmentIndex: 0,
+      workdir: { version: 2, nodeId: sessionId === 'remote' ? 'child' : 'local', workdirId: 'workdir' },
     }),
-    workdirLookup: () => ({ node: 'online', resource: { kind: 'directory', online: true, path: folders } }),
-  } as unknown as SessionManager)(app)
+    workdirLookup: () => ({ node: 'online', workdir: { online: true, path: folders } }),
+  }
+  sessionsApiPlugin(sessions as SessionManager)(app)
   for (const base of [`/api/folders/${folder.id}`, '/api/sessions/local']) {
     assert.equal((await app.request(`${base}/git/status`)).status, 200)
     const diff = await app.request(`${base}/git/diff?path=file.txt&cwd=untrusted`)
@@ -486,6 +491,7 @@ test('folder/session routes share validated read-only Git access and remote rout
   assert.deepEqual(await (await app.request('/api/sessions/remote/git/status')).json(),
     { available: false, reason: 'remote_unsupported', entries: [] })
   assert.equal((await app.request('/api/sessions/remote/git/diff?path=file.txt')).status, 501)
+  assert.deepEqual(checked, ['local', 'local', 'local', 'remote', 'remote'])
   const aborted = new AbortController()
   aborted.abort()
   await assert.rejects(localGitStatus(folders, aborted.signal), (error: any) => error.code === 'request_cancelled')

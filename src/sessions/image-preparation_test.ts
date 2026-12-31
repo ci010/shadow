@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { Bus } from '../bus/bus.ts'
 import { channelSessionId } from '../bus/events.ts'
 import type { ChatMessage, ContentPart, LLMProvider, LLMResponse } from '../providers/provider.ts'
+import { ContextBuilder } from '../agent/context/builder.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
 import { Tools } from '../tools/registry.ts'
 import { transientToolResult } from '../tools/tool.ts'
@@ -14,7 +15,7 @@ import { SessionManager, type SessionManagerDeps } from './session-manager.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import type { SessionStore } from './session-store.ts'
-import type { SessionMessageInput } from './input.ts'
+import { channelMessageInput, type SessionMessageInput } from './input.ts'
 import { physicalSessionId } from './session-identity.ts'
 
 // A valid, large, highly compressible RGBA PNG; no external images or user data.
@@ -46,7 +47,8 @@ const input = (media: string[] = [], policy: SessionMessageInput['policy'] = 'qu
 })
 const done: LLMResponse = { content: 'Done', toolCalls: [] }
 
-function fixture(workspace: string, store: SessionStore, respond: (messages: ChatMessage[]) => LLMResponse) {
+function fixture(workspace: string, store: SessionStore, respond: (messages: ChatMessage[]) => LLMResponse,
+  conversationPolicies?: SessionManagerDeps['conversationPolicies']) {
   const bus = new Bus()
   const requests: ChatMessage[][] = []
   const provider: LLMProvider = {
@@ -58,11 +60,12 @@ function fixture(workspace: string, store: SessionStore, respond: (messages: Cha
     execute: async () => ({ content: [image()] }) })
   tools.register({ name: 'transient_fixture', description: 'Synthetic transient image', parameters: { type: 'object', properties: {} },
     execute: async () => transientToolResult([image()], 'Durable image summary') })
-  const sessions = new SessionManager({ workspace, store, provider, bus, tools,
+  const context = new ContextBuilder(workspace)
+  context.register({ name: 'role', getPromptSection: async () => 'Synthetic image regression fixture' })
+  const sessions = new SessionManager({ workspace, store, provider, bus, tools, context, conversationPolicies, projectId: 'default',
     agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }),
       allNames: () => ['general'] } as unknown as AgentTypesManager,
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
-    context: { buildSystemPrompt: async () => 'Synthetic image regression fixture' },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
   } as unknown as SessionManagerDeps)
   async function turn(id: string, value: SessionMessageInput) {
@@ -147,27 +150,77 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
     })
   })
 
+  test(`${Store.name}: ordinary silent input persists WebP without inference and reload uses the same URL`, { timeout: 30000 }, async t => {
+    await withTempWorkspace(async workspace => {
+      const store = new Store(join(workspace, 'sessions'))
+      const id = 'qq:images'
+      const f = fixture(workspace, store, () => done)
+      try {
+        await store.init()
+        await f.sessions.start()
+        await f.sessions.deliver(id, input([png], 'silent', 'qq'))
+        await t.waitFor(() => {
+          const session = f.sessions.getActiveSession(id)
+          assert.ok(session)
+          assert.equal(urls(session.history).length, 1)
+          assert.equal(session.phase, 'idle')
+        }, { timeout: 5000 })
+        assert.equal(f.requests.length, 0)
+        await f.sessions.stop()
+        const saved = urls((await f.sessions.getHistory(id)).messages)
+        assert.equal(saved.length, 1)
+        assert.match(saved[0], /^data:image\/webp;base64,/)
+        const reloaded = fixture(workspace, store, () => done)
+        try {
+          await reloaded.sessions.start()
+          await reloaded.turn(id, input([], 'queue', 'qq'))
+          assert.deepEqual(urls(reloaded.requests[0]), saved)
+        } finally { await reloaded.sessions.stop() }
+      } finally { await f.sessions.stop(); store.close() }
+    })
+  })
+
   test(`${Store.name}: silent channel archive prepares image without inference and reload uses identical URL`, { timeout: 30000 }, async () => {
     await withTempWorkspace(async workspace => {
       const store: SessionStore = new Store(join(workspace, 'sessions')); await store.init()
-      const address = { projectId: 'default', botInstanceId: 'fixture', platform: 'web', conversationId: 'images' }
+      const address = { projectId: 'default', botInstanceId: 'fixture', platform: 'qq', conversationId: 'group:images' } as const
       const id = channelSessionId(address)
-      const f = fixture(workspace, store, () => done)
+      const policies: NonNullable<SessionManagerDeps['conversationPolicies']> = {
+        managed: () => false, resolve: () => undefined,
+        personal: sessionId => sessionId === id ? { agent: 'general', prompt: 'Synthetic image inbox' } : undefined,
+        authorize(sessionId, value) {
+          assert.equal(sessionId, id)
+          assert.equal(value.source.kind, 'user')
+          assert.deepEqual(value.source.sender.channelAddress, address)
+        },
+        tools: () => assert.fail('Unexpected service tools'), prompt: () => assert.fail('Unexpected service prompt'),
+      }
+      const message = { channel: address.platform, chatId: address.conversationId, channelAddress: address,
+        senderId: 'fixture', isGroup: true, timestamp: new Date().toISOString(), content: 'Synthetic image input',
+        channelInputGuard: () => assert.equal(channelSessionId(address), id) }
+      const source = { version: 1, projectId: address.projectId, connectionId: address.botInstanceId,
+        platform: address.platform, conversationId: address.conversationId, kind: 'group' } as const
+      const f = fixture(workspace, store, () => done, policies)
       try {
         await f.sessions.start()
-        const archived = input([png], 'silent')
-        if (archived.source.kind === 'user') archived.source.sender.channelAddress = address
-        await f.sessions.deliver(id, archived)
+        // The transport records the same platform ID before attachment preparation and BOT admission.
+        const incoming = { ...message, messageId: 'archive' }
+        await f.sessions.recordPassiveChannel(source, incoming, message.channelInputGuard)
+        const receipt = await f.sessions.deliver(id, channelMessageInput({ ...incoming, silent: true, media: [png] }))
+        assert.equal(receipt.delivery, 'silent')
         assert.equal(f.requests.length, 0)
-        const state = f.sessions.getSessionState(id)!
-        const records = []
-        for await (const record of store.readSessionLog(physicalSessionId(state))) records.push(record)
-        const archivedUrls = urls(records.filter(r => r.role === 'user').map(r => ({ role: 'user', content: r.content as ChatMessage['content'] })))
-        assert.equal(archivedUrls.length, 1); assert.match(archivedUrls[0], /^data:image\/webp;base64,/)
+        const archivedUrls = urls((await f.sessions.getHistory(id, { executionOnly: true })).messages)
+        assert.equal(archivedUrls.length, 1, 'authorized silent image must be retained independently of the transport receipt')
+        assert.match(archivedUrls[0], /^data:image\/webp;base64,/)
         await f.sessions.stop()
-        const reloaded = fixture(workspace, store, () => done)
+        const reloaded = fixture(workspace, store, () => done, policies)
         try {
-          await reloaded.sessions.start(); await reloaded.turn(id, input())
+          await reloaded.sessions.start()
+          const next = { ...message, messageId: 'follow-up', content: 'Follow up' }
+          await reloaded.sessions.recordPassiveChannel(source, next, message.channelInputGuard)
+          const followUp = channelMessageInput(next)
+          assert.equal(followUp.kind, 'message')
+          await reloaded.turn(id, followUp)
           assert.deepEqual(urls(reloaded.requests[0]), archivedUrls)
         } finally { await reloaded.sessions.stop() }
       } finally { await f.sessions.stop(); store.close?.() }

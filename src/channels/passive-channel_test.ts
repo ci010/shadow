@@ -1,5 +1,6 @@
 import { validateServiceAssignments } from '../bots/assignment-validation.ts'
 import { parseBot } from '../bots/sdk.ts'
+import { assignChannelSource } from '../bots/channel-assignment.ts'
 import { publishBotChange } from '../bots/publication.ts'
 import { WriteTool } from '../tools/filesystem.ts'
 import { isLearningSourceEligible } from '../agent/learning/source-eligibility.ts'
@@ -36,6 +37,13 @@ import type { ExecutionContext } from '../tools/context.ts'
 import type { LLMProvider } from '../providers/provider.ts'
 import { AgentApp, type AgentOptions } from '../agent/app.ts'
 
+async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
+  const timeout = Promise.withResolvers<never>()
+  const timer = setTimeout(() => timeout.reject(new Error(`Timed out waiting for ${label}`)), 5000)
+  try { return await Promise.race([operation, timeout.promise]) }
+  finally { clearTimeout(timer) }
+}
+
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated of [false, true]) test(`real QQ passive ingress -> trusted owner source assignment -> exact deployment -> new inputs only (${Store.name}, migrated=${migrated})`, async t => {
   await withTempWorkspace(async workspace => {
     const projectId = 'p', bus = new Bus(), bots = new BotInstanceStore({ projectId, path: join(workspace, 'connections.json') })
@@ -69,9 +77,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       return (id: string, content: string, group = 'one', mentioned = false, sender = 'owner') => adapter['handleDispatch'](mentioned ? 'GROUP_AT_MESSAGE_CREATE' : 'GROUP_MESSAGE_CREATE', { id, group_openid: group, group_name: 'Support group', author: { member_openid: sender, username: 'Sender' }, content, attachments: [{ url: 'https://cdn.invalid/file?secret=signed', content_type: 'image/png', size: 12 }] })
     }
     const inboxId = passiveChannelId({ projectId, connectionId: connection.id, platform: 'qq', conversationId: 'group:one' })
-    let approve = false, asks = 0
-    const ask = new AskTool({ get: () => null, ask: async () => { asks++; return { requestId: 'r', text: approve ? 'yes' : 'no', answeredBy: 'user', answeredAt: new Date().toISOString() } } })
-    const sessionTools = new SessionTools(tools, workspace); sessionTools.setExecutionScope('session', [])
+    let asks = 0
+    const ask = new AskTool({ get: () => null, ask: async () => { asks++; throw new Error('Reload should not ask for approval') } })
+    const sessionTools = new SessionTools(tools, workspace); sessionTools.setExecutionScope('session', []); sessionTools.register(ask)
     const owner = { projectId, sessionId: 'web:owner', physicalSessionId: 'owner-physical', channel: 'web', senderId: 'owner', inputSource: 'user', admin: true, tools: sessionTools, signal: new AbortController().signal } as ExecutionContext
     const packageTool = botPackageTool({ projectId, deployments, folders: { acquireAccess: () => () => {}, requireAvailable: async () => ({ id: 'folder', name: 'Source', path: sourcePath, createdAt: new Date().toISOString() }), list: () => [] }, canAuthor: id => id === 'web:owner', pending: new Map(), changed: () => {}, validate: async files => { const candidate = parseBot(files); await validateServiceAssignments(projectId, bots, candidate, directory.definitions().filter(item => item.bot.id !== candidate.id).map(item => item.bot), async () => { throw new Error('No folder read grants') }) }, publish: async (_id, run) => publishBotChange(sessions, service, id => id === channelSessionId({ projectId, botInstanceId: connection.id, platform: 'qq', conversationId: 'group:one' }), false, run), channelSource: id => {
       const state = sessions.getSessionState(id)
@@ -79,10 +87,39 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       return parseChannelSource(state.channelSource, id, projectId)!
     } })
     const inspect = async () => JSON.parse(await packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, owner) as string)
+    const writer = new WriteTool(sourcePath, true), configPath = join(sourcePath, 'bot.json')
+    const reload = async (summary: string) => {
+      const result = JSON.parse(await bounded(packageTool.execute({ action: 'reload', folderId: 'folder', summary }, owner), summary) as string)
+      assert.equal(result.status, 'deployed')
+    }
     const assign = async (enabled: boolean) => {
-      if (!deployments.read(parseBot({ 'BOT.md': readFileSync(join(sourcePath, 'BOT.md'), 'utf8'), 'bot.json': readFileSync(join(sourcePath, 'bot.json'), 'utf8') }).id)) await packageTool.execute({ action: 'reload', folderId: 'folder', summary: 'Load source before linking' }, owner)
-      const result = JSON.parse(await packageTool.execute({ action: 'link', folderId: 'folder', channelSessionId: inboxId, summary: 'Link the referenced Support inbox', bindingJson: JSON.stringify({ enabled, trigger: 'mention', allowFrom: ['owner'], tools: [] }) }, owner) as string)
-      return { ...result, sourceUpdated: true }
+      const { channelSource } = await inspect()
+      const config = readFileSync(configPath, 'utf8')
+      const next = assignChannelSource({ 'BOT.md': readFileSync(join(sourcePath, 'BOT.md'), 'utf8'), 'bot.json': config }, channelSource, { enabled, trigger: 'mention', allowFrom: ['owner'], tools: [] })
+      await writer.execute({ path: next.configPath, match: config, content: next.content }, owner)
+      assert.equal(readFileSync(configPath, 'utf8'), next.content)
+      await reload('Update the referenced Support inbox assignment')
+    }
+    const raceArchive = async (inputId: string, receive: () => Promise<void>, change: () => Promise<void>, expectedError?: RegExp) => {
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      const append = store.appendMessages.bind(store)
+      const mock = t.mock.method(store, 'appendMessages', async (id: string, entries: import('../sessions/session-store.ts').StoredMessage[]) => {
+        if (entries.some(entry => entry.channel_input_id === inputId)) { entered.resolve(); await release.promise }
+        await append(id, entries)
+      })
+      const pending = Promise.resolve().then(receive)
+      try {
+        const blocked = await bounded(Promise.race([entered.promise.then(() => true), pending.then(() => false)]), inputId)
+        assert.ok(blocked, `${inputId} completed without blocking`)
+        await bounded(change(), `${inputId} publication`)
+        release.resolve()
+        if (expectedError) await assert.rejects(bounded(pending, inputId), expectedError)
+        else await bounded(pending, inputId)
+      } finally {
+        release.resolve()
+        mock.mock.restore()
+        await bounded(Promise.allSettled([pending]), `${inputId} drain`)
+      }
     }
     try {
       if (migrated) {
@@ -116,24 +153,15 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       assert.equal(prompts.length, 0, 'BOT policy failure cannot suppress recording or grant execution')
       const inspected = await inspect(); assert.equal(inspected.channelSource.connectionId, connection.id)
       await send('still-unassigned', 'NO_BOT_LINK'); assert.equal(prompts.length, 0)
-      const archiveStarted = Promise.withResolvers<void>(), archiveRelease = Promise.withResolvers<void>()
-      const append = store.appendMessages.bind(store)
-      t.mock.method(store, 'appendMessages', async (id: string, entries: import('../sessions/session-store.ts').StoredMessage[]) => {
-        if (entries.some(entry => entry.channel_input_id === 'assignment-race')) { archiveStarted.resolve(); await archiveRelease.promise }
-        await append(id, entries)
-      })
-      const racing = send('assignment-race', 'ARRIVED_BEFORE_ASSIGNMENT', 'one', true)
-      await archiveStarted.promise
-      approve = true
-      const deployed = await assign(true); assert.equal(deployed.status, 'deployed'); assert.equal(asks, 0)
-      archiveRelease.resolve(); await racing; assert.equal(prompts.length, 0)
+      await raceArchive('assignment-race', () => send('assignment-race', 'ARRIVED_BEFORE_ASSIGNMENT', 'one', true), () => assign(true))
+      assert.equal(asks, 0); assert.equal(prompts.length, 0)
       await assert.rejects(send('denied-after-binding', 'RECORD_DENIED_AFTER_BINDING', 'one', true, 'stranger'), /sender is not authorized|outside BOT/)
       assert.equal(SessionManager.currentPhysicalId(sessions.getSessionState(inboxId)!), physical, 'BOT binding does not change inbox identity or move history')
       assert.match(JSON.stringify(await Array.fromAsync(store.readSessionLog(physical))), /RECORD_DENIED_AFTER_BINDING/)
       assert.equal(prompts.length, 0)
       await send('unmentioned', 'NEW_UNMENTIONED'); assert.equal(prompts.length, 0)
       const finished = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'new') finished.resolve() })
-      await send('new', 'NEW_TRIGGER', 'one', true); await finished.promise
+      await send('new', 'NEW_TRIGGER', 'one', true); await bounded(finished.promise, 'finished')
       assert.equal(channelSessionId({ projectId, botInstanceId: connection.id, platform: 'qq', conversationId: 'group:one' }), inboxId)
       assert.equal(Object.keys(await store.listAllStates()).filter(id => id.startsWith('bot:')).length, 0)
       assert.equal((await sessions.getHistory(inboxId)).messages.filter(message => JSON.stringify(message.content).includes('NEW_TRIGGER')).length, 1, 'One displayed receipt for an admitted platform input')
@@ -144,16 +172,16 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       await send('old', '/cancel OLD_PASSIVE'); assert.equal((await Array.fromAsync(store.readSessionLog(physical))).filter(row => row.channel_input_id === 'old').length, 1)
       assert.equal(sessions.getSessionState(inboxId)?.channelSource?.kind, 'group')
       const resumed = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'resumed') resumed.resolve() })
-      await send('resumed', 'AFTER_RESTART', 'one', true); await resumed.promise
+      await send('resumed', 'AFTER_RESTART', 'one', true); await bounded(resumed.promise, 'resumed')
       assert.equal(prompts.length, 2); assert.doesNotMatch(prompts[1]!, /OLD_PASSIVE|ARRIVED_BEFORE_ASSIGNMENT/)
       // Revocation during inference suppresses output; incoming archive remains independent.
       block = Promise.withResolvers<void>(); started = Promise.withResolvers<void>()
       const completed = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'inflight') completed.resolve() })
-      await send('inflight', 'INFLIGHT', 'one', true); await started.promise
+      await bounded(send('inflight', 'INFLIGHT', 'one', true), 'in-flight dispatch'); await bounded(started.promise, 'started')
       const beforeRevokeOutput = outbound
-      // Unassign through the same direct link path; receipt continues, inference does not.
-      await assign(false)
-      block.resolve(); block = undefined; await completed.promise
+      // Unassign through the same source edit and reload path; receipt continues, inference does not.
+      await bounded(assign(false), 'in-flight revocation')
+      block.resolve(); block = undefined; await bounded(completed.promise, 'completed')
       assert.equal(outbound, beforeRevokeOutput, 'Revoked in-flight inference cannot emit a reply')
       await send('after-unassign', 'AFTER_UNASSIGN', 'one', true)
       assert.equal(prompts.length, 3)
@@ -162,31 +190,24 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) for (const migrated
       const oldGeneration = sessions.getSessionState(executionId)!.serviceGeneration
       await assign(true)
       const reenabled = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'reenabled') reenabled.resolve() })
-      await send('reenabled', 'REENABLED_ONLY', 'one', true); await reenabled.promise
+      await send('reenabled', 'REENABLED_ONLY', 'one', true); await bounded(reenabled.promise, 'reenabled')
       assert.equal(prompts.length, 4); assert.doesNotMatch(prompts[3]!, /NEW_TRIGGER|AFTER_RESTART|INFLIGHT|AFTER_UNASSIGN/)
       assert.notEqual(sessions.getSessionState(executionId)!.serviceGeneration, oldGeneration)
-      const transferStarted = Promise.withResolvers<void>(), transferRelease = Promise.withResolvers<void>()
-      const transferAppend = store.appendMessages.bind(store)
-      t.mock.method(store, 'appendMessages', async (id: string, entries: import('../sessions/session-store.ts').StoredMessage[]) => {
-        if (entries.some(entry => entry.channel_input_id === 'transfer-race')) { transferStarted.resolve(); await transferRelease.promise }
-        await transferAppend(id, entries)
-      })
-      const transferRace = send('transfer-race', 'ARRIVED_UNDER_A', 'one', true)
-      await transferStarted.promise
-      // Transfer ownership: remove A's binding with reload, then link B from the same trusted inbox.
-      const writer = new WriteTool(sourcePath, true), configPath = join(sourcePath, 'bot.json')
-      await writer.execute({ path: 'bot.json', match: readFileSync(configPath, 'utf8'), content: JSON.stringify({ tools: [], bindings: [], subscriptions: [] }) }, owner)
-      await packageTool.execute({ action: 'reload', folderId: 'folder', summary: 'Remove A binding before transferring ownership' }, owner)
-      await writer.execute({ path: 'BOT.md', match: 'id: support', content: 'id: beta' }, owner)
-      await assign(true)
-      transferRelease.resolve(); await assert.rejects(transferRace, /assignment changed/)
+      await raceArchive('transfer-race', () => send('transfer-race', 'ARRIVED_UNDER_A', 'one', true), async () => {
+        // Transfer ownership: remove A's binding with reload, then assign B from the same trusted inbox.
+        await writer.execute({ path: 'bot.json', match: readFileSync(configPath, 'utf8'), content: JSON.stringify({ tools: [], bindings: [], subscriptions: [] }) }, owner)
+        await reload('Remove A binding before transferring ownership')
+        await writer.execute({ path: 'BOT.md', match: 'id: support', content: 'id: beta' }, owner)
+        await assign(true)
+      }, /assignment changed/)
       assert.equal(prompts.length, 4)
       const transferred = Promise.withResolvers<void>(); bus.on('session.turn.finished', fact => { if (fact.inputId === 'beta') transferred.resolve() })
-      await send('beta', 'BETA_ONLY', 'one', true); await transferred.promise
+      await send('beta', 'BETA_ONLY', 'one', true); await bounded(transferred.promise, 'transferred')
       assert.match(JSON.stringify((await sessions.getHistory(inboxId)).messages), /OLD_PASSIVE/, 'Receipt history survives model context epochs')
       assert.equal(prompts.length, 5); assert.doesNotMatch(prompts[4]!, /REENABLED_ONLY|NEW_TRIGGER|AFTER_RESTART|INFLIGHT|OLD_PASSIVE|ARRIVED_UNDER_A/)
-      await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, projectId: 'foreign' }), /authenticated owner/)
-      await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, channel: 'qq' }), /authenticated owner/)
+      await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, projectId: 'foreign' }), /Bot management requires an owning Project Web execution\./)
+      await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, channel: 'qq' }), /Bot management requires an owning Project Web execution\./)
+      await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: inboxId }, { ...owner, sessionId: 'web:other' }), /Use an owning Web execution in this Project/)
       await assert.rejects(() => packageTool.execute({ action: 'source', folderId: 'folder', channelSessionId: 'channel-inbox:foreign:fake:qq:group%3Aone' }, owner), /not in this Project/)
     } finally { block?.resolve(); await manager?.stopAll(); await sessions.stop(); await agents.stopWatching(); await handoff.stop(); await backgroundTasks.stop(); await events.stop(); bus.stopAll(); if (store instanceof SqliteSessionStore) store.close() }
   })

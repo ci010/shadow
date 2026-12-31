@@ -1041,10 +1041,27 @@ test('prompt rebuild failures affect reactivation, never mutate an active system
   } finally { await f.close() }
 })
 
+const address = { projectId: 'org-a', botInstanceId: 'bot-a', platform: 'qq', conversationId: 'shared-room' } as const
+function projectBotState(): Partial<SessionState> {
+  return {
+    sessionId: channelSessionId(address), projectId: address.projectId, physicalIdVersion: 2,
+    channelSource: { version: 1, projectId: address.projectId, connectionId: address.botInstanceId,
+      platform: address.platform, conversationId: address.conversationId, kind: 'group' },
+  }
+}
+
+test('project bot origin alone does not authorize delivery without live BOT policy', async () => {
+  const f = await fixture({ manager: true, state: projectBotState() })
+  try {
+    await assert.rejects(f.manager.deliver(f.state.sessionId, input('first')), /read-only without live BOT policy/)
+    assert.deepEqual(f.accepted, [])
+    assert.equal(f.calls.length, 0)
+  } finally { await f.close() }
+})
+
 for (const outcome of ['tools', 'failure', 'cancel'] as const) {
   test(`project bot address reaches every ${outcome} outbound event`, async () => {
-    const address = { projectId: 'org-a', botInstanceId: 'bot-a', platform: 'qq', conversationId: 'shared-room' }
-    const f = await fixture({ state: { sessionId: channelSessionId(address), projectId: address.projectId } })
+    const f = await fixture({ state: projectBotState() })
     f.tools.register({
       name: 'fixture_address', description: '', parameters: { type: 'object', properties: {} },
       execute: async (_args, ctx) => {
@@ -1059,6 +1076,8 @@ for (const outcome of ['tools', 'failure', 'cancel'] as const) {
       if (outcome === 'tools') {
         f.calls[0].resolve({ content: null, toolCalls: [{ id: 'tool-1', name: 'fixture_address', arguments: {} }] })
         await waitFor(() => f.calls.length === 2)
+        const result = f.calls[1].messages.find(m => m.role === 'tool' && m.tool_call_id === 'tool-1')
+        assert.match(JSON.stringify(result?.content), /Address retained/)
         f.calls[1].resolve(done())
       } else if (outcome === 'failure') {
         f.calls[0].reject(new Error('Fixture failure'))
@@ -1403,7 +1422,7 @@ test('silent records have no model turn; retry reuses the original prompt', asyn
   const f = await fixture()
   try {
     f.session.dispatch(input('silent', 'silent'), llm)
-    await waitFor(() => f.session.history.length === 1 && f.session.phase === 'idle')
+    await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === 1 && f.session.phase === 'idle')
     assert.equal(f.facts.length, 0)
     assert.equal(f.calls.length, 0)
     f.session.dispatch(input('request'), llm)
@@ -1435,7 +1454,7 @@ test('retry aborts the active provider and replays history without another promp
     await waitFor(() => f.calls.length === 2)
     assert.equal(f.facts[0].status, 'cancelled')
     assert.equal(f.calls[1].messages.filter((message) => message.role === 'user' && message.name !== 'runtime-context').length, 1)
-    assert.match(JSON.stringify(f.calls[1].messages.find(message => message.role === 'user')?.content), /original/)
+    assert.match(JSON.stringify(f.calls[1].messages.find(message => message.role === 'user' && !isRuntimeContextEvent(message))?.content), /original/)
     assert(!JSON.stringify(f.calls[1].messages).includes('Must not append this fallback'))
     f.calls[1].resolve(done())
     await waitFor(() => f.facts.length === 2)
@@ -1598,7 +1617,7 @@ test('idle inbox does not accumulate abort listeners', async () => {
   try {
     for (let i = 0; i < 15; i++) {
       f.session.dispatch(input(`silent-${i}`, 'silent'), llm)
-      await waitFor(() => f.session.history.length === i + 1 && f.session.phase === 'idle')
+      await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === i + 1 && f.session.phase === 'idle')
       assert.equal(getEventListeners((f.session as any).stopController.signal, 'abort').length, 1)
     }
     f.session.stop()
@@ -1669,7 +1688,7 @@ test('ordinary session queues explicitly queued session-origin input during an o
     f.calls[0].resolve({ content: null, toolCalls: [{ id: 'owner-tool', name: 'fixture_wait', arguments: {} }] })
     await started.promise
     f.session.dispatch({
-      ...input('external-request', 'interactive'),
+      ...input('external-request', 'queue'),
       source: { kind: 'session', sessionId: 'web:worker' },
     }, llm)
     gate.resolve('Owner operation finished')
@@ -1689,44 +1708,41 @@ test('ordinary session queues explicitly queued session-origin input during an o
   }
 })
 
-test('report_to observes domain facts once, not outbound done, and reports failures', async () => {
-  const f = await fixture({ manager: true, state: { reportTo: 'parent', agentType: 'fixture' } })
-  try {
-    f.bus.emit('message.outbound', { channel: 'test', chatId: 'queue', content: 'Not a completion', done: true, event: 'response' })
-    assert.equal(f.reports.length, 0)
-    await f.manager.deliver(f.state.sessionId, input('first'))
-    await waitFor(() => f.calls.length === 1)
-    f.calls[0].resolve(done('Actual completion'))
-    await waitFor(() => f.reports.length === 1)
-    assert.equal(f.reports[0].type, 'subagent-complete')
-    assert.equal(f.reports[0].content, 'Actual completion')
-    assert.equal(f.reports[0].targetSessionId, 'parent')
-    assert.deepEqual(f.reports[0].meta, { kind: 'subagent', sourceSessionId: 'test:queue', agentType: 'fixture' })
-    assert.deepEqual(f.reports[0].origin, {
-      sessionId: 'test:queue', inputId: 'first',
-      source: { kind: 'session', sessionId: 'test:queue' },
-    })
-    await f.manager.deliver(f.state.sessionId, input('failure'))
-    await waitFor(() => f.calls.length === 2)
-    f.calls[1].reject(new Error('Failed operation'))
-    await waitFor(() => f.reports.length === 2)
-    assert.equal(f.reports[1].type, 'subagent-failed')
-    assert.equal(f.reports[1].content, 'Failed operation')
-    assert.equal(f.reports[1].origin.inputId, 'failure')
-    await f.manager.deliver(f.state.sessionId, input('empty'))
-    await waitFor(() => f.calls.length === 3)
-    f.calls[2].resolve(done(''))
-    await waitFor(() => f.facts.length === 3)
-    assert.equal(f.reports.length, 2)
-    f.state.reportTo = f.state.sessionId
-    f.manager.getSessionState(f.state.sessionId)!.reportTo = f.state.sessionId
-    await f.manager.deliver(f.state.sessionId, input('self'))
-    await waitFor(() => f.calls.length === 4)
-    f.calls[3].resolve(done())
-    await waitFor(() => f.facts.length === 4)
-    assert.equal(f.reports.length, 2)
-  } finally { await f.close() }
-})
+for (const outcome of ['success', 'failure', 'empty', 'self'] as const) {
+  test(`task report_to observes domain facts once, not outbound done (${outcome})`, async () => {
+    const sessionId = 'test:queue'
+    const f = await fixture({ manager: true, ephemeral: true, state: {
+      sessionId, executionId: sessionId, reportTo: outcome === 'self' ? sessionId : 'parent', agentType: 'fixture',
+    } })
+    try {
+      f.bus.emit('message.outbound', { channel: 'test', chatId: 'queue', content: 'Not a completion', done: true, event: 'response' })
+      assert.equal(f.reports.length, 0)
+      await f.manager.deliver(sessionId, input(outcome))
+      await waitFor(() => f.calls.length === 1)
+      if (outcome === 'failure') f.calls[0].reject(new Error('Failed operation'))
+      else f.calls[0].resolve(done(outcome === 'empty' ? '' : 'Actual completion'))
+      await waitFor(() => f.ended.length === 1)
+      assert.equal(f.facts.length, 1)
+      assert.equal(f.facts[0].status, outcome === 'failure' ? 'failed' : 'completed')
+      if (outcome === 'self') {
+        assert.equal(f.reports.length, 0)
+        return
+      }
+      assert.equal(f.reports.length, 1)
+      const [report] = f.reports
+      assert.equal(report.type, outcome === 'failure' ? 'subagent-failed' : 'subagent-complete')
+      assert.equal(report.content, outcome === 'failure' ? 'Failed operation' : outcome === 'empty' ? 'Subagent completed.' : 'Actual completion')
+      assert.equal(report.targetSessionId, 'parent')
+      assert.deepEqual(report.meta, {
+        kind: 'subagent', sourceSessionId: sessionId, agentType: 'fixture',
+        mode: 'task', executionId: sessionId, executionStatus: f.facts[0].status,
+      })
+      assert.deepEqual(report.origin, {
+        sessionId, inputId: outcome, source: { kind: 'session', sessionId },
+      })
+    } finally { await f.close() }
+  })
+}
 
 test('unavailable workdir fails before provider and still emits a failed domain fact', async () => {
   const f = await fixture({
@@ -2127,7 +2143,7 @@ describe('session lifecycle edge cases', () => {
     try {
       ;(f.session as any).usage = { promptTokens: 100, completionTokens: 0, totalTokens: 100 }
       f.session.dispatch(input('silent', 'silent'), llm)
-      await waitFor(() => f.session.history.length === 1 && f.session.phase === 'idle')
+      await waitFor(() => f.session.history.filter(m => !isRuntimeContextEvent(m)).length === 1 && f.session.phase === 'idle')
       assert.equal(compactions, 0)
       assert.equal(f.calls.length, 0)
       assert.equal(f.facts.length, 0)
@@ -2157,7 +2173,7 @@ describe('session lifecycle edge cases', () => {
       }, llm)
       await waitFor(() => f.calls.length === 1)
       assert.equal(f.calls[0].messages.filter(message => message.role !== 'system' && message.name !== 'runtime-context').length, 1)
-      assert.match(JSON.stringify(f.calls[0].messages.find(message => message.role === 'user')?.content), /Recovered original prompt/)
+      assert.match(JSON.stringify(f.calls[0].messages.find(message => message.role === 'user' && !isRuntimeContextEvent(message))?.content), /Recovered original prompt/)
       f.calls[0].resolve(done())
       await waitFor(() => f.facts.length === 2)
     } finally { await f.close() }

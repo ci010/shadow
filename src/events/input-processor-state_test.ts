@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { withTempWorkspace } from '../testing/workspace.ts'
 import path from 'node:path'
 import { InputProcessor } from './input-processor.ts'
 
@@ -26,8 +25,7 @@ test('JSON state is serialized per partition, code-version isolated and raw IDs 
   await send('a','7',code+'\n// revision')
   assert.deepEqual(output,['2','6','7'])
 })
-test('state and seen IDs persist together across restart; expired state is unavailable', async () => {
-  const root = await mkdtemp(path.join(tmpdir(),'processor-state-'))
+test('state and seen IDs persist together across restart; expired state is unavailable', () => withTempWorkspace(async root => {
   const storage = {journalPath:path.join(root,'journal.json'),recover:() => undefined}
   let now = 100
   const clock = {now:() => now,setTimeout:(_fn:() => void,_ms:number) => ({unref(){}}),clearTimeout(){}}
@@ -45,8 +43,8 @@ test('state and seen IDs persist together across restart; expired state is unava
     assert.deepEqual(output,['2'],'TTL expiry starts a fresh state, not a third increment')
     await send('4')
     assert.deepEqual(output,['2','4'])
-  } finally {await processor.stop();await rm(root,{recursive:true,force:true})}
-})
+  } finally { await processor.stop() }
+}))
 test('oversized state fails closed without poisoning state or waking', async t => {
   const processor = new InputProcessor<string>()
   t.after(() => processor.stop())

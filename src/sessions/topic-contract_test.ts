@@ -18,17 +18,42 @@ test('JSONL atomic state replacement serializes concurrent writes and deletion',
     const store = new JsonlSessionStore(workspace)
     await store.init()
     const state = { sessionId: 'web:topic', segmentIndex: 0, mode: 'session' as const, sessionKind: 'topic' as const }
-    await Promise.all(Array.from({ length: 100 }, (_, index) => store.saveState(state.sessionId, {
-      ...state, topic: `Update ${index}`,
-    })))
-    assert.equal((await store.getState(state.sessionId))?.topic, 'Update 99')
-    await Promise.all([store.saveState(state.sessionId, state), store.deleteState(state.sessionId)])
-    assert.equal(await store.getState(state.sessionId), null)
-    assert.deepEqual(await readdir(workspace), [])
+    try {
+      // Exercise ordering below the shared per-session admission limit, not overload.
+      for (let start = 0; start < 100; start += 10) {
+        await Promise.all(Array.from({ length: 10 }, (_, index) => store.saveState(state.sessionId, {
+          ...state, topic: `Update ${start + index}`,
+        })))
+        assert.equal((await store.getState(state.sessionId))?.topic, `Update ${start + 9}`)
+      }
+      await Promise.all([store.saveState(state.sessionId, state), store.deleteState(state.sessionId)])
+      assert.equal(await store.getState(state.sessionId), null)
+      assert.deepEqual(await readdir(workspace), [])
+    } finally { store.close() }
   })
 })
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
+  test(`${Store.name}: a burst rejects excess writes without losing accepted updates or blocking later saves`, () =>
+    withTempWorkspace(async directory => {
+      const store = new Store(directory)
+      try {
+        await store.init()
+        const id = 'web:burst'
+        const save = (index: number) => store.saveState(id, { sessionId: id, segmentIndex: 0, topic: `Update ${index}` })
+        const burst = await Promise.allSettled(Array.from({ length: 100 }, (_, i) => save(i)))
+        const firstRejected = burst.findIndex(result => result.status === 'rejected')
+        assert.ok(firstRejected > 0, 'some writes must succeed and others must be backpressured')
+        for (const result of burst.slice(firstRejected)) {
+          assert.equal(result.status, 'rejected')
+          assert.match(result.reason.message, /Session operation queue full/)
+        }
+        assert.equal((await store.getState(id))?.topic, `Update ${firstRejected - 1}`)
+        await save(100)
+        assert.equal((await store.getState(id))?.topic, 'Update 100')
+      } finally { store.close() }
+    }))
+
   test(`${Store.name}: malformed JSON is not mistaken for missing or empty session state`, async () => {
     await withTempWorkspace(async directory => {
       const store = new Store(directory)

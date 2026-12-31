@@ -19,7 +19,14 @@ import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
 import { physicalSessionId, SessionIdentityError } from './session-identity.ts'
 import type { SessionState, SessionStore } from './session-store.ts'
-import type { SessionTurnFact } from './input.ts'
+import { channelMessageInput, type SessionTurnFact } from './input.ts'
+import { channelInputFixture } from '../testing/channel-input.ts'
+import { BotDeployments } from '../bots/deployments.ts'
+import { DirectoryBots, DirectoryBotService } from '../bots/runtime.ts'
+import { botConversationPolicies } from '../channels/bot-policies.ts'
+import { BotInstanceStore } from '../channels/bot-store.ts'
+import type { ChannelSource } from '../channels/passive-contract.ts'
+import { writeFileSync } from 'node:fs'
 import { sessionsApiPlugin } from './routes.ts'
 import { Hono } from 'hono'
 
@@ -55,7 +62,39 @@ test('JSONL deletion tolerates missing files but does not hide filesystem failur
   })
 })
 
-function fixture(workspace: string, store: SessionStore) {
+function origin(conversationId: string, platform: ChannelSource['platform'] = 'qq'): ChannelSource {
+  const group = conversationId.startsWith('group:')
+  const base = { version: 1, projectId, connectionId: botInstanceId, platform, conversationId } as const
+  if (platform === 'discord') return group
+    ? { ...base, kind: 'channel', guildId: '100', botUserId: '900' }
+    : { ...base, kind: 'direct', recipientId: 'synthetic-user', botUserId: '900' }
+  return { ...base, kind: group ? 'group' : 'direct' }
+}
+
+function fixture(workspace: string, store: SessionStore, platform: 'qq' | 'discord' | 'feishu' = 'qq') {
+  // Stable connection ID across restarts and the deliberately colliding legacy histories.
+  const path = join(workspace, 'connections.json')
+  const credentials = platform === 'discord' ? { token: 'fixture' } : platform === 'qq'
+    ? { appId: 'fixture', secret: 'fixture' } : { appId: 'fixture', appSecret: 'fixture' }
+  writeFileSync(path, JSON.stringify({ version: 4, bots: [{ id: botInstanceId, projectId, platform,
+    displayName: 'Fixture', config: { ...credentials, enabled: true } }] }))
+  const bots = new BotInstanceStore({ projectId, path })
+  const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
+  const directory = new DirectoryBots(deployments)
+  const service = new DirectoryBotService({ projectId, workspace, folders: {
+    get: () => undefined, requireAvailable: async () => { throw new Error('No folders') }, acquireAccess: () => () => {},
+  } }, directory)
+  async function assignHistories() {
+    if (deployments.read('history')) return
+    const bindings = ['c2c:PRIVATE_USER', 'group:PUBLIC_GROUP'].map(conversationId => ({
+      platform: 'qq', botInstanceId, conversationId, tools: [],
+    }))
+    const frozen = deployments.freeze({
+      'BOT.md': '---\nid: history\nconfig: bot.json\nmode: personal\nagent: general\n---\nConversation history fixture',
+      'bot.json': JSON.stringify({ tools: [], bindings }),
+    })
+    await deployments.deploy({ id: 'history', source: { folderId: 'fixture', directory: '' }, ...frozen })
+  }
   const calls: ChatMessage[][] = []
   const provider: LLMProvider = {
     name: 'fixture', listModels: () => ['fixture'],
@@ -71,53 +110,70 @@ function fixture(workspace: string, store: SessionStore) {
     identity: new IdentityManager(workspace, projectId), events, backgroundTasks, agentTypes,
     tools: new Tools(workspace), context: new ContextBuilder(workspace),
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
+    conversationPolicies: botConversationPolicies(bots, service, directory),
     getLlmRuntimeConfig: () => llm,
   })
-  async function send(conversationId: string, content: string, fields: Partial<InboundMessage> = {}) {
-    const messageId = crypto.randomUUID()
+  const inputs = channelInputFixture({ projectId, sessions, bots, directory,
+    receive: message => sessions.deliver(channelSessionId(message.channelAddress!), channelMessageInput(message), llm) })
+  function inbound(conversationId: string, content: string) {
+    return {
+      channel: platform, chatId: conversationId, channelAddress: { ...address(conversationId), platform },
+      senderId: 'synthetic-user', messageId: crypto.randomUUID(), timestamp: new Date().toISOString(), content,
+      isGroup: conversationId.startsWith('group:'), channelInputGuard: bots.accessGuard(botInstanceId),
+    }
+  }
+  async function recordName(conversationId: string, content: string, fields: Pick<InboundMessage, 'chatName' | 'senderName' | 'isGroup'>) {
+    const message = { ...inbound(conversationId, content), ...fields }
+    const source = { ...origin(conversationId, platform), name: message.chatName?.trim() || undefined }
+    const receipt = await sessions.recordPassiveChannel(source, message, message.channelInputGuard)
+    return { receipt, message }
+  }
+  async function rejectLegacy(conversationId: string, content: string) {
+    // Exercise the delivery guard itself without first appending to a shared legacy log.
+    await assert.rejects(inputs.receive(inbound(conversationId, content)), SessionIdentityError)
+  }
+  async function send(conversationId: string, content: string, senderName?: string) {
+    const message = { ...inbound(conversationId, content), senderName }
+    const { messageId } = message
+    await sessions.recordPassiveChannel(origin(conversationId, platform), message, message.channelInputGuard)
     const finished = Promise.withResolvers<SessionTurnFact>()
     const subscription = bus.on('session.turn.finished', fact => {
       if (fact.inputId === messageId) finished.resolve(fact)
     })
     try {
-      await sessions.dispatch({
-        channel: 'qq', chatId: conversationId, channelAddress: address(conversationId),
-        senderId: 'synthetic-user', messageId, timestamp: new Date().toISOString(), content,
-        isGroup: conversationId.startsWith('group:'),
-        ...fields,
-      }, llm)
+      await inputs.receive(message)
       const fact = await finished.promise
       assert.equal(fact.status, 'completed', fact.error)
     } finally { bus.off(subscription) }
   }
   async function close() { await sessions.stop(); await backgroundTasks.stop(); await events.stop() }
-  return { sessions, calls, send, close }
+  return { sessions, calls, send, recordName, rejectLegacy, close, assignHistories }
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
-  for (const platform of ['qq', 'discord', 'feishu']) {
+  for (const platform of ['qq', 'discord', 'feishu'] as const) {
     test(`${Store.name}: ${platform} conversation names persist, refresh and preserve manual names`, async () => {
       await withTempWorkspace(async workspace => {
         const directory = join(workspace, 'sessions')
         let store: SessionStore = new Store(directory)
         await store.init()
-        let f = fixture(workspace, store)
+        let f = fixture(workspace, store, platform)
         const target = { ...address('group:room'), platform }
         const sessionId = channelSessionId(target)
-        const fields = { channel: platform, channelAddress: target, isGroup: true }
+        const fields = { isGroup: true }
         try {
           await f.sessions.start()
-          await f.send(target.conversationId, 'First message', { ...fields, chatName: 'Readable room', senderName: 'Alice' })
+          await f.recordName(target.conversationId, 'First message', { ...fields, chatName: 'Readable room', senderName: 'Alice' })
           assert.equal(f.sessions.listSessions().find(s => s.sessionId === sessionId)?.name, 'Readable room')
-          await f.send(target.conversationId, 'Name unavailable', fields)
+          await f.recordName(target.conversationId, 'Name unavailable', fields)
           assert.equal(f.sessions.getSessionState(sessionId)?.chatName, 'Readable room')
-          await f.send(target.conversationId, 'Renamed on platform', { ...fields, chatName: 'Renamed room' })
+          await f.recordName(target.conversationId, 'Renamed on platform', { ...fields, chatName: 'Renamed room' })
           assert.equal((await f.sessions.getSessionDetails(sessionId))?.name, 'Renamed room')
           await f.close()
           store.close?.()
           store = new Store(directory)
           await store.init()
-          f = fixture(workspace, store)
+          f = fixture(workspace, store, platform)
           await f.sessions.start()
           assert.equal((await f.sessions.getSessionDetails(sessionId))?.name, 'Renamed room')
           const app = new Hono()
@@ -125,18 +181,21 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           const graph = await (await app.request('/api/sessions/graph')).json()
           assert.equal(graph.sessions.find((s: { sessionId: string }) => s.sessionId === sessionId)?.title, 'Renamed room')
           await f.sessions.renameSession(sessionId, 'My custom name')
-          await f.send(target.conversationId, 'Another rename', { ...fields, chatName: 'Latest platform name' })
+          await f.recordName(target.conversationId, 'Another rename', { ...fields, chatName: 'Latest platform name' })
           assert.equal((await f.sessions.getSessionDetails(sessionId))?.name, 'My custom name')
           assert.equal(f.sessions.listSessions().find(s => s.sessionId === sessionId)?.name, 'My custom name')
           assert.equal((await store.getState(sessionId))?.chatName, 'Latest platform name')
           const dm = { ...target, conversationId: 'direct:person' }
-          await f.send(dm.conversationId, 'Private hello', {
-            ...fields, channelAddress: dm, isGroup: false, senderName: 'Alice',
+          const { receipt, message } = await f.recordName(dm.conversationId, 'Private hello', {
+            isGroup: false, senderName: 'Alice',
           })
+          assert.equal(f.sessions.getSessionState(receipt.sessionId)?.chatName, undefined, 'a receipt alone has no platform room name')
+          // Exercise the shared sender-name fallback separately from passive receipt naming.
+          await f.sessions.prepareCommandSession(receipt.sessionId, message)
           assert.equal((await f.sessions.getSessionDetails(channelSessionId(dm)))?.name, 'Alice')
           const unknown = { ...target, conversationId: 'group:unknown' }
-          await f.send(unknown.conversationId, 'Fallback message', {
-            ...fields, channelAddress: unknown, senderName: 'Not the group name', chatName: '  ',
+          await f.recordName(unknown.conversationId, 'Fallback message', {
+            ...fields, senderName: 'Not the group name', chatName: '  ',
           })
           assert.equal(f.sessions.getSessionState(channelSessionId(unknown))?.chatName, undefined)
           assert.equal((await f.sessions.getSessionDetails(channelSessionId(unknown)))?.name, 'Fallback message')
@@ -152,9 +211,11 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       await store.init()
       let f = fixture(workspace, store)
       try {
+        await f.assignHistories()
         await f.sessions.start()
-        await Promise.all([f.send('c2c:PRIVATE_USER', 'DM_ONLY_ALPHA'), f.send('group:PUBLIC_GROUP', 'GROUP_ONLY_BETA')])
+        await Promise.all([f.send('c2c:PRIVATE_USER', 'DM_ONLY_ALPHA', 'Alice'), f.send('group:PUBLIC_GROUP', 'GROUP_ONLY_BETA')])
         const privateState = f.sessions.getSessionState(direct)!
+        assert.equal(privateState.chatName, 'Alice', 'authorized DM delivery refreshes the sender name')
         const groupState = f.sessions.getSessionState(group)!
         assert.equal(privateState.physicalIdVersion, 2)
         assert.equal(groupState.physicalIdVersion, 2)
@@ -164,6 +225,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         store = new Store(directory)
         await store.init()
         f = fixture(workspace, store)
+        await f.assignHistories()
         await f.sessions.start()
         await f.send('c2c:PRIVATE_USER', 'DM_FOLLOWUP')
         await f.send('group:PUBLIC_GROUP', 'GROUP_FOLLOWUP')
@@ -199,7 +261,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         }
         for (const sessionId of [direct, group]) {
           await store.saveState(sessionId, {
-            sessionId, projectId, segmentIndex: 0, mode: 'session',
+            sessionId, projectId, segmentIndex: 0, mode: 'session', channelSource: origin(sessionId === group ? 'group:PUBLIC_GROUP' : 'c2c:PRIVATE_USER'),
             ...(sessionId === group ? { children: [child.sessionId] } : {}),
           })
         }
@@ -215,12 +277,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
           sessionId: 'web:inherited', projectId, segmentIndex: 0, mode: 'session',
           parent: { id: channelSessionId(address('group:DELETED_GROUP')), physicalId: logId, index: 1 },
         })
+        await f.assignHistories()
         await f.sessions.start()
         assert.equal(f.sessions.getSessionState(direct)!.physicalIdVersion, undefined)
         assert.equal(f.sessions.getSessionRecovery(direct), undefined)
         assert.match(JSON.stringify(await f.sessions.getHistory(direct)), /POTENTIALLY_MIXED_HISTORY/, 'Owner inspection remains available')
-        await assert.rejects(f.send('c2c:PRIVATE_USER', 'do not append'), SessionIdentityError)
-        await assert.rejects(f.send('group:PUBLIC_GROUP', 'do not append'), SessionIdentityError)
+        await f.rejectLegacy('c2c:PRIVATE_USER', 'do not append')
+        await f.rejectLegacy('group:PUBLIC_GROUP', 'do not append')
         await assert.rejects(f.sessions.buildSession('web:fork', { id: group, physicalId: logId, index: 2 }), SessionIdentityError)
         await assert.rejects(f.sessions.resumeSession('web:inherited', 'unused'), SessionIdentityError)
         const app = new Hono()
@@ -250,7 +313,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.notEqual(physicalSessionId(f.sessions.getSessionState(group)!), logId)
         assert.doesNotMatch(JSON.stringify(f.calls), /POTENTIALLY_MIXED_HISTORY/)
         assert.deepEqual(await Array.fromAsync(store.readSessionLog(logId)), original)
-        await assert.rejects(f.send('c2c:PRIVATE_USER', 'still blocked'), SessionIdentityError)
+        await f.rejectLegacy('c2c:PRIVATE_USER', 'still blocked')
         await f.sessions.deleteSession(direct)
         assert.deepEqual(await Array.fromAsync(store.readSessionLog(logId)), original, 'The last legacy owner cannot prove the log is safe to remove')
         await f.sessions.deleteSession('web:inherited')
@@ -266,7 +329,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const f = fixture(workspace, store)
       const deleteState = store.deleteState.bind(store)
       try {
-        await store.saveState(group, { sessionId: group, projectId, segmentIndex: 0, mode: 'session' })
+        await store.saveState(group, { sessionId: group, projectId, channelSource: origin('group:PUBLIC_GROUP'), segmentIndex: 0, mode: 'session' })
         const logId = newPhysicalSessionId(group, 0, 1)
         await store.createSessionLog(logId, [{ role: 'user', content: 'Preserve on failure' }])
         await f.sessions.start()
@@ -291,7 +354,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       try {
         for (const state of [
           { sessionId: 'web:legacy', projectId, segmentIndex: 1, mode: 'session' },
-          { sessionId: group, projectId, segmentIndex: 1, mode: 'session', physicalIdVersion: 2 },
+          { sessionId: group, projectId, channelSource: origin('group:PUBLIC_GROUP'), segmentIndex: 1, mode: 'session', physicalIdVersion: 2 },
         ] satisfies SessionState[]) {
           await store.saveState(state.sessionId, state)
           await store.createSessionLog(physicalSessionId(state, 0), [
@@ -307,7 +370,12 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         await f.sessions.start()
         for (const id of ['web:legacy', group]) {
           const history = await f.sessions.getHistory(id)
-          assert.deepEqual(history.messages.map(message => [message.role, message.content]), [['user', 'Continuation summary'], ['assistant', 'Later answer']])
+          const current = [['user', 'Continuation summary'], ['assistant', 'Later answer']]
+          // The inbox retains all receipt epochs; shallow history selects only the current segment.
+          assert.deepEqual(history.messages.map(message => [message.role, message.content]), id === group
+            ? [['user', 'Earlier user'], ['assistant', null], ['tool', 'Earlier receipt'], ...current] : current)
+          const shallow = await f.sessions.getHistory(id, { shallow: true })
+          assert.deepEqual(shallow.messages.map(message => [message.role, message.content]), current)
           const state = f.sessions.getSessionState(id)!
           const earlier = await f.sessions.getHistory(id, { physicalId: physicalSessionId(state, 0) })
           assert.deepEqual(earlier.messages.map(message => message.role), ['user', 'assistant', 'tool'])

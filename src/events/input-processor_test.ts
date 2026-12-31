@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { InputProcessor, InputProcessorSchema } from './input-processor.ts'
+import { withTempWorkspace } from '../testing/workspace.ts'
 
 test('restricted input processing rejects imports, malformed output and infinite execution without fallback wake', async t => {
   const processor = new InputProcessor<string>()
@@ -71,11 +72,9 @@ test('global outstanding capacity is enforced before retaining another authority
   } finally { release.resolve(); await Promise.all([first, second]) }
 })
 
-test('durable buffered inbox recovers with fresh host authority and deduplicates accepted IDs', async () => {
-  const {mkdtemp, rm, readFile} = await import('node:fs/promises')
-  const {tmpdir} = await import('node:os')
+test('durable buffered inbox recovers with fresh host authority and deduplicates accepted IDs', () => withTempWorkspace(async root => {
+  const { readFile } = await import('node:fs/promises')
   const path = await import('node:path')
-  const root = await mkdtemp(path.join(tmpdir(), 'processor-inbox-'))
   const journalPath = path.join(root, 'inbox.json')
   const delivered = Promise.withResolvers<void>()
   let calls = 0, recoveries = 0
@@ -96,7 +95,8 @@ test('durable buffered inbox recovers with fresh host authority and deduplicates
         assert.deepEqual(items, ['message']); calls++; delivered.resolve()
       }}
     }})
-    await Promise.race([delivered.promise, delay(3000).then(() => {throw new Error('Recovery did not deliver')})])
+    const timeout = setTimeout(() => delivered.reject(new Error('Recovery did not deliver')), 3000)
+    try { await delivered.promise } finally { clearTimeout(timeout) }
     // The publish callback signals before the processor journals its acknowledgement.
     await delay(0)
     await second.stop()
@@ -106,8 +106,8 @@ test('durable buffered inbox recovers with fresh host authority and deduplicates
     second = new InputProcessor<string>(() => {}, 100, undefined, {journalPath, recover:() => {throw new Error('No completed row should recover')}})
     await second.accept(base)
     assert.equal(calls, 1, 'persisted dedupe survives restart')
-  } finally { await first.stop(); await second?.stop(); await rm(root, {recursive:true,force:true}) }
-})
+  } finally { await first.stop(); await second?.stop() }
+}))
 
 test('publication retry uses bounded attempts without reclassifying or duplicate successful delivery', async t => {
   let now = 0
@@ -152,7 +152,6 @@ test('host policy scope selects before any rule/classifier and is not supplied b
 })
 
 test('recovered classify rows reacquire host policy scope before executing stored rules or classifiers', async () => {
-  const { withTempWorkspace } = await import('../testing/workspace.ts')
   const { join } = await import('node:path')
   await withTempWorkspace(async workspace => {
     let now = 0, classifiers = 0, published = 0

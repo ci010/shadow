@@ -157,7 +157,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.deepEqual(facts.map(f => f.status), Array(5).fill('completed'))
         const receipts = session.history.filter(isQQDeliveryEvent)
         assert.equal(receipts.length, 4)
-        assert.doesNotMatch(JSON.stringify(receipts), /private|403|40034128/)
+        // isQQDeliveryEvent already checks the strict UUID envelope. Random UUIDs and
+        // timestamp milliseconds can contain “403”; only inspect the diagnostic payload.
+        for (const { content, timestamp, ...fields } of receipts) {
+          assert.ok(Array.isArray(content) && content.length > 1)
+          if (timestamp !== undefined) assert.equal(new Date(timestamp).toISOString(), timestamp)
+          assert.doesNotMatch(JSON.stringify({ ...fields, content: content.slice(1) }), /private|403|40034128/)
+        }
         assert.equal(isQQDeliveryEvent({ ...receipts[0], name: undefined }), false)
         for (const [i, pattern] of [/rejected.*quota/, /unknown/, /Delivery confirmed/, /Delivery confirmed/].entries()) {
           assert.match(JSON.stringify(receipts[i]), pattern)
@@ -175,6 +181,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         const rows = await Array.fromAsync(store.readSessionLog(physicalSessionId(state)))
         assert.deepEqual(rows.filter(isQQDeliveryEvent), receipts)
       } finally {
+        release.resolve()
         session.stop(); await session.completion
         await manager.stopAll(); await qq.stop(); bus.stopAll(); store.close?.()
       }

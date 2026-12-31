@@ -1,7 +1,8 @@
 import { isRuntimeContextEvent } from '../sessions/runtime-context-contract.ts'
 import { channelInputFixture } from '../testing/channel-input.ts'
 import { BotDeployments } from '../bots/deployments.ts'
-import { DirectoryBots } from '../bots/runtime.ts'
+import { DirectoryBots, DirectoryBotService } from '../bots/runtime.ts'
+import { botConversationPolicies } from '../channels/bot-policies.ts'
 import { BotInstanceStore } from '../channels/bot-store.ts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
@@ -98,9 +99,18 @@ test(`web input routing without event fanout, commands and retry follow one dire
     : new SqliteSessionStore(join(workspace, '.sessions'))
   await store.init()
   const agentTypes = new AgentTypesManager(workspace)
-  const identity = new IdentityManager(workspace)
+  const projectId = 'fixture'
+  const identity = new IdentityManager(workspace, projectId)
+  const bots = new BotInstanceStore({ projectId, path: join(workspace, 'bots.json') })
+  const deployments = new BotDeployments({ projectId, directory: join(workspace, 'deployments'), runGit: async () => { throw new Error('No git') } })
+  const directory = new DirectoryBots(deployments)
+  const service = new DirectoryBotService({ projectId, workspace, folders: {
+    get: () => undefined, requireAvailable: async () => { throw new Error('No folders') }, acquireAccess: () => () => {},
+  } }, directory)
   const managerDeps = {
-    workspace, bus, provider, tools, context, store, events, agentTypes,
+    projectId, workspace, bus, provider, tools, context, store, events, agentTypes,
+    conversationPolicies: botConversationPolicies(bots, service, directory),
+    ownsWorkdir: (ref: { nodeId: string; workdirId: string }) => ref.nodeId === 'remote-node' && ref.workdirId === 'remote-capability',
     identity,
     handoffManager: new HandoffManager(provider, llm.contextWindow, { autoHandoff: false }, workspace, store),
     backgroundTasks: new BackgroundTaskManager(bus, events),
@@ -131,9 +141,7 @@ test(`web input routing without event fanout, commands and retry follow one dire
     chat(sessionId, payload, requestId) { live.push({ sessionId, payload, requestId }) },
     invalidateSessions() {}, invalidateActivity() {}, close() {},
   } })
-  const inputs = channelInputFixture({ projectId: 'fixture', sessions,
-    bots: new BotInstanceStore({ projectId: 'fixture', path: join(workspace, 'bots.json') }),
-    directory: new DirectoryBots(new BotDeployments({ projectId: 'fixture', directory: join(workspace, 'deployments') })),
+  const inputs = channelInputFixture({ projectId, sessions, bots, directory,
     receive: message => agent.receiveChannelMessage(message) })
   channel.setReceiver(inputs.receive)
   const app = new Hono()
@@ -355,18 +363,38 @@ test(`web input routing without event fanout, commands and retry follow one dire
 
   const commandReplies: OutboundMessage[] = []
   bus.on('message.outbound', message => { if (message.metadata?.command) commandReplies.push(message) })
-  t.mock.getter(sessions, 'projectId', () => 'org')
-  for (const botInstanceId of ['bot-a', 'bot-b']) {
-    const channelAddress = { projectId: 'org', botInstanceId, platform: 'discord', conversationId: 'same-chat' }
-    const receipt = await agent.receiveChannelMessage({
-      channel: 'discord', chatId: 'same-chat', channelAddress, senderId: 'alice', messageId: 'same-message',
-      content: '/probe', admin: true, timestamp: new Date().toISOString(),
-    })
-    assert.equal(receipt.sessionId, channelSessionId(channelAddress))
-    assert.deepEqual(commandReplies.at(-1)?.channelAddress, channelAddress)
-    assert.doesNotMatch((await identity.lookupByAccount('discord', 'alice', channelAddress)).personContext, /No profile found/)
-  }
   const beforeCommands = commandsRun
+  // Managed service inboxes treat slash text as ordinary input, even when a producer supplies admin.
+  const conversationId = 'group:same-chat'
+  const connections = ['bot-a', 'bot-b'].map(name => bots.create('qq', name, { appId: name, secret: 'fixture', enabled: true }))
+  const bindings = connections.map(({ id }) => ({ platform: 'qq', botInstanceId: id, conversationId, tools: [], allowFrom: ['alice'] }))
+  const frozen = deployments.freeze({
+    'BOT.md': '---\nid: probe\nconfig: bot.json\nmode: service\n---\nRespond to the assigned group.',
+    'bot.json': JSON.stringify({ tools: [], bindings }),
+  })
+  await deployments.deploy({ id: 'probe', source: { folderId: 'fixture', directory: '' }, ...frozen })
+  const replies: OutboundMessage[] = []
+  bus.on('message.outbound', message => { if (message.channelAddress && message.content.trim()) replies.push(message) })
+  for (const { id: botInstanceId } of connections) {
+    const channelAddress = { projectId, botInstanceId, platform: 'qq', conversationId }
+    const message = {
+      channel: 'qq', chatId: conversationId, channelAddress, senderId: 'alice', messageId: 'same-message',
+      content: '/probe', admin: true, isGroup: true, timestamp: new Date().toISOString(), channelInputGuard: bots.accessGuard(botInstanceId),
+    }
+    await sessions.recordPassiveChannel({ version: 1, projectId, connectionId: botInstanceId, platform: 'qq', conversationId, kind: 'group' }, message, message.channelInputGuard)
+    const count: number = facts.length
+    const receipt = await inputs.receive(message)
+    assert.equal(receipt.sessionId, channelSessionId(channelAddress))
+    assert.equal(receipt.commandReceipt, undefined)
+    await finished(count + 1)
+    assert.equal(facts[count].sessionId, receipt.sessionId)
+    assert.equal(facts[count].status, 'completed')
+    assert.match(providerInputs.at(-1)!, /\/probe/)
+    assert.deepEqual(replies.at(-1)?.channelAddress, channelAddress)
+    assert.doesNotMatch((await identity.lookupByAccount('qq', 'alice', channelAddress)).personContext, /No profile found/)
+  }
+  assert.equal(replies.length, 2)
+  assert.equal(commandsRun, beforeCommands)
   const beforeAccepted = accepted.length
   await assert.rejects(agent.receiveChannelMessage({
     channel: 'discord', chatId: 'same-chat',
@@ -375,6 +403,6 @@ test(`web input routing without event fanout, commands and retry follow one dire
   }), /another project/)
   assert.equal(commandsRun, beforeCommands)
   assert.equal(accepted.length, beforeAccepted)
-  assert.equal(commandReplies.length, 2)
+  assert.equal(commandReplies.length, 0)
 })
 }

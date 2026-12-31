@@ -528,7 +528,7 @@ exports[`tools — base tool definitions as sent to the LLM API are pinned 1`] =
           },
           "description": {
             "type": "string",
-            "description": "Optional parent-owned discovery context, max 4000 characters. Put worker instructions in task instead."
+            "description": "Optional parent-owned discovery context, max 4000 characters. For persistent members describe lasting responsibilities; put assignment instructions in task."
           },
           "workRoot": {
             "type": "string",
