@@ -13,7 +13,7 @@ export interface AuditSources {
   lookup(id: string): SessionState | undefined
   owners(): Iterable<string>
   gate: Pick<MaintenanceGate, 'visibilityRevision' | 'hiddenInView' | 'assertView'>
-  reflection: Pick<ContextReflection, 'audit'>
+  reflection: Pick<ContextReflection, 'audit' | 'profile'>
   ledger: Pick<LearningLedger, 'auditDreams' | 'outcome' | 'batch'>
   active: Pick<ActiveAudit, 'audit' | 'storageFailures' | 'evicted'>
   feedback: Pick<AuditFeedback, 'audit'>

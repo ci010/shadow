@@ -102,10 +102,33 @@ test('private audit joins active edits, Notes, Dreaming receipts and explicit fe
     assert.equal((await read('dreams')).total, 0)
     assert.equal((await read('feedback')).total, 0)
     sources.gate = originalGate
+    const pending = { ...point, start: 3, end: 5, inputId: 'pending' }
+    reflection.mark(pending)
+    const comparison = audit.summary(scheduled, '7d').coverage.reflectionComparison
+    assert.deepEqual(comparison.endedAttempts, { total: 1, visible: 1, outsideView: 0 })
+    assert.deepEqual(comparison.backlogIncludingParked, { total: 1, visible: 1, outsideView: 0 })
     owner.folderId = 'changed'
+    const filtered = audit.summary(scheduled, '7d')
+    assert.equal(filtered.coverage.reflectionTruncated, false)
+    assert.equal(filtered.reflection.attempts, 0)
+    assert.equal(filtered.backlogNow.pending, 0)
+    assert.deepEqual(filtered.coverage.reflectionComparison.endedAttempts, { total: 1, visible: 0, outsideView: 1 })
+    assert.deepEqual(filtered.coverage.reflectionComparison.backlogIncludingParked, { total: 1, visible: 0, outsideView: 1 })
+    assert.doesNotMatch(JSON.stringify(filtered), /Private finding|topics|web:owner|Receipt detail/)
     await assert.rejects(read(`notes/${note}`), /unavailable/)
     assert.equal((await read('dreams')).total, 0)
     delete owner.folderId
+    const fail = () => reflection.reflect({ ...pending, trigger: 'idle', infer: async () => '' })
+    const running = fail()
+    now = Date.now() + 100
+    const inFlight = audit.summary(scheduled, '7d')
+    assert.equal(inFlight.reflection.outcomes.unresolved, 1)
+    assert.deepEqual(inFlight.coverage.reflectionComparison.endedAttempts, comparison.endedAttempts)
+    await running; await fail(); await fail()
+    const parked = audit.summary(scheduled, '7d')
+    assert.equal(parked.backlogNow.pending, 0)
+    assert.equal(parked.backlogNow.parked, 1)
+    assert.deepEqual(parked.coverage.reflectionComparison.backlogIncludingParked, comparison.backlogIncludingParked)
     reflection.forget(owner.sessionId)
     assert.equal((await read('notes')).total, 0)
     assert.equal((await read('dreams')).total, 0)

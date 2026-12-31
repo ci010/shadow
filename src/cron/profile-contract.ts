@@ -114,6 +114,7 @@ export interface AutomationProfile {
     attempts: number; metered: number; inputTokens: number | null; outputTokens: number | null
     cachedTokens: number | null; cacheReports: number; notes: number; empty: number; failed: number
     cancelled: number; stale: number; recoveryAttempts: number; pending: number; parked: number; oldestPendingAt: string | null
+    lastRecoveryCheck?: { at: string; examined: number; started: boolean; deferred: { sourceOrScope: number; busy: number; modelOrRoute: number } }
   }
   diary?: import('./reflection-diary-profile.ts').DiaryProfile
   /** Nonempty UTC start-date buckets only. First and last dates can be partial. */

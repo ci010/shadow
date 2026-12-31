@@ -21,7 +21,7 @@ test('progressive patches are atomic, idempotent, survive failure and SQLite reo
   organizer.begin(ctx.sessionId,'full',ctx.signal)
   await organizer.read({key:organizerRecord(1).key},ctx)
   const patch=organizerPatch(1,0)
-  const homeMarkdown = 'Human goal @chat[1]\n::status'
+  const homeMarkdown = '会话前缀是 web:chat-，请通过 @chat[1] 查看。\n::status'
   Object.assign(patch.groups[0].cards[0], { homeMarkdown })
   assert.equal(JSON.parse(await organizer.patch(patch,ctx)).revision,1)
   assert.equal(store.projectFocus()?.result.groups[0]?.cards?.[0]?.id,'card-1','visible before the second patch')

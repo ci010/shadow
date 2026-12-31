@@ -160,6 +160,31 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
   }))
 }
 
+test('recovery reports a changed source scope without replay, identifiable data or false attempts', async () => withTempWorkspace(async home => {
+  const f = fixture(home), r = f.open()
+  try {
+    r.mark(f.point())
+    await r.reflect({ ...f.point(), trigger: 'idle', infer: async () => 'NO_NOTE' })
+    r.mark(f.point(2))
+    f.state.config = { model: 'other' }
+    f.tick()
+    await r.recover(new AbortController().signal)
+    assert.deepEqual(all(r).lastRecoveryCheck?.deferred, { sourceOrScope: 0, busy: 0, modelOrRoute: 1 })
+    delete f.state.config
+    f.state.contextResetAt = new Date().toISOString()
+    f.state.segmentIndex++
+    f.tick()
+    await r.recover(new AbortController().signal)
+    const profile = all(r)
+    assert.equal(profile.attempts, 1); assert.equal(profile.empty, 1); assert.equal(profile.pending, 1)
+    assert.equal(profile.recoveryAttempts, 0); assert.equal(f.calls(), 0)
+    assert.equal(profile.lastRecoveryCheck?.started, false)
+    assert.deepEqual(profile.lastRecoveryCheck?.deferred, { sourceOrScope: 1, busy: 0, modelOrRoute: 0 })
+    assert.doesNotMatch(JSON.stringify(profile), /chat-ordinary|synthetic|stage-|input-/)
+    assert.deepEqual(r.audit(() => true), { markers: [], attempts: [], truncated: false })
+  } finally { await r.stop() }
+}))
+
 test('deferred sources rotate across restart and a changed provider route never receives recovery text', async () => withTempWorkspace(async home => {
   const states = new Map<string, SessionState>()
   let now = Date.now(), route = 'first', calls = 0
@@ -182,9 +207,15 @@ test('deferred sources rotate across restart and a changed provider route never 
       r.mark({ ...state, physicalId: physicalSessionId(state), inputId: String(i), model, start: 0, end: 2 }); now++
     }
     await tick(); assert.equal(calls, 0)
+    assert.deepEqual(all(r).lastRecoveryCheck, { at: new Date(now).toISOString(), examined: 8, started: false,
+      deferred: { sourceOrScope: 0, busy: 8, modelOrRoute: 0 } })
     await r.stop(); r = open()
+    assert.equal(all(r).lastRecoveryCheck, undefined)
     route = 'other'; await tick(); assert.equal(calls, 0)
+    assert.equal(all(r).lastRecoveryCheck?.deferred.modelOrRoute, 1)
+    assert.equal(all(r).attempts, 0)
     route = 'first'; await tick(); await tick()
     assert.equal(calls, 1); assert.equal(all(r).pending, 8)
+    assert.equal(all(r).lastRecoveryCheck?.started, true)
   } finally { await r.stop() }
 }))

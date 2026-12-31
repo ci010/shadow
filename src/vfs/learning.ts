@@ -68,7 +68,16 @@ export function createLearningHandler(source: AuditSources, now = Date.now) {
   function summary(context: ExecutionContext, period: string) {
     authorize(context, true)
     if (!isAuditPeriod(period)) throw notFound()
-    return auditReport(learningSnapshot(source, undefined, context.signal), source.value, period, now(), context.signal).report
+    const { report } = auditReport(learningSnapshot(source, undefined, context.signal), source.value, period, now(), context.signal)
+    // Compare like with like, without joining hidden sources or exposing any of their fields.
+    const totals = source.reflection.profile(Date.parse(report.from), Date.parse(report.asOf))
+    const visibleEnded = report.reflection.attempts - (report.reflection.outcomes.unresolved ?? 0)
+    const visibleBacklog = report.backlogNow.pending + report.backlogNow.parked
+    return { ...report, coverage: { ...report.coverage, reflectionComparison: {
+      endedAttempts: { total: totals.attempts, visible: visibleEnded, outsideView: totals.attempts - visibleEnded },
+      backlogIncludingParked: { total: totals.pending, visible: visibleBacklog, outsideView: totals.pending - visibleBacklog },
+      semantics: 'Project totals vs visible linked evidence. Ended attempts in this window; backlog now. Gaps can reflect scope, linkage or limits, not necessarily missed work.',
+    } } }
   }
   const read: VirtualFsHandler = (raw, context) => {
     authorize(context)

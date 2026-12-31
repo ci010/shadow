@@ -20,7 +20,9 @@ export const presentationCardSchema = z.object({
  * destinations. Malformed optional prose can fall back to canonical markdown.
  * This checks the display convention, not semantic truth or HTML safety. */
 export function homeChatTargets(text: string, sessionIds: readonly string[]): string[] | undefined {
-  if (/web:chat-|:\/\/|www\.|(?:javascript|mailto|data):|\]\s*\(|<\/?[a-z][^>]*>/i.test(text)) return
+  // The literal prefix is useful in technical prose. Reject even a single
+  // ID character after it, including legacy names, not just current tokens.
+  if (/web:chat-[\w-]|:\/\/|www\.|(?:javascript|mailto|data):|\]\s*\(|<\/?[a-z][^>]*>/i.test(text)) return
   const targets: string[] = []
   for (const match of text.matchAll(/@chat\[([^\]\n]*)\]/g)) {
     const target = sessionIds[Number(match[1]) - 1]
