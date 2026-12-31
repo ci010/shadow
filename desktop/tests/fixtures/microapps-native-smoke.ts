@@ -111,10 +111,33 @@ async function main() {
       assert.equal(new URL(native.webContents.getURL()).hash, '')
       await native.webContents.executeJavaScript(`document.querySelector('#save').click()`)
       await wait(() => native.webContents.executeJavaScript(`document.querySelector('output').textContent==='saved:1'`), 'SDK save through Child')
-      await messageOpen()
-      await wait(() => execute(`document.querySelector('output').textContent==='opened'`), 'Repeated IPC open')
-      await wait(() => native.isFocused(), 'Child native focus reuse')
+      // Simulate returning to the launcher. A background macOS test process cannot
+      // guarantee key-window status without stealing focus from another application.
+      const background = () => process.platform === 'darwin' && !app.isActive() && !BrowserWindow.getFocusedWindow()
+      const startedInBackground = background()
+      window.show()
+      window.focus()
+      const inactive = startedInBackground && background()
+      if (!inactive) await wait(() => window.isFocused() && !native.isFocused(), 'Child launcher focused before repeat click')
+      const windowsBefore = BrowserWindow.getAllWindows().map(w => w.id).sort()
+      const requests: string[] = []
+      const { show, focus } = native
+      native.show = () => { requests.push('show'); show.call(native) }
+      native.focus = () => { requests.push('focus'); focus.call(native) }
+      try {
+        await messageOpen()
+        await wait(() => execute(`document.querySelector('output').textContent==='opened'`), 'Repeated IPC open')
+      } finally {
+        native.show = show
+        native.focus = focus
+      }
+      assert.deepEqual(requests, ['show', 'focus'])
+      assert.deepEqual(BrowserWindow.getAllWindows().map(w => w.id).sort(), windowsBefore)
       assert.equal(appWindow!.id, native.id)
+      assert.equal(native.isVisible(), true)
+      assert.equal(native.isMinimized(), false)
+      if (inactive && background()) console.log('NATIVE_CHILD_MACOS_INACTIVE')
+      else await wait(() => native.isFocused(), 'Child native focus reuse')
       native.close()
       await wait(async () => (await (await fetch(base + '/status', { headers: { ...await runtimeAuthorizationHeaders(authorization) } })).json()).status === 'stopped', 'Remote Main runtime stopped on close')
       await messageOpen()

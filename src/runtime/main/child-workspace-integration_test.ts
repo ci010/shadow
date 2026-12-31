@@ -171,6 +171,7 @@ test('real Main device ingress serves same project/session APIs to approved Chil
         try {
           const [code] = await once(electron, 'close')
           assert.equal(code, 0, log); assert.match(log, /NATIVE_CHILD_APPS_OK/)
+          if (log.includes('NATIVE_CHILD_MACOS_INACTIVE')) t.diagnostic('macOS Electron stayed in the background: verified native window reuse and show/focus requests, not OS focus transfer')
           console.log('NATIVE_CHILD_APPS_OK (real Electron custom protocol + direct Main device grant)')
         } finally { clearTimeout(timer); if (electron.exitCode === null) electron.kill() }
       } else t.diagnostic('Native Child Electron check not run: no Linux display server')

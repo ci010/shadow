@@ -132,10 +132,38 @@ test('media route serves durable attachments from compacted prior segments of th
     assert.equal(await owner.text(), 'synthetic video')
     assert.deepEqual(queries, [undefined, segment1])
     assert.equal(queries.includes(segment0), false)
-    const other = await app.request(`/api/media?chatId=other&path=${encodeURIComponent(file)}`)
-    assert.equal(other.status, 404)
+    const other = `/api/media?chatId=other&path=${encodeURIComponent(file)}`
+    assert.equal((await app.request(other)).status, 404)
+    assert.equal((await app.request(other, { method: 'HEAD' })).status, 404)
+    assert.equal((await app.request(other, { headers: { Range: 'bytes=0-4' } })).status, 404)
+    assert.equal((await app.request(other + '&reveal=1')).status, 404)
+    assert.equal((await app.request(other.replace('chatId=other', 'chatId=missing'))).status, 404)
+    assert.deepEqual(queries, [undefined, segment1], 'no other chat consults the owning session')
   } finally {
     await channel.stop()
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+test('legacy image previews stay separate from durable media, including directory aliases', async t => {
+  const workspace = await createTempWorkspace()
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const root = join(workspace, 'Pictures', 'Shadow')
+  await mkdir(root, { recursive: true })
+  await mkdir(sessionWorkspacePath(workspace, 'web:viewer'), { recursive: true })
+  await writeFile(join(root, 'image.png'), 'durable')
+  await writeFile(join(workspace, 'preview.png'), 'local preview')
+  await symlink(root, join(workspace, 'alias'), 'junction')
+  const manager = {
+    getSessionState: () => ({ sessionId: 'web:viewer', segmentIndex: 0 }),
+    getHistory: async () => ({ messages: [] }),
+  } as unknown as SessionManager
+  const channel = new WebChannel(new Bus(), { authorize: () => true, workspace, sessionManager: manager, durableMediaRoots: async () => [root] })
+  const app = new Hono()
+  await channel.start(app)
+  t.after(() => channel.stop())
+  const preview = (path: string) => app.request(`/api/media?chatId=viewer&path=${encodeURIComponent(path)}`)
+  assert.equal((await preview(join(root, 'image.png'))).status, 404)
+  assert.equal((await preview(join(workspace, 'alias', 'image.png'))).status, 404)
+  assert.equal(await (await preview(join(workspace, 'preview.png'))).text(), 'local preview')
 })

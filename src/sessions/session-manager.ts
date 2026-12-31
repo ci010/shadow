@@ -1,7 +1,7 @@
 import { newChatSessionId } from './new-chat.ts'
 import { summarizeActiveToolSets, type ToolSetSummary } from '../tools/toolset.ts'
 import { isDeepStrictEqual } from 'node:util'
-import type { WorkKickoff, WorkKickoffReceipt, WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
+import { isWorkExecutorId, type WorkKickoff, type WorkKickoffReceipt, type WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
 import { agentDraftScope, parseAgentPromptDraft } from '../agent/context/sub-override.ts'
 import { resolvePrompt, type PromptVersion } from '../agent/context/prompt-version.ts'
 import { builtinAgentVersion, type AgentVersionDefaults, type BuiltinAgentRole } from '../agent/types/versions.ts'
@@ -1581,7 +1581,7 @@ export class SessionManager {
       return Promise.reject(new Error('Session follow-up delivery is host-owned'))
     }
     if (input.id.startsWith('work-start:')) return Promise.reject(new Error('Automatic kickoff requires the Project inbox drain'))
-    if (sessionId.startsWith('work-executor:') && !this.sessionStates[sessionId]?.automaticWork) {
+    if (isWorkExecutorId(sessionId) && !this.sessionStates[sessionId]?.automaticWork) {
       return Promise.reject(new Error('Canonical automatic executor is unavailable; delivery cannot recreate it'))
     }
     const admit = (beforeDispatch?: () => void) => this.deliverOwned(sessionId, input, llm, beforeDispatch)
@@ -2490,6 +2490,7 @@ export class SessionManager {
   }
 
   private async buildSessionWithAccess(...[sessionId, parent, stateFields]: Parameters<SessionManager['buildSession']>): Promise<void> {
+    if (!stateFields?.automaticWork && isWorkExecutorId(sessionId)) throw new Error('Only Work dispatch can create an automatic executor')
     if (parent?.index !== undefined) this.assertHistoryWritable(parent.id)
     const topicFields = parseTopicSessionFields(stateFields ?? {})
     if (topicFields.teamParentSessionId && (topicFields.teamParentSessionId !== topicFields.createdBySessionId || stateFields?.mode !== 'session' || parent || !this.isOrdinaryWebSession(sessionId))) {
@@ -4862,6 +4863,7 @@ export class SessionManager {
     if (this.deps.projectId && address && address.projectId !== this.deps.projectId) throw new Error('Bot session project mismatch')
     const existing = this.sessionStates[sessionId]
     if (existing) return existing
+    if (isWorkExecutorId(sessionId)) throw new Error('Only Work dispatch can create an automatic executor')
     if (await this.store.readArchivedState?.(sessionId)) throw new Error('Archived execution cannot be resumed')
 
     const ts = new Date().toISOString()

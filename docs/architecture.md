@@ -319,8 +319,10 @@ Identity observations also retain the source bot address.
 selects an observed target in the same project; ambiguous targets require
 the bot selector. Confirmation checks the pinned project, bot, platform,
 conversation, and sender instead of guessing a same-platform bot. Default's
-legacy account links remain compatible; unknown or ambiguous targets fail
-explicitly before sending a challenge.
+unscoped legacy profiles and confirmations remain available without a Connection
+address. A Connection cannot inherit them by setting `legacySessionId`; it needs
+its own observed address and a fresh challenge. Unknown or ambiguous targets
+fail explicitly before sending a challenge.
 
 This is enforced application ownership, not team/RBAC isolation or host
 confinement. Local exec, script imports, MCP, and external processes still run
@@ -2306,7 +2308,10 @@ Skill tools and host exec in disposable Node children. BOT code has no native
 imports, process/require/fetch or default host loader. Generic scripts use their
 own explicit module policy; host exec retains host authority. The VM and child
 process are not an OS sandbox. Timeout, cancellation, completion and crash clean
-up children, but cannot undo an already performed external mutation.
+up children, but cannot undo an already performed external mutation. On POSIX,
+worker close alone does not confirm descendant exit: the host checks the owned
+process group for up to five more seconds before reporting success. A process
+that left that group is outside this check. Windows uses `taskkill /T /F`.
 
 `src/execution/grants.ts` owns named HTTPS/inbox grants, transport restrictions,
 private header injection, redaction and durable mutation receipts. It is shared

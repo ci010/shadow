@@ -329,7 +329,10 @@ with `{"key":"<Work key>","version":<current Work sequence>}`. It verifies owner
 status, capacity and isolation and uses existing session recovery. If unfinished
 tool calls require acknowledgement, inspect effects before adding
 `"acknowledgeToolReplay":true`. A missing original executor needs explicit normal
-reassignment, never silent replacement. Cancellation and reassignment do
+reassignment, never silent replacement. Both legacy `work-executor:` IDs and
+current `web:chat-work-` IDs with the generated 40-hex token are reserved for
+executors. Ordinary messages, slash commands and chat settings cannot recreate a
+missing executor as a regular chat. Cancellation and reassignment do
 not authorize replay of uncertain side effects.
 
 ## Verification and current limits

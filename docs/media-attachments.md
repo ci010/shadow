@@ -107,10 +107,13 @@ resolution. An additional **file-scoped** fallback supports durable output files
 
 There is no general output-artifact registry in this path. The existing persisted
 assistant attachment declaration is reused as the file grant, without adding a
-second history format or migrating JSONL/SQLite. Consequently historical MEDIA
-messages work without rewriting the original report or message. A path mentioned
-only in another session, absent from retained logical history, outside these
-output roots, missing, or rejected by canonical-path checks remains a 404.
+second history format or migrating JSONL/SQLite. Historical MEDIA declarations
+can be found in earlier physical segments of the same session after compaction.
+For durable outputs a missing declaration, a declaration only in another session,
+a missing file or a failed canonical-path check returns 404, including for images
+and videos. The separate legacy absolute image/video preview fallback applies
+only outside managed session storage and durable output roots, after successful
+output-root discovery. It cannot override a failed durable attachment lookup.
 
 OS discovery uses Windows Known Folder resolution (including redirected folders),
 macOS folder resolution, or Linux `xdg-user-dir`; discovery failure fails closed.

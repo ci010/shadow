@@ -350,30 +350,34 @@ test('host output capture stays bounded without stopping a logging daemon', asyn
 
 test('host return and cancellation terminate native subprocess trees before settling', async () => {
   for (const cancel of [false, true]) {
-    let descendant = 0
+    let descendants: number[] = []
     const run = startScript({
       code: `
         import { spawn } from 'node:child_process';
-        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+        const children = Array.from({ length: 4 }, () =>
+          spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio: 'ignore'}));
         export async function run() {
-          await report({pid: child.pid});
+          await report({pids: children.map(child => child.pid)});
           ${cancel ? 'return new Promise(() => {})' : 'return true'}
         }
       `,
       args: {}, signal: new AbortController().signal, entry: 'run', policy: host,
       toolNames: ['report'], callModule: async (_name, input) => {
-        descendant = Number(input.pid)
+        descendants = (input.pids as number[]).map(Number)
+        if (cancel) run.cancel()
         return null
       },
     })
-    const completion = cancel ? assert.rejects(run.completion, /aborted/) : run.completion
-    if (cancel) {
-      for (let attempt = 0; attempt < 100 && !descendant; attempt++) await delay(30)
-      run.cancel()
+    if (cancel) await assert.rejects(run.completion, /aborted/)
+    else assert.equal((await run.completion).value, true)
+    assert.equal(descendants.length, 4)
+    for (const pid of descendants) {
+      assert.ok(pid > 0)
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
     }
-    await completion
-    assert.ok(descendant > 0)
-    assert.throws(() => process.kill(descendant, 0))
+    if (process.platform !== 'win32') {
+      assert.throws(() => process.kill(-run.pid!, 0), { code: 'ESRCH' })
+    }
   }
 })
 

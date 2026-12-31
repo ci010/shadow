@@ -293,8 +293,8 @@ export class IdentityManager {
         && (!options.targetBotInstanceId || address.botInstanceId === options.targetBotInstanceId))
       if (candidates.length > 1) throw new Error('Ambiguous target account; specify userlink verify <channel> <senderId> <botInstanceId>')
       const targetAddress = candidates[0]?.[1]
-      const legacyRequester = !options.requesterAddress || options.requesterAddress.legacySessionId === true
-      const legacyAllowed = (!projectId || projectId === 'default') && legacyRequester && !options.targetBotInstanceId
+      // Legacy metadata never authorizes a Connection to use unscoped account history.
+      const legacyAllowed = (!projectId || projectId === 'default') && !options.requesterAddress && !options.targetBotInstanceId
       if (!targetAddress && !legacyAllowed) throw new Error('Target bot address is unavailable; ask that account to send a message on the intended bot first')
       const targetAccount = this.accountKey(targetChannel, targetSenderId, targetAddress)
       const targetChatId = targetAddress?.conversationId ?? state.accountChats[targetAccount] ?? null
@@ -370,7 +370,7 @@ export class IdentityManager {
           || address.conversationId !== pending.targetAddress.conversationId) {
           throw new Error('Confirmation must arrive from the target bot and conversation')
         }
-      } else if ((projectId && projectId !== 'default') || (address && !address.legacySessionId)) {
+      } else if ((projectId && projectId !== 'default') || address) {
         throw new Error('Legacy confirmation has no authoritative target bot address; request a new challenge')
       }
       const currentAccount = this.accountKey(channel, senderId, address)

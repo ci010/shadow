@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IdentityManager } from './identity.ts'
+import { BotInstanceStore } from '../channels/bot-store.ts'
 import { createTempWorkspace } from '../testing/workspace.ts'
 
 test('identity keeps default legacy profiles and confirmations, but never assigns legacy challenges to a new bot', async t => {
@@ -21,22 +22,30 @@ test('identity keeps default legacy profiles and confirmations, but never assign
   await assert.rejects(foreign.confirmLink('qq', 'bob', 'LEGACY',
     { projectId: 'new-org', botInstanceId: 'bot', platform: 'qq', conversationId: 'room' }), /Legacy confirmation/)
   const identity = new IdentityManager(workspace, 'default')
-  const requester = { projectId: 'default', botInstanceId: 'legacy-discord', platform: 'discord', conversationId: 'room', legacySessionId: true }
-  const target = { ...requester, botInstanceId: 'legacy-qq', platform: 'qq' }
-  await identity.observeInboundAccount('discord', 'alice', 'room', 'New Name', requester)
-  await identity.observeInboundAccount('qq', 'bob', 'room', 'New Name', target)
-  const profile = (await identity.lookupByAccount('discord', 'alice', requester)).personContext
+  const bots = new BotInstanceStore({ projectId: 'default', path: join(workspace, 'bots.v1.json') })
+  const requester = { projectId: 'default', botInstanceId: bots.create('discord', 'Discord', { enabled: false }).id, platform: 'discord', conversationId: 'room' }
+  const target = { ...requester, botInstanceId: bots.create('qq', 'QQ', { enabled: false }).id, platform: 'qq' }
+  const forged = { ...requester, botInstanceId: 'legacy-discord', legacySessionId: true }
+  assert.match((await identity.lookupByAccount('discord', 'alice', forged)).personContext, /No profile found/)
+  await assert.rejects(identity.createLinkChallenge('discord', 'alice', 'qq', 'bob', { requesterAddress: forged }), /Target bot address is unavailable/)
+  assert.equal((await identity.observeInboundAccount('discord', 'alice', 'room', 'New Alice', requester))?.profileName, 'New Alice')
+  assert.equal((await identity.observeInboundAccount('qq', 'bob', 'room', 'New Bob', target))?.profileName, 'New Bob')
+  const profile = (await identity.lookupByAccount('discord', 'alice')).personContext
   assert.match(profile, /Profile path: .*Alice\.md/)
   assert.doesNotMatch(profile, /System found user profile/)
   assert.match(profile, /memory continuity/)
   assert.match(profile, /stable personal preferences here with source\/context/)
   assert.match(profile, /distinguish explicit statements from observations/)
   assert.match(profile, /Project practices and Work constraints do not belong in a personal profile/)
-  await assert.rejects(identity.confirmLink('qq', 'bob', 'LEGACY', { ...target, botInstanceId: 'new', legacySessionId: false }), /Legacy confirmation/)
-  await identity.confirmLink('qq', 'bob', 'LEGACY', target)
+  await assert.rejects(identity.confirmLink('qq', 'bob', 'LEGACY', target), /Legacy confirmation/)
+  await assert.rejects(identity.confirmLink('qq', 'bob', 'LEGACY', { ...target, botInstanceId: 'legacy-qq', legacySessionId: true }), /Legacy confirmation/)
+  assert.equal((await identity.confirmLink('qq', 'bob', 'LEGACY')).profileName, 'Alice')
+  assert.match((await identity.lookupByAccount('qq', 'bob', target)).personContext, /\/New Bob\.md/)
   const challenge = await identity.createLinkChallenge('discord', 'alice', 'qq', 'bob', { requesterAddress: requester })
   assert.deepEqual(challenge.targetAddress, target)
-  await identity.confirmLink('qq', 'bob', challenge.code, target)
+  await assert.rejects(identity.confirmLink('qq', 'bob', challenge.code, { ...target, botInstanceId: 'other' }), /target bot and conversation/)
+  assert.equal((await identity.confirmLink('qq', 'bob', challenge.code, target)).profileName, 'New Alice')
+  assert.match((await identity.lookupByAccount('qq', 'bob')).personContext, /\/Alice\.md/)
 
   const legacy = new IdentityManager(join(workspace, 'unscoped'))
   await legacy.assignProfile('discord', 'alice', 'Alice', 'origin')

@@ -813,9 +813,11 @@ export class WebChannel extends AbstractChannel {
       // A durable output is not a browsable folder grant. Only an exact assistant
       // attachment in this existing Project session's history can expose one file.
       // SNS and remote-workdir requests retain their existing private-upload policy.
-      if (!resolved && explicitSessionId === undefined && existingState && isAbsolute(rawPath) && typeof this.sessionManager?.getHistory === 'function') {
-        const allowedRoots = [...await this.outputRoots(), locations.sessionDataDir]
+      if (!resolved && explicitSessionId === undefined && isAbsolute(rawPath) && !rawPath.includes('\0')) {
+        const outputs = await this.outputRoots()
+        const allowedRoots = [...outputs, locations.sessionDataDir]
         if (isDurableMediaCandidate(rawPath, allowedRoots)) {
+          if (!existingState || typeof this.sessionManager?.getHistory !== 'function') return c.json({ error: 'Media unavailable' }, 404)
           const { messages } = await this.sessionManager.getHistory(sessionId, { maxMessages: Number.MAX_SAFE_INTEGER })
           resolved = await resolveDurableMedia(rawPath, messages, allowedRoots)
           const segmentIndex = existingState.segmentIndex ?? 0
@@ -826,18 +828,18 @@ export class WebChannel extends AbstractChannel {
             })
             resolved = await resolveDurableMedia(rawPath, prior, allowedRoots)
           }
-        }
-      }
-      if (!resolved && explicitSessionId === undefined && isAbsolute(rawPath) && !rawPath.includes('\0') && isPreviewImageOrVideoPath(rawPath)) {
-        try {
-          // Legacy absolute previews must not turn another session's private
-          // uploads (or a rejected symlink in this one) into a public preview.
-          const managed = dirname(locations.sessionDataDir)
-          const target = await realpath(resolve(rawPath))
-          const realManaged = await realpath(managed).catch(() => managed)
-          if (escapesRoot(managed, rawPath) && escapesRoot(realManaged, target)) resolved = target
-        } catch {
-          resolved = null
+        } else if (outputs.length && isPreviewImageOrVideoPath(rawPath)) {
+          // Legacy local previews are separate from durable attachments. A failed
+          // history check is final, even for a previewable extension or an alias.
+          try {
+            const managed = dirname(locations.sessionDataDir)
+            const target = await realpath(resolve(rawPath))
+            const realManaged = await realpath(managed)
+            if (escapesRoot(managed, rawPath) && escapesRoot(realManaged, target) &&
+              !isDurableMediaCandidate(target, outputs)) resolved = target
+          } catch {
+            resolved = null
+          }
         }
       }
       if (!resolved) return c.json({ error: 'Media unavailable' }, 404)

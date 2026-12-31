@@ -1,6 +1,7 @@
 import { execFile, fork, type ChildProcess, type ForkOptions } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { isBotFetchBroker, isBotFetchContinuation } from './bot-fetch-frames.ts'
 import { checkTextSize, decodeJson, encodeJson } from './json-boundary.ts'
@@ -99,6 +100,25 @@ async function terminateTree(child: ChildProcess): Promise<void> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
     }
+  }
+}
+
+// SIGKILL only queues the signal. Even after the worker closes, descendants
+// with independent stdio may still be exiting. Probe the owned group without
+// resending signals; only ESRCH confirms disappearance (Darwin can return
+// EPERM transiently during exit). Bound the wait if e.g. PID 1 never reaps.
+async function waitForGroupExit(pid: number): Promise<void> {
+  const deadline = performance.now() + 5000
+  for (let interval = 1; ; interval = Math.min(interval * 2, 50)) {
+    try {
+      process.kill(-pid, 0)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ESRCH') return
+      if (code !== 'EPERM') throw error
+    }
+    if (performance.now() >= deadline) throw new Error('Script process group exit was not confirmed.')
+    await delay(interval)
   }
 }
 
@@ -283,6 +303,13 @@ export function startScript(options: ScriptOptions): ScriptRun {
     worker.on('close', async () => {
       if (!ended) finish(new Error('Script child closed without a result.'))
       await termination
+      if (process.platform !== 'win32' && worker.pid !== undefined) {
+        try {
+          await waitForGroupExit(worker.pid)
+        } catch (error) {
+          failure ??= new Error('Script child process tree cleanup failed.', { cause: error })
+        }
+      }
       if (host && outputBytes < 64 * 1024) {
         stdout += stdoutDecoder.end()
         stderr += stderrDecoder.end()
