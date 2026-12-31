@@ -26,7 +26,10 @@ at a session is not by itself a request to contact it.
 
 ## Select a team member
 
-Inspect existing conversations before creating another. Discovery is not authority:
+Check the latest team snapshot or read `v:sessions/team` for your full direct roster.
+Prefer a relevant member when prior context helps; use a fresh worker for isolation
+or independent judgment. Member descriptions are long-term responsibilities;
+focus describes recent work. Discovery is not authority:
 only a direct member can receive `delegate({sessionId,task})`. Reuse keeps its
 role, workspace and history; do not pass creation settings. Use `message` for
 questions or discussion with other authorized peers, not to assign a reviewed task.

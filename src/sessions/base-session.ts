@@ -118,6 +118,7 @@ export abstract class BaseSession {
   private readonly toolOutput: ToolOutputProjection
   private readonly notifiedWorkspaceHints = new Set<string>()
   onTouchedFolder?: (folderId: string) => Promise<void>
+  teamSnapshot?: () => string
   get rateLimitWait(): RateLimitWait | undefined { return this.providerWaiting }
 
   constructor(
@@ -810,9 +811,13 @@ export abstract class BaseSession {
         offeredToolNames: toolDefs.map(def => def.function.name) }
       const boundedSystemTask = this.isBoundedSystemTask(executionContext.channel)
       await this.recordContextEvent('work', boundedSystemTask ? '' : workGuard?.prompt(this.id, executionContext) ?? '')
-      // Replay only this logical conversation's own notes. An empty value also
-      // supersedes a cleared or inherited snapshot; it never rewrites history.
+      // Team and notes belong to this logical conversation, not its physical segment.
+      // Empty snapshots clear stale values without rewriting history.
       if (!boundedSystemTask) {
+        if (this.teamSnapshot) {
+          const canDelegate = toolDefs.some(def => def.function.name === 'delegate')
+          await this.recordContextEvent('team', canDelegate ? this.teamSnapshot() : '')
+        }
         const own = isSessionNotesTurn(this.state, executionContext)
         await this.recordContextEvent('session-notes', sessionNotesSnapshot(this.id, own ? this.state.sessionNotes : undefined))
       }

@@ -9,7 +9,7 @@ import type { ExecutionContext } from '../tools/context.ts'
 import { SessionTools, Tools } from '../tools/registry.ts'
 import { SubagentTool } from '../tools/subagent.ts'
 import { TaskTool } from '../tools/task.ts'
-import { createBgTasksHandler } from '../vfs/mounts.ts'
+import { createBgTasksHandler, createSessionsHandler } from '../vfs/mounts.ts'
 import type { BackgroundTaskManager } from '../agent/background-task.ts'
 import type { ChannelManager } from '../channels/manager.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
@@ -46,7 +46,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }) },
       handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
       context: { buildSystemPromptDetails: async () => ({ systemPrompt: 'fixture', sections: [] }) },
-      getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
+      getLlmRuntimeConfig: () => ({ model: 'fixture', reasoningEffort: 'medium', contextWindow: 128000, temperature: 0 }),
     } as unknown as SessionManagerDeps)
     const parent = 'web:chat-team-owner', other = 'web:chat-other-owner'
     function context(sessionId: string): ExecutionContext {
@@ -76,9 +76,11 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       tools.register(new SubagentTool(new Bus(), manager, types, {} as ChannelManager))
       tools.register(new TaskTool(manager))
       const ctx = { ...context(parent), toolCallName: 'delegate', toolCallId: 'first' }
-      const request = { task: 'Compute totals', title: 'Analyst', persistent: true }
+      const request = { task: 'Compute totals', title: 'Analyst', description: 'Quarterly reporting', persistent: true }
       const first = JSON.parse(String(await tools.execute('delegate', request, ctx)))
       assert.deepEqual(JSON.parse(String(await tools.execute('delegate', request, ctx))), first)
+      assert.equal(first.model, 'fixture')
+      assert.equal(first.effort, 'medium')
       const { sessionId, taskId } = first
       assert.ok(sessionId && taskId && first.executionId)
       const draft = await submission(taskId, 0)
@@ -86,6 +88,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal(saved?.mode, 'session')
       assert.equal(saved?.teamParentSessionId, parent)
       assert.ok(saved?.team)
+      const sessions = createSessionsHandler(manager)
+      const roster = await sessions.read('team', context(parent))
+      assert.match(roster, /Quarterly reporting/)
+      assert.match(roster, /in_review/)
+      assert.doesNotMatch(roster, /Compute totals|Draft totals/)
+      assert.deepEqual(manager.teamRoster(parent, 'foreign-project'), [])
+      assert.doesNotMatch(await sessions.read('team', context(other)), /Analyst/)
       const bg = createBgTasksHandler({ listTasks: () => [], assertOwner: () => {} } as unknown as BackgroundTaskManager, manager)
       assert.equal(JSON.parse(await bg.read(taskId, context(parent))).status, 'in_review')
       await assert.rejects(async () => bg.read(taskId, context(other)), /not found/)
@@ -107,7 +116,12 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal((await manager.taskAction(parent, removed.taskId, 'read')).status, 'cancelled')
       assert.equal(turns.length, 1)
       const second = await manager.delegateTeam(context(parent), { sessionId, task: 'Prepare forecast', executionKey: 'team-second' })
+      const [member] = manager.teamRoster(parent, projectId)
+      assert.deepEqual([member.sessionId, member.taskId, member.queued, member.model, member.effort], [sessionId, taskId, 1, 'fixture', 'medium'])
       assert.equal(second.sessionId, sessionId)
+      assert.equal(second.model, first.model)
+      assert.equal(second.effort, first.effort)
+      assert.equal((await store.getState(sessionId))?.description, request.description)
       assert.notEqual(second.taskId, taskId)
       assert.notEqual(second.executionId, first.executionId)
       assert.equal(turns.length, 1)
@@ -134,6 +148,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       assert.equal(details?.teamReviews?.[turnIds[1]], 'passed')
       assert.equal(Object.keys(details!.teamReviews!).length, 3)
       assert.doesNotMatch(JSON.stringify(details!.teamReviews), /team:|Compute totals|Corrected totals/)
+      assert.equal(manager.teamRoster(parent, projectId)[0].status, 'idle')
+      await manager.deleteSession(sessionId)
+      assert.deepEqual(manager.teamRoster(parent, projectId), [])
     } finally {
       await manager.stop()
       store.close()

@@ -73,8 +73,9 @@ test('context_handoff dynamic tool compacts session when called alone via invoke
   const state = createSessionState('web:handoff-tool')
   state.projectId = 'fixture'
   state.sessionNotes = 'Here the lead coordinates the investigation.'
+  baseTools.register({ name: 'delegate', description: 'fixture', parameters: { type: 'object', properties: {} }, execute: async () => 'unused' })
   const sessionTools = new SessionTools(baseTools, workspace)
-  sessionTools.setExecutionScope('session', [])
+  sessionTools.setExecutionScope('session', ['task'])
   const session = new Session(
     workspace,
     state.sessionId,
@@ -87,6 +88,7 @@ test('context_handoff dynamic tool compacts session when called alone via invoke
     handoff,
     () => {},
   )
+  session.teamSnapshot = () => 'Direct member: web:chat-analyst'
   try {
     const done = new Promise<void>(resolve => {
       let settled = false
@@ -108,6 +110,8 @@ test('context_handoff dynamic tool compacts session when called alone via invoke
     for (const messages of seenHistories) {
       const reminders = messages.filter(message => isRuntimeContextEvent(message) && JSON.stringify(message).includes('the lead coordinates'))
       assert.equal(reminders.length, 1, 'the same agreement is replayed on either side of compaction')
+      const team = messages.filter(message => isRuntimeContextEvent(message) && JSON.stringify(message).includes('web:chat-analyst'))
+      assert.equal(team.length, 1, 'restore the live roster even when absent from the summary')
     }
   } finally {
     session.stop()

@@ -6,7 +6,7 @@ import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
 export { isRuntimeContextEvent } from './runtime-context-contract.ts'
 
-export type RuntimeSnapshotKind = 'work' | 'working-context' | 'session-notes' | 'model-capabilities'
+export type RuntimeSnapshotKind = 'work' | 'team' | 'working-context' | 'session-notes' | 'model-capabilities'
 
 /** A persistent reminder is narrower than a personal preference or Project rule.
  * Include its owner because calls and forks can see a historical prefix. */

@@ -1292,6 +1292,11 @@ inherit the spawner's workdir by default, not an isolated git worktree.
 `delegate({persistent:true, title, task})` creates a reusable Web conversation.
 `delegate({sessionId, task})` queues work for a direct member. `teamParentSessionId`
 establishes the coordinator link independently of creation or fork provenance.
+Creation and reuse receipts include resolved `model` and `effort`. A coordinator
+with delegation available receives a bounded `runtime-context-team` snapshot before
+inference, including after handoff. Unchanged snapshots are not repeated. Read
+`v:sessions/team` for the full direct roster; `description` records lasting duties,
+`focus` recent work. Assignment bodies and review content are not roster fields.
 Messages involving members require a direct team or execution-owner link, apart
 from self-scheduling. Each assignment has its own `taskId`; parent review holds
 the member's queue until a terminal decision. See [task review](task-review-lifecycle.md).

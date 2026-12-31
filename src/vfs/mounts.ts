@@ -40,7 +40,7 @@ import { formatSessionHistory, shortPhysicalReference } from '../sessions/histor
 // ── Sessions ─────────────────────────────────────────────────────────────
 
 export function createSessionsHandler(
-  sessions: Pick<SessionManager, 'listSessions' | 'getSessionState' | 'getHistory'> & Partial<Pick<SessionManager, 'listHistorySessions' | 'readSessionState' | 'getFileChanges'>>,
+  sessions: Pick<SessionManager, 'listSessions' | 'getSessionState' | 'getHistory'> & Partial<Pick<SessionManager, 'listHistorySessions' | 'readSessionState' | 'getFileChanges' | 'teamRoster'>>,
   topics?: () => TopicService,
   remote?: Pick<A2aSessions, 'read' | 'entries' | 'canDiscover'>,
   overviews?: { lookup(actor: string, physical: string): { hit?: string; store(text: string): void } | undefined },
@@ -50,6 +50,10 @@ export function createSessionsHandler(
   directory: VirtualDirectoryHandler
 } {
   const index = async (subpath: string, context: ExecutionContext): Promise<VirtualDirectory> => {
+    if (subpath === 'team') {
+      const members = sessions.teamRoster?.(context.sessionId, context.projectId) ?? []
+      return { header: `Direct persistent members (${members.length}):`, items: members.map(member => JSON.stringify(member)) }
+    }
     const summaries = await (sessions.listHistorySessions?.() ?? sessions.listSessions())
     const states: SessionState[] = []
     for (const summary of summaries) {
@@ -67,7 +71,7 @@ export function createSessionsHandler(
     directory.items.push(...external.map(entry => `Owned remote conversation (cached):\n${entry.content}`))
     return directory
   }
-  const isIndex = (subpath: string) => !subpath || subpath === 'all' || subpath === 'tasks' || subpath.endsWith('/children')
+  const isIndex = (subpath: string) => !subpath || subpath === 'team' || subpath === 'all' || subpath === 'tasks' || subpath.endsWith('/children')
   const read: VirtualFsHandler = async (subpath, context) => {
     topics?.().assertActor(context.projectId, context.sessionId)
     context.signal.throwIfAborted()

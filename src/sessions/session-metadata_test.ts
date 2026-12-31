@@ -66,12 +66,13 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       const snapshot = await runtimeContextEvent([], 'session-notes', 'private agreement', workspace)
       await store.appendMessages(physicalSessionId(sessions.getSessionState(id)!), [
         { ...snapshot!, timestamp:new Date().toISOString() },
+        { ...(await runtimeContextEvent([], 'team', 'private roster', workspace))!, timestamp:new Date().toISOString() },
         { role:'user', content:'Shared history', timestamp:new Date().toISOString() },
       ])
-      await sessions.buildSession('web:fork', { id, physicalId:physicalSessionId(sessions.getSessionState(id)!), index: 1 }, { mode: 'session' })
+      await sessions.buildSession('web:fork', { id, physicalId:physicalSessionId(sessions.getSessionState(id)!), index: 2 }, { mode: 'session' })
       const fork = JSON.stringify((await sessions.getHistory('web:fork')).messages)
       assert.match(fork, /Shared history/)
-      assert.doesNotMatch(fork, /private agreement/)
+      assert.doesNotMatch(fork, /private agreement|private roster/)
       assert.equal((await store.getState('web:fork'))?.sessionNotes, undefined)
       assert.equal(await sessions.clearSessionContext(id), 'cleared')
       assert.equal(sessions.getSessionState(id)?.sessionNotes, undefined)

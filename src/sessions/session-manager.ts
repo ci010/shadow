@@ -31,7 +31,7 @@ import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
 import { StartupTimings } from '../runtime/startup-timings.ts'
 import { parseSessionName, SESSION_NAME_MAX_LENGTH } from './session-name.ts'
 import { parseResponseContext, reconcileResponseContinuity } from './response-context.ts'
-import { isRuntimeContextEvent, isSessionNotesEvent } from './runtime-context-contract.ts'
+import { isRuntimeContextEvent, isSessionLocalSnapshot } from './runtime-context-contract.ts'
 import { readSessionFileChanges } from './file-changes.ts'
 import { readAutomationUsage } from './automation-usage.ts'
 import { readProjectUsage, readProjectUsagePage } from './project-usage.ts'
@@ -53,6 +53,7 @@ import type {
 import type { EventService } from '../events/service.ts'
 import type { IdentityManager } from '../agent/identity.ts'
 import { inferenceReceipt } from './inference-receipt.ts'
+import { teamMember, teamSnapshot, type TeamMember } from './team-roster.ts'
 import { inferenceSettings, isContextWindow, resolveInferenceSettings, validateInferenceCapabilities, type InferenceSettings, type LlmRuntimeConfig } from '../agent/llm-config.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { ProjectScope } from '../projects/scope.ts'
@@ -310,6 +311,38 @@ export class SessionManager {
   private sessionStates: Record<string, SessionState> = {}
   private readonly sleepInactivityMs: number
   private readonly executionAdmissions = new Map<string, Promise<string>>()
+  // Index immutable links only. Read mutable metadata and permissions afresh at inference.
+  private readonly teamIds = new Map<string, Set<string>>()
+  private indexMember(state: SessionState) {
+    const owner = state.teamParentSessionId
+    if (!owner) return
+    const ids = this.teamIds.get(owner) ?? new Set<string>()
+    ids.add(state.sessionId)
+    this.teamIds.set(owner, ids)
+  }
+
+  teamRoster(owner: string, projectId: string | undefined): TeamMember[] {
+    const ids = this.teamIds.get(owner)
+    const origin = this.sessionStates[owner]
+    if (!ids?.size || !projectId || projectId !== this.projectId || !isOwnerSession(origin, projectId)
+      || origin.automaticWork || origin.channelBoundary || origin.retirement || this.isManagedConversation(owner)) return []
+    try { this.assertCanCreateChild(owner, 'task') } catch { return [] }
+    const role = this.resolveAgentTypeTools(origin.agentType)
+    if (!isToolAllowed(role, 'task') || !isToolAllowed(role, 'message')) return []
+    const members: SessionState[] = []
+    for (const id of ids) {
+      const state = this.sessionStates[id]
+      if (!state || state.teamParentSessionId !== owner || state.projectId !== projectId || state.mode !== 'session'
+        || state.retirement || this.deleting.has(id) || this.historyConflict(id) || !this.canSendSessionMessage(owner, id)) continue
+      try { this.assertFolderAccess(id) } catch { continue }
+      members.push(state)
+    }
+    const rank = (state: SessionState) => Number(!!origin.initiativeId && state.initiativeId === origin.initiativeId) * 2
+      + Number(!!origin.folderId && state.folderId === origin.folderId)
+    return members.sort((a, b) => rank(b) - rank(a) || (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? '')
+      || a.sessionId.localeCompare(b.sessionId)).map(state => teamMember(state, inferenceReceipt(this, state)))
+  }
+
   private readonly teamDesk = new TeamDelegations({
     states: () => Object.values(this.sessionStates),
     physical: state => SessionManager.currentPhysicalId(state),
@@ -584,9 +617,9 @@ export class SessionManager {
     let snapshotLength = 0
     try {
       const history = this.getActiveSession(context.sessionId)?.history ?? (await this.getHistory(context.sessionId)).messages
-      // The caller's agreements are not active context in a derived session.
+      // The caller's agreements and team are not active context in a derived session.
       const snapshot = structuredClone(sanitizeToolPairs(sanitizeToolPairs(history)))
-        .filter(message => message.role !== 'system' && !isSessionNotesEvent(message))
+        .filter(message => message.role !== 'system' && !isSessionLocalSnapshot(message))
       snapshotLength = snapshot.length
       await this.store.appendMessages(SessionManager.currentPhysicalId(state),
         snapshot.map(message => ({ ...message, timestamp: message.timestamp ?? new Date().toISOString() })))
@@ -770,8 +803,10 @@ export class SessionManager {
     if (typeof args.task !== 'string' || !args.task.trim() || typeof args.executionKey !== 'string' || !args.executionKey) throw new Error('Delegation requires a task and execution key')
     const taskId = `team:${createHash('sha256').update(JSON.stringify([owner, args.executionKey])).digest('hex')}`
     const prior = this.teamDesk.find(owner, taskId)
-    const receipt = (sessionId: string) => ({ sessionId, taskId, executionId: taskId, persistent: true })
-    if (prior) return receipt(prior.state.sessionId)
+    const receipt = (state: SessionState) => ({
+      sessionId: state.sessionId, taskId, executionId: taskId, persistent: true, ...inferenceReceipt(this, state),
+    })
+    if (prior) return receipt(prior.state)
     const review = args.review as { mode?: string; max_rounds?: number; criteria?: string } | undefined
     const rounds = review?.max_rounds ?? 3
     if ((review?.mode && review.mode !== 'parent') || !Number.isSafeInteger(rounds) || rounds < 1 || rounds > 10) throw new Error('Team delegation requires coordinator review')
@@ -785,6 +820,7 @@ export class SessionManager {
       sessionId = newChatSessionId(id => this.getSessionState(id))
       await this.buildSession(sessionId, undefined, {
         mode: 'session', topic: args.title, createdBySessionId: owner, teamParentSessionId: owner,
+        description: typeof args.description === 'string' ? args.description : undefined,
         agentType: args.agentType, config: args.config as SessionConfig | undefined,
         folderId: args.folderId as string | undefined, workdir: args.workdir as WorkdirRefV2 | undefined,
         initiativeId: args.initiativeId as string | undefined,
@@ -797,7 +833,7 @@ export class SessionManager {
     this.assertFolderAccess(sessionId)
     context.signal.throwIfAborted()
     await this.teamDesk.enqueue(state, taskId, args.task, rounds, review?.criteria ?? '')
-    return receipt(sessionId)
+    return receipt(state)
   }
 
   /** Derive the current physical session ID from state. */
@@ -986,7 +1022,9 @@ export class SessionManager {
     }))
     // Load all session states into memory cache
     this.sessionStates = await startup.measure('session-load', () => this.store.listAllStates())
+    this.teamIds.clear()
     for (const state of Object.values(this.sessionStates)) {
+      this.indexMember(state)
       if (state.statePersistence && state.automationCallerSettled) await this.finalizeAutomation(state.sessionId)
     }
     for (const state of Object.values(this.sessionStates)) {
@@ -2000,6 +2038,7 @@ export class SessionManager {
       )
       if (ctx.personalGuard) this.personalContextGuards.set(sess, ctx.personalGuard)
       sess.onTouchedFolder = folderId => this.recordTouchedFolder(sessionId, folderId)
+      sess.teamSnapshot = () => teamSnapshot(sessionId, this.teamRoster(sessionId, this.projectId))
       sess.redundantTaskNotice = input => this.redundantTaskNotice(sessionId, input)
       if (ctx.state.automaticWork) sess.onIdle = () => this.wakeAutomaticWorkKickoffs()
       else if (this.canFollowUp(ctx.state)) {
@@ -2631,6 +2670,7 @@ export class SessionManager {
         await this.store.saveState(sessionId, state)
       }
       this.sessionStates[sessionId] = state
+      this.indexMember(state)
       this.deps.bus.emit('session.changed', { sessionId })
     } finally {
       settled.resolve()
@@ -3324,6 +3364,11 @@ export class SessionManager {
     await this.store.deleteState(sessionId)
 
     // Remove from in-memory cache
+    if (state.teamParentSessionId) {
+      const ids = this.teamIds.get(state.teamParentSessionId)
+      ids?.delete(sessionId)
+      if (!ids?.size) this.teamIds.delete(state.teamParentSessionId)
+    }
     delete this.sessionStates[sessionId]
     this.deps.promptCaptures?.deleteSession(sessionId)
     this.acceptedInputs.delete(sessionId)
@@ -5065,7 +5110,7 @@ export class SessionManager {
           parentLimit,
         )
         // Apply the fork offset to raw history first; never rewrite the parent.
-        return [...parentMessages.filter(message => !isSessionNotesEvent(message)), ...messages]
+        return [...parentMessages.filter(message => !isSessionLocalSnapshot(message)), ...messages]
       } catch {
         // Parent session may have been deleted — continue with local messages only
       }

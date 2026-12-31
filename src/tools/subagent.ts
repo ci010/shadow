@@ -74,7 +74,7 @@ export class SubagentTool implements Tool {
       title: { type: 'string', description: 'Parent-owned display title, max 120 characters.' },
       description: {
         type: 'string',
-        description: 'Optional parent-owned discovery context, max 4000 characters. Put worker instructions in task instead.',
+        description: 'Optional parent-owned discovery context, max 4000 characters. For persistent members describe lasting responsibilities; put assignment instructions in task.',
       },
       workRoot: {
         type: 'string',
