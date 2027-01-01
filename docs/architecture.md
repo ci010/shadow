@@ -856,7 +856,13 @@ and reference menus therefore consume client-normalized order, not wire position
 Existing explicit sidebar draft/folder sorting, quick-open Project/title ranking
 and Discord post sorting remain unchanged. Chat restoration, workbench and history
 lookups retain their ID-based selection. Deletion, recreation and relationship
-upserts rebuild the projection from the complete resulting set.
+upserts rebuild the projection from the complete resulting set. A single validated
+replacement with an unchanged parent can instead move its contiguous subtree
+in an immutable array. Changes to membership, topology, locale or ambiguous
+ordering take the full path. On the server each inventory still checks all live
+dependencies. Only identical detached row references can shortcut the WS diff
+or allow a hash checkpoint to resume the exact wire revision from an unchanged
+prefix. No update event or cached version grants access.
 
 Each sessions API plugin retains at most eight historical representations with a
 16 MiB serialized-body budget; history is scoped by Project and exact URL. A
@@ -1038,12 +1044,29 @@ page and concurrent appends. Full-history search and physical navigation remain
 on-demand paths. Conversation projections omit `provider_state`; persistence and
 legacy history responses are unchanged. The Prompt and Tools views in Diagnosis
 fetch the live context separately; opening the conversation does not build or
-transport it. Windowing limits the initial HTTP payload, not the length of a
-storage scan. A display read collects command receipts while parsing the selected
-physical log. A combined realtime snapshot also reuses that scan for context and
-usage, never inheriting fork-parent receipts or usage. Active model buffers still
-need a durable receipt/usage read. Totals can require older segments and delegates;
-the read model never caches transcripts across requests.
+transport it.
+
+The first recent display read of a live physical log builds a store-local seek
+directory while reading it. A checkpoint records the SQLite sequence or JSONL
+byte offset after a complete tool batch, the display and model coordinates,
+response continuity, and detached command/usage evidence. The budget is 128
+segments and 8 MiB of estimated directory data, at most 1 MiB per segment; no
+message bodies or model transcripts are cached. A proven append-only prefix
+can be reused for recent windows, wider pinned windows and active Web receipt
+reads. The first read still scans the segment. A missing or changed lineage,
+ambiguous tool pairs, forks, archives and oversized indexes can require the
+canonical full scan. Physical and execution-history reads keep their existing
+coordinates. Totals can require older segments and delegates. Snapshot reads
+pin the initial physical ID before awaiting the store and reject a rollover.
+
+SQLite readers close the underlying cursor before yielding a page, fix the
+upper sequence at open and give other work a turn between pages. This does not
+make one giant JSON record asynchronous. JSONL offsets are measured in bytes;
+only appends observed through the same store can carry the lineage forward.
+As elsewhere, each Project has a single writer. A watched readonly conversation
+with a pinned recent window can refresh through the authorized HTTP history
+endpoint directly, instead of first asking the socket for a narrower snapshot.
+The live subscription, recovery and initial snapshot are still independent.
 Direct-chat history and logical-summary responses negotiate gzip
 through Hono's route-scoped compression middleware. Compressed responses vary on
 `Accept-Encoding` and use weak HTTP ETags; snapshot revisions continue to hash

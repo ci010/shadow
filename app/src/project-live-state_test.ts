@@ -911,3 +911,106 @@ for (const first of ['stages', 'summary', 'ack']) test(`restored snapshots unblo
   assert.equal(reads, 0)
   assert.equal(refreshes, first === 'ack' ? 0 : 2, 'request only missing snapshots on restoration')
 })
+
+
+test('large WS summary replaces one validated row, reorders activity and keeps immutable snapshots through recovery', t => {
+  const observers = new Map<string, LiveObserver>()
+  let refreshes = 0
+  const store = createProjectLiveState({ client: () => ({ subscribe(topic, observer) {
+    observers.set(topic.kind, observer)
+    return { close() {}, ready: async () => {}, refreshProjection() { refreshes++; return true } }
+  } }) })
+  t.after(() => store.dispose())
+  const lease = store.acquireProject('http://fixture', 'a')
+  const summary = observers.get('session-summary')!
+  const topic = { kind: 'session-summary', projectId: 'a', scope: 'navigation' } as const
+  const sessions = Array.from({ length: 10_000 }, (_, i) => ({
+    sessionId: i === 0 ? '__proto__' : `web:${i}`, title: `Title ${i}`, lastActivityAt: new Date(1e12 + i).toISOString(),
+  }))
+  summary.projectionSnapshot!({ event: 'snapshot', revision: '0', data: { sessions } })
+  observers.get('session-stages')!.projectionSnapshot!({ event: 'snapshot', revision: 's', data: { activity: {} } })
+  const delta = (i: number, upsert: unknown[], removed: string[] = []) => summary.event({ type: 'event', cursor: `fixture:${i}`, topic,
+    payload: { event: 'delta', revision: String(i), base: String(i - 1), upsert, removed } })
+  const initial = lease.sessions.state.value!
+  const inactive = lease.activity.state.value!
+  delta(1, [{ ...sessions[0], title: 'New', folderId: 'temporary' }])
+  const next = lease.sessions.state.value!
+  assert.equal(next.filter((row, i) => row === initial[i]).length, 9_999)
+  assert.equal(initial.at(-1)!.title, 'Title 0')
+  assert.equal(next.at(-1)!.title, 'New')
+  assert.equal(lease.activity.state.value, inactive, 'same directory and order need no activity rebuild')
+  const event = (activity: unknown) => observers.get('sessions')!.event({ type: 'event', cursor: 'fixture:1', topic: activityTopic,
+    payload: { event: 'activity', sessionId: '__proto__', activity } })
+  event(model('tool', { activeRequestId: 'turn' }))
+  const running = lease.activity.state.value!
+  assert.equal(inactive.stages['__proto__'], 'inactive')
+  assert.equal(running.stages['__proto__'], 'tool')
+  assert.equal(running.activeRequestIds['__proto__'], 'turn')
+  assert.equal(running.recoveries, inactive.recoveries)
+  event(model('idle'))
+  assert.equal(running.activeRequestIds['__proto__'], 'turn')
+  assert.equal(Object.hasOwn(lease.activity.state.value!.activeRequestIds, '__proto__'), false)
+  delta(2, [{ ...sessions[0], lastActivityAt: '2026-01-01' }])
+  assert.equal(lease.sessions.state.value![0]!.folderId, undefined)
+  assert.equal(lease.sessions.state.value![0]!.sessionId, '__proto__')
+  assert.equal(Object.keys(lease.activity.state.value!.stages)[0], '__proto__')
+  assert.equal(lease.activity.state.value!.stages['__proto__'], 'idle')
+  delta(3, [], ['__proto__'])
+  assert.equal(Object.hasOwn(lease.activity.state.value!.stages, '__proto__'), false)
+  assert.equal(refreshes, 0)
+  const valid = lease.sessions.state.value
+  delta(4, [{ ...sessions[1], projectId: 'foreign' }])
+  assert.equal(refreshes, 1)
+  assert.equal(lease.sessions.state.value, valid)
+  summary.projectionSnapshot!({ event: 'snapshot', revision: '4', data: { sessions: [sessions[1]] } })
+  delta(5, [{ ...sessions[1], title: 'Recovered' }])
+  assert.deepEqual(lease.sessions.state.value!.map(s => s.title), ['Recovered'])
+  assert.deepEqual(lease.activity.state.value!.stages, { 'web:1': 'inactive' })
+})
+
+
+for (const ackFirst of [true, false]) test(`Project removal drops an in-flight activity overlay before same-ID restoration (ACK first=${ackFirst})`, async t => {
+  const f = fixture(t)
+  const lease = f.store.acquireProject('http://fixture', 'a')
+  const domain = f.observers.get(realtimeTopicKey(activityTopic))!
+  const summary = f.observers.get(realtimeTopicKey({ kind: 'session-summary', scope: 'navigation', projectId: 'a' }))!
+  const stages = f.observers.get(realtimeTopicKey({ kind: 'session-stages', projectId: 'a' }))!
+  await f.tick()
+  f.requests[0]!.finish(graph('Old'), 200, '"old-summary"')
+  f.requests[1]!.finish({ activity: {} }, 200, '"old-stages"')
+  await lease.read()
+  const pending = lease.activity.refresh()
+  await f.tick()
+  const stale = f.requests.at(-1)!
+  assert.equal(stale.headers.get('If-None-Match'), '"old-stages"')
+  const send = (activity: unknown) => f.event(activityTopic, { event: 'activity', sessionId: 'web:one', activity })
+  send(model('tool', { activeRequestId: 'old', recovery: { id: 'old', reason: 'stopped' } }))
+  assert.equal(lease.activity.state.value!.activeRequestIds['web:one'], 'old')
+  // Test both legacy domain-only removal and projection-specific resets.
+  if (ackFirst) { stages.reset('project-removed'); summary.reset('project-removed') }
+  domain.reset('project-removed')
+  assert.ok(stale.signal.aborted)
+  assert.equal(lease.activity.state.value, undefined)
+  assert.equal(lease.sessions.state.value, undefined)
+  if (!ackFirst) domain.reset('project-restored')
+  stages.projectionSnapshot!({ event: 'snapshot', revision: 'stages', data: { activity: {} } })
+  assert.deepEqual(lease.activity.state.value, { stages: {}, activeRequestIds: {}, recoveries: {} }, 'old directory is unavailable')
+  summary.projectionSnapshot!({ event: 'snapshot', revision: 'summary', data: graph('New') })
+  assert.deepEqual(lease.activity.state.value, { stages: { 'web:one': 'inactive' }, activeRequestIds: {}, recoveries: {} })
+  send(model('llm', { activeRequestId: 'new' }))
+  if (ackFirst) domain.reset('project-restored')
+  stale.finish({ activity: { 'web:one': { stage: 'tool', activeRequestId: 'stale' } } })
+  await pending
+  await f.tick()
+  assert.equal(lease.sessions.state.value?.[0]!.title, 'New')
+  assert.deepEqual(lease.activity.state.value, { stages: { 'web:one': 'llm' }, activeRequestIds: { 'web:one': 'new' }, recoveries: {} })
+  assert.equal(f.requests.length, 3)
+  const fresh = lease.refresh()
+  await f.tick()
+  assert.equal(f.requests.length, 5)
+  for (const request of f.requests.slice(3)) {
+    assert.equal(request.headers.has('If-None-Match'), false, 'do not reuse a pre-removal HTTP baseline')
+    request.finish(request.path.endsWith('/stages') ? { activity: {} } : graph('Fresh'))
+  }
+  await fresh
+})

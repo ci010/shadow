@@ -6,11 +6,13 @@ import type { ChatMessage } from '../providers/provider.ts'
 import type { CommandReceipt } from '../slash-commands/receipt.ts'
 import { sanitizeToolPairs, truncatePreservingToolPairs } from '../utils/messages.ts'
 import { ConversationLogRead } from './conversation-log.ts'
+import { DisplayDirectory } from './display-directory.ts'
 import { delegationOwner } from './execution-scope.ts'
 import { GroupInbox } from './group-inbox.ts'
 import type { SessionTurnFact } from './input.ts'
 import type { HistoryQuery, HistoryResult } from './ports.ts'
-import { parseResponseContext, reconcileResponseContinuity } from './response-context.ts'
+import { reconcileResponseContinuity } from './response-context.ts'
+import { historyMessage, isHistoryControl } from './history-record.ts'
 import { isRuntimeContextEvent, isSessionLocalSnapshot } from './runtime-context-contract.ts'
 import { ownsPhysicalSegment, physicalSessionId } from './session-identity.ts'
 import type { SessionState, SessionStore } from './session-store.ts'
@@ -25,7 +27,7 @@ function stripMetaTag(text: string): string {
   return text.replace(/^\s*<(?:sender|event)\b[^>]*\/>\s*/, '').trim()
 }
 
-type HistoryStore = Pick<SessionStore, 'readSessionLog' | 'readFirstRecord' | 'readArchivedState' |
+type HistoryStore = Pick<SessionStore, 'readSessionLog' | 'displayLogVersion' | 'readFirstRecord' | 'readArchivedState' |
   'queryConversationArchives' | 'isConversationArchived' | 'readArchivedLogRange'>
 interface HistoryHost {
   projectId?: string
@@ -38,7 +40,10 @@ interface HistoryHost {
 
 /** Project-scoped reads only. No registry mutations, Session activation or delivery. */
 export class SessionHistory {
-  constructor(private readonly store: HistoryStore, private readonly host: HistoryHost) {}
+  private readonly windows: DisplayDirectory
+  constructor(private readonly store: HistoryStore, private readonly host: HistoryHost) {
+    this.windows = new DisplayDirectory(store, MAX_HISTORY)
+  }
 
   /** History only: never inserts into live maps or grants execution admission. */
   async readSessionState(sessionId: string): Promise<SessionState | null> {
@@ -207,9 +212,9 @@ export class SessionHistory {
       }
     }
 
-    messages = reconcileResponseContinuity(messages).messages
+    messages = reconcileResponseContinuity(messages, log?.window?.unfinished).messages
     if (!physicalId && !shallow) messages = truncatePreservingToolPairs(messages, maxMessages)
-    const total = messages.length
+    const total = messages.length + (log?.window?.totalBefore ?? 0)
     if (offset != null && pageSize != null) {
       const start = offset < 0 ? Math.max(0, total + offset) : offset
       return { messages: messages.slice(start, start + pageSize), total }
@@ -225,6 +230,7 @@ export class SessionHistory {
     if (!id) return []
     // Active chats use in-memory history, so they still need one durable scan.
     if (log?.physicalId !== id) log = new ConversationLogRead(id)
+    if (!log.complete && log.window) await this.windows.read(log, true)
     if (!log.complete) {
       for await (const record of this.store.readSessionLog(id)) log.observe(record, MAX_HISTORY)
       log.complete = true
@@ -269,11 +275,14 @@ export class SessionHistory {
     let recordIndex = 0
     const log = maxRecords === undefined && options.log?.physicalId === physicalId ? options.log : undefined
 
+    if (log?.window && !forkInfo && !executionOnly && !groupInbox && !visibleIds) {
+      const suffix = await this.windows.read(log)
+      if (suffix) return suffix
+    }
     for await (const parsed of this.store.readSessionLog(physicalId)) {
       log?.observe(parsed, MAX_HISTORY)
       // Display-only receipts must not shift existing model-history fork offsets.
-      if (parsed.event === 'command_result' || Object.hasOwn(parsed, 'input_request') || Object.hasOwn(parsed, 'yield_decision') || Object.hasOwn(parsed, 'yield_review')
-        || Object.hasOwn(parsed, 'yield_invalidation') || Object.hasOwn(parsed, 'decision_input')) continue
+      if (isHistoryControl(parsed)) continue
       if (maxRecords != null && recordIndex >= maxRecords) break
       recordIndex++
 
@@ -295,43 +304,8 @@ export class SessionHistory {
           if (admitted.message?.role === 'user') messages.push(admitted.message)
           continue
         }
-        const isMessage = typeof parsed.role === 'string'
-        // Detect init context: summary_context on a start event (compacted session)
-        const isSessionInit = typeof parsed.summary_context === 'string' &&
-          typeof parsed.next_session_id !== 'string'
-
-        if (isSessionInit) {
-          messages.push({
-            role: 'user',
-            content: String(parsed.summary_context ?? ''),
-            name: '__compaction_summary__',
-          })
-          continue
-        }
-
-        if (isMessage) {
-          const event = parsed as unknown as ChatMessage
-          const msg: ChatMessage = {
-            role: event.role,
-            content: event.content,
-            reasoning_content: event.reasoning_content,
-            reasoning_text: event.reasoning_text,
-            provider_state: event.role === 'assistant'
-              ? event.provider_state
-              : undefined,
-            ...(event.role === 'assistant' && event.name === 'native-video' && event.video_round ? { video_round: event.video_round } : {}),
-            ...((event.role === 'user' || event.role === 'tool' && event.name === 'read') && Array.isArray(event.video_sources)
-              ? { video_sources: event.video_sources } : {}),
-            responseContext: event.role === 'assistant' ? parseResponseContext(parsed.responseContext) : undefined,
-            tool_calls: event.tool_calls as ChatMessage['tool_calls'],
-            tool_call_id: event.tool_call_id,
-            name: event.name,
-          }
-          if (event.role === 'assistant' && event.usage) msg.usage = event.usage
-          if (event.timestamp) msg.timestamp = event.timestamp
-          messages.push(msg)
-          continue
-        }
+        const message = historyMessage(parsed)
+        if (message) messages.push(message)
       } catch { /* skip malformed */ }
     }
 

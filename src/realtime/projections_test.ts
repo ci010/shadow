@@ -6,6 +6,7 @@ import type { WebSocket } from 'ws'
 import { RealtimeHub } from './hub.ts'
 import { SessionReadThrough } from '../sessions/read-through.ts'
 import { createSessionInventoryReader } from '../sessions/routes.ts'
+import { summaryInventory } from '../sessions/summary-read-model.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { projectionBaseline } from './projections.ts'
 import { isRealtimeTopic, realtimeTopicKey, type RealtimeSessionChange } from './protocol.ts'
@@ -515,4 +516,45 @@ test('another Project becoming ready fences pending inventory and refreshes acti
     assert.equal(summaries, 2)
     assert.deepEqual(active.frames, [])
   } finally { f.hub.close() }
+})
+
+test('inventory checkpoints and trimmed diffs match full JSON and keyed deltas across edits and reorders', () => {
+  const make = (i: number) => ({ sessionId: `s-${i}`, title: `第 ${i} 行 🐝 \"\\\n\ud800` })
+  const rows = Array.from({ length: 768 }, (_, i) => make(i))
+  let optimized = projectionBaseline(summaryInventory([...rows]))
+  let reference = projectionBaseline({ sessions: rows })
+  const original = optimized
+  assert.equal(optimized.revision, reference.revision)
+  for (const mutate of [
+    () => { rows.push(make(768)) }, () => { rows.pop() },
+    () => { rows[767] = { ...rows[767]!, title: 'last' } },
+    () => { rows[512] = { ...rows[512]!, title: 'at checkpoint' } },
+    () => { rows[511] = { ...rows[511]!, title: 'before checkpoint' } },
+    () => { rows[0] = { ...rows[0]!, title: 'first' } }, () => { rows[300] = { ...rows[300]! } },
+    () => { rows.splice(256, 1) }, () => { rows.splice(300, 0, make(256)) },
+    () => { rows.splice(251, 29, ...rows.slice(251, 280).reverse()) },
+    () => { rows.reverse() }, () => { rows.length = 0 }, () => { rows.push(make(1)) },
+  ]) {
+    mutate()
+    const data = summaryInventory([...rows])
+    const next = projectionBaseline(data, optimized)
+    const expected = projectionBaseline({ sessions: rows }, reference)
+    assert.equal(next.revision, expected.revision)
+    assert.equal(next === optimized, expected === reference)
+    assert.deepEqual(projectionPayload(summary, next.data, optimized, next.revision),
+      projectionPayload(summary, expected.data, reference, expected.revision))
+    // A concurrent second viewer can have a different base for the same pull.
+    assert.equal(projectionBaseline(data, original).revision, expected.revision)
+    optimized = next; reference = expected
+  }
+})
+
+test('crossing the inventory checkpoint stride boundary still hashes exactly the wire snapshot', () => {
+  const rows = Array.from({ length: 16386 }, (_, i) => ({ sessionId: String(i) }))
+  let previous: ReturnType<typeof projectionBaseline> | undefined
+  for (const count of [16384, 16385, 16386, 16384]) {
+    const data = summaryInventory(rows.slice(0, count))
+    previous = projectionBaseline(data, previous)
+    assert.equal(previous.revision, projectionRevision(data))
+  }
 })

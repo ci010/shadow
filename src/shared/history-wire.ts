@@ -40,13 +40,13 @@ export function parseHistoryOffset(text: string | null | undefined): number | un
   return Number.isSafeInteger(offset) ? offset : undefined
 }
 
-export function recentHistoryWindow<T extends { role: string }>(history: readonly T[], query: URLSearchParams, physicalId: string) {
+export function recentHistoryWindow<T extends { role: string }>(history: readonly T[], query: URLSearchParams, physicalId: string, skipped = 0) {
   // System messages are not conversation rows (including a live prompt stored
   // as the first model-history message). Do not count or transport them here.
   const messages = history.filter(message => message.role !== 'system')
   const offset = parseHistoryOffset(query.get('historyFrom'))
-  let start = query.get('historyPhysicalId') === physicalId && offset !== undefined && offset <= messages.length
-    ? offset : Math.max(0, messages.length - HISTORY_INITIAL_WINDOW_SIZE)
+  let start = query.get('historyPhysicalId') === physicalId && offset !== undefined && offset >= skipped && offset - skipped <= messages.length
+    ? offset - skipped : Math.max(0, messages.length - HISTORY_INITIAL_WINDOW_SIZE)
   while (start > 0 && messages[start]?.role === 'tool') start--
-  return { messages: projectHistoryMessages(messages.slice(start), true), start }
+  return { messages: projectHistoryMessages(messages.slice(start), true), start: skipped + start }
 }

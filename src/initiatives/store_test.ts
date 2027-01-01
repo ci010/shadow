@@ -119,3 +119,42 @@ test('legacy Work identity is rejected without rewriting storage or granting top
     } finally { check.close() }
   })
 })
+
+test('fresh and existing v6 notification ledgers use partial indexes in delivery order', async () => withTempWorkspace(async home => {
+  new InitiativeStore(home).close()
+  const db = new DatabaseSync(projectStoragePath(home, 'work.sqlite'))
+  const checkPlans = () => {
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 6)
+    const indexes = db.prepare('PRAGMA index_list(work_notifications)').all()
+    for (const [index, target] of [['work_notifications_pending', ''], ['work_notifications_target_pending', 'manager']]) {
+      assert.equal(indexes.find(row => row.name === index)?.partial, 1)
+      const query = `SELECT data FROM work_notifications WHERE pending=1${target ? ' AND target=?' : ''} ORDER BY rowid`
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...(target ? [target] : [])).map(row => row.detail).join('\n')
+      assert.match(plan, new RegExp(`SEARCH work_notifications USING INDEX ${index} `))
+      assert.doesNotMatch(plan, /TEMP B-TREE/)
+    }
+  }
+  try {
+    checkPlans()
+    // Simulate a populated v6 ledger from before the indexes were introduced.
+    db.exec('DROP INDEX work_notifications_pending; DROP INDEX work_notifications_target_pending;')
+    const insert = db.prepare('INSERT INTO work_notifications (id,target,pending,data) VALUES (?,?,?,?)')
+    for (const [id, target] of [['z', 'manager'], ['old', 'manager'], ['m', 'another'], ['a', 'manager']]) {
+      insert.run(id, target, id === 'old' ? 0 : 1, JSON.stringify({ id, target, kind: 'blocked' }))
+    }
+    const history = db.prepare('SELECT rowid,* FROM work_notifications ORDER BY rowid')
+    const before = history.all()
+    const store = new InitiativeStore(home)
+    try {
+      checkPlans()
+      assert.deepEqual(history.all(), before)
+      assert.deepEqual(store.pendingWorkNotifications().map(n => n.id), ['z', 'm', 'a'])
+      assert.deepEqual(store.pendingWorkNotifications('manager').map(n => n.id), ['z', 'a'])
+      assert.deepEqual(store.pendingWorkNotifications('missing'), [])
+      store.settleWorkNotifications(['z'])
+      assert.deepEqual(store.pendingWorkNotifications().map(n => n.id), ['m', 'a'])
+      assert.deepEqual(store.pendingWorkNotifications('manager').map(n => n.id), ['a'])
+      assert.equal(history.all().length, before.length)
+    } finally { store.close() }
+  } finally { db.close() }
+}))

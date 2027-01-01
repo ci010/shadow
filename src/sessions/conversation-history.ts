@@ -2,6 +2,12 @@ import { displayHistory, displayWindow } from './display-images.ts'
 import { physicalSessionId } from './session-identity.ts'
 import type { SessionManager } from './session-manager.ts'
 import { ConversationLogRead } from './conversation-log.ts'
+import { parseHistoryOffset } from '../shared/history-wire.ts'
+
+function requestWindow(log: ConversationLogRead, query: URLSearchParams) {
+  const from = query.get('historyPhysicalId') === log.physicalId ? parseHistoryOffset(query.get('historyFrom')) : undefined
+  log.window = { from, skipped: 0, totalBefore: 0 }
+}
 
 /** Shared conversation display read model; the caller owns transport authorization. */
 export async function readConversationHistory(
@@ -17,6 +23,7 @@ export async function readConversationHistory(
   const initialPhysicalId = physicalSessionId(initialState)
   log ??= new ConversationLogRead(initialPhysicalId)
   const recent = query.get('historyWindow') === 'recent'
+  if (recent) requestWindow(log, query)
   // Legacy readers retain the full context contract; the conversation tab
   // requests context separately only when opening Diagnosis.
   const { systemPrompt, tools } = recent ? { systemPrompt: '', tools: [] }
@@ -33,7 +40,7 @@ export async function readConversationHistory(
   const { segmentIndex } = state
   // Do not label context read before an awaited rollover with the new segment.
   if (physicalSessionId(state) !== initialPhysicalId) return { error: 'session_segment_changed', status: 409 } as const
-  const window = recent ? displayWindow(history || [], query, initialPhysicalId, segmentIndex) : undefined
+  const window = recent ? displayWindow(history || [], query, initialPhysicalId, segmentIndex, log.window?.skipped) : undefined
   const data = { chatId, systemPrompt, history: window?.messages ?? displayHistory(history || []), commandResults, decisionRecords, tools,
     ...(window ? { historyStart: window.start } : {}),
     segmentIndex, currentPhysicalId: physicalSessionId(state),
@@ -47,7 +54,11 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
   { offset, pageSize, shallow }: { offset?: number; pageSize?: number; shallow: boolean }, log?: ConversationLogRead,
 ) {
   const beforeState = await sessions.readSessionState(key)
-  if (beforeState) log ??= new ConversationLogRead(physicalSessionId(beforeState))
+  // Compaction advances the live state object in place while a paged read awaits.
+  const beforePhysicalId = beforeState && physicalSessionId(beforeState)
+  if (beforePhysicalId) log ??= new ConversationLogRead(beforePhysicalId)
+  const recent = shallow && pageSize === undefined && query.get('historyWindow') === 'recent'
+  if (recent && log) requestWindow(log, query)
   const { messages, total } = await sessions.getHistory(
     key,
     { offset, pageSize, shallow }, log,
@@ -60,8 +71,7 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
   if (segmentIndex > 0) {
     previousPhysicalId = physicalSessionId(state ?? { sessionId: key, segmentIndex }, segmentIndex - 1)
   }
-  const window = shallow && pageSize === undefined && query.get('historyWindow') === 'recent'
-    ? displayWindow(messages, query, currentPhysicalId, segmentIndex) : undefined
+  const window = recent ? displayWindow(messages, query, currentPhysicalId, segmentIndex, log?.window?.skipped) : undefined
   const data = {
     key,
     total,
@@ -77,7 +87,7 @@ export async function readLogicalConversationHistory(sessions: SessionManager, k
   }
   if (shallow && pageSize === undefined && (window || query.has('snapshot'))) {
     const afterState = await sessions.readSessionState(key)
-    if (!beforeState || !afterState || physicalSessionId(beforeState) !== currentPhysicalId || physicalSessionId(afterState) !== currentPhysicalId) {
+    if (!afterState || beforePhysicalId !== currentPhysicalId || physicalSessionId(afterState) !== currentPhysicalId) {
       return { error: 'history_conflict' } as const
     }
   }

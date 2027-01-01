@@ -7,6 +7,8 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 import * as fileReferenceDrag from './file-reference-drag.ts'
 const { startFileReferenceDrag } = fileReferenceDrag
+import { readonlyHistorySnapshot } from '../../src/sessions/history-snapshot.ts'
+import { HISTORY_INITIAL_WINDOW_SIZE, recentHistoryWindow } from '../../src/shared/history-wire.ts'
 import { createLiveRefresh } from './live-refresh.ts'
 import { createLiveClient, type LiveObserver } from './live-client.ts'
 import { sessionActivity } from './session-activity.ts'
@@ -37,12 +39,12 @@ function fixture(t: TestContext, canWrite = false, socketSnapshot = false,
   options: { mountHooks?: boolean; chatReady?: () => Promise<void>; chatClient?: LiveClient } = {}) {
   let refreshRequests = 0
   const subscriptions: Array<{ projectId: string; kind: string; observer: LiveObserver; closed: boolean }> = []
-  const requests: Array<{ path: string; body: RequestInit['body']; signal: AbortSignal; finish: (value: unknown, status?: number) => void }> = []
+  const requests: Array<{ path: string; query: URLSearchParams; body: RequestInit['body']; signal: AbortSignal; finish: (value: unknown, status?: number) => void }> = []
   t.mock.method(globalThis, 'fetch', (url: URL, init: RequestInit) => new Promise<Response>(resolve => {
     const path = new URL(url).pathname
     // Independent Quick Actions inventory on mount is not a chat request.
     if (path.endsWith('/api/actions/runs') && (init.method ?? 'GET') === 'GET') return resolve(Response.json({ runs: [] }))
-    requests.push({ path, body: init.body, signal: init.signal!, finish: (value, status = 200) => resolve(Response.json(value, { status })) })
+    requests.push({ path, query: new URL(url).searchParams, body: init.body, signal: init.signal!, finish: (value, status = 200) => resolve(Response.json(value, { status })) })
   }))
   const poolDisposers = new Set<() => void>()
   t.after(() => { for (const dispose of poolDisposers) dispose() })
@@ -1725,19 +1727,253 @@ async function openHistory(t: TestContext, sessionId = root, cold = false) {
   const load = sessionId === root ? state.loadDirectChat() : state.loadReadonlySession()
   t.mock.timers.tick(0)
   if (cold) { await flush(); socket.dispatchEvent(new Event('open')) }
-  const ack = (index: number, history: unknown[], inputDelivery: unknown[] = []) => {
+  const ack = (index: number, history: unknown[], inputDelivery: unknown[] = [], historyStart = 0) => {
     const command = sent[index]
     assert.equal(command?.type, 'openConversation')
     assert.deepEqual(command.conversations, [topic])
     frame({ type: 'subscribed', id: command.id, conversationOpen: true,
       added: index ? [] : [{ topic, reason: 'initial' }], removed: [], rejected: [],
       conversations: [{ topic, data: { inputDelivery,
-        chat: { chatId: sessionId.slice(4), currentPhysicalId: 'segment', historyStart: 0, history } } }],
+        chat: { chatId: sessionId.replace(/^web:/, ''), currentPhysicalId: 'segment', historyStart, history } } }],
     })
   }
   const invalidate = () => frame({ type: 'event', topic, payload: { event: 'conversation_history_changed' } })
   return { ...f, state, sent, ack, invalidate, chatClient, topic, frame, load }
 }
+
+async function openGroup(t: TestContext, start = 3, visible = HISTORY_INITIAL_WINDOW_SIZE) {
+  const id = 'qq:group-synthetic'
+  const f = await openHistory(t, id)
+  f.state.allSessions = [{ sessionId: id, mode: 'session' }]
+  const history = Array.from({ length: visible + start }, (_, i) => ({ role: 'user', content: `row-${i}` }))
+  const reads = () => f.requests.filter(request => request.path.endsWith(`/sessions/${encodeURIComponent(id)}`))
+  const result = (index: number, messages = history, physical = 'segment', commandResults: unknown[] = []) => {
+    const { query } = reads()[index]!
+    assert.equal(query.get('historyWindow'), 'recent')
+    assert.equal(query.get('shallow'), 'true')
+    const window = recentHistoryWindow(messages, query, physical)
+    return readonlyHistorySnapshot({ key: id, currentPhysicalId: physical, segmentIndex: physical === 'segment' ? 0 : 1,
+      previousPhysicalId: physical === 'segment' ? null : 'segment', total: messages.length, historyStart: window.start,
+      messages: window.messages, commandResults, decisionRecords: [] }, query)
+  }
+  f.ack(0, history.slice(start), [], start)
+  await f.load
+  assert.equal(f.state.currentHistoryStart, start)
+  assert.equal(f.state.isDirectChat, false)
+  assert.equal(reads().length, 0)
+  return { ...f, history, reads, result }
+}
+
+test('full readonly tail at zero: bursts use one pinned HTTP flight and one validated trailing delta, no socket reopen', async t => {
+  const { state, sent, invalidate, history, reads, result } = await openGroup(t, 0)
+  const firstKey = state.messages[0].timelineKey
+  history.push({ role: 'user', content: 'first append' })
+  invalidate(); invalidate()
+  await flushHistory(t)
+  assert.equal(sent.length, 1)
+  assert.equal(reads().length, 1)
+  const first = reads()[0]!
+  assert.equal(first.query.get('historyFrom'), '0')
+  assert.equal(first.query.get('historyPhysicalId'), 'segment')
+  assert.equal(first.query.get('snapshot'), '') // WS has no HTTP validators
+  const base = result(0)
+  history.push({ role: 'user', content: 'newer append' })
+  invalidate(); invalidate(); invalidate()
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  assert.equal(first.signal.aborted, false)
+  first.finish(base)
+  await flushHistory(t)
+  assert.equal(reads().length, 2)
+  const receipt = { id: 'receipt', command: 'QQ', failed: true, timestamp: '2026-01-01T00:00:00Z', output: 'quota' }
+  const delta = result(1, history, 'segment', [receipt])
+  assert.equal(reads()[1]!.query.get('snapshot'), base.revision)
+  assert.deepEqual(delta.delta?.messages, history.slice(-1))
+  reads()[1]!.finish(delta)
+  await flushHistory(t)
+  assert.equal(state.messages[0].timelineKey, firstKey)
+  assert.deepEqual(state.messages.map((m: { content: string }) => m.content), [...history.map(m => m.content), receipt.output])
+  assert.equal(state.messages.at(-1).role, 'command')
+  assert.equal(reads().length, 2)
+  assert.equal(sent.length, 1)
+})
+
+test('a pinned append supersedes an earlier recovery ACK and hands off a committed preview with the HTTP rows', async t => {
+  const { state, sent, invalidate, history, reads, result, frame, topic, ack } = await openGroup(t)
+  state.historySnapshot.reconnected()
+  await flushHistory(t)
+  assert.equal(sent.length, 2, 'recovery still requests a socket snapshot')
+  const old = history.slice(3)
+  const preview = { turnId: 'turn', responseId: 'turn:0', attemptId: 'first', sequence: 1, startedAt: 1000, text: 'Draft', summary: '', tools: [] }
+  frame({ type: 'event', topic, payload: { event: 'generation', kind: 'snapshot', preview } })
+  frame({ type: 'event', topic, payload: { event: 'generation', kind: 'clear', committed: true, sequence: 2,
+    responseId: preview.responseId, attemptId: preview.attemptId } })
+  history.push({ role: 'assistant', content: 'Confirmed' })
+  invalidate()
+  await flushHistory(t)
+  assert.equal(state.generationFeed.current.value.text, 'Draft')
+  assert.equal(reads().length, 1)
+  assert.equal(reads()[0]!.query.get('historyFrom'), '3')
+  reads()[0]!.finish(result(0))
+  await flushHistory(t)
+  assert.equal(state.generationFeed.current.value, null)
+  assert.equal(state.messages.at(-1).content, 'Confirmed')
+  ack(1, old, [], 3)
+  await flushHistory(t)
+  assert.equal(state.messages.at(-1).content, 'Confirmed')
+  assert.equal(reads().length, 1)
+  assert.equal(sent.length, 2)
+})
+
+test('readonly paging retains the expanded prefix and an event during paging; rollover restores the short socket path', async t => {
+  // Model a byte-limited first tail, then expand to zero below the row limit.
+  const { state, sent, invalidate, history, reads, result } = await openGroup(t, 3, 2)
+  const paging = state.prependOlderSegment()
+  await flushHistory(t)
+  const page = result(0)
+  history.push({ role: 'user', content: 'during prepend' })
+  invalidate()
+  reads()[0]!.finish(page)
+  await paging
+  await flushHistory(t)
+  assert.equal(sent.length, 1)
+  assert.equal(reads().length, 2)
+  assert.equal(reads()[1]!.query.get('historyFrom'), '0')
+  reads()[1]!.finish(result(1))
+  await flushHistory(t)
+  assert.equal(state.messages.length, history.length)
+  assert.equal(state.messages[0].content, 'row-0')
+  assert.equal(state.messages.at(-1).content, 'during prepend')
+  const refresh = state.loadReadonlySession(true)
+  await flushHistory(t)
+  assert.equal(sent.length, 1, 'activity refresh also skips an unusable socket tail')
+  const rollover = result(2, [{ role: 'user', content: 'new segment' }], 'next')
+  assert.ok(rollover.data)
+  reads()[2]!.finish(rollover)
+  await refresh
+  assert.equal(state.currentTimelinePhysicalId, 'next')
+  assert.equal(state.messages.at(-1).content, 'new segment')
+  invalidate()
+  await flushHistory(t)
+  assert.equal(sent.length, 2)
+  assert.equal(reads().length, 3)
+  assert.equal(sent[1]!.type, 'openConversation')
+})
+
+for (const status of [401, 403]) test(`pinned HTTP ${status} discards queued refreshes until explicit recovery`, async t => {
+  const { state, sent, invalidate, history, reads, result, ack, frame, topic } = await openGroup(t)
+  history.push({ role: 'user', content: 'after authorization' })
+  invalidate()
+  await flushHistory(t)
+  // A pre-denial open can either queue an ACK now or fail after the denial.
+  state.historySnapshot.reconnected()
+  await flushHistory(t)
+  if (status === 403) ack(1, history.slice(4), [], 4)
+  invalidate()
+  reads()[0]!.finish({ error: 'denied' }, status)
+  await flushHistory(t)
+  assert.equal(reads().length, 1, 'finally must not drain stale work after denial')
+  assert.ok(state.composerError)
+  if (status === 401) {
+    frame({ type: 'subscribed', id: sent[1]!.id, conversationOpen: true, added: [], removed: [], rejected: [],
+      conversations: [{ topic, error: 'conversation_changed' }] })
+    await flushHistory(t)
+    assert.equal(reads().length, 1, 'an old fallback cannot authorize a retry')
+  }
+  invalidate()
+  await state.loadReadonlySession(true)
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  assert.equal(sent.length, 2)
+  assert.notEqual(state.messages.at(-1).content, 'after authorization')
+  const reopening = status === 401 ? state.loadReadonlySession() : state.historySnapshot.reconnected()
+  await flushHistory(t)
+  assert.equal(sent.length, 3)
+  ack(2, history.slice(4), [], 4)
+  await flushHistory(t)
+  assert.equal(reads().length, 2)
+  assert.equal(reads()[1]!.query.get('historyFrom'), '3')
+  reads()[1]!.finish(result(1))
+  await reopening
+  await flushHistory(t)
+  assert.equal(state.messages.at(-1).content, 'after authorization')
+  assert.equal(state.composerError, '')
+  assert.equal(reads().length, 2)
+})
+
+test('a retained hidden readonly subscription drains one dirty pin when reactivated', async t => {
+  const { state, sent, invalidate, history, reads, result, topic } = await openGroup(t)
+  // The fixture opens history explicitly rather than running the mount hook.
+  state.mounted = true
+  state.requestControls.set(topic.sessionId, { state: { phase: 'active' } })
+  const stream = state.eventStream
+  state.activated = false
+  assert.equal(state.paneActive, false)
+  history.push({ role: 'user', content: 'while hidden' })
+  invalidate(); invalidate()
+  await flushHistory(t)
+  assert.equal(state.eventStream, stream)
+  assert.equal(reads().length, 0)
+  state.activated = true
+  await flushHistory(t)
+  assert.equal(state.eventStream, stream)
+  assert.equal(reads().length, 1)
+  reads()[0]!.finish(result(0))
+  await flushHistory(t)
+  assert.equal(state.messages.at(-1).content, 'while hidden')
+  state.activated = false
+  state.activated = true
+  await flushHistory(t)
+  assert.equal(reads().length, 1, 'reactivation without pending events has nothing to drain')
+  assert.equal(sent.length, 1)
+})
+
+test('closing a pinned readonly subscription drops its background request and coalesced invalidations', async t => {
+  const { state, sent, invalidate, history, reads, result } = await openGroup(t)
+  history.push({ role: 'user', content: 'late' })
+  invalidate()
+  await flushHistory(t)
+  invalidate()
+  state.disconnectEventStream()
+  await flushHistory(t)
+  assert.equal(reads()[0]!.signal.aborted, true)
+  reads()[0]!.finish(result(0))
+  await flushHistory(t)
+  assert.notEqual(state.messages.at(-1).content, 'late')
+  assert.equal(reads().length, 1)
+  assert.equal(sent.filter(command => command.type === 'openConversation').length, 1)
+})
+
+test('withholding a readonly topic cancels its pin and dirty queue; restore reacquires the socket before revalidating the pin', async t => {
+  const { state, sent, invalidate, history, reads, result, frame, topic, ack } = await openGroup(t)
+  invalidate()
+  await flushHistory(t)
+  const old = reads()[0]!
+  assert.equal(old.query.get('historyFrom'), '3')
+  invalidate()
+  frame({ type: 'topic-reset', reason: 'project-removed', topics: [topic], unavailable: [topic] })
+  await flushHistory(t)
+  assert.equal(old.signal.aborted, true)
+  old.finish(result(0, [{ role: 'user', content: 'obsolete' }], 'obsolete'))
+  await state.loadReadonlySession(true)
+  await flushHistory(t)
+  assert.equal(state.currentTimelinePhysicalId, 'segment')
+  assert.equal(reads().length, 1)
+  assert.equal(sent.length, 1)
+  frame({ type: 'topic-reset', reason: 'project-restored', topics: [topic], unavailable: [] })
+  await flushHistory(t)
+  assert.equal(reads().length, 1)
+  history.push({ role: 'user', content: 'after restore' })
+  ack(1, history.slice(4), [], 4)
+  await flushHistory(t)
+  assert.equal(reads().length, 2)
+  assert.equal(reads()[1]!.query.get('historyFrom'), '3')
+  reads()[1]!.finish({ error: 'denied' }, 403)
+  await flushHistory(t)
+  assert.ok(state.composerError)
+  assert.notEqual(state.messages.at(-1).content, 'after restore')
+  assert.equal(sent.length, 2)
+})
 
 for (const [id, cold] of [[root, true], [root, false], [task, false]] as const) {
   test(`restored snapshot releases ${id} before ${cold ? 750 : 10000}ms fallback`, async t => {

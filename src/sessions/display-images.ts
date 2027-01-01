@@ -38,8 +38,8 @@ export function displayHistory(history: ChatMessage[], segment?: number) {
   return projectHistoryMessages(history, segment !== undefined).map(message => displayMessage(message, segment))
 }
 
-export function displayWindow(history: ChatMessage[], query: URLSearchParams, physicalId: string, segment: number) {
-  const window = recentHistoryWindow(history, query, physicalId)
+export function displayWindow(history: ChatMessage[], query: URLSearchParams, physicalId: string, segment: number, skipped = 0) {
+  const window = recentHistoryWindow(history, query, physicalId, skipped)
   const messages = window.messages.map(message => displayMessage(message, segment))
   const offset = parseHistoryOffset(query.get('historyFrom'))
   if (query.get('historyPhysicalId') === physicalId && offset !== undefined && offset <= messages.length + window.start) {

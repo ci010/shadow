@@ -282,6 +282,8 @@ export class ConversationArchive {
       }
     }
     const hasArchive = (id: string) => this.has(id)
+    const version = store.displayLogVersion?.bind(store)
+    if (version) store.displayLogVersion = async id => await hasArchive(id) ? undefined : version(id)
     const tail = store.readRecoveryTail?.bind(store)
     if (tail) store.readRecoveryTail = async (id, boundary) => await hasArchive(id) ? undefined : tail(id, boundary)
     store.readSessionLog = async function* (id, options) {

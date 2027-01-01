@@ -621,7 +621,7 @@ import { parseWorkView } from '../work-alignment.ts'
 import GenerationPreview from './GenerationPreview.vue'
 import { createGenerationFeed } from '../generation-feed.ts'
 import { createInitialLiveSnapshot } from '../initial-live-snapshot'
-import { canUseConversationHistory, createConversationSnapshotRefresh } from '../conversation-snapshot-refresh.ts'
+import { canUseConversationHistory, createConversationSnapshotRefresh, preferPinnedReadonlyHistory } from '../conversation-snapshot-refresh.ts'
 import { createMarkdown } from '../markdown.ts'
 import { t, formatNumber } from '../i18n.ts'
 import { formatUsageCost, validCostUsage, type CostUsage } from '../usage-cost.ts'
@@ -1503,6 +1503,10 @@ let firstSocketSnapshot: { chat: Record<string, unknown>; inputDelivery: ChatInp
 // that window. Invalidations clear it until the next ordered WS snapshot.
 let socketInputDelivery: ChatInputDelivery[] | undefined
 let socketHistoryFallback = false
+let pinnedReadonlyHistory = false
+// Independent of queued ACKs: an event following an ACK still needs a read.
+let readonlyHistoryDirty = false
+let readonlyHistoryBlocked: 'removed' | 'denied' | undefined
 let historyGeneration = 0
 const socketSnapshotRefresh = createConversationSnapshotRefresh()
 let historySnapshot: ReturnType<typeof createInitialLiveSnapshot> | undefined
@@ -1530,8 +1534,17 @@ function refreshDirectHistory(): void {
   }, 50)
 }
 
+function blockReadonlyHistory(reason: 'removed' | 'denied'): void {
+  readonlyHistoryBlocked = reason
+  historyGeneration++
+  firstSocketSnapshot = undefined
+  socketInputDelivery = undefined
+  socketHistoryFallback = readonlyHistoryDirty = false
+}
+
 function drainSocketHistory(): boolean {
-  if ((!firstSocketSnapshot && !socketHistoryFallback) || disposed || !paneActive.value
+  const pending = firstSocketSnapshot || socketHistoryFallback || (readonlyHistoryDirty && !isDirectChat.value)
+  if (!pending || disposed || !paneActive.value || readonlyHistoryBlocked
     || sendRequest || historyRequest || viewingPhysicalId.value || !sessionReadable.value) return false
   if (isDirectChat.value) void loadDirectChat(true)
   else void loadReadonlySession(true)
@@ -1560,10 +1573,10 @@ function finishSubmission(controller: AbortController, accepted: boolean): void 
   resumeHistory()
 }
 
-async function refreshSocketHistory(signal: AbortSignal, from?: number): Promise<void> {
+async function refreshSocketHistory(signal: AbortSignal, from?: number, preferHttp = false): Promise<void> {
   // Pagination is an explicit wider-window read, not a conversation reopen.
   // A queued snapshot (or explicit refresh failure) already owns this read.
-  if (from !== undefined || firstSocketSnapshot || socketHistoryFallback) return
+  if (preferHttp || from !== undefined || firstSocketSnapshot || socketHistoryFallback) return
   await socketSnapshotRefresh.wait(() => eventStream?.refreshConversation?.() === true, signal)
 }
 
@@ -1588,25 +1601,35 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
   bgStreamState = { accumulated: '' }
   streamRequestId = undefined
   let initial = true
-  const snapshot = createInitialLiveSnapshot({ fallbackMs: canOpenConversation ? 10_000 : undefined, refresh() {
+  function refresh() {
     const first = initial
     initial = false
     // An initial load already waiting on readiness owns this snapshot.
     if (!first || !historyRequest) {
-      if (first && (firstSocketSnapshot || socketHistoryFallback)) return
+      if (readonlyHistoryBlocked || first && (firstSocketSnapshot || socketHistoryFallback)) return
       if (!readonlySessionId && (sendRequest || !sessionReadable.value)) { deferFreshHistory(); return }
       if (eventStream?.refreshConversation?.()) return
       if (readonlySessionId) { if (!historyRequest && paneActive.value) void loadReadonlySession(true) }
       else refreshDirectHistory()
     }
-  } })
+  }
+  const snapshot = createInitialLiveSnapshot({
+    fallbackMs: canOpenConversation ? 10_000 : undefined, refresh,
+    recover() {
+      // A new connection may retry HTTP denial, but not a withheld topic.
+      if (readonlyHistoryBlocked === 'denied') readonlyHistoryBlocked = undefined
+      refresh()
+    },
+  })
   // Project sessions-topic owns inventory recovery. Keep the readiness read,
   // but do not force a second HTTP inventory refresh from the chat topic.
   const activitySnapshot = createInitialLiveSnapshot({ refresh() {
     void projectLease?.activity.read()
   } })
+  // The live client serializes opens; failed ACKs don't carry a generation.
+  let openingGeneration = historyGeneration
   const subscription = live.subscribe({ kind: 'chat', projectId, sessionId }, {
-    conversationGeneration: () => historyGeneration,
+    conversationGeneration() { openingGeneration = historyGeneration; return openingGeneration },
     conversationSnapshot(data, generation) {
       if (eventStream !== subscription || activeSessionId.value !== sessionId) return
       // Do not consume the post-admission debounce or resolve its waiter
@@ -1619,6 +1642,7 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       const replacing = readonlySessionId && data.generation == null ? generationFeed.committing() : null
       if (!replacing) generationFeed.snapshot(data.generation)
       socketInputDelivery = data.inputDelivery
+      readonlyHistoryBlocked = undefined
       socketHistoryFallback = false
       firstSocketSnapshot = { chat: data.chat, inputDelivery: data.inputDelivery, replacing }
       snapshot.received()
@@ -1630,8 +1654,10 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
     },
     conversationRefreshFailed() {
       if (eventStream !== subscription || activeSessionId.value !== sessionId) return
+      if (readonlyHistoryBlocked && openingGeneration !== historyGeneration) return
       socketInputDelivery = undefined
       firstSocketSnapshot = undefined
+      readonlyHistoryBlocked = undefined
       socketHistoryFallback = true
       // An authorized restore can fail to obtain a stable snapshot. Release
       // the initial read to HTTP without waiting for the old readiness timer.
@@ -1639,8 +1665,14 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
       socketSnapshotRefresh.failed()
       drainSocketHistory()
     },
-    reset() {
+    reset(reason) {
       if (eventStream !== subscription || activeSessionId.value !== sessionId) return
+      if (readonlySessionId && reason === 'project-removed') {
+        // A withheld topic is not an authorized HTTP fallback. A fresh open
+        // (or explicit restore fallback) will release this pane again.
+        blockReadonlyHistory('removed')
+        if (!initial) historyRequest?.abort()
+      } else if (reason === 'project-restored') readonlyHistoryBlocked = undefined
       socketInputDelivery = undefined
       bgStreamState = { accumulated: '' }
       streamRequestId = undefined
@@ -1680,12 +1712,21 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
         return
       }
       if (isRecord(payload) && payload.event === 'turn_finished') turnRevision.value++
-      if (readonlySessionId || isRecord(payload) && payload.event === 'conversation_history_changed') { snapshot.invalidate(); return }
       if (isRecord(payload) && payload.event === 'input_delivery_changed') {
         socketInputDelivery = undefined
         snapshot.invalidate()
         return
       }
+      if (readonlySessionId && !initial && !readonlyHistoryBlocked
+        && (pinnedReadonlyHistory || firstSocketSnapshot && preferPinnedReadonlyHistory(firstSocketSnapshot.chat))) {
+        // Recovery still uses the socket. Fence older opens: their ACK must
+        // not roll back a faster HTTP refresh for this invalidation.
+        historyGeneration++
+        readonlyHistoryDirty = true
+        drainSocketHistory()
+        return
+      }
+      if (readonlySessionId || isRecord(payload) && payload.event === 'conversation_history_changed') { snapshot.invalidate(); return }
       if (!isStreamPayload(payload)) throw new Error(t('Invalid live conversation payload'))
       if (envelope.requestId && payload.event !== 'session_message' && finishedRequests.has(envelope.requestId)) return
       if (payload.event === 'command_result' && payload.receipt) {
@@ -1764,11 +1805,14 @@ function connectEventStream(chatId: string, loadingCurrent = false, readonlySess
 }
 
 function closeEventStream(): void {
+  if (readonlyHistoryBlocked || pinnedReadonlyHistory && !loadingHistory.value && !isDirectChat.value) historyRequest?.abort()
   generationFeed.reset()
   socketSnapshotRefresh.failed()
   firstSocketSnapshot = undefined
   socketInputDelivery = undefined
   socketHistoryFallback = false
+  readonlyHistoryDirty = false
+  readonlyHistoryBlocked = undefined
   conversationStart.value = undefined
   historySnapshot?.dispose()
   historySnapshot = undefined
@@ -1997,6 +2041,7 @@ function resetTimeline(): void {
   currentTimelinePrevious = undefined
   currentTimelinePhysicalId = undefined
   currentHistoryStart.value = 0
+  pinnedReadonlyHistory = false
 }
 function applyCurrentTimeline(items: ChatMsg[], previousId: string | null, physicalId?: string, start = 0): void {
   const prefixLength = olderSegments.value.reduce((count, segment) => count + segment.messages.length, 0)
@@ -3419,7 +3464,9 @@ async function loadDirectChat(background = false, from?: number, signal?: AbortS
 }
 
 async function loadReadonlySession(background = false, from?: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return
+  if (signal?.aborted || readonlyHistoryBlocked === 'removed' || background && readonlyHistoryBlocked) return
+  // An explicit reopen is a new authorization attempt, unlike a live event.
+  readonlyHistoryBlocked = undefined
   historyRequest?.abort()
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -3434,23 +3481,36 @@ async function loadReadonlySession(background = false, from?: number, signal?: A
     if (!background && from === undefined) {
       connectEventStream(chatId, true, sessionId)
       await historySnapshot?.getPromise()
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || readonlyHistoryBlocked) return
     }
-    await refreshSocketHistory(controller.signal, from)
-    if (controller.signal.aborted) return
+    await refreshSocketHistory(controller.signal, from, background && (pinnedReadonlyHistory || readonlyHistoryDirty))
+    if (controller.signal.aborted || readonlyHistoryBlocked) return
     const socketSnapshot = takeSocketHistory(from)
     const initial = socketSnapshot && canUseConversationHistory(socketSnapshot.chat, currentTimelinePhysicalId, currentHistoryStart.value, from)
       ? socketSnapshot : undefined
     if (!initial && from === undefined && conversationStart.value?.phase !== 'socket') {
       conversationStart.value = { apiBase: props.apiBase, sessionId, phase: 'http' }
     }
+    // Consume at dispatch, not completion. Events during a read coalesce into
+    // one follow-up; an older page or queued ACK cannot consume a newer event.
+    const refresh = !initial && from === undefined
+    if (refresh) readonlyHistoryDirty = false
+    const replacing = refresh ? generationFeed.committing() : initial?.replacing
     const histRes = initial ? undefined : await chatResources.readReadonly(buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}`, { shallow: 'true', ...historyWindowQuery(from) }), chatReadScope(), AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
-    if (histRes && !histRes.ok) throw new Error(t('Could not update this conversation. Reopen it to retry.'))
+    if (controller.signal.aborted || readonlyHistoryBlocked || sessionId !== activeSessionId.value) return
+    if (histRes && !histRes.ok) {
+      if (histRes.status === 401 || histRes.status === 403) blockReadonlyHistory('denied')
+      throw new Error(t('Could not update this conversation. Reopen it to retry.'))
+    }
     const histData = initial ? { ...initial.chat, messages: initial.chat.history } : await histRes!.json()
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || readonlyHistoryBlocked || sessionId !== activeSessionId.value) return
     const rawMessages: RawMessage[] = histData.messages ?? []
-    if (socketSnapshot?.replacing && generationFeed.committing() === socketSnapshot.replacing) generationFeed.clear()
+    const keepPin = pinnedReadonlyHistory && currentTimelinePhysicalId === histData.currentPhysicalId
     applyCurrentTimeline(mergeCommandResults(collapseHistory(rawMessages), histData.commandResults), histData.previousPhysicalId ?? null, histData.currentPhysicalId, histData.historyStart)
+    if (replacing && generationFeed.committing() === replacing) generationFeed.clear()
+    pinnedReadonlyHistory = keepPin || preferPinnedReadonlyHistory({
+      currentPhysicalId: histData.currentPhysicalId, historyStart: histData.historyStart, history: rawMessages,
+    })
     previousPhysicalId.value = histData.previousPhysicalId ?? null
     if (!background) {
       viewingPhysicalId.value = null
@@ -4904,7 +4964,10 @@ watch(() => [props.draftRevision, props.initialFolder, props.openRemote] as cons
 watch(paneActive, visible => {
   if (!mounted) return
   if (visible) {
-    if (isDirectChat.value && !viewingPhysicalId.value) {
+    // A running request can retain the same subscription across deactivation.
+    // No new open/ACK will arrive to drain events accumulated while hidden.
+    if (!isDirectChat.value) drainSocketHistory()
+    else if (!viewingPhysicalId.value) {
       connectEventStream(activeSessionId.value.replace('web:', ''))
       if (!sendRequest) refreshDirectHistory()
     }

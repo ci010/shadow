@@ -318,6 +318,14 @@ export interface StoredMessage {
 
 // ── Store interface ─────────────────────────────────────────────────────────
 
+export interface SessionLogReadOptions {
+  strict?: boolean
+  /** Opaque resume point from this live physical log. Only valid for the same lineage. */
+  after?: number
+  /** Resume point immediately following the record about to be yielded. */
+  position?: (cursor: number) => void
+}
+
 export interface SessionStore {
   /** Ensure storage is ready (create dirs, tables, etc.) */
   init(): Promise<void>
@@ -365,7 +373,10 @@ export interface SessionStore {
   /** Indexed live receipt check under the manager's per-session append lock. */
   hasChannelReceipt?(state: SessionState, inputId: string): boolean
   /** Read all raw records from a physical session log, in order. */
-  readSessionLog(sessionId: string, options?: { strict?: boolean }): AsyncIterable<Record<string, unknown>>
+  readSessionLog(sessionId: string, options?: SessionLogReadOptions): AsyncIterable<Record<string, unknown>>
+  /** Same lineage guarantees an append-only prefix. A stamp identifies one
+   * exact read, never an authorization grant or a published client cursor. */
+  displayLogVersion?(physicalId: string): Promise<{ stamp: string; lineage: string } | undefined>
   /** Visit whole records newest-first until the caller proves a recovery boundary.
    * Return that suffix in chronological order, or the entire log (including
    * [] for absent/empty logs). Undefined requires the ordinary full reader. */

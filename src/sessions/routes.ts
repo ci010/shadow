@@ -11,7 +11,7 @@ import { navigationSummary } from './summary-navigation.ts'
 import { readStatePool } from './state-read-pool.ts'
 import { ConversationLogRead } from './conversation-log.ts'
 import { createSummaryResponder } from './summary-delta.ts'
-import { summaryInventory, SummaryRowCache } from './summary-read-model.ts'
+import { sameNavigationRow, summaryInventory, SummaryRowCache } from './summary-read-model.ts'
 import type { SessionReadThrough } from './read-through.ts'
 import { readonlyHistorySnapshot } from './history-snapshot.ts'
 import { readLogicalConversationHistory } from './conversation-history.ts'
@@ -220,9 +220,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     const states = summary ? (await sessions.listSummaryStates()).filter(state => includeSidebarSession(state.sessionId) && !state.retirement && state.agentType !== 'work-observer'
       && (!selected || selected.has(state.sessionId))) : []
     const readProgress = options.readProgress?.snapshot()
-    const statesById = new Map<string, (typeof states)[number]>()
-    for (const state of states) statesById.set(state.sessionId, state)
-    if (summary && !selected) summaryRows.retain(statesById)
+    if (summary && !selected) summaryRows.retainListed(states)
 
     const nodes: Array<{
       projectId?: string
@@ -258,13 +256,13 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       const prefix = physicalSessionId(state, 0).slice(0, -1)
       physicalOwners.set(prefix, { id: state.sessionId, last: state.segmentIndex })
     }
-    const topology = (state: import('./session-store.ts').SessionState | null, sessionId: string) => {
+    const topology = (state: import('./session-store.ts').SessionState | null, sessionId: string, stateIndex = -1) => {
       const match = summary ? state?.parent?.physicalId?.match(/^(.*-)(\d+)$/) : undefined
       const owner = match ? physicalOwners.get(match[1]) : undefined
       const waitingForCall = !!sessions.isWaitingForCall?.(sessionId)
       const automation = state ? resolveAutomationSession(state) : undefined
       return {
-        sessionId, mode: state?.mode ?? 'session', parentSessionId: delegationOwner(state) ?? null,
+        sessionId, stateIndex, mode: state?.mode ?? 'session', parentSessionId: delegationOwner(state) ?? null,
         contextParentSessionId: owner && Number(match![2]) <= owner.last && owner.id !== sessionId ? owner.id : undefined,
         waitingForCall, hasBackgroundTasks: backgroundOwners.has(sessionId),
         executionStatus: waitingForCall || sessions.inputs.get(sessionId)
@@ -276,17 +274,19 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     }
     // Prune old fresh runs before title I/O, inference settings or cloning.
     // navigationSummary also masks expired attention on kept ancestors.
-    const candidates = states.map(state => topology(state, state.sessionId))
+    const candidates = states.map((state, i) => topology(state, state.sessionId, i))
     const visible = sidebar && candidates.some(row => row.automation?.contextMode === 'fresh')
       ? navigationSummary(candidates) : candidates
-    // Summary already has the state and an explicit allowlist below. Don't build
-    // a second history DTO (including a reply array copy) before validation.
-    const list = summary ? visible.map(row => statesById.get(row.sessionId)!)
+    // Pruning keeps the original state index, even on masked ancestors. Summary
+    // needs neither a second history DTO nor an ID-to-state index per pull.
+    const history = summary ? undefined
       : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
     // Never retain assignment snapshots across pulls, even if no event fired.
     const inventoryInference = sessions.createInventoryInferenceReader?.()
-    for (const [index, session] of list.entries()) {
-      const state = summary ? statesById.get(session.sessionId)! : await sessions.readSessionState(session.sessionId)
+    const count = history?.length ?? visible.length
+    for (let index = 0; index < count; index++) {
+      const state = history ? await sessions.readSessionState(history[index]!.sessionId) : states[visible[index]!.stateIndex]!
+      const session = history ? history[index]! : state!
       const edge = summary ? visible[index]! : topology(state, session.sessionId)
       const { contextParentSessionId, automation: navigationAutomation } = edge
       const execution = {
@@ -399,7 +399,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       }
       if (summary) {
         const identity = fallback && state ? stateIdentities.get(state) : undefined
-        const cached = summaryRows.get(session.sessionId, fallback ? [identity, session.segmentIndex, row] : row)
+        const cached = fallback ? summaryRows.get(session.sessionId, [identity, session.segmentIndex, row])
+          : summaryRows.getShared(session.sessionId, row, sameNavigationRow)
         if (cached) { enrichedSessions.push(cached); continue }
         const snapshot = structuredClone(row)
         enrichedSessions.push(snapshot)

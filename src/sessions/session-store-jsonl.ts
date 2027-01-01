@@ -11,11 +11,12 @@ import { retirementReceiptSchema } from './retirement-contract.ts'
 import { join } from 'node:path'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { readStatePool } from './state-read-pool.ts'
-import { appendFile, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { readFile as readFileCallback } from 'node:fs'
+import { appendFile, type FileHandle, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { type BigIntStats, readFile as readFileCallback } from 'node:fs'
 import { promisify } from 'node:util'
 import { parseSessionName } from './session-name.ts'
 import type {
+  SessionLogReadOptions,
   SessionState,
   SessionStore,
   StoredMessage,
@@ -35,6 +36,29 @@ import { parseChannelBoundary } from '../channels/integration-contract.ts'
 // Keep the asynchronous chunked reader, without creating a FileHandle and
 // a chain of promises per pointer file during large directory scans.
 const readFile = promisify(readFileCallback)
+
+const MAX_DISPLAY_LOGS = 512
+
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs
+}
+
+function unchanged(a: BigIntStats, b: BigIntStats): boolean {
+  return sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+}
+
+// This is an optional read optimization. A failed probe must neither block a
+// write nor turn a successful append into an error that callers might retry.
+async function displayStat(path: string): Promise<BigIntStats | undefined> {
+  const stat = await lstat(path, { bigint: true }).catch(() => undefined)
+  // createSessionLog([]) writes a lone LF, not a record.
+  if (stat?.isFile() && stat.size > 1n && stat.size <= Number.MAX_SAFE_INTEGER) return stat
+}
+
+async function hasFinalLf(file: FileHandle, size: number): Promise<boolean> {
+  const tail = Buffer.alloc(1)
+  return size > 0 && (await file.read(tail, 0, 1, size - 1)).bytesRead === 1 && tail[0] === 10
+}
 
 async function readStateFile(path: string): Promise<string | undefined> {
   try { return await readFile(path, 'utf8') }
@@ -95,7 +119,8 @@ export class JsonlSessionStore implements SessionStore {
   declare isConversationArchived: NonNullable<SessionStore['isConversationArchived']>
   declare readArchivedLogRange: NonNullable<SessionStore['readArchivedLogRange']>
 
-  private readonly stateWrites = new Map<string, Promise<void>>()
+  private readonly fileOperations = new Map<string, Promise<unknown>>()
+  private readonly displayLogs = new Map<string, { stat: BigIntStats; lineage: string }>()
 
   private readonly fresh: FreshAutomationStateStore
   constructor(private sessionsDir: string) {
@@ -155,7 +180,7 @@ export class JsonlSessionStore implements SessionStore {
     state = { ...state, ...parseTopicSessionFields(state) }
     if (state.team !== undefined || state.teamParentSessionId !== undefined) state.team = parseStoredTeam(state.sessionId, state)
     const contents = JSON.stringify({ ...state, channelSource }, null, 2)
-    await this.queueStateWrite(sessionKey, async () => {
+    await this.queueFileOperation(this.statePath(sessionKey), async () => {
       await mkdir(this.sessionsDir, { recursive: true })
       const staging = `${this.statePath(sessionKey)}.${crypto.randomUUID()}.pending`
       try {
@@ -246,7 +271,7 @@ export class JsonlSessionStore implements SessionStore {
 
   async deleteState(sessionKey: string): Promise<void> {
     if (await this.fresh.has(sessionKey)) throw new Error('Fresh automation history deletion is not supported')
-    await this.queueStateWrite(sessionKey, async () => {
+    await this.queueFileOperation(this.statePath(sessionKey), async () => {
       await rm(this.statePath(sessionKey), { force: true })
     })
   }
@@ -295,28 +320,59 @@ export class JsonlSessionStore implements SessionStore {
     return (await file.stat()).size === stat.size ? { rows: rows.reverse() } : undefined
   }
 
+  // Assumes a single live writer. Stat detects out-of-band changes between
+  // operations, not an in-place external rewrite racing the append itself.
+  async displayLogVersion(physicalId: string): Promise<{ stamp: string; lineage: string } | undefined> {
+    const path = this.logPath(physicalId)
+    return this.queueFileOperation(path, async () => {
+      const stat = await displayStat(path)
+      const previous = this.displayLogs.get(path)
+      this.displayLogs.delete(path)
+      if (!stat) return undefined
+      let lineage: string
+      if (previous && unchanged(previous.stat, stat)) {
+        lineage = previous.lineage
+      } else {
+        // Never infer prefix equality from growth. A cold or externally
+        // changed file needs both a complete final line and a new lineage.
+        try {
+          await using file = await open(path, 'r')
+          if (!await hasFinalLf(file, Number(stat.size)) || !unchanged(stat, await file.stat({ bigint: true }))) return undefined
+        } catch { return undefined }
+        lineage = crypto.randomUUID()
+      }
+      this.rememberDisplayLog(path, stat, lineage)
+      // Within a lineage every successful append strictly increases size.
+      return { stamp: `${lineage}:${stat.size}`, lineage }
+    })
+  }
+
   async *readSessionLog(
     sessionId: string,
-    options?: { strict?: boolean },
+    options: SessionLogReadOptions = {},
   ): AsyncIterable<Record<string, unknown>> {
     const filePath = this.logPath(sessionId)
-    if (options?.strict) {
+    const { strict, after, position } = options
+    if (strict) {
       await using file = await open(filePath, 'r')
       const info = await file.stat()
-      const tail = Buffer.alloc(1)
-      if (!info.isFile() || !info.size || (await file.read(tail, 0, 1, info.size - 1)).bytesRead !== 1 || tail[0] !== 10) {
+      if (!info.isFile() || !await hasFinalLf(file, info.size)) {
         throw new Error('Missing or torn session log; repair history before retrying')
       }
     }
     let found = false
-    for await (const obj of streamJsonlObjects<Record<string, unknown>>(filePath, options?.strict ? {
-      onParseError: () => { throw new Error('Malformed or torn session log; repair history before retrying') },
-    } : undefined)) {
-      if (options?.strict && (!obj || typeof obj !== 'object' || Array.isArray(obj))) throw new Error('Invalid session log record')
+    let end: number | undefined
+    for await (const obj of streamJsonlObjects<Record<string, unknown>>(filePath, {
+      after,
+      onLineEnd: position ? cursor => { end = cursor } : undefined,
+      onParseError: strict ? () => { throw new Error('Malformed or torn session log; repair history before retrying') } : undefined,
+    })) {
+      if (strict && (!obj || typeof obj !== 'object' || Array.isArray(obj))) throw new Error('Invalid session log record')
       found = true
+      if (end !== undefined) position?.(end)
       yield obj
     }
-    if (options?.strict && !found) throw new Error('Missing or empty session log')
+    if (strict && !after && !found) throw new Error('Missing or empty session log')
   }
 
   async appendMessages(
@@ -327,7 +383,7 @@ export class JsonlSessionStore implements SessionStore {
     await mkdir(this.sessionsDir, { recursive: true })
     const filePath = this.logPath(sessionId)
     const lines = messages.map((m) => JSON.stringify(m)).join('\n')
-    await appendFile(filePath, `${lines}\n`, { flush: messages.some(message => message.work_kickoff) })
+    await this.appendLog(filePath, `${lines}\n`, messages.some(message => message.work_kickoff))
   }
 
   async createSessionLog(
@@ -337,7 +393,10 @@ export class JsonlSessionStore implements SessionStore {
     await mkdir(this.sessionsDir, { recursive: true })
     const filePath = this.logPath(sessionId)
     const lines = events.map((e) => JSON.stringify(e)).join('\n')
-    await writeFile(filePath, `${lines}\n`)
+    await this.queueFileOperation(filePath, async () => {
+      this.displayLogs.delete(filePath)
+      await writeFile(filePath, `${lines}\n`)
+    })
   }
 
   async appendRawEvents(
@@ -348,11 +407,15 @@ export class JsonlSessionStore implements SessionStore {
     await mkdir(this.sessionsDir, { recursive: true })
     const filePath = this.logPath(sessionId)
     const lines = events.map((e) => JSON.stringify(e)).join('\n')
-    await appendFile(filePath, `${lines}\n`)
+    await this.appendLog(filePath, `${lines}\n`)
   }
 
   async deleteSessionLog(sessionId: string): Promise<void> {
-    await rm(this.logPath(sessionId), { force: true })
+    const path = this.logPath(sessionId)
+    await this.queueFileOperation(path, async () => {
+      this.displayLogs.delete(path)
+      await rm(path, { force: true })
+    })
   }
 
   async liveLogStamp(physicalId: string): Promise<string | undefined> {
@@ -377,14 +440,35 @@ export class JsonlSessionStore implements SessionStore {
 
   // ── Internal helpers ────────────────────────────────────────────────────
 
-  private async queueStateWrite(sessionKey: string, operation: () => Promise<void>): Promise<void> {
-    const path = this.statePath(sessionKey)
-    const previous = this.stateWrites.get(path) ?? Promise.resolve()
-    // Windows cannot atomically replace the same destination in parallel.
+  private rememberDisplayLog(path: string, stat: BigIntStats, lineage: string): void {
+    this.displayLogs.set(path, { stat, lineage })
+    if (this.displayLogs.size > MAX_DISPLAY_LOGS) this.displayLogs.delete(this.displayLogs.keys().next().value!)
+  }
+
+  private async appendLog(path: string, lines: string, flush = false): Promise<void> {
+    await this.queueFileOperation(path, async () => {
+      const previous = this.displayLogs.get(path)
+      if (!previous) return appendFile(path, lines, { flush })
+      // Invalidate first so a failed or partial write cannot extend a lineage.
+      this.displayLogs.delete(path)
+      const before = await displayStat(path)
+      await appendFile(path, lines, { flush })
+      if (!before || !unchanged(previous.stat, before)) return
+      const after = await displayStat(path)
+      if (after && sameFile(before, after) && after.size === before.size + BigInt(Buffer.byteLength(lines))) {
+        this.rememberDisplayLog(path, after, previous.lineage)
+      }
+    })
+  }
+
+  // Windows cannot atomically replace the same state file in parallel. Log
+  // probes also need to be ordered with mutations, never observing a partial write.
+  private async queueFileOperation<T>(path: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.fileOperations.get(path) ?? Promise.resolve()
     const pending = previous.catch(() => {}).then(operation)
-    this.stateWrites.set(path, pending)
-    try { await pending }
-    finally { if (this.stateWrites.get(path) === pending) this.stateWrites.delete(path) }
+    this.fileOperations.set(path, pending)
+    try { return await pending }
+    finally { if (this.fileOperations.get(path) === pending) this.fileOperations.delete(path) }
   }
 
   private statePath(sessionKey: string): string {

@@ -10,12 +10,15 @@ import { parseTaskRecord } from './task-record.ts'
 import { FreshAutomationStateStore } from './fresh-automation-state.ts'
 import { retirementReceiptSchema } from './retirement-contract.ts'
 import { DatabaseSync as Database } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { transaction } from '../utils/sqlite.ts'
 import { initializeSessionSchema, LOG_BY_PHYSICAL, SqliteLogWriter } from './sqlite-log.ts'
 import type {
   SessionConfig,
+  SessionLogReadOptions,
   SessionParent,
   SessionState,
   SessionStore,
@@ -37,6 +40,9 @@ import { parseChannelBoundary, ChannelBoundaryMetadataError } from '../channels/
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 50
 const PROTOTYPE_VERSION = 1
+const LOG_PAGE_ROWS = 256
+const LOG_PAGE_CHARS = 256 * 1024
+const LOG_SLICE_MS = 4
 
 type SessionMetadata = Omit<
   SessionState,
@@ -282,6 +288,9 @@ export class SqliteSessionStore implements SessionStore {
   private stmtDeleteState: ReturnType<Database['prepare']>
   private readonly writer: SqliteLogWriter
   private stmtLiveLogStamp: ReturnType<Database['prepare']>
+  private readonly displayConnection = randomUUID()
+  private stmtDisplayVersion: ReturnType<Database['prepare']>
+  private stmtLogPage: ReturnType<Database['prepare']>
   private stmtDeleteLog: ReturnType<Database['prepare']>
   private stmtCountLog: ReturnType<Database['prepare']>
   private stmtReadFirstLog: ReturnType<Database['prepare']>
@@ -332,6 +341,16 @@ export class SqliteSessionStore implements SessionStore {
       this.stmtLiveLogStamp = this.db.prepare(
         `SELECT seq FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq DESC LIMIT 1`,
       )
+      // Two index seeks and the external change counter in one SQLite snapshot.
+      this.stmtDisplayVersion = this.db.prepare(`
+        SELECT data_version,
+          (SELECT seq FROM session_logs WHERE segment_id = s.id ORDER BY seq LIMIT 1) AS first_seq,
+          (SELECT seq FROM session_logs WHERE segment_id = s.id ORDER BY seq DESC LIMIT 1) AS last_seq
+        FROM session_segments s CROSS JOIN pragma_data_version WHERE physical_id = ?`)
+      this.stmtLogPage = this.db.prepare(`
+        SELECT seq, data FROM session_logs WHERE ${LOG_BY_PHYSICAL}
+        AND seq > ? AND seq <= ? ORDER BY seq LIMIT ${LOG_PAGE_ROWS}`)
+      this.stmtLogPage.setReturnArrays(true)
       this.stmtDeleteLog = this.db.prepare('DELETE FROM session_segments WHERE physical_id = ?')
       this.stmtCountLog = this.db.prepare(
         `SELECT COUNT(*) as cnt FROM session_logs WHERE ${LOG_BY_PHYSICAL}`,
@@ -594,20 +613,57 @@ export class SqliteSessionStore implements SessionStore {
     return stmt.iterate(sessionId)
   }
 
+  private logPage(id: string, after: number, last: number, deadline: number) {
+    // Drain or close the iterator synchronously, before any callback, yield or
+    // await. Bound prefetch by text size too (plus at most one oversized row).
+    const page = []
+    let chars = 0
+    for (const row of this.stmtLogPage.iterate(id, after, last)) {
+      page.push(row)
+      chars += (row[1] as string).length
+      if (chars >= LOG_PAGE_CHARS || performance.now() >= deadline) break
+    }
+    return page
+  }
+
   async *readSessionLog(
     sessionId: string,
-    options?: { strict?: boolean },
+    { strict, after, position }: SessionLogReadOptions = {},
   ): AsyncIterable<Record<string, unknown>> {
-    let found = false
-    for (const row of this.logRows(sessionId)) {
-      try {
-        const record = JSON.parse(row[0] as string) as Record<string, unknown>
-        if (options?.strict && (!record || typeof record !== 'object' || Array.isArray(record))) throw new Error('Invalid session log record')
-        found = true
-        yield record
-      } catch (error) { if (options?.strict) throw error }
+    if (after !== undefined && !Number.isSafeInteger(after)) throw new RangeError('Invalid session log sequence')
+    // AUTOINCREMENT excludes both later appends and any replacement log,
+    // even if SQLite reuses the segment dictionary's id after deletion.
+    const last = this.stmtLiveLogStamp.get(sessionId)?.seq as number | undefined
+    if (last === undefined) {
+      if (strict) throw new Error('Missing or empty session log')
+      return
     }
-    if (options?.strict && !found) throw new Error('Missing or empty session log')
+    let cursor = after ?? -Infinity // Include any explicit zero or negative rowids on a full read.
+    while (cursor < last) {
+      let deadline = performance.now() + LOG_SLICE_MS
+      const page = this.logPage(sessionId, cursor, last, deadline)
+      if (!page.length) {
+        if (strict) throw new Error('Session log disappeared during read')
+        return
+      }
+      for (const row of page) {
+        if (performance.now() >= deadline) {
+          await setImmediate()
+          deadline = performance.now() + LOG_SLICE_MS
+        }
+        cursor = row[0] as number
+        let record: Record<string, unknown>
+        try { record = JSON.parse(row[1] as string) } catch (error) {
+          if (strict) throw error
+          continue
+        }
+        row[1] = '' // Release raw text before suspending on a large parsed message.
+        if (strict && (!record || typeof record !== 'object' || Array.isArray(record))) throw new Error('Invalid session log record')
+        position?.(cursor)
+        yield record
+      }
+      if (cursor < last) await setImmediate()
+    }
   }
 
   /** Archive admission is strict: never delete source rows that were silently skipped. */
@@ -656,6 +712,15 @@ export class SqliteSessionStore implements SessionStore {
     // Rows are append-only; recreation also advances the AUTOINCREMENT key.
     const row = this.stmtLiveLogStamp.get(physicalId)
     return row ? String(row.seq) : undefined
+  }
+
+  async displayLogVersion(physicalId: string): Promise<{ stamp: string; lineage: string } | undefined> {
+    const row = this.stmtDisplayVersion.get(physicalId)
+    if (row?.first_seq == null) return undefined
+    // data_version is connection-local and changes on other connections' writes.
+    // Our own writes only append or delete the entire segment (first seq changes).
+    const lineage = `${this.displayConnection}:${row.data_version}:${row.first_seq}`
+    return { stamp: `${lineage}:${row.last_seq}`, lineage }
   }
 
   async countSessionLog(sessionId: string): Promise<number> {

@@ -7,8 +7,21 @@ export class ConversationLogRead {
   private receipts = new Map<string, CommandReceipt>()
   readonly usage: Record<string, unknown>[] = []
   complete = false
+  /** Opt-in only for current-segment display reads. Counts exclude system
+   * messages for the UI, but total includes them for the history contract. */
+  window?: { from?: number; skipped: number; totalBefore: number; unfinished?: boolean }
 
   constructor(readonly physicalId: string, private collectUsage = false) {}
+
+  restart() {
+    this.receipts.clear()
+    this.usage.length = 0
+    this.complete = false
+    if (this.window) {
+      this.window.skipped = this.window.totalBefore = 0
+      this.window.unfinished = false
+    }
+  }
 
   observe(record: Record<string, unknown>, limit: number) {
     if (record.event === 'command_result') {

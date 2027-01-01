@@ -160,7 +160,10 @@ test('summary set normalization stabilizes bot/automation/Discord groups and ser
     const observed = projectGroupConversations(parsed, [{ botInstanceId: 'qq', platform: 'qq', conversationId: 'group',
       botName: 'QQ', enabled: false, pending: true, lastSeen: 1, messages: [] }], 'a')
     const folders = groupFolderSessions([], observed)
-    const bots = groupBotConversations(folders.unified, 'a')
+    // Historical addresses alone do not create sidebar connections.
+    const bots = groupBotConversations(folders.unified, 'a', ['qq', 'discord'].map(id => ({
+      id, projectId: 'a', platform: id, displayName: id,
+    })))
     return { folders, bots, selected: observed.find(s => s.groupObservation)?.sessionId,
       posts: discordChannelPosts(parsed, discordParentKey(parsed.find(s => s.discordChannel)!)!),
       quick: searchQuickOpenSessions(parsed.map(s => ({ ...s, projectId: 'a' })), '', ['a']),
@@ -172,6 +175,7 @@ test('summary set normalization stabilizes bot/automation/Discord groups and ser
   assert.equal(expected.selected, inbox, 'same scoped-address predicate selects client-most-recent match')
   assert.deepEqual(expected.folders.automations[0]!.sessions.map(s => s.sessionId), ['web:chat-run', 'task:child'])
   assert.equal(expected.bots.bots.length, 2)
+  assert.ok(expected.bots.bots.every(bot => bot.sessions.length > 0))
   assert.equal(expected.posts.length, 1)
   assert.deepEqual(new Set(expected.posts[0]!.histories.map(s => s.sessionId)), new Set(sessions.filter(s => s.discordChannel).map(s => s.sessionId)))
   for (let i = 0; i < sessions.length; i++) {
@@ -208,4 +212,45 @@ test('touchedFolderIds validates, deduplicates and roundtrips through summary pa
   for (const invalid of ['not-an-array', [123], [''], ['   '], [null]]) {
     assert.throws(() => parseSessionSummary({ sessions: [{ sessionId: 'web:bad', touchedFolderIds: invalid }] }, 'p'))
   }
+})
+
+
+test('single-row HTTP replacements match fresh trees through nested moves, ties, changed edges, cycles and batches', async () => {
+  const sessions: Array<Record<string, unknown>> = [
+    { sessionId: 'c', mode: 'call', parentSessionId: 'a', lastActivityAt: '2026-01-03', title: 'Old' },
+    { sessionId: 'a', mode: 'session', lastActivityAt: '2026-01-02', title: 'Old', touchedFolderIds: ['f'] },
+    { sessionId: 'd', mode: 'task', parentSessionId: 'a', lastActivityAt: '2026-01-04' },
+    { sessionId: 'e', mode: 'task', parentSessionId: 'c' },
+    { sessionId: 'f', mode: 'task', parentSessionId: 'd' },
+    { sessionId: 'b', mode: 'session', lastActivityAt: '2026-01-03' },
+    { sessionId: 'g', mode: 'task', parentSessionId: 'missing' },
+  ]
+  let wire: unknown = { sessions }, revision = 0
+  const loader = createSessionSummaryLoader('http://main/a', 'a', async () => Response.json(wire, { headers: { ETag: `"${revision}"` } }))
+  const load = () => loader.load(new AbortController().signal)
+  let result = await load()
+  async function replace(row: Record<string, unknown>, stable = true) {
+    const index = sessions.findIndex(s => s.sessionId === row.sessionId)
+    sessions[index] = row
+    wire = { delta: 1, base: `"${revision++}"`, upsert: [row], removed: [] }
+    const before = structuredClone(result)
+    const next = await load()
+    assert.deepEqual(next, parseSessionSummary({ sessions }, 'a'))
+    assert.deepEqual(result, before, 'never edit a published array or its rows')
+    if (stable) assert.equal(next.filter(s => result.includes(s)).length, sessions.length - 1)
+    result = next
+  }
+  for (const lastActivityAt of ['2026-01-05', '2026-01-04', 'bad', '1969-12-01', '2026-01-03']) {
+    await replace({ sessionId: 'a', mode: 'session', lastActivityAt, contextParentSessionId: 'b' })
+    await replace({ sessionId: 'c', mode: 'call', parentSessionId: 'a', lastActivityAt, inferenceOverrides: { model: 'new' } })
+    await replace({ sessionId: 'g', mode: 'task', parentSessionId: 'missing', lastActivityAt })
+  }
+  await replace({ sessionId: 'a', mode: 'task', parentSessionId: 'e' }, false)
+  await replace({ ...sessions[3], lastActivityAt: '2026-01-10' }, false)
+  await replace({ sessionId: 'a', mode: 'session', title: 'Restored' }, false)
+  await replace({ sessionId: 'b', title: 'Keep through full merge' })
+  wire = { delta: 1, base: `"${revision}"`, upsert: [{ sessionId: 'b', parentProjectId: 'other' }], removed: [] }
+  await assert.rejects(load(), /Cannot read conversations/)
+  wire = { delta: 1, base: `"${revision}"`, upsert: [], removed: ['c'] }
+  assert.deepEqual(await load(), parseSessionSummary({ sessions: sessions.filter(s => s.sessionId !== 'c') }, 'a'))
 })

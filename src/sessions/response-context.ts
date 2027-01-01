@@ -31,11 +31,10 @@ export function hasNoAdmittedUserInput(context: ResponseContext | undefined): bo
 }
 
 /** Restore user participation across interrupted tool loops without rewriting stored records. */
-export function reconcileResponseContinuity(messages: ChatMessage[]): {
+export function reconcileResponseContinuity(messages: ChatMessage[], unfinishedUserResponse = false): {
   messages: ChatMessage[]
   unfinishedUserResponse: boolean
 } {
-  let unfinishedUserResponse = false
   const normalized = messages.map(message => {
     if (message.role !== 'assistant') return message
     const context = message.responseContext

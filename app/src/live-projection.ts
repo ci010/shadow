@@ -16,6 +16,10 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 export function createLiveProjection<T>(pool: ProjectionPool, options: {
   base: string; topic: ProjectionTopic; parse(value: unknown): T
   load(signal: AbortSignal): Promise<T>; key?: 'sessionId' | 'id'; field?: 'sessions' | 'runs'
+  /** Optional replacement against the exact validated wire base. Undefined uses the full keyed merge. */
+  replaceRow?(wire: Record<string, unknown>, row: Record<string, unknown>): unknown
+  /** Clear private read bases even if removal interrupts the very first load. */
+  onRevoke?(): void
   fallbackMs?: number; legacy?: boolean; failed?(error: unknown): void; reconcile?(value: T): T; changed?(value: T | undefined): void
 }) {
   let revision: string | undefined, wire: unknown, disposed = false
@@ -120,21 +124,28 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
       else if (payload.event === 'delta' && payload.base === revision && record(wire) && options.key && options.field
         && Array.isArray(wire[options.field]) && Array.isArray(payload.upsert) && Array.isArray(payload.removed)) {
         const key = options.key
-        const rows = new Map((wire[options.field] as unknown[]).map(row => {
-          if (!record(row) || typeof row[key] !== 'string') throw new Error('Invalid projection row')
-          return [row[key], row] as const
-        }))
-        const removed = new Set<string>()
-        for (const id of payload.removed) {
-          if (typeof id !== 'string' || removed.has(id) || !rows.delete(id)) throw new Error('Invalid removed projection row')
-          removed.add(id)
+        const replacement = payload.upsert[0]
+        if (options.replaceRow && payload.upsert.length === 1 && !payload.removed.length
+          && record(replacement) && typeof replacement[key] === 'string' && replacement[key]) {
+          next = options.replaceRow(wire, replacement)
         }
-        const seen = new Set<string>()
-        for (const row of payload.upsert) {
-          if (!record(row) || typeof row[key] !== 'string' || !row[key] || seen.has(row[key]) || removed.has(row[key])) throw new Error('Invalid projection row')
-          seen.add(row[key]); rows.set(row[key], row)
+        if (next === undefined) {
+          const rows = new Map((wire[options.field] as unknown[]).map(row => {
+            if (!record(row) || typeof row[key] !== 'string') throw new Error('Invalid projection row')
+            return [row[key], row] as const
+          }))
+          const removed = new Set<string>()
+          for (const id of payload.removed) {
+            if (typeof id !== 'string' || removed.has(id) || !rows.delete(id)) throw new Error('Invalid removed projection row')
+            removed.add(id)
+          }
+          const seen = new Set<string>()
+          for (const row of payload.upsert) {
+            if (!record(row) || typeof row[key] !== 'string' || !row[key] || seen.has(row[key]) || removed.has(row[key])) throw new Error('Invalid projection row')
+            seen.add(row[key]); rows.set(row[key], row)
+          }
+          next = { ...wire, [options.field]: [...rows.values()] }
         }
-        next = { ...wire, [options.field]: [...rows.values()] }
       } else throw new Error('Projection base mismatch')
       const parsed = options.parse(next)
       revoked = false
@@ -156,6 +167,7 @@ export function createLiveProjection<T>(pool: ProjectionPool, options: {
       resource.revoke('Project is unavailable')
       initialized = true; resolve()
       settleRecovery()
+      options.onRevoke?.()
     } else {
       if (reason === 'project-restored') { revoked = false; recoverySeen = false }
       if (revoked) return

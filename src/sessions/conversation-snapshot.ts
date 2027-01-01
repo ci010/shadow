@@ -10,10 +10,11 @@ import type { SessionManager } from './session-manager.ts'
 export async function readConversationSnapshot(sessions: SessionManager, sessionId: string) {
   const initial = await sessions.readSessionState(sessionId)
   if (!initial) return { error: 'session_not_found', status: 404 } as const
+  const initialPhysicalId = physicalSessionId(initial)
   await sessions.assertHistoricalFolderAccess(sessionId)
   const query = new URLSearchParams({ historyWindow: 'recent' })
   const chatId = sessionId.startsWith('web:') ? sessionId.slice(4) : sessionId
-  const log = new ConversationLogRead(physicalSessionId(initial), true)
+  const log = new ConversationLogRead(initialPhysicalId, true)
   let chat
   if (sessionId.startsWith('web:') && (initial.mode ?? 'session') === 'session' && sessions.getSessionState(sessionId)) {
     const result = await readConversationHistory(sessions, 'web', chatId, query, log)
@@ -29,7 +30,7 @@ export async function readConversationSnapshot(sessions: SessionManager, session
   const details = await sessions.getSessionDetails(sessionId, undefined, log, 'heading')
   const state = await sessions.readSessionState(sessionId)
   if (!details || !state) return { error: 'session_not_found', status: 404 } as const
-  if (physicalSessionId(initial) !== chat.currentPhysicalId || physicalSessionId(state) !== chat.currentPhysicalId) {
+  if (initialPhysicalId !== chat.currentPhysicalId || physicalSessionId(state) !== chat.currentPhysicalId) {
     return { error: 'session_segment_changed', status: 409 } as const
   }
   const active = sessions.getActiveSession(sessionId)

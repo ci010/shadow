@@ -3,7 +3,7 @@ import { createSnapshotReader } from './snapshot-reader.ts'
 import { unkeyedWork } from '../../src/shared/snapshot-wire.ts'
 import { affectsSessionResource, affectsSessionSummary } from './session-invalidation.ts'
 import { createLiveProjection } from './live-projection.ts'
-import { createSessionSummaryLoader, parseSessionSummary } from './session-summary-snapshot.ts'
+import { createSessionSummaryLoader } from './session-summary-snapshot.ts'
 import { createInitialLiveSnapshot } from './initial-live-snapshot.ts'
 import { t } from './i18n.ts'
 import { shallowReactive, shallowReadonly } from 'vue'
@@ -55,15 +55,26 @@ export function createProjectLiveState(
     type Activity = ReturnType<typeof parseSessionActivity>
     const unknownActivity = new Set<string>()
     let directory: Set<string> | undefined
+    let order: string[] = []
     let latestActivity: Activity | undefined
-    function projectActivity(value: Activity): Activity {
-      const next: Activity = { stages: {}, activeRequestIds: {}, recoveries: {} }
-      for (const id of directory ?? []) {
-        Object.defineProperty(next.stages, id, { value: Object.hasOwn(value.stages, id) ? value.stages[id] : 'inactive', enumerable: true })
-        if (Object.hasOwn(value.activeRequestIds, id)) Object.defineProperty(next.activeRequestIds, id, { value: value.activeRequestIds[id], enumerable: true })
-        if (Object.hasOwn(value.recoveries, id)) Object.defineProperty(next.recoveries, id, { value: value.recoveries[id], enumerable: true })
+    // Only private null-prototype records are mutated. Never write through an
+    // HTTP/304 base or an already published record, even for '__proto__' IDs.
+    function projectField<T>(source: Record<string, T>, fallback?: T, previous?: Record<string, T>, id?: string): Record<string, T> {
+      if (previous && id !== undefined && (!directory?.has(id)
+        || (Object.hasOwn(previous, id) ? previous[id] : undefined) === (source[id] ?? fallback))) return previous
+      const next = Object.create(null)
+      for (const key of order) {
+        const value = source[key] ?? fallback
+        if (value !== undefined) next[key] = value
       }
-      return next
+      return Object.freeze(Object.setPrototypeOf(next, Object.prototype))
+    }
+    function projectActivity(value: Activity, previous?: Activity, id?: string): Activity {
+      return {
+        stages: projectField(value.stages, 'inactive', previous?.stages, id),
+        activeRequestIds: projectField(value.activeRequestIds, undefined, previous?.activeRequestIds, id),
+        recoveries: projectField(value.recoveries, undefined, previous?.recoveries, id),
+      }
     }
     let topology: 'project-removed' | 'project-restored' | undefined
     function receivedRestoredSnapshots() {
@@ -73,31 +84,54 @@ export function createProjectLiveState(
     }
     const sessions = createLiveProjection(pool, { base, topic: { kind: 'session-summary', projectId, scope: summaryScope },
       changed: receivedRestoredSnapshots,
-      legacy: false, parse: value => parseSessionSummary(value, projectId), load: signal => summaryLoader.load(signal), field: 'sessions', key: 'sessionId', reconcile(value) {
-      directory = new Set(value.map(session => session.sessionId))
-      if ([...unknownActivity].some(id => !directory!.has(id))) sessions.invalidate()
-      unknownActivity.clear()
-      if (latestActivity) activity.update(() => projectActivity(latestActivity!))
-      return value
-    } })
+      legacy: false, parse: summaryLoader.parse, replaceRow: summaryLoader.replaceRow, load: summaryLoader.load,
+      // Clear on removal, never on restoration: an authorized ACK may already
+      // have installed the replacement snapshot before the domain reset.
+      onRevoke() {
+        summaryLoader.clear()
+        directory = undefined
+        order = []
+        unknownActivity.clear()
+        if (latestActivity) activity.update(() => projectActivity(latestActivity!))
+      },
+      field: 'sessions', key: 'sessionId', reconcile(value) {
+        const changed = !directory || order.length !== value.length || value.some((row, i) => row.sessionId !== order[i])
+        if (changed) {
+          order = value.map(session => session.sessionId)
+          if (directory?.size !== order.length || order.some(id => !directory!.has(id))) directory = new Set(order)
+        }
+        if ([...unknownActivity].some(id => !directory!.has(id))) sessions.invalidate()
+        unknownActivity.clear()
+        if (changed && latestActivity) activity.update(() => projectActivity(latestActivity!))
+        return value
+      },
+    })
     // Each read owns its overlay. Events arriving after HTTP started must win,
     // even if the response was captured before a fast tool finished.
     let overlay = new Map<string, SessionActivityReadModel>()
-    function applyActivity(value: Activity, id: string, model: SessionActivityReadModel): Activity {
-      const next = { stages: { ...value.stages, [id]: model.waitingForCall ? 'waiting-for-call' as const : recoveredSessionStage(model.stage, model.recovery) },
-        activeRequestIds: { ...value.activeRequestIds }, recoveries: { ...value.recoveries } }
-      delete next.activeRequestIds[id]
-      delete next.recoveries[id]
-      if (model.activeRequestId !== null) Object.defineProperty(next.activeRequestIds, id, { value: model.activeRequestId, enumerable: true })
-      if (model.recovery !== null) Object.defineProperty(next.recoveries, id, { value: model.recovery, enumerable: true })
-      return next
+    function applyActivity(value: Activity, id: string, model: SessionActivityReadModel) {
+      value.stages[id] = model.waitingForCall ? 'waiting-for-call' : recoveredSessionStage(model.stage, model.recovery)
+      if (model.activeRequestId === null) delete value.activeRequestIds[id]
+      else value.activeRequestIds[id] = model.activeRequestId
+      if (model.recovery === null) delete value.recoveries[id]
+      else value.recoveries[id] = model.recovery
     }
     const activityReader = createConditionalProjectJson<Activity>(scope, '/api/sessions/stages', parseSessionActivity, request)
     const activity = createLiveProjection<Activity>(pool, { base, topic: { kind: 'session-stages', projectId }, legacy: false, changed: receivedRestoredSnapshots, parse: parseSessionActivity, load: async signal => {
       overlay = new Map()
       return activityReader.load(signal)
-    }, reconcile(result: Activity) {
-      for (const [id, model] of overlay) result = applyActivity(result, id, model)
+    }, onRevoke() {
+      activityReader.clear()
+      overlay.clear()
+      latestActivity = undefined
+      unknownActivity.clear()
+    }, reconcile(snapshot: Activity) {
+      const result: Activity = {
+        stages: Object.assign(Object.create(null), snapshot.stages),
+        activeRequestIds: Object.assign(Object.create(null), snapshot.activeRequestIds),
+        recoveries: Object.assign(Object.create(null), snapshot.recoveries),
+      }
+      for (const [id, model] of overlay) applyActivity(result, id, model)
       overlay.clear()
       latestActivity = result
       const ids = Object.keys(result.stages)
@@ -155,8 +189,8 @@ export function createProjectLiveState(
           const id = payload.sessionId
           if (activity.state.loading) overlay.set(id, model)
           if (latestActivity) {
-            latestActivity = applyActivity(latestActivity, id, model)
-            activity.update(() => projectActivity(latestActivity!))
+            applyActivity(latestActivity, id, model)
+            activity.update(previous => projectActivity(latestActivity!, previous, id))
           } else if (!activity.state.loading) activity.invalidate()
           // Activity is not an existence directory. Recover unknown IDs through
           // summary, retaining the event until that independently arriving read.

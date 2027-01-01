@@ -103,6 +103,14 @@ Two more local benchmarks use disposable, synthetic disk-backed fixtures:
   For cross-revision comparisons run the same benchmark source against each
   store separately. The tail timing is not a rendered history page.
 
+`pnpm exec node --import tsx scripts/benchmark-display-history.ts 10000`
+compares first and repeated recent display reads of both stores, records the
+first `setImmediate` delay and counts actual rows iterated for ten 40-message
+prepends. The first read has no seek directory, but the filesystem may be warm.
+`pnpm exec node --import tsx src/sessions/summary-inventory_bench.ts 10000 50`
+checks navigation inventory, WS revision and delta costs using synthetic live
+dependencies, not renderer or network time.
+
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
 
 ### Backend dependency metrics

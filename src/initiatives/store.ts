@@ -55,7 +55,10 @@ export class InitiativeStore {
       this.#db.exec('CREATE TABLE IF NOT EXISTS work_observations (id TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS project_focus_summary (id TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;')
       this.#db.exec('CREATE TABLE IF NOT EXISTS work_session_links (session_id TEXT NOT NULL, work_key TEXT NOT NULL, PRIMARY KEY(session_id,work_key)) STRICT;')
       this.#db.exec('CREATE TABLE IF NOT EXISTS work_execution_bindings (session_id TEXT PRIMARY KEY, work_key TEXT NOT NULL) STRICT;')
-      this.#db.exec('CREATE TABLE IF NOT EXISTS work_notifications (id TEXT PRIMARY KEY, target TEXT NOT NULL, pending INTEGER NOT NULL, data TEXT NOT NULL) STRICT;')
+      // Equality on each indexed column leaves SQLite's implicit rowid suffix in delivery order.
+      this.#db.exec(`CREATE TABLE IF NOT EXISTS work_notifications (id TEXT PRIMARY KEY, target TEXT NOT NULL, pending INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
+        CREATE INDEX IF NOT EXISTS work_notifications_pending ON work_notifications(pending) WHERE pending=1;
+        CREATE INDEX IF NOT EXISTS work_notifications_target_pending ON work_notifications(target,pending) WHERE pending=1;`)
       this.#db.exec(`CREATE TABLE IF NOT EXISTS work_kickoffs (id TEXT PRIMARY KEY, target TEXT NOT NULL, work_key TEXT NOT NULL,
         revision INTEGER NOT NULL, data TEXT NOT NULL, physical_id TEXT, state TEXT NOT NULL CHECK(state IN ('pending','recorded','invalid')),
         UNIQUE(work_key, revision)) STRICT; CREATE INDEX IF NOT EXISTS work_kickoffs_target ON work_kickoffs(state,target);`)

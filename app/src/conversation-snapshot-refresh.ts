@@ -1,3 +1,16 @@
+import { HISTORY_INITIAL_WINDOW_SIZE } from '../../src/shared/history-wire.ts'
+
+/** An append can move the recent tail past our first row. Count wire rows,
+ * not collapsed timeline items (tools, hidden events and commands differ).
+ * A nonzero start also catches byte-limited tails below the row limit. */
+export function preferPinnedReadonlyHistory(
+  chat: { currentPhysicalId?: unknown; historyStart?: unknown; history?: unknown },
+): boolean {
+  return typeof chat.currentPhysicalId === 'string' && !!chat.currentPhysicalId
+    && (typeof chat.historyStart === 'number' && chat.historyStart > 0
+      || Array.isArray(chat.history) && chat.history.length >= HISTORY_INITIAL_WINDOW_SIZE)
+}
+
 /** Await a refresh on the existing conversation subscription, never another
  * connection. Unsupported, failed, aborted and stalled refreshes fall back to
  * the caller's HTTP recovery. Install the waiter before dispatch (test sockets
