@@ -957,6 +957,7 @@ export class Session extends BaseSession {
       previous_physical_id: sourcePhysicalId,
       timestamp: handoff.timestamp,
       summary_context: handoff.prompt,
+      ...(this.groupInbox?.drained ? { group_previous_drained: true } : {}),
     }
     await this.store.createSessionLog(targetPhysicalId, [startEvent])
 

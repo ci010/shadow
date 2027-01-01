@@ -192,24 +192,28 @@ export function createSessionsHandler(
         entries.push({ name: s.sessionId + viewSuffix, content: '' })
         continue
       }
-      const state = await (sessions.readSessionState?.bind(sessions) ?? sessions.getSessionState.bind(sessions))(s.sessionId)
-      const parts = [s.sessionId]
-      if (state?.originUser) parts.push(`by=${state.originUser}`)
-      if (state?.parent?.id) parts.push(`parent=${state.parent.id}`)
-      if (state?.mode && state.mode !== 'session') parts.push(`mode=${state.mode} status=${state.executionStatus ?? 'unknown'}`)
-      if (s.lastActivityAt) parts.push(`last=${s.lastActivityAt}`)
-      parts.push(`segments=${s.segmentIndex + 1}`)
+      const name = s.sessionId + viewSuffix
+      const loadContent = async () => {
+        const state = await (sessions.readSessionState?.bind(sessions) ?? sessions.getSessionState.bind(sessions))(s.sessionId)
+        context.signal.throwIfAborted()
+        const parts = [s.sessionId]
+        if (state?.originUser) parts.push(`by=${state.originUser}`)
+        if (state?.parent?.id) parts.push(`parent=${state.parent.id}`)
+        if (state?.mode && state.mode !== 'session') parts.push(`mode=${state.mode} status=${state.executionStatus ?? 'unknown'}`)
+        if (s.lastActivityAt) parts.push(`last=${s.lastActivityAt}`)
+        parts.push(`segments=${s.segmentIndex + 1}`)
 
-      const { messages: history } = await sessions.getHistory(s.sessionId, {
-        maxMessages: Number.MAX_SAFE_INTEGER,
-      })
-      const historyText = formatSessionHistory(history, overview, state ? physicalSessionId(state) : undefined)
-
-      entries.push({
-        name: s.sessionId + viewSuffix,
-        content: parts.join('  ') + '\n' + sessionMetadata({ config: {}, ...s, ...state }, false).join('\n')
-          + `\nchildren: v:sessions/${s.sessionId}/children\n\n` + historyText,
-      })
+        const { messages: history } = await sessions.getHistory(s.sessionId, {
+          maxMessages: Number.MAX_SAFE_INTEGER,
+        })
+        context.signal.throwIfAborted()
+        const historyText = formatSessionHistory(history, overview, state ? physicalSessionId(state) : undefined)
+        return parts.join('  ') + '\n' + sessionMetadata({ config: {}, ...s, ...state }, false).join('\n')
+          + `\nchildren: v:sessions/${s.sessionId}/children\n\n` + historyText
+      }
+      entries.push(options?.deferContent && !requested
+        ? { name, content: '', loadContent }
+        : { name, content: await loadContent() })
     }
     return entries
   }

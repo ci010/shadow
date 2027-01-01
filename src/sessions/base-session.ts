@@ -409,8 +409,9 @@ export abstract class BaseSession {
     const recorded = inputs.map(message => this.recordedChannelMessages.get(message))
     for (const [index, message] of stampedMessages.entries()) {
       const id = recorded[index]
-      if (id && this.groupInbox) this.messages.push(...this.groupInbox.admit(id, message, this.messages))
-      else this.messages.push(message)
+      if (id && this.groupInbox) {
+        for (const item of await this.groupInbox.admitLive(id, message, this.messages, this.store, this.state)) this.messages.push(item)
+      } else this.messages.push(message)
     }
     let savedCount = 0
     try {
@@ -852,7 +853,7 @@ export abstract class BaseSession {
         freshMedia.push(...entry.sources)
       }
       if (freshMedia.length > mediaLimits.attachments) throw new Error('Send at most eight audio or video attachments at a time.')
-      const inferenceHistory = this.messages.slice()
+      const inferenceHistory = this.groupInbox?.modelWindow(this.messages.slice(), llm.contextWindow, maxTokens) ?? this.messages.slice()
       const includeVideo = acceptsMedia && canRead && !selfCheck && !receiptOnly
       const nativeMedia = freshMedia.filter(source => source.kind === 'audio' || includeVideo)
       if (includeVideo) {

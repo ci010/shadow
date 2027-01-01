@@ -6,6 +6,8 @@ export interface VirtualEntry {
   name: string
   /** Full content returned when reading this entry. */
   content: string
+  /** Only with deferContent: load instead of using the empty content placeholder. */
+  loadContent?: () => Promise<string>
   /** Incomplete discovery must be reported even when no content matches. */
   warning?: string
 }
@@ -24,6 +26,8 @@ export type VirtualDirectoryHandler = (
 export interface VirtualListOptions {
   subpath?: string
   content?: boolean
+  /** Grep can filter and sort names before loading expensive bodies one at a time. */
+  deferContent?: boolean
 }
 
 /**
@@ -191,7 +195,7 @@ export class VirtualFs {
   list(
     relativePath: string,
     context: ExecutionContext,
-    options: Pick<VirtualListOptions, 'content'> = {},
+    options: Pick<VirtualListOptions, 'content' | 'deferContent'> = {},
   ): Promise<Array<VirtualEntry & { path: string }>> | null {
     if (context.memoryAccess) throw new Error('Channel memory leases cannot discover Project resources.')
     const { prefix, subpath } = this.parse(relativePath)

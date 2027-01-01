@@ -1181,8 +1181,10 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   }
 
   private passiveInputIds = new Map<string, Set<string>>()
-  /** A persisted processor may publish before the first new arrival after restart. */
-  private async recordedIds(state: SessionState): Promise<Set<string>> {
+  /** Both lookup and append run inside withSessionPreparation. SQLite owns its
+   * receipt index. Only unindexed stores need a process-local fallback. */
+  private async recorded(state: SessionState, id: string): Promise<boolean> {
+    if (this.store.hasChannelReceipt) return this.store.hasChannelReceipt(state, id)
     let seen = this.passiveInputIds.get(state.sessionId)
     if (!seen) {
       seen = new Set<string>()
@@ -1193,7 +1195,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       }
       this.passiveInputIds.set(state.sessionId, seen)
     }
-    return seen
+    return seen.has(id)
   }
 
   /** Trusted adapter host path only. No Agent/Session loop or reply is constructed. */
@@ -1215,9 +1217,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       const old = parseChannelSource(state.channelSource, sessionId, this.deps.projectId, state.channelIdentityMigration)
       // Names refresh; immutable routing ancestry cannot silently drift.
       for (const key of ['kind', 'parentId', 'guildId', 'recipientId', 'botUserId'] as const) if (old && old[key] !== source[key]) throw new Error('Passive origin ancestry changed')
-      const physicalId = SessionManager.currentPhysicalId(state)
-      const seen = await this.recordedIds(state)
-      if (seen.has(message.messageId)) return { status: 'accepted', disposition: 'filtered', sessionId, inputId: message.messageId, delivery: 'silent' }
+      if (await this.recorded(state, message.messageId)) return { status: 'accepted', disposition: 'filtered', sessionId, inputId: message.messageId, delivery: 'silent' }
       {
         const refs = message.attachmentReferences ?? []
         const text = message.content.slice(0, 32000) + (refs.length ? '\n[Passive attachment references; not downloaded] ' + JSON.stringify(refs) : '')
@@ -1226,10 +1226,11 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         if (input.kind !== 'message') throw new Error('Passive input must be a message')
         const entry = { ...await buildUserChatMessage(input, this.workspace, this.workspace), timestamp: message.timestamp }
         assertLive()
+        const physicalId = SessionManager.currentPhysicalId(state)
         await this.store.appendMessages(physicalId, [{ role: entry.role, content: entry.content, name: entry.name, timestamp: message.timestamp, channel_input_id: message.messageId, channel_receipt: true }])
-        seen.add(message.messageId)
+        this.passiveInputIds.get(sessionId)?.add(message.messageId)
         const active = this.sessions[sessionId]
-        if (active instanceof Session) active.groupInbox?.receive(message.messageId, entry)
+        if (active instanceof Session) active.groupInbox?.observe(message.messageId, entry)
         this.deps.bus.emit('session.message.appended', { sessionId, physicalSessionId: physicalId, message: entry })
       }
       assertLive()
@@ -1254,7 +1255,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       if (this.stopped || this.deleting.has(sessionId)) throw new Error('Channel inbox unavailable')
       await this.store.appendRawEvents(physicalSessionId(state), [{ channel_input_admitted: { id: input.id, message, silent: true } }])
       const active = this.sessions[sessionId]
-      if (active instanceof Session) active.groupInbox?.enrich(input.id, message)
+      if (active instanceof Session) active.groupInbox?.observe(input.id, message, true)
     }
     this.deps.bus.emit('session.input.accepted', { sessionId, input })
     return { status: 'accepted', sessionId, inputId: input.id, delivery: 'silent' }
@@ -1303,6 +1304,17 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       }
       this.deps.conversationPolicies?.authorize(sessionId, input)
       this.assertChannelInput(sessionId, input)
+      // Transport already appended this text. A silent receipt is not an
+      // execution boundary: defer agent selection and context rotation to the
+      // next admission. Authorized media still needs its binding-specific epoch.
+      const current = this.sessionStates[sessionId]
+      if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX) && current?.channelSource && current.channelSource.kind !== 'direct'
+        && input.kind === 'message' && input.source.kind === 'user' && input.policy === 'silent' && !input.media?.length
+        && !current.retirement && await this.recorded(current, input.id)) {
+        this.assertFolderAccess(sessionId)
+        this.assertHistoryWritable(sessionId)
+        return this.acceptGroupBackground(current, { ...input, source: { kind: 'user', sender: { ...input.source.sender, admin: false } } })
+      }
       const personal = this.deps.conversationPolicies?.personal?.(sessionId)
       await this.reconcileChannelContext(sessionId, personal?.generation)
       if (personal) {
@@ -1412,7 +1424,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         }
         : input
       if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX) && deliveryInput.kind === 'message'
-        && deliveryInput.source.kind === 'user' && state && (await this.recordedIds(state)).has(deliveryInput.id)) {
+        && deliveryInput.source.kind === 'user' && state && await this.recorded(state, deliveryInput.id)) {
         markRecordedChannelInput(deliveryInput)
         if (deliveryInput.policy === 'silent' && group) return this.acceptGroupBackground(state, deliveryInput)
       }

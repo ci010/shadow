@@ -631,6 +631,60 @@ test('reflector retry dispatch carries bounded untrusted receipt before bind, wi
   await assert.rejects(f.runtime.run('reflector', signal(), undefined, undefined, undefined, true), /blocked: Still unread/)
 }))
 
+test('effect audit reads each complete physical segment once per run and pairs calls across boundaries', async () => withTempWorkspace(async workspace => {
+  const f = fixture(workspace)
+  const { ledger } = f.runtime
+  const { id } = ledger.create('reflector', [], [])
+  const state = { sessionId: 'cron:audit', segmentIndex: 1, projectId: 'a' }
+  f.records.set(state.sessionId, state)
+  ledger.bind(id, state.sessionId)
+  const segments = [0, 1].map(index => physicalSessionId(state, index))
+  const histories = [301, 201].map(length => Array.from({ length }, (): ChatMessage => ({ role: 'user', content: 'padding' })))
+  const write = (id: string): ChatMessage => ({ role: 'assistant', content: null, tool_calls: [
+    { id, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: `memory/${id}.md` }) } },
+  ] })
+  histories[0][99] = write('page')
+  histories[0][100] = { role: 'tool', tool_call_id: 'page', content: 'Error: page failure' }
+  histories[0][300] = write('segment')
+  histories[1][0] = { role: 'tool', tool_call_id: 'segment', content: 'Error: segment failure' }
+  const reads: string[] = []
+  f.sessions.getHistory = async (session, query) => {
+    assert.equal(session, state.sessionId)
+    const physical = query!.physicalId!
+    reads.push(physical)
+    const messages = histories[segments.indexOf(physical)]
+    const start = query?.offset ?? 0
+    return { messages: messages.slice(start, start + (query?.pageSize ?? messages.length)), total: messages.length }
+  }
+  const audit = () => f.runtime.inspectEffects(ledger.batch(id), false, true)
+  await assert.rejects(audit(), /page failure.*segment failure/)
+  assert.deepEqual(reads, segments) // 2 reconstructions, not 4 + 3 pages
+  histories[0][100].content = histories[1][0].content = 'ok'
+  await audit()
+  assert.deepEqual(reads, [...segments, ...segments])
+}))
+
+test('effect audit rejects incomplete snapshots and propagates read errors and cancellation', async () => withTempWorkspace(async workspace => {
+  const f = fixture(workspace)
+  const { ledger } = f.runtime
+  const { id } = ledger.create('reflector', [], [])
+  const sessionId = 'cron:audit'
+  f.records.set(sessionId, { sessionId, segmentIndex: 0, projectId: 'a' })
+  ledger.bind(id, sessionId)
+  const controller = new AbortController()
+  const audit = () => f.runtime.inspectEffects(ledger.batch(id), false, true, controller.signal)
+  f.sessions.getHistory = async () => ({ messages: [], total: 1 })
+  await assert.rejects(audit(), /Incomplete learning attempt history/)
+  const failure = new Error('history unavailable')
+  f.sessions.getHistory = async () => { throw failure }
+  await assert.rejects(audit(), error => error === failure)
+  f.sessions.getHistory = async () => {
+    controller.abort()
+    return { messages: [], total: 0 }
+  }
+  await assert.rejects(audit(), error => error === controller.signal.reason)
+}))
+
 test('reflector audit repairs a rejected physical source typo only with complete same-view coverage across attempts', async t => withTempWorkspace(async workspace => {
   const f = fixture(workspace)
   const physicalId = physicalSessionId(f.records.get('web:source')!)

@@ -119,6 +119,30 @@ replayed as commands or requests. Private tools, tool results and execution
 context do not transfer across assignments. Media processing requires current
 authorization. The router cannot recover messages the platform never delivered.
 
+The Session log, not a separate inbox store, owns receipt order. Recording a
+plain group message does not require selecting an Agent, rotating an execution
+epoch, or opening a turn. SQLite indexes native receipt IDs on channel logs;
+the lookup verifies the complete physical identity under the per-Session
+admission lock. Duplicate historical records remain readable. The first
+writable open of an older SQLite store builds the index. JSONL still rebuilds
+its ID set on first use.
+
+`GroupInbox` projects context at the admitted trigger, never in the middle of a
+tool batch. The 2,000-entry live receipt cache is **not** a retention limit:
+overflow discards the cache, not the log. An admitted turn reloads pending
+receipts on a miss; messages beyond its trigger remain pending. If the model's
+estimated input budget would be exceeded, the provider view replaces the oldest
+background with a notice, never the actual request or tool pairs. This is an
+estimate, not a tokenizer guarantee or a cap on transient reconstruction memory.
+The stored log and display-history pagination are separate. After a
+compaction with no pending receipts, `group_previous_drained: true` on the new
+start record allows replay to start at the previous physical segment (inclusive,
+to retain arrivals racing the handoff). If this replay leaves a pending item,
+fall back to the full projection: it may be a late attachment whose original
+caption was in an earlier segment. Older records need no conversion.
+A newer `context_reset` supersedes that optimization: previous bindings supply
+only original transport receipts, not authorized media or execution results.
+
 ## Migration and internal boundaries
 
 See [BOT subscriptions](bots.md#external-input-subscriptions). Missing

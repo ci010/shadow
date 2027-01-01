@@ -345,45 +345,44 @@ export class LearningRuntime {
       if (!state) throw new LearningRunError(`Learning attempt is missing: ${sessionId}`, false)
       const calls = new Map<string, { name: string; args: Record<string, unknown> }>()
       for (let segment = 0; segment <= state.segmentIndex; segment++) {
-        let offset = 0
-        while (true) {
-          signal.throwIfAborted()
-          const page = await this.sessions.getHistory(sessionId, { physicalId: physicalSessionId(state, segment), offset, pageSize: 100 })
-          for (const message of page.messages) {
-            for (const call of message.tool_calls ?? []) {
-              if (call.type === 'function') calls.set(call.id, { name: call.function.name, args: JSON.parse(call.function.arguments) })
-            }
-            if (message.role !== 'tool' || !message.tool_call_id) continue
-            const call = calls.get(message.tool_call_id)
-            if (!call) continue
-            const { name, args } = call
-            if (name === 'learning_result') continue
-            const path = typeof args.path === 'string' ? args.path : undefined
-            const tracked = name === 'write' || name === 'log'
-              || ['learning_memory', 'learning_soul', 'learned_skill'].includes(name) && (args.action === 'save' || args.action === 'save_wiki' || name === 'learned_skill' && args.action === 'patch')
-              || name === 'read' && ['v:sessions/', 'v:memory/', 'v:skills/'].some(prefix => path?.startsWith(prefix))
-            if (!tracked) continue
-            const key = name === 'learning_memory' ? args.action === 'save_wiki' ? `memory/${args.path}` : `memory/decisions/${args.name}.md`
-              : name === 'learning_soul' ? 'SOUL.md'
-              : name === 'log' ? `log:${args.session ?? ''}:${args.what ?? ''}`
-              : name === 'read' && path ? `${path}:offset=${args.offset ?? 1}:limit=${args.limit ?? 'default'}`
-              : path ? this.memoryPath(path) ?? path.replace(/[?].*$/, '') : `${name}:${args.name ?? args.origin ?? ''}`
-            const text = this.messageText(message)
-            if (name === 'read' && path) {
-              reads.observe(path, args, text, historyRefs)
-              continue
-            }
-            if (/^(Error(?::| executing )|Blocked:|Tool execution aborted:)/.test(text)) failures.set(key, text)
-            else if (failures.has(key)) {
-              // A no-op cannot repair a failed save, even with a different Note list.
-              if (dreaming && (name === 'learning_memory' || name === 'learned_skill')) {
-                try { if (JSON.parse(text)?.saved === false) continue } catch { /* legacy plain-text result */ }
-              }
-              failures.delete(key)
-            }
+        signal.throwIfAborted()
+        const physicalId = physicalSessionId(state, segment)
+        // Physical history is reconstructed before slicing; audit one complete snapshot per segment.
+        const { messages, total } = await this.sessions.getHistory(sessionId, { physicalId, maxMessages: Number.MAX_SAFE_INTEGER })
+        signal.throwIfAborted()
+        if (messages.length !== total) throw new Error(`Incomplete learning attempt history: ${physicalId}`)
+        for (const message of messages) {
+          for (const call of message.tool_calls ?? []) {
+            if (call.type === 'function') calls.set(call.id, { name: call.function.name, args: JSON.parse(call.function.arguments) })
           }
-          offset += page.messages.length
-          if (!page.messages.length || offset >= page.total) break
+          if (message.role !== 'tool' || !message.tool_call_id) continue
+          const call = calls.get(message.tool_call_id)
+          if (!call) continue
+          const { name, args } = call
+          if (name === 'learning_result') continue
+          const path = typeof args.path === 'string' ? args.path : undefined
+          const tracked = name === 'write' || name === 'log'
+            || ['learning_memory', 'learning_soul', 'learned_skill'].includes(name) && (args.action === 'save' || args.action === 'save_wiki' || name === 'learned_skill' && args.action === 'patch')
+            || name === 'read' && ['v:sessions/', 'v:memory/', 'v:skills/'].some(prefix => path?.startsWith(prefix))
+          if (!tracked) continue
+          const key = name === 'learning_memory' ? args.action === 'save_wiki' ? `memory/${args.path}` : `memory/decisions/${args.name}.md`
+            : name === 'learning_soul' ? 'SOUL.md'
+            : name === 'log' ? `log:${args.session ?? ''}:${args.what ?? ''}`
+            : name === 'read' && path ? `${path}:offset=${args.offset ?? 1}:limit=${args.limit ?? 'default'}`
+            : path ? this.memoryPath(path) ?? path.replace(/[?].*$/, '') : `${name}:${args.name ?? args.origin ?? ''}`
+          const text = this.messageText(message)
+          if (name === 'read' && path) {
+            reads.observe(path, args, text, historyRefs)
+            continue
+          }
+          if (/^(Error(?::| executing )|Blocked:|Tool execution aborted:)/.test(text)) failures.set(key, text)
+          else if (failures.has(key)) {
+            // A no-op cannot repair a failed save, even with a different Note list.
+            if (dreaming && (name === 'learning_memory' || name === 'learned_skill')) {
+              try { if (JSON.parse(text)?.saved === false) continue } catch { /* legacy plain-text result */ }
+            }
+            failures.delete(key)
+          }
         }
       }
       let offset = 0

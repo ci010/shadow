@@ -88,6 +88,55 @@ test('virtual session search includes earlier history while glob avoids loading 
   assert.doesNotMatch(requireToolText(page), /recent/)
 })
 
+test('root session grep loads only included histories in path order and counts beyond the page', async () => {
+  const states: string[] = [], histories: string[] = []
+  const controller = new AbortController()
+  const handlers = createSessionsHandler({
+    listSessions: () => ['web:z', 'web:skip', 'web:a'].map(sessionId => ({ sessionId, segmentIndex: 0 })),
+    getSessionState: sessionId => {
+      states.push(sessionId)
+      return { sessionId, segmentIndex: 0, config: {} }
+    },
+    getHistory: async id => {
+      histories.push(id)
+      if (id === 'web:skip') controller.abort()
+      return { total: 1, messages: [{ role: 'user', content: `hit ${id}\r\nhit again\n` }] }
+    },
+  })
+  const vfs = new VirtualFs()
+  vfs.mount('v:sessions', 'Sessions', handlers.read, handlers.list)
+  const context = { signal: controller.signal } as ExecutionContext
+  const grep = new GrepTool('.', vfs)
+  const args = { path: 'v:sessions/', pattern: '^hit ', limit: 1 }
+  const deferred = await vfs.list(args.path, context, { deferContent: true })
+  assert.deepEqual(deferred?.filter(entry => entry.loadContent).map(entry => entry.content), ['', '', ''])
+  assert.equal(await grep.execute({ ...args, include: '*/files' }, context), 'No matches found')
+  assert.deepEqual(states, [])
+  assert.deepEqual(histories, [])
+  const page = await grep.execute({ ...args, include: 'web:?', offset: 1 }, context)
+  assert.match(page, /^v:sessions\/web:a:  Line \d+: hit again\n\(Showing 1 of 4 results; continue with offset: 2\.\)$/)
+  assert.deepEqual(states, ['web:a', 'web:z'])
+  assert.deepEqual(histories, states)
+  histories.length = 0
+  await assert.rejects(grep.execute(args, context), { name: 'AbortError' })
+  assert.deepEqual(histories, ['web:a', 'web:skip'])
+})
+
+test('virtual grep preserves CRLF, trailing lines, notices and excluded warnings across deep pages', async () => {
+  const vfs = new VirtualFs()
+  vfs.mount('v:test', 'Test', () => '', () => [
+    { name: 'lines', content: 'hit\r\n'.repeat(10000) },
+    { name: 'other', content: 'hit', warning: 'partial' },
+  ], undefined, undefined, 'notice\n')
+  const grep = new GrepTool('.', vfs)
+  const context = { signal: new AbortController().signal } as ExecutionContext
+  const args = { path: 'v:test', pattern: '^(hit|)$', include: 'lines', limit: 2 }
+  assert.equal(await grep.execute({ ...args, offset: 9999 }, context),
+    'notice\nv:test/lines:  Line 10000: hit\nv:test/lines:  Line 10001: \nWarning: v:test/other: partial')
+  assert.equal(await grep.execute({ ...args, offset: 10001 }, context),
+    'notice\nNo results at this offset.\nWarning: v:test/other: partial')
+})
+
 for (const version of [1, 2] as const) {
   test(`physical session v${version} line ranges read the full segment with line-only paging`, async () => {
     const id = 'web:chat-00000000-0000-4000-8000-000000000008'

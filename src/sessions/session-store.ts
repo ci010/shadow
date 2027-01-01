@@ -362,6 +362,8 @@ export interface SessionStore {
 
   // ── Session log operations ────────────────────────────────────────────
 
+  /** Indexed live receipt check under the manager's per-session append lock. */
+  hasChannelReceipt?(state: SessionState, inputId: string): boolean
   /** Read all raw records from a physical session log, in order. */
   readSessionLog(sessionId: string, options?: { strict?: boolean }): AsyncIterable<Record<string, unknown>>
   /** Visit whole records newest-first until the caller proves a recovery boundary.

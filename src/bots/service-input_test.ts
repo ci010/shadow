@@ -104,6 +104,8 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`${platform} s
         return records
       }
       const history = await allRecords()
+      assert.equal(history.some(record => record.context_reset || record.channel_input_admitted), false,
+        'plain background appends a receipt without rotating or entering an execution context')
       const beforeRestart = history.filter(record => record.channel_input_id === 'history').length
       assert.match(JSON.stringify(history), /historical context/)
       assert.equal(sessions.listActiveSessions().length, 0)

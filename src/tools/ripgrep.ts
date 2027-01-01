@@ -213,21 +213,25 @@ export class GrepTool implements Tool {
     if (args.path && isVirtualPath(String(args.path))) {
       const re = new RegExp(pattern)
       if (!this.virtualFs) throw new Error('Virtual filesystem search is not configured.')
-      const entries = await this.virtualFs.list(String(args.path), context)
+      const entries = await this.virtualFs.list(String(args.path), context, { deferContent: true })
       if (!entries) throw new Error('Unknown virtual folder.')
-      const matches: string[] = []
+      const selected: string[] = []
+      let total = 0
       for (const entry of entries) {
         context.signal.throwIfAborted()
         if (args.include && !matchesGlob(entry.name, String(args.include))) continue
-        const lines = entry.content.split(/\r?\n/)
-        for (let i = 0; i < lines.length; i++) {
-          if (re.test(lines[i])) {
-            const text = lines[i].length > MAX_LINE_LENGTH ? lines[i].slice(0, MAX_LINE_LENGTH) + '...' : lines[i]
-            matches.push(`${entry.path}:  Line ${i + 1}: ${text}`)
-          }
+        const content = entry.loadContent ? await entry.loadContent() : entry.content
+        context.signal.throwIfAborted()
+        let number = 0
+        for (const line of virtualLines(content)) {
+          number++
+          if (!re.test(line)) continue
+          if (total++ < page.offset || selected.length >= page.limit) continue
+          // Join now so a sliced line doesn't retain its entire transcript in the page.
+          selected.push([`${entry.path}:  Line ${number}: `, line.slice(0, MAX_LINE_LENGTH), line.length > MAX_LINE_LENGTH ? '...' : ''].join(''))
         }
       }
-      return this.virtualFs.notice(String(args.path)) + virtualResults(matches, entries, page, 'No matches found')
+      return this.virtualFs.notice(String(args.path)) + renderVirtualPage(selected, total, entries, page.offset, 'No matches found')
     }
 
     const searchPath = args.path
@@ -322,6 +326,20 @@ export class GrepTool implements Tool {
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+// Same boundaries as split(/\r?\n/), including the final empty line.
+function* virtualLines(content: string): Generator<string> {
+  let start = 0
+  for (;;) {
+    const end = content.indexOf('\n', start)
+    if (end === -1) {
+      yield content.slice(start)
+      return
+    }
+    yield content.slice(start, content[end - 1] === '\r' ? end - 1 : end)
+    start = end + 1
+  }
+}
+
 function matchesGlob(name: string, pattern: string): boolean {
   const normalized = pattern.replace(/\\/g, '/')
   return posix.matchesGlob(normalized.includes('/') ? name : posix.basename(name), normalized)
@@ -337,8 +355,12 @@ function virtualPage(args: Record<string, unknown>): { limit: number; offset: nu
 
 function virtualResults(matches: string[], entries: Array<VirtualEntry & { path: string }>, page: { limit: number; offset: number }, empty: string): string {
   const selected = matches.slice(page.offset, page.offset + page.limit)
-  const lines = selected.length ? selected : [matches.length ? 'No results at this offset.' : empty]
-  if (matches.length > page.offset + selected.length) lines.push(`(Showing ${selected.length} of ${matches.length} results; continue with offset: ${page.offset + selected.length}.)`)
+  return renderVirtualPage(selected, matches.length, entries, page.offset, empty)
+}
+
+function renderVirtualPage(selected: string[], total: number, entries: Array<VirtualEntry & { path: string }>, offset: number, empty: string): string {
+  const lines = selected.length ? selected : [total ? 'No results at this offset.' : empty]
+  if (total > offset + selected.length) lines.push(`(Showing ${selected.length} of ${total} results; continue with offset: ${offset + selected.length}.)`)
   for (const entry of entries) {
     if (entry.warning) lines.push(`Warning: ${entry.path}: ${entry.warning}`)
   }

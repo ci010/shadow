@@ -27,12 +27,17 @@ import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId, InitiativeMetadataError } from './initiative-metadata.ts'
 import { validateOwnership, OwnershipValidationError } from '../projects/ownership.ts'
 import { normalizeStoredTopicSessionFields, parseTopicSessionFields, TopicMetadataError } from './topic-contract.ts'
-import { parsePhysicalIdVersion } from './session-identity.ts'
+import { ownsPhysicalSegment, parsePhysicalIdVersion } from './session-identity.ts'
 import { parseSessionName, SessionNameError } from './session-name.ts'
 import { parseStoredTeam } from './stored-team.ts'
 import { parseWorkPolicy, WorkPolicyError } from './work-policy.ts'
 import { parseChannelBoundary, ChannelBoundaryMetadataError } from '../channels/integration-contract.ts'
 
+// Physical IDs for channel-inbox:… retain this prefix in both ID versions.
+// A non-unique expression index also covers old duplicate receipts and log
+// imports. No second write, backfill journal or per-message JS cache.
+const CHANNEL_LOGS = "session_id GLOB 'channel-inbox_*'"
+const CHANNEL_ID = "CASE WHEN json_valid(data) THEN json_extract(data, '$.channel_input_id') END"
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 50
 const PROTOTYPE_VERSION = 1
@@ -278,6 +283,7 @@ export class SqliteSessionStore implements SessionStore {
   private stmtGetState: ReturnType<Database['prepare']>
   private stmtGetAllStates: ReturnType<Database['prepare']>
   private stmtRecoveryTail: ReturnType<Database['prepare']>
+  private stmtReceipt: ReturnType<Database['prepare']>
   private stmtUpsertState: ReturnType<Database['prepare']>
   private stmtListSessions: ReturnType<Database['prepare']>
   private stmtDeleteState: ReturnType<Database['prepare']>
@@ -315,6 +321,7 @@ export class SqliteSessionStore implements SessionStore {
       'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states WHERE key = ?',
     )
     this.stmtRecoveryTail = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq DESC')
+    this.stmtReceipt = this.db.prepare(`SELECT session_id FROM session_logs WHERE ${CHANNEL_LOGS} AND ${CHANNEL_ID} = ?`)
     this.stmtGetAllStates = this.db.prepare(
       'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
     )
@@ -365,6 +372,7 @@ export class SqliteSessionStore implements SessionStore {
         data       TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_logs_session ON session_logs(session_id);
+      CREATE INDEX IF NOT EXISTS idx_channel_receipts ON session_logs(${CHANNEL_ID}, session_id) WHERE ${CHANNEL_LOGS};
     `)
 
     // Additive migration: add prototype column if upgrading from older schema.
@@ -395,13 +403,14 @@ export class SqliteSessionStore implements SessionStore {
 
   // ── State management ────────────────────────────────────────────────────
 
-  private parseRow(row: {
+  /** Shared by the offline JSONL converter; decoding needs no open database. */
+  static decodeStateRow(row: {
     key: string
     segment_count: number
     last_activity_at: string | null
     last_known_tokens: number | null
     prototype: string | null
-  }): SessionState {
+  }, unknownFields?: Map<string, Record<string, unknown>>): SessionState {
     let metadata: SessionMetadata = {}
     if (!row.prototype) throw new OwnershipValidationError('Missing session prototype metadata')
     if (row.prototype) {
@@ -420,8 +429,8 @@ export class SqliteSessionStore implements SessionStore {
             extras ??= Object.create(null) as Record<string, unknown>
             extras[key] = parsed.metadata[key]
           }
-          if (extras) this.prototypeMetadataExtras.set(row.key, extras)
-          else this.prototypeMetadataExtras.delete(row.key)
+          if (extras) unknownFields?.set(row.key, extras)
+          else unknownFields?.delete(row.key)
         } else {
           throw new OwnershipValidationError('Unsupported session prototype version or metadata')
         }
@@ -440,6 +449,10 @@ export class SqliteSessionStore implements SessionStore {
     })
     validateAutomationReply(state)
     return state
+  }
+
+  private parseRow(row: Parameters<typeof SqliteSessionStore.decodeStateRow>[0]): SessionState {
+    return SqliteSessionStore.decodeStateRow(row, this.prototypeMetadataExtras)
   }
 
   async getState(sessionKey: string): Promise<SessionState | null> {
@@ -614,6 +627,15 @@ export class SqliteSessionStore implements SessionStore {
       if (boundary(row)) break
     }
     return { rows: rows.reverse() }
+  }
+
+  hasChannelReceipt(state: SessionState, inputId: string): boolean {
+    // Native IDs are not unique across conversations. Never infer ownership
+    // from a prefix match or from an uncommitted future segment.
+    for (const row of this.stmtReceipt.iterate(inputId)) {
+      if (ownsPhysicalSegment(state, String(row.session_id))) return true
+    }
+    return false
   }
 
   private logRows(sessionId: string) {

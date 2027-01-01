@@ -176,7 +176,7 @@ export class SessionHistory {
       const state = await this.readSessionState(sessionId)
       if (!state) return {messages: [], total: 0}
       if (executionOnly && state.channelSource && state.channelSource.kind !== 'direct') {
-        const inbox = new GroupInbox(MAX_HISTORY)
+        const inbox = new GroupInbox()
         await inbox.restorePrevious(this.store, state)
         const raw = await this.parseSessionLog(physicalSessionId(state), { executionOnly: true, log, groupInbox: inbox })
         messages = sanitizeToolPairs([...raw, ...inbox.before()])
@@ -185,7 +185,7 @@ export class SessionHistory {
         const visibleIds = executionOnly ? undefined : new Set<string>()
         for (let segment = 0; segment <= state.segmentIndex; segment++) {
           const raw = await this.parseSessionLog(physicalSessionId(state, segment), { executionOnly, log, visibleIds })
-          messages.push(...sanitizeToolPairs(raw))
+          for (const message of sanitizeToolPairs(raw)) messages.push(message)
         }
       }
     } else {
@@ -235,7 +235,7 @@ export class SessionHistory {
   /** Resume/retry must keep unfinished tool calls. Display history would sanitize
    * them away. Group background remains queued until the next admitted turn. */
   async forActivation(sessionId: string, state: SessionState, continuing: boolean, trackOffset: boolean) {
-    const groupInbox = state.channelSource && state.channelSource.kind !== 'direct' ? new GroupInbox(MAX_HISTORY) : undefined
+    const groupInbox = state.channelSource && state.channelSource.kind !== 'direct' ? new GroupInbox() : undefined
     if (groupInbox) await groupInbox.restorePrevious(this.store, state)
     const loaded = sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)
       ? await this.parseSessionLog(physicalSessionId(state), { executionOnly: true, groupInbox })
@@ -286,7 +286,7 @@ export class SessionHistory {
           visibleIds.add(receiptId)
         }
         if (groupInbox && (typeof receiptId === 'string' || parsed.channel_input_admitted)) {
-          messages.push(...groupInbox.replay(parsed, false, messages))
+          for (const message of groupInbox.replay(parsed, false, messages)) messages.push(message)
           continue
         }
         if (executionOnly && (parsed.channel_receipt === true || typeof receiptId === 'string')) continue
