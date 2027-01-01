@@ -1,6 +1,7 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { assertSessionSchema, LOG_BY_PHYSICAL } from '../../sessions/sqlite-log.ts'
 import type { SessionState, SessionStore } from '../../sessions/session-store.ts'
 import { hasTruncatedLegacyHistory, physicalSessionId } from '../../sessions/session-identity.ts'
 import { canonical, checksum, type HistoryInventory, type MaintenanceHistory } from './maintenance-contracts.ts'
@@ -19,8 +20,8 @@ export interface MaintenanceHistoryOptions {
  * The ordinary store readers deliberately tolerate missing/malformed logs. That
  * is unsuitable for a cutoff: live sources are read strictly from the configured
  * backend; conversation archives use the store's exact immutable range API.
- * SQLite has no physical-segment table: a zero-row live segment cannot be
- * distinguished from a deleted segment and is rejected, never attested empty.
+ * A SQLite segment mapping alone does not attest that no log rows were lost.
+ * Keep rejecting zero-row live segments rather than certifying empty history.
  * JSONL empty files and archived zero-record segments are representable.
  */
 export class SessionStoreMaintenanceHistory implements MaintenanceHistory {
@@ -148,7 +149,8 @@ export class SessionStoreMaintenanceHistory implements MaintenanceHistory {
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Unsafe history database')
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      const rows = db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC').all(physicalId) as { data: string }[]
+      assertSessionSchema(db)
+      const rows = db.prepare(`SELECT data FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq ASC`).all(physicalId) as { data: string }[]
       if (!rows.length) throw new Error('Missing or unprovable empty SQLite physical segment')
       return rows.map(row => this.record(JSON.parse(row.data)))
     } finally { db.close() }

@@ -10,7 +10,7 @@ import { safeSessionId } from '../src/utils/paths.ts'
 import { migrateSessions } from './migrate-sessions-to-sqlite.ts'
 
 const sessions = (home: string, id = 'default') => join(home, 'projects', id, 'state', 'sessions')
-const message = JSON.stringify({ role: 'user', content: 'Synthetic', timestamp: '2026-01-01T00:00:00.000Z' })
+const message = JSON.stringify({ role: 'user', content: 'Synthetic', channel_input_id: 'synthetic-input', timestamp: '2026-01-01T00:00:00.000Z' })
 const stats = { states: 0, logs: 1, records: 1, freshActive: 0, freshArchived: 0, coldArchived: 0, coldRecords: 0 }
 
 async function fixture(root: string, ids = ['default']) {
@@ -40,6 +40,7 @@ test('read-only Main discovery skips absent and SQLite-only stores and writes is
   const sqlite = join(sessions(home, 'sqlite'), 'sessions.db')
   await writeFile(sqlite, 'Existing; do not open or change')
   const original = await Promise.all([catalog, log, sqlite].map(path => readFile(path)))
+  await assert.rejects(migrateSessions(['--sessions-dir', dirname(sqlite)], stub), /Existing SQLite/)
   const before = await readdir(root, { recursive: true })
   const preflight = await migrateSessions(args, async (source, destination, projectId) => {
     assert.ok(projectId)
@@ -52,6 +53,7 @@ test('read-only Main discovery skips absent and SQLite-only stores and writes is
   assert.deepEqual(await readdir(root, { recursive: true }), before)
   const report = await migrateSessions(write, stub)
   assert.deepEqual(report.projects.map(p => p.status), ['converted', 'converted', 'skipped-missing', 'skipped-sqlite'])
+  assert.deepEqual(report.projects.map(p => 'sessionsDbUserVersion' in p ? p.sessionsDbUserVersion : undefined), [2, 2, undefined, undefined])
   assert.deepEqual(JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8')), report)
   assert.deepEqual((await readdir(join(out, 'projects'))).sort(), ['default', '工作'])
   for (const id of ['default', '工作']) assert.equal(await readFile(join(sessions(out, id), 'sessions.db'), 'utf8'), sessions(home, id))
@@ -169,8 +171,14 @@ test('CLI with real converter checks Main, exports a standalone directory and le
   assert.equal(result.projects[0].destination, join(out, 'sessions'))
   assert.deepEqual(result, JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8')))
   const db = new DatabaseSync(join(out, 'sessions', 'sessions.db'), { readOnly: true })
-  try { assert.equal(db.prepare('SELECT data FROM session_logs WHERE session_id=?').get('orphan')?.data, message) }
-  finally { db.close() }
+  try {
+    assert.equal(result.projects[0].sessionsDbUserVersion, 2)
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2)
+    const row = db.prepare(`SELECT data, receipt FROM session_logs l JOIN session_segments s ON s.id=l.segment_id
+      WHERE s.physical_id=?`).get('orphan')
+    assert.equal(row?.data, message)
+    assert.equal(row?.receipt, 'synthetic-input')
+  } finally { db.close() }
   assert.equal(await readFile(log, 'utf8'), message + '\n')
   assert.deepEqual((await readdir(source)).sort(), ['.DS_Store', 'empty-directory', 'orphan.jsonl'])
 }))

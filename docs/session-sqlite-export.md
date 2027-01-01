@@ -53,7 +53,17 @@ delete a WAL, an unknown file or a log tail to bypass validation. Work on a
 verified backup if recovery is required. Reopening the original app leaves the
 export behind: make a new offline export after any further writes.
 
-## Reader contract
+## Reader contract: SQLite V2
+
+The exporter creates V2 directly, without a V1 intermediate. For each
+`converted` Project the manifest records `sessionsDbUserVersion: 2`. A
+`skipped-sqlite` entry says nothing about its schema. Check `PRAGMA user_version`
+on the actual `sessions.db` before reading it. The [schema and writer](../src/sessions/sqlite-log.ts)
+require **2**. A nonempty unversioned or unsupported main database is rejected,
+not upgraded or cleared. If an old export exists, preserve it and re-export
+from the original JSONL into a new directory. Do not change the pragma by hand.
+This version does not change the JSONL input, state envelope, physical ID
+algorithm, or auxiliary database formats.
 
 - `sessions.db`: `session_states.key` is the **logical ID**. `segment_count` is
   the **zero-based current segment index**, not the number of segments. Preserve
@@ -61,9 +71,25 @@ export behind: make a new offline export after any further writes.
   envelope with `metadata`, including unknown fields. Physical IDs must match
   [the versioned address function](../src/utils/paths.ts), not a new naming
   convention. Verify Project ownership before allowing access.
-- `session_logs.session_id` is a **physical ID**. Read `data` by ascending `seq`
-  within that physical ID. Sequence numbers are SQLite insertion order, not a
-  global event timeline. Import preserves nonblank raw JSON records, not
+- `session_segments.physical_id` is the exact physical ID. Its `id` is a
+  database-local integer, never a public address. A standalone historical log
+  need not have a live state pointer. Read the raw events of one segment with:
+
+  ```sql
+  SELECT data FROM session_logs
+  WHERE segment_id = (SELECT id FROM session_segments WHERE physical_id = ?)
+  ORDER BY seq;
+  ```
+
+  `seq` is the global AUTOINCREMENT rowid, not a per-segment offset or a
+  cross-session timeline. Never reuse it after deleting and recreating a log.
+  Set `PRAGMA foreign_keys=ON` on every writer. Create the mapping and append
+  in one transaction; deleting a mapping cascades to its log. Bind `receipt`
+  to the exact string `channel_input_id` or NULL for all other records. Its
+  partial `(receipt, segment_id)` index is deliberately **not unique**: check
+  the complete physical identity and segment bound against the logical state
+  before accepting a match. Neither a receipt nor a segment key is authority.
+- Import preserves nonblank raw JSON records, not
   rendered chat messages. A command receipt, tool call, partial result,
   compaction, context reset, channel receipt and subsequent admission are not
   interchangeable. Do not join on timestamps, deduplicate historical rows,

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { withTempWorkspace } from '../src/testing/workspace.ts'
 import { JsonlSessionStore } from '../src/sessions/session-store-jsonl.ts'
 import { SqliteSessionStore } from '../src/sessions/session-store-sqlite.ts'
+import { LOG_BY_PHYSICAL } from '../src/sessions/sqlite-log.ts'
 import { physicalSessionId } from '../src/sessions/session-identity.ts'
 import { SessionHistory } from '../src/sessions/session-history.ts'
 import type { SessionState } from '../src/sessions/session-store.ts'
@@ -55,7 +56,7 @@ test('offline conversion preserves legacy coordinates, orphan logs, exact record
   await mkdir(join(source, 'empty'))
   const state = JSON.stringify({ ...legacy, segmentIndex: undefined, history: [old, current], future: { id: 'large' } }).replace('"large"', '12345678901234567890')
   await writeFile(join(source, `${safeSessionId(legacy.sessionId)}.json`), state)
-  const raw = ' { "future":12345678901234567890, "role":"user","content":"' + '合成🙂'.repeat(40000) + '" } '
+  const raw = ' { "channel_input_id":"输入🙂", "future":12345678901234567890, "role":"user","content":"' + '合成🙂'.repeat(40000) + '" } '
   await writeFile(join(source, old + '.jsonl'), raw + '\r\n\n{"role":"assistant","tool_calls":[{"id":"tool"}]}\n{"role":"tool","tool_call_id":"tool"}\n')
   const store = new JsonlSessionStore(source)
   try {
@@ -73,7 +74,12 @@ test('offline conversion preserves legacy coordinates, orphan logs, exact record
   assert.equal(await readFile(join(target, '.channel-session-migration-v1.receipt'), 'utf8'), receipt)
   const db = new DatabaseSync(join(target, 'sessions.db'))
   try {
-    assert.equal(db.prepare('SELECT data FROM session_logs WHERE session_id=? ORDER BY seq LIMIT 1').get(old)?.data, raw)
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2)
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM session_segments').get()?.n, stats.logs)
+    const logs = db.prepare(`SELECT data, receipt FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq`).all(old)
+    assert.equal(logs[0].data, raw)
+    assert.deepEqual(logs.map(row => row.receipt), ['输入🙂', null, null])
     assert.match(String(db.prepare('SELECT prototype FROM session_states WHERE key=?').get(legacy.sessionId)?.prototype), /"future":\{"id":12345678901234567890\}/)
   } finally { db.close() }
   const result = new SqliteSessionStore(target)
@@ -282,6 +288,19 @@ test('explicit Project IDs in physical headers must match even without a state; 
   await rejects(source, target, /project mismatch/)
   await writeFile(header, '{"previous_physical_id":null}\n')
   assert.equal((await convertSessionDirectory(source, target, 'p')).logs, 2)
+}))
+
+test('V2 indexes only string receipt IDs and preserves repeated IDs and raw lines in order', () => fixture(async (source, target) => {
+  const lines = ['{}', '{"channel_input_id":42}', '{"channel_input_id":""}', '{"channel_input_id":"a"}',
+    '{ "channel_input_id": "\\u0061" }', '{"nested":{"channel_input_id":"b"}}']
+  await writeFile(join(source, 'orphan.jsonl'), lines.join('\n') + '\n')
+  await convertSessionDirectory(source, target)
+  const db = new DatabaseSync(join(target, 'sessions.db'), { readOnly: true })
+  try {
+    const rows = db.prepare(`SELECT data, receipt FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq`).all('orphan')
+    assert.deepEqual(rows.map(row => row.data), lines)
+    assert.deepEqual(rows.map(row => row.receipt), [null, null, '', 'a', 'a', null])
+  } finally { db.close() }
 }))
 
 test('JSONL and exported SQLite produce the same visible group history, pending context and receipt identities', () => fixture(async (source, target) => {

@@ -96,7 +96,7 @@ for (const format of ['jsonl', 'sqlite'] as const) {
     if (format === 'jsonl') await appendFile(join(directory, `${physical}.jsonl`), '{not-json}\n')
     else {
       const db = new DatabaseSync(join(directory, 'sessions.db'))
-      try { db.prepare('INSERT INTO session_logs(session_id, data) VALUES (?, ?)').run(physical, '{not-json}') }
+      try { db.prepare('INSERT INTO session_logs(segment_id, data) VALUES ((SELECT id FROM session_segments WHERE physical_id = ?), ?)').run(physical, '{not-json}') }
       finally { db.close() }
     }
     assert.equal((await Array.fromAsync(store.readSessionLog(physical))).length, 2)

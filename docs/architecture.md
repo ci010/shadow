@@ -4006,10 +4006,14 @@ its snapshot explicitly supersedes the old folder scope without starting service
 | Active work | Bus buffers, debounce timers, session loops, task/process registries and executor job records have in-memory lifetimes |
 
 Both `JsonlSessionStore` and `SqliteSessionStore` implement the same interface.
-SQLite persists versioned session metadata including project, lineage, project/workdir,
-and preload tools, not just token counters. JSONL-to-SQLite migration is an
-explicit script with legacy handling; changing the backend setting is not a
-promise that existing history was migrated automatically.
+SQLite uses one active `sessions.db` per Project. In [schema 2](../src/sessions/sqlite-log.ts),
+`session_states` retains versioned logical metadata (including Project, lineage,
+workdir and preload tools), `session_segments` interns physical names and
+`session_logs` stores ordered raw records under integer segment keys. The
+[manual JSONL export](session-sqlite-export.md) writes V2 directly. Changing a
+backend setting does not convert existing history. No previous SQLite log
+schema is supported; startup also checks existing SQLite files when reserving
+Project ownership, even if the selected backend is JSONL.
 
 No general replication, backup, multi-writer transaction protocol, or
 exactly-once durability follows from these stores. Some write failures are

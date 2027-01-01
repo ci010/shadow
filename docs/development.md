@@ -97,6 +97,11 @@ Two more local benchmarks use disposable, synthetic disk-backed fixtures:
   sequence 1,000 times, appends batches of 1, 20 and 100 messages (short and
   roughly 1 KiB rows), and loads 5,000 session states through `SqliteSessionStore`.
   It uses a new database, not the configured Project or existing chat history.
+  Add `--layout` to measure 32 interleaved physical segments (one quarter
+  channel inboxes), short/mixed/large records, main file bytes after close,
+  full reads, bounded 120-row recovery tails, receipt lookups and appends.
+  For cross-revision comparisons run the same benchmark source against each
+  store separately. The tail timing is not a rendered history page.
 
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
 

@@ -6,10 +6,12 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { DEFAULT_PROJECT_ID, isProjectId, projectPaths } from '../src/projects/contracts.ts'
 import { appDataPaths, projectStoragePath } from '../src/utils/data-paths.ts'
+import { SESSION_SCHEMA_VERSION } from '../src/sessions/sqlite-log.ts'
 import { convertSessionDirectory } from './session-sqlite-conversion.ts'
 
 const usage = `Usage: node --import tsx scripts/migrate-sessions-to-sqlite.ts [--home <Main data directory> | --sessions-dir <one sessions directory>] [--write --out <new external directory>]
 Default: read-only preflight of ~/.shadow/projects.json. Stop Shadow and ALL writers and wait at least two minutes first.
+Converted sessions.db files use schema ${SESSION_SCHEMA_VERSION}. skipped-sqlite means the existing database was not opened or version-checked.
 --write confirms offline operation. Only deploy manually after checking manifest.json; never reuse partial output.`
 
 function options(args: string[]) {
@@ -191,7 +193,9 @@ export async function migrateSessions(args: string[], convert = convertSessionDi
       if (!(await requireFile(join(destination, 'sessions.db'))).size) throw new Error('Empty SQLite output')
       verified.set(destination, await fingerprint(destination, false))
     }
-    projects.push({ ...project, status: out ? 'converted' : 'checked', destination, stats })
+    projects.push(destination
+      ? { ...project, status: 'converted', destination, sessionsDbUserVersion: SESSION_SCHEMA_VERSION, stats }
+      : { ...project, status: 'checked', stats })
   }
   if (!isDeepStrictEqual(before, await discover(plan))) throw new Error('Source changed during migration; stop all writers')
   for (const [path, snapshot] of verified) {

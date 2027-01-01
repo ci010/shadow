@@ -90,16 +90,17 @@ test('Hot overflow reload retries a failed read and retains concurrent arrivals 
 })
 
 test('SQLite receipt index covers old and duplicate rows, verifies full segment identity and follows deletion', () => withTempWorkspace(async dir => {
-  const db = new DatabaseSync(join(dir, 'sessions.db'))
+  const initial = new SqliteSessionStore(dir)
   const legacy = { ...state, physicalIdVersion: undefined }
   try {
-    db.exec('CREATE TABLE session_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, data TEXT NOT NULL)')
-    const add = db.prepare('INSERT INTO session_logs(session_id,data) VALUES (?,?)')
-    add.run(physicalSessionId(legacy), '{')
     for (const s of [legacy, state]) {
-      for (let i = 0; i < 2; i++) add.run(physicalSessionId(s), JSON.stringify(receipt('shared')))
-      add.run(physicalSessionId(s, 2), JSON.stringify(receipt('future')))
+      await initial.createSessionLog(physicalSessionId(s), [receipt('shared'), receipt('shared')])
+      await initial.createSessionLog(physicalSessionId(s, 2), [receipt('future')])
     }
+  } finally { initial.close() }
+  const db = new DatabaseSync(join(dir, 'sessions.db'))
+  try {
+    db.prepare("INSERT INTO session_logs(segment_id,data) SELECT id,'{' FROM session_segments WHERE physical_id=?").run(physicalSessionId(legacy))
   } finally { db.close() }
   const store = new SqliteSessionStore(dir)
   try {

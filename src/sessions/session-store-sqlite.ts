@@ -13,6 +13,7 @@ import { DatabaseSync as Database } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { transaction } from '../utils/sqlite.ts'
+import { initializeSessionSchema, LOG_BY_PHYSICAL, SqliteLogWriter } from './sqlite-log.ts'
 import type {
   SessionConfig,
   SessionParent,
@@ -33,18 +34,9 @@ import { parseStoredTeam } from './stored-team.ts'
 import { parseWorkPolicy, WorkPolicyError } from './work-policy.ts'
 import { parseChannelBoundary, ChannelBoundaryMetadataError } from '../channels/integration-contract.ts'
 
-// Physical IDs for channel-inbox:… retain this prefix in both ID versions.
-// A non-unique expression index also covers old duplicate receipts and log
-// imports. No second write, backfill journal or per-message JS cache.
-const CHANNEL_LOGS = "session_id GLOB 'channel-inbox_*'"
-const CHANNEL_ID = "CASE WHEN json_valid(data) THEN json_extract(data, '$.channel_input_id') END"
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 50
 const PROTOTYPE_VERSION = 1
-const LOG_BATCH_ROWS = 16
-// Multi-VALUES helps short records. Use JS string length as a cheap heuristic:
-// a second UTF-8 size scan costs more than batching saves for longer messages.
-const LOG_BATCH_ROW_CHARS = 512
 
 type SessionMetadata = Omit<
   SessionState,
@@ -267,7 +259,8 @@ async function withRetry<T>(label: string, fn: () => T): Promise<T> {
  *
  * Tables:
  * - `session_states` — one row per logical session key
- * - `session_logs`   — ordered records per physical session id
+ * - `session_segments` — one integer key per physical ID
+ * - `session_logs`   — ordered raw records for each segment
  *
  * Write operations use `withRetry` to handle transient SQLITE_BUSY errors
  * with exponential backoff, keeping retry logic inside the store layer.
@@ -287,8 +280,7 @@ export class SqliteSessionStore implements SessionStore {
   private stmtUpsertState: ReturnType<Database['prepare']>
   private stmtListSessions: ReturnType<Database['prepare']>
   private stmtDeleteState: ReturnType<Database['prepare']>
-  private stmtAppendLog: ReturnType<Database['prepare']>
-  private stmtAppendBatch: ReturnType<Database['prepare']>
+  private readonly writer: SqliteLogWriter
   private stmtLiveLogStamp: ReturnType<Database['prepare']>
   private stmtDeleteLog: ReturnType<Database['prepare']>
   private stmtCountLog: ReturnType<Database['prepare']>
@@ -310,91 +302,48 @@ export class SqliteSessionStore implements SessionStore {
     if (!options.readOnly && dir && dir !== '.') mkdirSync(dir, { recursive: true })
 
     this.db = new Database(dbPath, { readOnly: options.readOnly ?? false })
-    if (!options.readOnly) {
-      this.db.exec('PRAGMA journal_mode = WAL')
-      this.db.exec('PRAGMA synchronous = NORMAL')
-      this.initSchema()
+    try {
+      initializeSessionSchema(this.db, options.readOnly ?? false)
+      // ── Prepared statements ──
+      this.stmtGetState = this.db.prepare(
+        'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states WHERE key = ?',
+      )
+      this.stmtRecoveryTail = this.db.prepare(`SELECT data FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq DESC`)
+      this.stmtReceipt = this.db.prepare('SELECT physical_id FROM session_logs JOIN session_segments ON id = segment_id WHERE receipt = ?')
+      this.stmtGetAllStates = this.db.prepare(
+        'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
+      )
+      this.stmtUpsertState = this.db.prepare(`
+        INSERT INTO session_states (key, segment_count, last_activity_at, last_known_tokens, prototype)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          segment_count = excluded.segment_count,
+          last_activity_at = excluded.last_activity_at,
+          last_known_tokens = excluded.last_known_tokens,
+          prototype = excluded.prototype
+      `)
+      this.stmtListSessions = this.db.prepare(
+        'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
+      )
+      this.stmtDeleteState = this.db.prepare(
+        'DELETE FROM session_states WHERE key = ?',
+      )
+      this.writer = new SqliteLogWriter(this.db)
+      this.stmtLiveLogStamp = this.db.prepare(
+        `SELECT seq FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq DESC LIMIT 1`,
+      )
+      this.stmtDeleteLog = this.db.prepare('DELETE FROM session_segments WHERE physical_id = ?')
+      this.stmtCountLog = this.db.prepare(
+        `SELECT COUNT(*) as cnt FROM session_logs WHERE ${LOG_BY_PHYSICAL}`,
+      )
+      this.stmtReadFirstLog = this.db.prepare(
+        `SELECT data FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq ASC LIMIT 1`,
+      )
+      new ConversationArchive(sessionsDir, options.readOnly, 'sqlite').install(this, this.readArchiveSource.bind(this))
+    } catch (error) {
+      this.db.close()
+      throw error
     }
-
-    // ── Prepared statements ──
-    this.stmtGetState = this.db.prepare(
-      'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states WHERE key = ?',
-    )
-    this.stmtRecoveryTail = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq DESC')
-    this.stmtReceipt = this.db.prepare(`SELECT session_id FROM session_logs WHERE ${CHANNEL_LOGS} AND ${CHANNEL_ID} = ?`)
-    this.stmtGetAllStates = this.db.prepare(
-      'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
-    )
-    this.stmtUpsertState = this.db.prepare(`
-      INSERT INTO session_states (key, segment_count, last_activity_at, last_known_tokens, prototype)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET
-        segment_count = excluded.segment_count,
-        last_activity_at = excluded.last_activity_at,
-        last_known_tokens = excluded.last_known_tokens,
-        prototype = excluded.prototype
-    `)
-    this.stmtListSessions = this.db.prepare(
-      'SELECT key, segment_count, last_activity_at, last_known_tokens, prototype FROM session_states',
-    )
-    this.stmtDeleteState = this.db.prepare(
-      'DELETE FROM session_states WHERE key = ?',
-    )
-    const insertLog = 'INSERT INTO session_logs (session_id, data) VALUES '
-    this.stmtAppendLog = this.db.prepare(insertLog + '(?, ?)')
-    this.stmtAppendBatch = this.db.prepare(insertLog + Array(LOG_BATCH_ROWS).fill('(?, ?)').join(', '))
-    this.stmtLiveLogStamp = this.db.prepare(
-      'SELECT seq FROM session_logs WHERE session_id = ? ORDER BY seq DESC LIMIT 1',
-    )
-    this.stmtDeleteLog = this.db.prepare('DELETE FROM session_logs WHERE session_id = ?')
-    this.stmtCountLog = this.db.prepare(
-      'SELECT COUNT(*) as cnt FROM session_logs WHERE session_id = ?',
-    )
-    this.stmtReadFirstLog = this.db.prepare(
-      'SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC LIMIT 1',
-    )
-    new ConversationArchive(sessionsDir, options.readOnly, 'sqlite').install(this, this.readArchiveSource.bind(this))
-  }
-
-  private initSchema(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS session_states (
-        key               TEXT PRIMARY KEY,
-        segment_count     INTEGER NOT NULL DEFAULT 0,
-        last_activity_at  TEXT,
-        last_known_tokens INTEGER,
-        prototype         TEXT
-      );
-
-      CREATE TABLE IF NOT EXISTS session_logs (
-        seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        data       TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_logs_session ON session_logs(session_id);
-      CREATE INDEX IF NOT EXISTS idx_channel_receipts ON session_logs(${CHANNEL_ID}, session_id) WHERE ${CHANNEL_LOGS};
-    `)
-
-    // Additive migration: add prototype column if upgrading from older schema.
-    try {
-      this.db.exec('ALTER TABLE session_states ADD COLUMN prototype TEXT')
-    } catch { /* column already exists */ }
-
-    // Migration: add segment_count (stores 0-based index) and derive from history length for existing rows.
-    try {
-      this.db.exec('ALTER TABLE session_states ADD COLUMN segment_count INTEGER NOT NULL DEFAULT 0')
-      // Backfill from legacy history JSON array
-      const rows = this.db.prepare('SELECT key, history FROM session_states WHERE history IS NOT NULL').all() as Array<{ key: string; history: string }>
-      const update = this.db.prepare('UPDATE session_states SET segment_count = ? WHERE key = ?')
-      for (const row of rows) {
-        try {
-          const history = JSON.parse(row.history) as string[]
-          if (history.length > 0) {
-            update.run(history.length - 1, row.key)
-          }
-        } catch { /* skip */ }
-      }
-    } catch { /* column already exists */ }
   }
 
   async init(): Promise<void> {
@@ -633,14 +582,14 @@ export class SqliteSessionStore implements SessionStore {
     // Native IDs are not unique across conversations. Never infer ownership
     // from a prefix match or from an uncommitted future segment.
     for (const row of this.stmtReceipt.iterate(inputId)) {
-      if (ownsPhysicalSegment(state, String(row.session_id))) return true
+      if (ownsPhysicalSegment(state, String(row.physical_id))) return true
     }
     return false
   }
 
   private logRows(sessionId: string) {
     // A suspended reader must own its statement. Avoid building a named row for one column.
-    const stmt = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC')
+    const stmt = this.db.prepare(`SELECT data FROM session_logs WHERE ${LOG_BY_PHYSICAL} ORDER BY seq ASC`)
     stmt.setReturnArrays(true)
     return stmt.iterate(sessionId)
   }
@@ -673,31 +622,7 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   private insertLogRows(sessionId: string, rows: readonly object[]): void {
-    transaction(this.db, () => {
-      if (rows.length < LOG_BATCH_ROWS) {
-        for (const row of rows) this.stmtAppendLog.run(sessionId, JSON.stringify(row))
-        return
-      }
-      const params: string[] = []
-      const flushPartial = () => {
-        for (let i = 1; i < params.length; i += 2) this.stmtAppendLog.run(sessionId, params[i])
-        params.length = 0
-      }
-      for (const row of rows) {
-        const data = JSON.stringify(row)
-        if (data.length >= LOG_BATCH_ROW_CHARS) {
-          if (params.length) flushPartial()
-          this.stmtAppendLog.run(sessionId, data)
-          continue
-        }
-        params.push(sessionId, data)
-        if (params.length === 2 * LOG_BATCH_ROWS) {
-          this.stmtAppendBatch.run(...params)
-          params.length = 0
-        }
-      }
-      if (params.length) flushPartial()
-    })
+    transaction(this.db, () => this.writer.append(sessionId, rows))
   }
 
   async appendMessages(

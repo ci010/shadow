@@ -9,6 +9,19 @@ import { SqliteSessionStore } from './session-store-sqlite.ts'
 import { physicalSessionId } from './session-identity.ts'
 import { conversationArchiveQueries } from './conversation-archive-worker.ts'
 import type { SessionState } from './session-store.ts'
+import { LOG_BY_PHYSICAL, SqliteLogWriter } from './sqlite-log.ts'
+
+// Inject raw bytes, including intentionally malformed records, without parsing them.
+function insertRaw(dir: string, physical: string, records: string[]) {
+  const db = new DatabaseSync(join(dir, 'sessions.db'))
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    const segment = new SqliteLogWriter(db).segment(physical)
+    const insert = db.prepare('INSERT INTO session_logs(segment_id, data) VALUES (?, ?)')
+    for (const raw of records) insert.run(segment, raw)
+    db.exec('COMMIT')
+  } finally { db.close() }
+}
 
 function state(id: string, segmentIndex = 0): SessionState {
   return { sessionId: id, projectId: 'default', ownershipVersion: 2, physicalIdVersion: 2, segmentIndex,
@@ -88,16 +101,13 @@ for (const backend of ['jsonl', 'sqlite'] as const) {
       if (backend === 'jsonl') {
         await writeFile(join(dir, (await import('../utils/paths.ts')).safeSessionId(s.sessionId) + '.json'), activeState!)
         await appendFile(join(dir, physical + '.jsonl'), '{"content":"new version"}\n')
-      } else {
-        const active = new DatabaseSync(join(dir, 'sessions.db'))
-        active.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)').run(physical, '{"content":"new version"}'); active.close()
-      }
+      } else insertRaw(dir, physical, ['{"content":"new version"}'])
       store = open(dir)
       await assert.rejects(store.init(), /fingerprint conflict/)
       store.close()
       // Repair source to the committed revision; next init processes only durable pending task.
       if (backend === 'jsonl') await writeFile(join(dir, physical + '.jsonl'), '{"content":"original"}\n')
-      else { const active = new DatabaseSync(join(dir, 'sessions.db')); active.prepare('UPDATE session_logs SET data=? WHERE session_id=?').run('{"content":"original"}', physical); active.close() }
+      else { const active = new DatabaseSync(join(dir, 'sessions.db')); active.prepare(`UPDATE session_logs SET data=? WHERE ${LOG_BY_PHYSICAL}`).run('{"content":"original"}', physical); active.close() }
       store = open(dir); await store.init()
       assert.equal(await store.countSessionLog(physical), 1)
       assert.equal(await store.getState(s.sessionId), null)
@@ -210,7 +220,7 @@ for (const backend of ['jsonl', 'sqlite'] as const) test(`${backend}: huge recor
     await store.saveState(huge.sessionId, huge)
     const raw = JSON.stringify({ content: 'z'.repeat(16 * 1024 * 1024) })
     if (backend === 'jsonl') await writeFile(join(dir, hugeId + '.jsonl'), raw + '\n')
-    else { const active = new DatabaseSync(join(dir, 'sessions.db')); active.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)').run(hugeId, raw); active.close() }
+    else insertRaw(dir, hugeId, [raw])
     await assert.rejects(store.archiveConversation((await store.getState(huge.sessionId))!), /16MiB/)
     assert.ok(await store.getState(huge.sessionId))
     assert.equal(await store.isConversationArchived(huge.sessionId), false)
@@ -223,7 +233,7 @@ for (const backend of ['jsonl', 'sqlite'] as const) test(`${backend}: strict mal
   let store = backend === 'jsonl' ? new JsonlSessionStore(dir) : new SqliteSessionStore(dir)
   const putRaw = async (id: string, raw: string) => {
     if (backend === 'jsonl') await writeFile(join(dir, id + '.jsonl'), raw + '\n')
-    else { const active = new DatabaseSync(join(dir, 'sessions.db')); active.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)').run(id, raw); active.close() }
+    else insertRaw(dir, id, [raw])
   }
   try {
     await store.init()
@@ -261,7 +271,7 @@ for (const backend of ['jsonl', 'sqlite'] as const) test(`${backend}: strict mal
     archive.close()
     // Synthetic crash after first source was deleted: restore only the second source.
     if (backend === 'jsonl') await writeFile(join(dir, physicalSessionId(s, 1) + '.jsonl'), Array.from({ length: 10000 }, (_, i) => JSON.stringify({ i })).join('\n') + '\n')
-    else { const active = new DatabaseSync(join(dir, 'sessions.db')); const insert = active.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)'); active.exec('BEGIN'); for (let i = 0; i < 10000; i++) insert.run(physicalSessionId(s, 1), JSON.stringify({ i })); active.exec('COMMIT'); active.close() }
+    else insertRaw(dir, physicalSessionId(s, 1), Array.from({ length: 10000 }, (_, i) => JSON.stringify({ i })))
     store.close(); store = backend === 'jsonl' ? new JsonlSessionStore(dir) : new SqliteSessionStore(dir)
     await store.init()
     assert.equal(await store.countSessionLog(physicalSessionId(s, 1)), 10000)
@@ -377,14 +387,11 @@ for (const backend of ['jsonl', 'sqlite'] as const) test(`${backend}: pending re
       const { safeSessionId } = await import('../utils/paths.ts')
       await writeFile(join(dir, safeSessionId(s.sessionId) + '.json'), JSON.stringify(sourceState))
       await writeFile(join(dir, physical + '.jsonl'), '{"n":1}\n')
-    } else {
-      const active = new DatabaseSync(join(dir, 'sessions.db'))
-      active.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)').run(physical, '{"n":1}'); active.close()
-    }
+    } else insertRaw(dir, physical, ['{"n":1}'])
     store = open()
     await assert.rejects(store.init(), /checksum/)
     if (backend === 'jsonl') assert.equal(await readFile(join(dir, physical + '.jsonl'), 'utf8'), '{"n":1}\n')
-    else { const active = new DatabaseSync(join(dir, 'sessions.db')); assert.equal((active.prepare('SELECT COUNT(*) AS n FROM session_logs WHERE session_id=?').get(physical) as { n: number }).n, 1); active.close() }
+    else { const active = new DatabaseSync(join(dir, 'sessions.db')); assert.equal((active.prepare(`SELECT COUNT(*) AS n FROM session_logs WHERE ${LOG_BY_PHYSICAL}`).get(physical) as { n: number }).n, 1); active.close() }
     const retained = new DatabaseSync(join(dir, '.conversation-archive-v1', 'archive.db')); retained.exec('PRAGMA busy_timeout=2000')
     assert.ok((retained.prepare('SELECT pending FROM archives WHERE id=?').get(s.sessionId) as { pending: string }).pending)
     retained.prepare('UPDATE blocks SET checksum=? WHERE physical=?').run(block.checksum, physical); retained.close()

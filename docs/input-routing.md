@@ -123,9 +123,9 @@ The Session log, not a separate inbox store, owns receipt order. Recording a
 plain group message does not require selecting an Agent, rotating an execution
 epoch, or opening a turn. SQLite indexes native receipt IDs on channel logs;
 the lookup verifies the complete physical identity under the per-Session
-admission lock. Duplicate historical records remain readable. The first
-writable open of an older SQLite store builds the index. JSONL still rebuilds
-its ID set on first use.
+admission lock. Duplicate historical records remain readable. [SQLite V2](session-sqlite-export.md)
+uses a sparse, non-unique receipt index written with each log row; JSONL still
+rebuilds its ID set on first use.
 
 `GroupInbox` projects context at the admitted trigger, never in the middle of a
 tool batch. The 2,000-entry live receipt cache is **not** a retention limit:

@@ -2,6 +2,7 @@ import { readChannelSessionAliases, withChannelSessionAliases } from './channel-
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { initializeSessionSchema, LOG_BY_PHYSICAL } from './sqlite-log.ts'
 import { safeSessionId } from '../utils/paths.ts'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -46,6 +47,11 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`offline canon
       assert.equal(merged.segmentIndex, 3); assert.equal(merged.physicalIdVersion, 2)
       assert.equal(merged.recovery, undefined)
       assert.equal(merged.channelIdentityMigration, 1)
+      if (migrated instanceof SqliteSessionStore) {
+        assert.equal(migrated.hasChannelReceipt(merged, 'receipt'), true)
+        assert.equal(migrated.hasChannelReceipt(merged, 'absent'), false)
+        assert.equal(migrated.hasChannelReceipt(dependent, 'receipt'), false)
+      }
       const aliases = await readChannelSessionAliases(output, 'p')
       const compatible = withChannelSessionAliases(migrated, aliases)
       assert.equal((await compatible.getState(old))?.sessionId, canonical)
@@ -238,4 +244,32 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`migration hid
       assert.equal(executed[3].content,'Reply');assert.equal(executed[5].channel_history_duplicate_of,undefined)
     }finally{migrated.close?.()}
   }finally{await rm(root,{recursive:true,force:true})}
+})
+
+test('SQLite migration rejects unsupported schema and preserves raw legacy receipt on remapped segment', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'channel-migration-v2-'))
+  const directory = join(root, 'sessions'), output = join(root, 'staged'), backup = join(root, 'backup')
+  try {
+    await mkdir(directory)
+    const db = new DatabaseSync(join(directory, 'sessions.db'))
+    const legacy = 'qq:group:a'
+    const mapping: ChannelMigrationManifest = { ...manifest, mappings: [{ from: legacy, source }] }
+    const raw = '{ "channel_input_id": "legacy-receipt", "extra": { "value": 42 } }'
+    try {
+      await assert.rejects(migrateChannelSessions({ directory, manifest: mapping }), /Unsupported sessions.db schema/)
+      initializeSessionSchema(db, false)
+      db.prepare('INSERT INTO session_states(key, prototype) VALUES (?, ?)').run(legacy, JSON.stringify({ version: 1, metadata: { projectId: 'p' } }))
+      const physical = physicalSessionId({ sessionId: legacy, segmentIndex: 0 })
+      const segment = db.prepare('INSERT INTO session_segments(physical_id) VALUES (?)').run(physical).lastInsertRowid
+      db.prepare('INSERT INTO session_logs(segment_id, data, receipt) VALUES (?, ?, ?)').run(segment, raw, 'legacy-receipt')
+    } finally { db.close() }
+    await migrateChannelSessions({ directory, manifest: mapping, output, backup, runtimeStopped: true })
+    const staged = new DatabaseSync(join(output, 'sessions.db'), { readOnly: true })
+    try {
+      const physical = physicalSessionId({ sessionId: canonical, segmentIndex: 0, physicalIdVersion: 2 })
+      const row = staged.prepare(`SELECT data, receipt FROM session_logs WHERE ${LOG_BY_PHYSICAL}`).get(physical)
+      assert.equal(row?.data, raw)
+      assert.equal(row?.receipt, 'legacy-receipt')
+    } finally { staged.close() }
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

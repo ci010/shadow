@@ -15,6 +15,7 @@ import { physicalSessionId } from '../src/sessions/session-identity.ts'
 import { parseStoredSelfMetadata } from '../src/sessions/session-metadata.ts'
 import type { SessionState } from '../src/sessions/session-store.ts'
 import { SqliteSessionStore } from '../src/sessions/session-store-sqlite.ts'
+import { assertSessionSchema, SqliteLogWriter } from '../src/sessions/sqlite-log.ts'
 import { safeSessionId } from '../src/utils/paths.ts'
 
 export interface SessionConversionStats {
@@ -188,7 +189,7 @@ async function* lines(source: string, name: string) {
       if (!line.trim()) continue
       const text = line.endsWith('\r') ? line.slice(0, -1) : line
       const record = object(text, `${name}:${number}`)
-      yield { text, first: found ? undefined : record }
+      yield { text, record, first: found ? undefined : record }
       found = true
     }
   }
@@ -201,7 +202,7 @@ async function live(source: string, index: Inventory, db?: DatabaseSync) {
   const read = stateReader(json)
   try {
     const stateInsert = db?.prepare('INSERT INTO session_states(key,segment_count,last_activity_at,last_known_tokens,prototype) VALUES(?,?,?,?,?)')
-    const logInsert = db?.prepare('INSERT INTO session_logs(session_id,data) VALUES(?,?)')
+    const writer = db && new SqliteLogWriter(db)
     // The destination is disposable, so periodically commit rather than keep
     // an extra WAL the size of the entire transcript corpus until the end.
     db?.exec('BEGIN')
@@ -226,11 +227,12 @@ async function live(source: string, index: Inventory, db?: DatabaseSync) {
       const id = name.slice(0, -6)
       check(id && !index.cold.has(id), `Invalid or cold-archived live log: ${name}`)
       const owner = index.segments.get(id)
-      for await (const { text, first } of lines(source, name)) {
+      const segment = writer?.segment(id)
+      for await (const { text, record, first } of lines(source, name)) {
         if (first?.projectId !== undefined) index.owner(first.projectId, name)
         if (owner && first?.sessionId !== undefined) check(first.sessionId === owner, `Conflicting segment owner: ${name}`)
-        logInsert?.run(id, text)
-        flush(text.length + id.length)
+        if (segment !== undefined) writer?.insert(segment, text, record)
+        flush(text.length)
         index.stats.records++
       }
       index.stats.logs++
@@ -240,16 +242,21 @@ async function live(source: string, index: Inventory, db?: DatabaseSync) {
     integrity(db, 'sessions.db')
     const stateRead = db.prepare('SELECT key,segment_count,last_activity_at,last_known_tokens,prototype FROM session_states WHERE key=?')
     check(db.prepare('SELECT count(*) AS n FROM session_states').get()?.n === index.stats.states, 'State count mismatch')
-    const rows = db.prepare('SELECT session_id,data FROM session_logs ORDER BY seq').iterate()
+    assertSessionSchema(db)
+    check(!db.prepare('PRAGMA foreign_key_check').get(), 'Invalid session segment reference')
+    check(db.prepare('SELECT count(*) AS n FROM session_segments').get()?.n === index.stats.logs, 'Segment count mismatch')
+    const rows = db.prepare(`SELECT s.physical_id, l.data, l.receipt FROM session_logs l
+      LEFT JOIN session_segments s ON s.id=l.segment_id ORDER BY l.seq`).iterate()
     for (const name of index.files.keys()) {
       if (name.endsWith('.json') && basename(name) === name) {
         const { row } = await read(source, name)
         check(isDeepStrictEqual({ ...stateRead.get(row.key) }, row), `State verification failed: ${name}`)
       } else if (name.endsWith('.jsonl')) {
         const id = name.slice(0, -6)
-        for await (const { text } of lines(source, name)) {
+        for await (const { text, record } of lines(source, name)) {
           const row = rows.next().value
-          check(row?.session_id === id && row.data === text, `Record verification failed: ${name}`)
+          const receipt = typeof record.channel_input_id === 'string' ? record.channel_input_id : null
+          check(row?.physical_id === id && row.data === text && row.receipt === receipt, `Record verification failed: ${name}`)
         }
       }
     }

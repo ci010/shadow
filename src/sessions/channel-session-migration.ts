@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { assertSessionSchema, SqliteLogWriter } from './sqlite-log.ts'
 import { decodeChannelSource, passiveChannelId, type ChannelSource } from '../channels/passive-contract.ts'
 import { physicalSessionId, hasTruncatedLegacyHistory } from './session-identity.ts'
 import { safeSessionId } from '../utils/paths.ts'
@@ -18,6 +19,8 @@ export interface ChannelMigrationManifest {
 interface Image {
   states: Map<string, Record<string, unknown>>
   logs: Map<string, Record<string, unknown>[]>
+  // Retain non-canonical JSON from imported logs when no rewrite is needed.
+  raw?: WeakMap<object, string>
   format: 'jsonl' | 'sqlite'
 }
 export const channelMigrationReceipt = '.channel-session-migration-v1.receipt'
@@ -71,18 +74,27 @@ async function load(directory: string): Promise<Image> {
     for (const suffix of ['', '-wal', '-shm']) if (await exists(join(directory, `sessions.db${suffix}`))) await cp(join(directory, `sessions.db${suffix}`), join(snapshot, `sessions.db${suffix}`))
     const db = new DatabaseSync(join(snapshot, 'sessions.db'), { readOnly: true })
     try {
+      assertSessionSchema(db)
+      if (db.prepare('PRAGMA foreign_key_check(session_logs)').get()) throw new Error('Orphaned SQLite session log')
       const columns = db.prepare('PRAGMA table_info(session_states)').all().map(row => String(row.name))
       if (columns.some(name => !['key', 'segment_count', 'last_activity_at', 'last_known_tokens', 'prototype'].includes(name))) throw new Error('Legacy/additional SQLite columns require an explicit migration')
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name)
-      if (tables.some(name => !['session_states', 'session_logs'].includes(String(name)))) throw new Error('Additional SQLite tables require an explicit reference migration')
+      if (tables.some(name => !['session_states', 'session_segments', 'session_logs'].includes(String(name)))) throw new Error('Additional SQLite tables require an explicit reference migration')
       for (const row of db.prepare('SELECT * FROM session_states').all()) {
         const prototype = JSON.parse(String(row.prototype))
         if (prototype.version !== 1 || !prototype.metadata) throw new Error('Unsupported SQLite prototype')
         image.states.set(String(row.key), { ...prototype.metadata, sessionId: row.key, segmentIndex: row.segment_count, lastActivityAt: row.last_activity_at ?? undefined, lastKnownTokens: row.last_known_tokens ?? undefined })
       }
-      for (const row of db.prepare('SELECT session_id, data FROM session_logs ORDER BY seq').all()) {
-        const id = String(row.session_id), records = image.logs.get(id) ?? []
-        records.push(JSON.parse(String(row.data))); image.logs.set(id, records)
+      for (const row of db.prepare(`SELECT physical_id, data FROM session_segments
+        LEFT JOIN session_logs ON segment_id = session_segments.id ORDER BY session_segments.id, seq`).all()) {
+        const id = String(row.physical_id), records = image.logs.get(id) ?? []
+        if (row.data !== null) {
+          const data = String(row.data), record = JSON.parse(data)
+          if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Invalid SQLite session record')
+          if (JSON.stringify(record) !== data) (image.raw ??= new WeakMap()).set(record, data)
+          records.push(record)
+        }
+        image.logs.set(id, records)
       }
     } finally { db.close(); await rm(snapshot, { recursive: true, force: true }) }
   } else {
@@ -197,8 +209,10 @@ function plan(image: Image, manifest: ChannelMigrationManifest): { image: Image;
   const rewrittenStates = new Map([...states].map(([id, state]) => [id, rewrite(state, ids) as Record<string, unknown>]))
   const rewrittenLogs = new Map([...logs].map(([id, records]) => [id, records.map(record => {
     const rewritten = rewrite(record, ids) as Record<string, unknown>
-    return typeof record.sessionId === 'string' && ids.has(record.sessionId)
-      ? { ...rewritten, physicalIdVersion: 2 } : rewritten
+    if (typeof record.sessionId === 'string' && ids.has(record.sessionId)) rewritten.physicalIdVersion = 2
+    const raw = image.raw?.get(record)
+    if (raw && JSON.stringify(JSON.parse(raw)) === JSON.stringify(rewritten)) image.raw?.set(rewritten, raw)
+    return rewritten
   })]))
   return { image: { ...image, states: rewrittenStates, logs: rewrittenLogs }, ids, migrated, hiddenDuplicateInputs }
 }
@@ -216,14 +230,17 @@ async function save(directory: string, original: Image, image: Image): Promise<v
   } else {
     const db = new DatabaseSync(join(directory, 'sessions.db'))
     try {
-      db.exec('BEGIN IMMEDIATE; DELETE FROM session_states; DELETE FROM session_logs;')
+      db.exec('BEGIN IMMEDIATE; DELETE FROM session_states; DELETE FROM session_logs; DELETE FROM session_segments;')
       const stateInsert = db.prepare('INSERT INTO session_states(key,segment_count,last_activity_at,last_known_tokens,prototype) VALUES (?,?,?,?,?)')
       for (const [id, state] of image.states) {
         const { sessionId: _id, segmentIndex, lastActivityAt, lastKnownTokens, ...metadata } = state
         stateInsert.run(id, Number(segmentIndex), String(lastActivityAt ?? '') || null, lastKnownTokens === undefined ? null : Number(lastKnownTokens), JSON.stringify({ version: 1, metadata }))
       }
-      const logInsert = db.prepare('INSERT INTO session_logs(session_id,data) VALUES (?,?)')
-      for (const [id, records] of image.logs) for (const record of records) logInsert.run(id, JSON.stringify(record))
+      const writer = new SqliteLogWriter(db)
+      for (const [id, records] of image.logs) {
+        const segment = writer.segment(id)
+        for (const record of records) writer.insert(segment, image.raw?.get(record) ?? JSON.stringify(record), record)
+      }
       db.exec('COMMIT; PRAGMA wal_checkpoint(TRUNCATE);')
     } finally { db.close() }
   }
