@@ -94,6 +94,29 @@ test('background results default to next-step while explicit and persisted deliv
   })
 })
 
+test('only parent review callbacks suggest scoped verification and preserve the original request', async () => {
+  await withTempWorkspace(async workspace => {
+    const { events, deliveries } = await setup(workspace)
+    try {
+      const review = { type: 'subagent-review-requested', source: 'subagent', targetSessionId: 'parent',
+        content: 'Review revision 2\nAssignment: verify totals\nSubmission: 42', origin: sessionOrigin('run') }
+      for (const id of ['team-review:team:member:2:review', 'task-review:worker:2:review']) {
+        await events.emit({ ...review, id })
+      }
+      await events.emit({ ...review, id: 'done', type: 'subagent-complete' })
+      await events.emit({ ...review, id: 'failed', type: 'subagent-failed' })
+      await events.emit({ ...review, id: 'other', source: 'agent' })
+      assert.equal(deliveries.length, 5)
+      for (const { input } of deliveries.slice(0, 2)) {
+        assert.match(input.content, /Review directly.*prefer `call` if available/)
+        assert.match(input.content, /You decide and submit the verdict/)
+        assert(input.content.endsWith(`\n\n${review.content}`))
+      }
+      for (const { input } of deliveries.slice(2)) assert.equal(input.content, review.content)
+    } finally { await events.stop() }
+  })
+})
+
 test('eventToInput carries typed source, sender, timestamp, media, and origin; metadata is only display data', () => {
   const origin = sessionOrigin('causal-input')
   const meta = {

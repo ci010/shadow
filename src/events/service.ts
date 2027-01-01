@@ -16,6 +16,10 @@ const SUBSCRIPTIONS_FILE = '.events/subscriptions.json'
 const SOURCES_FILE = '.events/sources.json'
 const DEFAULT_DEBOUNCE_MS = 30_000
 
+// Both persistent members and temporary workers request parent review here.
+// Independent reviewers receive a separate assignment, not this callback.
+const parentReviewGuidance = 'Review directly when the evidence suffices or the check is trivial. For substantial verification of files, diffs, tests or history, prefer `call` if available in the relevant workspace. Ask for concise findings, evidence and gaps, not edits or a verdict. Recheck only missing, conflicting or consequential evidence. You decide and submit the verdict for this exact revision.'
+
 export function eventToInput(
   evt: SystemEvent,
   delivery: { urgency: Exclude<EventUrgency, 'debounce'>; scheduledTick?: true },
@@ -35,7 +39,9 @@ export function eventToInput(
       ...(delivery.scheduledTick === true && evt.type === 'cron-tick' && evt.source === 'cron' && { scheduledTick: true as const }),
       attributes: { ...evt.meta },
     },
-    content: evt.content ?? '',
+    content: evt.source === 'subagent' && evt.type === 'subagent-review-requested'
+      ? `${parentReviewGuidance}\n\n${evt.content ?? ''}`
+      : evt.content ?? '',
     media: evt.media,
     timestamp: evt.timestamp,
     policy: delivery.urgency,
