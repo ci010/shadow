@@ -11,7 +11,8 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import type { SessionState, SessionStore } from './session-store.ts'
 import { projectUsageSchema } from '../projects/usage-contract.ts'
 import { sessionsApiPlugin } from './routes.ts'
-import { SessionManager } from './session-manager.ts'
+import type { SessionManager } from './session-manager.ts'
+import { SessionCatalog } from './session-catalog.ts'
 
 const now = Date.parse('2026-10-01T12:00:00Z')
 const tokens = { promptTokens: 10, completionTokens: 2, totalTokens: 12, costs: [{ currency: 'USD' as const, amount: 0.2 }] }
@@ -260,7 +261,8 @@ test('Project usage includes archived automation runs and their child session co
     const child: SessionState = { sessionId: 'automation:child', projectId: 'p', segmentIndex: 0, parentSessionId: automation.sessionId }
     try {
       for (const state of [automation, child]) await store.createSessionLog(physicalSessionId(state), [{ type: 'model_usage', id: state.sessionId, sessionId: state.sessionId, timestamp: '2026-10-01T01:00:00Z', model: 'fixture', usage: tokens }])
-      const states = await SessionManager.prototype.listHistoryStates.call({ sessionStates: {}, deps: { projectId: 'p' }, store: { queryArchivedStates: async () => [automation, child] } } as unknown as SessionManager)
+      const catalog = new SessionCatalog('p', { queryArchivedStates: async () => [automation, child] }, () => [])
+      const states = await catalog.listHistoryStates()
       const usage = await readProjectUsage(store, states, 'p', now)
       assert.equal(usage.total.calls, 2)
       assert.deepEqual(usage.total.costs, [{ currency: 'USD', amount: 0.4 }])

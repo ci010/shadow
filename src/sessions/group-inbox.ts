@@ -74,7 +74,7 @@ export class GroupInbox {
   /** A summary covers already consumed messages, not receipts received during
    * a turn or compaction. Recover the pending tail from durable events instead
    * of taking a racy snapshot while the transport can still append to a segment. */
-  async restorePrevious(store: SessionStore, state: SessionState): Promise<void> {
+  async restorePrevious(store: Pick<SessionStore, 'readSessionLog' | 'readFirstRecord'>, state: SessionState): Promise<void> {
     let first = state.segmentIndex
     while (first > 0) {
       const start = await store.readFirstRecord(physicalSessionId(state, first))

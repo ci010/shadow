@@ -76,6 +76,23 @@ exits nonzero with the offending paths. This does not replace `pnpm typecheck`.
   references to the implementation elsewhere are counted separately from
   runtime imports; narrow them as each consumer moves to a contract.
 
+### Session state ownership
+
+`SessionManager` is the public entry for delivery and session lifecycle. It owns
+live identities, active loops, preparation and state-write serialization. Four
+Project-local components are composed behind that entry. None imports the
+manager, even for types; the dependency check enforces this direction.
+
+| Component | Owns | Boundary |
+| --- | --- | --- |
+| [SessionCatalog](../src/sessions/session-catalog.ts) | Navigation cache, live/archive overlays, history and child listings | Reads current live rows on demand. An archive page is not an activation. |
+| [SessionHistory](../src/sessions/session-history.ts) | Segment and fork reads, history projections, receipts and activation history | Resuming must retain unfinished tool calls. Group context and visible history are distinct projections of durable receipts. |
+| [FollowUpScheduler](../src/sessions/follow-up-scheduler.ts) | Timer, in-flight drain, queued wake identities, claim and cancellation | A real message supersedes an unclaimed wake under the same state lock. The claim is saved before inference. |
+| [WorkInboxCoordinator](../src/sessions/work-inbox-coordinator.ts) | Automatic kickoff retry, stamp reconciliation and notification acknowledgements | Revalidates assignment and isolation. Work storage owns durable facts; admission still enters the manager. |
+
+Stopping cancels both timers and waits for the drains before teardown. The
+components do not introduce another mailbox, inference loop or storage format.
+
 ### Local topology
 
 ```text

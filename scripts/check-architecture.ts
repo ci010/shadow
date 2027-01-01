@@ -5,6 +5,8 @@ import ts from 'typescript'
 const repository = fileURLToPath(new URL('../', import.meta.url))
 const manager = 'src/sessions/session-manager.ts'
 const ports = 'src/sessions/ports.ts'
+const sessionComponents = new Set(['session-catalog', 'session-history', 'follow-up-scheduler', 'work-inbox-coordinator']
+  .map(name => `src/sessions/${name}.ts`))
 const composition = 'src/runtime/main/project-runtime.ts'
 
 // Dependency pairs, not import statements. Keep source-only dependencies visible
@@ -61,6 +63,7 @@ export function checkBoundaries(source: Graph, runtime: Graph): string[] {
       if (file.startsWith('src/runtime/main/') && target === 'src/index.ts') errors.push(`Main imports its entrypoint: ${edge}`)
       if (!file.startsWith('src/runtime/') && file !== 'src/index.ts' && target.startsWith('src/runtime/main/')) errors.push(`Domain imports Main composition: ${edge}`)
       if (file === ports && target === manager) errors.push(`Session contracts depend on their implementation: ${edge}`)
+      if (sessionComponents.has(file) && target === manager) errors.push(`Session component depends on its manager: ${edge}`)
     }
   }
   for (const [file, targets] of runtime) {

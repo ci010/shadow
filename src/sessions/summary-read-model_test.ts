@@ -1,26 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SessionManager } from './session-manager.ts'
+import { SessionCatalog } from './session-catalog.ts'
 import { SummaryRowCache } from './summary-read-model.ts'
 
 test('summary archive snapshot reads once, overlays live state, and invalidates archive/deletion', async () => {
   let revision = '0', reads = 0
   let archived = [{ sessionId: 'old', segmentIndex: 0 }]
   const live: Record<string, { sessionId: string; segmentIndex: number }> = { live: { sessionId: 'live', segmentIndex: 0 } }
-  const manager = Object.assign(Object.create(SessionManager.prototype), {
-    deps: { projectId: 'p', store: { archiveRevision: async () => revision, queryArchivedStates: async () => { reads++; return archived } } }, sessionStates: live,
-  }) as SessionManager
-  assert.equal((await manager.listSummaryStates()).length, 2)
-  await manager.listSummaryStates()
+  const catalog = new SessionCatalog('p', {
+    archiveRevision: async () => revision, queryArchivedStates: async () => { reads++; return archived },
+  }, () => Object.values(live))
+  assert.equal((await catalog.listSummaryStates()).length, 2)
+  await catalog.listSummaryStates()
   assert.equal(reads, 1, 'unchanged navigation must not reread archive pages')
   live.live.segmentIndex++
-  assert.equal((await manager.listSummaryStates())[0].segmentIndex, 1)
+  assert.equal((await catalog.listSummaryStates())[0].segmentIndex, 1)
   assert.equal(reads, 1, 'a live row change does not reread the archive')
   archived = [...archived, live.live]; delete live.live; revision = '1'
-  assert.equal((await manager.listSummaryStates()).length, 2)
+  assert.equal((await catalog.listSummaryStates()).length, 2)
   assert.equal(reads, 2)
   archived = archived.slice(1); revision = '2'
-  assert.deepEqual((await manager.listSummaryStates()).map(s => s.sessionId), ['live'])
+  assert.deepEqual((await catalog.listSummaryStates()).map(s => s.sessionId), ['live'])
   assert.equal(reads, 3)
 })
 

@@ -176,18 +176,15 @@ test('built session routes and usage aggregates run with native Node', async () 
       // Regression: dynamic TS imports in classes must work after Vite bundling.
       // Exercise the actual v:stats aggregate under native Node, using only synthetic logs.
       const state = { sessionId: 'web:stats-fixture', projectId: 'fixture', segmentIndex: 0 };
-      const usageManager = Object.create(SessionManager.prototype);
-      Object.assign(usageManager, {
-        sessionStates: { [state.sessionId]: state },
-        listHistoryStates: async () => [state],
-        readSessionState: async id => id === state.sessionId ? state : undefined,
-        deps: { projectId: 'fixture', store: { async *readSessionLog(id) {
+      const usageManager = new SessionManager({
+        projectId: 'fixture', store: { async *readSessionLog(id) {
           assert.equal(id, 'web_stats-fixture-0');
           yield { type: 'model_usage', sessionId: state.sessionId, id: 'usage-fixture',
             timestamp: '2026-10-10T12:00:00Z',
             usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 } };
-        } } },
+        } },
       });
+      usageManager.sessionStates = { [state.sessionId]: state };
       const usage = await usageManager.getProfileUsage([state.sessionId],
         Date.parse('2026-10-10T00:00:00Z'), Date.parse('2026-10-11T00:00:00Z'));
       assert.equal(usage.providerCalls, 1);

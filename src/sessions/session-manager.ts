@@ -1,11 +1,11 @@
 import { newChatSessionId } from './new-chat.ts'
 import { summarizeActiveToolSets, type ToolSetSummary } from '../tools/toolset.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { isWorkExecutorId, type WorkKickoff, type WorkKickoffReceipt, type WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
+import { isWorkExecutorId, type WorkKickoff, type WorkKickoffReceipt } from '../initiatives/work-kickoff.ts'
 import { agentDraftScope, parseAgentPromptDraft } from '../agent/context/sub-override.ts'
 import { resolvePrompt, type PromptVersion } from '../agent/context/prompt-version.ts'
 import { builtinAgentVersion, type AgentVersionDefaults, type BuiltinAgentRole } from '../agent/types/versions.ts'
-import { isDisplayDuplicate, markRecordedChannelInput } from '../channels/recorded-input.ts'
+import { markRecordedChannelInput } from '../channels/recorded-input.ts'
 import { stampPersonalOutput } from '../bots/personal-output.ts'
 import { buildTextInputMessage, buildUserChatMessage } from '../agent/message-builder.ts'
 import { parseChannelSource, passiveChannelId, PASSIVE_CHANNEL_PREFIX, type ChannelSource, type PassiveChannelMessage } from '../channels/passive-contract.ts'
@@ -15,8 +15,11 @@ import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { canUseSessionNotes, parseSessionFocus, parseSessionFollowUp, parseSessionNotes, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
 import { isOwnerSession } from './owner-policy.ts'
 import { isImportedContext, reflectionScope, type ReflectionHost, type ReflectionHook, type ReflectionPoint } from './reflection-hook.ts'
-import { FOLLOW_UP_MAX_AGE, FOLLOW_UP_MAX_WAKES, FOLLOW_UP_SOURCE, followUpInput, followUpPhase, nextFollowUp, staleFollowUpNotice } from './session-follow-up.ts'
-import { parseFollowUpOptions } from '../utils/followup-options.ts'
+import { FOLLOW_UP_SOURCE } from './session-follow-up.ts'
+import { FollowUpScheduler } from './follow-up-scheduler.ts'
+import { WorkInboxCoordinator, type WorkAdmission } from './work-inbox-coordinator.ts'
+import { SessionCatalog, sessionSummary, type SessionSummary } from './session-catalog.ts'
+import { SessionHistory } from './session-history.ts'
 import { UserPresence, resolveUserWaitPolicy, type UserWaitPolicy } from './presence.ts'
 import { createTaskLifecycle, transitionTaskLifecycle, type TaskLifecycleAction } from './task-lifecycle.ts'
 import { parseTaskRecord, type TaskRecord } from './task-record.ts'
@@ -26,12 +29,9 @@ import { createHash } from 'node:crypto'
 import { TeamDelegations, teamReviewOutcomes } from './team.ts'
 import { allowsTeamInput, allowsTeamMessage, TEAM_READ_ONLY } from './team-message.ts'
 import { retirementReceiptSchema, type RetirementReceipt } from './retirement-contract.ts'
-import { trace } from '@opentelemetry/api'
-import { recordFollowUpDecision } from './follow-up-diagnostics.ts'
 import { StartupTimings } from '../runtime/startup-timings.ts'
 import { parseSessionName, SESSION_NAME_MAX_LENGTH } from './session-name.ts'
-import { parseResponseContext, reconcileResponseContinuity } from './response-context.ts'
-import { isRuntimeContextEvent, isSessionLocalSnapshot } from './runtime-context-contract.ts'
+import { isSessionLocalSnapshot } from './runtime-context-contract.ts'
 import { readSessionFileChanges } from './file-changes.ts'
 import { readAutomationUsage } from './automation-usage.ts'
 import { readProjectUsage, readProjectUsagePage } from './project-usage.ts'
@@ -66,10 +66,7 @@ import type { ChatMessage, LLMProvider, LLMResponseUsage } from '../providers/pr
 import { ImportTool } from '../tools/load-tool.ts'
 import { SessionTools, Tools, type TrustedExecutionLimits } from '../tools/registry.ts'
 import type { ExecShell } from '../tools/shell.ts'
-import {
-  sanitizeToolPairs,
-  truncatePreservingToolPairs,
-} from '../utils/messages.ts'
+import { sanitizeToolPairs } from '../utils/messages.ts'
 import { Span } from '../otel/tracing.ts'
 import { newPhysicalSessionId } from '../utils/paths.ts'
 import { hasTruncatedLegacyHistory, physicalSessionId, SessionIdentityError } from './session-identity.ts'
@@ -93,7 +90,6 @@ import type {
   SessionStore,
 } from './session-store.ts'
 import { Session } from './session.ts'
-import { GroupInbox } from './group-inbox.ts'
 import { prepareNewMessageImages } from '../providers/new-message-images.ts'
 import { InputRequests } from './input-requests.ts'
 import { YieldError, type InputRequest } from './input-request.ts'
@@ -101,13 +97,12 @@ import { isNativeCallInvocation, allowedSubagentModes, isExecutionMode, type Exe
 import { delegationOwner } from './execution-scope.ts'
 import { statsIndex } from './stats-index.ts'
 import { addTokenUsage, parseTokenUsage, readTokenUsage } from './usage.ts'
-import { ConversationLogRead } from './conversation-log.ts'
+import type { ConversationLogRead } from './conversation-log.ts'
 import { CallTools } from './call-tools.ts'
 import { prepareSessionRecovery, SessionResumeError } from './recovery.ts'
 import { recoverStartupSessions } from './startup-recovery.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { WorkAlignment } from './work-alignment.ts'
-import { isWorkNoteNotification, workNotificationContent } from '../initiatives/work-notifications.ts'
 import { parseWorkPolicy, type WorkPolicy } from './work-policy.ts'
 import type { WorkRecord } from '../initiatives/work-contract.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
@@ -125,21 +120,7 @@ export type { SessionState, SessionStore } from './session-store.ts'
 
 export { ConversationContextsBusyError } from './ports.ts'
 
-/**
- * Strip the leading `<sender .../>` or `<event .../>` metadata tag that is
- * prepended to every inbound user message, returning just the human text.
- */
-function stripMetaTag(text: string): string {
-  return text.replace(/^\s*<(?:sender|event)\b[^>]*\/>\s*/, '').trim()
-}
-
 export type { HistoryQuery, HistoryResult } from './ports.ts'
-
-/**
- * Hard upper-bound on messages loaded per session (effectively unlimited).
- * Compaction (sleep/handoff) keeps real-world sessions well below this.
- */
-const MAX_HISTORY = 2000
 
 export interface SleepConfig {
   inactivityMs?: number
@@ -844,12 +825,63 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     }
   }
 
+  private readonly catalog: SessionCatalog
+  private readonly history: SessionHistory
+  private readonly workInbox = new WorkInboxCoordinator({
+    projectId: () => this.deps.projectId, store: () => this.store,
+    prepareRecovery: state => prepareSessionRecovery(this.store, state),
+    alignment: () => this.alignment, inputs: () => this.inputs,
+    states: () => this.sessionStates, hasSession: id => !!this.sessions[id],
+    getSessionState: id => this.getSessionState(id),
+    resolveSessionIdentity: id => this.resolveSessionIdentity(id),
+    isSessionBusy: id => this.isSessionBusy(id), hasActiveCall: id => this.hasActiveCall(id),
+    isWaitingForExternalExecution: id => this.isWaitingForExternalExecution(id),
+    assertFolderAccess: id => this.assertFolderAccess(id),
+    assertHistoryWritable: id => this.assertHistoryWritable(id),
+    deliver: (id, input) => this.deliver(id, input),
+    deliverKickoff: (id, input, check, entry, verify) => this.deliverOwned(id, input, undefined, check, entry, verify),
+  })
+  private readonly followUps = new FollowUpScheduler({
+    stopped: () => this.stopped, states: () => this.sessionStates,
+    getState: id => this.getSessionState(id) ?? undefined,
+    resolveIdentity: id => this.resolveSessionIdentity(id),
+    canFollowUp: state => this.canFollowUp(state),
+    active: id => {
+      const session = this.sessions[id]
+      return this.preparations.has(id) || !!session && (!('quiescent' in session) || !session.quiescent)
+    },
+    question: id => !!this.inputs.get(id, true),
+    asyncWork: (id, allowProcesses) => this.hasFollowUpAsyncWork(id, allowProcesses),
+    deleting: id => this.deleting.has(id), historyConflict: id => this.historyConflict(id),
+    history: async id => this.getActiveSession(id)?.history ?? (await this.getHistory(id, { shallow: true })).messages,
+    withStateCreation: (id, operation) => this.withStateCreation(id, operation),
+    saveState: (id, state) => this.store.saveState(id, state),
+    assertFolderAccess: id => this.assertFolderAccess(id),
+    assertHistoryWritable: id => this.assertHistoryWritable(id),
+    deliver: (id, input) => this.deliver(id, input),
+    changed: id => this.deps.bus.emit('session.follow-up.changed', { sessionId: id }),
+    paused: (id, reason) => {
+      const reply = sessionReplyAddress(id)
+      if (reply) this.deps.bus.emit('message.outbound', { ...reply, event: 'response', done: true,
+        content: `Automatic Session follow-up paused: ${reason}. The conversation is not marked complete.` })
+    },
+  })
+
   constructor(
     private readonly deps: SessionManagerDeps,
   ) {
     if (deps.scope && deps.scope.projectId !== deps.projectId) {
       throw new Error('Session manager project scope mismatch')
     }
+    this.catalog = new SessionCatalog(deps.projectId, deps.store, () => Object.values(this.sessionStates))
+    this.history = new SessionHistory(deps.store, {
+      projectId: deps.projectId,
+      resolveIdentity: id => this.resolveSessionIdentity(id),
+      liveState: id => this.getSessionState(id),
+      activeHistory: id => this.getActiveSession(id)?.history,
+      listHistoryStates: () => this.catalog.listHistoryStates(),
+      assertSessionFolder: state => this.deps.assertSessionFolder?.(state),
+    })
     this.sleepInactivityMs = deps.sleep?.inactivityMs ?? 15 * 60 * 1_000
     this.inputs = new InputRequests({
       userWait: id => this.userWaitPolicy(id),
@@ -998,6 +1030,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     if (this.stopPromise) await this.stopPromise
     this.stopPromise = undefined
     this.stopped = false
+    this.workInbox.start()
     this.inputs.start()
     this.archivedWorkdirs = new Set((await this.store.listArchiveReferences?.() ?? []).flatMap(ref => {
       if (ref.projectId !== this.deps.projectId) throw new Error('Archived ownership project mismatch')
@@ -1422,9 +1455,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     if (this.stopPromise) return this.stopPromise
     this.stopped = true
     this.shutdownController.abort()
-    clearTimeout(this.sessionFollowUpTimer)
-    clearTimeout(this.kickoffWakeTimer)
-    this.kickoffWakeTimer = undefined
+    this.followUps.stop()
+    this.workInbox.stop()
     if (this.reportSubscription) this.deps.bus.off(this.reportSubscription)
     this.reportSubscription = undefined
     const sessions = new Set(Object.values(this.sessions))
@@ -1436,8 +1468,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       // Admission errors belong to their deliver callers. Wait for them rather
       // than allowing an in-flight preparation to outlive shutdown.
       await Promise.allSettled(this.preparations.values())
-      await this.kickoffDrain
-      await this.sessionFollowUpDrain
+      await this.workInbox.settled()
+      await this.followUps.settled()
       await Promise.allSettled(this.stateCreations.values())
       for (const session of Object.values(this.sessions)) {
         if (sessions.has(session)) continue
@@ -1546,19 +1578,15 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     await this.deliver(deriveSessionId(msg), channelMessageInput(msg), llm)
   }
 
-  private automaticWorkAdmission?: (sessionId: string, input: SessionInput, admit: (beforeDispatch?: () => void, verifyKickoff?: (signal: AbortSignal) => Promise<void>) => Promise<DeliveryReceipt>) => Promise<DeliveryReceipt>
-  private automaticKickoffReconciled?: (entry: WorkKickoff, inspectReason?: string) => Promise<void>
   /** Host controller owns all automatic executor admissions, including ordinary resume/replies. */
-  setAutomaticWorkAdmission(handler: NonNullable<SessionManager['automaticWorkAdmission']>,
-    reconciled?: (entry: WorkKickoff, inspectReason?: string) => Promise<void>): void {
-    this.automaticWorkAdmission = handler
-    this.automaticKickoffReconciled = reconciled
+  setAutomaticWorkAdmission(handler: WorkAdmission, reconciled?: (entry: WorkKickoff, inspectReason?: string) => Promise<void>): void {
+    this.workInbox.setAutomaticWorkAdmission(handler, reconciled)
   }
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
     if (!allowsTeamInput(this.sessionStates[sessionId], input)) return Promise.reject(new Error(TEAM_READ_ONLY))
-    if (input.source.kind === 'event' && input.source.source === FOLLOW_UP_SOURCE && !this.sessionFollowUpInputs.has(input)) {
+    if (input.source.kind === 'event' && input.source.source === FOLLOW_UP_SOURCE && !this.followUps.hasInput(input)) {
       return Promise.reject(new Error('Session follow-up delivery is host-owned'))
     }
     if (input.id.startsWith('work-start:')) return Promise.reject(new Error('Automatic kickoff requires the Project inbox drain'))
@@ -1567,8 +1595,9 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     }
     const admit = (beforeDispatch?: () => void) => this.deliverOwned(sessionId, input, llm, beforeDispatch)
     if (this.sessionStates[sessionId]?.automaticWork) {
-      if (!this.automaticWorkAdmission) return Promise.reject(new Error('Automatic Work admission controller is unavailable'))
-      return this.automaticWorkAdmission(sessionId, input, admit)
+      const admission = this.workInbox.ordinaryAdmission
+      if (!admission) return Promise.reject(new Error('Automatic Work admission controller is unavailable'))
+      return admission(sessionId, input, admit)
     }
     const delivery = admit()
     if (!(input.source.kind === 'event' && (input.source.type === 'work-notification-wake' || input.source.type === 'work-notification'))) {
@@ -1604,7 +1633,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         || `web:${input.source.sender.chatId}` !== sessionId)) throw new Error('Automation discussion unavailable')
       if (input.kind === 'control' && input.command.type === 'cancel') await this.cancelScheduledSessionFollowUp(sessionId)
       if (kickoff) {
-        this.assertKickoffAvailable(kickoff)
+        this.workInbox.assertKickoffAvailable(kickoff)
         const active = this.sessions[sessionId]
         if (active && (!(active instanceof Session) || !active.quiescent)) throw new Error('Kickoff executor is no longer idle')
       }
@@ -1710,7 +1739,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       }
       const created = !session
       if (!session) session = await this.createActiveSession(sessionId, deliveryInput)
-      if (session instanceof Session) this.configureWorkNotifications(session, sessionId)
+      if (session instanceof Session) this.workInbox.configureWorkNotifications(session, sessionId)
       if (this.deleting.has(sessionId)) {
         session.stop()
         throw new DOMException('Session was deleted before admission.', 'AbortError')
@@ -1807,12 +1836,12 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         )
         if (kickoff) {
           if (!(session instanceof Session)) throw new Error('Automatic kickoff requires a durable session loop')
-          this.attachAutomaticWorkKickoff(session, deliveryInput, kickoff, beforeDispatch, verifyKickoff)
+          this.workInbox.attachAutomaticWorkKickoff(session, deliveryInput, kickoff, beforeDispatch, verifyKickoff)
         }
-        if (session instanceof Session && deliveryInput.kind === 'message' && !this.sessionFollowUpInputs.has(input)
+        if (session instanceof Session && deliveryInput.kind === 'message' && !this.followUps.hasInput(input)
           && !(deliveryInput.source.kind === 'event' && (deliveryInput.source.type === 'work-notification-wake'
             || deliveryInput.source.type === 'work-notification'))) {
-          const notice = await this.supersedeScheduledSessionFollowUp(sessionId, deliveryInput)
+          const notice = await this.followUps.supersede(sessionId, deliveryInput)
           if (notice) session.markStaleFollowUp(deliveryInput, notice)
         }
         // No await between cancelling an idle snapshot and mailbox dispatch:
@@ -2001,12 +2030,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       const completion = this.sessions[id]?.completion
       delete this.sessions[id]
       this.promptProvenance.delete(id)
-      this.scheduledWorkNotifications.delete(id)
-      this.scheduledAutomaticKickoffs.delete(id)
-      for (const [inputId, target] of this.queuedSessionFollowUps) {
-        if (target === id) this.queuedSessionFollowUps.delete(inputId)
-      }
-      this.armSessionFollowUps()
+      this.workInbox.release(id)
+      this.followUps.release(id)
       this.executionLimits.delete(id)
       if (ctx.state.mode !== 'session') {
         this.inputs.cancelSession(id)
@@ -2064,38 +2089,22 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       sess.redundantTaskNotice = input => this.redundantTaskNotice(sessionId, input)
       if (ctx.state.automaticWork) sess.onIdle = () => this.wakeAutomaticWorkKickoffs()
       else if (this.canFollowUp(ctx.state)) {
-        sess.onIdle = () => this.armSessionFollowUps()
-        sess.prepareSessionFollowUp = input => this.claimSessionFollowUp(sessionId, input)
-        sess.supersedeFollowUpForWorkNotice = input => this.supersedeScheduledSessionFollowUp(sessionId, input)
-        sess.settleFollowUpTurn = fact => this.settleSessionFollowUp(ctx.state, fact)
-        sess.isFollowUpSettled = () => {
-          const pendingQuestion = this.hasFollowUpQuestion(sessionId)
-          const allowed = ctx.state.completed === true || !!ctx.state.followUp || pendingQuestion
-          recordFollowUpDecision(ctx.state, allowed ? 'final_allowed' : 'final_blocked', pendingQuestion)
-          return allowed
-        }
+        sess.onIdle = () => this.followUps.wake()
+        sess.prepareSessionFollowUp = input => this.followUps.claim(sessionId, input)
+        sess.supersedeFollowUpForWorkNotice = input => this.followUps.supersede(sessionId, input)
+        sess.settleFollowUpTurn = fact => this.followUps.settle(ctx.state, fact)
+        sess.isFollowUpSettled = () => this.followUps.isSettled(ctx.state)
       }
       this.sessions[sessionId] = sess
       return sess
     }
   }
 
-  private sessionFollowUpsStarted = false
-  private sessionHasCronJob?: (id: string) => boolean
-  private sessionFollowUpTimer?: ReturnType<typeof setTimeout>
-  private sessionFollowUpDrain?: Promise<void>
-  private readonly sessionFollowUpInputs = new WeakSet<SessionInput>()
-  private readonly queuedSessionFollowUps = new Map<string, string>()
-
-  /** Start only after explicit recovery; never scan old conversations for missing metadata. */
-  startSessionFollowUps(hasCronJob?: (id: string) => boolean): void {
-    this.sessionHasCronJob = hasCronJob
-    this.sessionFollowUpsStarted = true
-    this.armSessionFollowUps()
-  }
-
-  /** Cron inventory/operation changes can unblock an already scheduled follow-up. */
-  wakeSessionFollowUps(): void { this.armSessionFollowUps() }
+  startSessionFollowUps(hasCronJob?: (id: string) => boolean): void { this.followUps.start(hasCronJob) }
+  wakeSessionFollowUps(): void { this.followUps.wake() }
+  followUpDiagnosis(id: string) { return this.followUps.diagnosis(id) }
+  sessionFollowUpView(id: string) { return this.followUps.view(id) }
+  cancelScheduledSessionFollowUp(id: string): Promise<void> { return this.followUps.cancel(id) }
 
   // Foreground cancellation survives Session sleep, but holds no Session or request.
   private readonly reflectionStops = new WeakMap<SessionState, AbortController>()
@@ -2146,223 +2155,17 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       && !state.channelBoundary && !state.automaticWork && !this.isManagedConversation(state.sessionId)
   }
 
-  /** Read-only export-time snapshot; no question text or request payloads. */
-  followUpDiagnosis(id: string) {
-    const state = this.getSessionState(id)
-    if (!state) return undefined
-    return {
-      schedulerStarted: this.sessionFollowUpsStarted, eligible: this.canFollowUp(state),
-      pendingInput: !!this.inputs.get(id, true), pendingYield: false,
-      pendingQuestion: this.hasFollowUpQuestion(id),
-    }
-  }
-
-  private hasFollowUpQuestion(id: string): boolean {
-    return !!this.inputs.get(id, true)
-  }
-
   private hasFollowUpAsyncWork(id: string, allowRunningProcesses = false): boolean {
     const external = allowRunningProcesses
       ? !!this.deps.hasPendingExternalExecution?.(id) || this.deps.backgroundTasks.listTasks(id)
         .some(task => task.kind !== 'process' && (task.status === 'running' || task.status === 'cancelling'))
       : this.isWaitingForExternalExecution(id)
-    if (this.sessionHasCronJob?.(id) || external || this.hasActiveCall(id) || this.ownedCreations.get(id)?.size) return true
+    if (external || this.hasActiveCall(id) || this.ownedCreations.get(id)?.size) return true
     return Object.values(this.sessionStates).some(child => {
       if (delegationOwner(child) !== id || child.mode !== 'task') return false
       if (child.task?.workflow) return !child.task.workflow.terminal || !child.task.workflow.delivered
       return !['completed', 'failed', 'cancelled'].includes(child.executionStatus ?? '') || !!child.reportTo && !child.completionReported
     })
-  }
-
-  private settleSessionFollowUp(state: SessionState, fact: SessionTurnFact): void {
-    if (!this.sessionFollowUpsStarted || this.stopped || !this.canFollowUp(state) || fact.status !== 'completed') return
-    const phase = followUpPhase(fact.source)
-    const direct = fact.source.kind === 'user' && fact.source.sender.channel === 'web'
-      && !fact.source.sender.isGroup && !fact.source.sender.channelAddress
-    const prior = state.sessionFollowUp
-    // Non-user messages do not start a self-check on their own, but an explicit
-    // replacement follow-up written in that turn is a fresh scheduling decision.
-    if (!phase && !direct && (!state.followUp || prior)) return
-    if (phase && prior?.inputId !== fact.inputId) return
-    if (state.completed || state.followUp === null) {
-      delete state.sessionFollowUp
-      return
-    }
-    if (this.hasFollowUpQuestion(state.sessionId)) {
-      if (prior) state.sessionFollowUp = { ...prior, dueAt: 0 }
-      return
-    }
-    // Existing async work already has its own continuation path. Do not invent a
-    // self-check to compete with it; keep an explicitly saved follow-up dormant.
-    if (!state.followUp && this.hasFollowUpAsyncWork(state.sessionId)) {
-      delete state.sessionFollowUp
-      return
-    }
-    state.sessionFollowUp = nextFollowUp(state, phase || state.followUp ? prior : undefined, Date.now(), crypto.randomUUID())
-    if (state.sessionFollowUp) recordFollowUpDecision(state, 'scheduled', false)
-  }
-
-  /** Only an explicit plan may inspect a still-running process. Do not use the
-   * general busy predicate here: it deliberately treats background processes as
-   * busy for recovery and automatic work admission. Calls, remote executions,
-   * child delivery, cron and questions retain their own continuation authority. */
-  private blockedSessionFollowUp(state: SessionState): boolean {
-    const id = state.sessionId
-    const session = this.sessions[id]
-    return this.preparations.has(id) || !!session && (!('quiescent' in session) || !session.quiescent)
-      || this.hasFollowUpQuestion(id) || this.hasFollowUpAsyncWork(id, state.sessionFollowUp?.phase === 'follow_up')
-  }
-
-  private runnableSessionFollowUp(state: SessionState): boolean {
-    const entry = state.sessionFollowUp
-    return !!entry?.dueAt && this.canFollowUp(state) && !this.sessionHasCronJob?.(state.sessionId) && !state.completed && !state.recovery && !state.retirement
-      && !this.deleting.has(state.sessionId) && !this.historyConflict(state.sessionId)
-      && (entry.phase === 'self_check' ? state.followUp === undefined : !!state.followUp)
-  }
-
-  private armSessionFollowUps(): void {
-    if (!this.sessionFollowUpsStarted || this.stopped || this.sessionFollowUpDrain) return
-    clearTimeout(this.sessionFollowUpTimer)
-    const now = Date.now()
-    let next = Infinity
-    for (const state of Object.values(this.sessionStates)) {
-      if (!this.runnableSessionFollowUp(state) || this.queuedSessionFollowUps.has(state.sessionFollowUp!.inputId)) continue
-      const dueAt = state.sessionFollowUp!.dueAt
-      next = Math.min(next, Math.max(dueAt, this.blockedSessionFollowUp(state) ? now + 5_000 : now))
-    }
-    if (!Number.isFinite(next)) return
-    this.sessionFollowUpTimer = setTimeout(() => {
-      this.sessionFollowUpDrain = this.drainSessionFollowUps().catch(error => console.warn(`[session-follow-up] ${errMsg(error)}`)).finally(() => {
-        this.sessionFollowUpDrain = undefined
-        this.armSessionFollowUps()
-      })
-    }, Math.min(2_147_483_647, next - now))
-    this.sessionFollowUpTimer.unref()
-  }
-
-  private async drainSessionFollowUps(): Promise<void> {
-    for (const state of Object.values(this.sessionStates)) {
-      if (this.stopped) return
-      if (!this.runnableSessionFollowUp(state) || this.blockedSessionFollowUp(state)) continue
-      const entry = state.sessionFollowUp!
-      if (this.queuedSessionFollowUps.has(entry.inputId) || entry.dueAt > Date.now()) continue
-      const expired = entry.wakes >= FOLLOW_UP_MAX_WAKES || Date.now() >= entry.startedAt + FOLLOW_UP_MAX_AGE
-      if (expired) {
-        await this.pauseSessionFollowUp(state.sessionId, entry.inputId, 'the automatic check limit was reached')
-        continue
-      }
-      const lastOptions = entry.phase === 'self_check'
-        ? await this.lastAssistantFollowUpOptions(state.sessionId)
-        : undefined
-      const input = followUpInput(entry, state.followUp, lastOptions)
-      this.sessionFollowUpInputs.add(input)
-      this.queuedSessionFollowUps.set(input.id, state.sessionId)
-      try {
-        await this.deliver(state.sessionId, input)
-      } catch (error) {
-        this.queuedSessionFollowUps.delete(input.id)
-        if (!this.stopped) await this.pauseSessionFollowUp(state.sessionId, entry.inputId, errMsg(error))
-      }
-    }
-  }
-
-  private async lastAssistantFollowUpOptions(sessionId: string): Promise<string[] | undefined> {
-    try {
-      const history = this.getActiveSession(sessionId)?.history ?? (await this.getHistory(sessionId, { shallow: true })).messages
-      for (let i = history.length - 1; i >= 0; i--) {
-        const msg = history[i]
-        if (msg?.role !== 'assistant') continue
-        const text = typeof msg.content === 'string'
-          ? msg.content
-          : Array.isArray(msg.content)
-            ? msg.content.map(part => part.type === 'text' ? part.text : '').join('\n')
-            : ''
-        return parseFollowUpOptions(text).options
-      }
-    } catch { /* History lookup is best-effort for self-check hints. */ }
-    return undefined
-  }
-
-  private async pauseSessionFollowUp(id: string, inputId: string, reason: string): Promise<void> {
-    const paused = await this.withStateCreation(id, async () => {
-      const state = this.sessionStates[id]
-      if (!state?.sessionFollowUp?.dueAt || state.sessionFollowUp.inputId !== inputId) return false
-      const entry = { ...state.sessionFollowUp, dueAt: 0 }
-      await this.store.saveState(id, { ...state, sessionFollowUp: entry })
-      state.sessionFollowUp = entry
-      recordFollowUpDecision(state, 'paused', this.hasFollowUpQuestion(id))
-      this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
-      return true
-    })
-    if (!paused || this.stopped) return
-    const reply = sessionReplyAddress(id)
-    if (reply) this.deps.bus.emit('message.outbound', { ...reply, event: 'response', done: true,
-      content: `Automatic Session follow-up paused: ${reason}. The conversation is not marked complete.` })
-  }
-
-  private async claimSessionFollowUp(id: string, input: SessionInput): Promise<boolean> {
-    try {
-      if (!this.sessionFollowUpInputs.has(input)) return false
-      return await this.withStateCreation(id, async () => {
-        const state = this.sessionStates[id]
-        if (this.stopped || !state || !this.runnableSessionFollowUp(state) || this.hasFollowUpQuestion(id)
-          || this.hasFollowUpAsyncWork(id, state.sessionFollowUp?.phase === 'follow_up') || state.sessionFollowUp?.inputId !== input.id) return false
-        this.assertFolderAccess(id)
-        this.assertHistoryWritable(id)
-        // Claim before any inference. A crash after this boundary never blindly replays the check.
-        const entry = { ...state.sessionFollowUp, dueAt: 0, wakes: state.sessionFollowUp.wakes + 1 }
-        await this.store.saveState(id, { ...state, sessionFollowUp: entry })
-        state.sessionFollowUp = entry
-        recordFollowUpDecision(state, 'claimed', false)
-        this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
-        return true
-      })
-    } catch (error) {
-      if (!this.stopped) await this.pauseSessionFollowUp(id, input.id, errMsg(error))
-      return false
-    } finally { this.queuedSessionFollowUps.delete(input.id) }
-  }
-
-  /** A real, admitted message wins over an unclaimed wake, even if its timer
-   * already queued an input. Claim uses the same lock and rechecks the ID. */
-  private supersedeScheduledSessionFollowUp(id: string, input: SessionMessageInput): Promise<SessionMessageInput | undefined> | undefined {
-    const current = this.sessionStates[id]
-    if (!current?.sessionFollowUp?.dueAt || !this.canFollowUp(current)) return undefined
-    return this.withStateCreation(id, async () => {
-      const state = this.sessionStates[id]
-      if (!state?.sessionFollowUp?.dueAt || !this.canFollowUp(state)) return undefined
-      const prior = state.followUp
-      await this.store.saveState(id, { ...state, followUp: undefined, sessionFollowUp: undefined })
-      recordFollowUpDecision(state, 'superseded', this.hasFollowUpQuestion(id))
-      delete state.followUp
-      delete state.sessionFollowUp
-      this.armSessionFollowUps()
-      this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
-      return prior ? staleFollowUpNotice(input, prior) : undefined
-    })
-  }
-
-  /** Purpose-built composer projection: never expose the internal wake receipt. */
-  sessionFollowUpView(id: string): { next: string; after: number; nextRun: string | null } | null {
-    const state = this.getSessionState(id)
-    if (!state || !this.canFollowUp(state) || state.completed || !state.followUp) return null
-    const entry = state.sessionFollowUp
-    const due = entry?.phase === 'follow_up' && entry.dueAt ? new Date(entry.dueAt) : null
-    return { ...state.followUp, nextRun: due && Number.isFinite(due.getTime()) ? due.toISOString() : null }
-  }
-
-  async cancelScheduledSessionFollowUp(id: string): Promise<void> {
-    id = this.resolveSessionIdentity(id)
-    await this.withStateCreation(id, async () => {
-      const state = this.sessionStates[id]
-      if (!state || !this.canFollowUp(state) || !state.sessionFollowUp && !state.followUp) return
-      await this.store.saveState(id, { ...state, followUp: null, sessionFollowUp: undefined })
-      recordFollowUpDecision(state, 'cancelled', this.hasFollowUpQuestion(id))
-      state.followUp = null
-      delete state.sessionFollowUp
-      this.deps.bus.emit('session.follow-up.changed', { sessionId: id })
-    })
-    this.armSessionFollowUps()
   }
 
   /** Mark interrupted histories for explicit continuation; startup never resumes them. */
@@ -3261,30 +3064,14 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     return Object.values(this.sessionStates).filter(state => state.retirement).map(state => structuredClone(state))
   }
 
-  /** Never enumerate cold states into navigation or runtime caches. */
-  async queryConversationArchives(query: { cursor?: string; limit?: number } = {}) {
-    if (!this.store.queryConversationArchives) return { items: [] }
-    return this.store.queryConversationArchives({ ...query, projectId: this.deps.projectId })
+  queryConversationArchives(query: { cursor?: string; limit?: number } = {}) {
+    return this.history.queryConversationArchives(query)
   }
 
-  async readConversationArchive(sessionId: string): Promise<SessionState | null> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    if (!await this.store.isConversationArchived?.(sessionId)) return null
-    const state = await this.readSessionState(sessionId)
-    if (!state) return null
-    await this.assertHistoricalFolderAccess(sessionId)
-    return state
-  }
+  readConversationArchive(sessionId: string) { return this.history.readConversationArchive(sessionId) }
 
-  /** Raw-record coordinates preserve exact historical references; no model-history
-   * reconstruction, tool-pair sanitization or whole-transcript materialization. */
-  async readConversationArchiveRecords(sessionId: string, segmentIndex: number, offset: number, limit: number) {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    if (!Number.isSafeInteger(segmentIndex) || segmentIndex < 0 || !Number.isSafeInteger(offset) || offset < 0
-      || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Invalid archive record range')
-    const state = await this.readConversationArchive(sessionId)
-    if (!state || segmentIndex > state.segmentIndex) return null
-    return await this.store.readArchivedLogRange?.(physicalSessionId(state, segmentIndex), offset, limit) ?? null
+  readConversationArchiveRecords(sessionId: string, segmentIndex: number, offset: number, limit: number) {
+    return this.history.readConversationArchiveRecords(sessionId, segmentIndex, offset, limit)
   }
 
   async restoreRetiredSession(sessionId: string): Promise<void> {
@@ -3323,7 +3110,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         if (state?.statePersistence) throw new Error('Fresh automation history deletion is not supported')
         if (state?.team?.active || state?.team?.queue.length) throw new Error('Finish or cancel pending team delegations before deleting this member.')
         if (Object.values(this.sessionStates).some(s => s.teamParentSessionId === id)) throw new Error('Remove the persistent team members before deleting their coordinator.')
-        for (const child of await this.historyChildren(id)) await preflight(child.sessionId)
+        for (const child of await this.catalog.historyChildren(id)) await preflight(child.sessionId)
       }
       await preflight(sessionId)
       await this._deleteSessionRecursive(sessionId, deleted)
@@ -3410,135 +3197,16 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   }
 
   /** History only: never inserts into live maps or grants execution admission. */
-  async readSessionState(sessionId: string): Promise<SessionState | null> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = this.getSessionState(sessionId) ?? await this.store.readArchivedState?.(sessionId) ?? null
-    if (state && this.deps.projectId && state.projectId !== this.deps.projectId) return null
-    return state
+  readSessionState(id: string) { return this.history.readSessionState(id) }
+  assertHistoricalFolderAccess(id: string) { return this.history.assertHistoricalFolderAccess(id) }
+  listSummaryStates() { return this.catalog.listSummaryStates() }
+  listHistoryStates(query: { jobId?: string } = {}) { return this.catalog.listHistoryStates(query) }
+  automationFeatureStates() { return this.catalog.automationFeatureStates() }
+  querySessionHistoryStates(query: import('./session-store.ts').ArchivedStateQuery = {}) {
+    return this.catalog.querySessionHistoryStates(query)
   }
-
-  private summaryArchive?: { revision: string; states: SessionState[] }
-
-  /** Read-only navigation snapshot. Never hydrates archived executions into live maps. */
-  async listSummaryStates(): Promise<SessionState[]> {
-    const revision = await this.store.archiveRevision?.()
-    let archived = revision !== undefined && this.summaryArchive?.revision === revision
-      ? this.summaryArchive.states : undefined
-    if (!archived) {
-      archived = []
-      if (this.store.queryArchivedStates) for (let offset = 0; ; offset += 1000) {
-        const page = await this.store.queryArchivedStates({ projectId: this.deps.projectId, offset, limit: 1000 })
-        archived.push(...page)
-        if (page.length < 1000) break
-      }
-      // Do not publish a cache entry if a write crossed the paged read.
-      if (revision !== undefined && revision === await this.store.archiveRevision?.()) {
-        this.summaryArchive = Buffer.byteLength(JSON.stringify(archived)) <= 16 * 1024 * 1024
-          ? { revision, states: archived } : undefined
-      }
-    }
-    const states = new Map(Object.values(this.sessionStates).map(state => [state.sessionId, state]))
-    for (const state of archived) if (!states.has(state.sessionId)) states.set(state.sessionId, state)
-    return [...states.values()]
-  }
-
-  /** Explicit history enumeration. Startup and live controllers must use listSessions. */
-  async listHistoryStates(query: { jobId?: string } = {}): Promise<SessionState[]> {
-    const states = new Map(Object.values(this.sessionStates).filter(state => !query.jobId || resolveAutomationSession(state)?.jobId === query.jobId).map(state => [state.sessionId, state]))
-    if (this.store.queryArchivedStates) for (let offset = 0; ; offset += 1000) {
-      const page = await this.store.queryArchivedStates({ ...query, projectId: this.deps.projectId, offset, limit: 1000 })
-      for (const state of page) if (!states.has(state.sessionId)) states.set(state.sessionId, state)
-      if (page.length < 1000) break
-    }
-    return [...states.values()]
-  }
-
-  async assertHistoricalFolderAccess(sessionId: string): Promise<void> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = await this.readSessionState(sessionId)
-    if (!state) throw new Error('Historical session not found')
-    const visited = new Set<string>()
-    let current: SessionState | null = state
-    while (current && !visited.has(current.sessionId)) {
-      visited.add(current.sessionId)
-      this.deps.assertSessionFolder?.(current)
-      const owner = delegationOwner(current)
-      current = owner ? await this.readSessionState(owner) : null
-    }
-  }
-
-  private async historyChildren(parentId: string, liveChildren?: SessionState[]): Promise<SessionState[]> {
-    const live = liveChildren ?? Object.values(this.sessionStates).filter(state => delegationOwner(state) === parentId)
-    const states = new Map(live.map(state => [state.sessionId, state]))
-    if (this.store.queryArchivedStates) for (let offset = 0; ; offset += 1000) {
-      const page = await this.store.queryArchivedStates({ projectId: this.deps.projectId, parentId, offset, limit: 1000 })
-      for (const state of page) if (!states.has(state.sessionId)) states.set(state.sessionId, state)
-      if (page.length < 1000) break
-    }
-    return [...states.values()]
-  }
-
-  /** One archived representative per feature; deleted jobs remain discoverable. */
-  async automationFeatureStates(): Promise<SessionState[]> {
-    return [...Object.values(this.sessionStates), ...await this.store.archiveFeatureStates?.(this.deps.projectId) ?? []]
-  }
-
-  /** Indexed archive page merged with already-live legacy/unsettled metadata. */
-  async querySessionHistoryStates(query: import('./session-store.ts').ArchivedStateQuery = {}) {
-    if (query.projectId && this.deps.projectId && query.projectId !== this.deps.projectId) throw new Error('History project mismatch')
-    const projectId = this.deps.projectId ?? query.projectId
-    const limit = query.limit ?? 100, offset = query.offset ?? 0
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000 || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid history page')
-    const live = Object.values(this.sessionStates).filter(state => (!projectId || state.projectId === projectId)
-      && (!query.jobId || resolveAutomationSession(state)?.jobId === query.jobId)
-      && (!query.parentId || delegationOwner(state) === query.parentId)
-      && (!query.executionKey || state.executionKey === query.executionKey)
-      && (!query.from || (resolveAutomationSession(state)?.startedAt ?? '') >= query.from)
-      && (!query.before || (resolveAutomationSession(state)?.startedAt ?? '') < query.before))
-    const known = new Set(live.map(state => state.sessionId))
-    const archived: SessionState[] = []
-    const selection = { ...query, projectId }
-    let duplicates = 0
-    for (const state of live) if (state.statePersistence && await this.store.readArchivedState?.(state.sessionId)) duplicates++
-    const total = live.length + (await this.store.countArchivedStates?.(selection) ?? 0) - duplicates
-    if (this.store.queryArchivedStates) for (let cursor = 0; archived.length < offset + limit;) {
-      const count = Math.min(1000, offset + limit - archived.length)
-      const page = await this.store.queryArchivedStates({ ...selection, offset: cursor, limit: count })
-      for (const state of page) if (!known.has(state.sessionId)) archived.push(state)
-      cursor += page.length
-      if (page.length < count) break
-    }
-    // SQLite uses BINARY (UTF-8 byte) ordering, not locale-dependent collation.
-    const descending = (a: string, b: string) => Buffer.compare(Buffer.from(b), Buffer.from(a))
-    const states = [...live, ...archived].sort((a, b) => descending(
-      resolveAutomationSession(a)?.startedAt ?? a.lastActivityAt ?? '',
-      resolveAutomationSession(b)?.startedAt ?? b.lastActivityAt ?? '') || descending(a.sessionId, b.sessionId))
-    return { states: states.slice(offset, offset + limit), total }
-  }
-
-  async listHistorySessions(): Promise<ReturnType<SessionManager['listSessions']>> {
-    return (await this.listHistoryStates()).filter(state => !state.retirement).map(state => this.historySessionSummary(state))
-  }
-
-  /** Project a state already read by a history consumer; avoids archive N+1 reads. */
-  historySessionSummary(state: SessionState): ReturnType<SessionManager['listSessions']>[number] {
-    return ({
-      ...(state.projectId ? { projectId: state.projectId } : {}),
-      sessionId: state.sessionId,
-      channelSource: state.channelSource,
-      topic: sessionTopic(state),
-      name: state.topic ?? state.name ?? state.generatedTitle ?? state.chatName,
-      focus: state.focus,
-      description: state.mode === 'task' || state.mode === 'call' ? state.description : undefined,
-      segmentIndex: state.segmentIndex, lastActivityAt: state.lastActivityAt,
-      finalReplyTimes: state.finalReplyTimes?.slice(),
-      folderId: state.folderId, initiativeId: state.initiativeId, automation: state.automation,
-      ...(state.automationReplyTo ? { automationReplyTo: state.automationReplyTo } : {}),
-      agentType: state.agentType, mode: state.mode, completed: state.completed, executionStatus: state.executionStatus,
-      createdBySessionId: state.createdBySessionId,
-      teamParentSessionId: state.teamParentSessionId,
-    })
-  }
+  listHistorySessions() { return this.catalog.listHistorySessions() }
+  historySessionSummary(state: SessionState) { return sessionSummary(state) }
 
   private retrySettledAutomations(after?: Promise<unknown>): void {
     if (this.stopped) return
@@ -3626,7 +3294,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     const queue = [state]
     for (let index = 0; index < queue.length; index++) {
       const parent = queue[index]!.sessionId
-      for (const child of await this.historyChildren(parent, children.get(parent) ?? [])) {
+      for (const child of await this.catalog.historyChildren(parent, children.get(parent) ?? [])) {
         if (child.projectId === state.projectId && !included.has(child.sessionId)) { included.add(child.sessionId); queue.push(child) }
       }
     }
@@ -3749,315 +3417,11 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     return { source, quote: source.quote }
   }
 
-  /** Verify the exact canonical inert target exists on disk before Work can claim it. */
-  async validateAutomaticWorkTarget(target: string): Promise<void> {
-    const state = this.sessionStates[target], durable = await this.store.getState(target)
-    if (!state || !durable || this.resolveSessionIdentity(target) !== target || durable.sessionId !== target
-      || durable.projectId !== this.deps.projectId || state.projectId !== this.deps.projectId || durable.mode !== 'session'
-      || durable.agentType !== 'general' || durable.parentSessionId || durable.parent || durable.channelBoundary
-      || durable.channelSource || durable.automation || durable.statePersistence
-      || !durable.automaticWork || durable.executionStatus !== 'pending' || durable.recovery || durable.retirement
-      || durable.folderId !== state.folderId || !isDeepStrictEqual(durable.workdir, state.workdir)
-      || !isDeepStrictEqual(durable.automaticWork, state.automaticWork) || this.isSessionBusy(target)) {
-      throw new Error('Automatic target is not a canonical, durable inert executor in this Project')
-    }
-    this.assertFolderAccess(target)
-    this.assertHistoryWritable(target)
-    if (await this.store.isConversationArchived?.(target)) throw new Error('Automatic target is archived')
-    for await (const row of this.store.readSessionLog(SessionManager.currentPhysicalId(durable), { strict: true })) {
-      if (row.role || row.sessionId !== target) throw new Error('Automatic target history is not inert')
-    }
-  }
-
-  private readonly scheduledAutomaticKickoffs = new Set<string>()
-  private kickoffWakeTimer?: ReturnType<typeof setTimeout>
-  private kickoffWakeAt = 0
-  private kickoffDrain?: Promise<void>
-  private kickoffWakeRequested = false
-  private readonly kickoffRetry = new Map<string, { attempts: number; nextAt: number }>()
-
-  /** A finite burst for transient errors; after exhaustion wait for an external wake. */
-  private deferAutomaticWorkKickoff(inputId: string): void {
-    if (this.stopped || this.alignment?.store.workKickoff(inputId)?.state !== 'pending') return
-    const attempts = (this.kickoffRetry.get(inputId)?.attempts ?? 0) + 1
-    const delay = [250, 1000, 4000, 16000][attempts - 1]
-    this.kickoffRetry.set(inputId, { attempts: Math.min(attempts, 5), nextAt: delay === undefined ? 0 : Date.now() + delay })
-    if (delay !== undefined) this.wakeAutomaticWorkKickoffs(delay)
-  }
-
-  /** A timer crosses the dispatcher's admission lock/context; do not await wake while claiming. */
-  wakeAutomaticWorkKickoffs(delay = 0): void {
-    if (this.stopped || !this.alignment || this.kickoffWakeTimer && this.kickoffWakeAt <= Date.now() + delay) return
-    clearTimeout(this.kickoffWakeTimer)
-    this.kickoffWakeAt = Date.now() + delay
-    this.kickoffWakeTimer = setTimeout(() => {
-      this.kickoffWakeTimer = undefined
-      if (this.kickoffDrain) { this.kickoffWakeRequested = true; return }
-      this.kickoffDrain = this.drainAutomaticWorkKickoffs().catch(error => {
-        console.warn(`[work-kickoffs] Drain deferred: ${errMsg(error)}`)
-      }).finally(() => {
-        this.kickoffDrain = undefined
-        if (this.kickoffWakeRequested) {
-          this.kickoffWakeRequested = false
-          this.wakeAutomaticWorkKickoffs()
-        }
-      })
-    }, delay)
-    this.kickoffWakeTimer.unref?.()
-  }
-
-  /** Reconcile the append/ack crash window before the dispatcher checks for interrupted turns. */
-  async recoverAutomaticWorkKickoffs(): Promise<void> {
-    for (const entry of this.alignment?.store.pendingWorkKickoffs() ?? []) {
-      try { await this.reconcileAutomaticWorkKickoff(entry) }
-      catch (error) { console.warn(`[work-kickoffs] Reconciliation could not finish for ${entry.target}: ${errMsg(error)}`) }
-    }
-  }
-
-  private async drainAutomaticWorkKickoffs(): Promise<void> {
-    if (this.stopped || !this.alignment || !this.automaticWorkAdmission) return
-    const pending = this.alignment.store.pendingWorkKickoffs()
-    const ids = new Set(pending.map(entry => entry.input.id))
-    for (const id of this.kickoffRetry.keys()) if (!ids.has(id)) this.kickoffRetry.delete(id)
-    for (const entry of pending) {
-      if (this.stopped) return
-      const delay = (this.kickoffRetry.get(entry.input.id)?.nextAt ?? 0) - Date.now()
-      if (delay > 0) { this.wakeAutomaticWorkKickoffs(delay); continue }
-      if (this.scheduledAutomaticKickoffs.has(entry.target) || this.isSessionBusy(entry.target)) continue
-      this.scheduledAutomaticKickoffs.add(entry.target)
-      let queued = false
-      try {
-        if (await this.reconcileAutomaticWorkKickoff(entry, undefined, true)) continue
-        this.assertKickoffAvailable(entry)
-        const input = Object.freeze({ ...entry.input, source: Object.freeze(entry.input.source) })
-        const receipt = await this.automaticWorkAdmission(entry.target, input,
-          (check, verify) => this.deliverOwned(entry.target, input, undefined, check, entry, verify))
-        queued = receipt.status === 'accepted' && receipt.disposition !== 'filtered'
-      } catch (error) {
-        console.warn(`[work-kickoffs] Admission deferred for ${entry.target}: ${errMsg(error)}`)
-      } finally {
-        if (!queued) {
-          this.scheduledAutomaticKickoffs.delete(entry.target)
-          this.deferAutomaticWorkKickoff(entry.input.id)
-        }
-      }
-    }
-  }
-
-  private assertKickoffAvailable(entry: WorkKickoff, phase: 'pending' | 'recorded' = 'pending'): void {
-    const state = this.sessionStates[entry.target], work = this.alignment?.get(entry.key)
-    if (this.stopped || !state || this.resolveSessionIdentity(entry.target) !== entry.target || state.projectId !== this.deps.projectId
-      || state.mode !== 'session' || state.agentType !== 'general' || state.parentSessionId || state.parent || state.channelBoundary
-      || state.channelSource || state.automation || state.statePersistence
-      || state.automaticWork?.key !== entry.key || state.retirement || state.recovery
-      || this.inputs.get(entry.target) || this.hasActiveCall(entry.target)
-      || this.isWaitingForExternalExecution(entry.target) || !work || work.assignee !== entry.target
-      || work.assignmentRevision !== entry.revision || work.automaticExecution?.inputId !== entry.input.id
-      || ['done', 'cancelled'].includes(work.status) || this.alignment?.store.workKickoff(entry.input.id)?.state !== phase) {
-      throw new Error('Kickoff target or assignment is unavailable, waiting, or changed')
-    }
-    this.assertFolderAccess(entry.target)
-    this.assertHistoryWritable(entry.target)
-  }
-
-  private async reconcileAutomaticWorkKickoff(entry: WorkKickoffReceipt, actualPhysicalId?: string, recoverInterrupted = false): Promise<boolean> {
-    const state = this.sessionStates[entry.target]
-    let found: string | undefined
-    try {
-      if (!state || this.resolveSessionIdentity(entry.target) !== entry.target || state.sessionId !== entry.target
-        || state.projectId !== this.deps.projectId || state.retirement || state.mode !== 'session' || state.automaticWork?.key !== entry.key) {
-        throw new Error('Canonical Project executor is missing or changed; verify the saved Session state')
-      }
-      const current = actualPhysicalId ?? SessionManager.currentPhysicalId(state)
-      for (const id of new Set([entry.physicalId ?? current, current])) {
-        for await (const row of this.store.readSessionLog(id, { strict: true })) {
-          if (row.work_kickoff === undefined) continue
-          const stamp = row.work_kickoff as WorkKickoffStamp | null
-          if (found || !stamp || stamp.id !== entry.input.id || stamp.target !== entry.target || stamp.key !== entry.key || stamp.revision !== entry.revision
-            || row.role !== 'user' || row.timestamp !== entry.input.timestamp || !Array.isArray(row.content)
-            || row.content.length !== 2 || row.content[1]?.type !== 'text' || row.content[1]?.text !== entry.input.content) {
-            throw new Error('Ambiguous automatic kickoff history; no replay')
-          }
-          found = id
-        }
-      }
-    } catch (error) {
-      if (this.stopped) return true
-      const code = (error as NodeJS.ErrnoException | undefined)?.code
-      if (code && ['EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'EINTR'].includes(code)) throw error
-      const reason = `Automatic kickoff ${entry.input.id} requires inspection: ${errMsg(error)}. Accepted input is retained; inspect the target and stamped physical history. Do not retry or resume this assignment; release/reassign only after reconciling possible effects.`
-      this.alignment!.store.inspectWorkKickoff(entry.input.id, reason)
-      await this.automaticKickoffReconciled?.(entry, reason)
-      return true
-    }
-    if (!found) return false
-    if (recoverInterrupted && !this.sessions[entry.target]) await prepareSessionRecovery(this.store, state!)
-    this.alignment!.store.recordWorkKickoff(entry.input.id, found)
-    if (recoverInterrupted) await this.automaticKickoffReconciled?.(entry)
-    return true
-  }
-
-  private attachAutomaticWorkKickoff(session: Session, input: SessionInput, entry: WorkKickoffReceipt,
-    check?: () => void, verify?: (signal: AbortSignal) => Promise<void>): void {
-    const store = this.alignment!.store
-    let appendedPhysicalId: string | undefined
-    session.attachAutomaticKickoff(input, {
-      append: async (physicalId, message, signal) => {
-        const latest = store.workKickoff(entry.input.id)
-        if (!latest || latest.state !== 'pending') return false
-        if (await this.reconcileAutomaticWorkKickoff(latest, physicalId)) return false
-        if (!verify) throw new Error('Automatic kickoff isolation verifier is unavailable')
-        await verify(signal)
-        signal.throwIfAborted()
-        this.assertKickoffAvailable(latest)
-        check?.()
-        store.stampWorkKickoff(input.id, physicalId, latest.physicalId)
-        const stamp = { id: input.id, key: entry.key, target: entry.target, revision: entry.revision }
-        await this.store.appendMessages(physicalId, [{ ...message, timestamp: latest.input.timestamp, work_kickoff: stamp }])
-        this.assertKickoffAvailable(entry)
-        appendedPhysicalId = physicalId
-        return true
-      },
-      settle: () => {
-        if (!appendedPhysicalId) throw new Error('Automatic kickoff append was not confirmed')
-        this.assertKickoffAvailable(entry)
-        store.recordWorkKickoff(input.id, appendedPhysicalId)
-      },
-      verifyBeforeInference: async signal => {
-        if (!verify) throw new Error('Automatic kickoff isolation verifier is unavailable')
-        await verify(signal)
-      },
-      beforeInference: () => {
-        this.assertKickoffAvailable(entry, 'recorded')
-        check?.()
-        store.beginWorkKickoff(entry)
-      },
-      finished: () => {
-        this.scheduledAutomaticKickoffs.delete(entry.target)
-        this.deferAutomaticWorkKickoff(entry.input.id)
-        // Retry ordinary notices deferred by automatic admission, never as kickoff input.
-        if (appendedPhysicalId) void this.recoverWorkNotifications().catch(error => console.warn(`[work-notifications] Recovery deferred: ${errMsg(error)}`))
-      },
-    })
-  }
-
-  private readonly scheduledWorkNotifications = new Map<string, string>()
-
-  private workNotificationRecipient(target: string): SessionState | undefined {
-    const state = this.getSessionState(target)
-    if (state?.sessionId === target && state.projectId === this.deps.projectId
-      && (state.mode ?? 'session') === 'session' && !state.retirement && !state.recovery) return state
-  }
-
-  /** Recover durable routing facts, also used after each mutation. One marker per recipient. */
-  async recoverWorkNotifications(): Promise<void> {
-    if (!this.alignment || this.stopped) return
-    const pending = this.alignment.store.pendingWorkNotifications()
-    for (const target of new Set(pending.map(notice => notice.target))) {
-      const state = this.workNotificationRecipient(target)
-      // Do not bypass automatic admission or revive temporary/retired sessions.
-      if (!state || this.scheduledWorkNotifications.has(target)) continue
-      if (!state.lastActivityAt && state.topicRequestHash && state.executionStatus === 'pending') continue
-      const id = `work-wake:${target}:${crypto.randomUUID()}`
-      this.scheduledWorkNotifications.set(target, id)
-      try {
-        const receipt = await this.deliver(target, {
-          kind: 'message', id, timestamp: new Date().toISOString(), policy: 'next-step',
-          source: { kind: 'event', eventId: target, type: 'work-notification-wake', source: 'work-notebook' }, content: '',
-        })
-        if (receipt.status !== 'accepted' || receipt.disposition === 'filtered') this.releaseWorkNotification(target, id)
-      } catch (error) {
-        this.releaseWorkNotification(target, id)
-        // Facts remain pending, including when a coordinator has no usable runtime/folder.
-        console.warn(`[work-notifications] Admission deferred for ${target}: ${errMsg(error)}`)
-      }
-    }
-  }
-
-  private releaseWorkNotification(target: string, id: string): boolean {
-    if (this.scheduledWorkNotifications.get(target) !== id) return false
-    return this.scheduledWorkNotifications.delete(target)
-  }
-
-  private configureWorkNotifications(session: Session, target: string): void {
-    const wake = () => {
-      void this.recoverWorkNotifications().catch(error => console.warn(`[work-notifications] Recovery deferred: ${errMsg(error)}`))
-    }
-    session.prepareWorkNotification = async marker => {
-      if (this.scheduledWorkNotifications.get(target) !== marker.id) return null
-      let prepared = false
-      try {
-        const store = this.alignment?.store
-        const state = this.workNotificationRecipient(target)
-        const pending = store?.pendingWorkNotifications(target)
-        if (!store || !state || !pending?.length) return null
-        // A crash between history append and receipt settlement must not duplicate a handoff.
-        const recorded = new Set<string>()
-        const physicalId = SessionManager.currentPhysicalId(state)
-        const physicalIds = new Set([physicalId, ...pending.flatMap(notice => notice.deliveryPhysicalIds ?? [])])
-        for (const stampedId of physicalIds) for await (const row of this.store.readSessionLog(stampedId)) {
-          if (row.role !== 'user' || row.name !== '__work_notification__' || !Array.isArray(row.content)) continue
-          const first = row.content[0] as { type?: string; text?: string } | undefined
-          if (first?.type !== 'text' || !first.text?.startsWith('<event type="work-notification" source="work-notebook"')) continue
-          const text = JSON.stringify(row.content)
-          // New comment receipts are read only from the host event tag, never its prose.
-          const stampedIds = new Set(/ workNotificationIds="([^"]*)"/.exec(first.text)?.[1]?.split(','))
-          for (const notice of pending) {
-            if (isWorkNoteNotification(notice) ? stampedIds.has(notice.id) : text.includes(`[work-notification:${notice.id}]`)) recorded.add(notice.id)
-          }
-        }
-        const current = this.workNotificationRecipient(target)
-        if (this.scheduledWorkNotifications.get(target) !== marker.id || !current
-          || SessionManager.currentPhysicalId(current) !== physicalId) return null
-        const { notices, records } = store.prepareWorkNotificationDelivery(target, pending.map(notice => notice.id), recorded)
-        if (!notices.length) {
-          if (this.releaseWorkNotification(target, marker.id) && store.pendingWorkNotifications(target).length) wake()
-          return null
-        }
-        const content = workNotificationContent(notices, records)
-        prepared = true
-        return { ...marker, source: { kind: 'event', eventId: marker.id, type: 'work-notification', source: 'work-notebook',
-          senderName: '__work_notification__', attributes: { workNotificationIds: notices.map(notice => notice.id) } }, content }
-      } finally {
-        if (!prepared) this.releaseWorkNotification(target, marker.id)
-      }
-    }
-    session.revalidateWorkNotification = (input, physicalId) => {
-      if (input.source.kind !== 'event') return null
-      const store = this.alignment?.store
-      const ids = input.source.attributes?.workNotificationIds
-      if (!store || !this.workNotificationRecipient(target) || this.scheduledWorkNotifications.get(target) !== input.id
-        || !Array.isArray(ids) || !ids.every(id => typeof id === 'string')) return null
-      const { notices, records } = store.prepareWorkNotificationDelivery(target, ids, new Set(), physicalId)
-      if (notices.length) return { ...input, content: workNotificationContent(notices, records),
-        source: { ...input.source, attributes: { workNotificationIds: notices.map(notice => notice.id) } } }
-      if (this.releaseWorkNotification(target, input.id) && store.pendingWorkNotifications(target).length) wake()
-      return null
-    }
-    session.workNotificationFinished = input => {
-      if (input.source.kind === 'event' && input.source.type === 'work-notification') this.releaseWorkNotification(target, input.id)
-    }
-    session.inputPersisted = input => {
-      if (input.source.kind !== 'event' || input.source.type !== 'work-notification') return
-      const ids = input.source.attributes?.workNotificationIds
-      if (Array.isArray(ids) && ids.every(id => typeof id === 'string')) this.alignment?.store.settleWorkNotifications(ids)
-      if (this.releaseWorkNotification(target, input.id)
-        && this.alignment?.store.pendingWorkNotifications(target).some(notice => !Array.isArray(ids) || !ids.includes(notice.id))) wake()
-    }
-  }
-
-  async notifyWorkChange(record: WorkRecord, previous?: WorkRecord): Promise<void> {
-    if (!this.alignment) throw new Error('Work alignment is not configured.')
-    this.wakeAutomaticWorkKickoffs()
-    for (const sessionId of Object.keys(this.sessionStates)) {
-      const input = this.inputs.get(sessionId, true)
-      if (input?.workContext && !this.alignment.currentContext(input.workContext)) {
-        await this.inputs.invalidatePending(sessionId, input.id, `The goal path changed at ${record.title}. Re-evaluate the missing information in its new context.`)
-      }
-    }
-    await this.recoverWorkNotifications()
-
-  }
+  validateAutomaticWorkTarget(target: string) { return this.workInbox.validateAutomaticWorkTarget(target) }
+  wakeAutomaticWorkKickoffs(delay = 0): void { this.workInbox.wakeAutomaticWorkKickoffs(delay) }
+  recoverAutomaticWorkKickoffs() { return this.workInbox.recoverAutomaticWorkKickoffs() }
+  recoverWorkNotifications() { return this.workInbox.recoverWorkNotifications() }
+  notifyWorkChange(record: WorkRecord, previous?: WorkRecord) { return this.workInbox.notifyWorkChange(record, previous) }
 
   /** Start a fresh context without summarizing, deleting history, or changing identity. */
   clearSessionContext(sessionId: string): Promise<'cleared' | 'busy' | 'unsupported'> {
@@ -4153,7 +3517,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         const inference = resolveInferenceSettings(
           llm, policy?.agent ?? (personal ? this.deps.agentTypes.resolve(personal.agent) : undefined), state.config,
         )
-        this.configureWorkNotifications(session, sessionId)
+        this.workInbox.configureWorkNotifications(session, sessionId)
         session.dispatch(input, inference)
         queued = true
         return 'queued'
@@ -4200,35 +3564,11 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     return this.store.readFirstRecord(physicalId)
   }
 
-  listSessions(options?: { activityCandidates?: boolean }): Array<
-    Pick<SessionState, 'channelSource' | 'projectId' | 'sessionId' | 'name' | 'topic' | 'focus' | 'description' | 'segmentIndex' | 'lastActivityAt' | 'finalReplyTimes' | 'folderId' | 'sessionKind' | 'createdBySessionId' | 'teamParentSessionId'
-      | 'initiativeId' | 'automation' | 'automationReplyTo' | 'agentType' | 'mode' | 'completed' | 'executionStatus'>
-  > {
+  listSessions(options?: { activityCandidates?: boolean }): SessionSummary[] {
     // All other sessions produce the omitted, inactive default in a sparse
     // stages snapshot. Do not project their metadata or copy reply arrays.
     return Object.values(this.sessionStates).filter(s => !s.retirement && (!options?.activityCandidates
-      || s.recovery || this.getActiveSession(s.sessionId) || this.isWaitingForCall(s.sessionId) || this.inputs.get(s.sessionId))).map((s) => ({
-      ...(s.projectId ? { projectId: s.projectId } : {}),
-      sessionId: s.sessionId,
-      channelSource: s.channelSource,
-      topic: sessionTopic(s),
-      name: s.topic ?? s.name ?? s.generatedTitle ?? s.chatName,
-      focus: s.focus,
-      description: s.mode === 'task' || s.mode === 'call' ? s.description : undefined,
-      segmentIndex: s.segmentIndex,
-      lastActivityAt: s.lastActivityAt,
-      finalReplyTimes: s.finalReplyTimes?.slice(),
-      folderId: s.folderId,
-      initiativeId: s.initiativeId,
-      automation: s.automation,
-      ...(s.automationReplyTo ? { automationReplyTo: s.automationReplyTo } : {}),
-      agentType: s.agentType,
-      mode: s.mode,
-      completed: s.completed,
-      executionStatus: s.executionStatus,
-      createdBySessionId: s.createdBySessionId,
-      teamParentSessionId: s.teamParentSessionId,
-    }))
+      || s.recovery || this.getActiveSession(s.sessionId) || this.isWaitingForCall(s.sessionId) || this.inputs.get(s.sessionId))).map(sessionSummary)
   }
 
   /** Bounded presentation evidence with exact own-log provenance; no model/history fork replay. */
@@ -4299,41 +3639,15 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       if (state && state.projectId === this.deps.projectId && !selected.has(id)) { states.push(state); selected.add(id) }
     }
     if (includeDescendants) for (let index = 0; index < states.length; index++) {
-      for (const child of await this.historyChildren(states[index]!.sessionId)) {
+      for (const child of await this.catalog.historyChildren(states[index]!.sessionId)) {
         if (child.projectId === this.deps.projectId && !selected.has(child.sessionId)) { states.push(child); selected.add(child.sessionId) }
       }
     }
     return readAutomationUsage(this.store, states, from, asOf, signal)
   }
 
-  /** Get the first user message content for a session (used as title). */
-  async getFirstUserMessage(sessionId: string, knownState?: SessionState): Promise<string | null> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = knownState ?? await this.readSessionState(sessionId)
-    if (!state) return null
-    const physicalId = physicalSessionId(state, 0)
-    for await (const parsed of this.store.readSessionLog(physicalId)) {
-      if (parsed.role === 'user' && parsed.name !== '__compaction_summary__' && !isRuntimeContextEvent({
-        role: 'user',
-        name: typeof parsed.name === 'string' ? parsed.name : undefined,
-        content: Array.isArray(parsed.content) ? parsed.content : [],
-      })) {
-        const content = parsed.content
-        if (typeof content === 'string') {
-          const text = stripMetaTag(content)
-          return text || null
-        }
-        if (Array.isArray(content)) {
-          for (const p of content as Array<{ type: string; text?: string }>) {
-            if (p.type !== 'text' || !p.text) continue
-            const text = stripMetaTag(p.text)
-            if (text) return text
-          }
-        }
-        return null
-      }
-    }
-    return null
+  getFirstUserMessage(sessionId: string, knownState?: SessionState) {
+    return this.history.getFirstUserMessage(sessionId, knownState)
   }
 
   listActiveSessions(): Array<{ sessionId: string; lastActivityAt?: string }> {
@@ -4364,109 +3678,10 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     return 'unknown'
   }
 
-  /** Last persisted execution receipt, shared by the JSONL and SQLite stores. */
-  @Span('session.getExecutionResult')
-  async getExecutionResult(sessionId: string): Promise<SessionTurnFact | undefined> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = await this.readSessionState(sessionId)
-    if (!state) return undefined
-    let result: SessionTurnFact | undefined
-    for await (const record of this.store.readSessionLog(SessionManager.currentPhysicalId(state))) {
-      if (record.execution_receipt) result = record.execution_receipt as SessionTurnFact
-    }
-    return result
-  }
+  getExecutionResult(sessionId: string) { return this.history.getExecutionResult(sessionId) }
 
-  /**
-   * Get conversation history for a session.
-   *
-   * Covers logical sessions (full handoff chain), physical segments,
-   * shallow (current segment only), and pagination — all via options.
-   */
-  @Span('session.getHistory')
-  async getHistory(
-    sessionId: string,
-    query?: HistoryQuery,
-    log?: ConversationLogRead,
-  ): Promise<HistoryResult> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    trace.getActiveSpan()?.setAttributes({ sessionId })
-
-    let { physicalId, offset, pageSize, maxMessages = MAX_HISTORY, shallow, executionOnly = false } =
-      query ?? {}
-    let messages: ChatMessage[]
-    if (physicalId) physicalId = this.resolveSessionIdentity(physicalId)
-
-    if (physicalId && this.deps.projectId) {
-      const supplied = await this.readSessionState(sessionId)
-      const first = supplied ? undefined : await this.store.readFirstRecord(physicalId)
-      let owner = supplied ?? (typeof first?.sessionId === 'string' ? await this.readSessionState(first.sessionId) : null)
-      if (!owner) owner = (await this.listHistoryStates()).find(state =>
-        Array.from({ length: state.segmentIndex + 1 }, (_, index) => physicalSessionId(state, index)).includes(physicalId)) ?? null
-      if (!owner || !Array.from({ length: owner.segmentIndex + 1 }, (_, index) => physicalSessionId(owner, index)).includes(physicalId)) {
-        throw new Error('Physical history does not belong to this Project session')
-      }
-    }
-    if (physicalId) {
-      // Physical segment — parse that single segment, no chain traversal
-      const raw = await this.parseSessionLog(physicalId, undefined, undefined, executionOnly, log)
-      messages = sanitizeToolPairs(raw)
-    } else if (shallow) {
-      // Shallow — current physical segment only (no parent/fork chain)
-      const state = await this.readSessionState(sessionId)
-      if (!state) return { messages: [], total: 0 }
-      const raw = await this.parseSessionLog(
-        SessionManager.currentPhysicalId(state), undefined, undefined, executionOnly, log,
-      )
-      messages = sanitizeToolPairs(raw)
-    } else if (sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)) {
-      // Channel receipt history is one durable conversation across context
-      // epochs. Never replace it with an active model's admitted-only buffer.
-      const state = await this.readSessionState(sessionId)
-      if (!state) return {messages: [], total: 0}
-      if (executionOnly && state.channelSource && state.channelSource.kind !== 'direct') {
-        const inbox = new GroupInbox(MAX_HISTORY)
-        await inbox.restorePrevious(this.store, state)
-        const raw = await this.parseSessionLog(physicalSessionId(state), undefined, undefined, true, log, inbox)
-        messages = sanitizeToolPairs([...raw, ...inbox.before()])
-      } else {
-        messages = []
-        const visibleIds = executionOnly ? undefined : new Set<string>()
-        for (let segment = 0; segment <= state.segmentIndex; segment++) {
-          messages.push(...sanitizeToolPairs(await this.parseSessionLog(physicalSessionId(state, segment), undefined, undefined, executionOnly, log, undefined, visibleIds)))
-        }
-      }
-    } else {
-      // Full logical chain (with active session fast path)
-      const sess = this.getActiveSession(sessionId)
-      if (sess) {
-        messages = sess.history
-      } else {
-        const state = await this.readSessionState(sessionId)
-        if (!state) return { messages: [], total: 0 }
-        const forkInfo = state.segmentIndex === 0 && state.parent?.physicalId && state.parent.index
-          ? {
-            parentPhysicalId: state.parent.physicalId,
-            forkAt: state.parent.index,
-          }
-          : undefined
-        const raw = await this.parseSessionLog(
-          SessionManager.currentPhysicalId(state),
-          undefined,
-          forkInfo, false, log,
-        )
-        messages = sanitizeToolPairs(raw)
-      }
-    }
-
-    messages = reconcileResponseContinuity(messages).messages
-    if (!physicalId && !shallow) messages = truncatePreservingToolPairs(messages, maxMessages)
-    const total = messages.length
-    if (offset != null && pageSize != null) {
-      const start = offset < 0 ? Math.max(0, total + offset) : offset
-      return { messages: messages.slice(start, start + pageSize), total }
-    }
-    return { messages, total }
+  getHistory(sessionId: string, query?: HistoryQuery, log?: ConversationLogRead): Promise<HistoryResult> {
+    return this.history.getHistory(sessionId, query, log)
   }
 
   /** Return tool metadata (name, description, parameters) for a session. */
@@ -4805,19 +4020,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     })
   }
 
-  /** Receipts belong to this segment, not inherited/forked model history. */
-  async getCommandResults(sessionId: string, physicalId?: string, log?: ConversationLogRead): Promise<CommandReceipt[]> {
-    sessionId = this.resolveSessionIdentity(sessionId)
-    const state = await this.readSessionState(sessionId)
-    const id = physicalId ?? (state ? SessionManager.currentPhysicalId(state) : undefined)
-    if (!id) return []
-    // Active chats use in-memory history, so they still need one durable scan.
-    if (log?.physicalId !== id) log = new ConversationLogRead(id)
-    if (!log.complete) {
-      for await (const record of this.store.readSessionLog(id)) log.observe(record, MAX_HISTORY)
-      log.complete = true
-    }
-    return log.results()
+  getCommandResults(sessionId: string, physicalId?: string, log?: ConversationLogRead) {
+    return this.history.getCommandResults(sessionId, physicalId, log)
   }
 
   private async ensureSessionDataDirectory(state: SessionState): Promise<void> {
@@ -4932,20 +4136,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     // Owner Web sessions have no fork. Preserve the physical offset when the
     // live model window drops older messages (including split tool pairs).
     const trackOffset = !continuing && this.deps.reflection && this.canReflect(state)
-    const groupInbox = state.channelSource && state.channelSource.kind !== 'direct' ? new GroupInbox(MAX_HISTORY) : undefined
-    if (groupInbox) await groupInbox.restorePrevious(this.store, state)
-    const loaded = sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)
-      ? await this.parseSessionLog(SessionManager.currentPhysicalId(state), undefined, undefined, true, undefined, groupInbox)
-      : continuing
-      ? await this.parseSessionLog(
-        SessionManager.currentPhysicalId(state),
-        undefined,
-        state.segmentIndex === 0 && state.parent?.physicalId && state.parent.index != null
-          ? { parentPhysicalId: state.parent.physicalId, forkAt: state.parent.index }
-          : undefined,
-      )
-      : (await this.getHistory(sessionId, trackOffset || state.channelBoundary || state.serviceGeneration ? { shallow: true } : undefined)).messages
-    const history = trackOffset || groupInbox ? truncatePreservingToolPairs(loaded, MAX_HISTORY) : loaded
+    const { loaded, history, groupInbox } = await this.history.forActivation(sessionId, state, continuing, !!trackOffset)
 
     const sessionTools = conversationPolicy
       ? this.calls.get(sessionId)?.tools ?? this.deps.conversationPolicies!.tools(conversationPolicy, sessionId, state)
@@ -5045,124 +4236,5 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       personalGuard: personal?.assertCurrent,
       groupInbox,
     }
-  }
-
-  /**
-   * Parse raw session log records into ChatMessages.
-   *
-   * When `forkInfo` is provided (from SessionState.parent), the method
-   * recursively reads the parent session log up to the fork index and
-   * prepends those messages — giving the forked session full inherited
-   * context without duplicating it in storage.
-   *
-   * @param maxRecords  Optional upper-bound on raw records to read from this
-   *                    session log (used internally during recursive parent reads).
-   * @param forkInfo    Fork metadata from SessionState.parent. When provided,
-   *                    parent context is prepended to this session's messages.
-   */
-  private async parseSessionLog(
-    physicalSessionId: string,
-    maxRecords?: number,
-    forkInfo?: { parentPhysicalId: string; forkAt: number },
-    executionOnly = false,
-    log?: ConversationLogRead,
-    groupInbox?: GroupInbox,
-    visibleIds?: Set<string>,
-  ): Promise<ChatMessage[]> {
-    physicalSessionId = this.resolveSessionIdentity(physicalSessionId)
-    const messages: ChatMessage[] = []
-    let recordIndex = 0
-    if (maxRecords !== undefined || log?.physicalId !== physicalSessionId) log = undefined
-
-    for await (const parsed of this.store.readSessionLog(physicalSessionId)) {
-      log?.observe(parsed, MAX_HISTORY)
-      // Display-only receipts must not shift existing model-history fork offsets.
-      if (parsed.event === 'command_result' || Object.hasOwn(parsed, 'input_request') || Object.hasOwn(parsed, 'yield_decision') || Object.hasOwn(parsed, 'yield_review')
-        || Object.hasOwn(parsed, 'yield_invalidation') || Object.hasOwn(parsed, 'decision_input')) continue
-      if (maxRecords != null && recordIndex >= maxRecords) break
-      recordIndex++
-
-      try {
-        if (!executionOnly && isDisplayDuplicate(parsed)) continue
-        const receiptId = parsed.channel_input_id
-        if (visibleIds && typeof receiptId === 'string') {
-          // Old silent archives could duplicate an earlier segment's receipt.
-          if (visibleIds.has(receiptId)) continue
-          visibleIds.add(receiptId)
-        }
-        if (groupInbox && (typeof receiptId === 'string' || parsed.channel_input_admitted)) {
-          messages.push(...groupInbox.replay(parsed, false, messages))
-          continue
-        }
-        if (executionOnly && (parsed.channel_receipt === true || typeof receiptId === 'string')) continue
-        if (executionOnly && parsed.channel_input_admitted && typeof parsed.channel_input_admitted === 'object') {
-          const admitted = parsed.channel_input_admitted as { message?: ChatMessage }
-          if (admitted.message?.role === 'user') messages.push(admitted.message)
-          continue
-        }
-        const isMessage = typeof parsed.role === 'string'
-        // Detect init context: summary_context on a start event (compacted session)
-        const isSessionInit = typeof parsed.summary_context === 'string' &&
-          typeof parsed.next_session_id !== 'string'
-
-        if (isSessionInit) {
-          messages.push({
-            role: 'user',
-            content: String(parsed.summary_context ?? ''),
-            name: '__compaction_summary__',
-          })
-          continue
-        }
-
-        if (isMessage) {
-          const event = parsed as unknown as ChatMessage
-          const msg: ChatMessage = {
-            role: event.role,
-            content: event.content,
-            reasoning_content: event.reasoning_content,
-            reasoning_text: event.reasoning_text,
-            provider_state: event.role === 'assistant'
-              ? event.provider_state
-              : undefined,
-            ...(event.role === 'assistant' && event.name === 'native-video' && event.video_round ? { video_round: event.video_round } : {}),
-            ...((event.role === 'user' || event.role === 'tool' && event.name === 'read') && Array.isArray(event.video_sources)
-              ? { video_sources: event.video_sources } : {}),
-            responseContext: event.role === 'assistant' ? parseResponseContext(parsed.responseContext) : undefined,
-            tool_calls: event.tool_calls as ChatMessage['tool_calls'],
-            tool_call_id: event.tool_call_id,
-            name: event.name,
-          }
-          if (event.role === 'assistant' && (parsed as any).usage) {
-            msg.usage = (parsed as any).usage
-          }
-          if ((parsed as any).timestamp) {
-            msg.timestamp = (parsed as any).timestamp
-          }
-          messages.push(msg)
-          continue
-        }
-      } catch { /* skip malformed */ }
-    }
-
-    if (log) log.complete = true
-
-    // Fork: recursively load ancestor context up to the fork point
-    if (forkInfo) {
-      try {
-        const parentLimit = forkInfo.forkAt != null
-          ? forkInfo.forkAt + 1
-          : undefined
-        const parentMessages = await this.parseSessionLog(
-          forkInfo.parentPhysicalId,
-          parentLimit,
-        )
-        // Apply the fork offset to raw history first; never rewrite the parent.
-        return [...parentMessages.filter(message => !isSessionLocalSnapshot(message)), ...messages]
-      } catch {
-        // Parent session may have been deleted — continue with local messages only
-      }
-    }
-
-    return messages
   }
 }

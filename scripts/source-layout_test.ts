@@ -45,6 +45,7 @@ test('forbidden imports report both ends of the offending edge', () => {
     ['src/tools/tool.ts', new Set(['src/agent/app.ts', 'electron', 'vue', 'app/src/ui.ts'])],
     ['src/runtime/main/host.ts', new Set(['src/index.ts'])],
     ['src/bots/input.ts', new Set(['src/runtime/main/host.ts'])],
+    ['src/sessions/session-history.ts', new Set(['src/sessions/session-manager.ts'])],
   ])
   const runtime = new Map([
     ['src/sessions/ports.ts', new Set(['src/tools/tool.ts'])],
