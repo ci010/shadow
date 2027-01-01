@@ -78,6 +78,18 @@ median/P95 latency and per-route call counts. Expect two `getSessionState` reads
 zero BOT listener or deployment enumerations. The test guards these counts. This
 measures Web routing through the selected handler, not BOT input latency, startup,
 persistence, provider calls or end-to-end chat latency.
+Two more local benchmarks use disposable, synthetic disk-backed fixtures:
+
+- `pnpm bench:bot-routing` measures normalized QQ Service input through the
+  selected BOT handler, with 1, 5 and 10 deployed BOTs and 100 bindings each.
+  `readsPerRoute` counts full package reads, not metadata checks. Expect one
+  per package at selection and one at handler admission. It excludes transport,
+  inference, entry modules and Session persistence.
+- `pnpm bench:sqlite` streams 200 and 10,000 records, looks up the latest
+  sequence 1,000 times, appends batches of 1, 20 and 100 messages (short and
+  roughly 1 KiB rows), and loads 5,000 session states through `SqliteSessionStore`.
+  It uses a new database, not the configured Project or existing chat history.
+
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
 
 Local admin sessions can request either tray action through an on-demand dynamic tool:

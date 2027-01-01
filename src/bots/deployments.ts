@@ -8,6 +8,7 @@ export interface BotSource { folderId: string; directory: string }
 /** revision is the SHA-256 source identity, not a Git commit. gitCommit is local history only.
  * generation identifies a committed activation, so restoring the same source hash cannot revive an old context. */
 export interface BotDeployment { generation?: string; id: string; revision: string; previous?: string; source: BotSource; mode: 'git' | 'bounded'; gitCommit?: string }
+export interface BotDeploymentSnapshot { deployment: BotDeployment; files: Record<string, string> }
 export interface FrozenBotSource { revision: string; files: Record<string, string> }
 export type GitRunner = (args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv; input?: string }) => Promise<string>;
 export interface BotDeploymentsOptions { directory: string; projectId: string; runGit?: GitRunner; validate?: (files: Readonly<Record<string, string>>) => void | Promise<void> }
@@ -146,13 +147,13 @@ export class BotDeployments {
     if (exists(path.join(bot, '.lock'))) throw new Error('Deployment interrupted or busy: explicit operator recovery required');
     throw new Error('Interrupted promotion requires operator recovery');
   }
-  read(id: string): { deployment: BotDeployment; files: Record<string, string> } | undefined {
+  read(id: string): BotDeploymentSnapshot | undefined {
     const bot = this.bot(id); this.recover(bot);
     if (exists(bot)) this.checkOwner(bot, id);
     if (!exists(path.join(bot, 'current'))) return undefined;
     return this.readSlot(bot, 'current');
   }
-  private readSlot(bot: string, slot: string): { deployment: BotDeployment; files: Record<string, string> } {
+  private readSlot(bot: string, slot: string): BotDeploymentSnapshot {
     const target = path.join(bot, slot);
     noLinks(target);
     const deployment = (readJson(path.join(bot, 'active.json')) as Record<string, BotDeployment>)[slot];
@@ -167,13 +168,47 @@ export class BotDeployments {
     identifier(deployment.id);
     if (this.bot(deployment.id) !== bot || !/^[a-f0-9]{64}$/.test(deployment.revision) || !['git', 'bounded'].includes(deployment.mode)) throw new Error('Invalid deployment metadata');
   }
-  list(): BotDeployment[] {
-    return fs.readdirSync(this.root).filter(id => !['runtime', 'deployments'].includes(id) && (fs.lstatSync(path.join(this.root, id)).isDirectory() || fs.lstatSync(path.join(this.root, id)).isSymbolicLink()) && exists(path.join(this.root, id, 'owner.json'))).map(id => {
-      this.checkOwner(this.bot(id), id);
-      const value = this.read(id)?.deployment;
-      if (!value) throw new Error('BOT marker without active deployment');
-      return value;
+  private strictIds(): string[] {
+    const owner = readJson(path.join(this.root, '.store.json')) as { projectId?: string };
+    if (owner.projectId !== this.projectId) throw new Error('Store Project ownership mismatch');
+    return fs.readdirSync(this.root).filter(id => {
+      if (['runtime', 'deployments'].includes(id)) return false;
+      const bot = path.join(this.root, id); const stat = fs.lstatSync(bot);
+      if (stat.isSymbolicLink()) throw new Error('Symlink storage boundary');
+      if (!stat.isDirectory()) return false;
+      if (exists(path.join(bot, 'owner.json'))) return true;
+      // Unmarked auxiliary directories are not deployments. Never silently drop
+      // an identifiable active slot just because its ownership marker was lost.
+      if (exists(path.join(bot, 'current')) && exists(path.join(bot, 'active.json'))) throw new Error('BOT ownership mismatch');
+      return false;
     });
+  }
+  private enumerate<T>(select: (snapshot: BotDeploymentSnapshot) => T): T[] {
+    return this.strictIds().map(id => {
+      const value = this.read(id);
+      if (!value) throw new Error('BOT marker without active deployment');
+      return select(value);
+    });
+  }
+  list(): BotDeployment[] { return this.enumerate(value => value.deployment); }
+  snapshots(): BotDeploymentSnapshot[] {
+    const snapshots = this.enumerate(value => value);
+    // A later package read can overlap a promotion of an earlier package.
+    // Recheck the entire batch before publication without hashing source again.
+    const ids = new Set(this.strictIds());
+    if (ids.size !== snapshots.length) throw new Error('Deployment changed');
+    for (const { deployment } of snapshots) {
+      const { id, revision, generation } = deployment;
+      if (!ids.delete(id)) throw new Error('Deployment changed');
+      const bot = this.bot(id);
+      this.checkOwner(bot, id);
+      const active = (readJson(path.join(bot, 'active.json')) as { current?: BotDeployment }).current;
+      if (exists(path.join(bot, 'promotion.json'))) throw new Error('Deployment changed during promotion');
+      if (active?.id !== id || active.revision !== revision || active.generation !== generation ||
+          !fs.lstatSync(path.join(bot, 'current'), { throwIfNoEntry: false })?.isDirectory()) throw new Error('Deployment changed');
+      this.validateDeployment(bot, active);
+    }
+    return snapshots;
   }
   /** Bounded names only for diagnostics. Never use this tolerant enumeration for
    * policy/admission. Each detail still goes through read(), ownership and hash
@@ -204,7 +239,7 @@ export class BotDeployments {
   /** Read-only diagnostics retain a safe error category, never exception text,
    * source bytes, journal contents or unchecked active.json fields.
    */
-  inspect(id: string): { value?: { deployment: BotDeployment; files: Record<string, string> }; error?: 'integrity-failure' | 'storage-unavailable' } {
+  inspect(id: string): { value?: BotDeploymentSnapshot; error?: 'integrity-failure' | 'storage-unavailable' } {
     try {
       noLinks(this.root);
       if ((readJson(path.join(this.root, '.store.json')) as {projectId?: string}).projectId !== this.projectId) throw new Error('Store Project ownership mismatch');

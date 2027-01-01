@@ -115,6 +115,15 @@ symlinks, hardlinks, traversal, special files and unsafe paths are rejected. `.g
 is excluded from the copy. Remote Folder deployment is not implemented and never
 falls back to Main's filesystem.
 
+At runtime, `BotDeployments.snapshots()` reads and hashes each active package
+once per inventory. Before returning the batch it rechecks membership, ownership,
+promotion state and activation metadata. Storage errors abort the inventory;
+invalid package definitions remain quarantined. `DirectoryBots` reuses parsed
+configuration by BOT ID and verified content revision within one Project. It never
+uses a parsed definition instead of verifying deployment bytes. Source files and
+resolved permissions are not stored in this cache. Activation generations and
+Workflow enablement are evaluated separately, including after a rollback.
+
 - `BOT.md`: strict YAML header with `id`, optional `config` (defaults to
   `bot.json` when present), optional `entry` (auto-detects `bot.js`/`bot.ts`/
   `index.js`/`index.ts`), optional `toolsets` (built-in ToolSet IDs such as

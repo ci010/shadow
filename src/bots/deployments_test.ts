@@ -57,6 +57,69 @@ test('hash mismatch, validation failure and mutable deployed edits are rejected'
   assert.throws(() => store.read('alpha'), /integrity/);
 });
 
+test('strict snapshots and metadata lists each read every package once per call', async t => {
+  const { store } = fixture(t, missing);
+  for (const id of ['alpha', 'beta']) await store.deploy({ id, source, ...freeze({ 'bot.ts': id }) });
+  const read = store.read.bind(store); const calls: string[] = [];
+  store.read = id => { calls.push(id); return read(id); };
+  const snapshots = store.snapshots();
+  assert.deepEqual(calls.sort(), ['alpha', 'beta']);
+  for (const { deployment, files } of snapshots) {
+    assert.ok(Object.isFrozen(files));
+    assert.equal(files['bot.ts'], deployment.id);
+  }
+  calls.length = 0;
+  assert.deepEqual(store.list(), snapshots.map(value => value.deployment));
+  assert.deepEqual(calls.sort(), ['alpha', 'beta']);
+});
+
+test('snapshot publication rejects an earlier activation changed during a later read', async t => {
+  const { root, store } = fixture(t, missing);
+  for (const id of ['alpha', 'beta']) await store.deploy({ id, source, ...freeze({ 'bot.ts': id }) });
+  const read = store.read.bind(store); const calls: string[] = [];
+  store.read = id => {
+    const value = read(id);
+    if (calls.push(id) === 2) {
+      const file = path.join(root, calls[0], 'active.json');
+      const slots = JSON.parse(fs.readFileSync(file, 'utf8'));
+      slots.current.generation = '11111111-1111-1111-1111-111111111111';
+      fs.writeFileSync(file, JSON.stringify(slots));
+    }
+    return value;
+  };
+  assert.throws(() => store.snapshots(), /deployment changed/i);
+  assert.deepEqual(calls.sort(), ['alpha', 'beta']);
+});
+
+test('a promotion starting just after read prevents publication', async t => {
+  const { root, store } = fixture(t, missing);
+  await store.deploy({ id: 'alpha', source, ...freeze({ 'bot.ts': 'one' }) });
+  const read = store.read.bind(store);
+  store.read = id => {
+    const value = read(id);
+    fs.writeFileSync(path.join(root, id, 'promotion.json'), '{}');
+    return value;
+  };
+  assert.throws(() => store.snapshots(), /deployment changed during promotion/i);
+});
+
+test('strict enumeration rechecks integrity, promotion and both ownership boundaries', async t => {
+  const { root, store } = fixture(t, missing);
+  await store.deploy({ id: 'alpha', source, ...freeze({ 'bot.ts': 'one' }) });
+  const bot = path.join(root, 'alpha'); const file = path.join(bot, 'current', 'bot.ts');
+  const rejects = (pattern: RegExp) => {
+    assert.throws(() => store.snapshots(), pattern);
+    assert.throws(() => store.list(), pattern);
+  };
+  assert.equal(store.snapshots().length, 1);
+  fs.writeFileSync(file, 'edited'); rejects(/integrity/);
+  fs.writeFileSync(file, 'one');
+  const journal = path.join(bot, 'promotion.json');
+  fs.writeFileSync(journal, '{}'); rejects(/promotion/); fs.unlinkSync(journal);
+  fs.writeFileSync(path.join(bot, 'owner.json'), '{}'); rejects(/BOT ownership/);
+  fs.writeFileSync(path.join(root, '.store.json'), '{}'); rejects(/Store Project ownership/);
+});
+
 test('paths, collisions, bounds and text are validated', () => {
   for (const name of ['../bad', '/bad', 'x\\y', '.git/config', 'a/../b', 'C:x', 'a//b', 'NUL', 'x.']) assert.throws(() => freeze({ [name]: 'x' }));
   assert.throws(() => freeze({ A: 'x', a: 'y' }), /collision/);
@@ -220,6 +283,9 @@ test('direct source slots, external metadata, reserved auxiliaries and fail-clos
     await assert.rejects(store.deploy({id,source,...freeze({'BOT.md':'x'})}), /Reserved/);
   }
   fs.mkdirSync(path.join(root,'unmarked'));
+  fs.writeFileSync(path.join(root,'unmarked','active.json'), '{}');
+  fs.writeFileSync(path.join(root,'unmarked','promotion.json'), '{}');
+  assert.deepEqual(store.snapshots(), []);
   const files = {'BOT.md':'prompt','bot.json':'{}','tools/run.ts':'export {}'};
   await store.deploy({id:'alpha',source,...freeze(files)});
   assert.equal(store.runtimeDirectory('alpha'),path.join(root,'alpha','current'));
@@ -229,6 +295,8 @@ test('direct source slots, external metadata, reserved auxiliaries and fail-clos
   assert.equal(store.list().length,1);
   fs.writeFileSync(path.join(root,'alpha','owner.json'),'{bad');
   assert.throws(()=>store.list());
+  fs.unlinkSync(path.join(root,'alpha','owner.json'));
+  assert.throws(() => store.snapshots(), /ownership/);
 });
 
 test('Project ownership is bound to the root, never an extra path segment', async t => {

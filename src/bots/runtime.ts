@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, readdir
 import { join } from 'node:path'
 import { stringify } from 'yaml'
 import { assertPrivateFileBoundary } from '../utils/private-document.ts'
-import { BotDeployments, type BotDeployment } from './deployments.ts'
+import { BotDeployments, type BotDeployment, type BotDeploymentSnapshot } from './deployments.ts'
 import { bindingSubscribed, subscribedBindings, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
 import type { InputListener, InputQuery } from '../input/router.ts'
@@ -54,6 +54,10 @@ function releaseWarmup(): void {
   next(true)
 }
 
+function activationVersion(deployments: BotDeployment[]): string {
+  return JSON.stringify(deployments.map(({ id, revision, generation }) => [id, revision, generation]))
+}
+
 /** Directory-backed BOT policy adapter. No source or release snapshots are persisted in policy JSON. */
 export class DirectoryBots {
   constructor(readonly deployments: BotDeployments, private readonly fetchTransport: BotFetchTransport = botFetch) {}
@@ -74,7 +78,7 @@ export class DirectoryBots {
   async discoverEntry(botId: string, signal?: AbortSignal): Promise<DiscoveredBotEntry | undefined> {
     const current = this.deployments.read(botId)
     if (!current) return undefined
-    const bot = parseBot(current.files)
+    const bot = this.parsedDefinition(current)
     if (!bot.entry) return undefined
     const cached = this.entryCache.get(current.deployment.revision)
     if (cached) return cached
@@ -122,7 +126,7 @@ export class DirectoryBots {
     BotHostScopeSchema.parse(scope)
     if (scope.projectId !== this.deployments.projectId || scope.address.projectId !== scope.projectId) throw new Error('BOT Project mismatch.')
     this.assertExecution(scope.botId)
-    const current = this.definitions().find(({ bot }) => bot.id === scope.botId)
+    const current = this.readDefinitions().find(({ bot }) => bot.id === scope.botId)
     if (!current || current.deployment.revision !== scope.revision) throw new Error('BOT host capability is unavailable or deployment changed.')
     const binding = current.bot.bindings.find(binding => (binding.platform === 'discord' ? binding.id : conversationBindingKey(binding)) === scope.bindingKey)
     if (!binding || !binding.enabled || !bindingSubscribed(current.bot, binding) || binding.platform !== scope.address.platform || binding.botInstanceId !== scope.address.botInstanceId) throw new Error('BOT binding is unavailable.')
@@ -156,55 +160,66 @@ export class DirectoryBots {
       return { id, deployment, state: 'quarantined' as const, loaded: false, error: 'invalid-package' as const }
     }
   }
-  definitions() {
-    // Store enumeration/ownership failures remain fatal: do not bypass storage boundaries.
-    return this.readDefinitions(this.deployments.list())
+  // Cache only pure parsing of verified bytes, never source files, activation
+  // metadata, Workflow state or resolved grants. Keep one revision per live id.
+  private readonly parsed = new Map<string, { revision: string; bot: BotDefinition }>()
+  private parsedDefinition({ deployment: { id, revision }, files }: BotDeploymentSnapshot) {
+    const cached = this.parsed.get(id)
+    if (cached?.revision === revision) return cached.bot
+    this.parsed.delete(id)
+    const bot = parseBot(files)
+    if (bot.id === id) this.parsed.set(id, { revision, bot })
+    return bot
   }
-  private readDefinitions(deployments: BotDeployment[], requireStable = false) {
-    const candidates: { bot: BotDefinition; files: Record<string, string>; deployment: typeof deployments[number] }[] = []
-    for (const deployment of deployments) {
-      // A second read can race enumeration; storage failures must remain fatal.
-      const current = this.deployments.read(deployment.id)
-      if (!current) throw new Error('BOT deployment disappeared.')
-      // Never publish selectors (including quarantined omissions) under a different activation.
-      if (requireStable && (current.deployment.id !== deployment.id || current.deployment.revision !== deployment.revision ||
-        current.deployment.generation !== deployment.generation)) throw new Error('BOT deployment changed while indexing inputs.')
+  /** Callers may mutate nested bindings. Never expose a cached definition. */
+  definitions() {
+    return this.readDefinitions().map(item => ({ ...item, bot: structuredClone(item.bot) }))
+  }
+  private readDefinitions(snapshots = this.deployments.snapshots()) {
+    const candidates: (BotDeploymentSnapshot & { bot: BotDefinition })[] = []
+    const live = new Set<string>()
+    for (const current of snapshots) {
+      const { deployment } = current
+      live.add(deployment.id)
+      if (this.invalidDeployments.get(deployment.id)?.revision === deployment.revision) continue
       let reason = 'BOT package validation failed.'
       try {
-        const bot = parseBot(current.files)
+        const bot = this.parsedDefinition(current)
         reason = 'BOT deployment identity mismatch.'
         if (bot.id !== deployment.id) throw new Error(reason)
-        candidates.push({ bot, files: current.files, deployment: current.deployment })
+        candidates.push({ ...current, bot })
         this.invalidDeployments.delete(deployment.id)
       } catch (error) {
         if (error instanceof ZodError) {
           reason = error.issues.map(issue => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join('; ').slice(0,4096)
         }
-        const previous = this.invalidDeployments.get(deployment.id)
         this.invalidDeployments.set(deployment.id, { revision: deployment.revision, reason })
-        if (previous?.revision !== deployment.revision || previous.reason !== reason) {
-          console.error(`[bot:${deployment.id}] Deployment quarantined in Project ${this.deployments.projectId} (${deployment.revision}): ${reason} Correct and redeploy the package; no bindings or tools from this deployment will run.`)
-        }
+        console.error(`[bot:${deployment.id}] Deployment quarantined in Project ${this.deployments.projectId} (${deployment.revision}): ${reason} Correct and redeploy the package; no bindings or tools from this deployment will run.`)
       }
     }
-    for (const id of this.invalidDeployments.keys()) {
-      if (!deployments.some(deployment => deployment.id === id)) this.invalidDeployments.delete(id)
-    }
+    for (const id of this.invalidDeployments.keys()) if (!live.has(id)) this.invalidDeployments.delete(id)
+    for (const id of this.parsed.keys()) if (!live.has(id)) this.parsed.delete(id)
     return candidates
   }
-  inputListeners() { return this.definitions().filter(({bot}) => this.execution(bot.id).enabled).flatMap(({bot}) => botInputListeners(bot)) }
+  inputListeners() { return this.readDefinitions().filter(({bot}) => this.execution(bot.id).enabled).flatMap(({bot}) => botInputListeners(bot)) }
   private inputIndex?: { version: string; index: BotInputIndex }
   inputCandidates(route: InputQuery): readonly InputListener[] {
-    // list() revalidates storage and package integrity even on a hot lookup.
-    const deployments = this.deployments.list()
-    const version = JSON.stringify(deployments.map(({ id, revision, generation }) => [id, revision, generation]))
-    if (this.inputIndex?.version !== version) {
-      const listeners = this.readDefinitions(deployments, true).flatMap(({ bot }) => botInputListeners(bot))
+    // On a hit, list() verifies the bytes but releases each package immediately.
+    // Only a cold or invalidated index needs the complete batch of source files.
+    const previous = this.inputIndex && activationVersion(this.deployments.list())
+    if (!this.inputIndex || previous !== this.inputIndex.version) {
+      const snapshots = this.deployments.snapshots()
+      const version = activationVersion(snapshots.map(item => item.deployment))
+      if (previous !== undefined && previous !== version) throw new Error('BOT deployment changed while indexing inputs.')
+      const listeners = this.readDefinitions(snapshots).flatMap(({ bot }) => botInputListeners(bot))
       this.inputIndex = { version, index: new BotInputIndex(listeners) }
     }
     return this.inputIndex.index.candidates(route, id => this.execution(id).enabled)
   }
-  definition(id: string) { return this.definitions().find(({bot}) => bot.id === id)?.bot }
+  definition(id: string) {
+    const match = this.readDefinitions().find(({ bot }) => bot.id === id)
+    return match && structuredClone(match.bot)
+  }
   /** One read-only inventory, not an execution policy. Index even disabled
    * assignments so competing owners can never produce a usable default. */
   inventoryInference() {
@@ -225,15 +240,19 @@ export class DirectoryBots {
   }
   /** Personal and Service share exact address ownership. */
   personalInbox(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>) {
-    const matches = this.definitions().flatMap(({ bot, deployment }) => bot.mode === 'personal' ? bot.bindings
-      .filter(binding => binding.platform !== 'discord' && conversationBindingKey(binding) === conversationBindingKey(address))
+    const definitions = this.readDefinitions()
+    const key = conversationBindingKey(address)
+    const owns = (binding: BotDefinition['bindings'][number]) => binding.platform !== 'discord' && conversationBindingKey(binding) === key
+    const matches = definitions.flatMap(({ bot, deployment }) => bot.mode === 'personal' ? bot.bindings.filter(owns)
       .map(binding => ({ bot, binding, revision: deployment.revision, generation: `${deployment.generation ?? deployment.revision}:${this.execution(bot.id).generation}` })) : [])
-    if (matches.length > 1 || matches.length && this.resolve(address)) throw new Error('Conversation is owned by multiple BOT deployments.')
+    // Check competing owners against the same inventory, even for a disabled binding.
+    if (matches.length > 1 || matches.length && definitions.some(({ bot }) => bot.mode === 'service' && bot.bindings.some(owns)))
+      throw new Error('Conversation is owned by multiple BOT deployments.')
     const match = matches[0]
-    return match && { ...match, enabled: match.binding.enabled && bindingSubscribed(match.bot, match.binding) && this.execution(match.bot.id).enabled }
+    return match && { ...structuredClone(match), enabled: match.binding.enabled && bindingSubscribed(match.bot, match.binding) && this.execution(match.bot.id).enabled }
   }
   isManaged(address: Pick<ChannelAddress, 'botInstanceId' | 'platform' | 'conversationId'>): boolean {
-    const managed = this.definitions().some(({bot}) => bot.bindings.some(binding => binding.platform === address.platform && binding.botInstanceId === address.botInstanceId))
+    const managed = this.readDefinitions().some(({bot}) => bot.bindings.some(binding => binding.platform === address.platform && binding.botInstanceId === address.botInstanceId))
     // Do not extract authority from unvalidated JSON. Conservatively retain
     // managed/denied semantics for unmatched addresses while quarantine exists.
     return managed || this.invalidDeployments.size > 0
@@ -336,7 +355,7 @@ export class DirectoryBots {
     if(identity)botId=identity.bot.id
     const current = this.deployments.read(botId)
     if (!current || current.deployment.revision !== revision) throw new Error('BOT deployment changed.')
-    const bot = parseBot(current.files)
+    const bot = this.parsedDefinition(current)
     const check = () => {
       if (this.disposed) throw new Error('BOT runtime stopped.')
       context.signal.throwIfAborted()

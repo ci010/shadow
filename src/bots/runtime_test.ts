@@ -89,7 +89,7 @@ test('warmup isolates entry failures but propagates enumeration errors', async t
     await runtime.discoverAllEntries()
     assert.deepEqual(seen.sort(), ['alpha', 'bravo', 'charlie'])
     assert.equal(warn.mock.callCount(), 1)
-    runtime.deployments.list = () => { throw new Error('storage unavailable') }
+    runtime.deployments.snapshots = () => { throw new Error('storage unavailable') }
     await assert.rejects(runtime.discoverAllEntries(), /storage unavailable/)
     assert.equal(seen.length, 3)
   })

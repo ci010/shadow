@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { InputRouter } from '../input/router.ts'
@@ -8,6 +8,7 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { BotDeployments } from './deployments.ts'
 import { DirectoryBots } from './runtime.ts'
 import { botFiles } from './sdk-test-fixture.ts'
+import { BotDefinitionSchema } from './sdk.ts'
 
 function fixture(workspace: string) {
   const store = new BotDeployments({ directory: join(workspace, 'deployments'), projectId: 'p', runGit: async () => { throw Error('No git') } })
@@ -32,16 +33,16 @@ test('hot lookup keeps strict enumeration but reuses projections, not Workflow s
     let enabled = false
     directory.setExecutionPolicy(() => ({ enabled, generation: String(enabled) }))
     assert.deepEqual(directory.inputCandidates(route), [])
-    assert.equal(reads, 2)
+    assert.equal(reads, 1, 'cold index construction reads and hashes each package once')
     enabled = true
     const [hit] = directory.inputCandidates(route)
-    assert.equal(reads, 3, 'list verifies integrity once, no second definition read')
+    assert.equal(reads, 2, 'hot lookup still verifies integrity once')
     assert.ok(hit)
     hit.source.id = hit.target.id = hit.topic = 'edited'
     assert.deepEqual(directory.inputCandidates(route), [{ ...route, target: { kind: 'bot', id: 'demo' } }])
     enabled = false
     assert.deepEqual(directory.inputCandidates(route), [])
-    assert.equal(reads, 5)
+    assert.equal(reads, 4)
     writeFileSync(join(store.runtimeDirectory('demo'), 'BOT.md'), 'changed')
     assert.throws(() => directory.inputCandidates(route), /integrity/)
   })
@@ -60,23 +61,63 @@ test('rebuilds for changed deployments, isolates invalid packages and rejects a 
     let reads = 0
     store.read = id => {
       const value = read(id)!
-      if (++reads === 4) value.deployment.generation = randomUUID()
+      if (++reads === 1) value.deployment.generation = randomUUID()
       return value
     }
-    assert.throws(() => directory.inputCandidates(route), /deployment changed/)
+    assert.throws(() => directory.inputCandidates(route), /deployment changed/i)
     assert.deepEqual(directory.inputCandidates(route).map(l => l.target.id), ['other'])
     assert.deepEqual(directory.diagnostics().map(d => d.id), ['broken'])
     assert.equal(directory.inputListeners().length, 2)
-    const generation = randomUUID()
+    const before = directory['inputIndex']
+    const path = join(store.runtimeDirectory('other'), '..', 'active.json')
+    const slots = JSON.parse(readFileSync(path, 'utf8'))
+    slots.current.generation = randomUUID()
+    writeFileSync(path, JSON.stringify(slots))
     reads = 0
-    store.read = id => {
-      reads++
-      const value = read(id)!
-      value.deployment.generation = generation
-      return value
-    }
-    directory.inputCandidates(route)
-    assert.equal(reads, 6, 'generation alone invalidates the index')
+    store.read = id => { reads++; return read(id) }
+    assert.equal(directory.inputCandidates(route).length, 1)
+    assert.notEqual(directory['inputIndex'], before, 'generation alone invalidates the index')
+    assert.equal(reads, 6, 'a changed activation needs a fresh snapshot after the metadata-only inventory')
+  })
+})
+
+test('verified revisions reuse parsing, never share mutable definitions or skip integrity checks', async t => {
+  await withTempWorkspace(async workspace => {
+    const { store, deploy, directory } = fixture(workspace)
+    const parse = t.mock.method(BotDefinitionSchema, 'parse')
+    await deploy('demo', [qq(route.topic)])
+    await deploy('other', [qq('group:other')])
+    assert.equal(directory.inputCandidates(route).length, 1)
+    assert.equal(parse.mock.callCount(), 2)
+    const returned = directory.definition('demo')!
+    returned.bindings[0]!.enabled = false
+    directory.definitions().find(item => item.bot.id === 'demo')!.bot.bindings.length = 0
+    assert.equal(directory.definition('demo')?.bindings[0]?.enabled, true)
+    assert.equal(parse.mock.callCount(), 2, 'fresh snapshots do not reparse the same packages')
+    await deploy('demo', [qq('group:new')])
+    assert.deepEqual(directory.inputCandidates(route), [])
+    assert.equal(parse.mock.callCount(), 3, 'only the changed package is parsed')
+    assert.equal(new DirectoryBots(store).definitions().length, 2)
+    assert.equal(parse.mock.callCount(), 5, 'another runtime cannot inherit the cache')
+    writeFileSync(join(store.runtimeDirectory('other'), 'BOT.md'), 'changed')
+    assert.throws(() => directory.definition('demo'), /integrity/)
+  })
+})
+
+test('Personal lookup checks competing Service owners in the same verified inventory', async t => {
+  await withTempWorkspace(async workspace => {
+    const { store, deploy, directory } = fixture(workspace)
+    const address = { ...qq(route.topic), platform: 'qq' as const }
+    const files = botFiles('', { mode: 'personal', agent: 'general', tools: [], bindings: [address] })
+    await store.deploy({ id: 'demo', source: { folderId: 'fixture', directory: 'demo' }, ...store.freeze(files) })
+    const scan = t.mock.method(store, 'snapshots')
+    const assignment = directory.personalInbox(address)!
+    assert.equal(assignment.enabled, true)
+    assert.equal(scan.mock.callCount(), 1)
+    assignment.binding.enabled = false
+    assert.equal(directory.personalInbox(address)?.enabled, true)
+    await deploy('other', [{ ...address, enabled: false }])
+    assert.throws(() => directory.personalInbox(address), /multiple BOT deployments/)
   })
 })
 

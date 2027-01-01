@@ -283,20 +283,17 @@ export function botPackagePlugin(options: Pick<Options,'projectId'|'deployments'
         return context.json({ projectId: options.projectId, documents, partial })
       }
       try {
-        const deployments = options.deployments.list().map(deployment => {
+        const deployments = options.deployments.snapshots().map(({ deployment, files }) => {
           let bindings: Array<{ connectionId: string; platform: string; enabled: boolean }> = []
           let botMode: BotDefinition['mode'] | undefined
           try {
-            const snapshot = options.deployments.read(deployment.id)
-            if (snapshot) {
-              const bot = parseBot(snapshot.files)
-              botMode = bot.mode
-              bindings = bot.bindings.map(binding => ({
-                connectionId: binding.botInstanceId,
-                platform: binding.platform,
-                enabled: binding.enabled,
-              }))
-            }
+            const bot = parseBot(files)
+            botMode = bot.mode
+            bindings = bot.bindings.map(binding => ({
+              connectionId: binding.botInstanceId,
+              platform: binding.platform,
+              enabled: binding.enabled,
+            }))
           } catch { /* Keep deployment visible even if its package fails to parse. */ }
           return { ...deployment, ...(botMode ? { botMode } : {}), bindings }
         })

@@ -36,6 +36,10 @@ import { parseChannelBoundary, ChannelBoundaryMetadataError } from '../channels/
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 50
 const PROTOTYPE_VERSION = 1
+const LOG_BATCH_ROWS = 16
+// Multi-VALUES helps short records. Use JS string length as a cheap heuristic:
+// a second UTF-8 size scan costs more than batching saves for longer messages.
+const LOG_BATCH_ROW_CHARS = 512
 
 type SessionMetadata = Omit<
   SessionState,
@@ -278,6 +282,8 @@ export class SqliteSessionStore implements SessionStore {
   private stmtListSessions: ReturnType<Database['prepare']>
   private stmtDeleteState: ReturnType<Database['prepare']>
   private stmtAppendLog: ReturnType<Database['prepare']>
+  private stmtAppendBatch: ReturnType<Database['prepare']>
+  private stmtLiveLogStamp: ReturnType<Database['prepare']>
   private stmtDeleteLog: ReturnType<Database['prepare']>
   private stmtCountLog: ReturnType<Database['prepare']>
   private stmtReadFirstLog: ReturnType<Database['prepare']>
@@ -327,8 +333,11 @@ export class SqliteSessionStore implements SessionStore {
     this.stmtDeleteState = this.db.prepare(
       'DELETE FROM session_states WHERE key = ?',
     )
-    this.stmtAppendLog = this.db.prepare(
-      'INSERT INTO session_logs (session_id, data) VALUES (?, ?)',
+    const insertLog = 'INSERT INTO session_logs (session_id, data) VALUES '
+    this.stmtAppendLog = this.db.prepare(insertLog + '(?, ?)')
+    this.stmtAppendBatch = this.db.prepare(insertLog + Array(LOG_BATCH_ROWS).fill('(?, ?)').join(', '))
+    this.stmtLiveLogStamp = this.db.prepare(
+      'SELECT seq FROM session_logs WHERE session_id = ? ORDER BY seq DESC LIMIT 1',
     )
     this.stmtDeleteLog = this.db.prepare('DELETE FROM session_logs WHERE session_id = ?')
     this.stmtCountLog = this.db.prepare(
@@ -403,15 +412,16 @@ export class SqliteSessionStore implements SessionStore {
           isRecord(parsed.metadata)
         ) {
           metadata = parseMetadata(row.key, parsed.metadata) ?? {}
-          this.prototypeMetadataExtras.set(
-            row.key,
-            Object.fromEntries(
-              Object.entries(parsed.metadata).filter(([key]) =>
-                key !== 'projectName' && key !== 'initiativeName' &&
-                !SESSION_METADATA_KEYS.has(key as keyof SessionMetadata)
-              ),
-            ),
-          )
+          // Most rows have no forward-compatible fields. Avoid allocating and
+          // retaining an empty object per session on every inventory read.
+          let extras: Record<string, unknown> | undefined
+          for (const key of Object.keys(parsed.metadata)) {
+            if (key === 'projectName' || key === 'initiativeName' || SESSION_METADATA_KEYS.has(key as keyof SessionMetadata)) continue
+            extras ??= Object.create(null) as Record<string, unknown>
+            extras[key] = parsed.metadata[key]
+          }
+          if (extras) this.prototypeMetadataExtras.set(row.key, extras)
+          else this.prototypeMetadataExtras.delete(row.key)
         } else {
           throw new OwnershipValidationError('Unsupported session prototype version or metadata')
         }
@@ -606,15 +616,21 @@ export class SqliteSessionStore implements SessionStore {
     return { rows: rows.reverse() }
   }
 
+  private logRows(sessionId: string) {
+    // A suspended reader must own its statement. Avoid building a named row for one column.
+    const stmt = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC')
+    stmt.setReturnArrays(true)
+    return stmt.iterate(sessionId)
+  }
+
   async *readSessionLog(
     sessionId: string,
     options?: { strict?: boolean },
   ): AsyncIterable<Record<string, unknown>> {
-    const rows = this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC').iterate(sessionId) as Iterable<{ data: string }>
     let found = false
-    for (const row of rows) {
+    for (const row of this.logRows(sessionId)) {
       try {
-        const record = JSON.parse(row.data) as Record<string, unknown>
+        const record = JSON.parse(row[0] as string) as Record<string, unknown>
         if (options?.strict && (!record || typeof record !== 'object' || Array.isArray(record))) throw new Error('Invalid session log record')
         found = true
         yield record
@@ -625,12 +641,41 @@ export class SqliteSessionStore implements SessionStore {
 
   /** Archive admission is strict: never delete source rows that were silently skipped. */
   private async *readArchiveSource(id: string): AsyncIterable<Record<string, unknown>> {
-    for (const row of this.db.prepare('SELECT data FROM session_logs WHERE session_id = ? ORDER BY seq ASC').iterate(id) as Iterable<{ data: string }>) {
-      if (Buffer.byteLength(row.data) > 16 * 1024 * 1024 - 2) throw new RangeError('Archive record exceeds 16MiB limit')
-      const record: unknown = JSON.parse(row.data)
+    for (const row of this.logRows(id)) {
+      const data = row[0] as string
+      if (Buffer.byteLength(data) > 16 * 1024 * 1024 - 2) throw new RangeError('Archive record exceeds 16MiB limit')
+      const record: unknown = JSON.parse(data)
       if (!record || typeof record !== 'object' || Array.isArray(record)) throw new TypeError('Invalid archive raw record')
       yield record as Record<string, unknown>
     }
+  }
+
+  private insertLogRows(sessionId: string, rows: readonly object[]): void {
+    transaction(this.db, () => {
+      if (rows.length < LOG_BATCH_ROWS) {
+        for (const row of rows) this.stmtAppendLog.run(sessionId, JSON.stringify(row))
+        return
+      }
+      const params: string[] = []
+      const flushPartial = () => {
+        for (let i = 1; i < params.length; i += 2) this.stmtAppendLog.run(sessionId, params[i])
+        params.length = 0
+      }
+      for (const row of rows) {
+        const data = JSON.stringify(row)
+        if (data.length >= LOG_BATCH_ROW_CHARS) {
+          if (params.length) flushPartial()
+          this.stmtAppendLog.run(sessionId, data)
+          continue
+        }
+        params.push(sessionId, data)
+        if (params.length === 2 * LOG_BATCH_ROWS) {
+          this.stmtAppendBatch.run(...params)
+          params.length = 0
+        }
+      }
+      if (params.length) flushPartial()
+    })
   }
 
   async appendMessages(
@@ -638,26 +683,14 @@ export class SqliteSessionStore implements SessionStore {
     messages: StoredMessage[],
   ): Promise<void> {
     if (messages.length === 0) return
-    await withRetry('appendMessages', () => {
-      transaction(this.db, () => {
-        for (const msg of messages) {
-          this.stmtAppendLog.run(sessionId, JSON.stringify(msg))
-        }
-      })
-    })
+    await withRetry('appendMessages', () => this.insertLogRows(sessionId, messages))
   }
 
   async createSessionLog(
     sessionId: string,
     events: Record<string, unknown>[],
   ): Promise<void> {
-    await withRetry('createSessionLog', () => {
-      transaction(this.db, () => {
-        for (const event of events) {
-          this.stmtAppendLog.run(sessionId, JSON.stringify(event))
-        }
-      })
-    })
+    await withRetry('createSessionLog', () => this.insertLogRows(sessionId, events))
   }
 
   async appendRawEvents(
@@ -665,13 +698,7 @@ export class SqliteSessionStore implements SessionStore {
     events: Record<string, unknown>[],
   ): Promise<void> {
     if (events.length === 0) return
-    await withRetry('appendRawEvents', () => {
-      transaction(this.db, () => {
-        for (const event of events) {
-          this.stmtAppendLog.run(sessionId, JSON.stringify(event))
-        }
-      })
-    })
+    await withRetry('appendRawEvents', () => this.insertLogRows(sessionId, events))
   }
 
   async deleteSessionLog(sessionId: string): Promise<void> {
@@ -680,7 +707,7 @@ export class SqliteSessionStore implements SessionStore {
 
   async liveLogStamp(physicalId: string): Promise<string | undefined> {
     // Rows are append-only; recreation also advances the AUTOINCREMENT key.
-    const row = this.db.prepare('SELECT seq FROM session_logs WHERE session_id = ? ORDER BY seq DESC LIMIT 1').get(physicalId)
+    const row = this.stmtLiveLogStamp.get(physicalId)
     return row ? String(row.seq) : undefined
   }
 

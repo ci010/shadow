@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { benchmarkBotRouting } from './benchmark-bot-routing.ts'
 
 function run(...args: string[]) {
   const script = fileURLToPath(new URL('./benchmark-input-routing.ts', import.meta.url))
@@ -27,4 +28,10 @@ test('zero measured iterations cannot produce an empty sample summary', () => {
   assert.notEqual(status, 0)
   assert.equal(stdout, '')
   assert.match(stderr, /--iterations requires integers >= 1/)
+})
+
+test('BOT routes verify each package once at selection and once at handler admission', async () => {
+  const result = await benchmarkBotRouting(2, 1, 3)
+  assert.equal(result.readsPerRoute, 4)
+  assert.ok(result.p95Ms >= result.medianMs && result.medianMs >= 0)
 })
