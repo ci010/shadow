@@ -296,6 +296,11 @@ export abstract class CopilotAuthenticator {
     }
   }
 
+  /** An expired or legacy profile still owns its instance ID. */
+  hasStoredProfile(): boolean {
+    return [this.activeHostFile, this.accessTokenFile, this.apiKeyFile].some(path => this.storage.read(path) != null)
+  }
+
   /** True when a cached access token exists on disk for the active host. */
   hasAccessToken(): boolean {
     if (this.hasRejectedCredentialProfile()) return false

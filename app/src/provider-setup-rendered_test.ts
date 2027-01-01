@@ -351,7 +351,7 @@ test('adding the same provider type twice generates distinct stable instance IDs
     const input = JSON.parse(String(init?.body))
     assert.equal(input.type, 'deepseek')
     assert.equal(input.provider, undefined)
-    const provider = `deepseek-${ids.length + 1}`
+    const provider = ids.length ? `deepseek-${ids.length + 1}` : 'deepseek'
     ids.push(provider)
     return Response.json({ provider, type: input.type, authMode: 'api-key', ready: true, hasApiKey: true, model: 'deepseek-flash' })
   })
@@ -364,7 +364,7 @@ test('adding the same provider type twice generates distinct stable instance IDs
     const form = view.nodes().find(node => node.tag === 'form')!
     await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {} })
   })
-  assert.deepEqual(ids, ['deepseek-1', 'deepseek-2'])
+  assert.deepEqual(ids, ['deepseek', 'deepseek-2'])
 })
 
 
@@ -416,7 +416,7 @@ test('new Copilot connection registers explicit v2 before login and keeps its st
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const body = JSON.parse(String(init?.body))
     posts.push({ url: String(url), body })
-    if (String(url).includes('/api/provider/instances')) return Response.json({ provider: 'copilot-1' })
+    if (String(url).includes('/api/provider/instances')) return Response.json({ provider: 'copilot' })
     return Response.json({ loginId: body.attemptId, host: 'github.com', state: 'succeeded' })
   })
   const view = mount(t, { apiBase: 'http://fixture.invalid', mode: 'add', status: null })
@@ -428,7 +428,7 @@ test('new Copilot connection registers explicit v2 before login and keeps its st
   assert.equal(posts.length, 2)
   assert.equal(posts[0].body.type, 'copilot-v2')
   assert.equal(posts[0].body.provider, undefined)
-  assert.equal(new URL(posts[1].url).searchParams.get('provider'), 'copilot-1')
+  assert.equal(new URL(posts[1].url).searchParams.get('provider'), 'copilot')
   assert.equal(posts[1].body.reauthenticate, true)
 })
 
@@ -511,7 +511,7 @@ test('DeepSeek Account tab starts an isolated browser login, opens official desk
   const opened: string[] = []
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     requests.push({ url: String(input), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined })
-    if (String(input).includes('/api/provider/instances')) return Response.json({ provider: 'deepseek-account-1' })
+    if (String(input).includes('/api/provider/instances')) return Response.json({ provider: 'deepseek-account' })
     return Response.json({ loginId: 'synthetic-login', state: 'pending', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?id=synthetic' })
   })
   const view = mount(t, { apiBase: 'http://fixture.invalid', mode: 'add', status: null }, { openExternal: async (url: string) => { opened.push(url) } })
@@ -521,7 +521,7 @@ test('DeepSeek Account tab starts an isolated browser login, opens official desk
   await view.click('Sign in with DeepSeek Account')
   assert.equal((requests[0]?.body as { type: string }).type, 'deepseek-account')
   assert.equal((requests[0]?.body as { name: string }).name, 'DeepSeek Account')
-  assert.match(requests[1]!.url, /\/api\/deepseek-account\/login\?provider=deepseek-account-1$/)
+  assert.match(requests[1]!.url, /\/api\/deepseek-account\/login\?provider=deepseek-account$/)
   assert.deepEqual(opened, ['https://platform.deepseek.com/dsh/authorize?id=synthetic'])
   assert.ok(view.nodes().some(node => node.tag === 'a' && node.props.href === opened[0]))
   await view.click('Cancel login')

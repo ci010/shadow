@@ -1066,7 +1066,22 @@ test('Main assigns persistent per-type IDs across concurrent adds, removal and r
   const key = { type: 'deepseek', model: 'deepseek-v4-flash', apiKey: 'synthetic-key' }
   const ids = await Promise.all([add(f.app, 'setup', key), add(f.app, 'setup', key)])
   assert.deepEqual(ids.sort(), ['deepseek-4', 'deepseek-5'])
-  assert.equal(await add(f.app, 'instances', { type: 'copilot-v2', name: 'Work' }), 'copilot-1')
+  const copilot = { type: 'copilot-v2', name: 'Work' }
+  assert.equal(await add(f.app, 'instances', copilot), 'copilot')
+  await f.setup.removeConnection()
+  assert.equal(await add(f.app, 'instances', copilot), 'copilot-2')
+  const existing = fixture(t, {}, authHarness({ existing: true }))
+  assert.equal(await add(existing.app, 'instances', copilot), 'copilot-2')
+  const initial = fixture(t, { providers: { copilot: { type: 'copilot-v2' } } })
+  await initial.setup.removeConnection()
+  assert.equal(await add(initial.app, 'instances', copilot), 'copilot-2')
+  const previous = fixture(t, { providers: { 'copilot-1': { type: 'copilot-v2' } } })
+  assert.equal(await add(previous.app, 'instances', copilot), 'copilot-2')
+  inventoryEnvironment(t)
+  const fresh = fixture(t, {})
+  assert.deepEqual((await Promise.all([add(fresh.app, 'setup', key), add(fresh.app, 'setup', key)])).sort(), ['deepseek', 'deepseek-2'])
+  process.env.DEEPSEEK_API_KEY = 'synthetic-environment-key'
+  assert.equal(await add(existing.app, 'setup', key), 'deepseek-2')
   await f.store.update(raw => {
     delete (raw.providers as Record<string, unknown>)['deepseek-5']
     return raw

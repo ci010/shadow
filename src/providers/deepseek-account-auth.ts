@@ -50,6 +50,7 @@ export class DeepSeekAccountAuth {
     if (!grant || this.rejected.has(grant.token)) throw new Error('Sign in to DeepSeek Account in provider settings')
     return { token: grant.token, signal: this.lifetime.signal }
   }
+  hasStoredProfile(): boolean { return this.read() !== undefined }
   ready(): boolean { try { this.resolve(); return true } catch { return false } }
   reject(token: string): void {
     // An old request must never remove a newer grant.

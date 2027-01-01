@@ -124,18 +124,20 @@ const LOGIN_STATUS_TTL_MS = 10 * 60_000
 
 // Preview during API-key checks, then allocate again inside the serialized store update.
 // Keep the high-water mark even when the last connection is removed.
-function nextProviderId(raw: Record<string, unknown>, type: string, active: Config): string {
+function nextProviderId(raw: Record<string, unknown>, type: string, active: Config, reserved: (prefix: string) => boolean): string {
   const prefix = isCopilotProviderType(type) ? 'copilot' : type.length > 47 ? 'custom' : type
   const counters = z.record(z.string(), z.number().int().nonnegative()).parse(raw.providerSequences ?? {})
   let last = Object.hasOwn(counters, prefix) ? counters[prefix] : 0
   for (const id of [...Object.keys(raw.providers ?? {}), ...Object.keys(active.providers)]) {
+    if (id === prefix) last = Math.max(last, 1)
     if (!id.startsWith(`${prefix}-`)) continue
     const suffix = id.slice(prefix.length + 1)
     if (/^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(Number(suffix))) last = Math.max(last, Number(suffix))
   }
+  if (last === 0 && reserved(prefix)) last = 1
   if (!Number.isSafeInteger(last + 1)) throw new Error('Provider ID range exhausted')
   raw.providerSequences = { ...counters, [prefix]: last + 1 }
-  return ProviderName.parse(`${prefix}-${last + 1}`)
+  return ProviderName.parse(last === 0 ? prefix : `${prefix}-${last + 1}`)
 }
 
 function changeSelection(raw: Record<string, unknown>, input: SetupInput): Record<string, unknown> {
@@ -210,6 +212,16 @@ export class ProviderSetup {
 
   private accountAuth(id: string) {
     return (this.options.accountAuth ?? deepseekAccountAuth)(this.options.accountHome ?? this.options.getConfig().agent.workspace, id)
+  }
+
+  private allocateId(raw: Record<string, unknown>, type: string): string {
+    const config = this.options.getConfig()
+    return nextProviderId(raw, type, config, prefix => {
+      // Default IDs can own credentials even without a providers entry.
+      if (prefix === 'copilot') return this.rootAuth.hasStoredProfile()
+      if (prefix === 'deepseek-account') return this.accountAuth(prefix).hasStoredProfile()
+      return !!resolveProviderSettings(config, prefix).apiKey
+    })
   }
 
   configured(): ConfiguredProvider[] {
@@ -373,7 +385,7 @@ export class ProviderSetup {
   async save(request: SetupRequest, signal?: AbortSignal): Promise<ProviderSetupStatus> {
     const snapshot = await this.options.store.read()
     const createType = request.provider ? undefined : request.type
-    const input = { ...request, provider: request.provider ?? nextProviderId(snapshot, ProviderName.parse(createType), this.options.getConfig()) }
+    const input = { ...request, provider: request.provider ?? this.allocateId(snapshot, ProviderName.parse(createType)) }
     if ((input.type ?? providerType(this.options.getConfig(), input.provider)) === 'deepseek-account' && (input.apiKey || input.baseUrl)) throw new Error('Account provider endpoints and authentication are fixed')
     if (!input.model && !this.canSaveWithoutModel(input)) throw new Error('A model is required for this provider')
     this.cancelActive()
@@ -388,7 +400,7 @@ export class ProviderSetup {
     if (!status.ready) return status
     await this.options.store.update(current => {
       if (!createType) return changeSelection(current, input)
-      const provider = nextProviderId(current, createType, this.options.getConfig())
+      const provider = this.allocateId(current, createType)
       status.provider = provider
       if (input.model) status.model = `${parseModelSpec(input.model).model}@${provider}`
       return changeSelection(current, { ...input, provider })
@@ -409,6 +421,11 @@ export class ProviderSetup {
     await Promise.allSettled([...new Set(this.flows.values())].flatMap(flow => [flow.started, flow.done]))
     await this.options.store.update(raw => {
       const providers = { ...(raw.providers as Record<string, unknown> ?? {}) }
+      // Legacy default connections predate the sequence counter.
+      if (this.instanceId === 'copilot' && providers.copilot) {
+        const counters = (raw.providerSequences ?? {}) as Record<string, number>
+        raw.providerSequences = { ...counters, copilot: Math.max(1, counters.copilot ?? 0) }
+      }
       delete providers[this.instanceId]
       return { ...raw, providers }
     }, signal)
@@ -615,7 +632,7 @@ export class ProviderSetup {
         try {
           let provider: string | undefined
           await this.options.store.update(raw => {
-            provider = input.data.provider ?? nextProviderId(raw, input.data.type, this.options.getConfig())
+            provider = input.data.provider ?? this.allocateId(raw, input.data.type)
             const providers = { ...(raw.providers as Record<string, Record<string, unknown>> ?? {}) }
             const old = providers[provider]
             if (old && (old.type ?? provider) !== input.data.type) throw new Error('Provider type cannot change')
