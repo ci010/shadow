@@ -5,7 +5,7 @@ import ts from 'typescript'
 const repository = fileURLToPath(new URL('../', import.meta.url))
 const manager = 'src/sessions/session-manager.ts'
 const ports = 'src/sessions/ports.ts'
-const sessionComponents = new Set(['session-catalog', 'session-history', 'follow-up-scheduler', 'work-inbox-coordinator']
+const sessionComponents = new Set(['session-catalog', 'session-history', 'follow-up-scheduler', 'work-inbox-coordinator', 'task-coordinator']
   .map(name => `src/sessions/${name}.ts`))
 const composition = 'src/runtime/main/project-runtime.ts'
 

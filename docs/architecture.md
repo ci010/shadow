@@ -79,7 +79,7 @@ exits nonzero with the offending paths. This does not replace `pnpm typecheck`.
 ### Session state ownership
 
 `SessionManager` is the public entry for delivery and session lifecycle. It owns
-live identities, active loops, preparation and state-write serialization. Four
+live identities, active loops, preparation and state-write serialization. These
 Project-local components are composed behind that entry. None imports the
 manager, even for types; the dependency check enforces this direction.
 
@@ -89,9 +89,16 @@ manager, even for types; the dependency check enforces this direction.
 | [SessionHistory](../src/sessions/session-history.ts) | Segment and fork reads, history projections, receipts and activation history | Resuming must retain unfinished tool calls. Group context and visible history are distinct projections of durable receipts. |
 | [FollowUpScheduler](../src/sessions/follow-up-scheduler.ts) | Timer, in-flight drain, queued wake identities, claim and cancellation | A real message supersedes an unclaimed wake under the same state lock. The claim is saved before inference. |
 | [WorkInboxCoordinator](../src/sessions/work-inbox-coordinator.ts) | Automatic kickoff retry, stamp reconciliation and notification acknowledgements | Revalidates assignment and isolation. Work storage owns durable facts; admission still enters the manager. |
+| [TaskCoordinator](../src/sessions/task-coordinator.ts) | Task reports, review decisions, retry and in-flight report deduplication | Routes independent reviewer receipts through the live workflow binding, not a manual reviewer grant. Team lifecycle stays with `TeamDelegations`. |
 
-Stopping cancels both timers and waits for the drains before teardown. The
-components do not introduce another mailbox, inference loop or storage format.
+Report recovery builds a reviewer-to-worker index from one live snapshot before
+reading receipts. Persisted workflow changes update the index; a hit is checked
+against live state. Terminal bindings still suppress late reviewer receipts.
+After a report, only caller-settled fresh automations awaiting archival are
+retried. Actual archival still checks child and external execution barriers.
+
+Stopping cancels both timers and waits for drains and reports before teardown.
+The components do not introduce another mailbox, inference loop or storage format.
 
 ### Local topology
 

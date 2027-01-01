@@ -23,6 +23,7 @@
     "bench:input-routing": "node --import tsx scripts/benchmark-input-routing.ts",
     "bench:bot-routing": "node --import tsx scripts/benchmark-bot-routing.ts",
     "bench:sqlite": "node --import tsx scripts/benchmark-session-sqlite.ts",
+    "bench:task-reporting": "node --import tsx scripts/benchmark-task-reporting.ts",
     "test:desktop": "pnpm --filter @shadow/desktop test",
     "test:packaged": "node --import tsx scripts/verify-desktop.ts",
     "test:release": "node --import tsx --test --test-concurrency=1 scripts/*_test.ts src/runtime/service-mode_test.ts src/runtime/runtime-cli_test.ts src/execution/network/*_test.ts && node --import tsx --test app/src/vite_test.ts && pnpm test:desktop",

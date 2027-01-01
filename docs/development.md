@@ -78,6 +78,14 @@ median/P95 latency and per-route call counts. Expect two `getSessionState` reads
 zero BOT listener or deployment enumerations. The test guards these counts. This
 measures Web routing through the selected handler, not BOT input latency, startup,
 persistence, provider calls or end-to-end chat latency.
+
+`pnpm bench:task-reporting` measures the startup `session-reports` phase and a
+separate batch of 100 live task completions in 1,000 and 5,000 synthetic sessions.
+It uses the registered turn handler, in-memory store and event stubs, no provider
+or disk IO. An independent instrumented pass counts full live table enumerations:
+one snapshot during report recovery, zero during live reporting with no pending
+archives. This is not total startup time or user-visible latency.
+
 Two more local benchmarks use disposable, synthetic disk-backed fixtures:
 
 - `pnpm bench:bot-routing` measures normalized QQ Service input through the

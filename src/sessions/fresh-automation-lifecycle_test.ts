@@ -32,14 +32,15 @@ function fixture(root: string, store: SessionStore, emit: () => Promise<void> = 
     requests.push(structuredClone(messages))
     return { content: `result-${requests.length}`, toolCalls: [], usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } }
   } }
-  const manager = new SessionManager({ workspace: root, store, projectId: 'fixture-project', bus: new Bus(), provider,
+  const bus = new Bus()
+  const manager = new SessionManager({ workspace: root, store, projectId: 'fixture-project', bus, provider,
     tools: new Tools(root), backgroundTasks: { listTasks: () => [], detachSessionOutput: () => {} },
     agentTypes: { resolve: (name: string) => ({ name, description: '', prompt: '', source: 'builtin', defaultMode: 'session' }) },
     handoffManager: { shouldHandoff: () => false, getContextPolicy: () => undefined },
     events: { emit }, context: { buildSystemPromptDetails: async (context: unknown) => ({ systemPrompt: JSON.stringify(context), sections: [] }) },
     getLlmRuntimeConfig: () => ({ model: 'fixture', contextWindow: 128000, temperature: 0 }),
   } as unknown as SessionManagerDeps)
-  return { manager, requests, inference }
+  return { manager, requests, inference, bus }
 }
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
@@ -155,6 +156,33 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         assert.equal(f.manager.hasHistoricalWorkdir({ version: 2, nodeId: 'foreign', workdirId: 'foreign' }), false)
         await assert.rejects(f.manager.buildSession(ids[0]!), /existing session/)
       } finally { await f.manager.stop(); store.close() }
+    })
+  })
+
+  test(`${Store.name}: a child report releases the pending archive without another restart`, { timeout: 10000 }, async () => {
+    await withTempWorkspace(async root => {
+      const store = new Store(join(root, 'sessions')); await store.init()
+      const run: SessionState = { sessionId: 'cron:pending', executionId: 'cron:pending', projectId: 'fixture-project', ownershipVersion: 2,
+        physicalIdVersion: 2, mode: 'task', segmentIndex: 0, executionStatus: 'completed',
+        automation: { jobId: 'job', name: 'Fixture', runId: 'run', contextMode: 'fresh', startedAt: new Date().toISOString() },
+        statePersistence: { version: 1, kind: 'fresh-automation', jobId: 'job' } }
+      const child: SessionState = { sessionId: 'virtual:child', projectId: run.projectId, ownershipVersion: 2, physicalIdVersion: 2,
+        segmentIndex: 0, mode: 'task', executionStatus: 'completed', parentSessionId: run.sessionId, reportTo: run.sessionId }
+      const { manager, bus } = fixture(root, store)
+      try {
+        await store.saveState(run.sessionId, run)
+        await store.saveState(child.sessionId, child)
+        await manager.start()
+        assert.equal(await manager.finalizeAutomation(run.sessionId), false)
+        assert.equal(manager.getSessionState(run.sessionId)?.automationCallerSettled, true)
+        const archived = Promise.withResolvers<void>()
+        bus.on('session.changed', ({ sessionId }) => { if (sessionId === run.sessionId) archived.resolve() })
+        bus.emit('session.turn.finished', { sessionId: child.sessionId, turnId: 'turn', inputId: 'input',
+          source: { kind: 'session', sessionId: run.sessionId }, status: 'completed', content: 'done' })
+        await archived.promise
+        assert.equal(manager.getSessionState(run.sessionId), null)
+        assert.equal((await store.readArchivedState(run.sessionId))?.automationCallerSettled, true)
+      } finally { await manager.stop(); store.close() }
     })
   })
 
