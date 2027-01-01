@@ -303,6 +303,7 @@ export interface StoredMessage {
   provider_state?: ChatMessage['provider_state']
   video_round?: ChatMessage['video_round']
   video_sources?: ChatMessage['video_sources']
+  realtime?: true
   responseContext?: ChatMessage['responseContext']
   tool_calls?: ChatMessage['tool_calls']
   tool_call_id?: string

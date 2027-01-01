@@ -1,6 +1,6 @@
 import { physicalSessionId } from './session-identity.ts'
 import { isRuntimeContextEvent } from './runtime-context-contract.ts'
-import { webInputRequestId } from '../shared/chat-input-delivery.ts'
+import { isChatInputDelivery, webInputRequestId } from '../shared/chat-input-delivery.ts'
 import { withProviderRetry, type RateLimitWait } from '../providers/retry.ts'
 import { ProviderHttpError } from '../providers/provider.ts'
 import assert from 'node:assert/strict'
@@ -12,6 +12,7 @@ import { describe, test } from 'node:test'
 import { Hono } from 'hono'
 import { Bus } from '../bus/bus.ts'
 import { QQChannel } from '../channels/qq.ts'
+import { WebChannel } from '../channels/web.ts'
 import { BackgroundTaskManager } from '../agent/background-task.ts'
 import { EventService } from '../events/service.ts'
 import { channelSessionId, type OutboundMessage } from '../bus/events.ts'
@@ -90,6 +91,7 @@ function controlledProvider() {
 }
 
 async function fixture(options: {
+  projectId?: string
   storage?: 'jsonl' | 'sqlite'
   ephemeral?: boolean
   manager?: boolean
@@ -129,6 +131,7 @@ async function fixture(options: {
   } as unknown as SessionManagerDeps['agentTypes']
   const manager = options.manager ? new SessionManager({
     workspace, store, bus, provider, tools, handoffManager: handoff,
+    ...(options.projectId ? { projectId: options.projectId, backgroundTasks: { listTasks: () => [] } } : {}),
     sleep: { inactivityMs: options.sleepInactivityMs ?? 15 * 60_000 },
     getLlmRuntimeConfig: () => llm,
     events: { emit: async (event: Record<string, any>) => { reports.push(event) } },
@@ -2496,4 +2499,166 @@ for (const storage of ['jsonl', 'sqlite'] as const) test(`${storage}: an unsaved
     assert.match(JSON.stringify(sent), /data:image\/webp;base64,/)
     f.calls[1].resolve(done())
   } finally { await f.close() }
+})
+
+test('realtime channel mapping rejects other senders, groups, non-Web and non-interactive messages', () => {
+  const valid = { channel: 'web', senderId: 'web-user', admin: true, messageId: 'voice', chatId: 'chat-voice',
+    content: 'Hello', timestamp: new Date().toISOString(), realtime: true as const }
+  for (const patch of [{ senderId: 'other' }, { admin: false }, { channel: 'qq' }, { isGroup: true },
+    { channelAdmissionId: 'bot' }, { eventMeta: {} }, { silent: true }, { delivery: 'queue' as const },
+    { retry: true }, { content: ' /help' }, { media: ['file'] }]) {
+    assert.throws(() => channelMessageInput({ ...valid, ...patch }), /realtime/)
+  }
+})
+
+async function realtimeWeb(t: import('node:test').TestContext) {
+  const sessionId = 'web:chat-voice'
+  const f = await fixture({ manager: true, projectId: 'one', state: { sessionId, projectId: 'one', agentType: 'general' } })
+  f.manager.startSessionFollowUps()
+  assert.equal(f.manager.followUpDiagnosis(sessionId)?.eligible, true)
+  assert.equal(f.manager.followUpDiagnosis(sessionId)?.schedulerStarted, true)
+  const app = new Hono()
+  const channel = new WebChannel(f.bus, { authorize: () => true, sessionManager: f.manager,
+    prepareSession: async () => assert.fail('realtime must not create a conversation') })
+  t.after(async () => { await channel.stop(); await f.close() })
+  channel.setReceiver(message => f.manager.deliver(`web:${message.chatId}`, channelMessageInput(message)))
+  await channel.start(app)
+  const send = (extra = {}, endpoint = 'send') => app.request(`/api/chat/${endpoint}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chatId: 'chat-voice', senderId: 'admin', stream: false, content: 'hello',
+      realtime: true, delivery: 'realtime', ...extra }),
+  })
+  return { f, send, sessionId }
+}
+
+test('realtime Web text is admitted once to an existing idle private owner mailbox, never as steering', async t => {
+  const release = Promise.withResolvers<void>()
+  t.after(() => release.resolve())
+  const { f, send, sessionId } = await realtimeWeb(t)
+  const seen: SessionInput[] = []
+  // Stop before persistence to exercise the failed-delivery projection.
+  t.mock.method(Session.prototype as unknown as { processInput(input: SessionInput): Promise<void> }, 'processInput', async (input: SessionInput) => {
+    seen.push(input)
+    await release.promise
+  })
+  // JSON.stringify omits undefined, exercising each missing half of the wire contract.
+  assert.equal((await send({ realtime: undefined })).status, 400)
+  assert.equal((await send({ delivery: undefined })).status, 400)
+  for (const extra of [{ realtime: false }, { realtime: 'true' }, { realtime: null }, { retry: true }, { retry: false },
+    { delivery: 'queue' }, { content: ' \n /clear' }, { content: ' ' }, { senderId: 'other' }, { stream: true },
+    { media: [] }, { references: [] }, { config: { model: 'other' } }, { copilotBackground: {} }, { parentChatId: 'other' },
+    { automationReplyTo: 'cron:test' }, { isGroup: true }]) assert.equal((await send(extra)).status, 400)
+  assert.equal((await send({}, 'message')).status, 400)
+  assert.equal((await send({ realtime: undefined }, 'message')).status, 400)
+  assert.equal((await send({ chatId: 'missing' })).status, 403)
+  const state = f.manager.getSessionState(sessionId)!
+  for (const patch of [{ agentType: 'sub' }, { projectId: 'other' }, { automation: {} }, { mode: 'task' }, { exposureId: 'public' },
+    { parentSessionId: 'web:other' }, { channelBoundary: {} }, { recovery: {} }, { automationReplyTo: 'cron:one' }]) {
+    const [key] = Object.keys(patch)
+    const previous = Reflect.get(state, key!)
+    Object.assign(state, patch)
+    assert.equal((await send()).status, 403)
+    Reflect.set(state, key!, previous)
+  }
+  assert.equal(f.accepted.length, 0)
+  const responses = await Promise.all([send(), send()])
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409])
+  await waitFor(() => seen.length === 1)
+  const input = seen[0]!
+  assert(input.source.kind === 'user' && input.source.realtime && input.source.sender.admin)
+  assert.equal(input.source.sender.senderId, 'web-user')
+  assert.equal((await send()).status, 409)
+  const session = f.manager.getActiveSession(sessionId) as Session
+  assert.throws(() => session.dispatch(input, llm), /realtime_busy/)
+  const delivery = session.webInputDelivery[0]
+  assert(isChatInputDelivery(delivery) && delivery.realtime && delivery.status === 'sending')
+  assert(!isChatInputDelivery({ ...delivery, realtime: 'true' }))
+  release.resolve()
+  await waitFor(() => session.quiescent)
+  assert.equal(session.webInputDelivery[0]?.status, 'failed')
+  assert.equal(session.webInputDelivery[0]?.realtime, true)
+  assert.deepEqual(f.accepted, [input.id])
+  assert.equal(seen.length, 1)
+})
+
+test('realtime Web transcripts reach the tool-free provider and settle two correlated responses', async t => {
+  const { f, send, sessionId } = await realtimeWeb(t)
+  const toolsSeen: unknown[] = []
+  const chat = f.provider.chat.bind(f.provider)
+  f.provider.chat = (messages, tools, options) => {
+    toolsSeen.push(tools)
+    return chat(messages, tools, options)
+  }
+  for (const [i, content] of ['你好', '再说一句'].entries()) {
+    const response = await send({ content })
+    assert.equal(response.status, 200)
+    const { requestId } = await response.json() as { requestId: string }
+    await waitFor(() => f.calls.length === i + 1)
+    const session = f.manager.getActiveSession(sessionId) as Session
+    const call = f.calls[i]!
+    assert.deepEqual(toolsSeen[i], [])
+    assert.match(String(call.messages[0]?.content), /Shadow Realtime/)
+    const transcript = call.messages.at(-1)!
+    assert.equal(transcript.role, 'user')
+    assert.equal(webInputRequestId(transcript.content), requestId)
+    assert(Array.isArray(transcript.content) && transcript.content.some(part => part.type === 'text' && part.text === content))
+    assert.equal((await send()).status, 409)
+    assert.equal(call.signal.aborted, false)
+    const answer = `Answer ${i}`
+    call.resolve(done(answer))
+    await waitFor(() => session.quiescent)
+    assert.deepEqual(session.webInputDelivery, [])
+    assert.equal(f.facts[i]?.realtime, true)
+    assert.equal(f.manager.getSessionState(sessionId)?.sessionFollowUp, undefined)
+    const replies = f.outboundMessages.filter(message => message.replyTo === requestId && message.done)
+    assert.deepEqual(replies.map(message => message.content), [answer])
+  }
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.accepted.length, 2)
+})
+
+test('realtime leaves an armed General wake intact and respects follow-up opt-out', async t => {
+  const { f, send, sessionId } = await realtimeWeb(t)
+  const state = f.manager.getSessionState(sessionId)!
+  const now = Date.now()
+  const plan = { next: 'check the result', after: 300 }
+  const wake = { phase: 'follow_up' as const, inputId: 'ordinary', startedAt: now, wakes: 0, dueAt: now + 300_000 }
+  state.followUp = { ...plan }
+  state.sessionFollowUp = { ...wake }
+  f.manager.wakeSessionFollowUps()
+  assert.equal((await send()).status, 409)
+  assert.deepEqual(state.followUp, plan)
+  assert.deepEqual(state.sessionFollowUp, wake)
+  assert.equal(f.accepted.length, 0)
+  assert.equal(f.calls.length, 0)
+  await f.manager.cancelScheduledSessionFollowUp(sessionId)
+  assert.equal((await send()).status, 200)
+  await waitFor(() => f.calls.length === 1)
+  f.calls[0]!.resolve(done())
+  await waitFor(() => !f.manager.isSessionBusy(sessionId))
+  assert.equal(state.followUp, null)
+  assert.equal(state.sessionFollowUp, undefined)
+})
+
+test('realtime resume and retry do not schedule General self-checks', async t => {
+  const { f, send, sessionId } = await realtimeWeb(t)
+  assert.equal((await send()).status, 200)
+  await waitFor(() => f.calls.length === 1)
+  f.calls[0]!.reject(new Error('fixture provider failed'))
+  await waitFor(() => !!f.manager.getSessionRecovery(sessionId))
+  const recovery = f.manager.getSessionRecovery(sessionId)!
+  await f.manager.resumeSession(sessionId, recovery.id)
+  await waitFor(() => f.calls.length === 2)
+  f.calls[1]!.resolve(done('resumed'))
+  await waitFor(() => !f.manager.isSessionBusy(sessionId))
+  assert.equal(f.manager.getSessionState(sessionId)?.sessionFollowUp, undefined)
+  const retry = channelMessageInput({ channel: 'web', chatId: 'chat-voice', senderId: 'web-user', admin: true,
+    messageId: 'retry', timestamp: new Date().toISOString(), retry: true, content: '' })
+  await f.manager.deliver(sessionId, retry)
+  await waitFor(() => f.calls.length === 3)
+  f.calls[2]!.resolve(done('retried'))
+  await waitFor(() => !f.manager.isSessionBusy(sessionId))
+  assert.equal(f.manager.getSessionState(sessionId)?.sessionFollowUp, undefined)
+  assert.deepEqual(f.facts.map(fact => [fact.realtime, fact.status]), [[true, 'failed'], [true, 'completed'], [true, 'completed']])
+  assert.equal(f.accepted.length, 3)
 })

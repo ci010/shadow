@@ -3,7 +3,7 @@ import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { cleanupTempFiles } from '../utils/paths.ts'
 import { physicalSessionId } from './session-identity.ts'
-import { retryMessage, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
+import { assertRealtimeInput, RealtimeAdmissionError, retryMessage, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
 import { followUpPhase } from './session-follow-up.ts'
 import { isContextSizeError, type ChatMessage, type LLMProvider, type LLMProviderOptions, type LLMResponseUsage } from '../providers/provider.ts'
 import { estimateTokens } from '../utils/estimate-tokens.ts'
@@ -130,7 +130,8 @@ export class Session extends BaseSession {
   protected override followUpFinalAllowed(): boolean { return this.isFollowUpSettled?.() ?? false }
 
   protected override beforeTurnStateSaved(fact: SessionTurnFact): void {
-    this.settleFollowUpTurn?.(fact)
+    // A voice reply (including retry/resume) never starts a General self-check.
+    if (!fact.realtime) this.settleFollowUpTurn?.(fact)
   }
 
   private async prepareQueuedInput(input: SessionInput): Promise<SessionInput | null> {
@@ -168,6 +169,7 @@ export class Session extends BaseSession {
     const previous = this.webInputs.get(requestId)
     if (previous?.status === status || status === 'failed' && (!previous || this.savedWebInputs.has(requestId))) return
     this.setWebInputDelivery({ requestId, status, content: input.content, timestamp: input.timestamp, media: input.media,
+      ...(input.source.realtime ? { realtime: true } : {}),
       ...(imageFailure ? { imageFailure } : {}) })
   }
 
@@ -303,6 +305,12 @@ export class Session extends BaseSession {
   /** Push a message into this session's inbox or handle it mid-turn. */
   dispatch(msg: SessionInput, llm: LlmRuntimeConfig): void {
     if (!this.accepting) throw new Error(`Session ${this.id} is stopped`)
+    // The waiter is cleared synchronously on dispatch, before a turn is visible.
+    // Never let a realtime message enter steering, abort or buffered delivery.
+    if (msg.source.kind === 'user' && msg.source.realtime !== undefined) {
+      assertRealtimeInput(this.id, msg)
+      if (!this.quiescent || this.compacting || this.state.recovery) throw new RealtimeAdmissionError(409)
+    }
     if (msg.kind === 'control' && msg.command.type === 'resume' && !this.quiescent) {
       throw new SessionResumeError('The conversation has active or queued work. Wait before continuing.')
     }

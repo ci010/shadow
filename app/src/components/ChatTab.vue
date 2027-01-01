@@ -233,7 +233,7 @@
                 <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               </template>
               <div
-                v-if="canStartTurn && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
+                v-if="canStartTurn && !lastTurnRealtime && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
@@ -534,6 +534,7 @@
             @wheel="effort?.wheel($event)"
             :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined"
             :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId"
+            :realtime-allowed="realtimeAllowed" @realtime-text="sendRealtimeText"
             :audio-base="canStartTurn ? apiBase : undefined" :draft-key="composerKey" :draft-revision="audioDraftRevision" @auto-send="sendTranscript"
             :audio-disabled="!canStartTurn || answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution"
             :hint="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue')">
@@ -1004,6 +1005,15 @@ const canSend = computed(() => (canStartTurn.value || canReplyToMember.value) &&
 )) && !submissionBusy.value && !currentRequest.value?.state.stopping
   && !pickingContext.value && !pastingFiles.value && !savingSettings.value && imageEditsBusy.value.size === 0)
 let sendRequest: AbortController | undefined
+// Keep a submitted POST readable through navigation: its receipt is the only safe cancellation target.
+let realtimeSubmission: { controller: AbortController; control: ChatRequestControl } | undefined
+function leaveSubmission() {
+  if (realtimeSubmission && realtimeSubmission.controller === sendRequest) {
+    void realtimeSubmission.control.stop()
+    return
+  }
+  if (!(currentRequest.value?.state.phase === 'submitting' && currentRequest.value.state.stopping)) sendRequest?.abort()
+}
 let inlineAttachmentUpload: AbortController | undefined
 let historyRequest: AbortController | undefined
 let olderDirectRead: AbortController | undefined
@@ -1956,6 +1966,7 @@ interface ChatMsg {
   /** Presentation rows only. Never inserted into messages, history or search. */
   liveView?: 'draft' | 'stream' | 'preparing'
   requestId?: string
+  realtime?: boolean
   delivery?: BubbleDelivery
   imageFailure?: ChatInputDelivery['imageFailure']
   role: string
@@ -2555,7 +2566,7 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
         })
       } else {
         const entry: ChatMsg = { role: 'user', content, senderName: senderNames[i], timestamp: typeof msg.timestamp === 'string' ? msg.timestamp : undefined,
-          requestId: webInputRequestId(msg.content), ...parseSessionMessage(msg) }
+          realtime: msg.realtime === true, requestId: webInputRequestId(msg.content), ...parseSessionMessage(msg) }
         if (media.length > 0) entry.media = media
         out.push(entry)
       }
@@ -2574,7 +2585,7 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
             const attachmentBody = messageAttachments(rawText, rawMedia, true)
             const { text, paths: media, options } = attachmentBody
             const entry: ChatMsg = { role: 'assistant', content: text, attachmentBody, timestamp: cur.timestamp,
-              responseContext: parseResponseContext(cur.responseContext) }
+              realtime: cur.realtime === true, responseContext: parseResponseContext(cur.responseContext) }
             if (cur.usage) entry.usage = cur.usage
             if (media.length) entry.media = media
             if (options?.length) entry.options = options
@@ -2583,7 +2594,7 @@ function collapseHistory(raw: RawMessage[]): ChatMsg[] {
             out.push(entry)
           } else if (rawMedia.length > 0) {
             const entry: ChatMsg = { role: 'assistant', content: '', timestamp: cur.timestamp, media: rawMedia,
-              responseContext: parseResponseContext(cur.responseContext) }
+              realtime: cur.realtime === true, responseContext: parseResponseContext(cur.responseContext) }
             if (cur.usage) entry.usage = cur.usage
             if (cur.reasoning_content) entry.reasoningContent = cur.reasoning_content
             if (cur.reasoning_text) entry.reasoningText = cur.reasoning_text
@@ -3101,7 +3112,7 @@ function resetConversation(): void {
   settingsOverride.value = undefined
   pendingDraftSettings.value = undefined
   diagnosisOpen.value = diagnosisNavigation.requested.value === true
-  if (!(currentRequest.value?.state.phase === 'submitting' && currentRequest.value.state.stopping)) sendRequest?.abort()
+  leaveSubmission()
   sendRequest = undefined
   draftRequest.value = undefined
   historyRequest?.abort()
@@ -4230,7 +4241,35 @@ function sendTranscript(text: string) {
   }
 }
 
+const realtimeAllowed = computed(() => {
+  const session = activeSession.value
+  return !!session && (session.agentType ?? 'general') === 'general' && !session.createdBySessionId && !session.teamParentSessionId
+    && !session.parentToolCallId && !session.automation && !session.automationReplyTo && !session.sessionKind && !session.channelSource
+    && canStartTurn.value && props.selectedOwner && !props.inspection && !props.embedded && !remoteConversation.value && !draftRemote.value
+    && paneActive.value && props.keyboardActive && conversationFocused.value && composerVisible.value && chatRouteActive.value
+})
+function realtimeReady(id: string, signal: AbortSignal) {
+  return !signal.aborted && realtimeAllowed.value && id === activeSessionId.value && document.hasFocus() && !document.hidden
+    && !loadingHistory.value && !activeAsk.value && !inlineAsk.value && !answeringQuestion.value && !awaitingAskSnapshot.value
+    && !composerComposing.value && !stageError.value && !currentRecovery.value
+    && isSettledRequestActivity(sessionStages.value[id], activeRequestIds.value[id])
+}
+function sendRealtimeText(text: string, sessionId: string, signal: AbortSignal) {
+  if (signal.aborted || sessionId !== activeSessionId.value) return
+  if (!text.trim() || text.trimStart().startsWith('/')) {
+    composerError.value = t('Voice commands starting with / are not sent.')
+    return
+  }
+  if (!realtimeReady(sessionId, signal) || submissionBusy.value || requestBusy.value || pickingContext.value
+    || pastingFiles.value || savingSettings.value || imageEditsBusy.value.size || providerNotice.value) {
+    composerError.value = t('Chat is busy or unavailable. Speech was not sent. Try again when idle.')
+    return
+  }
+  void sendMessage(text, { realtime: signal })
+}
+
 async function sendMessage(overrideContent?: string, opts?: {
+  realtime?: AbortSignal
   composeFirst?: boolean
   copilotBackground?: import('../compose-first.ts').FirstMessage['copilotBackground']
   queue?: boolean
@@ -4241,7 +4280,9 @@ async function sendMessage(overrideContent?: string, opts?: {
   failedDelivery?: ChatMsg
 }): Promise<void> {
   if (mobilePreview?.value?.length) return
+  const realtime = opts?.realtime
   const retry = opts?.retry === true || !!opts?.failedDelivery
+  if (opts?.failedDelivery?.realtime || (opts?.retry && lastTurnRealtime.value)) return
   if (!canStartTurn.value && (!canReplyToMember.value || retry || opts?.queue || overrideContent !== undefined)) return
   if (inlineAsk.value) {
     if (!retry && overrideContent === undefined) await stageInlineCustomAnswer()
@@ -4265,14 +4306,14 @@ async function sendMessage(overrideContent?: string, opts?: {
     return
   }
   const submittedText = inputText.value
-  const draftContent = retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
+  const draftContent = realtime ? overrideContent! : retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
   // Global composition has no implicit selection in the destination workbench.
   const selectedReference = opts?.composeFirst ? undefined : selectedWorkflowReference.value
   const referenceItems = selectedReference
     ? [...manuallyAttachedReferences.value, selectedReference]
     : inputReferences.value
-  if (!retry && referenceItems.length > 8) { composerError.value = t('Attach up to 8 workflow references.'); return }
-  const references = retry ? [] : captureInputReferences(referenceItems)
+  if (!realtime && !retry && referenceItems.length > 8) { composerError.value = t('Attach up to 8 workflow references.'); return }
+  const references = realtime || retry ? [] : captureInputReferences(referenceItems)
   let referenceDraftKey = composerKey.value
   const isCommand = !retry && draftContent.trimStart().startsWith('/')
   // Commands, question replies and retries leave staged timeline context untouched.
@@ -4283,9 +4324,9 @@ async function sendMessage(overrideContent?: string, opts?: {
     composerError.value = t('Remove workflow references before sending a command or answering a question.')
     return
   }
-  const attachments = retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
+  const attachments = realtime || retry ? [] : [...pendingAttachments.value, ...sentOtioReferences.flatMap(item => item.attachment ? [item.attachment] : [])]
   const model = explicitModel.value
-  const savedDraftKey = !opts?.composeFirst && pendingDraftSettings.value ? draftSettingsKey.value : undefined
+  const savedDraftKey = !realtime && !opts?.composeFirst && pendingDraftSettings.value ? draftSettingsKey.value : undefined
   if (!retry && remoteConversation.value && (attachments.some(item => !isRemoteChatMedia(item.file)) || (contextItems.value.length && !isSameMachineAsExecution.value))) {
     composerError.value = t('Remove unsupported attachments and file or folder context before sending to a remote workspace.')
     return
@@ -4308,6 +4349,15 @@ async function sendMessage(overrideContent?: string, opts?: {
   sendRequest = controller
   const priorRecoveryId = currentRecovery.value?.id
   const control = createChatRequestControl(props.apiBase, () => controller.abort())
+  if (realtime) {
+    realtimeSubmission = { controller, control }
+    // Never look up the current request on abort: it could already belong to another input.
+    const stop = () => { void control.stop() }
+    realtime.addEventListener('abort', stop, { once: true })
+    const release = watch(() => control.state.phase, phase => {
+      if (phase === 'finished') { realtime.removeEventListener('abort', stop); release() }
+    }, { flush: 'sync' })
+  }
   if (activeSessionId.value) {
     if (!followUp) requestControls.set(activeSessionId.value, control)
   } else draftRequest.value = control
@@ -4382,7 +4432,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     scrollToBottom()
 
     const chatId = sessionId.replace('web:', '')
-    const uploadedAttachments = retry ? [] : await uploadDraft(chatId, attachments, controller.signal, opts, overrideContent)
+    const uploadedAttachments = realtime || retry ? [] : await uploadDraft(chatId, attachments, controller.signal, opts, overrideContent)
     const uploadedMedia = retry ? (opts?.retryMedia ?? []).filter(path => !isHistoryImage(path)) : uploadedAttachments.map(attachment => attachment.path)
     const messageContent = composeImageReferenceMessage(content, uploadedAttachments)
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
@@ -4397,7 +4447,15 @@ async function sendMessage(overrideContent?: string, opts?: {
       senderId: 'admin',
       stream: false,
     }
-    if (opts?.queue && !retry) payload.delivery = 'queue'
+    if (realtime) {
+      if (!realtimeReady(sessionId, realtime) || control !== currentRequest.value) {
+        composerError.value = t('Chat is busy or unavailable. Speech was not sent. Try again when idle.')
+        return
+      }
+      // Older servers ignore unknown flags but reject unknown delivery modes.
+      payload.realtime = true
+      payload.delivery = 'realtime'
+    } else if (opts?.queue && !retry) payload.delivery = 'queue'
     if (opts?.failedDelivery) {
       // This input never reached model history. A normal admission processes the
       // original uploads again; retry:true would instead rerun the previous turn.
@@ -4419,6 +4477,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       if (!isCommand) {
         const msg = reactive<ChatMsg>({ role: 'user', content: messageContent, timestamp: new Date().toISOString(),
           timelineKey: `timeline-${++timelineKeySequence}`, delivery: 'sending' })
+        if (realtime) msg.realtime = true
         if (uploadedMedia.length > 0) msg.media = uploadedMedia
         optimisticMessage = msg
         messages.value.push(msg)
@@ -4426,9 +4485,9 @@ async function sendMessage(overrideContent?: string, opts?: {
       messageAdded = true
     }
     if (opts?.parentSessionId) payload.parentSessionId = opts.parentSessionId
-    if (pendingDraftSettings.value || model) payload.config = { ...pendingDraftSettings.value, ...(model ? { model } : {}) }
+    if (!realtime && (pendingDraftSettings.value || model)) payload.config = { ...pendingDraftSettings.value, ...(model ? { model } : {}) }
 
-    const liveCaptureHeaders = !retry ? gltfCaptureChatHeaders(props.apiBase, props.projectId || liveProjectId(props.apiBase), sessionId) : {}
+    const liveCaptureHeaders = !realtime && !retry ? gltfCaptureChatHeaders(props.apiBase, props.projectId || liveProjectId(props.apiBase), sessionId) : {}
     const captureHeaders = !startingDraft ? liveCaptureHeaders
       : Object.fromEntries(Object.entries(scratchCaptureHeaders).filter(([name, value]) => liveCaptureHeaders[name] === value))
     control.submitting(sessionId)
@@ -4442,6 +4501,8 @@ async function sendMessage(overrideContent?: string, opts?: {
 
     if (!res.ok) {
       rejected = true
+      if (realtime && res.status === 409) throw new Error(t('Chat is busy or unavailable. Speech was not sent. Try again when idle.'))
+      if (realtime && (res.status === 400 || res.status === 403)) throw new Error(t('Realtime Agent is unavailable for this chat. Check your session and Main version.'))
       throw new Error(t('Could not send message ({status} {statusText}). Retry when Main is available.', { status: res.status, statusText: res.statusText }))
     }
     const admission: unknown = await res.json()
@@ -4452,6 +4513,10 @@ async function sendMessage(overrideContent?: string, opts?: {
       throw new Error(t('Main returned an invalid command result. Refresh the conversation before retrying.'))
     }
     accepted = true
+    if (realtime && generation !== sessionSelectionGeneration) {
+      control.admitted(admission.requestId)
+      return
+    }
     if (admitted) admitted()
     unpersistedDrafts.value.delete(sessionId)
     const admittedMessage = visibleOptimistic()
@@ -4461,12 +4526,12 @@ async function sendMessage(overrideContent?: string, opts?: {
       delete admittedMessage.imageFailure
     }
     if (!admission.commandReceipt && generation === sessionSelectionGeneration) confirmResume?.(admission.requestId)
-    if (!retry) referenceDraft.admitted(referenceDraftKey, references)
+    if (!realtime && !retry) referenceDraft.admitted(referenceDraftKey, references)
     if (sentOtioReferences.length) otioReferenceDraft.remove(referenceDraftKey, new Set(sentOtioReferences.map(item => item.key)))
     if (sentGltfReferences.length) gltfReferenceDraft.remove(referenceDraftKey, new Set(sentGltfReferences.map(item => item.key)))
     // The visible text was cleared at submission, not after Main's admission.
     // Do not clear again here: the user may already be composing the next message.
-    if (!retry && generation === sessionSelectionGeneration) {
+    if (!realtime && !retry && generation === sessionSelectionGeneration) {
       clearPendingAttachments()
       contextItems.value = []
       if (chatInput.value) chatInput.value.style.height = 'auto'
@@ -4489,7 +4554,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       controller.abort()
       return
     }
-    pendingDraftSettings.value = undefined
+    if (!realtime) pendingDraftSettings.value = undefined
     void loadSessionList()
   } catch (err) {
     if (controller.signal.aborted || generation !== sessionSelectionGeneration) return
@@ -4502,6 +4567,7 @@ async function sendMessage(overrideContent?: string, opts?: {
       messages.value.push({ role: 'assistant', content: t('Error: {err}', { err: err }), isError: true, timestamp: new Date().toISOString() })
     }
   } finally {
+    if (realtimeSubmission?.controller === controller) realtimeSubmission = undefined
     if (!submitted || rejected) control.finish()
     else if (control.state.phase === 'submitting') control.admitted()
     if (generation === sessionSelectionGeneration) {
@@ -4529,12 +4595,13 @@ function isErrorMessage(msg: ChatMsg): boolean {
   return typeof msg.content === 'string' && msg.content.startsWith('⚠️ Request failed:')
 }
 
-/**
- * Retry the last failed request: drop the trailing error notice(s) from the
- * view and re-run the request on the existing history (no duplicate prompt).
- */
+// Never replay a voice-only turn through the ordinary, tool-enabled retry path.
+const lastTurnRealtime = computed(() => messages.value.findLast(msg => isUserMessage(msg))?.realtime === true
+  || messages.value.at(-1)?.realtime === true)
+
+/** Drop the trailing error notice(s) and retry on existing history (no duplicate prompt). */
 function retryLastRequest(): void {
-  if (!canStartTurn.value || requestBusy.value || providerNotice.value) return
+  if (lastTurnRealtime.value || !canStartTurn.value || requestBusy.value || providerNotice.value) return
   while (messages.value.length && isErrorMessage(messages.value[messages.value.length - 1])) {
     messages.value.pop()
   }
@@ -4891,7 +4958,7 @@ onUnmounted(() => {
   dockObserver?.disconnect()
   settingsRequest?.abort()
   sessionSelectionGeneration++
-  if (!(currentRequest.value?.state.phase === 'submitting' && currentRequest.value.state.stopping)) sendRequest?.abort()
+  leaveSubmission()
   historyRequest?.abort()
   document.removeEventListener('keydown', handleTypingFocus)
   document.removeEventListener('keydown', updateQueueModifier)
@@ -4998,12 +5065,12 @@ watch(composerDock, element => {
   dockObserver.observe(element)
 }, { flush: 'post' })
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
-const canResend = computed(() => canStartTurn.value && !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
+const canResend = computed(() => !lastTurnRealtime.value && canStartTurn.value && !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
 const canRetryDelivery = computed(() => canStartTurn.value && !props.inspection && !viewingPhysicalId.value
   && !requestBusy.value && !submissionBusy.value && !currentRecovery.value && !providerNotice.value && !answeringQuestion.value)
 
 function retryDelivery(row: ChatMsg) {
-  if (!canRetryDelivery.value) return
+  if (row.realtime || !canRetryDelivery.value) return
   const failedDelivery = messages.value.find(message => message.delivery === 'failed' && timelineKey(message) === timelineKey(row))
   if (failedDelivery) return sendMessage(undefined, { failedDelivery })
 }

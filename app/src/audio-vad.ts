@@ -33,7 +33,15 @@ export async function createDetector(bytes: ArrayBuffer) {
   }
 }
 
+// Counts are in 20 ms frames. Dictation prioritizes pauses in prose; a
+// realtime utterance should reach the recognizer soon after speech ends.
+const profiles = {
+  dictation: { preRoll: 15, minSpeech: 12, silence: 35, trailing: 10, max: 1000 },
+  realtime: { preRoll: 32, minSpeech: 10, silence: 15, trailing: 15, max: 750 },
+} as const
+
 export class SpeechSegments {
+  private readonly profile: typeof profiles[keyof typeof profiles]
   private converter?: Pcm16StreamConverter
   private frame = new Int16Array(frameSize)
   private offset = 0
@@ -41,7 +49,10 @@ export class SpeechSegments {
   private voiced = 0
   private quiet = 0
 
-  constructor(private detect: (frame: Int16Array) => boolean, private submit: (wav: Blob) => void) {}
+  constructor(private detect: (frame: Int16Array) => boolean, private submit: (wav: Blob) => void,
+    mode: keyof typeof profiles = 'dictation') {
+    this.profile = profiles[mode]
+  }
 
   push(samples: Float32Array, sampleRate: number) {
     this.converter ??= new Pcm16StreamConverter(sampleRate)
@@ -55,15 +66,15 @@ export class SpeechSegments {
       this.offset = 0
       if (voice) { this.voiced++; this.quiet = 0 }
       else if (!this.voiced) {
-        if (this.frames.length > 15) this.frames.shift() // rolling 300 ms pre-roll
+        if (this.frames.length > this.profile.preRoll) this.frames.shift()
       } else this.quiet++
-      if (this.quiet >= 35 || this.frames.length >= 1000) this.finish()
+      if (this.quiet >= this.profile.silence || this.frames.length >= this.profile.max) this.finish()
     }
   }
 
   finish() {
-    if (this.voiced >= 12) { // 240 ms minimum; keep up to 200 ms trailing silence
-      const count = this.frames.length - Math.max(0, this.quiet - 10)
+    if (this.voiced >= this.profile.minSpeech) {
+      const count = this.frames.length - Math.max(0, this.quiet - this.profile.trailing)
       const samples = new Float32Array(count * frameSize)
       for (let i = 0; i < count; i++) {
         const frame = this.frames[i]!

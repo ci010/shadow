@@ -4,6 +4,7 @@ export interface ChatInputDelivery {
   content: string
   timestamp: string
   media?: string[]
+  realtime?: true
   imageFailure?: { index: number; reason: 'convert' | 'invalid' }
 }
 
@@ -27,6 +28,7 @@ export function isChatInputDelivery(value: unknown): value is ChatInputDelivery 
   const item = value as Record<string, unknown>
   return typeof item.requestId === 'string' && typeof item.content === 'string'
     && typeof item.timestamp === 'string'
+    && (item.realtime === undefined || item.realtime === true)
     && (item.imageFailure === undefined || item.status === 'failed' && isImageFailure(item.imageFailure))
     && (item.status === 'sending' || item.status === 'queue' || item.status === 'steer' || item.status === 'failed')
     && (item.media === undefined || Array.isArray(item.media) && item.media.every(path => typeof path === 'string'))

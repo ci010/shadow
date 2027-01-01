@@ -72,6 +72,38 @@ The app ships the [BSD license](../app/public/libfvad-LICENSE.txt) and
 [patent grant](../app/public/libfvad-PATENTS.txt). No package JS, CDN, external
 model download, new desktop grant or server-side Silero setup is required.
 
+### Realtime Agent (first stage: speech to text answers)
+
+In **App settings → Audio input**, enable **Show the Realtime Agent button**
+for the Project. In an existing private, ordinary owner Web conversation with
+local ASR, click the radio button beside the microphone. This separate opt-in
+starts continuous listening and submits recognized speech as **text**, even if
+manual auto-send is off. It does not submit staged drafts, files or references.
+A new conversation must first be established normally. Speech starting with `/`
+is not submitted. Active recovery or an armed follow-up in the ordinary Agent
+blocks voice admission. If the chat is busy, speech is not queued as instructions;
+repeat it once idle. This is not a wake-word or speaker identification system.
+
+Click the mic-off button or press **Esc** to stop listening and cancel the associated
+voice request. An isolated **stop** or **停止** also stops it after recognition;
+use the button or Esc for immediate cancellation. Leaving the chat or losing
+focus stops capture. Stopping cannot retract text already dispatched. As with
+other Project-local transcription, audio goes to **Main**, not necessarily the
+microphone device. The selected chat model receives the text and may be remote.
+
+Realtime uses the bundled WebRTC detector with 640 ms pre-roll, a minimum of
+200 ms voiced audio, 300 ms end silence, and a 15 s segment cap. Each segment
+uses the existing local Project ASR route; this does not keep a model resident.
+The Web send contract requires **both** `realtime: true` and `delivery: "realtime"`
+so a server predating this mode rejects the delivery instead of running General.
+The host restricts it to idle owner chats and uses a separate, single-decision
+runtime, not a persistent change to chat settings. It requests thinking disabled
+(provider support varies), temperature zero, and at most 2048 output tokens.
+Its model input is the latest transcript plus at most six preceding consecutive
+voice exchanges (12,000 UTF-16 units total, excluding the fixed instructions).
+Durable history is retained. The runtime has no tools, screenshots, desktop
+control or synthesized audio. Normal typed messages use the normal Agent.
+
 ### Permissions and manual recording
 
 Recording requires browser/OS microphone permission and the existing trusted

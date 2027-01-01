@@ -19,9 +19,10 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(mode === 'member' ? 'team member is read-only except for Stop and a pending user answer'
+for (const mode of ['member', 'voice', 'realtime', 'photos', 'composer', 'follow-up']) test(mode === 'member' ? 'team member is read-only except for Stop and a pending user answer'
   : mode === 'follow-up' ? 'selected project follow-up appends safely without sending'
   : mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
+  : mode === 'realtime' ? 'Realtime Agent sends only text and stops only its own request'
   : mode === 'voice' ? 'final voice transcript sends plain text only to the active session'
   : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
   timeout: 90_000,
@@ -48,7 +49,7 @@ for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(
     optimizeDeps: { noDiscovery: true, include: [] },
     plugins: [{
       name: 'synthetic-composer', enforce: 'pre',
-      resolveId: id => voice && id === '../audio-input' ? '\0fixture-mic' : id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
+      resolveId: id => (voice || mode === 'realtime') && id === '../audio-input' ? '\0fixture-mic' : id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
       load(id) {
         if (id === '\0fixture-mic') return `export * from '/src/audio-input.ts';
           import {pcmWav} from '/src/audio-input.ts';
@@ -160,6 +161,8 @@ for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(
             }
             if (url.pathname.endsWith('/send')) {
               const body=JSON.parse(init.body); fixture.sent.push(body);
+              if (fixture.reject) return json({error:'rejected'},409);
+              if (fixture.delaySend) await new Promise(resolve=>{fixture.releaseSend=resolve});
               return json({chatId:body.chatId,requestId:'turn-' + fixture.sent.length});
             }
             if (url.pathname.endsWith('/chat/session')) {
@@ -213,7 +216,7 @@ for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(
   t.after(() => server.close())
   if (voice) await audio.configureRemote('asr', { model: 'test-asr', baseUrl: new URL('/v1', server.resolvedUrls!.local[0]).href })
   await build({
-    ...(mode === 'member' ? { stdin: { contents: memberSmoke } } : {
+    ...(mode === 'member' || mode === 'realtime' ? { stdin: { contents: memberSmoke.replace('/* realtime */', mode === 'realtime' ? realtimeExercise : '') } } : {
       entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'composer-smoke.ts')],
     }),
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
@@ -236,6 +239,61 @@ for (const mode of ['member', 'voice', 'photos', 'composer', 'follow-up']) test(
   if (voice) assert.equal(transcriptions, 6, 'four manual recordings plus two dictation segments')
 })
 
+const realtimeExercise = `
+    {
+      await wait(()=>window.__composerFixture?.state()?.mounted && !window.__composerFixture.state().loadingHistory, 'chat mounted')
+      const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
+      document.hasFocus=()=>true
+      Object.defineProperty(document,'hidden',{value:false})
+      f.reset()
+      const capture=new AbortController()
+      const say=text=>s.composer.$.setupState.audio.$emit('realtimeText',text,id,capture.signal)
+      s.inputText='/keep'
+      s.pendingDraftSettings={model:'other'}
+      s.sessionStages={[id]:'llm'}
+      let ordinaryStops=0
+      s.requestControls.set(id,{state:{phase:'active',requestId:'ordinary'},stop:()=>{ordinaryStops++}})
+      const key='shadow.audio.realtime:'+location.origin+'/projects/fixture'
+      localStorage.setItem(key,'true'); window.dispatchEvent(new StorageEvent('storage',{key}))
+      await wait(()=>el('.realtime-button:not(:disabled)'), 'voice opt-in')
+      await s.composer.$.setupState.audio.$.setupState.toggleContinuous({button:0,isTrusted:true},true)
+      await wait(()=>el('.realtime-button[aria-pressed=true] .i-lucide-mic-off'), 'distinct microphone stop')
+      say('busy'); check(s.composerError && !f.sent.length,'busy')
+      check(el('.composer-stop:not(:disabled)'), 'ordinary stop remains available while listening')
+      el('.realtime-button').click()
+      await wait(()=>el('.realtime-button[aria-pressed=false]'), 'microphone stopped')
+      check(!ordinaryStops && !f.cancel,'voice stop ignores ordinary request')
+      el('.composer-stop').click(); check(ordinaryStops===1,'ordinary stop targets ordinary request')
+      f.reset(); say('/help'); check(s.composerError && !f.sent.length,'slash')
+      s.sendRealtimeText('wrong','web:chat-other',capture.signal); check(!f.sent.length,'wrong chat')
+      f.reject=true; say('hello')
+      await wait(()=>f.sent.length===1 && !s.submissionBusy,'rejection')
+      const body=f.sent[0]
+      check(body.realtime===true && body.delivery==='realtime' && body.content==='hello' && body.chatId==='chat-composer-fixture' && Object.keys(body).length===6,'text-only payload')
+      check(s.composerError && s.inputText==='/keep' && s.pendingDraftSettings.model==='other','preserve draft')
+      check(!s.canResend && s.messages.at(-1)?.realtime,'optimistic marker')
+      s.retryLastRequest(); s.resendLastMessage(); await s.retryDelivery(s.messages.at(-1))
+      check(f.sent.length===1,'no ordinary retries')
+      s.messages=s.collapseHistory([{role:'user',content:'from history',realtime:true}]); check(!s.canResend,'history marker')
+      f.reject=false; f.delaySend=true; say('new')
+      await wait(()=>!!f.releaseSend,'admission pending')
+      say('busy again'); check(f.sent.length===2,'no guidance')
+      capture.abort(); check(!f.cancel,'wait for identity'); f.releaseSend()
+      await wait(()=>f.cancel?.requestId==='turn-2','stop matching request')
+      check(s.inputText==='/keep' && s.pendingDraftSettings.model==='other','draft after success')
+      f.reset(); f.cancel=null; f.releaseSend=null
+      const switching=new AbortController()
+      s.sendRealtimeText('old session',id,switching.signal)
+      await wait(()=>!!f.releaseSend,'pending on navigation')
+      let unrelated=0
+      s.requestControls.set(id,{state:{phase:'active',requestId:'unrelated'},stop:()=>{unrelated++}})
+      s.resetConversation(); switching.abort(); f.releaseSend()
+      await wait(()=>f.cancel?.requestId==='turn-3','navigation cancels original request by receipt')
+      check(unrelated===0 && s.messages.length===0,'late receipt does not touch next chat')
+      return 'done'
+    }
+`
+
 const memberSmoke = `
 const { app, BrowserWindow } = require('electron')
 app.setPath('userData', require('node:path').join(process.cwd(), 'profile'))
@@ -254,6 +312,7 @@ async function exercise() {
     check(false,label)
   }
   try {
+    /* realtime */
     await wait(()=>window.__composerFixture?.load, 'cold start')
     const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
     await s.sendMessage('cold'); check(!el('.composer-input') && !f.sent.length, 'unresolved ID')

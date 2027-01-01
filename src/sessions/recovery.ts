@@ -68,6 +68,7 @@ export async function applyRecovery(
   const { state, prior, physicalId, tail } = source
   let lastRole: string | undefined
   let finalResponse = false
+  let voiceInput = false
   let userInvolved = false
   const pending = new Set<string>()
   if (stats && !tail) stats.fullReads++
@@ -78,6 +79,7 @@ export async function applyRecovery(
     if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue
     if (isQQDeliveryEvent(record)) continue
     lastRole = String(record.role)
+    voiceInput = lastRole === 'user' && record.realtime === true
     if (lastRole === 'user') {
       if (record.name !== '__work_realignment__') {
         userInvolved = continuedUserInvolvement([{
@@ -94,6 +96,9 @@ export async function applyRecovery(
     } else if (lastRole === 'tool' && typeof record.tool_call_id === 'string') pending.delete(record.tool_call_id)
     finalResponse = lastRole === 'assistant' && calls.length === 0
   }
+  // Explicitly stopped voice capture has no pending side effects to resume.
+  // Preserve real failure/interruption records, including a crashed Main.
+  if (voiceInput && !prior && state.executionStatus === 'cancelled') return
   if (!lastRole || finalResponse || state.executionStatus === 'completed') {
     if (!prior && (!finalResponse || state.executionStatus === 'completed')) return
     delete state.recovery

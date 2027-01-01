@@ -23,3 +23,21 @@ test('dictation bounds pre-roll, rejects short bursts, trims pauses and caps uni
   frames(20, true); segments.finish(); segments.finish()
   assert.deepEqual(lengths, [37, 1000, 20])
 })
+
+test('realtime keeps 640 ms of onset, splits after 300 ms and caps at 15 s without repeating audio', () => {
+  const lengths: number[] = []
+  let voice = false
+  const segments = new SpeechSegments(() => voice, wav => lengths.push((wav.size - 44) / 640), 'realtime')
+  function frames(n: number, speech: boolean) {
+    voice = speech
+    segments.push(new Float32Array(n * 320), 16000)
+  }
+  segments.push(new Float32Array(27), 16000)
+  frames(9, true); frames(15, false)
+  frames(80, false); frames(10, true); frames(14, false)
+  assert.deepEqual(lengths, [])
+  frames(1, true); frames(15, false)
+  assert.deepEqual(lengths, [32 + 10 + 14 + 1 + 15])
+  frames(750, true); frames(15, false); segments.finish()
+  assert.deepEqual(lengths, [72, 750])
+})

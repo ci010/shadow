@@ -627,3 +627,45 @@ test('one foreground dictation stream delivers PCM and a second draft segment be
   assert.deepEqual({ claims, starts, stops }, { claims: 1, starts: 1, stops: 1 })
   assert.doesNotMatch(view.text(), /Listening/)
 })
+
+
+test('Realtime Agent requires a local trusted opt-in, never appends drafts and cancels late segments', async t => {
+  const e = environment(t); await settle()
+  const sessionId = 'web:chat-one'
+  const texts: string[] = []
+  let signal!: AbortSignal
+  Object.assign(e.view.state, { realtimeAllowed: true, sessionId,
+    onRealtimeText(text: string, id: string, capture: AbortSignal) {
+      assert.equal(id, sessionId); texts.push(text); signal = capture
+    },
+  })
+  const visible = () => e.view.nodes().some(n => String(n.props.class).includes('realtime-button'))
+  await settle(); assert.equal(visible(), false)
+  const key = 'shadow.audio.realtime:http://localhost/a'
+  window.localStorage.setItem(key, 'true'); e.event('storage', { key }); await settle()
+  assert.equal(visible(), true)
+  const start = (isTrusted = true) => (e.view.button('Start Realtime Agent · send speech as text').props.onClick as Function)({ button: 0, isTrusted })
+  const speak = async (text: string) => {
+    e.text(text)
+    e.feed(Float32Array.from({ length: 16000 }, (_, i) => .2 * Math.sin(i * (.07 + .03 * Math.sin(i / 2000)))))
+    e.feed(new Float32Array(16000)); await settle()
+  }
+  await start(false); assert.equal(e.stats().starts, 0)
+  await start(); await speak('do not stop')
+  assert.equal(signal.aborted, false); assert.equal(e.upload().token, null)
+  await speak('停止。'); assert.equal(signal.aborted, true)
+  await start(); await speak('hello'); e.key('keydown', 'Escape'); await settle()
+  assert.equal(signal.aborted, true)
+  await start(); await speak('test'); await e.view.button('Stop Realtime Agent').click(); await settle()
+  assert.equal(signal.aborted, true)
+  await start()
+  let resolve!: (response: Response) => void
+  e.overrideTranscription(() => new Promise(r => { resolve = r }))
+  await speak('wait'); e.view.state.sessionId = 'web:chat-two'; await settle()
+  resolve(Response.json({ text: 'late' })); await settle()
+  assert.deepEqual(texts, ['do not stop', 'hello', 'test'])
+  assert.equal(e.stats().transcripts, 0)
+  e.overrideStatus(() => Response.json({ asr: { ready: true, route: 'remote', model: 'm', target: 'test', routeToken: 'token' }, tts: { ready: false, route: 'local' } }))
+  e.view.reconnect(); await e.waitForStatusReads(2)
+  assert.equal(visible(), false)
+})

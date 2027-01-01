@@ -4,6 +4,7 @@ import { apiUrl } from './api-url.ts'
 import { isRecord } from './folders-sidebar.ts'
 
 export interface RawMessage {
+  realtime?: boolean
   role: string
   responseContext?: unknown
   timestamp?: string

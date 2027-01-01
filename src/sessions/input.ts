@@ -24,6 +24,33 @@ export interface ReplyAddress {
 export interface UserInputSource {
   kind: 'user'
   sender: MessageContext
+  realtime?: true
+}
+
+export class RealtimeAdmissionError extends Error {
+  constructor(readonly status: 400 | 403 | 409) {
+    super(status === 409 ? 'realtime_busy' : status === 403 ? 'realtime_unavailable' : 'invalid_realtime')
+  }
+}
+
+export function realtimeDestination(state: SessionState | null | undefined, id: string, projectId?: string): boolean {
+  return !!projectId && !!state && state.sessionId === id && isOwnerSession(state, projectId)
+    && (state.agentType ?? 'general') === 'general' && !state.exposureId && !state.retirement && !state.recovery
+    && !state.channelSource && !state.channelBoundary && !state.serviceGeneration && !state.automaticWork
+    && !state.automationReplyTo && !state.teamParentSessionId && !state.createdBySessionId && !state.sessionKind
+    && !state.parentToolCallId && !state.task && !state.reportTo && !state.decisionOwnerSessionId
+}
+
+export function assertRealtimeInput(id: string, input: SessionInput): void {
+  if (input.source.kind !== 'user' || input.source.realtime !== true) throw new RealtimeAdmissionError(400)
+  const { sender } = input.source
+  if (sender.channel !== 'web' || sender.admin !== true || sender.senderId !== 'web-user' || sender.isGroup
+    || sender.channelAddress || sender.channelAdmissionId || sender.channelLocation || sender.displayMetadata
+    || !sender.chatId.trim() || `web:${sender.chatId}` !== id || input.replyTo?.channel !== 'web'
+    || input.replyTo.chatId !== sender.chatId || input.replyTo.channelAddress) throw new RealtimeAdmissionError(403)
+  if (input.kind !== 'message' || input.policy !== 'interactive' || input.media !== undefined
+    || input.automationReplyTo !== undefined || input.copilotBackground !== undefined
+    || !input.content.trim() || input.content.trimStart().startsWith('/')) throw new RealtimeAdmissionError(400)
 }
 
 export interface SessionInputSource {
@@ -111,6 +138,8 @@ export interface AcceptedSessionInput {
 }
 
 export interface SessionTurnFact {
+  /** Execution path, including replays whose control input has no realtime marker. */
+  realtime?: true
   /** Reviewable task run identity; absent on legacy tasks and calls. */
   runId?: string
   sessionId: string
@@ -168,7 +197,7 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
   const envelope: InputEnvelope = {
     id: message.messageId,
     timestamp: message.timestamp,
-    source: { kind: 'user', sender },
+    source: { kind: 'user', sender, ...(message.realtime === true ? { realtime: true } : {}) },
     replyTo: {
       ...(message.channelAddress ? { channelAddress: message.channelAddress } : {}),
       channel: message.channel,
@@ -176,7 +205,7 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
       platformMessageId: message.platformMessageId,
     },
   }
-  return message.retry
+  const input: SessionInput = message.retry
     ? {
       ...envelope,
       kind: 'control',
@@ -191,6 +220,13 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
       media: message.media,
       policy: message.silent ? 'silent' : message.delivery ?? 'interactive',
     }
+  if (message.realtime !== undefined) {
+    if (message.eventMeta !== undefined || message.retry !== undefined || message.silent !== undefined) {
+      throw new RealtimeAdmissionError(400)
+    }
+    assertRealtimeInput(`web:${message.chatId}`, input)
+  }
+  return input
 }
 
 /** Legacy channel IDs are interpreted only for reply projection. */

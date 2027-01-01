@@ -14,6 +14,7 @@ const props = defineProps<{
   audioBase: string | undefined
   audioDisabled?: boolean
   draftOnly?: boolean
+  realtimeAllowed?: boolean
   visible: boolean
   keyboardActive: boolean
   draftKey: string
@@ -22,7 +23,8 @@ const props = defineProps<{
   navigation?: string
 }>()
 const text = defineModel<string>({ required: true })
-const emit = defineEmits<{ autoSend: [text: string] }>()
+const emit = defineEmits<{ autoSend: [text: string]; realtimeText: [text: string, sessionId: string, signal: AbortSignal] }>()
+const audio = ref<InstanceType<typeof AudioSetupButton>>()
 const editor = ref<ComposerInput>()
 defineExpose({ editor })
 
@@ -49,8 +51,9 @@ function acceptTranscript(transcript: string, autoSend: boolean) {
     <div class="composer-submit">
       <span class="composer-hint" role="status">{{ hint }}</span>
       <slot name="stop" />
-      <AudioSetupButton v-if="audioBase" :feedback-target="feedbackTarget" :navigation="navigation" :session-id="sessionId"
+      <AudioSetupButton v-if="audioBase" ref="audio" :feedback-target="feedbackTarget" :navigation="navigation" :session-id="sessionId"
         :visible="visible" :keyboard-active="keyboardActive" :api-base="audioBase" :draft-key="draftKey"
+        :realtime-allowed="realtimeAllowed" @realtime-text="(value, id, signal) => emit('realtimeText', value, id, signal)"
         :draft-only="draftOnly" :draft-revision="draftRevision" :disabled="!!audioDisabled" @transcript="acceptTranscript" />
       <slot name="send" />
     </div>

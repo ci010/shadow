@@ -28,6 +28,8 @@
       <p>{{ enabled ? t('Busy chat or existing draft? Text stays in the composer.') : t('Review and edit the transcript before sending.') }}</p>
       <label><input type="checkbox" :checked="dictation === 'true'" @change="toggleDictation" />{{ t('Show the continuous dictation button') }}</label>
       <p>{{ t('Click the waveform to start listening. Click stop to finish. Leaving this chat or switching windows cancels dictation. Speech is detected on this device and sent in segments to Project transcription. Text goes to your draft, never directly to chat.') }}</p>
+      <label><input type="checkbox" :checked="realtime === 'true'" @change="toggleRealtime" />{{ t('Show the Realtime Agent button') }}</label>
+      <p>{{ t('In an existing private Web chat with local transcription, click to start sending speech as text when idle. No desktop control. Switch away to stop.') }}</p>
       <p v-if="saveFailed" role="alert">{{ t('Could not save the audio preference on this device.') }}</p>
       <details>
         <summary>{{ t('Change audio setup') }}</summary>
@@ -57,6 +59,12 @@ const base = computed(() => projectId.value ? projectBase(props.apiBase, project
 const { enabled, save } = useAudioAutoSend(() => base.value)
 const saveFailed = ref(false)
 const { stored: dictation, save: saveDictation } = useAudioPreference(() => base.value, 'dictation')
+const { stored: realtime, save: saveRealtime } = useAudioPreference(() => base.value, 'realtime')
+function toggleRealtime(event: Event) {
+  const input = event.target as HTMLInputElement
+  saveFailed.value = !saveRealtime(input.checked)
+  input.checked = realtime.value === 'true'
+}
 function toggleDictation(event: Event) {
   const input = event.target as HTMLInputElement
   saveFailed.value = !saveDictation(input.checked)

@@ -75,6 +75,8 @@ export interface MessageContext {
  * Extends MessageContext so all context fields live at the top level.
  */
 export interface InboundMessage extends MessageContext {
+  /** Per-request Web transport selection, never a sender privilege. */
+  realtime?: true
   /** Web-only untrusted context; never sender metadata or command text. */
   copilotBackground?: import('../shared/copilot-background.ts').CopilotBackground
   /** Text content of the message */

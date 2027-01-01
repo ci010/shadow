@@ -15,6 +15,7 @@ import { lstat, mkdir, realpath } from 'node:fs/promises'
 import type { OutboundMessage } from '../bus/events.ts'
 import type { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
+import { RealtimeAdmissionError, realtimeDestination } from '../sessions/input.ts'
 import { TEAM_READ_ONLY } from '../sessions/team-message.ts'
 import { readConversationHistory } from '../sessions/conversation-history.ts'
 import type { Hono } from 'hono'
@@ -401,7 +402,7 @@ export class WebChannel extends AbstractChannel {
         timeoutMs?: number
       }>()
 
-      if (!isConfigObject(body) ||
+      if (!isConfigObject(body) || 'realtime' in body || ('delivery' in body && body.delivery === 'realtime') ||
         (body.chatId !== undefined && (typeof body.chatId !== 'string' || !body.chatId)) ||
         (body.content !== undefined && typeof body.content !== 'string') ||
         (body.media !== undefined && (!Array.isArray(body.media) || !body.media.every(item => typeof item === 'string'))) ||
@@ -485,6 +486,17 @@ export class WebChannel extends AbstractChannel {
         return c.json({ error: 'invalid_json' }, 400)
       }
       if (!isConfigObject(rawBody)) return c.json({ error: 'invalid_request' }, 400)
+      // Older servers ignore unknown flags but reject unknown delivery values.
+      // Require both so a mixed-version client never submits speech as General text.
+      const realtime = 'realtime' in rawBody || rawBody.delivery === 'realtime'
+      if (realtime && (rawBody.realtime !== true || rawBody.delivery !== 'realtime'
+        || typeof rawBody.content !== 'string' || !rawBody.content.trim()
+        || rawBody.content.trimStart().startsWith('/') || typeof rawBody.chatId !== 'string' || !rawBody.chatId.trim()
+        || (rawBody.stream !== undefined && rawBody.stream !== false)
+        || (rawBody.senderId !== undefined && rawBody.senderId !== 'admin')
+        || Object.keys(rawBody).some(key => !['chatId', 'content', 'senderId', 'stream', 'realtime', 'delivery'].includes(key)))) {
+        return c.json({ error: 'invalid_realtime' }, 400)
+      }
       let configPatch: SessionConfigPatch | undefined
       try {
         if ('config' in rawBody) configPatch = parseSessionConfigPatch(rawBody.config, true)
@@ -512,7 +524,7 @@ export class WebChannel extends AbstractChannel {
           (forkAt !== undefined && (typeof forkAt !== 'number' || !Number.isSafeInteger(forkAt) || forkAt < 0)) ||
           (retry !== undefined && typeof retry !== 'boolean') ||
           (stream !== undefined && typeof stream !== 'boolean') ||
-          (delivery !== undefined && (delivery !== 'queue' || retry === true)) ||
+          (!realtime && delivery !== undefined && (delivery !== 'queue' || retry === true)) ||
           (media !== undefined && (!Array.isArray(media) || !media.every(item => typeof item === 'string')))) {
         return c.json({ error: 'invalid_request' }, 400)
       }
@@ -573,7 +585,13 @@ export class WebChannel extends AbstractChannel {
       }
 
       try {
-        await this.prepareSession?.(sessionId)
+        // Never use lazy creation for realtime, including if deletion races admission.
+        if (realtime) {
+          const manager = this.sessionManager
+          if (!manager || !realtimeDestination(state, sessionId, manager.projectId)
+            || manager.isManagedConversation(sessionId)) throw new RealtimeAdmissionError(403)
+          if (state?.sessionFollowUp?.dueAt || manager.isSessionBusy(sessionId)) throw new RealtimeAdmissionError(409)
+        } else await this.prepareSession?.(sessionId)
         await this.validateRemoteMedia(sessionId, media)
         if (!await this.authorize(c.req.raw)) throw new ChannelAdmissionError('Web authorization revoked', 403)
         const receipt = await this.handleIncoming(
@@ -585,6 +603,7 @@ export class WebChannel extends AbstractChannel {
             senderName: 'web-user',
             ...(retry ? { retry: true } : { clientDeviceName: this.clientDeviceName?.(c.req.raw) }),
             ...(delivery === 'queue' ? { delivery } : {}),
+            ...(realtime ? { realtime: true } : {}),
             ...(copilotBackground ? { copilotBackground } : {}),
           },
           media,
@@ -593,7 +612,7 @@ export class WebChannel extends AbstractChannel {
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : 'Message admission failed' },
-          err instanceof ChannelAdmissionError ? err.status : 503,
+          err instanceof ChannelAdmissionError || err instanceof RealtimeAdmissionError ? err.status : 503,
         )
       }
     })

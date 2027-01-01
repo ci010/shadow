@@ -10,6 +10,7 @@ import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { DeferredCalls } from './deferred-calls.ts'
 import { withAbort } from './with-abort.ts'
+import { isRealtimeReplay, realtimeAnswer, realtimeRequest } from './realtime-agent.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
@@ -179,6 +180,15 @@ export abstract class BaseSession {
       roundCalls = []
       // An incomplete native pair must not be treated as generic text or spilled.
       if (message.role === 'tool' && nativeHistoryCall(message.tool_call_id, message.name)) continue
+      if (message.realtime) {
+        // Never carry a spoken command forward as a live instruction to General.
+        // Keep the original rows intact for history, reconnects and retries.
+        if (message.role === 'user' || message.role === 'assistant') {
+          projected.push({ role: message.role, content: '[Earlier realtime conversation, not a request for action] ' +
+            (Array.isArray(message.content) ? message.content.slice(1).map(part => part.type === 'text' ? part.text : '').join('\n') : message.content) })
+          continue
+        }
+      }
       let item = message
       if (message.role === 'tool') {
         signal.throwIfAborted()
@@ -426,12 +436,13 @@ export abstract class BaseSession {
         provider_state: e.role === 'assistant' ? e.provider_state : undefined,
         video_round: e.video_round,
         video_sources: e.video_sources,
+        ...(e.realtime ? { realtime: true } : {}),
         responseContext: e.role === 'assistant' ? e.responseContext : undefined,
         tool_calls: e.tool_calls,
         tool_call_id: e.tool_call_id,
         name: e.name,
         timestamp: e.timestamp ?? now,
-        usage: e.role === 'assistant' && e.name !== 'native-video' ? e.usage ?? this.usage : undefined,
+        usage: e.role === 'assistant' && e.name !== 'native-video' ? e.usage ?? (e.realtime ? undefined : this.usage) : undefined,
       }))
       const publishSaved = (index: number) => {
         const message = stampedMessages[index]!
@@ -501,7 +512,10 @@ export abstract class BaseSession {
   protected async finishTurn(fact: SessionTurnFact): Promise<void> {
     if (this.state.task?.activeRunId) fact.runId = this.state.task.activeRunId
     this.state.executionStatus = fact.status
-    if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed'
+    // Stopping a tool-free microphone turn is final. There is no operation to
+    // recover, and a stale Continue prompt would block the next voice capture.
+    const stoppedVoice = fact.status === 'cancelled' && fact.realtime
+    if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed' && !stoppedVoice
       && this.messages.some(message => message.role !== 'system')) {
       this.state.recovery = { id: fact.turnId, reason: fact.status === 'cancelled' ? 'stopped' : 'failed',
         userInvolved: this.responseContext?.userInvolved ?? false, pendingToolCalls: pendingToolCalls(this.messages).length,
@@ -652,6 +666,50 @@ export abstract class BaseSession {
       this.state.workingContext = content
     }
     await this.recordContextEvent('working-context', this.state.workingContext)
+  }
+
+  /** Independent single-decision voice runtime. It shares turn settlement,
+   * delivery, cancellation and usage accounting, but no general tool dispatch,
+   * handoff, automatic planning, media ingestion or provider continuation. */
+  private async runRealtime(llm: LlmRuntimeConfig, signal: AbortSignal, turnId: string, address: ReturnType<typeof inputContext>) {
+    if (address.channel !== 'web' || !address.admin || address.isGroup || this.tools.boundary || this.state.mode !== 'session'
+      || this.state.channelBoundary || this.messagePersistenceFailed || pendingToolCalls(this.messages).length) {
+      throw new Error('Realtime requires an available private Web conversation.')
+    }
+    const { messages, options } = realtimeRequest(this.messages, llm)
+    const context = this.responseContext
+    using draft = canPreviewGeneration(this.state, address.channel)
+      ? this.beginPreview(turnId, context?.responseId ?? `${turnId}:0`, signal) : undefined
+    const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
+    const dispatch = () => {
+      signal.throwIfAborted()
+      this.tools.assertSnapshot?.()
+      budget.take()
+      const result = this.provider.chat(messages, [], { ...options, signal })
+      // This bounded transcript is not a valid prefix for background reflection.
+      this.onInferenceDispatched(messages, [], options, [], false, false, true)
+      return result
+    }
+    const response = await withAbort(withRateLimitWaiting(wait => {
+      this.providerWaiting = wait
+      this.activityChanged()
+      this.bus.emit('session.provider.waiting', { sessionId: this.id, wait })
+    }, () => draft ? draft.observe(dispatch) : dispatch()), signal).catch(error => {
+      this.providerFailure = providerFailureKind(error)
+      throw error
+    })
+    signal.throwIfAborted()
+    this.tools.assertSnapshot?.()
+    const content = realtimeAnswer(response)
+    const assistant: ChatMessage = { role: 'assistant', realtime: true, content, usage: response.usage, responseContext: context }
+    // A short voice request must not replace the token estimate used by General.
+    await this.persistMessages(llm, assistant)
+    signal.throwIfAborted()
+    if (this.messagePersistenceFailed) throw new Error('Realtime answer could not be saved.')
+    this.emitOutbound({ event: 'response', channel: address.channel, chatId: address.chatId,
+      replyTo: address.platformMessageId, content, done: true, usage: response.usage, responseContext: context }, signal)
+    this.acceptedReplyAt = this.savedAssistantTimes.get(assistant)
+    return content
   }
 
   // ── Core LLM ↔ tool loop ───────────────────────────────────────────────
@@ -1520,7 +1578,10 @@ export abstract class BaseSession {
       queryId,
     }
     this.providerFailure = undefined
+    const realtime = input.kind === 'control' ? isRealtimeReplay(this.messages)
+      : input.source.kind === 'user' && input.source.realtime === true
     const fact: SessionTurnFact = {
+      ...(realtime ? { realtime: true } : {}),
       sessionId: this.id,
       turnId: queryId,
       inputId: input.id,
@@ -1619,6 +1680,7 @@ export abstract class BaseSession {
         })))
         await this.ensureWorkingContext(msg.admin === true)
         const message = await this.buildInputMessage(input, messageWorkdir)
+        if (input.source.kind === 'user' && input.source.realtime) message.realtime = true
         if (isRecordedChannelInput(input)) {
           // Normal append/compaction/image preparation, but persist admission
           // as an event: the platform message already has one durable receipt.
@@ -1635,7 +1697,7 @@ export abstract class BaseSession {
           return
         }
         if (!isRecordedChannelInput(input)) {
-          if (signal.aborted) await this.persistMessages(llm, message)
+          if (signal.aborted || message.realtime) await this.persistMessages(llm, message)
           else await this.appendMessages(llm, message)
         }
         if ((this.state.mode ?? 'session') === 'session' && !this.state.channelBoundary && this.ownerInputs.has(message)) {
@@ -1648,6 +1710,11 @@ export abstract class BaseSession {
           this.notifyInputPersisted(input)
           await startTurn()
         } else this.notifyInputPersisted(input)
+      }
+
+      if (realtime) {
+        fact.content = await this.runRealtime(llm, signal, queryId, msg)
+        return fact
       }
 
       console.debug(`[${this.id}] Loaded ${this.messages.length} session history`)

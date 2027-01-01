@@ -107,6 +107,9 @@ import { parseWorkPolicy, type WorkPolicy } from './work-policy.ts'
 import type { WorkRecord } from '../initiatives/work-contract.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import {
+  assertRealtimeInput,
+  RealtimeAdmissionError,
+  realtimeDestination,
   channelMessageInput,
   inputContext,
   sessionReplyAddress,
@@ -1275,6 +1278,13 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
+    if (input.source.kind === 'user' && input.source.realtime !== undefined) {
+      if (!realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
+        || this.isManagedConversation(sessionId)) return Promise.reject(new RealtimeAdmissionError(403))
+      if (this.sessionStates[sessionId]?.sessionFollowUp?.dueAt || this.isSessionBusy(sessionId)) {
+        return Promise.reject(new RealtimeAdmissionError(409))
+      }
+    }
     if (!allowsTeamInput(this.sessionStates[sessionId], input)) return Promise.reject(new Error(TEAM_READ_ONLY))
     if (input.source.kind === 'event' && input.source.source === FOLLOW_UP_SOURCE && !this.followUps.hasInput(input)) {
       return Promise.reject(new Error('Session follow-up delivery is host-owned'))
@@ -1316,7 +1326,19 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         return this.acceptGroupBackground(current, { ...input, source: { kind: 'user', sender: { ...input.source.sender, admin: false } } })
       }
       const personal = this.deps.conversationPolicies?.personal?.(sessionId)
-      await this.reconcileChannelContext(sessionId, personal?.generation)
+      const realtime = input.source.kind === 'user' && input.source.realtime !== undefined
+      const checkRealtime = () => {
+        assertRealtimeInput(sessionId, input)
+        if (personal || !realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
+          || this.isManagedConversation(sessionId)) throw new RealtimeAdmissionError(403)
+        // Already inside this input's preparation lock. Only other work is busy.
+        // A pending General wake owns its continuation; voice must not supersede it.
+        if (this.hasSessionWork(sessionId) || this.sessionStates[sessionId]?.sessionFollowUp?.dueAt) {
+          throw new RealtimeAdmissionError(409)
+        }
+      }
+      if (realtime) checkRealtime()
+      else await this.reconcileChannelContext(sessionId, personal?.generation)
       if (personal) {
         const role = this.deps.agentTypes.resolve(personal.agent)
         if (!role || role.defaultMode !== 'session') throw new Error('Personal BOT agent role unavailable')
@@ -1500,7 +1522,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
               pendingTakeover = { previous: current.lastUserMessageAt, at }
             }
             current.lastUserMessageAt = at
-            this.followUps.onUserMessage(current, input.source.sender.isGroup)
+            if (!realtime) this.followUps.onUserMessage(current, input.source.sender.isGroup)
             await this.store.saveState(sessionId, current)
           }
         }
@@ -1536,11 +1558,15 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
           if (!(session instanceof Session)) throw new Error('Automatic kickoff requires a durable session loop')
           this.workInbox.attachAutomaticWorkKickoff(session, deliveryInput, kickoff, beforeDispatch, verifyKickoff)
         }
-        if (session instanceof Session && deliveryInput.kind === 'message' && !this.followUps.hasInput(input)
+        if (!realtime && session instanceof Session && deliveryInput.kind === 'message' && !this.followUps.hasInput(input)
           && !(deliveryInput.source.kind === 'event' && (deliveryInput.source.type === 'work-notification-wake'
             || deliveryInput.source.type === 'work-notification'))) {
           const notice = await this.followUps.supersede(sessionId, deliveryInput)
           if (notice) session.markStaleFollowUp(deliveryInput, notice)
+        }
+        if (realtime) {
+          checkRealtime()
+          if (!(session instanceof Session) || deliveryInput !== input) throw new RealtimeAdmissionError(403)
         }
         // No await between cancelling an idle snapshot and mailbox dispatch:
         // the debounce timer could have fired during admission's durable writes.
@@ -1882,8 +1908,12 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   /** Queued input, preparation, maintenance and external waits are not idle/crashed. */
   isSessionBusy(sessionId: string): boolean {
     sessionId = this.resolveSessionIdentity(sessionId)
+    return this.preparations.has(sessionId) || this.hasSessionWork(sessionId)
+  }
+
+  private hasSessionWork(sessionId: string): boolean {
     const session = this.sessions[sessionId]
-    return this.preparations.has(sessionId) || !!session && (!('quiescent' in session) || !session.quiescent)
+    return !!session && (!('quiescent' in session) || !session.quiescent)
       || !!this.inputs.get(sessionId) || this.hasActiveCall(sessionId)
       || this.isWaitingForExternalExecution(sessionId)
   }
